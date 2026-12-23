@@ -5,12 +5,12 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{CachedAvatar, InlineNotice, StatusBanner};
+use crate::components::{ActionButton, CachedAvatar, InlineNotice, StatusBanner};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::external::try_open_external_url;
-use crate::views::settings::rows::{settings_note, SettingsButton, SettingsRow};
+use crate::views::settings::rows::{settings_note, SettingsRow};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AsyncApp, ClipboardItem, Context, Entity, IntoElement,
     ParentElement as _, Render, Styled as _, Task, Window,
@@ -483,7 +483,7 @@ impl Render for OAuthAccountCard {
                         ),
                 )
                 .icon_button(
-                    SettingsButton::icon_only(
+                    ActionButton::icon_only(
                         "oauth-logout-btn",
                         YeziIcon::LogOut,
                         t(locale, "oauth.logout"),
@@ -494,7 +494,7 @@ impl Render for OAuthAccountCard {
             })
             .when(oauth_user.is_none() && !auth_active, |row| {
                 row.control(
-                    SettingsButton::new(
+                    ActionButton::new(
                         "oauth-login-btn",
                         t(
                             locale,
@@ -554,7 +554,7 @@ impl Render for OAuthAccountCard {
                                             .child(code.clone()),
                                     )
                                     .child(
-                                        SettingsButton::new(
+                                        ActionButton::new(
                                             "oauth-copy-code",
                                             t(
                                                 locale,
@@ -591,7 +591,7 @@ impl Render for OAuthAccountCard {
                                         ),
                                     )
                                     .child(
-                                        SettingsButton::new(
+                                        ActionButton::new(
                                             "oauth-open-uri",
                                             t(locale, "oauth.open_auth_page"),
                                         )
@@ -603,7 +603,7 @@ impl Render for OAuthAccountCard {
                                         ),
                                     )
                                     .child(
-                                        SettingsButton::new(
+                                        ActionButton::new(
                                             "oauth-cancel-poll-btn",
                                             t(locale, "common.cancel"),
                                         )
@@ -642,7 +642,7 @@ impl Render for OAuthAccountCard {
                     );
                     b.details(
                         StatusBanner::new(NoticeTone::Warning, msg).action(
-                            SettingsButton::new(
+                            ActionButton::new(
                                 "oauth-expired-reauth-btn",
                                 t(locale, "oauth.reauth_now"),
                             )
@@ -660,7 +660,7 @@ impl Render for OAuthAccountCard {
                         let msg = format!("{}: {}", t(locale, "oauth.scope_alert_title"), desc);
                         b.details(
                             StatusBanner::new(NoticeTone::Warning, msg).action(
-                                SettingsButton::new(
+                                ActionButton::new(
                                     "oauth-scope-reauth-btn",
                                     t(locale, "oauth.reauth"),
                                 )

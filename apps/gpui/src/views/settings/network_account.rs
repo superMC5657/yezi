@@ -7,14 +7,13 @@ mod catalog_sources;
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{FeedbackState, InlineNotice};
+use crate::components::{ActionButton, FeedbackState, InlineNotice};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppSettings, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use crate::views::settings::oauth_account_card::{format_all_quota_lines, OAuthAccountCard};
 use crate::views::settings::rows::{
-    highlight_ring, settings_actions, settings_note, settings_section, SettingsButton,
-    SettingsField, SettingsRow,
+    highlight_ring, settings_actions, settings_note, settings_section, SettingsField, SettingsRow,
 };
 use catalog_sources::{CatalogAction, CatalogEditor};
 use gpui::{
@@ -383,13 +382,13 @@ impl Render for NetworkAccountSection {
         let mirror_field = SettingsField::new(&self.proxy_input, mirror_label)
             .when(mirror_dirty, |field| {
                 field.action(
-                    SettingsButton::new("mirror-save-btn", t(locale, "settings.save_proxy"))
+                    ActionButton::new("mirror-save-btn", t(locale, "settings.save_proxy"))
                         .ghost()
                         .on_click(cx.listener(|this, _, window, cx| this.apply_mirror(window, cx))),
                 )
             })
             .action(
-                SettingsButton::icon_only(
+                ActionButton::icon_only(
                     "mirror-test-btn",
                     if self.testing_mirror {
                         YeziIcon::LoaderCircle
@@ -408,7 +407,7 @@ impl Render for NetworkAccountSection {
         let quota_row = (!quotas.is_empty()).then(|| {
             SettingsRow::new(t(locale, "settings.quota_title"))
                 .icon_button(
-                    SettingsButton::disclosure("settings-quota-toggle", self.quota_open, locale)
+                    ActionButton::disclosure("settings-quota-toggle", self.quota_open, locale)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.quota_open = !this.quota_open;
                             cx.notify();
@@ -455,7 +454,7 @@ impl Render for NetworkAccountSection {
             .child(
                 SettingsRow::new(t(locale, "settings.catalog_sync_title"))
                     .icon_button(
-                        SettingsButton::icon_only(
+                        ActionButton::icon_only(
                             "settings-sync-catalog-btn",
                             if self.catalog.syncing {
                                 YeziIcon::LoaderCircle
@@ -474,7 +473,7 @@ impl Render for NetworkAccountSection {
                         })),
                     )
                     .icon_button(
-                        SettingsButton::disclosure(
+                        ActionButton::disclosure(
                             "settings-catalog-advanced-toggle",
                             self.catalog_advanced_open,
                             locale,

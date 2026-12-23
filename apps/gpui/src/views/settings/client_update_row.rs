@@ -5,11 +5,11 @@
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
-use crate::components::{FeedbackState, InlineNotice};
+use crate::components::{ActionButton, FeedbackState, InlineNotice};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, ViewType};
 use crate::theme::{NoticeTone, YeziTheme};
-use crate::views::settings::rows::{SettingsButton, SettingsRow};
+use crate::views::settings::rows::SettingsRow;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, AsyncApp, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -547,7 +547,7 @@ impl Render for ClientUpdateRow {
         });
 
         let action_node: AnyElement = match &self.stage {
-            ClientUpdateStage::Checking => SettingsButton::new(
+            ClientUpdateStage::Checking => ActionButton::new(
                 "client-update-check-btn",
                 t(locale, "client_update.checking"),
             )
@@ -564,7 +564,7 @@ impl Render for ClientUpdateRow {
                     .as_ref()
                     .map(|u| u.version.as_str())
                     .unwrap_or("");
-                SettingsButton::new(
+                ActionButton::new(
                     "client-update-download-btn",
                     t_args(
                         locale,
@@ -588,12 +588,12 @@ impl Render for ClientUpdateRow {
                 h_flex()
                     .gap(px(8.0))
                     .child(
-                        SettingsButton::new("client-update-downloading-btn", label)
+                        ActionButton::new("client-update-downloading-btn", label)
                             .icon(YeziIcon::LoaderCircle)
                             .disabled(true),
                     )
                     .child(
-                        SettingsButton::new(
+                        ActionButton::new(
                             "client-update-cancel-btn",
                             t(locale, "client_update.cancel_btn"),
                         )
@@ -602,7 +602,7 @@ impl Render for ClientUpdateRow {
                     )
                     .into_any_element()
             }
-            ClientUpdateStage::ReadyToRestart => SettingsButton::new(
+            ClientUpdateStage::ReadyToRestart => ActionButton::new(
                 "client-update-restart-btn",
                 t(locale, "client_update.restart_btn"),
             )
@@ -612,7 +612,7 @@ impl Render for ClientUpdateRow {
             ClientUpdateStage::Idle
             | ClientUpdateStage::UpToDate
             | ClientUpdateStage::ManualInstallDeb { .. }
-            | ClientUpdateStage::Failed { .. } => SettingsButton::new(
+            | ClientUpdateStage::Failed { .. } => ActionButton::new(
                 "client-update-check-btn",
                 t(locale, "client_update.check_btn"),
             )

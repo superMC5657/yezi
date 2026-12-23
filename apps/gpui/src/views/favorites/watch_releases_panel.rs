@@ -1,15 +1,14 @@
 //! 关注应用的新版本提醒面板（`WatchReleasesPanel`）。
 
 use crate::assets::YeziIcon;
-use crate::components::panel_row::PanelRowCorners as _;
-use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge};
+use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge, APP_ROW_GAP_PX};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
-use crate::views::installed::installed_row::render_version_chip;
+use crate::views::installed::installed_row::render_version;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, px, AnyElement, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
@@ -80,7 +79,6 @@ pub fn render_watch_releases_panel<'a>(
         return None;
     }
     let palette = &theme.palette;
-    let total = notifications.len();
 
     Some(
         v_flex()
@@ -109,12 +107,8 @@ pub fn render_watch_releases_panel<'a>(
             .child(
                 v_flex()
                     .w_full()
-                    .rounded(theme.radii.xl)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .bg(palette.bg_card)
-                    .overflow_hidden()
-                    .children(notifications.iter().enumerate().map(|(ix, n)| {
+                    .gap(px(APP_ROW_GAP_PX))
+                    .children(notifications.iter().map(|n| {
                         let key = canonical_lookup_id(&n.app_id);
                         let entry = lookup(&key);
                         let display_name = entry
@@ -142,14 +136,11 @@ pub fn render_watch_releases_panel<'a>(
                             .items_center()
                             .justify_between()
                             .gap(px(12.0))
-                            .px(px(12.0))
-                            .py(px(8.0))
-                            .when(ix + 1 < total, |this| {
-                                this.border_b_1().border_color(palette.border_subtle)
-                            })
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(theme.radii.xl)
                             .cursor_pointer()
-                            .hover(|s| s.bg(palette.bg_card_hover))
-                            .panel_row_corners(theme, ix == 0, ix + 1 == total)
+                            .hover(|s| s.bg(palette.bg_hover))
                             .on_click(move |_, _, cx| {
                                 store_detail.update(cx, |s, cx| {
                                     s.open_modal(
@@ -183,11 +174,7 @@ pub fn render_watch_releases_panel<'a>(
                                                     .text_color(palette.text_primary)
                                                     .child(display_name),
                                             )
-                                            .child(render_version_chip(
-                                                n.version.clone(),
-                                                true,
-                                                theme,
-                                            )),
+                                            .child(render_version(n.version.clone(), true, theme)),
                                     ),
                             )
                             .child(

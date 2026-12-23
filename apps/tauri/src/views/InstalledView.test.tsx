@@ -118,13 +118,17 @@ describe('InstalledView redesigned workbench', () => {
     expect(screen.getByRole('button', { name: /规则\s*2$/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: '分享清单' })).toBeTruthy();
 
-    // 行内「启动」使用 secondary 按钮而非 btn-primary（已隐藏的 AlphaTool 不在「全部」里）
-    expect(container.querySelectorAll('.installed-actions-group button.btn-secondary').length).toBe(2);
-    expect(container.querySelectorAll('.installed-actions-group button.btn-primary').length).toBe(0);
+    // 没有更新的行不出现文字按钮：「启动」与「更多操作」都是图标（已隐藏的 AlphaTool 不在「全部」里）
+    const rowButtons = [...container.querySelectorAll('.installed-actions-group button')];
+    expect(rowButtons.map((b) => b.getAttribute('aria-label'))).toEqual(['启动', '更多操作', '启动', '更多操作']);
+    for (const button of rowButtons) expect(button.className).toContain('btn-icon-only');
 
-    // 展示安装方式标签
-    expect(screen.getByText('MSI')).toBeTruthy();
-    expect(screen.getByText('Portable')).toBeTruthy();
+    // 平时只露出版本；安装方式、日期与路径收在悬停才显示的区域
+    const extra = screen.getByText('MSI').closest('.manage-row-extra') as HTMLElement;
+    expect(extra.textContent).toContain('安装于');
+    expect(extra.querySelector('.manage-path-chip')).toBeTruthy();
+    expect(extra.querySelector('.manage-version')).toBeNull();
+    expect(screen.getByText('Portable').closest('.manage-row-extra')).toBeTruthy();
   });
 
   it('filters by status tabs, searches by name/path, and toggles sort order', () => {
@@ -155,12 +159,12 @@ describe('InstalledView redesigned workbench', () => {
     expect(names).toEqual(['Neovim', 'scrcpy']);
 
     // 搜索也不会把已隐藏的应用带回「全部」
-    fireEvent.change(screen.getByPlaceholderText('筛选名称、仓库或路径...'), { target: { value: 'alpha' } });
+    fireEvent.change(screen.getByPlaceholderText('筛选应用...'), { target: { value: 'alpha' } });
     expect(screen.queryByText('AlphaTool')).toBeNull();
-    fireEvent.change(screen.getByPlaceholderText('筛选名称、仓库或路径...'), { target: { value: '' } });
+    fireEvent.change(screen.getByPlaceholderText('筛选应用...'), { target: { value: '' } });
 
     // 搜索过滤 + 空状态重置
-    const input = screen.getByPlaceholderText('筛选名称、仓库或路径...');
+    const input = screen.getByPlaceholderText('筛选应用...');
     fireEvent.change(input, { target: { value: 'does-not-exist' } });
     expect(screen.getByText('没有匹配的已安装应用')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
@@ -189,7 +193,8 @@ describe('InstalledView redesigned workbench', () => {
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith('C:\\Program Files\\Neovim\\bin\\nvim.exe');
     });
-    expect(screen.getByText('已复制')).toBeTruthy();
+    // 复制结果要看得见，指针移开也不随其余内容一起隐藏
+    expect(screen.getByText('已复制').closest('.manage-row-extra')?.classList.contains('is-visible')).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByText('查看应用详情'));
@@ -207,7 +212,7 @@ describe('InstalledView redesigned workbench', () => {
         onLaunch={() => {}} onPreviewUninstall={() => {}} />
     );
     const { container, rerender } = render(installed([]));
-    const version = () => container.querySelector('.manage-version-chip.is-neutral')?.textContent;
+    const version = () => container.querySelector('.manage-version:not(.is-target)')?.textContent;
     expect(version()).toBe('1.5.0');
     expect(screen.queryByRole('button', { name: '更新' })).toBeNull();
     expect(screen.getByRole('button', { name: '启动' })).toBeTruthy();
@@ -290,7 +295,6 @@ describe('InstalledView redesigned workbench', () => {
     fireEvent.click(screen.getByRole('button', { name: /查看日志/ }));
     // 抽屉按需分块加载：首次展开需等待分块就绪。
     expect(await screen.findByText('Faster startup')).toBeTruthy();
-    expect(screen.getByText('v0.12.6 → v0.13.0 发布说明')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByText('启动'));
@@ -601,7 +605,7 @@ describe('InstalledView counts follow the in-page search and platform filter', (
         onPreviewUninstall={() => {}}
       />,
     );
-    const rowCount = () => container.querySelectorAll('.installed-list-row').length;
+    const rowCount = () => container.querySelectorAll('.manage-row').length;
     const check = (expected: Record<string, number>) => {
       for (const [label, count] of Object.entries(expected)) {
         const tab = screen.getByRole('tab', { name: `${label} ${count}` });
@@ -614,7 +618,7 @@ describe('InstalledView counts follow the in-page search and platform filter', (
     fireEvent.click(screen.getByRole('tab', { name: '下载 0' }));
     expect(rowCount()).toBe(0);
 
-    fireEvent.change(screen.getByPlaceholderText('筛选名称、仓库或路径...'), { target: { value: 'neo' } });
+    fireEvent.change(screen.getByPlaceholderText('筛选应用...'), { target: { value: 'neo' } });
     check({ 全部: 2, 更新: 1, 锁定: 1, 已隐藏: 1 });
   });
 
@@ -631,7 +635,7 @@ describe('InstalledView counts follow the in-page search and platform filter', (
       />,
     );
     expect(screen.queryByText('暂未安装任何应用')).toBeNull();
-    expect(screen.getByPlaceholderText('筛选名称、仓库或路径...')).toBeTruthy();
+    expect(screen.getByPlaceholderText('筛选应用...')).toBeTruthy();
     expect(screen.getByRole('tab', { name: '全部 0' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
     expect(onReset).toHaveBeenCalledTimes(1);
@@ -1056,7 +1060,7 @@ describe('InstalledView 下载分页', () => {
     expect(screen.queryByRole('button', { name: '取消下载' })).toBeNull();
     expect(screen.getAllByText('正在安装...').length).toBeGreaterThan(0);
 
-    fireEvent.change(screen.getByPlaceholderText('筛选名称、仓库或路径...'), { target: { value: 'neovim' } });
+    fireEvent.change(screen.getByPlaceholderText('筛选应用...'), { target: { value: 'neovim' } });
     expect(screen.getByRole('tab', { name: '下载 0' })).toBeTruthy();
   });
 });
@@ -1076,7 +1080,7 @@ it('restores a hidden row without changing its frozen rule or offering hidden up
   const view = render(renderView([rule]));
   expect(screen.queryByText('Hidden Fixture')).toBeNull();
   fireEvent.click(screen.getByRole('tab', { name: '已隐藏 1' }));
-  const row = screen.getByText('Hidden Fixture').closest('.installed-list-row') as HTMLElement;
+  const row = screen.getByText('Hidden Fixture').closest('.manage-row') as HTMLElement;
   expect(row).toBeTruthy();
   expect(within(row).queryByRole('button', { name: /^更新$/ })).toBeNull();
   const restore = async () => {

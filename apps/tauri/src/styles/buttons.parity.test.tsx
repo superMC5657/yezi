@@ -363,13 +363,13 @@ describe('Component sibling button parity', () => {
         />
       </>,
     );
-    // 行内「更新」与关注「查看」为 secondary（页面唯一 primary 是顶栏「全部更新」），
+    // 行内「更新」与关注「查看」为 fill（页面唯一 primary 是顶栏「全部更新」），
     // 「知道了」与更新日志 / 更多图标钮为 ghost，全部 28px 档
     const rowBtns = [...container.querySelectorAll<HTMLButtonElement>('.manage-row-actions button')];
     expect(rowBtns.length).toBe(5);
     for (const btn of rowBtns) expect(btn.className).toMatch(/\bbtn-fluent\b.*\bbtn-compact\b/);
     expect(container.querySelectorAll('.manage-row-actions button.btn-primary').length).toBe(0);
-    expect(container.querySelectorAll('.manage-row-actions button.btn-secondary').length).toBe(2);
+    expect(container.querySelectorAll('.manage-row-actions button.btn-fill').length).toBe(2);
     expect(container.querySelectorAll('.manage-row-actions button.btn-ghost').length).toBe(3);
     expect(container.querySelectorAll('.manage-row-actions button.btn-ghost.btn-icon-only').length).toBe(2);
   });

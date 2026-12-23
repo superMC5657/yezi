@@ -4,13 +4,11 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::FeedbackState;
+use crate::components::{ActionButton, FeedbackState};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme};
-use crate::views::settings::rows::{
-    settings_notice, settings_section, SettingsButton, SettingsRow,
-};
+use crate::views::settings::rows::{settings_notice, settings_section, SettingsRow};
 use gpui::{
     prelude::FluentBuilder as _, AppContext as _, AsyncApp, Context, Entity, IntoElement,
     ParentElement as _, PathPromptOptions, Render, Styled as _, Subscription, Window,
@@ -440,7 +438,7 @@ impl Render for DataBackupSection {
                       name: &'static str,
                       busy_label: &'static str| {
             let running = self.busy == Some(kind);
-            SettingsButton::new(id, t(locale, if running { busy_label } else { label }))
+            ActionButton::new(id, t(locale, if running { busy_label } else { label }))
                 .accessibility_label(t(locale, if running { busy_label } else { name }))
                 .disabled(any_busy)
         };
@@ -487,7 +485,7 @@ impl Render for DataBackupSection {
             .child(
                 SettingsRow::new(t(locale, "settings.logs"))
                     .icon_button(
-                        SettingsButton::icon_only(
+                        ActionButton::icon_only(
                             "settings-open-log-dir",
                             YeziIcon::FolderOpen,
                             t(locale, "zlog.open_folder"),

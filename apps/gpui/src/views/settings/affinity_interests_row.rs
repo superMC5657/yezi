@@ -2,11 +2,11 @@
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    normalize_interest_seeds, ordered_categories, toggle_category, InterestChips,
+    normalize_interest_seeds, ordered_categories, toggle_category, ActionButton, InterestChips,
 };
 use crate::i18n::{t, Locale};
 use crate::theme::YeziTheme;
-use crate::views::settings::rows::{settings_actions, SettingsButton, SettingsRow};
+use crate::views::settings::rows::{settings_actions, SettingsRow};
 use gpui::{
     div, prelude::FluentBuilder as _, px, App, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -136,7 +136,7 @@ impl RenderOnce for AffinityInterestsRow {
                     )
                 })
                 .icon_button(
-                    SettingsButton::icon_only(
+                    ActionButton::icon_only(
                         "affinity-edit-interests-btn",
                         YeziIcon::Pencil,
                         t(locale, "affinity_privacy.select_interests_btn"),
@@ -161,7 +161,7 @@ impl RenderOnce for AffinityInterestsRow {
                     settings_actions()
                         .when(!summary.is_empty(), |row| {
                             row.child(
-                                SettingsButton::new(
+                                ActionButton::new(
                                     "affinity-clear-interests-btn",
                                     t(locale, "affinity_privacy.clear_interests_btn"),
                                 )
@@ -171,7 +171,7 @@ impl RenderOnce for AffinityInterestsRow {
                             )
                         })
                         .child(
-                            SettingsButton::new(
+                            ActionButton::new(
                                 "affinity-cancel-interests-btn",
                                 t(locale, "common.cancel"),
                             )
@@ -179,7 +179,7 @@ impl RenderOnce for AffinityInterestsRow {
                             .on_click(move |_, window, cx| on_cancel(window, cx)),
                         )
                         .child(
-                            SettingsButton::new(
+                            ActionButton::new(
                                 "affinity-save-interests-btn",
                                 t(locale, "common.save"),
                             )

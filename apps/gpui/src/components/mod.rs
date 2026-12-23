@@ -3,6 +3,7 @@
 pub mod app_card;
 pub mod app_icon;
 pub(crate) mod card_capability;
+pub(crate) mod controls;
 pub mod count_badge;
 pub mod empty_state;
 pub mod feedback;
@@ -10,7 +11,6 @@ pub mod flyout_menu;
 pub mod interest_chips;
 pub mod markdown_view;
 pub mod page_header;
-pub(crate) mod panel_row;
 pub mod segmented;
 pub mod selectable_text;
 pub mod status_tag;
@@ -27,6 +27,7 @@ pub use app_card::{
 pub use app_icon::{
     get_initials, resolve_active_local_path, AppIcon, AppIconFrame, AppIconFrameSize, CachedAvatar,
 };
+pub(crate) use controls::{bare_input, ActionButton};
 pub use count_badge::{format_count, CountBadge, CountLabel, COUNT_BADGE_MAX};
 pub use empty_state::{EmptyState, FilterEmptyState, FilterEmptyVariant};
 pub use feedback::{

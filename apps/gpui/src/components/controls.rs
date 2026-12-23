@@ -1,0 +1,249 @@
+//! 行内按钮与无框输入区，设置页和「我的应用」共用。
+
+use crate::assets::YeziIcon;
+use crate::components::status_icon;
+use crate::i18n::{t, Locale};
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
+use gpui::{
+    prelude::FluentBuilder as _, px, transparent_black, App, ClickEvent, ElementId, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
+};
+use gpui_component::h_flex;
+use gpui_component::input::{Input, InputState};
+use gpui_component::tooltip::Tooltip;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonTone {
+    Fill,
+    Primary,
+    Danger,
+    Ghost,
+}
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// 行内按钮，28px 高。主要动作用文字按钮，次要动作用只有图标的按钮。
+#[derive(IntoElement)]
+pub(crate) struct ActionButton {
+    id: ElementId,
+    label: SharedString,
+    accessibility_label: Option<SharedString>,
+    icon: Option<YeziIcon>,
+    trailing_icon: Option<YeziIcon>,
+    tone: ButtonTone,
+    icon_only: bool,
+    in_field: bool,
+    tooltip: Option<SharedString>,
+    expanded: Option<bool>,
+    held: bool,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl ActionButton {
+    pub(crate) fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            accessibility_label: None,
+            icon: None,
+            trailing_icon: None,
+            tone: ButtonTone::Fill,
+            icon_only: false,
+            in_field: false,
+            tooltip: None,
+            expanded: None,
+            held: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    /// 只显示图标的按钮，名称在悬停时给出。
+    pub(crate) fn icon_only(
+        id: impl Into<ElementId>,
+        icon: YeziIcon,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        let label = label.into();
+        let mut button = Self::new(id, label.clone())
+            .icon(icon)
+            .ghost()
+            .tooltip(label);
+        button.icon_only = true;
+        button
+    }
+
+    /// 展开或收起明细。箭头方向已经说明作用，名称只给读屏软件。
+    pub(crate) fn disclosure(id: impl Into<ElementId>, open: bool, locale: Locale) -> Self {
+        let (icon, label) = if open {
+            (YeziIcon::ChevronUp, "common.collapse")
+        } else {
+            (YeziIcon::ChevronDown, "common.expand")
+        };
+        let mut button = Self::icon_only(id, icon, t(locale, label));
+        button.tooltip = None;
+        button.expanded = Some(open);
+        button
+    }
+
+    /// 打开期间保持按下外观的开关，如更新日志。
+    pub(crate) fn toggled(mut self, open: bool) -> Self {
+        self.expanded = Some(open);
+        self.held = open;
+        self
+    }
+
+    pub(crate) fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    /// 放在输入框内：比输入框矮一圈，悬停底色不会盖住输入框的边缘。
+    pub(crate) fn in_field(mut self) -> Self {
+        self.in_field = true;
+        self
+    }
+
+    /// 界面上只写动作名时，给读屏软件的完整名称。
+    pub(crate) fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub(crate) fn icon(mut self, icon: YeziIcon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub(crate) fn trailing_icon(mut self, icon: YeziIcon) -> Self {
+        self.trailing_icon = Some(icon);
+        self
+    }
+
+    pub(crate) fn primary(mut self) -> Self {
+        self.tone = ButtonTone::Primary;
+        self
+    }
+
+    pub(crate) fn danger(mut self) -> Self {
+        self.tone = ButtonTone::Danger;
+        self
+    }
+
+    pub(crate) fn ghost(mut self) -> Self {
+        self.tone = ButtonTone::Ghost;
+        self
+    }
+
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub(crate) fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for ActionButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = YeziTheme::global(cx);
+        let palette = &theme.palette;
+        let (bg, text, hover_bg, hover_text) = match self.tone {
+            ButtonTone::Fill => (
+                palette.bg_fill_control,
+                palette.text_secondary,
+                palette.bg_fill_control_hover,
+                palette.text_primary,
+            ),
+            ButtonTone::Primary => (
+                palette.btn_primary_bg,
+                palette.btn_primary_text,
+                palette.btn_primary_hover,
+                palette.btn_primary_text,
+            ),
+            ButtonTone::Danger => (
+                palette.status_danger_bg,
+                palette.status_danger,
+                palette.status_danger_bg,
+                palette.status_danger,
+            ),
+            ButtonTone::Ghost => (
+                transparent_black(),
+                palette.text_secondary,
+                palette.bg_fill_control,
+                palette.text_primary,
+            ),
+        };
+        let (bg, text) = if self.held {
+            (hover_bg, hover_text)
+        } else {
+            (bg, text)
+        };
+        let focus = palette.brand_primary;
+        let height = theme.control(if self.in_field { 24.0 } else { 28.0 });
+        let selector = self.id.to_string();
+
+        h_flex()
+            .debug_selector(move || selector)
+            .id(self.id)
+            .role(gpui::Role::Button)
+            .aria_label(
+                self.accessibility_label
+                    .unwrap_or_else(|| self.label.clone()),
+            )
+            .when_some(self.expanded, |button, open| button.aria_expanded(open))
+            .flex_shrink_0()
+            .h(height)
+            .map(|button| {
+                if self.icon_only {
+                    button.w(height)
+                } else {
+                    button.px(px(8.0)).gap(px(4.0))
+                }
+            })
+            .justify_center()
+            .rounded(theme.radii.sm)
+            .bg(bg)
+            .border_1()
+            .border_color(transparent_black())
+            .text_size(theme.typography.sm)
+            .font_weight(FONT_WEIGHT_MEDIUM)
+            .text_color(text)
+            .whitespace_nowrap()
+            .when(self.disabled, |button| button.opacity(0.45))
+            .when(!self.disabled, |button| {
+                button
+                    .tab_index(0)
+                    .focus_visible(move |style| style.border_color(focus))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover_bg).text_color(hover_text))
+                    .when_some(self.on_click, |button, handler| button.on_click(handler))
+            })
+            .when_some(self.tooltip, |button, text| {
+                button.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            })
+            .when_some(self.icon, |button, icon| {
+                button.child(status_icon(icon, px(13.0), None))
+            })
+            .when(!self.icon_only, |button| button.child(self.label))
+            .when_some(self.trailing_icon, |button, icon| {
+                button.child(status_icon(icon, px(13.0), None))
+            })
+    }
+}
+
+/// 不带外框的输入区，内边距与底色由外层容器决定，字号与按钮一致。
+pub(crate) fn bare_input(input: &Entity<InputState>, theme: &YeziTheme) -> Input {
+    Input::new(input)
+        .appearance(false)
+        .cleanable(false)
+        .px(px(0.0))
+        .text_size(theme.typography.sm)
+}

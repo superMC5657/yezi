@@ -147,7 +147,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
         />,
       );
 
-      expect(screen.getByText('启动')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '启动' })).toBeTruthy();
       // 卸载收在更多菜单里
       fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
       expect(screen.getByText('卸载')).toBeTruthy();
@@ -162,7 +162,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
         />,
       );
 
-      expect(screen.getByText('Launch')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Launch' })).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'More' }));
       expect(screen.getByText('Uninstall')).toBeTruthy();
     });
@@ -179,10 +179,10 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
 
       // 仅渲染列表容器，无卡片网格
       expect(container.querySelector('.app-grid')).toBeNull();
-      expect(container.querySelector('.installed-list-container')).toBeTruthy();
-      expect(container.querySelector('.installed-list-row')).toBeTruthy();
+      expect(container.querySelector('.manage-list')).toBeTruthy();
+      expect(container.querySelector('.manage-row')).toBeTruthy();
       expect(screen.getByText('Demo App')).toBeTruthy();
-      expect(screen.getByText('启动')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '启动' })).toBeTruthy();
 
       // 无视图模式切换按钮与分段控制器
       expect(screen.queryByRole('button', { name: /^卡片$/ })).toBeNull();

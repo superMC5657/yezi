@@ -1,6 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, CheckCircle2, FolderOpen, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RotateCcw, X } from 'lucide-react';
 import type { AppSummary, DownloadTaskItem } from '../../types';
 import { cancellationLabel } from '../../utils/downloadFeedback';
 import { DownloadProgressBar } from '../../components/DownloadProgressBar';
@@ -72,7 +72,7 @@ export const DownloadTaskRow = React.memo(function DownloadTaskRow({
           : pendingLabel ?? (task.message || t('installed.download_status_failed'));
 
   return (
-    <div className="installed-list-row manage-row">
+    <div className="manage-row">
       <div
         className={`manage-row-main ${onOpenDetail ? 'is-clickable' : ''}`.trim()}
         onClick={rowClickHandler(onOpenDetail ? () => onOpenDetail(task.rawAppId) : undefined)}
@@ -104,21 +104,12 @@ export const DownloadTaskRow = React.memo(function DownloadTaskRow({
               >
                 {task.appName}
               </span>
-              <span className="manage-micro-tag is-method">{t(MODE_LABEL_KEY[task.mode])}</span>
-              {task.assetName && (
-                <span
-                  style={{
-                    fontSize: 'var(--font-xs)',
-                    color: 'var(--text-tertiary)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                  title={task.assetName}
-                >
-                  {task.assetName}
-                </span>
-              )}
+              <span className="manage-row-extra">
+                <span className="manage-extra-text">{t(MODE_LABEL_KEY[task.mode])}</span>
+                {task.assetName && (
+                  <span className="manage-extra-text is-truncated" title={task.assetName}>{task.assetName}</span>
+                )}
+              </span>
             </div>
 
             <div className="manage-meta-line" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '4px' }}>
@@ -149,7 +140,7 @@ export const DownloadTaskRow = React.memo(function DownloadTaskRow({
             {isDownloading && onCancel && (
               <button
                 type="button"
-                className="btn-fluent btn-compact btn-secondary"
+                className="btn-fluent btn-compact btn-fill"
                 disabled={task.isCancelling}
                 onClick={() => onCancel(task.rawAppId)}
                 title={t('installed.cancel_download_tooltip')}
@@ -160,47 +151,34 @@ export const DownloadTaskRow = React.memo(function DownloadTaskRow({
               </button>
             )}
 
-            {isInstalling && (
-              <button
-                type="button"
-                className="btn-fluent btn-compact btn-secondary"
-                disabled
-              >
-                {t('installed.download_status_installing')}
-              </button>
-            )}
-
             {isCompleted && task.filePath && onRevealFile && (
               <button
                 type="button"
-                className="btn-fluent btn-compact btn-secondary"
+                className="btn-fluent btn-compact btn-fill"
                 onClick={() => onRevealFile(task.filePath!)}
                 title={t('detail.install.reveal_folder_title')}
               >
-                <FolderOpen size={13} strokeWidth={1.5} />
-                <span>{t('detail.install.open_folder')}</span>
+                {t('detail.install.open_folder')}
               </button>
             )}
 
             {(task.status === 'install_needs_verification' || task.status === 'restart_required') && onRecheck && (
               <button
                 type="button"
-                className="btn-fluent btn-compact btn-secondary"
+                className="btn-fluent btn-compact btn-fill"
                 onClick={() => onRecheck()}
               >
-                <RotateCcw size={12} strokeWidth={1.5} />
-                <span>{t('detail.install.recheck')}</span>
+                {t('detail.install.recheck')}
               </button>
             )}
 
             {!task.isTampered && (isCancelled || task.status === 'error') && onRetry && (
               <button
                 type="button"
-                className="btn-fluent btn-compact btn-secondary"
+                className="btn-fluent btn-compact btn-fill"
                 onClick={() => onRetry(task)}
               >
-                <RotateCcw size={12} strokeWidth={1.5} />
-                <span>{t(task.packageFailure?.reason_code === 'dependency_details' ? 'installed.view_dependency_details' : 'installed.retry_download')}</span>
+                {t(task.packageFailure?.reason_code === 'dependency_details' ? 'installed.view_dependency_details' : 'installed.retry_download')}
               </button>
             )}
 

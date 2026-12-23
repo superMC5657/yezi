@@ -628,7 +628,7 @@ async function expectInstalled(expectedCount: number): Promise<void> {
     const root = viewRoot('installed-view');
     const allTab = root.querySelector('.manage-filter-tab');
     expect(badgeText(allTab)).toBe(String(expectedCount));
-    expect(root.querySelectorAll('.installed-list-row')).toHaveLength(expectedCount);
+    expect(root.querySelectorAll('.manage-row')).toHaveLength(expectedCount);
   });
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::ActionButton;
 use crate::stores::library_store::{ReviewPlan, UninstallReview};
 use crate::theme::FONT_WEIGHT_MEDIUM;
 use gpui_component::Disableable;
@@ -174,7 +175,7 @@ impl StorageSection {
             .hint(t(l, "uninstall_review.help"))
             .when(open, |row| {
                 row.icon_button(
-                    SettingsButton::icon_only(
+                    ActionButton::icon_only(
                         "history-refresh",
                         YeziIcon::RefreshCw,
                         t(l, "uninstall_review.refresh"),
@@ -186,7 +187,7 @@ impl StorageSection {
                 )
             })
             .icon_button(
-                SettingsButton::disclosure("history-trigger", open, l)
+                ActionButton::disclosure("history-trigger", open, l)
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.history.rows.take().is_none() {
@@ -371,7 +372,7 @@ impl StorageSection {
                 }),
             ];
             let clear_backups = self.history.has_kept_backups.then(|| {
-                SettingsButton::new(
+                ActionButton::new(
                     "history-clear-backups",
                     t(l, "uninstall_review.clear_backups"),
                 )
@@ -381,11 +382,9 @@ impl StorageSection {
             if clear_backups.is_some() || pages.iter().any(Option::is_some) {
                 panel = panel.details(settings_actions().children(clear_backups).children(
                     pages.into_iter().flatten().map(|(id, label, page)| {
-                        SettingsButton::new(id, t(l, label))
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.history_action(None, page, cx)
-                            }))
+                        ActionButton::new(id, t(l, label)).disabled(busy).on_click(
+                            cx.listener(move |this, _, _, cx| this.history_action(None, page, cx)),
+                        )
                     }),
                 ));
             }

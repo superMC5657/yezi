@@ -1,8 +1,9 @@
 //! 在途下载 / 安装 / 仅下载任务行（`DownloadTaskRow`）。
 
 use crate::assets::YeziIcon;
-use crate::components::panel_row::PanelRowCorners as _;
-use crate::components::{AppIconFrame, AppIconFrameSize, StatusTag};
+use crate::components::{
+    status_icon, ActionButton, AppIconFrame, AppIconFrameSize, StatusTag, APP_ROW_GAP_PX,
+};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, DownloadTaskItem, DownloadTaskMode, DownloadTaskStatus, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
@@ -12,8 +13,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex};
 
 fn mode_label_key(mode: DownloadTaskMode) -> &'static str {
     match mode {
@@ -53,8 +53,6 @@ fn failure_text(task: &DownloadTaskItem, locale: Locale) -> (&str, bool) {
 pub fn render_download_task_row(
     task: &DownloadTaskItem,
     catalog_icon: Option<&str>,
-    is_first: bool,
-    is_last: bool,
     app_store: Entity<AppStore>,
     locale: Locale,
     theme: &YeziTheme,
@@ -166,22 +164,23 @@ pub fn render_download_task_row(
     let store_dismiss = app_store.clone();
     let reveal_path = task.file_path.clone();
     let store_reveal = app_store.clone();
+    let store_recheck = app_store.clone();
 
     let row_id = SharedString::from(format!("download-task-{}", task.app_id));
+    let row_group = SharedString::from(format!("download-task-grp-{}", task.app_id));
 
-    h_flex()
+    let row = h_flex()
         .id(row_id)
+        .group(row_group.clone())
         .w_full()
         .items_center()
         .justify_between()
         .gap(px(12.0))
-        .px(px(12.0))
-        .py(px(8.0))
-        .when(!is_last, |this| {
-            this.border_b_1().border_color(palette.border_subtle)
-        })
-        .hover(|s| s.bg(palette.bg_card_hover))
-        .panel_row_corners(theme, is_first, is_last)
+        .px(px(8.0))
+        .py(px(6.0))
+        .rounded(theme.radii.xl)
+        .cursor_pointer()
+        .hover(|s| s.bg(palette.bg_hover))
         .on_click(move |_, _, cx| {
             store_detail.update(cx, |s, cx| {
                 s.open_modal(
@@ -198,13 +197,13 @@ pub fn render_download_task_row(
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(10.0))
                 .child(icon_frame)
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(4.0))
+                        .gap(px(2.0))
                         .child(
                             h_flex()
                                 .items_center()
@@ -238,28 +237,14 @@ pub fn render_download_task_row(
                                         .text_color(palette.text_primary)
                                         .child(task.app_name.clone()),
                                 )
-                                .child(StatusTag::new(t(locale, mode_label_key(task.mode))))
-                                .when(!task.asset_name.trim().is_empty(), |this| {
+                                // 只有异常的校验结果一直显示，正常情况随悬停内容出现。
+                                .when(task.verified == Some(false), |this| {
                                     this.child(
-                                        div()
-                                            .text_size(theme.typography.xs)
-                                            .text_color(palette.text_tertiary)
-                                            .truncate()
-                                            .child(task.asset_name.clone()),
-                                    )
-                                })
-                                .when_some(task.verified, |this, ok| {
-                                    this.child(
-                                        StatusTag::new(if ok {
-                                            t(locale, "installed.download_verified_badge")
-                                        } else {
-                                            t(locale, "installed.download_unverified_badge")
-                                        })
-                                        .tone(if ok {
-                                            NoticeTone::Success
-                                        } else {
-                                            NoticeTone::Warning
-                                        }),
+                                        StatusTag::new(t(
+                                            locale,
+                                            "installed.download_unverified_badge",
+                                        ))
+                                        .tone(NoticeTone::Warning),
                                     )
                                 })
                                 .when(show_tampered_badge, |this| {
@@ -270,7 +255,37 @@ pub fn render_download_task_row(
                                         ))
                                         .tone(NoticeTone::Error),
                                     )
-                                }),
+                                })
+                                .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(px(12.0))
+                                        .overflow_hidden()
+                                        .text_size(theme.typography.xs)
+                                        .text_color(palette.text_tertiary)
+                                        .opacity(0.0)
+                                        .group_hover(row_group, |s| s.opacity(1.0))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .child(t(locale, mode_label_key(task.mode))),
+                                        )
+                                        .when(!task.asset_name.trim().is_empty(), |line| {
+                                            line.child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(task.asset_name.clone()),
+                                            )
+                                        })
+                                        .when(task.verified == Some(true), |line| {
+                                            line.child(div().flex_shrink_0().child(t(
+                                                locale,
+                                                "installed.download_verified_badge",
+                                            )))
+                                        }),
+                                ),
                         )
                         .child(
                             h_flex()
@@ -363,170 +378,144 @@ pub fn render_download_task_row(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(is_downloading, |this| {
                     this.child(
-                        Button::new(SharedString::from(format!("dl-cancel-{}", task.app_id)))
-                            .debug_selector(|| format!("cancel-{}", task.app_id))
-                            .secondary()
-                            .xsmall()
-                            .compact()
-                            .disabled(task.is_cancelling)
-                            .label(if task.is_cancelling {
-                                t(locale, "installed.download_status_cancelling")
-                            } else {
-                                t(locale, "installed.cancel_download")
-                            })
-                            .tooltip(t(locale, "installed.cancel_download_tooltip"))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                store_cancel.update(cx, |s, cx| {
-                                    s.cancel_download(&cancel_id, cx);
-                                });
-                            }),
+                        ActionButton::new(
+                            SharedString::from(format!("cancel-{}", task.app_id)),
+                            t(
+                                locale,
+                                if task.is_cancelling {
+                                    "installed.download_status_cancelling"
+                                } else {
+                                    "installed.cancel_download"
+                                },
+                            ),
+                        )
+                        .tooltip(t(locale, "installed.cancel_download_tooltip"))
+                        .disabled(task.is_cancelling)
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            store_cancel.update(cx, |s, cx| {
+                                s.cancel_download(&cancel_id, cx);
+                            });
+                        }),
                     )
                 })
-                .when(is_installing, |this| {
+                .when_some(reveal_path.filter(|_| is_completed), |this, path| {
                     this.child(
-                        Button::new(SharedString::from(format!("dl-inst-{}", task.app_id)))
-                            .secondary()
-                            .xsmall()
-                            .compact()
-                            .disabled(true)
-                            .label(t(locale, "installed.download_status_installing")),
-                    )
-                })
-                .when(is_completed && reveal_path.is_some(), |this| {
-                    let path = reveal_path.clone().unwrap();
-                    this.child(
-                        Button::new(SharedString::from(format!("dl-reveal-{}", task.app_id)))
-                            .secondary()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::FolderOpen).size(px(13.0)))
-                            .label(t(locale, "detail.install.open_folder"))
-                            .tooltip(t(locale, "detail.install.reveal_folder_title"))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(global) = crate::app_runtime::YeziGlobal::try_global(cx)
-                                {
-                                    let core = std::sync::Arc::clone(&global.core);
-                                    let installer = core.installer();
-                                    let path = path.clone();
-                                    crate::app_runtime::spawn_core_with(
-                                        cx,
-                                        store_reveal.downgrade(),
-                                        async move {
-                                            core.blocking(move || {
-                                                installer.show_file_in_folder(&path)
-                                            })
+                        ActionButton::new(
+                            "download-task-reveal",
+                            t(locale, "detail.install.open_folder"),
+                        )
+                        .tooltip(t(locale, "detail.install.reveal_folder_title"))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(global) = crate::app_runtime::YeziGlobal::try_global(cx) {
+                                let core = std::sync::Arc::clone(&global.core);
+                                let installer = core.installer();
+                                let path = path.clone();
+                                crate::app_runtime::spawn_core_with(
+                                    cx,
+                                    store_reveal.downgrade(),
+                                    async move {
+                                        core.blocking(move || installer.show_file_in_folder(&path))
                                             .await
-                                        },
-                                        |store, result, cx| {
-                                            if let Err(error) = result {
-                                                store.emit_toast(
-                                                    crate::i18n::t_args(
-                                                        Locale::current(cx),
-                                                        "installed.open_folder_failed",
-                                                        &[("error", &error.to_string())],
-                                                    ),
-                                                    NoticeTone::Error,
-                                                    cx,
-                                                );
-                                            }
-                                        },
-                                    )
-                                    .detach();
-                                }
-                            }),
+                                    },
+                                    |store, result, cx| {
+                                        if let Err(error) = result {
+                                            store.emit_toast(
+                                                crate::i18n::t_args(
+                                                    Locale::current(cx),
+                                                    "installed.open_folder_failed",
+                                                    &[("error", &error.to_string())],
+                                                ),
+                                                NoticeTone::Error,
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                )
+                                .detach();
+                            }
+                        }),
                     )
                 })
                 .when(task.status == DownloadTaskStatus::Pending, |this| {
-                    let store_recheck = app_store.clone();
                     this.child(
-                        Button::new(SharedString::from(format!("dl-recheck-{}", task.app_id)))
-                            .debug_selector(|| "download-task-recheck".into())
-                            .secondary()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::RotateCcw).size(px(12.0)))
-                            .label(t(locale, "detail.install.recheck"))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                store_recheck.update(cx, |s, cx| {
-                                    s.refresh_installed_apps(cx);
-                                });
-                            }),
+                        ActionButton::new(
+                            "download-task-recheck",
+                            t(locale, "detail.install.recheck"),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            store_recheck.update(cx, |s, cx| {
+                                s.refresh_installed_apps(cx);
+                            });
+                        }),
                     )
                 })
                 .when(
                     !task.is_tampered()
                         && (is_cancelled || task.status == DownloadTaskStatus::Error),
                     |this| {
+                        let needs_details = task
+                            .package_failure
+                            .as_ref()
+                            .is_some_and(|report| report.repair_details.is_some());
                         this.child(
-                            Button::new(SharedString::from(format!("dl-retry-{}", task.app_id)))
-                                .debug_selector(|| "download-task-retry".into())
-                                .secondary()
-                                .xsmall()
-                                .compact()
-                                .icon(Icon::new(YeziIcon::RotateCcw).size(px(12.0)))
-                                .label(t(
+                            ActionButton::new(
+                                "download-task-retry",
+                                t(
                                     locale,
-                                    if task
-                                        .package_failure
-                                        .as_ref()
-                                        .is_some_and(|report| report.repair_details.is_some())
-                                    {
+                                    if needs_details {
                                         "installed.view_dependency_details"
                                     } else {
                                         "installed.retry_download"
                                     },
-                                ))
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    store_retry.update(cx, |s, cx| {
-                                        s.retry_download_task(retry_task.clone(), cx);
-                                    });
-                                }),
+                                ),
+                            )
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                store_retry.update(cx, |s, cx| {
+                                    s.retry_download_task(retry_task.clone(), cx);
+                                });
+                            }),
                         )
                     },
                 )
                 .when(!task.status.is_active(), |this| {
                     this.child(
-                        Button::new(SharedString::from(format!("dl-dismiss-{}", task.app_id)))
-                            .ghost()
-                            .xsmall()
-                            .compact()
-                            .icon(Icon::new(YeziIcon::X).size(px(13.0)))
-                            .tooltip(t(locale, "installed.remove_download_record"))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                store_dismiss.update(cx, |s, cx| {
-                                    s.dismiss_download_task(&dismiss_id, cx);
-                                });
-                            }),
+                        ActionButton::icon_only(
+                            "download-task-dismiss",
+                            YeziIcon::X,
+                            t(locale, "installed.remove_download_record"),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            store_dismiss.update(cx, |s, cx| {
+                                s.dismiss_download_task(&dismiss_id, cx);
+                            });
+                        }),
                     )
                 }),
-        )
+        );
+
+    div()
+        .w_full()
+        .pb(px(APP_ROW_GAP_PX))
+        .child(row)
         .into_any_element()
 }
 
-pub fn render_download_status_icon(status: DownloadTaskStatus, theme: &YeziTheme) -> AnyElement {
+fn render_download_status_icon(status: DownloadTaskStatus, theme: &YeziTheme) -> AnyElement {
     let palette = &theme.palette;
-    match status {
+    let (icon, color) = match status {
         DownloadTaskStatus::Downloading | DownloadTaskStatus::Installing => {
-            Icon::new(YeziIcon::RotateCcw)
-                .size(px(11.0))
-                .text_color(palette.text_secondary)
-                .into_any_element()
+            (YeziIcon::LoaderCircle, palette.text_secondary)
         }
-        DownloadTaskStatus::Completed => Icon::new(YeziIcon::CheckCircle2)
-            .size(px(11.0))
-            .text_color(palette.status_success)
-            .into_any_element(),
-        DownloadTaskStatus::Error => Icon::new(YeziIcon::AlertTriangle)
-            .size(px(11.0))
-            .text_color(palette.status_danger)
-            .into_any_element(),
-        _ => div().into_any_element(),
-    }
+        DownloadTaskStatus::Completed => (YeziIcon::CheckCircle2, palette.status_success),
+        DownloadTaskStatus::Error => (YeziIcon::AlertTriangle, palette.status_danger),
+        _ => return div().into_any_element(),
+    };
+    status_icon(icon, px(11.0), Some(color))
 }
 
 #[cfg(test)]
@@ -597,8 +586,6 @@ mod tests {
                     .child(render_download_task_row(
                         &task(1, 2, None),
                         None,
-                        true,
-                        true,
                         self.0.clone(),
                         Locale::current(cx),
                         YeziTheme::global(cx),
@@ -657,8 +644,6 @@ mod tests {
                 div().size_full().child(render_download_task_row(
                     &task,
                     None,
-                    true,
-                    true,
                     self.0.clone(),
                     Locale::current(cx),
                     YeziTheme::global(cx),

@@ -5,15 +5,15 @@ use super::affinity_interests_row::{AffinityInterestsRow, AffinityInterestsState
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    localized_category_label, normalize_interest_seeds, ordered_categories, CountBadge,
-    FeedbackState, InlineConfirmState,
+    localized_category_label, normalize_interest_seeds, ordered_categories, ActionButton,
+    CountBadge, FeedbackState, InlineConfirmState,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use crate::views::settings::rows::{
     settings_actions, settings_note, settings_notice, settings_section, settings_switch,
-    SettingsButton, SettingsRow,
+    SettingsRow,
 };
 use gpui::{
     prelude::FluentBuilder as _, px, AppContext as _, Context, Entity, FocusHandle, Focusable,
@@ -588,7 +588,7 @@ impl Render for AffinityPrivacySection {
             .child(
                 SettingsRow::new(github_label)
                     .icon_button(
-                        SettingsButton::icon_only(
+                        ActionButton::icon_only(
                             "affinity-sync-btn",
                             if self.syncing {
                                 YeziIcon::LoaderCircle
@@ -625,21 +625,17 @@ impl Render for AffinityPrivacySection {
                 SettingsRow::new(t(locale, "affinity_privacy.title"))
                     .hint(t(locale, "affinity_privacy.local_hint"))
                     .icon_button(
-                        SettingsButton::disclosure(
-                            "affinity-stats-toggle",
-                            self.stats_open,
-                            locale,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.stats_open = !this.stats_open;
-                            cx.notify();
-                        })),
+                        ActionButton::disclosure("affinity-stats-toggle", self.stats_open, locale)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.stats_open = !this.stats_open;
+                                cx.notify();
+                            })),
                     )
                     .when_some(stats, |row, stats| row.details(stats))
                     .when(self.stats_open && feedback_count > 0, |row| {
                         row.details(
                             settings_actions().child(
-                                SettingsButton::new(
+                                ActionButton::new(
                                     "affinity-clear-feedback",
                                     if confirming_clear {
                                         t(locale, "affinity_privacy.clear_feedback_confirm")

@@ -1,16 +1,17 @@
 //! 行内版本编辑器（`InlineVersionEditor`）。
 
 use crate::assets::YeziIcon;
+use crate::components::bare_input;
 use crate::i18n::{t, Locale};
-use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
+use crate::theme::YeziTheme;
 use gpui::{
     div, px, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, Icon};
+use gpui_component::{h_flex, Icon, Sizable as _};
 use std::rc::Rc;
 
 /// 行内编辑器以 `Esc` 退出编辑（不保存）。
@@ -21,7 +22,7 @@ pub fn is_escape_key(key: &str) -> bool {
 type SaveVersionCb = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 type CancelVersionCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// 标题行内嵌版本编辑器（支持 Enter 保存、Esc/取消按钮退出）。
+/// 行内嵌版本编辑器（支持 Enter 保存、Esc/取消按钮退出）。
 pub struct InlineVersionEditor {
     app_id: String,
     initial_version: String,
@@ -112,7 +113,7 @@ impl InlineVersionEditor {
                 "inline-ver-editor-{}",
                 self.app_id
             )))
-            .h(px(22.0))
+            .h(theme.control(18.0))
             .items_center()
             .gap(px(2.0))
             .pl(px(6.0))
@@ -132,20 +133,19 @@ impl InlineVersionEditor {
                 div()
                     .debug_selector(|| "inline-version".into())
                     .w(px(112.0))
-                    .h(px(18.0))
                     .flex()
                     .items_center()
-                    .font_family(theme.mono_font_family.clone())
                     .font_features(crate::components::count_badge::tabular_nums())
-                    .text_size(theme.typography.xs)
-                    .font_weight(FONT_WEIGHT_MEDIUM)
-                    .child(Input::new(&self.input).appearance(false).cleanable(false)),
+                    .child(
+                        bare_input(&self.input, theme)
+                            .xsmall()
+                            .text_size(theme.typography.xs),
+                    ),
             )
             .child(
                 div()
                     .id(SharedString::from(format!("ver-save-{}", self.app_id)))
-                    .w(px(18.0))
-                    .h(px(18.0))
+                    .size(px(16.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -169,8 +169,7 @@ impl InlineVersionEditor {
             .child(
                 div()
                     .id(SharedString::from(format!("ver-cancel-{}", self.app_id)))
-                    .w(px(18.0))
-                    .h(px(18.0))
+                    .size(px(16.0))
                     .flex()
                     .items_center()
                     .justify_center()

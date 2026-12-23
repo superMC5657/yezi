@@ -134,11 +134,3 @@
   justify-content: space-between;
   line-height: 1.2;
 }
-
-.flyout-item-badge {
-  font-size: calc(10px * var(--font-scale));
-  padding: 1px 4px;
-  border-radius: var(--radius-xs);
-  background: var(--brand-subtle);
-  color: var(--brand-primary);
-}

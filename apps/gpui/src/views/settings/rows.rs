@@ -3,18 +3,17 @@
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    apply_flyout_items, status_icon, CountBadge, FlyoutMenu, FlyoutMenuItem, InlineNotice,
+    apply_flyout_items, bare_input, ActionButton, CountBadge, FlyoutMenu, FlyoutMenuItem,
+    InlineNotice,
 };
-use crate::i18n::{t, Locale};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, transparent_black, Anchor, AnyElement, App, ClickEvent,
-    Div, ElementId, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, prelude::FluentBuilder as _, px, transparent_black, Anchor, AnyElement, App, Div, Entity,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use gpui_component::switch::Switch;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Side, Sizable as _};
@@ -145,7 +144,7 @@ impl SettingsRow {
     }
 
     /// 右侧的图标按钮：相邻图标靠紧，行尾图标的图形与其他控件的右边缘对齐。
-    pub(super) fn icon_button(mut self, button: SettingsButton) -> Self {
+    pub(super) fn icon_button(mut self, button: ActionButton) -> Self {
         self.controls.push((true, button.into_any_element()));
         self
     }
@@ -250,203 +249,6 @@ fn settings_hint(text: SharedString, theme: &YeziTheme) -> impl IntoElement {
                 .build(window, cx)
         })
         .child(Icon::new(YeziIcon::Info).size(px(13.0)))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ButtonTone {
-    Fill,
-    Primary,
-    Danger,
-    Ghost,
-}
-
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-/// 设置行的按钮，28px 高。主要动作用文字按钮，次要动作用只有图标的按钮。
-#[derive(IntoElement)]
-pub(super) struct SettingsButton {
-    id: ElementId,
-    label: SharedString,
-    accessibility_label: Option<SharedString>,
-    icon: Option<YeziIcon>,
-    trailing_icon: Option<YeziIcon>,
-    tone: ButtonTone,
-    icon_only: bool,
-    in_field: bool,
-    expanded: Option<bool>,
-    disabled: bool,
-    on_click: Option<ClickHandler>,
-}
-
-impl SettingsButton {
-    pub(super) fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            accessibility_label: None,
-            icon: None,
-            trailing_icon: None,
-            tone: ButtonTone::Fill,
-            icon_only: false,
-            in_field: false,
-            expanded: None,
-            disabled: false,
-            on_click: None,
-        }
-    }
-
-    /// 只显示图标的按钮，名称在悬停时给出。
-    pub(super) fn icon_only(
-        id: impl Into<ElementId>,
-        icon: YeziIcon,
-        label: impl Into<SharedString>,
-    ) -> Self {
-        let mut button = Self::new(id, label).icon(icon).ghost();
-        button.icon_only = true;
-        button
-    }
-
-    /// 展开或收起明细。
-    pub(super) fn disclosure(id: impl Into<ElementId>, open: bool, locale: Locale) -> Self {
-        let (icon, label) = if open {
-            (YeziIcon::ChevronUp, "common.collapse")
-        } else {
-            (YeziIcon::ChevronDown, "common.expand")
-        };
-        let mut button = Self::icon_only(id, icon, t(locale, label));
-        button.expanded = Some(open);
-        button
-    }
-
-    /// 界面上只写动作名时，给读屏软件的完整名称。
-    pub(super) fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.accessibility_label = Some(label.into());
-        self
-    }
-
-    pub(super) fn icon(mut self, icon: YeziIcon) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    pub(super) fn trailing_icon(mut self, icon: YeziIcon) -> Self {
-        self.trailing_icon = Some(icon);
-        self
-    }
-
-    pub(super) fn primary(mut self) -> Self {
-        self.tone = ButtonTone::Primary;
-        self
-    }
-
-    pub(super) fn danger(mut self) -> Self {
-        self.tone = ButtonTone::Danger;
-        self
-    }
-
-    pub(super) fn ghost(mut self) -> Self {
-        self.tone = ButtonTone::Ghost;
-        self
-    }
-
-    pub(super) fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    pub(super) fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Box::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for SettingsButton {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = YeziTheme::global(cx);
-        let palette = &theme.palette;
-        let (bg, text, hover_bg, hover_text) = match self.tone {
-            ButtonTone::Fill => (
-                palette.bg_fill_control,
-                palette.text_secondary,
-                palette.bg_fill_control_hover,
-                palette.text_primary,
-            ),
-            ButtonTone::Primary => (
-                palette.btn_primary_bg,
-                palette.btn_primary_text,
-                palette.btn_primary_hover,
-                palette.btn_primary_text,
-            ),
-            ButtonTone::Danger => (
-                palette.status_danger_bg,
-                palette.status_danger,
-                palette.status_danger_bg,
-                palette.status_danger,
-            ),
-            ButtonTone::Ghost => (
-                transparent_black(),
-                palette.text_secondary,
-                palette.bg_fill_control,
-                palette.text_primary,
-            ),
-        };
-        let focus = palette.brand_primary;
-        // 输入框内的按钮比输入框矮一圈，悬停底色不会盖住输入框的边缘。
-        let height = theme.control(if self.in_field { 24.0 } else { 28.0 });
-        let selector = self.id.to_string();
-        // 展开箭头不需要提示：方向已经说明了作用，展开状态由读屏标签给出。
-        let tooltip = (self.icon_only && self.expanded.is_none()).then(|| self.label.clone());
-
-        h_flex()
-            .debug_selector(move || selector)
-            .id(self.id)
-            .role(gpui::Role::Button)
-            .aria_label(
-                self.accessibility_label
-                    .unwrap_or_else(|| self.label.clone()),
-            )
-            .when_some(self.expanded, |button, open| button.aria_expanded(open))
-            .flex_shrink_0()
-            .h(height)
-            .map(|button| {
-                if self.icon_only {
-                    button.w(height)
-                } else {
-                    button.px(px(8.0)).gap(px(4.0))
-                }
-            })
-            .justify_center()
-            .rounded(theme.radii.sm)
-            .bg(bg)
-            .border_1()
-            .border_color(transparent_black())
-            .text_size(theme.typography.sm)
-            .font_weight(FONT_WEIGHT_MEDIUM)
-            .text_color(text)
-            .whitespace_nowrap()
-            .when(self.disabled, |button| button.opacity(0.45))
-            .when(!self.disabled, |button| {
-                button
-                    .tab_index(0)
-                    .focus_visible(move |style| style.border_color(focus))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover_bg).text_color(hover_text))
-                    .when_some(self.on_click, |button, handler| button.on_click(handler))
-            })
-            .when_some(tooltip, |button, text| {
-                button.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
-            })
-            .when_some(self.icon, |button, icon| {
-                button.child(status_icon(icon, px(13.0), None))
-            })
-            .when(!self.icon_only, |button| button.child(self.label))
-            .when_some(self.trailing_icon, |button, icon| {
-                button.child(status_icon(icon, px(13.0), None))
-            })
-    }
 }
 
 /// 开关：用于只有开和关两种取值的设置。
@@ -563,15 +365,6 @@ impl RenderOnce for SettingsSelect {
     }
 }
 
-/// 不带外框的输入区，内边距与底色由外层容器决定，字号与按钮一致。
-pub(super) fn bare_input(input: &Entity<InputState>, theme: &YeziTheme) -> Input {
-    Input::new(input)
-        .appearance(false)
-        .cleanable(false)
-        .px(px(0.0))
-        .text_size(theme.typography.sm)
-}
-
 /// 输入框：输入区与图标动作共用一块浅填充底。
 #[derive(IntoElement)]
 pub(super) struct SettingsField {
@@ -579,7 +372,7 @@ pub(super) struct SettingsField {
     label: SharedString,
     disabled: bool,
     full_width: bool,
-    actions: Vec<SettingsButton>,
+    actions: Vec<ActionButton>,
 }
 
 impl SettingsField {
@@ -604,9 +397,8 @@ impl SettingsField {
     }
 
     /// 输入框右侧的动作。
-    pub(super) fn action(mut self, mut button: SettingsButton) -> Self {
-        button.in_field = true;
-        self.actions.push(button);
+    pub(super) fn action(mut self, button: ActionButton) -> Self {
+        self.actions.push(button.in_field());
         self
     }
 }
@@ -651,6 +443,7 @@ impl RenderOnce for SettingsField {
 mod tests {
     use super::*;
     use crate::components::app_card::press_card_key;
+    use crate::i18n::Locale;
     use crate::theme;
     use gpui::{AppContext as _, Context, Modifiers, Render, TestAppContext, VisualTestContext};
     use gpui_component::Root;
@@ -684,7 +477,7 @@ mod tests {
                 h_flex().children([("first", false), ("disabled", true), ("last", false)].map(
                     |(id, disabled)| {
                         let events = self.0.clone();
-                        SettingsButton::new(id, id)
+                        ActionButton::new(id, id)
                             .disabled(disabled)
                             .on_click(move |_, _, _| events.borrow_mut().push(id))
                     },
@@ -741,12 +534,12 @@ mod tests {
                     .child(
                         SettingsRow::new("一")
                             .first()
-                            .control(SettingsButton::new("text", "导出")),
+                            .control(ActionButton::new("text", "导出")),
                     )
                     .child(
                         SettingsRow::new("二")
-                            .icon_button(SettingsButton::icon_only("sync", YeziIcon::Zap, "同步"))
-                            .icon_button(SettingsButton::disclosure("open", false, Locale::ZhCn)),
+                            .icon_button(ActionButton::icon_only("sync", YeziIcon::Zap, "同步"))
+                            .icon_button(ActionButton::disclosure("open", false, Locale::ZhCn)),
                     )
             }
         }

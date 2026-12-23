@@ -50,7 +50,7 @@ export const WatchReleasesPanel: React.FC<WatchReleasesPanelProps> = ({
           <CountBadge value={notifications.length} />
         </span>
       </div>
-      <div className="manage-panel">
+      <div className="manage-list">
         {notifications.map((n) => {
           const entry = catalogById.get(n.app_id.toLowerCase());
           const iconInfo = resolveAppIconInfo(n.app_id, undefined, entry?.icon);
@@ -78,7 +78,7 @@ export const WatchReleasesPanel: React.FC<WatchReleasesPanelProps> = ({
                       >
                         {displayName}
                       </span>
-                      <span className="manage-version-chip is-target">{n.version}</span>
+                      <span className="manage-version is-target">{n.version}</span>
                     </div>
                   </div>
                 </div>
@@ -87,7 +87,7 @@ export const WatchReleasesPanel: React.FC<WatchReleasesPanelProps> = ({
                   {onOpenDetail && (
                     <button
                       type="button"
-                      className="btn-fluent btn-secondary btn-compact"
+                      className="btn-fluent btn-fill btn-compact"
                       onClick={() => onOpenDetail(n.app_id)}
                     >
                       {t('favorites.watch_view')}

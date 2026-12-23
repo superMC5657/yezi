@@ -4,7 +4,7 @@ import '../../i18n';
 import { useUpdateCheckProgress, type UpdateProgressStore } from '../../services/updateProgressStore';
 import type { UpdateCheckProgressPayload } from '../../types';
 
-/** 检查更新进行中的进度条：已检查数 / 总数、当前比对的应用与百分比。 */
+/** 检查更新进行中的进度条：当前比对的应用与百分比。 */
 export const CheckProgressBanner: React.FC<{ progress?: UpdateCheckProgressPayload | null; store?: UpdateProgressStore }> = ({
   progress: supplied,
   store,
@@ -22,23 +22,8 @@ export const CheckProgressBanner: React.FC<{ progress?: UpdateCheckProgressPaylo
     <div className="manage-progress-banner" role="status" aria-live="polite">
       <div className="manage-progress-left">
         <span className="spinner-icon" aria-hidden="true" />
-        <span>
-          <strong>{t('installed.progress_title')}</strong>
-          <span style={{ color: 'var(--text-secondary)' }}>
-            {progress && hasTotal && (
-              <>
-                {' '}
-                {t('installed.progress_checked', {
-                  checked: progress.checked,
-                  total: progress.total,
-                  current: progress.app_name
-                    ? t('installed.progress_comparing', { name: progress.app_name })
-                    : '',
-                })}
-              </>
-            )}
-          </span>
-        </span>
+        <span>{t('installed.progress_title')}</span>
+        {hasTotal && progress?.app_name && <span className="manage-progress-name">{progress.app_name}</span>}
       </div>
       {hasTotal && <span className="manage-progress-meta">{pct}%</span>}
       <div className="manage-progress-track">

@@ -3,6 +3,7 @@ mod tests;
 
 use super::*;
 use crate::app_runtime::spawn_core_with;
+use crate::components::ActionButton;
 use std::collections::HashSet;
 use std::future::Future;
 use yezi_core::models::{CatalogSourceFailureReason, SyncCatalogResult};
@@ -337,7 +338,7 @@ impl NetworkAccountSection {
                         t(locale, "settings.catalog_corrupt"),
                     ))
                     .child(
-                        SettingsButton::new(
+                        ActionButton::new(
                             "settings-recover-catalog-sources",
                             t(locale, "settings.catalog_recover"),
                         )
@@ -361,7 +362,7 @@ impl NetworkAccountSection {
         } else {
             CatalogAction::Save
         };
-        let save = SettingsButton::new(
+        let save = ActionButton::new(
             "settings-save-catalog-source",
             t(
                 locale,
@@ -394,7 +395,7 @@ impl NetworkAccountSection {
                     .full_width()
                     .disabled(busy)
                     .action(
-                        SettingsButton::icon_only(
+                        ActionButton::icon_only(
                             ("settings-remove-source", index),
                             YeziIcon::Trash2,
                             t(locale, "settings.catalog_remove"),
@@ -419,7 +420,7 @@ impl NetworkAccountSection {
             .child(
                 settings_actions()
                     .child(
-                        SettingsButton::new(
+                        ActionButton::new(
                             "settings-add-source",
                             t(locale, "settings.catalog_add_source"),
                         )
@@ -430,7 +431,7 @@ impl NetworkAccountSection {
                     )
                     .when(can_cancel, |row| {
                         row.child(
-                            SettingsButton::new(
+                            ActionButton::new(
                                 "settings-cancel-catalog-source",
                                 t(locale, "common.cancel"),
                             )

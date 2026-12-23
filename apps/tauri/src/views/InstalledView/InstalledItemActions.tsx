@@ -2,7 +2,6 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Copy,
-  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -182,27 +181,23 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
       {u ? (
         <button
           type="button"
-          className="btn-fluent btn-compact btn-secondary"
+          className="btn-fluent btn-compact btn-fill"
           disabled={u.isUpdating || u.isBlocked}
           onClick={u.onApply}
           title={t('installed.latest_version', { version: u.item.latest_version })}
         >
-          {u.isUpdating ? (
-            <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" aria-hidden="true" />
-          ) : (
-            <Download size={13} strokeWidth={1.5} aria-hidden="true" />
-          )}
+          {u.isUpdating && <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" aria-hidden="true" />}
           <span>{u.isUpdating ? t('installed.updating') : t('installed.update_now')}</span>
         </button>
       ) : (
         <button
           type="button"
-          className="btn-fluent btn-compact btn-secondary"
+          className="btn-fluent btn-compact btn-ghost btn-icon-only"
           onClick={() => onLaunch(app.app_id)}
+          aria-label={t('installed.launch')}
           title={t('installed.launch_tooltip')}
         >
-          <Play size={13} strokeWidth={1.5} aria-hidden="true" />
-          <span>{t('installed.launch')}</span>
+          <Play size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
       )}
 
@@ -315,7 +310,6 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
             <ManageMenuItem
               icon={isFrozen ? <Unlock size={13} strokeWidth={1.5} /> : <Lock size={13} strokeWidth={1.5} />}
               label={isFrozen ? t('installed.unlock_version') : t('installed.lock_version')}
-              badge={isFrozen ? t('installed.locked') : undefined}
               title={isFrozen ? t('installed.unlock_version_tooltip') : t('installed.lock_version_tooltip')}
               onClick={async () => {
                 onCloseMenu();
@@ -328,7 +322,6 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
             <ManageMenuItem
               icon={isHidden ? <Eye size={13} strokeWidth={1.5} /> : <EyeOff size={13} strokeWidth={1.5} />}
               label={isHidden ? t('installed.unhide_app') : t('installed.hide_app')}
-              badge={isHidden ? t('installed.hidden') : undefined}
               title={isHidden ? t('installed.unhide_app_tooltip') : t('installed.hide_app_tooltip')}
               onClick={async () => {
                 onCloseMenu();

@@ -17,7 +17,7 @@ pub mod storage;
 pub mod updates_rules;
 
 use crate::assets::YeziIcon;
-use crate::components::PageHeader;
+use crate::components::{bare_input, PageHeader};
 use crate::i18n::{t, t_static, Locale};
 use crate::stores::{AppStore, ViewFocus, ViewType};
 use crate::theme::YeziTheme;
@@ -34,7 +34,6 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex, Icon};
 use network_account::{matches_network_search, NetworkAccountSection};
-use rows::bare_input;
 use std::cell::Cell;
 use std::rc::Rc;
 use storage::{matches_storage_search, StorageSection};

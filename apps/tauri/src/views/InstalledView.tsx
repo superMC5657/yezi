@@ -18,7 +18,6 @@ import {
   Lock,
   MoreHorizontal,
   Package,
-  Pencil,
   RotateCcw,
   ScanLine,
   Search,
@@ -453,6 +452,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     { id: 'downloads', label: t('installed.filter_downloads'), count: visibleDownloadTasks.length },
   ];
 
+  const sortLabel = sortOrder === 'recent' ? t('installed.sort_recent') : t('installed.sort_name');
   const hasBatchUpdatePrimary = Boolean(hasUpdates && onBatchUpdateAll);
   const effectiveRulesCount = updateRulesCount ?? updateRules.length;
   const hasHeaderMenuItems = Boolean(onScanSystemApps || onOpenRules || shareableApps.length > 0);
@@ -601,16 +601,12 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
             ) : (
               <button
                 type="button"
-                className="btn-fluent btn-secondary btn-compact"
+                className="btn-fluent btn-ghost btn-compact btn-icon-only"
                 onClick={() => setSortOrder((prev) => (prev === 'recent' ? 'name' : 'recent'))}
-                title={`${t('installed.sort_tooltip')} · ${
-                  sortOrder === 'recent' ? t('installed.sort_recent') : t('installed.sort_name')
-                }`}
+                aria-label={sortLabel}
+                title={`${t('installed.sort_tooltip')} · ${sortLabel}`}
               >
-                <ArrowUpDown size={13} strokeWidth={1.5} />
-                <span className="manage-sort-label">
-                  {sortOrder === 'recent' ? t('installed.sort_recent') : t('installed.sort_name')}
-                </span>
+                <ArrowUpDown size={14} strokeWidth={1.5} aria-hidden="true" />
               </button>
             )
           }
@@ -649,7 +645,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
             />
           )
         ) : (
-          <div className="installed-list-container manage-panel">
+          <div className="manage-list">
             {visibleDownloadTasks.map((task) => (
               <DownloadTaskRow
                 key={task.appId}
@@ -752,11 +748,10 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
         />
       ) : (
         <VirtualFeed
-          className="installed-list-container manage-panel"
+          className="manage-list"
           items={visibleApps}
           rowKey={installedRowKey}
-          estimateSize={56}
-          gap={0}
+          estimateSize={50}
           keepMountedKeys={[activeMenuId, editingVersionId, pendingConfirm?.id, expandedChangelogId]}
           renderRow={(app) => {
             const rule = rulesByAppId.get(app.app_id.toLowerCase());
@@ -809,17 +804,16 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
             ) : canEditVersion ? (
               <button
                 type="button"
-                className="manage-version-chip is-neutral is-editable"
+                className="manage-version is-editable"
                 disabled={isProbing}
                 onClick={() => setEditingVersionId(app.app_id)}
                 title={versionTitle}
                 aria-label={versionTitle}
               >
-                <span className="manage-version-chip-text">{displayVersion}</span>
-                <Pencil size={10} strokeWidth={1.5} className="manage-version-edit-icon" aria-hidden="true" />
+                {displayVersion}
               </button>
             ) : (
-              <span className="manage-version-chip is-neutral" title={versionTitle}>
+              <span className="manage-version" title={versionTitle}>
                 {displayVersion}
               </span>
             );
@@ -827,7 +821,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
             return (
               <div
                 key={app.app_id}
-                className={`installed-list-row manage-row ${isMenuOpen ? 'is-menu-open' : ''}`.trim()}
+                className={`manage-row ${isMenuOpen ? 'is-menu-open' : ''}`.trim()}
               >
                 <div
                   className={`manage-row-main ${onOpenDetail ? 'is-clickable' : ''}`.trim()}
@@ -852,20 +846,25 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                         >
                           {appDisplayName}
                         </span>
-                        {update ? (
+                        {isFrozen && (
                           <span
-                            className="manage-version-inline-diff"
-                            aria-label={t('installed.update_available')}
+                            className="manage-lock-mark"
+                            role="img"
+                            aria-label={t('installed.locked')}
+                            title={t('installed.locked')}
                           >
+                            <Lock size={12} strokeWidth={1.5} aria-hidden="true" />
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="manage-meta-line">
+                        {update ? (
+                          <span className="manage-version-diff" aria-label={t('installed.update_available')}>
                             {currentVersionNode}
-                            <ArrowRight
-                              size={12}
-                              strokeWidth={1.5}
-                              className="manage-version-arrow"
-                              aria-hidden="true"
-                            />
+                            <ArrowRight size={11} strokeWidth={1.5} aria-hidden="true" />
                             <span
-                              className="manage-version-chip is-target"
+                              className="manage-version is-target"
                               title={t('installed.latest_version', { version: update.latest_version })}
                             >
                               {update.latest_version}
@@ -874,26 +873,14 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                         ) : (
                           currentVersionNode
                         )}
-                        {methodLabel && <span className="manage-micro-tag is-method">{methodLabel}</span>}
-                        {isFrozen && (
-                          <span className="app-tag app-tag-locked" title={t('installed.locked')}>
-                            <Lock size={10} strokeWidth={1.5} />
-                            <span>{t('installed.locked')}</span>
+                        <span className={`manage-row-extra ${isCopied ? 'is-visible' : ''}`.trim()}>
+                          {methodLabel && <span className="manage-extra-text">{methodLabel}</span>}
+                          <span className="manage-extra-text">
+                            {t('installed.installed_date', {
+                              date: formatAppDate(app.installed_at, i18n.language),
+                            })}
                           </span>
-                        )}
-                      </div>
-
-                      <div className="manage-meta-line">
-                        <span className="manage-date-text">
-                          {t('installed.installed_date', {
-                            date: formatAppDate(app.installed_at, i18n.language),
-                          })}
-                        </span>
-                        {app.install_path && (
-                          <>
-                            <span className="manage-meta-sep" aria-hidden="true">
-                              ·
-                            </span>
+                          {app.install_path && (
                             <button
                               type="button"
                               className={`manage-path-chip ${isCopied ? 'is-copied' : ''}`.trim()}
@@ -902,19 +889,17 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                               aria-label={t('installed.copy_path_tooltip')}
                             >
                               <PathText path={app.install_path} />
-                              <span className="manage-path-copy-badge">
-                                {isCopied ? (
-                                  <>
-                                    <Check size={11} strokeWidth={1.75} />
-                                    <span>{t('installed.copied_short')}</span>
-                                  </>
-                                ) : (
-                                  <Copy size={11} strokeWidth={1.5} />
-                                )}
-                              </span>
+                              {isCopied ? (
+                                <>
+                                  <Check size={11} strokeWidth={1.75} aria-hidden="true" />
+                                  <span>{t('installed.copied_short')}</span>
+                                </>
+                              ) : (
+                                <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
+                              )}
                             </button>
-                          </>
-                        )}
+                          )}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -953,10 +938,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
 
                 {update && isChangelogOpen && (
                   <React.Suspense fallback={null}>
-                    <ChangelogDrawer
-                      update={update}
-                      onOpenDetail={onOpenDetail ? () => onOpenDetail(app.app_id) : undefined}
-                    />
+                    <ChangelogDrawer update={update} />
                   </React.Suspense>
                 )}
               </div>

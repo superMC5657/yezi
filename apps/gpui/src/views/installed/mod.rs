@@ -1,5 +1,5 @@
 //! 我的应用视图（`InstalledView`）：合并展示已安装应用与可用更新（ADR-0022）、
-//! 实时联动筛选签（`全部 / 更新 / 锁定 / 下载`）、流式更新检查横幅、
+//! 实时联动筛选签（`全部 / 更新 / 锁定 / 已隐藏 / 下载`）、流式更新检查横幅、
 //! 在途下载任务管理、行内版本编辑/探测、更新日志抽屉与批量更新。
 
 pub mod changelog_drawer;
@@ -11,8 +11,8 @@ pub mod manage_model;
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    loading_button_icon, CountLabel, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem,
-    PageHeader,
+    bare_input, loading_button_icon, ActionButton, CountLabel, EmptyState, FilterEmptyState,
+    FlyoutMenu, FlyoutMenuItem, PageHeader,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformCounts, ViewFocus, ViewType};
@@ -26,7 +26,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use inline_version_editor::InlineVersionEditor;
@@ -72,8 +72,7 @@ struct DownloadRows {
 /// 以内容区实测宽度决定信息密度，侧栏展开和字号变化都可能挤压操作区。
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct ManageLayout {
-    hide_method: bool,
-    compact_sort: bool,
+    compact_search: bool,
     compact_meta: bool,
     compact_header: bool,
 }
@@ -81,8 +80,7 @@ struct ManageLayout {
 impl ManageLayout {
     fn for_width(width: gpui::Pixels, theme: &YeziTheme) -> Self {
         Self {
-            hide_method: width <= theme.control(760.),
-            compact_sort: width <= theme.control(720.),
+            compact_search: width <= theme.control(720.),
             compact_meta: width <= theme.control(640.),
             compact_header: width <= theme.control(560.),
         }
@@ -616,6 +614,11 @@ impl InstalledView {
                 stats.frozen_count,
             ),
             (
+                InstalledFilterTabId::Hidden,
+                t(locale, "installed.hidden"),
+                stats.hidden_count,
+            ),
+            (
                 InstalledFilterTabId::Downloads,
                 t(locale, "installed.filter_downloads"),
                 visible_downloads_len,
@@ -638,6 +641,7 @@ impl InstalledView {
                         "installed-filter-tab-{}",
                         tab_id.key()
                     )))
+                    .debug_selector(|| format!("installed-filter-tab-{}", tab_id.key()))
                     .relative()
                     .flex_shrink_0()
                     .h(theme.space(28.0))
@@ -649,10 +653,19 @@ impl InstalledView {
                     // 选中只换颜色，字重不变，切换时标签宽度不会跳动
                     .font_weight(FONT_WEIGHT_MEDIUM)
                     .cursor_pointer()
-                    .when(active, |s| s.text_color(palette.text_primary))
-                    .when(!active, |s| {
-                        s.text_color(palette.text_tertiary)
-                            .hover(|h| h.bg(palette.bg_hover).text_color(palette.text_primary))
+                    .text_color(if active {
+                        palette.text_primary
+                    } else {
+                        palette.text_tertiary
+                    })
+                    // 选中时也要带悬停样式：没有它 GPUI 不更新悬停状态，切走后文字会一直亮着
+                    .hover(|h| {
+                        let h = h.text_color(palette.text_primary);
+                        if active {
+                            h
+                        } else {
+                            h.bg(palette.bg_hover)
+                        }
                     })
                     .on_click(move |_, _, cx| {
                         let _ = view_weak.update(cx, |v, cx| {
@@ -677,10 +690,10 @@ impl InstalledView {
 
         let mut right_controls = h_flex().flex_shrink_0().items_center().gap(px(6.0));
         if self.active_tab == InstalledFilterTabId::Downloads && has_finished_downloads {
-            right_controls = right_controls.child(self.render_clear_downloads_button(locale));
+            right_controls = right_controls.child(self.clear_downloads_button(locale));
         }
         if self.active_tab != InstalledFilterTabId::Downloads {
-            right_controls = right_controls.child(self.render_sort_button(locale, cx));
+            right_controls = right_controls.child(self.sort_button(locale, cx));
         }
 
         let clear_tip: SharedString = t(locale, "installed.clear_search").into();
@@ -689,7 +702,7 @@ impl InstalledView {
             .debug_selector(|| "installed-search-box".into())
             .w(px(if self.layout.compact_header {
                 132.
-            } else if self.layout.compact_sort {
+            } else if self.layout.compact_search {
                 168.
             } else {
                 220.
@@ -699,9 +712,7 @@ impl InstalledView {
             .gap(px(6.0))
             .items_center()
             .rounded(theme.radii.sm)
-            .bg(palette.bg_input)
-            .border_1()
-            .border_color(palette.border_default)
+            .bg(palette.bg_fill_control)
             .child(
                 Icon::new(YeziIcon::Search)
                     .size(px(13.0))
@@ -711,12 +722,7 @@ impl InstalledView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(theme.typography.sm)
-                    .child(
-                        Input::new(&self.search_input)
-                            .appearance(false)
-                            .cleanable(false),
-                    ),
+                    .child(bare_input(&self.search_input, theme)),
             )
             .when(!self.search_query.is_empty(), |this| {
                 this.child(
@@ -764,48 +770,39 @@ impl InstalledView {
             .into_any_element()
     }
 
-    fn render_clear_downloads_button(&self, locale: Locale) -> AnyElement {
+    fn clear_downloads_button(&self, locale: Locale) -> ActionButton {
         let store = self.app_store.clone();
-        Button::new("installed-dl-clear-finished")
-            .secondary()
-            .xsmall()
-            .compact()
-            .when(self.layout.compact_sort, |button| {
-                button.icon(Icon::new(YeziIcon::Trash2).size(px(13.0)))
-            })
-            .when(!self.layout.compact_sort, |button| {
-                button.label(t(locale, "installed.downloads_clear_finished"))
-            })
-            .tooltip(t(locale, "installed.downloads_clear_finished"))
-            .on_click(move |_, _, cx| {
-                store.update(cx, |s, cx| {
-                    s.clear_finished_downloads(cx);
-                });
-            })
-            .into_any_element()
+        ActionButton::new(
+            "installed-dl-clear-finished",
+            t(locale, "installed.downloads_clear_finished"),
+        )
+        .on_click(move |_, _, cx| {
+            store.update(cx, |s, cx| {
+                s.clear_finished_downloads(cx);
+            });
+        })
     }
 
-    fn render_sort_button(&self, locale: Locale, cx: &Context<Self>) -> AnyElement {
+    fn sort_button(&self, locale: Locale, cx: &Context<Self>) -> ActionButton {
         let view_weak = cx.weak_entity();
-        Button::new("installed-sort-btn")
-            .secondary()
-            .xsmall()
-            .compact()
-            .icon(Icon::new(YeziIcon::ArrowUpDown).size(px(13.0)))
-            .when(!self.layout.compact_sort, |button| {
-                button.label(match self.sort_order {
-                    InstalledSortOrder::Recent => t(locale, "installed.sort_recent"),
-                    InstalledSortOrder::Name => t(locale, "installed.sort_name"),
-                })
-            })
-            .tooltip(t(locale, "installed.sort_tooltip"))
+        let current = t(
+            locale,
+            match self.sort_order {
+                InstalledSortOrder::Recent => "installed.sort_recent",
+                InstalledSortOrder::Name => "installed.sort_name",
+            },
+        );
+        ActionButton::icon_only("installed-sort-btn", YeziIcon::ArrowUpDown, current)
+            .tooltip(format!(
+                "{} · {current}",
+                t(locale, "installed.sort_tooltip")
+            ))
             .on_click(move |_, _, cx| {
                 let _ = view_weak.update(cx, |v, cx| {
                     v.sort_order = v.sort_order.toggle();
                     cx.notify();
                 });
             })
-            .into_any_element()
     }
 
     fn render_downloads_body(
@@ -844,46 +841,28 @@ impl InstalledView {
                 .into_any_element();
         }
 
-        let palette = &theme.palette;
-        v_flex()
-            .w_full()
-            .rounded(theme.radii.xl)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_card)
-            .overflow_hidden()
-            .child({
-                let ids = visible_downloads.clone();
-                let store = self.app_store.clone();
-                Viewport::new(
-                    "downloads-rows",
-                    ids.len(),
-                    theme.control(62.),
-                    move |ix, _, window, cx| {
-                        let store_ref = store.read(cx);
-                        let id = &ids[ix];
-                        store_ref.track_task(id, window);
-                        let Some(task) = store_ref.downloads.get(id) else {
-                            return div().into_any_element();
-                        };
-                        let icon = store_ref
-                            .catalog
-                            .merged_by_key(id)
-                            .map(|s| s.core.icon.as_str());
-                        render_download_task_row(
-                            task,
-                            icon,
-                            ix == 0,
-                            ix + 1 == ids.len(),
-                            store.clone(),
-                            locale,
-                            YeziTheme::global(cx),
-                        )
-                    },
-                )
-                .keyed(move |ix| visible_downloads[ix].clone())
-            })
-            .into_any_element()
+        let ids = visible_downloads.clone();
+        let store = self.app_store.clone();
+        Viewport::new(
+            "downloads-rows",
+            ids.len(),
+            theme.control(62.),
+            move |ix, _, window, cx| {
+                let store_ref = store.read(cx);
+                let id = &ids[ix];
+                store_ref.track_task(id, window);
+                let Some(task) = store_ref.downloads.get(id) else {
+                    return div().into_any_element();
+                };
+                let icon = store_ref
+                    .catalog
+                    .merged_by_key(id)
+                    .map(|s| s.core.icon.as_str());
+                render_download_task_row(task, icon, store.clone(), locale, YeziTheme::global(cx))
+            },
+        )
+        .keyed(move |ix| visible_downloads[ix].clone())
+        .into_any_element()
     }
 
     fn render_load_failed_body(&self, err_text: String, locale: Locale) -> AnyElement {
@@ -980,68 +959,55 @@ impl InstalledView {
         let changelog = self.changelog.as_ref().map(|(_, doc)| doc.clone());
         let expanded = self.expanded_changelog_id.clone();
         let keys = rows.clone();
-        let palette = &theme.palette;
         let row_callbacks = self.build_row_callbacks(cx);
         let layout = self.layout;
-        v_flex()
-            .w_full()
-            .rounded(theme.radii.xl)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_card)
-            .overflow_hidden()
-            .child(
-                Viewport::new(
-                    "installed-rows",
-                    rows.visible.len(),
-                    theme.control(62.),
-                    move |ix, _, _, cx| {
-                        let app = &rows.visible[ix];
-                        let key = canonical_lookup_id(&app.app_id);
-                        let rule = rows.rules.get(&key);
-                        let update = rows.updates.get(&key);
-                        let pending_confirm = confirm
+        Viewport::new(
+            "installed-rows",
+            rows.visible.len(),
+            theme.control(53.),
+            move |ix, _, _, cx| {
+                let app = &rows.visible[ix];
+                let key = canonical_lookup_id(&app.app_id);
+                let rule = rows.rules.get(&key);
+                let update = rows.updates.get(&key);
+                let pending_confirm = confirm
+                    .as_ref()
+                    .filter(|(_, id)| id == &app.app_id)
+                    .map(|(k, _)| *k);
+                let s = store.read(cx);
+                let library = &s.library;
+                render_installed_row(
+                    InstalledRowProps {
+                        app,
+                        compact_meta: layout.compact_meta,
+                        catalog: &s.catalog,
+                        rule,
+                        update,
+                        changelog: changelog
                             .as_ref()
-                            .filter(|(_, id)| id == &app.app_id)
-                            .map(|(k, _)| *k);
-                        let s = store.read(cx);
-                        let library = &s.library;
-                        render_installed_row(
-                            InstalledRowProps {
-                                app,
-                                hide_method: layout.hide_method,
-                                compact_meta: layout.compact_meta,
-                                catalog: &s.catalog,
-                                rule,
-                                update,
-                                changelog: changelog
-                                    .as_ref()
-                                    .filter(|_| expanded.as_deref() == Some(&app.app_id)),
-                                is_copied: copied.as_deref() == Some(&app.app_id),
-                                is_updating_row: library.installing_app_ids.contains(&key)
-                                    || s.downloads
-                                        .get(&key)
-                                        .is_some_and(|task| task.status.is_active()),
-                                is_uninstalling: library.uninstalling_app_ids.contains(&key),
-                                is_checking_or_updating_all: library.is_checking_updates
-                                    || library.is_updating_all,
-                                pending_confirm,
-                                active_editor: editor.as_ref(),
-                                is_first: ix == 0,
-                                is_last: ix + 1 == rows.visible.len(),
-                            },
-                            row_callbacks.clone(),
-                            store.clone(),
-                            locale,
-                            YeziTheme::global(cx),
-                            cx,
-                        )
+                            .filter(|_| expanded.as_deref() == Some(&app.app_id)),
+                        is_copied: copied.as_deref() == Some(&app.app_id),
+                        is_updating_row: library.installing_app_ids.contains(&key)
+                            || s.downloads
+                                .get(&key)
+                                .is_some_and(|task| task.status.is_active()),
+                        is_uninstalling: library.uninstalling_app_ids.contains(&key),
+                        is_checking_or_updating_all: library.is_checking_updates
+                            || library.is_updating_all,
+                        pending_confirm,
+                        active_editor: editor.as_ref(),
                     },
+                    row_callbacks.clone(),
+                    store.clone(),
+                    locale,
+                    YeziTheme::global(cx),
+                    cx,
                 )
-                .revision(self.layout_revision)
-                .keyed(move |ix| keys.visible[ix].app_id.clone()),
-            )
-            .into_any_element()
+            },
+        )
+        .revision(self.layout_revision)
+        .keyed(move |ix| keys.visible[ix].app_id.clone())
+        .into_any_element()
     }
 }
 
@@ -1350,9 +1316,7 @@ mod tests {
         };
         draw(&mut vcx);
         assert!(vcx.debug_bounds("installed-acme/review-ide").is_some());
-        assert!(vcx
-            .debug_bounds("installed-version-chip-false-1.5.0")
-            .is_some());
+        assert!(vcx.debug_bounds("installed-version-false-1.5.0").is_some());
         assert!(vcx.debug_bounds("row-log-acme/review-ide").is_none());
 
         let wire: serde_json::Value = serde_json::from_str(include_str!(
@@ -1376,21 +1340,86 @@ mod tests {
             s.handle_core_event(&CoreEvent::UpdateItemFound(stale), cx)
         });
         draw(&mut vcx);
-        assert!(vcx
-            .debug_bounds("installed-version-chip-true-2.0.0")
-            .is_none());
+        assert!(vcx.debug_bounds("installed-version-true-2.0.0").is_none());
         assert!(vcx.debug_bounds("row-log-acme/review-ide").is_none());
         store.update(&mut vcx, |s, cx| {
             s.handle_core_event(&CoreEvent::UpdateItemFound(item), cx)
         });
         draw(&mut vcx);
-        assert!(vcx
-            .debug_bounds("installed-version-chip-false-1.5.0")
-            .is_some());
-        assert!(vcx
-            .debug_bounds("installed-version-chip-true-2.0.0")
-            .is_some());
+        assert!(vcx.debug_bounds("installed-version-false-1.5.0").is_some());
+        assert!(vcx.debug_bounds("installed-version-true-2.0.0").is_some());
         assert!(vcx.debug_bounds("row-log-acme/review-ide").is_some());
+    }
+
+    #[gpui::test]
+    fn hidden_apps_only_show_in_their_tab_and_locked_rows_carry_a_mark(cx: &mut TestAppContext) {
+        let (view, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigate(ViewType::Installed, cx);
+                    s.library.set_installed_apps(
+                        ["plain", "locked", "hidden"]
+                            .map(|name| sample_installed(&format!("acme/{name}"), name))
+                            .to_vec(),
+                    );
+                    s.library.update_rules = [("acme/locked", true), ("acme/hidden", false)]
+                        .map(|(id, is_frozen)| UpdateRule {
+                            app_id: id.into(),
+                            skipped_version: None,
+                            is_frozen,
+                            is_hidden: !is_frozen,
+                            updated_at: 0,
+                        })
+                        .to_vec();
+                    cx.notify();
+                });
+                let view = cx.new(|cx| InstalledView::new(store, window, cx));
+                (view.clone(), Root::new(view, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1100.), px(800.)));
+        for (tab, visible) in [
+            (InstalledFilterTabId::All, ["plain", "locked"].as_slice()),
+            (InstalledFilterTabId::Frozen, &["locked"]),
+            (InstalledFilterTabId::Hidden, &["hidden"]),
+        ] {
+            // 用页面上的标签切换，标签缺失时测试也会失败
+            let selector: &'static str = match tab {
+                InstalledFilterTabId::All => "installed-filter-tab-all",
+                InstalledFilterTabId::Frozen => "installed-filter-tab-frozen",
+                _ => "installed-filter-tab-hidden",
+            };
+            let draw = |vcx: &mut VisualTestContext| {
+                for _ in 0..2 {
+                    vcx.update(|window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                }
+            };
+            draw(&mut vcx);
+            let center = vcx.debug_bounds(selector).unwrap().center();
+            vcx.simulate_click(center, gpui::Modifiers::none());
+            draw(&mut vcx);
+            assert_eq!(view.read_with(&vcx, |v, _| v.active_tab()), tab);
+            for (name, row, mark) in [
+                ("plain", "installed-acme/plain", "row-locked-acme/plain"),
+                ("locked", "installed-acme/locked", "row-locked-acme/locked"),
+                ("hidden", "installed-acme/hidden", "row-locked-acme/hidden"),
+            ] {
+                let shown = visible.contains(&name);
+                assert_eq!(vcx.debug_bounds(row).is_some(), shown, "{selector} {name}");
+                assert_eq!(
+                    vcx.debug_bounds(mark).is_some(),
+                    shown && name == "locked",
+                    "{selector} {name}"
+                );
+            }
+        }
     }
 
     #[gpui::test]
@@ -1497,7 +1526,7 @@ mod tests {
             );
             assert_eq!(
                 vcx.debug_bounds("installed-method-acme/tool").is_some(),
-                width > 760.
+                width > 640.
             );
         }
         store.update(&mut vcx, |s, cx| {

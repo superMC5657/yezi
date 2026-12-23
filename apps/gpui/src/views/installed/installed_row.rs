@@ -1,9 +1,9 @@
-//! 已安装应用行组件（`InstalledRow`）：图标、名称、版本差异/内联编辑器、安装方式标签、路径省略与操作菜单。
+//! 已安装应用行：平时只有图标、名称、版本与动作，安装方式、日期和路径在悬停时出现。
 
 use crate::assets::YeziIcon;
-use crate::components::panel_row::PanelRowCorners as _;
 use crate::components::{
-    status_icon, AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem, StatusTag,
+    status_icon, ActionButton, AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem,
+    APP_ROW_GAP_PX,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, CatalogStore, OpenModal};
@@ -15,13 +15,13 @@ use crate::views::installed::manage_model::{
     split_path_for_display,
 };
 use gpui::{
-    div, prelude::FluentBuilder as _, px, transparent_black, Anchor, AnyElement, App,
-    ClipboardItem, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, Anchor, AnyElement, App, ClipboardItem, Entity,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
 use std::rc::Rc;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::{InstalledApp, UpdateItem, UpdateRule};
@@ -50,7 +50,6 @@ pub struct InstalledRowCallbacks {
 pub struct InstalledRowProps<'a> {
     pub app: &'a InstalledApp,
     pub catalog: &'a CatalogStore,
-    pub hide_method: bool,
     pub compact_meta: bool,
     pub rule: Option<&'a UpdateRule>,
     pub update: Option<&'a UpdateItem>,
@@ -61,40 +60,29 @@ pub struct InstalledRowProps<'a> {
     pub is_checking_or_updating_all: bool,
     pub pending_confirm: Option<ConfirmActionKind>,
     pub active_editor: Option<&'a Entity<InlineVersionEditor>>,
-    pub is_first: bool,
-    pub is_last: bool,
 }
 
-/// `.manage-version-chip`（20px 等宽数字芯片：中性或目标紫色）。
-pub fn render_version_chip(
+/// 版本号文本，`is_target` 为可更新到的版本，用品牌色。
+pub fn render_version(
     text: impl Into<SharedString>,
     is_target: bool,
     theme: &YeziTheme,
 ) -> AnyElement {
     let palette = &theme.palette;
-    let (bg, fg) = if is_target {
-        (palette.brand_subtle, palette.brand_primary)
-    } else {
-        (palette.bg_fill_control, palette.text_secondary)
-    };
     let text = text.into();
-    h_flex()
-        .debug_selector(|| format!("installed-version-chip-{is_target}-{text}"))
+    div()
+        .debug_selector(|| format!("installed-version-{is_target}-{text}"))
         .flex_shrink_0()
-        .h(px(20.0))
-        .max_w(px(132.0))
-        .px(px(6.0))
-        .items_center()
-        .rounded(theme.radii.xs)
-        .bg(bg)
-        .border_1()
-        .border_color(transparent_black())
-        .font_family(theme.mono_font_family.clone())
+        .max_w(px(160.0))
+        .truncate()
         .font_features(crate::components::count_badge::tabular_nums())
         .text_size(theme.typography.xs)
-        .font_weight(FONT_WEIGHT_MEDIUM)
-        .text_color(fg)
-        .child(div().truncate().child(text))
+        .text_color(if is_target {
+            palette.brand_primary
+        } else {
+            palette.text_tertiary
+        })
+        .child(text)
         .into_any_element()
 }
 
@@ -169,50 +157,22 @@ pub fn render_installed_row(
         } else {
             t(locale, "installed.click_to_edit_version").into()
         };
-        let chip_group: SharedString = format!("ver-chip-{}", app.app_id).into();
-        h_flex()
+        div()
             .id(SharedString::from(format!("ver-edit-{}", app.app_id)))
             .debug_selector(|| format!("ver-edit-{}", app.app_id))
-            .group(chip_group.clone())
             .flex_shrink_0()
-            .h(px(20.0))
-            .max_w(px(132.0))
-            .px(px(6.0))
-            .gap(px(4.0))
-            .items_center()
-            .rounded(theme.radii.xs)
-            .bg(palette.bg_fill_control)
-            .border_1()
-            .border_dashed()
-            .border_color(palette.border_default)
-            .font_family(theme.mono_font_family.clone())
-            .font_features(crate::components::count_badge::tabular_nums())
-            .text_size(theme.typography.xs)
-            .font_weight(FONT_WEIGHT_MEDIUM)
-            .text_color(palette.text_secondary)
             .cursor_pointer()
-            .hover(|s| {
-                s.bg(palette.bg_fill_control_hover)
-                    .border_color(palette.border_highlight)
-                    .text_color(palette.text_primary)
-            })
+            .hover(|s| s.underline())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 on_edit(&app_id, &initial_ver, window, cx);
             })
-            .child(div().truncate().child(current_ver_str.to_string()))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .opacity(0.5)
-                    .group_hover(chip_group, |s| s.opacity(0.9))
-                    .child(Icon::new(YeziIcon::Pencil).size(px(10.0))),
-            )
+            .child(render_version(current_ver_str.to_string(), false, theme))
             .into_any_element()
     } else {
-        render_version_chip(current_ver_str.to_string(), false, theme)
+        render_version(current_ver_str.to_string(), false, theme)
     };
 
     let (path_head, path_tail) = split_path_for_display(&app.install_path);
@@ -232,12 +192,109 @@ pub fn render_installed_row(
     let hit_id = SharedString::from(format!("installed-row-hit-{}", app.app_id));
     let row_group: SharedString = format!("installed-row-grp-{}", app.app_id).into();
 
+    let locked_tip: SharedString = t(locale, "installed.locked").into();
+    let lock_mark = is_frozen.then(|| {
+        div()
+            .id(SharedString::from(format!("row-locked-{}", app.app_id)))
+            .debug_selector(|| format!("row-locked-{}", app.app_id))
+            .aria_label(locked_tip.clone())
+            .flex_shrink_0()
+            .text_color(palette.text_tertiary)
+            .tooltip(move |window, cx| Tooltip::new(locked_tip.clone()).build(window, cx))
+            .child(Icon::new(YeziIcon::Lock).size(px(12.0)))
+    });
+    let version = match props.update {
+        Some(update) => h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(4.0))
+            .child(version_node)
+            .child(
+                Icon::new(YeziIcon::ArrowRight)
+                    .size(px(11.0))
+                    .text_color(palette.text_tertiary),
+            )
+            .child(render_version(update.latest_version.clone(), true, theme))
+            .into_any_element(),
+        None => version_node,
+    };
+    let path_chip = (!app.install_path.trim().is_empty()).then(|| {
+        h_flex()
+            .id(SharedString::from(format!("path-copy-{}", app.app_id)))
+            .min_w_0()
+            .items_center()
+            .gap(px(4.0))
+            .cursor_pointer()
+            .when(props.is_copied, |s| s.text_color(palette.status_success))
+            .when(!props.is_copied, |s| {
+                s.hover(|h| h.text_color(palette.text_primary))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
+                on_copy(&copy_id, &copy_path, cx);
+            })
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .when(!path_head.is_empty(), |this| {
+                        this.child(div().min_w_0().truncate().child(path_head.to_string()))
+                    })
+                    .child(div().flex_shrink_0().child(path_tail.to_string())),
+            )
+            .child(
+                Icon::new(if props.is_copied {
+                    YeziIcon::Check
+                } else {
+                    YeziIcon::Copy
+                })
+                .size(px(11.0)),
+            )
+            .when(props.is_copied, |this| {
+                this.child(
+                    div()
+                        .flex_shrink_0()
+                        .child(t(locale, "installed.copied_short").to_string()),
+                )
+            })
+    });
+    // 占位始终存在，出现与消失都不推动布局；刚复制过路径时保持可见，好让结果看得到。
+    let extra = h_flex()
+        .debug_selector(|| format!("installed-extra-{}", app.app_id))
+        .min_w_0()
+        .items_center()
+        .gap(px(12.0))
+        .overflow_hidden()
+        .text_size(theme.typography.xs)
+        .text_color(palette.text_tertiary)
+        .when(!props.is_copied, |line| {
+            line.opacity(0.0)
+                .group_hover(row_group.clone(), |s| s.opacity(1.0))
+        })
+        .when(!props.compact_meta, |line| {
+            line.when(!method_label.is_empty(), |line| {
+                line.child(
+                    div()
+                        .debug_selector(|| format!("installed-method-{}", app.app_id))
+                        .flex_shrink_0()
+                        .child(method_label.to_string()),
+                )
+            })
+            .child(
+                div()
+                    .debug_selector(|| format!("installed-date-{}", app.app_id))
+                    .flex_shrink_0()
+                    .font_features(crate::components::count_badge::tabular_nums())
+                    .child(date_text),
+            )
+        })
+        .children(path_chip);
+
     v_flex()
         .id(row_id)
         .w_full()
-        .when(!props.is_last, |this| {
-            this.border_b_1().border_color(palette.border_subtle)
-        })
+        .pb(px(APP_ROW_GAP_PX))
         .child(
             h_flex()
                 .id(hit_id)
@@ -247,15 +304,11 @@ pub fn render_installed_row(
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
-                .px(px(12.0))
-                .py(px(8.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(theme.radii.xl)
                 .cursor_pointer()
-                .hover(|s| s.bg(palette.bg_card_hover))
-                .panel_row_corners(
-                    theme,
-                    props.is_first,
-                    props.is_last && props.changelog.is_none(),
-                )
+                .hover(|s| s.bg(palette.bg_hover))
                 .on_click(move |_, _, cx| {
                     store_detail.update(cx, |s, cx| {
                         s.open_modal(
@@ -272,13 +325,12 @@ pub fn render_installed_row(
                         .flex_1()
                         .min_w_0()
                         .items_center()
-                        .gap(px(12.0))
+                        .gap(px(10.0))
                         .child(icon_frame)
                         .child(
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(4.0))
                                 .child(
                                     h_flex()
                                         .items_center()
@@ -294,160 +346,23 @@ pub fn render_installed_row(
                                                 .group_hover(row_group, |s| s.underline())
                                                 .child(display_name),
                                         )
-                                        .child(if let Some(upd) = props.update {
-                                            h_flex()
-                                                .flex_shrink_0()
-                                                .items_center()
-                                                .gap(px(4.0))
-                                                .child(version_node)
-                                                .child(
-                                                    Icon::new(YeziIcon::ArrowRight)
-                                                        .size(px(12.0))
-                                                        .text_color(palette.text_tertiary),
-                                                )
-                                                .child(render_version_chip(
-                                                    upd.latest_version.clone(),
-                                                    true,
-                                                    theme,
-                                                ))
-                                                .into_any_element()
-                                        } else {
-                                            version_node
-                                        })
-                                        .when(!props.hide_method && !method_label.is_empty(), |this| {
-                                            this.child(div().debug_selector(|| format!("installed-method-{}", app.app_id)).child(StatusTag::new(method_label)))
-                                        })
-                                        .when(is_frozen, |this| {
-                                            this.child(
-                                                h_flex()
-                                                    .flex_shrink_0()
-                                                    .items_center()
-                                                    .gap(px(4.0))
-                                                    .px(px(6.0))
-                                                    .py(px(2.0))
-                                                    .rounded(theme.radii.xs)
-                                                    .bg(palette.brand_subtle)
-                                                    .border_1()
-                                                    .border_color(transparent_black())
-                                                    .text_size(theme.typography.xs)
-                                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                                    .text_color(palette.brand_primary)
-                                                    .child(
-                                                        Icon::new(YeziIcon::Lock).size(px(10.0)),
-                                                    )
-                                                    .when(!props.compact_meta, |tag| tag.child(t(locale, "installed.locked").to_string())),
-                                            )
-                                        }),
+                                        .children(lock_mark),
                                 )
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(6.0))
-                                        .min_w_0()
-                                        .when(!props.compact_meta, |line| line.child(
-                                            div()
-                                                .debug_selector(|| format!("installed-date-{}", app.app_id))
-                                                .flex_shrink_0()
-                                                .font_features(crate::components::count_badge::tabular_nums())
-                                                .text_size(theme.typography.xs)
-                                                .text_color(palette.text_tertiary)
-                                                .child(date_text),
-                                        ))
-                                        .when(!app.install_path.trim().is_empty(), |this| {
-                                            this.when(!props.compact_meta, |line| line.child(
-                                                div()
-                                                    .text_size(theme.typography.xs)
-                                                    .text_color(palette.text_tertiary)
-                                                    .opacity(0.55)
-                                                    .child("·"),
-                                            ))
-                                            .child(
-                                                h_flex()
-                                                    .id(SharedString::from(format!(
-                                                        "path-copy-{}",
-                                                        app.app_id
-                                                    )))
-                                                    .min_w_0()
-                                                    .max_w(px(560.0))
-                                                    .h(px(20.0))
-                                                    .items_center()
-                                                    .gap(px(4.0))
-                                                    .pl(px(8.0))
-                                                    .pr(px(4.0))
-                                                    .rounded(theme.radii.xs)
-                                                    .font_family(theme.mono_font_family.clone())
-                                                    .text_size(theme.typography.xs)
-                                                    .cursor_pointer()
-                                                    .when(props.is_copied, |s| {
-                                                        s.bg(palette.status_success_bg)
-                                                            .text_color(palette.status_success)
-                                                    })
-                                                    .when(!props.is_copied, |s| {
-                                                        s.text_color(palette.text_tertiary).hover(
-                                                            |h| {
-                                                                h.bg(palette.bg_fill_control)
-                                                                    .text_color(
-                                                                        palette.text_secondary,
-                                                                    )
-                                                            },
-                                                        )
-                                                    })
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        |_, _, cx| cx.stop_propagation(),
-                                                    )
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.stop_propagation();
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                copy_path.clone(),
-                                                            ),
-                                                        );
-                                                        on_copy(&copy_id, &copy_path, cx);
-                                                    })
-                                                    .when(!path_head.is_empty(), |this| {
-                                                        this.child(
-                                                            div()
-                                                                .min_w_0()
-                                                                .truncate()
-                                                                .child(path_head.to_string()),
-                                                        )
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .child(path_tail.to_string()),
-                                                    )
-                                                    .child(
-                                                        Icon::new(if props.is_copied {
-                                                            YeziIcon::Check
-                                                        } else {
-                                                            YeziIcon::Copy
-                                                        })
-                                                        .size(px(11.0)),
-                                                    )
-                                                    .when(props.is_copied, |this| {
-                                                        this.child(
-                                                            div()
-                                                                .flex_shrink_0()
-                                                                .child(
-                                                                    t(
-                                                                        locale,
-                                                                        "installed.copied_short",
-                                                                    )
-                                                                    .to_string(),
-                                                                ),
-                                                        )
-                                                    }),
-                                            )
-                                        }),
+                                        .gap(px(12.0))
+                                        .min_h(theme.control(18.0))
+                                        .overflow_hidden()
+                                        .child(version)
+                                        .child(extra),
                                 ),
                         ),
                 )
                 .child(render_row_actions(
                     &props,
                     &callbacks,
-                    app_store.clone(),
+                    app_store,
                     RowActionFlags {
                         is_frozen,
                         is_hidden,
@@ -457,19 +372,8 @@ pub fn render_installed_row(
                     theme,
                 )),
         )
-        .when(props.changelog.is_some(), |this| {
-            if let (Some(upd), Some(body)) = (props.update, props.changelog) {
-                this.child(render_changelog_drawer(
-                    upd,
-                    body.clone(),
-                    props.is_last,
-                    app_store,
-                    locale,
-                    theme,
-                ))
-            } else {
-                this
-            }
+        .when_some(props.update.zip(props.changelog), |this, (update, body)| {
+            this.child(render_changelog_drawer(update, body.clone(), locale, theme))
         })
         .into_any_element()
 }
@@ -529,25 +433,28 @@ fn render_row_actions(
         state,
         locale,
     );
-    let mut row = h_flex()
+    let more = FlyoutMenu::new(
+        Button::new(SharedString::from(format!("row-more-{}", props.app.app_id)))
+            .ghost()
+            .xsmall()
+            .size(theme.control(28.0))
+            .icon(Icon::new(YeziIcon::MoreHorizontal).size(px(14.0)))
+            .tooltip(t(locale, "installed.more_options_tooltip")),
+    )
+    .anchor(Anchor::TopRight)
+    .min_width(px(210.0))
+    .items(menu_items);
+
+    h_flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(6.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-
-    if props.update.is_some() {
-        row = row.child(render_update_action_buttons(
-            props,
-            callbacks,
-            app_store.clone(),
-            locale,
-            theme,
-        ));
-    } else {
-        row = row.child(render_launch_button(props.app, app_store, locale));
-    }
-
-    row.child(render_more_menu_button(props.app, menu_items, locale))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .map(|row| match props.update {
+            Some(_) => row.children(render_update_buttons(props, callbacks, app_store, locale)),
+            None => row.child(render_launch_button(props.app, app_store, locale)),
+        })
+        .child(more)
         .into_any_element()
 }
 
@@ -742,53 +649,49 @@ fn build_row_menu_items(
         let id = app.app_id.clone();
         let next_frozen = !is_frozen;
         let store = app_store.clone();
-        let mut item = FlyoutMenuItem::action(
-            if is_frozen {
-                t(locale, "installed.unlock_version")
+        menu_items.push(
+            FlyoutMenuItem::action(
+                if is_frozen {
+                    t(locale, "installed.unlock_version")
+                } else {
+                    t(locale, "installed.lock_version")
+                },
+                move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.set_app_frozen(&id, next_frozen, false, cx);
+                    });
+                },
+            )
+            .icon(if is_frozen {
+                YeziIcon::Unlock
             } else {
-                t(locale, "installed.lock_version")
-            },
-            move |_, _, cx| {
-                store.update(cx, |s, cx| {
-                    s.set_app_frozen(&id, next_frozen, false, cx);
-                });
-            },
-        )
-        .icon(if is_frozen {
-            YeziIcon::Unlock
-        } else {
-            YeziIcon::Lock
-        });
-        if is_frozen {
-            item = item.badge(t(locale, "installed.locked"));
-        }
-        menu_items.push(item);
+                YeziIcon::Lock
+            }),
+        );
     }
     {
         let id = app.app_id.clone();
         let next_hidden = !is_hidden;
         let store = app_store.clone();
-        let mut item = FlyoutMenuItem::action(
-            if is_hidden {
-                t(locale, "installed.unhide_app")
+        menu_items.push(
+            FlyoutMenuItem::action(
+                if is_hidden {
+                    t(locale, "installed.unhide_app")
+                } else {
+                    t(locale, "installed.hide_app")
+                },
+                move |_, _, cx| {
+                    store.update(cx, |s, cx| {
+                        s.set_app_hidden(&id, next_hidden, false, cx);
+                    });
+                },
+            )
+            .icon(if is_hidden {
+                YeziIcon::Eye
             } else {
-                t(locale, "installed.hide_app")
-            },
-            move |_, _, cx| {
-                store.update(cx, |s, cx| {
-                    s.set_app_hidden(&id, next_hidden, false, cx);
-                });
-            },
-        )
-        .icon(if is_hidden {
-            YeziIcon::Eye
-        } else {
-            YeziIcon::EyeOff
-        });
-        if is_hidden {
-            item = item.badge(t(locale, "installed.hidden"));
-        }
-        menu_items.push(item);
+                YeziIcon::EyeOff
+            }),
+        );
     }
 
     menu_items.push(FlyoutMenuItem::separator());
@@ -820,122 +723,82 @@ fn build_row_menu_items(
     menu_items
 }
 
-fn render_update_action_buttons(
+/// 有更新的行：日志开关与「更新」。
+fn render_update_buttons(
     props: &InstalledRowProps<'_>,
     callbacks: &InstalledRowCallbacks,
     app_store: Entity<AppStore>,
     locale: Locale,
-    theme: &YeziTheme,
-) -> AnyElement {
-    let palette = &theme.palette;
-    let app = props.app;
-    let upd_id = app.app_id.clone();
-    let log_id = app.app_id.clone();
-    let on_log = Rc::clone(&callbacks.on_toggle_changelog);
+) -> [ActionButton; 2] {
+    let app_id = &props.app.app_id;
     let log_open = props.changelog.is_some();
-    let log_tip: SharedString = if log_open {
-        t(locale, "installed.collapse_changelog").into()
-    } else {
-        t(locale, "installed.view_changelog").into()
-    };
-
-    h_flex()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            div()
-                .id(SharedString::from(format!("row-log-{}", app.app_id)))
-                .debug_selector(|| format!("row-log-{}", app.app_id))
-                .w(theme.space(28.0))
-                .h(theme.space(28.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme.radii.sm)
-                .cursor_pointer()
-                .when(log_open, |s| {
-                    s.bg(palette.bg_hover).text_color(palette.text_primary)
-                })
-                .when(!log_open, |s| {
-                    s.text_color(palette.text_secondary)
-                        .hover(|h| h.bg(palette.bg_hover).text_color(palette.text_primary))
-                })
-                .tooltip(move |window, cx| Tooltip::new(log_tip.clone()).build(window, cx))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    on_log(&log_id, cx);
-                })
-                .child(Icon::new(YeziIcon::FileText).size(px(14.0))),
-        )
-        .child(
-            Button::new(SharedString::from(format!("row-upd-{}", app.app_id)))
-                .debug_selector(|| format!("row-upd-{}", app.app_id))
-                .secondary()
-                .xsmall()
-                .compact()
-                .disabled(props.is_updating_row || props.is_checking_or_updating_all)
-                .icon(
-                    Icon::new(if props.is_updating_row {
-                        YeziIcon::RotateCcw
-                    } else {
-                        YeziIcon::Download
-                    })
-                    .size(px(13.0)),
-                )
-                .label(if props.is_updating_row {
-                    t(locale, "installed.updating")
+    let log = {
+        let id = app_id.clone();
+        let on_log = Rc::clone(&callbacks.on_toggle_changelog);
+        ActionButton::icon_only(
+            SharedString::from(format!("row-log-{app_id}")),
+            YeziIcon::FileText,
+            t(
+                locale,
+                if log_open {
+                    "installed.collapse_changelog"
                 } else {
-                    t(locale, "installed.update_now")
-                })
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    app_store.update(cx, |s, cx| {
-                        s.apply_update(&upd_id, cx);
-                    });
-                }),
+                    "installed.view_changelog"
+                },
+            ),
         )
-        .into_any_element()
+        .toggled(log_open)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            on_log(&id, cx);
+        })
+    };
+    let update = {
+        let id = app_id.clone();
+        let button = ActionButton::new(
+            SharedString::from(format!("row-upd-{app_id}")),
+            t(
+                locale,
+                if props.is_updating_row {
+                    "installed.updating"
+                } else {
+                    "installed.update_now"
+                },
+            ),
+        );
+        if props.is_updating_row {
+            button.icon(YeziIcon::LoaderCircle)
+        } else {
+            button
+        }
+        .disabled(props.is_updating_row || props.is_checking_or_updating_all)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            app_store.update(cx, |s, cx| {
+                s.apply_update(&id, cx);
+            });
+        })
+    };
+    [log, update]
 }
 
 fn render_launch_button(
     app: &InstalledApp,
     app_store: Entity<AppStore>,
     locale: Locale,
-) -> AnyElement {
-    let launch_id = app.app_id.clone();
-    Button::new(SharedString::from(format!("row-launch-{}", app.app_id)))
-        .secondary()
-        .xsmall()
-        .compact()
-        .icon(Icon::new(YeziIcon::Play).size(px(13.0)))
-        .label(t(locale, "installed.launch"))
-        .tooltip(t(locale, "installed.launch_tooltip"))
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            app_store.update(cx, |s, cx| {
-                s.launch_app(&launch_id, cx);
-            });
-        })
-        .into_any_element()
-}
-
-fn render_more_menu_button(
-    app: &InstalledApp,
-    menu_items: Vec<FlyoutMenuItem>,
-    locale: Locale,
-) -> AnyElement {
-    FlyoutMenu::new(
-        Button::new(SharedString::from(format!("row-more-{}", app.app_id)))
-            .ghost()
-            .xsmall()
-            .compact()
-            .icon(Icon::new(YeziIcon::MoreHorizontal).size(px(14.0)))
-            .tooltip(t(locale, "installed.more_options_tooltip")),
+) -> ActionButton {
+    let id = app.app_id.clone();
+    ActionButton::icon_only(
+        SharedString::from(format!("row-launch-{}", app.app_id)),
+        YeziIcon::Play,
+        t(locale, "installed.launch"),
     )
-    .anchor(Anchor::TopRight)
-    .min_width(px(210.0))
-    .items(menu_items)
-    .into_any_element()
+    .on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        app_store.update(cx, |s, cx| {
+            s.launch_app(&id, cx);
+        });
+    })
 }
 
 #[cfg(test)]

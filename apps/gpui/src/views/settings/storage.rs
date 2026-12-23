@@ -3,13 +3,12 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{FeedbackState, InlineNotice, StatusTag};
+use crate::components::{ActionButton, FeedbackState, InlineNotice, StatusTag};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme};
 use crate::views::settings::rows::{
-    settings_actions, settings_note, settings_notice, settings_section, SettingsButton,
-    SettingsField, SettingsRow,
+    settings_actions, settings_note, settings_notice, settings_section, SettingsField, SettingsRow,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, AppContext as _, AsyncApp, Context, Entity,
@@ -335,14 +334,10 @@ impl Render for StorageSection {
             let label = t(locale, label_key);
             SettingsRow::new(label).control(
                 SettingsField::new(input, label).action(
-                    SettingsButton::icon_only(
-                        button_id,
-                        YeziIcon::FolderOpen,
-                        t(locale, picker_key),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pick_setting_dir(setting_key, window, cx);
-                    })),
+                    ActionButton::icon_only(button_id, YeziIcon::FolderOpen, t(locale, picker_key))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick_setting_dir(setting_key, window, cx);
+                        })),
                 ),
             )
         };
@@ -367,7 +362,7 @@ impl Render for StorageSection {
                     row.child(StatusTag::new(t(locale, "custom_scan_dirs.missing")).bordered(true))
                 })
                 .child(
-                    SettingsButton::icon_only(
+                    ActionButton::icon_only(
                         ("scan-dir-del", ix),
                         YeziIcon::Trash2,
                         t(locale, "custom_scan_dirs.remove"),
@@ -379,7 +374,7 @@ impl Render for StorageSection {
         let scan_row = SettingsRow::new(t(locale, "settings.custom_scan_dirs"))
             .count(self.scan_dirs.len())
             .icon_button(
-                SettingsButton::icon_only(
+                ActionButton::icon_only(
                     "settings-add-scan-dir",
                     YeziIcon::FolderPlus,
                     t(locale, "custom_scan_dirs.add"),
@@ -388,7 +383,7 @@ impl Render for StorageSection {
                 .on_click(cx.listener(|this, _, _, cx| this.pick_add_scan_dir(cx))),
             )
             .icon_button(
-                SettingsButton::disclosure(
+                ActionButton::disclosure(
                     "settings-toggle-scan-dirs",
                     self.show_custom_dirs,
                     locale,

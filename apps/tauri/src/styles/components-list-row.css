@@ -1,7 +1,6 @@
 /* components-list-row.css · 列表行 */
 /* 行密度取 --list-row-* 变量，行距 2px；GPUI 端的对应值在 components/app_card.rs（CompactRow、APP_ROW_GAP_PX）。 */
-.fluent-list-container,
-.installed-list-container {
+.fluent-list-container {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -11,7 +10,6 @@
 }
 
 .fluent-list-row,
-.installed-list-row,
 .app-card.fluent-list-row {
   background: transparent;
   border: 1px solid transparent;
@@ -33,7 +31,6 @@
 }
 
 .fluent-list-row:hover,
-.installed-list-row:hover,
 .app-card.fluent-list-row:hover {
   background: var(--bg-acrylic-hover);
 }
@@ -86,7 +83,7 @@
   width: 100%;
 }
 .virtual-feed[data-windowed] .virtual-feed-row > .app-card:not(.launchpad-card):not(.category-bento-card),
-.manage-view .virtual-feed[data-windowed] .virtual-feed-row > .installed-list-row {
+.manage-view .virtual-feed[data-windowed] .virtual-feed-row > .manage-row {
   content-visibility: visible;
   contain: none;
 }
