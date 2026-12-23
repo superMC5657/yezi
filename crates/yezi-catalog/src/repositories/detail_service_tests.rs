@@ -484,6 +484,159 @@ async fn platforms_lite_github_fresh_404_and_offline_states() {
 }
 
 #[tokio::test]
+async fn rest_empty_release_clears_old_platforms_even_at_the_same_tag() {
+    let state = test_state();
+    let id = "acme/tool";
+    state
+        .db()
+        .unwrap()
+        .upsert_repo_cards_batch(&[card(id, &["windows"], false)])
+        .unwrap();
+    state
+        .db()
+        .unwrap()
+        .save_app_detail(id, &detail(id, "acme", "tool"))
+        .unwrap();
+    let srv =
+        serve(|_| Reply::ok(r#"{"tag_name":"v1.0.0","assets":[]}"#).header("etag", "new")).await;
+    for force in [true, false] {
+        let row = resolve_platforms_lite(&state, github(&srv.base), id, force)
+            .await
+            .unwrap();
+        assert!(row.platforms.is_empty());
+        assert_ne!(row.is_stale, Some(true));
+    }
+    assert_eq!(srv.hits(), 1);
+    let db = state.db().unwrap();
+    assert!(
+        db.get_repo_card_platform_state(id)
+            .unwrap()
+            .unwrap()
+            .confirmed_other
+    );
+    assert_eq!(
+        db.get_app_detail(id, None).unwrap().unwrap().cached_at,
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn late_platform_404_cannot_clear_manual_refresh() {
+    for with_etag in [true, false] {
+        let state = test_state();
+        let id = "acme/tool";
+        let url = crate::github::github_latest_release_endpoint("acme", "tool");
+        state
+            .db()
+            .unwrap()
+            .upsert_repo_cards_batch(&[card(id, &[], false)])
+            .unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let done = Arc::new(tokio::sync::Notify::new());
+        let slow = crate::test_support::serve_concurrent({
+            let started = started.clone();
+            let done = done.clone();
+            move |_| {
+                let started = started.clone();
+                let done = done.clone();
+                async move {
+                    started.notify_one();
+                    done.notified().await;
+                    Reply::status("404 Not Found")
+                }
+            }
+        })
+        .await;
+        let fresh = serve(move |_| {
+            let reply = Reply::ok(release_json("v2", "tool.exe"));
+            if with_etag {
+                reply.header("etag", "v2")
+            } else {
+                reply
+            }
+        })
+        .await;
+        let mut pending = Box::pin(resolve_platforms_lite(
+            &state,
+            github(&slow.base),
+            id,
+            false,
+        ));
+        tokio::select! {
+            result = &mut pending => panic!("expected pending REST probe, got {result:?}"),
+            _ = started.notified() => {}
+        }
+        let result = Box::pin(resolve_platforms_lite(
+            &state,
+            github(&fresh.base),
+            id,
+            true,
+        ))
+        .await
+        .unwrap();
+        assert_eq!(result.platforms, ["windows"]);
+        done.notify_one();
+        let late = pending.await;
+        let current = Box::pin(resolve_platforms_lite(
+            &state,
+            github(&fresh.base),
+            id,
+            false,
+        ))
+        .await
+        .unwrap();
+        assert!(current.from_cache);
+        assert_eq!(current.platforms, ["windows"]);
+        assert_eq!(fresh.hits(), 1);
+        let db = state.db().unwrap();
+        let saved = db.get_repo_card_platform_state(id).unwrap().unwrap();
+        assert_eq!(saved.latest_version, "v2");
+        assert!(!saved.confirmed_other);
+        assert_eq!(
+            db.get_etag(&url).unwrap().as_deref(),
+            with_etag.then_some("v2")
+        );
+        assert!(late.unwrap_err().to_string().contains(RELEASE_CACHE_MOVED));
+    }
+}
+
+#[tokio::test]
+async fn late_platform_304_cannot_overwrite_new_release() {
+    let state = Arc::new(test_state());
+    let id = "acme/tool";
+    let url = crate::github::github_latest_release_endpoint("acme", "tool");
+    state
+        .db()
+        .unwrap()
+        .save_etag(&url, "v1", &release_json("v1", "tool.dmg"), 1)
+        .unwrap();
+    let writer = state.clone();
+    let srv = serve(move |request| {
+        assert!(request.to_ascii_lowercase().contains("if-none-match: v1"));
+        let db = writer.db().unwrap();
+        db.save_etag(&url, "v2", &release_json("v2", "tool.AppImage"), 2)
+            .unwrap();
+        db.patch_repo_card_platforms(id, "acme", "tool", &["linux".into()], Some("v2"), false)
+            .unwrap();
+        Reply::status("304 Not Modified")
+    })
+    .await;
+    let result = resolve_platforms_lite(state.as_ref(), github(&srv.base), id, true).await;
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains(RELEASE_CACHE_MOVED));
+    let current = state
+        .db()
+        .unwrap()
+        .get_repo_card_platform_state(id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.platforms, ["linux"]);
+    assert_eq!(current.latest_version, "v2");
+}
+
+#[tokio::test]
 async fn platforms_lite_github_304_restores_payload_and_touches_detail() {
     let state = test_state();
     {

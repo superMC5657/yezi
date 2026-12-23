@@ -197,6 +197,10 @@ impl RepoEnrichCache {
         }
     }
 
+    pub(super) fn cached_card_mut(&mut self, key: &str) -> Option<&mut AppSummary> {
+        self.cards.get_mut(key).map(|card| &mut card.summary)
+    }
+
     pub fn peek_card(&self, key: &str) -> Option<&AppSummary> {
         let norm = canonical_lookup_id(key);
         if norm.is_empty() {

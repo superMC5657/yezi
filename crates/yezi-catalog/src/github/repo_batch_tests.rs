@@ -597,6 +597,34 @@ async fn list_cursor_never_crosses_credentials_and_cold_resume_skips_nodes() {
 }
 
 #[tokio::test]
+async fn rest_cooldown_is_shared_after_dequeue_and_keeps_cached_rows_stale() {
+    let srv = serve_concurrent(|_| async {
+        Reply::status("429 Too Many Requests").header("Retry-After", "60")
+    })
+    .await;
+    let svc = CatalogService::new_empty();
+    let _busy = svc
+        .context
+        .repo_slots
+        .acquire_many((REPO_CONCURRENCY - 1) as u32)
+        .await
+        .unwrap();
+    let cached = |name| RepoFetchRequest {
+        cached_payload: Some(rest_body(name).to_string()),
+        ..cold(name)
+    };
+    let (first, second) = tokio::join!(
+        svc.fetch_online_repos(None, BUDGET, vec![cached("one")], Some(&srv.base)),
+        svc.fetch_online_repos(None, BUDGET, vec![cached("two")], Some(&srv.base)),
+    );
+    assert_eq!(srv.hits(), 1);
+    assert!(first
+        .iter()
+        .chain(&second)
+        .all(|row| row.as_ref().unwrap().is_stale));
+}
+
+#[tokio::test]
 async fn waiting_for_a_shared_slot_observes_a_late_rate_limit() {
     let srv = serve_concurrent(|_| async { Reply::status("429 Too Many Requests") }).await;
     let svc = CatalogService::new_empty();

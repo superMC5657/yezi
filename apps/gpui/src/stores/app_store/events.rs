@@ -44,7 +44,7 @@ impl AppStore {
         self.handle_pumped_event(event, false, cx);
     }
 
-    pub(super) fn handle_pumped_event(
+    pub(crate) fn handle_pumped_event(
         &mut self,
         event: &CoreEvent,
         covered: bool,
@@ -100,6 +100,7 @@ impl AppStore {
             }
             // Recovery has already applied (or deliberately omitted) the identity.
             CoreEvent::OAuthExpired if covered => {
+                self.platform_filter.clear_failed_platforms();
                 self.platform_filter.advance_backfill_seq();
                 self.oauth_load_seq = self.oauth_load_seq.wrapping_add(1);
                 // The identity snapshot is authoritative. Still evict private data if
@@ -108,8 +109,10 @@ impl AppStore {
                 self.starred_session.note_login(self.library.active_login());
                 self.repository_stars.reset();
                 self.clear_private_search_cache(cx);
+                cx.emit(AppEvent::OAuthChanged);
             }
             CoreEvent::OAuthExpired => {
+                self.platform_filter.clear_failed_platforms();
                 self.platform_filter.advance_backfill_seq();
                 changes.structural = true;
                 self.library.oauth_user = None;
@@ -241,6 +244,7 @@ impl AppStore {
                 self.reload_after_data_import(cx);
             }
             AppEvent::OAuthChanged => {
+                self.platform_filter.clear_failed_platforms();
                 self.platform_filter.advance_backfill_seq();
                 self.repository_stars.reset();
                 if self.library.oauth_user.is_none() {

@@ -382,6 +382,10 @@ impl StarredSessionStore {
         self.network_synced_keys.contains(key)
     }
 
+    pub(super) fn cached_card_mut(&mut self, key: &str) -> Option<&mut AppSummary> {
+        self.cards.get_mut(key)
+    }
+
     pub fn patch_icon(&mut self, app_id: &str, path: &str) {
         let key = canonical_lookup_id(app_id);
         if let Some(card) = self.cards.get_mut(&key) {

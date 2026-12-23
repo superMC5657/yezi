@@ -145,7 +145,7 @@ pub(crate) fn decide_shallow_release(
                         touch: false,
                         cache_to_save: None,
                         row_platforms: None,
-                        stale: None,
+                        stale: Some(true),
                     });
                 }
             }
@@ -490,7 +490,7 @@ mod tests {
             assert!(!rel.remote_confirmed());
             assert!(!rel.touch);
             assert!(rel.cache_to_save.is_none());
-            assert!(rel.stale.is_none());
+            assert_eq!(rel.stale, Some(true));
             // 行穿透：失败时 stale 恒 Some(true)，永不 touch。
             let rel = decide_shallow_release(&outcome, None, Some(&row), Some("v9.9.9")).unwrap();
             assert_eq!(rel.source, ShallowSource::StaleRow);

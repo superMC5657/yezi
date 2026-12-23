@@ -20,7 +20,7 @@ use crate::github::release_fetch::{
 };
 use crate::github::CatalogService;
 use crate::log_support::HttpDiag;
-use crate::models::{AppCore, AppDetail, PlatformsLiteResult};
+use crate::models::{AppCore, AppDetail, PlatformOutcome, PlatformsLiteResult};
 use crate::repositories::{DetailRepository, EtagWrite};
 use crate::{CatalogHost, RequestCredential};
 use std::collections::HashMap;
@@ -983,11 +983,11 @@ fn write_if_current<T>(
     state: &dyn CatalogHost,
     db: &crate::db::Database,
     version: CatalogVersion,
-    apply: impl FnOnce() -> rusqlite::Result<T>,
+    apply: impl FnOnce() -> crate::AppResult<T>,
 ) -> Result<T, String> {
     check_catalog_generation(state, version)?;
     let result = db
-        .with_immediate_transaction(|| {
+        .with_immediate_app_transaction(|| {
             if db.catalog_projection_revision()? != version.revision {
                 return Ok(None);
             }
@@ -1208,6 +1208,7 @@ fn persist_github_detail(
 
 /// 一次 `releases/latest` ETag 条件请求的完整上下文。
 struct GithubReleaseProbe {
+    platform_before: Option<crate::db::RepoCardPlatformState>,
     cached_etag: Option<String>,
     auth: RequestCredential,
     endpoint: String,
@@ -1227,7 +1228,7 @@ impl GithubReleaseProbe {
         db: &crate::db::Database,
         id: &str,
         rel: &mut ShallowRelease,
-    ) -> rusqlite::Result<Option<(String, String)>> {
+    ) -> crate::AppResult<Option<(String, String)>> {
         if !rel.remote_confirmed() {
             return Ok(None);
         }
@@ -1240,10 +1241,10 @@ impl GithubReleaseProbe {
                 .as_deref()
                 .zip(self.cached_payload.as_deref())
             else {
-                return Ok(None);
+                return Err(RELEASE_CACHE_MOVED.into());
             };
             if !db.touch_etag_if_matches(&self.endpoint, etag, payload, now)? {
-                return Ok(None);
+                return Err(RELEASE_CACHE_MOVED.into());
             }
         } else if local && write.is_none() {
             write = self
@@ -1314,12 +1315,25 @@ async fn probe_github_release(
 ) -> Result<GithubReleaseProbe, String> {
     let coords = state.catalog().get_repo_coordinates(clean_id)?;
     let endpoint = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
-    let (cached_etag, cached_payload) = state
-        .db()?
-        .get_etag_and_payload(&endpoint)
-        .ok()
-        .flatten()
-        .map_or((None, None), |(e, p)| (Some(e), Some(p)));
+    let (cached_etag, cached_payload, platform_before) = {
+        let db = state.db()?;
+        let (etag, payload) = db.get_etag_and_payload(&endpoint).ok().flatten().map_or(
+            (None, None),
+            |(etag, payload)| {
+                // 只有可还原发布的实体才能接受 304，否则本次直接取完整响应。
+                (extract_release_tag(&payload).map(|_| etag), Some(payload))
+            },
+        );
+        // 仅无可用发布正文的普通平台探测能用 404 确认撤版。
+        let platform = if batch.is_some_and(|b| !b.probes.contains_key(clean_id)) && etag.is_none()
+        {
+            db.get_repo_card_platform_state(clean_id)
+                .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
+        (etag, payload, platform)
+    };
     let auth = match batch {
         Some(batch) => {
             batch.auth.check_current(state)?;
@@ -1349,6 +1363,7 @@ async fn probe_github_release(
             .and_then(|db| db.get_app_detail(clean_id, None).ok().flatten()),
     };
     Ok(GithubReleaseProbe {
+        platform_before,
         auth,
         cached_etag,
         endpoint,
@@ -1369,7 +1384,14 @@ pub async fn resolve_platforms_lite(
     clean_id: &str,
     force_refresh: bool,
 ) -> crate::AppResult<PlatformsLiteResult> {
-    resolve_platforms_lite_inner(state, sources, clean_id, force_refresh, None).await
+    let batch = PlatformBatch::new(state, RequestCredential::github(state)?);
+    batch
+        .auth
+        .scope(
+            state.signals(),
+            batch.resolve(state, sources, clean_id, force_refresh),
+        )
+        .await
 }
 
 /// 仅合并同一来源、会话、目录版本和读取策略下的 GitHub 批次。
@@ -1401,13 +1423,13 @@ pub struct PlatformBatch {
 }
 
 impl PlatformBatch {
-    fn failed(&self, state: &dyn CatalogHost, id: &str) -> bool {
-        let failures = state
-            .catalog_ctx()
-            .platform_failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        failures.0.as_ref() == Some(&self.auth.key()) && failures.1.contains(id)
+    fn new(state: &dyn CatalogHost, auth: RequestCredential) -> Self {
+        Self {
+            stop: BatchStop::new(state.catalog_ctx(), auth.key()),
+            auth,
+            settled: HashMap::new(),
+            probes: HashMap::new(),
+        }
     }
 
     pub async fn resolve(
@@ -1417,45 +1439,34 @@ impl PlatformBatch {
         id: &str,
         force: bool,
     ) -> crate::AppResult<PlatformsLiteResult> {
-        let result = match self.settled.get(id) {
-            Some(result) => result.clone(),
-            None => resolve_platforms_lite_inner(state, sources, id, force, Some(self)).await,
-        };
+        let failures = &state.catalog_ctx().platform_failures;
         let key = self.auth.key();
-        let mut failures = state
-            .catalog_ctx()
-            .platform_failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if key.is_current() {
-            if failures.0.as_ref() != Some(&key) {
-                *failures = (Some(key), Default::default());
-            }
-            if result.as_ref().is_ok_and(|r| r.is_stale != Some(true)) {
-                failures.1.remove(id);
-            } else {
-                failures.1.insert(id.to_owned());
-            }
-        }
+        let result = if let Some(result) = self.settled.get(id) {
+            result.clone()
+        } else if let Some(local) = local_platforms(state, id, force) {
+            Ok(local)
+        } else if !failures.allows(&key, id, force) {
+            return Err("平台查询失败，请手动刷新".into());
+        } else {
+            remote_platforms(state, sources, id, self).await
+        };
+        failures.record(key, id, PlatformOutcome::classify(result.as_ref().ok()));
         result
     }
 }
 
-async fn resolve_platforms_lite_inner(
+fn local_platforms(
     state: &dyn CatalogHost,
-    sources: DetailSources<'_>,
     clean_id: &str,
     force_refresh: bool,
-    batch: Option<&PlatformBatch>,
-) -> crate::AppResult<PlatformsLiteResult> {
-    let start = std::time::Instant::now();
+) -> Option<PlatformsLiteResult> {
     if let Some(clean_plats) = state
         .catalog()
         .get_catalog_item(clean_id)
         .and_then(|i| crate::github::detail_assets::clean_catalog_platforms(&i.platforms))
     {
         Scene::Platforms.record(Sample::Local);
-        return Ok(lite_result(clean_id, clean_plats, true, None));
+        return Some(lite_result(clean_id, clean_plats, true, None));
     }
     if Resource::Platforms.mode(force_refresh).use_local() {
         if let Some(lite) = platforms_lite_from_cache(state, clean_id) {
@@ -1464,16 +1475,23 @@ async fn resolve_platforms_lite_inner(
             } else {
                 Sample::Local
             });
-            return Ok(lite);
+            return Some(lite);
         }
     }
-    if !force_refresh && batch.is_some_and(|b| b.failed(state, clean_id)) {
-        return Err("平台查询失败，请手动刷新".into());
-    }
+    None
+}
+
+async fn remote_platforms(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+    batch: &PlatformBatch,
+) -> crate::AppResult<PlatformsLiteResult> {
+    let start = std::time::Instant::now();
     if let Some(coord) = non_github_coord(clean_id) {
         return platforms_lite_from_forge(state, sources, clean_id, coord, start).await;
     }
-    if batch.is_some_and(|b| b.stop.stopped()) {
+    if batch.stop.stopped() {
         return Err("GitHub 授权失效或请求已限流，暂停本批平台补查".into());
     }
     let result = Scene::Platforms
@@ -1496,19 +1514,20 @@ pub async fn resolve_platforms_lite_batch(
     auth: RequestCredential,
 ) -> crate::AppResult<PlatformBatch> {
     auth.check_current(state)?;
-    let mut settled = PlatformBatch {
-        auth,
-        stop: BatchStop::default(),
-        settled: HashMap::new(),
-        probes: HashMap::new(),
-    };
+    let mut settled = PlatformBatch::new(state, auth);
     let auth = &settled.auth;
     let Some(token) = auth.token() else {
         return Ok(settled);
     };
+    let key = auth.key();
     let targets: Vec<_> = clean_ids
         .iter()
-        .filter(|id| force_refresh || !settled.failed(state, id))
+        .filter(|id| {
+            state
+                .catalog_ctx()
+                .platform_failures
+                .allows(&key, id, force_refresh)
+        })
         .filter(|id| non_github_coord(id).is_none() && !state.catalog().is_cataloged(id))
         .filter(|id| {
             !Resource::Platforms.mode(force_refresh).use_local()
@@ -1749,10 +1768,10 @@ async fn platforms_lite_from_github(
     sources: DetailSources<'_>,
     clean_id: &str,
     start: std::time::Instant,
-    batch: Option<&PlatformBatch>,
+    batch: &PlatformBatch,
 ) -> crate::AppResult<PlatformsLiteResult> {
     let version = state.catalog().projection_version();
-    let visibility = batch.and_then(|b| b.probes.get(clean_id));
+    let visibility = batch.probes.get(clean_id);
     if visibility.is_some() {
         Scene::Platforms.record(Sample::Probe);
     }
@@ -1761,7 +1780,7 @@ async fn platforms_lite_from_github(
         Some(crate::github::repo_batch::ProbeVisibility::PrivateOrUnknown)
     );
     let ctx = "op=platforms-lite";
-    let probe = match probe_github_release(state, sources, clean_id, ctx, batch).await {
+    let probe = match probe_github_release(state, sources, clean_id, ctx, Some(batch)).await {
         Ok(p) => p,
         Err(e) => {
             if let Ok(db) = state.db() {
@@ -1798,30 +1817,40 @@ async fn platforms_lite_from_github(
                 &rel,
                 probe.stale_row.as_ref(),
             );
-            let stale = rel.stale;
+            // 旧正文与详情仅供展示，不能确认平台或清除本次会话的失败记录。
+            if !rel.remote_confirmed() {
+                probe.auth.check_current(state)?;
+                warn_platforms_lite_stale("stale", "cache:stale", Some(&probe), start);
+                return Ok(lite_result(clean_id, platforms, true, Some(true)));
+            }
             let from_cache = rel.source != ShallowSource::Fresh;
             if let Ok(db) = state.db() {
                 probe.auth.check(state, &db)?;
                 let mut release = None;
                 let projection = write_if_current(state, &db, version, || {
                     release = probe.stage_release(state, &db, clean_id, &mut rel)?;
-                    if stale != Some(true) {
-                        let tag = probe.release_text().and_then(extract_release_tag);
-                        let projection = write_back_lite_platforms(
-                            state,
-                            &db,
+                    let tag = probe.release_text().and_then(extract_release_tag);
+                    if !state.catalog().is_cataloged(clean_id) {
+                        db.reconcile_repo_release_in_tx(
                             clean_id,
-                            &probe.owner,
-                            &probe.repo,
-                            &platforms,
                             tag.as_deref(),
+                            &platforms,
+                            platforms.is_empty(),
                         )?;
-                        if private {
-                            db.mark_repo_card_private(clean_id)?;
-                        }
-                        return Ok(projection);
                     }
-                    Ok(None)
+                    let projection = write_back_lite_platforms(
+                        state,
+                        &db,
+                        clean_id,
+                        &probe.owner,
+                        &probe.repo,
+                        &platforms,
+                        tag.as_deref(),
+                    )?;
+                    if private {
+                        db.mark_repo_card_private(clean_id)?;
+                    }
+                    Ok(projection)
                 })?;
                 let changed = release.is_some_and(|(tag, date)| {
                     state.catalog().apply_local_release(clean_id, tag, date)
@@ -1833,10 +1862,7 @@ async fn platforms_lite_from_github(
                     state.signals().notify_catalog_synced();
                 }
             }
-            if stale == Some(true) {
-                warn_platforms_lite_stale("stale", "cache:stale", Some(&probe), start);
-            }
-            Ok(lite_result(clean_id, platforms, from_cache, stale))
+            Ok(lite_result(clean_id, platforms, from_cache, rel.stale))
         }
         Err(ShallowError::Parse(e)) => {
             fail("parse_error");
@@ -1851,13 +1877,20 @@ async fn platforms_lite_from_github(
             Err("304 响应但本地未找到缓存数据".into())
         }
         Err(ShallowError::Miss(ShallowMiss::OfflineWithoutCache)) => {
-            // 已知存在的仓库在 `releases/latest` 返回确定性 404 = 零发布，确认 Other。
-            if probe.diag.status == Some(404) {
+            // GraphQL 补查可能源于无权访问或已存在但资产不全的发布，404 无法确认撤版。
+            if probe.diag.status == Some(404) && visibility.is_none() {
                 if let Ok(db) = state.db() {
                     probe.auth.check(state, &db)?;
                     let exists = write_if_current(state, &db, version, || {
+                        // 未收录仓库的并发刷新不会改变目录版本，清空前还要核对该仓库的发布。
+                        if db.get_cached_payload(&probe.endpoint)? != probe.cached_payload
+                            || db.get_repo_card_platform_state(clean_id)? != probe.platform_before
+                        {
+                            return Err(RELEASE_CACHE_MOVED.into());
+                        }
                         let exists = repo_known_to_exist(state, &db, clean_id);
                         if exists {
+                            db.reconcile_repo_release_in_tx(clean_id, None, &[], true)?;
                             let _ = write_back_lite_platforms(
                                 state,
                                 &db,
@@ -1867,9 +1900,6 @@ async fn platforms_lite_from_github(
                                 &[],
                                 None,
                             )?;
-                            if private {
-                                db.mark_repo_card_private(clean_id)?;
-                            }
                         }
                         Ok(exists)
                     })?;

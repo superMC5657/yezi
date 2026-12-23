@@ -265,7 +265,31 @@ pub struct SyncCatalogResult {
     pub message: String,
 }
 
-/// 平台轻量回填结果（仅查 `releases/latest`；`platforms` 为空表示未知，`is_stale == Some(true)` 表示降级待重试）。
+/// 仅确认过的响应才能覆盖平台事实。降级数据即使带有平台也只参与临时展示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlatformOutcome {
+    Known,
+    ConfirmedOther,
+    TemporaryOther,
+}
+
+impl PlatformOutcome {
+    pub fn classify(result: Option<&PlatformsLiteResult>) -> Self {
+        match result {
+            Some(row) if row.is_stale != Some(true) => {
+                if row.platforms.is_empty() {
+                    Self::ConfirmedOther
+                } else {
+                    Self::Known
+                }
+            }
+            _ => Self::TemporaryOther,
+        }
+    }
+}
+
+/// 平台轻量查询的原始响应，空平台是否已确认由 PlatformOutcome 判定。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlatformsLiteResult {
     pub id: String,

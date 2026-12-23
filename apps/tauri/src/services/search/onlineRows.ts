@@ -12,6 +12,7 @@ function rowKey(row: Pick<AppSummary, 'id'> | undefined): string {
 export function assembleOnlineRowsWithIcons(
   prev: readonly AppSummary[],
   incoming: readonly AppSummary[],
+  stale = false,
 ): AppSummary[] {
   const prevById = new Map<string, AppSummary>();
   for (const p of prev ?? []) {
@@ -24,7 +25,9 @@ export function assembleOnlineRowsWithIcons(
     const k = rowKey(m);
     if (!k || seen.has(k)) continue;
     seen.add(k);
-    deduped.push(hydrateRowFromSharedEnrich(resolveIconWithBuffer(prevById.get(k), m)));
+    const row = hydrateRowFromSharedEnrich(resolveIconWithBuffer(prevById.get(k), m));
+    // 平台回填会单独写共享池，旧页的元数据不能随补丁获得新时间戳。
+    deduped.push(stale ? { ...row, is_stale: true } : row);
   }
   queueAssembledRowIcons(deduped);
   return deduped;

@@ -1,4 +1,6 @@
 export interface AppSummary {
+  /** 来自过期的在线分页，仅供展示。 */
+  is_stale?: boolean;
   id: string;
   name: string;
   description_en?: string;

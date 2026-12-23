@@ -78,7 +78,7 @@ pub(super) fn repository_query<'a>(
     )
 }
 
-fn mentions_rate_limit(text: &str) -> bool {
+pub(super) fn mentions_rate_limit(text: &str) -> bool {
     text.to_ascii_lowercase().contains("rate limit")
 }
 
@@ -128,14 +128,7 @@ pub(super) async fn graphql_post_raw_with_timeout(
     // 仅暂停同一会话的后台批量读取，不占用并发槽等待 Retry-After 到期。
     if let Some(catalog) = crate::CatalogContext::scoped() {
         let key = CredentialKey::current(Some(ctx.token));
-        let retry = catalog
-            .graphql_retry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if retry
-            .as_ref()
-            .is_some_and(|(owner, until)| *owner == key && Instant::now() < *until)
-        {
+        if catalog.graphql_retry.active(&key) {
             return Err(GqlError::RateLimited);
         }
     }
@@ -148,37 +141,9 @@ pub(super) async fn graphql_post_raw_with_timeout(
     .await
 }
 
-// 只为发请求的会话登记冷却。响应到达时，同一个令牌也可能已经重新登录。
-fn pause_batches(key: CredentialKey, headers: &reqwest::header::HeaderMap, exhausted: bool) {
-    let Some(catalog) = crate::CatalogContext::scoped() else {
-        return;
-    };
-    let retry_after = yezi_net::executor::parse_retry_after_ms(
-        headers
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|h| h.to_str().ok()),
-    )
-    .map(Duration::from_millis);
-    let reset = headers
-        .get("x-ratelimit-reset")
-        .filter(|_| exhausted)
-        .and_then(|h| h.to_str().ok()?.parse::<i64>().ok())
-        .map(|epoch| Duration::from_secs(epoch.saturating_sub(crate::now_secs()).max(0) as u64));
-    // 主配额和次级限流可能同时生效，缺少时间提示时至少等待一分钟。
-    let delay = retry_after.max(reset).unwrap_or(Duration::from_secs(60));
-    let Some(until) = Instant::now().checked_add(delay) else {
-        return;
-    };
-    let mut retry = catalog
-        .graphql_retry
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if key.is_current()
-        && !retry
-            .as_ref()
-            .is_some_and(|(owner, old)| *owner == key && *old >= until)
-    {
-        *retry = Some((key, until));
+fn pause_batches(key: &CredentialKey, headers: &reqwest::header::HeaderMap, exhausted: bool) {
+    if let Some(catalog) = crate::CatalogContext::scoped() {
+        catalog.graphql_retry.pause(key, headers, exhausted);
     }
 }
 
@@ -203,7 +168,23 @@ async fn send_payload(
         .headers(headers)
         .json(payload);
     let started = Instant::now();
+    let mut limited = false;
+    let mut can_page = true;
     let resp = send(request, timeout, MAX_API_BYTES, |resp| {
+        // 读体超时或正文损坏时仍须遵守已收到的配额和重试时间。
+        let status = resp.status().as_u16();
+        let headers = resp.headers();
+        quota.observe_graphql(order, status, headers);
+        let remaining = headers
+            .get("x-ratelimit-remaining")
+            .and_then(|v| v.to_str().ok()?.parse::<u32>().ok());
+        can_page = remaining.is_none_or(|n| n > 5);
+        limited = remaining == Some(0)
+            || status == 429
+            || (status == 403 && headers.contains_key(reqwest::header::RETRY_AFTER));
+        if limited && status != 401 {
+            pause_batches(&key, headers, remaining == Some(0));
+        }
         // 次级限流可能只在 403 正文里说明。
         if resp.status() == reqwest::StatusCode::FORBIDDEN {
             BodyMode::Truncate
@@ -217,23 +198,22 @@ async fn send_payload(
         resp.as_ref().ok().map(|r| r.status().as_u16()),
         started.elapsed(),
     );
-    let resp = resp.map_err(|e| GqlError::Other(format!("请求 GitHub GraphQL 接口失败: {e}")))?;
+    let resp = resp.map_err(|e| {
+        if limited || !can_page {
+            GqlError::RateLimited
+        } else {
+            GqlError::Other(format!("请求 GitHub GraphQL 接口失败: {e}"))
+        }
+    })?;
     let status = resp.status().as_u16();
     if auth_attempt.check_401(status, &format!("op={op}")) {
         return Err(GqlError::Unauthorized);
     }
-    quota.observe_graphql(order, status, resp.headers());
-    let remaining = resp
-        .headers()
-        .get("x-ratelimit-remaining")
-        .and_then(|v| v.to_str().ok()?.parse::<u32>().ok());
-    if status == 429
-        || (status == 403
-            && (remaining == Some(0)
-                || resp.headers().contains_key(reqwest::header::RETRY_AFTER)
-                || mentions_rate_limit(&String::from_utf8_lossy(&resp.body))))
-    {
-        pause_batches(key, resp.headers(), remaining == Some(0));
+    if limited && !(200..300).contains(&status) {
+        return Err(GqlError::RateLimited);
+    }
+    if status == 403 && mentions_rate_limit(&String::from_utf8_lossy(&resp.body)) {
+        pause_batches(&key, resp.headers(), false);
         return Err(GqlError::RateLimited);
     }
     if status == 403 {
@@ -242,14 +222,16 @@ async fn send_payload(
     if !(200..300).contains(&status) {
         return Err(GqlError::HttpStatus(status));
     }
-    // Leave the final few points for explicit user actions.
-    let can_page = remaining.is_none_or(|remaining| remaining > 5);
     let bytes = resp.body.len();
-    let payload: Value = resp
-        .json()
-        .map_err(|e| GqlError::Other(format!("解析 GitHub GraphQL 响应失败: {}", e)))?;
-    if remaining == Some(0) || rate_limited(&payload) {
-        pause_batches(key, resp.headers(), remaining == Some(0));
+    let payload: Value = resp.json().map_err(|e| {
+        if !can_page {
+            GqlError::RateLimited
+        } else {
+            GqlError::Other(format!("解析 GitHub GraphQL 响应失败: {e}"))
+        }
+    })?;
+    if !limited && rate_limited(&payload) {
+        pause_batches(&key, resp.headers(), false);
     }
     super::metrics::graphql(bytes, payload["data"]["rateLimit"]["cost"].as_u64());
     Ok((payload, can_page))

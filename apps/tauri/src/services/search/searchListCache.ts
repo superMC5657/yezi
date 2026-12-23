@@ -178,6 +178,8 @@ export function readSearchListCacheEntry(key: SearchListKey): SearchListCacheHit
 }
 
 interface WriteSearchListOptions {
+  /** 从磁盘恢复时沿用原始时间，只有网络验证才能续期。 */
+  cachedAt?: number;
   /** 缺省按「本页行数 ≥ 页大小」推断。 */
   hasMore?: boolean;
   /** 本页含私有仓库（登出时清除）。 */
@@ -205,12 +207,12 @@ export function writeSearchListCache(
   // 字节预检超限放弃写。
   if (utf8ByteLength(JSON.stringify(ids)) > SEARCH_LIST_DB_MAX_BYTES) return;
   ids.forEach((id, i) => cardStore.set(id, cards[i]));
-  recordSharedRepoCards(cards);
+  recordSharedRepoCards(cards, opts?.cachedAt);
   const cacheKey = buildSearchListCacheKey(key);
   const bucket = bucketFor(namespaceOf(key.namespace), true)!;
   if (bucket.has(cacheKey)) bucket.delete(cacheKey);
   bucket.set(cacheKey, {
-    at: Date.now(),
+    at: opts?.cachedAt ?? Date.now(),
     ids,
     hasMore: typeof opts?.hasMore === 'boolean' ? opts.hasMore : rows.length >= perPage,
     ...(opts?.hasPrivate === true ? { hasPrivate: true } : {}),

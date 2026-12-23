@@ -24,6 +24,8 @@ pub struct HttpRequestSpec<'a> {
     pub max_body_bytes: usize,
     pub retry_policy: D7Policy,
     pub observe_host_quota: Option<&'a str>,
+    /// Read only this many bytes of a 403 when the caller needs an error reason.
+    pub forbidden_body_bytes: usize,
     pub check_401_ctx: Option<&'a str>,
 }
 
@@ -36,6 +38,7 @@ impl HttpRequestSpec<'_> {
             max_body_bytes: MAX_API_BYTES,
             retry_policy: D7Policy::Get,
             observe_host_quota: None,
+            forbidden_body_bytes: 0,
             check_401_ctx: None,
         }
     }
@@ -344,10 +347,16 @@ impl HttpExecutor {
                         Some(Duration::from_millis(delay)),
                     ));
                 }
-                let mode = success_body(&resp);
-                response_body(resp, spec.max_body_bytes, mode)
-                    .await
-                    .map(|r| (r, None))
+                let (limit, mode) =
+                    if status == StatusCode::FORBIDDEN && spec.forbidden_body_bytes > 0 {
+                        (
+                            spec.forbidden_body_bytes.min(spec.max_body_bytes),
+                            BodyMode::Prefix,
+                        )
+                    } else {
+                        (spec.max_body_bytes, success_body(&resp))
+                    };
+                response_body(resp, limit, mode).await.map(|r| (r, None))
             })
             .await
             .unwrap_or(Err(HttpError::Timeout));

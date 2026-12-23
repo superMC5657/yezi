@@ -25,8 +25,8 @@
   - `data:`、README 正文大图与非 `http(s)` 图标剥空；本地确认图标只在读出时经 `icons/confirmed.rs` 两阶段解析叠加；
   - 已收录（远端精选或未归档 `collected` / `local_collected` / `submitted` 本地库）的 `id` 跳过写入；`CatalogService` 的启动装载（`initialize_from_db`）、远端清单覆盖（`apply_remote_manifest`，同事务）、本地库收录（`collect_local_app`）与本地库态草稿重存（`save_custom_draft`），以及启动清扫执行 `purge_cataloged_repo_cards`；
   - 非破坏合并：空值与占位（占位简介、`latest` / `...` 版本、`unknown` / `NOASSERTION` 协议、`external` 分类、空主页、空图标、0 星）不覆盖已有实值；
-  - 普通补丁按平台三态单调合并：具体平台 > 已确认 Other > 未知。具体平台到达即清零 `confirmed_other`；空平台（无论是否确认）不降级具体平台；未知空平台保留原平台与确认标记。GraphQL 明确返回撤版或最新正式版无可安装资产时，先清理上一版的平台并标记 Other，撤版同时清除富卡版本。资产页不完整时平台退回未知，等待单仓确认。同标签的安装平台发生变化也会使详情过期。后续组卡优先保留已核对的发布结论，旧详情和发布载荷不能恢复已撤销的平台。
-- `get_platforms_lite` 的非 stale 决议经 `patch_repo_card_platforms` 写回平台、真实 tag 或确认 Other（已知存在的仓库在 `releases/latest` 返回 404 即零发布，确认 Other）；无行时预写 `updated_at = 0` 的平台壳，批量水合不可见，完整元数据到达时继承平台与版本。离线、限流与 5xx 不写。
+  - 普通补丁按平台三态单调合并：具体平台 > 已确认 Other > 未知。具体平台到达即清零 `confirmed_other`；空平台（无论是否确认）不降级具体平台；未知空平台保留原平台与确认标记。GraphQL 或 REST 明确确认撤版或最新正式版无可安装资产时，先清理上一版的平台并标记 Other，撤版同时清除富卡版本。资产页不完整时平台退回未知，等待单仓确认。同标签的安装平台发生变化也会使详情过期。后续组卡优先保留已核对的发布结论，旧详情和发布载荷不能恢复已撤销的平台。
+- `get_platforms_lite` 的非 stale 决议经 `patch_repo_card_platforms` 写回平台、真实 tag 或确认 Other（仅在已知仓库存在且没有相冲突的 GraphQL 探测结果时，才将 `releases/latest` 的 404 视为零发布）；无行时预写 `updated_at = 0` 的平台壳，批量水合不可见，完整元数据到达时继承平台与版本。离线、限流与 5xx 不写。
 - `get_platforms_lite` 非强刷时，详情 TTL 未命中再查本表：12h 内已具平台或已确认 Other 即零网络返回。
 - 完整卡片写入点：在线搜索（关键词 / GitHub 直查 / 多源直查，stale 回退不写）、趋势 `enrich_trend_repos`（远端成功与详情 / 载荷本地命中；本表自身命中与失败回退不写，避免伪造新鲜度）、Star 列表（非 stale 页）、详情落库 `persist_detail_bundle`（同事务，平台为空即确认 Other）。流式补图与详情图标轮换同步本表 `icon`（L5 切空显式清空）。
 - 容量 2000 行，按 `last_accessed_at` LRU；批量水合命中即刷新访问时间。
@@ -42,7 +42,7 @@
 | `search_list_cache`（新增） | `{ v: 2, ids, hasMore }`，键 `"{norm_query}\|{page}\|{per_page}"` | 100 页 | `has_private = 1` 的行 |
 
 - 三表单条后端上限 64 KiB、前端预检 32 KiB，7 天保留；`user_version = 6` 迁移一次性清空旧 `v: 1` 富信封。
-- 榜单快照只在上游抓榜成功时写一次；Star 快照在同步第 1 页或续拉成功时直接写一次（登出后的 `@me:` 永不写回）；搜索快照在联网非 stale 结果落定时写一次。卡片的图标、平台与详情变化只写共享富卡镜像与 `repo_card_cache`，不再重写任何列表快照。
+- 榜单快照只在上游抓榜成功时写一次；Star 快照要求第 1 页已成功同步且后续页均为新鲜结果。续页使用旧载荷时暂停写入，重新同步第 1 页后丢弃未经验证的后续页。搜索快照在联网非 stale 结果落定时写一次。卡片的图标、平台与详情变化只写共享富卡镜像与 `repo_card_cache`，不再重写任何列表快照。
 - `api_etag_cache` 仍是原始 HTTP 响应与 ETag 的唯一存储。
 
 ### 2.3 统一批量水合

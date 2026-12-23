@@ -618,7 +618,7 @@ export function hydrateRowFromSharedEnrich(row: AppSummary): AppSummary {
 /* E. 视图写回 */
 
 /** 写入卡片（任意平台态）；收录卡由池入口跳过。 */
-export function recordSharedRepoCards(rows: readonly AppSummary[]): void {
+export function recordSharedRepoCards(rows: readonly AppSummary[], timestamp?: number): void {
   if (!rows || rows.length === 0) return;
   const out = new Map<string, AppSummary>();
   for (const row of rows) {
@@ -626,7 +626,7 @@ export function recordSharedRepoCards(rows: readonly AppSummary[]): void {
     const key = normalizeId(row.id);
     if (key) out.set(key, row);
   }
-  if (out.size > 0) putRepoEnrichMemory(out);
+  if (out.size > 0) putRepoEnrichMemory(out, { timestamp });
 }
 
 /** 写回具平台信息（优先取 `patched`），并撤销对应仓库的已确认 Other 标记。 */
@@ -641,16 +641,49 @@ export function recordSharedRepoPlatforms(
     const key = normalizeId(row.id);
     if (!key) continue;
     const fromPatch = patched?.get(key);
-    const platforms =
-      fromPatch && fromPatch.length > 0
-        ? fromPatch
-        : hasConcretePlatforms(row.platforms)
-          ? row.platforms
-          : undefined;
+    if (patched) {
+      if (fromPatch?.length) {
+        const entry = cardPool.get(key);
+        if (entry) entry.data = { ...entry.data, platforms: [...fromPatch] };
+        else out.set(key, { ...row, platforms: [...fromPatch] });
+        unmarkRepoConfirmedOther(key);
+      }
+      continue;
+    }
+    const platforms = hasConcretePlatforms(row.platforms) ? row.platforms : undefined;
     if (!platforms) continue;
     out.set(key, { ...row, platforms: [...platforms] });
   }
   if (out.size > 0) putRepoEnrichMemory(out);
+}
+
+/** 核心已核对当前发布，旧平台和旧 Other 均不能跨发布继承。 */
+export function resetRepoRelease(key: string, version: string): void {
+  const cached = cardPool.get(key);
+  if (cached) cached.data = { ...cached.data, platforms: [], latest_version: version };
+  unmarkRepoConfirmedOther(key);
+}
+
+/** 搜索与 Star 组卡前先同步核心确认的空发布。普通缺字段或旧页不能清除已知平台。 */
+export function recordListPageSignals(page: {
+  rows: readonly AppSummary[];
+  private_ids?: readonly string[];
+  confirmed_other_ids?: readonly string[];
+  is_stale?: boolean;
+}): boolean {
+  const privateIds = page.private_ids ?? [];
+  recordSharedPrivateRepos(privateIds);
+  const confirmed = page.confirmed_other_ids;
+  if (!page.is_stale && confirmed?.length) {
+    const keys = new Set(confirmed.map(normalizeId));
+    for (const row of page.rows) {
+      const key = normalizeId(row.id);
+      if (!keys.has(key) || row.is_cataloged || row.platforms?.length) continue;
+      resetRepoRelease(key, row.latest_version);
+    }
+    recordSharedConfirmedOthers(confirmed);
+  }
+  return privateIds.length > 0;
 }
 
 /** 写回已确认 Other（已具平台的仓库跳过）。 */

@@ -343,6 +343,8 @@ pub fn select_list_lite_targets(
 pub struct PlatformFilterStore {
     pub selected_platforms: BTreeSet<PlatformId>,
     pub resolved_other_ids: HashSet<String>,
+    /// 仅展示为 Other 的失败项，显式刷新仍可补查。
+    pub(super) failed_other_ids: HashSet<String>,
     pub view_platform_counts: Option<(ViewType, PlatformCounts)>,
     pub inflight_backfill: HashSet<String>,
     pub backfill_seq: u64,
@@ -359,6 +361,7 @@ impl PlatformFilterStore {
         Self {
             selected_platforms: PlatformId::all_set(),
             resolved_other_ids: HashSet::new(),
+            failed_other_ids: HashSet::new(),
             view_platform_counts: None,
             inflight_backfill: HashSet::new(),
             backfill_seq: 0,
@@ -401,7 +404,14 @@ impl PlatformFilterStore {
         platform_load_state(app_id, platforms, &self.resolved_other_ids)
     }
 
+    pub(super) fn clear_failed_platforms(&mut self) {
+        for key in self.failed_other_ids.drain() {
+            self.resolved_other_ids.remove(&key);
+        }
+    }
+
     pub(super) fn set_confirmed_other(&mut self, key: &str, confirmed: bool) -> bool {
+        self.failed_other_ids.remove(key);
         if confirmed {
             !key.is_empty() && self.resolved_other_ids.insert(key.to_owned())
         } else {
@@ -429,6 +439,7 @@ impl PlatformFilterStore {
 
     /// 递增回填世代（搜索词变更或重搜时调用，丢弃过期在途回填）。
     pub fn advance_backfill_seq(&mut self) -> u64 {
+        self.inflight_backfill.clear();
         self.backfill_seq = self.backfill_seq.wrapping_add(1);
         self.backfill_seq
     }
@@ -452,6 +463,31 @@ impl PlatformFilterStore {
 #[cfg(test)]
 mod pref_key_tests {
     use super::*;
+
+    #[test]
+    fn list_preview_only_backfills_truncated_and_failed_rows() {
+        use crate::stores::tests::make_summary;
+        let mut rows = [
+            make_summary("preview/app", &["windows"]),
+            make_summary("preview/library", &[]),
+            make_summary("preview/truncated", &[]),
+            make_summary("preview/error", &[]),
+        ];
+        for row in &mut rows {
+            row.core.is_cataloged = Some(false);
+        }
+        let confirmed = HashSet::from(["preview/library".to_owned()]);
+        let targets = select_list_lite_targets(&rows, &confirmed, &HashSet::new(), 0);
+        assert_eq!(
+            targets
+                .iter()
+                .map(|t| t.lite_id.as_str())
+                .collect::<Vec<_>>(),
+            ["preview/truncated", "preview/error"]
+        );
+        assert!(!is_summary_platform_loading(&rows[1], &confirmed));
+        assert!(is_summary_platform_loading(&rows[2], &confirmed));
+    }
 
     #[test]
     fn platform_filter_key_matches_core_and_legacy_is_read_only_fallback() {

@@ -1,7 +1,11 @@
 //! GitHub 内本地 HTTP/日志/兜底 helpers（github + commands 共用）。
 
 use crate::models::{AppCore, AppSummary};
+use crate::request_scope::CredentialKey;
 use reqwest::header::{HeaderMap, HeaderValue, IF_NONE_MATCH};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::time::Instant;
 
 #[derive(Debug, Clone)]
 pub(crate) enum EtagGetOutcome {
@@ -85,17 +89,87 @@ pub(crate) async fn get_with_etag_diag(
     (outcome, diag)
 }
 
-/// 逐仓 GET 共用的停止信号。已启动的请求可正常收尾，尚未出队的仓库不再联网。
+/// 每个配额资源独立冷却，只接受当前凭据会话的响应。
 #[derive(Default)]
-pub(crate) struct BatchStop(std::sync::atomic::AtomicBool);
+pub(crate) struct BatchCooldown(Mutex<Option<(CredentialKey, Instant)>>);
+
+impl BatchCooldown {
+    pub(super) fn active(&self, key: &CredentialKey) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|(owner, until)| owner == key && Instant::now() < *until)
+    }
+
+    pub(super) fn pause(&self, key: &CredentialKey, headers: &HeaderMap, exhausted: bool) {
+        let retry_after = yezi_net::executor::parse_retry_after_ms(
+            headers
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|h| h.to_str().ok()),
+        )
+        .map(Duration::from_millis);
+        let reset = headers
+            .get("x-ratelimit-reset")
+            .filter(|_| exhausted)
+            .and_then(|h| h.to_str().ok()?.parse::<i64>().ok())
+            .map(
+                |epoch| Duration::from_secs(epoch.saturating_sub(crate::now_secs()).max(0) as u64),
+            );
+        // 主配额和次级限流可能同时生效，缺少时间提示时至少等待一分钟。
+        let delay = retry_after.max(reset).unwrap_or(Duration::from_secs(60));
+        let Some(until) = Instant::now().checked_add(delay) else {
+            return;
+        };
+        let mut retry = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if key.is_current()
+            && !retry
+                .as_ref()
+                .is_some_and(|(owner, old)| owner == key && *old >= until)
+        {
+            *retry = Some((key.clone(), until));
+        }
+    }
+}
+
+/// 鉴权失败停止本批。REST 主配额冷却由平台和趋势的逐仓请求共享。
+pub(crate) struct BatchStop {
+    stopped: std::sync::atomic::AtomicBool,
+    key: CredentialKey,
+    cooldown: Arc<BatchCooldown>,
+}
 
 impl BatchStop {
+    pub(crate) fn new(ctx: &crate::CatalogContext, key: CredentialKey) -> Self {
+        Self {
+            stopped: Default::default(),
+            key,
+            cooldown: ctx.rest_core_retry.clone(),
+        }
+    }
+
     pub(super) fn stop(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn stopped(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Relaxed)
+        self.stopped.load(std::sync::atomic::Ordering::Relaxed) || self.cooldown.active(&self.key)
+    }
+
+    fn observe(&self, status: u16, headers: &HeaderMap) {
+        let exhausted = headers
+            .get("x-ratelimit-remaining")
+            .is_some_and(|v| v == "0");
+        if status == 401 {
+            self.stop();
+        } else if exhausted
+            || status == 429
+            || (status == 403 && headers.contains_key(reqwest::header::RETRY_AFTER))
+        {
+            self.stop();
+            self.cooldown.pause(&self.key, headers, exhausted);
+        }
     }
 }
 
@@ -126,19 +200,12 @@ pub(crate) async fn get_with_etag_diag_inner(
     };
     if batch.is_some() {
         spec.retry_policy = yezi_net::executor::D7Policy::Never;
+        spec.forbidden_body_bytes = 4096;
     }
     let got = HttpExecutor::get_with_client(spec, client, &url, &headers, |r| {
         seen_status = Some(r.status().as_u16());
         if let Some(stop) = batch {
-            if matches!(r.status().as_u16(), 401 | 429)
-                || (r.status().as_u16() == 403
-                    && (r.headers().contains_key(reqwest::header::RETRY_AFTER)
-                        || r.headers()
-                            .get("x-ratelimit-remaining")
-                            .is_some_and(|v| v == "0")))
-            {
-                stop.stop();
-            }
+            stop.observe(r.status().as_u16(), r.headers());
         }
         if let Some(rs) = crate::log_support::rate_limit_summary(r.headers()) {
             rate_summary = Some(rs);
@@ -168,6 +235,14 @@ pub(crate) async fn get_with_etag_diag_inner(
         }
     };
     let status = res.status();
+    if let Some(stop) = batch {
+        if status == reqwest::StatusCode::FORBIDDEN
+            && super::graphql::mentions_rate_limit(&String::from_utf8_lossy(&res.body))
+        {
+            stop.stop();
+            stop.cooldown.pause(&stop.key, res.headers(), false);
+        }
+    }
     let has_next = crate::github::developer_starred::link_has_next(
         res.headers()
             .get(reqwest::header::LINK)

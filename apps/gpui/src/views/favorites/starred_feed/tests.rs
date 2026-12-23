@@ -157,6 +157,20 @@ fn expired_login_cannot_restore_or_request_private_stars(cx: &mut TestAppContext
             cx,
         )
     });
+    // A late continuation must lose its write authority even on same-login recovery.
+    let pending = feed.update(cx, |feed, _| {
+        feed.loading_more = true;
+        feed.query_gen
+    });
+    store.update(cx, |s, cx| {
+        s.handle_pumped_event(&CoreEvent::OAuthExpired, true, cx)
+    });
+    feed.update(cx, |feed, cx| {
+        let target = feed.active_target.as_ref().unwrap();
+        assert!(!feed.accepts_page(pending, target, cx));
+        assert!(feed.accepts_page(feed.query_gen, target, cx));
+        assert!(!feed.loading_more);
+    });
     store.update(cx, |s, cx| {
         s.library.oauth_user.as_mut().unwrap().is_expired = true;
         cx.notify();
@@ -171,6 +185,80 @@ fn expired_login_cannot_restore_or_request_private_stars(cx: &mut TestAppContext
         feed.input_text = "Alice".into();
         feed.handle_query(cx);
         assert_eq!(feed.query_key(), Some("user:alice"));
+    });
+}
+
+#[gpui::test]
+fn stale_star_page_only_retries_temporary_other_on_explicit_sync(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
+    let mut opts = yezi_core::runtime::BootstrapOptions::new(tokio.handle().clone());
+    opts.data_dir = Some(dir.path().to_path_buf());
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    crate::test_support::use_offline_catalog_fixture(&core);
+    core.state
+        .db()
+        .unwrap()
+        .patch_repo_card_platforms(
+            "acme/slow",
+            "acme",
+            "slow",
+            &["linux".to_string()],
+            Some("v1"),
+            false,
+        )
+        .unwrap();
+    let ((store, feed), _) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            YeziGlobal::init(cx, core, tokio);
+            let store = AppStore::init(cx);
+            let feed = cx.new(|cx| StarredFeed::new(store.clone(), window, cx));
+            ((store, feed), gpui::Empty)
+        });
+    crate::test_support::wait_until(cx, |cx| store.read(cx).is_startup_loaded());
+    // 两个世代都在第一个回调交付前认领同一仓库。
+    feed.update(cx, |v, cx| {
+        let mut row = star_app("acme/slow", vec![]);
+        row.core.is_cataloged = Some(false);
+        v.rows = vec![row];
+        v.backfill_platforms(&v.rows, false, cx);
+        v.query_gen += 1;
+        v.backfill_platforms(&v.rows, false, cx);
+    });
+    crate::test_support::wait_until(cx, |cx| feed.read(cx).rows[0].core.platforms == ["linux"]);
+    let id = "invalid-coordinate";
+    let mut row = star_app(id, vec![]);
+    row.core.is_cataloged = Some(false);
+    feed.update(cx, |v, cx| {
+        v.rows = vec![row];
+        v.backfill_platforms(&v.rows, false, cx);
+    });
+    crate::test_support::wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .platform_filter
+            .resolved_other_ids
+            .contains(id)
+    });
+    feed.update(cx, |v, cx| {
+        v.keep_visible_stale_page(false, cx);
+        assert!(store.read(cx).platform_filter.inflight_backfill.is_empty());
+        v.keep_visible_stale_page(true, cx);
+        assert!(store
+            .read(cx)
+            .platform_filter
+            .inflight_backfill
+            .contains(id));
+        assert_eq!(v.rows[0].core.id, id);
+    });
+    crate::test_support::wait_until(cx, |cx| {
+        store.read(cx).platform_filter.inflight_backfill.is_empty()
     });
 }
 
@@ -252,4 +340,13 @@ fn stale_starred_network_page_preserves_memory_and_sync_status() {
         session.read_page(key, 1, 310).unwrap().0[0].core.id,
         "acme/other"
     );
+    result.is_stale = Some(true);
+    session.record_network_page(key, 2, &result, 320);
+    result.is_stale = None;
+    session.record_network_page(key, 3, &result, 330);
+    assert!(!session.is_network_synced(key));
+    session.record_network_page(key, 1, &result, 340);
+    assert!(session.is_network_synced(key));
+    let me = StarredTarget::resolve("", Some("Alice")).unwrap();
+    assert_eq!(me.owner_scope(), "@me:alice");
 }

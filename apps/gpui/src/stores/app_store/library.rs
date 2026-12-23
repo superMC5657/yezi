@@ -233,8 +233,12 @@ impl AppStore {
         self.library.oauth_user = user;
         let current = self.library.active_login();
         let changed = previous
+            .as_ref()
             .is_some_and(|prev| current.is_none_or(|login| !prev.eq_ignore_ascii_case(login)));
         self.starred_session.note_login(current);
+        if changed || (previous.is_none() && current.is_some()) {
+            self.platform_filter.clear_failed_platforms();
+        }
         if changed {
             self.platform_filter.advance_backfill_seq();
             self.repository_stars.reset();

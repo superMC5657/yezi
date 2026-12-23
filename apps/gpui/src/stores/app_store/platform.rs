@@ -68,6 +68,93 @@ impl AppStore {
         }
     }
 
+    /// 只更新已存在的卡片，保留各列表及共享池的原始时间和私有标记。
+    fn cached_repo_cards_mut(&mut self, key: &str) -> impl Iterator<Item = &mut AppSummary> {
+        [
+            self.enrich_cache.cached_card_mut(key),
+            self.search.list_cache.cached_card_mut(key),
+            self.starred_session.cached_card_mut(key),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|card| card.core.is_cataloged != Some(true))
+    }
+
+    pub(crate) fn reset_repo_release(&mut self, row: &AppSummary) {
+        let key = canonical_lookup_id(&row.core.id);
+        self.set_platform_other(&key, false);
+        self.enrich_cache.unmark_confirmed_other(&key);
+        for cached in self.cached_repo_cards_mut(&key) {
+            cached.core.platforms.clear();
+            cached
+                .core
+                .latest_version
+                .clone_from(&row.core.latest_version);
+        }
+    }
+
+    /// 搜索和 Star 的确认空结果必须先覆盖各列表的旧发布，避免组卡时补回已撤下的版本。
+    pub(crate) fn apply_list_signals(
+        &mut self,
+        rows: &[AppSummary],
+        private_ids: &[String],
+        confirmed: &[String],
+        stale: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.enrich_cache.record_private_repos(private_ids);
+        if stale || confirmed.is_empty() {
+            return;
+        }
+        let now = crate::utils::time::now_epoch_ms();
+        let keys: HashSet<_> = confirmed.iter().map(|id| canonical_lookup_id(id)).collect();
+        for row in rows {
+            if keys.contains(&canonical_lookup_id(&row.core.id))
+                && row.core.is_cataloged != Some(true)
+                && row.core.platforms.is_empty()
+            {
+                self.reset_repo_release(row);
+            }
+        }
+        for key in confirmed {
+            self.enrich_cache.mark_confirmed_other(key, now);
+        }
+        self.confirm_platform_other_ids(confirmed, cx);
+    }
+
+    pub(crate) fn record_starred_page(
+        &mut self,
+        key: &str,
+        page: u32,
+        result: &yezi_core::models::StarredPageResult,
+        now_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let stale = result.is_stale == Some(true);
+        self.apply_list_signals(
+            &result.rows,
+            &result.private_ids,
+            &result.confirmed_other_ids,
+            stale,
+            cx,
+        );
+        self.starred_session
+            .record_network_page(key, page, result, now_ms);
+        if !stale {
+            for row in &result.rows {
+                if row.core.is_cataloged != Some(true) {
+                    let id = &row.core.id;
+                    self.enrich_cache.put_card(
+                        id,
+                        row.clone(),
+                        now_ms,
+                        self.enrich_cache.is_private_repo(id),
+                    );
+                }
+            }
+        }
+    }
+
     /// 批量调用 `yezi-core` `get_platforms_lite` 为空平台未收录行回填平台，并写回 `resolved_other_ids` 与卡片缓存。
     pub fn lazy_backfill_platforms(
         &mut self,
@@ -75,7 +162,7 @@ impl AppStore {
         force_refresh: bool,
         cx: &mut Context<Self>,
     ) {
-        self.lazy_backfill_platforms_then(summaries, force_refresh, cx, |_, _, _| {});
+        self.run_platform_backfill(summaries, force_refresh, false, cx, |_, _, _| {});
     }
 
     /// 与 [`Self::lazy_backfill_platforms`] 相同，并在回填完成后回传结果，供持有本地列表副本的视图
@@ -87,24 +174,54 @@ impl AppStore {
         cx: &mut Context<Self>,
         on_done: impl FnOnce(&mut Self, &PlatformBackfillOutcome, &mut Context<Self>) + 'static,
     ) {
+        self.run_platform_backfill(summaries, force_refresh, true, cx, on_done);
+    }
+
+    fn run_platform_backfill(
+        &mut self,
+        summaries: &[AppSummary],
+        force_refresh: bool,
+        needs_delivery: bool,
+        cx: &mut Context<Self>,
+        on_done: impl FnOnce(&mut Self, &PlatformBackfillOutcome, &mut Context<Self>) + 'static,
+    ) {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
+        let filter = &self.platform_filter;
+        let confirmed;
+        let skip = if force_refresh {
+            confirmed = &filter.resolved_other_ids - &filter.failed_other_ids;
+            &confirmed
+        } else {
+            &filter.resolved_other_ids
+        };
+        // 持有独立行副本的视图必须收到本轮回调。等价网络请求由核心合并。
+        let empty = HashSet::new();
         let targets = select_list_lite_targets(
             summaries,
-            &self.platform_filter.resolved_other_ids,
-            &self.platform_filter.inflight_backfill,
+            skip,
+            if needs_delivery {
+                &empty
+            } else {
+                &filter.inflight_backfill
+            },
             LITE_TARGET_CAP,
         );
         if targets.is_empty() {
             return;
         }
-        for t in &targets {
-            self.platform_filter.inflight_backfill.insert(t.key.clone());
-        }
         let seq = self.platform_filter.backfill_seq;
         let core = Arc::clone(&global.core);
-        let claimed_keys: Vec<String> = targets.iter().map(|t| t.key.clone()).collect();
+        let claimed_keys: Vec<String> = targets
+            .iter()
+            .filter(|target| {
+                self.platform_filter
+                    .inflight_backfill
+                    .insert(target.key.clone())
+            })
+            .map(|target| target.key.clone())
+            .collect();
 
         spawn_core(
             cx,
@@ -117,9 +234,6 @@ impl AppStore {
                 (claimed_keys, PlatformBackfillOutcome::from_batch(items))
             },
             move |this, (claimed, outcome), cx| {
-                for key in claimed {
-                    this.platform_filter.inflight_backfill.remove(&key);
-                }
                 if this.platform_filter.backfill_seq != seq {
                     let outcome = PlatformBackfillOutcome {
                         stale: true,
@@ -128,11 +242,18 @@ impl AppStore {
                     on_done(this, &outcome, cx);
                     return;
                 }
+                for key in claimed {
+                    this.platform_filter.inflight_backfill.remove(&key);
+                }
                 let mut changed = false;
                 if !outcome.patched.is_empty() {
                     this.catalog.patch_platforms(&outcome.patched);
                     for (key, platforms) in &outcome.patched {
                         this.set_platform_other(key, false);
+                        this.enrich_cache.unmark_confirmed_other(key);
+                        for cached in this.cached_repo_cards_mut(key) {
+                            cached.core.platforms.clone_from(platforms);
+                        }
                         if let Some(entry) = this.library.installed_hydrated_by_id.get_mut(key) {
                             entry.core.platforms = platforms.clone();
                             this.refresh_installed_platform(key);
@@ -144,6 +265,14 @@ impl AppStore {
                     && this.mark_platform_other_ids(&outcome.confirmed_other)
                 {
                     changed = true;
+                }
+                for key in &outcome.failed {
+                    if !this.platform_filter.resolved_other_ids.contains(key)
+                        && this.set_platform_other(key, true)
+                    {
+                        this.platform_filter.failed_other_ids.insert(key.clone());
+                        changed = true;
+                    }
                 }
                 if changed {
                     this.platform_backfill_generation =
@@ -164,6 +293,7 @@ pub struct PlatformBackfillOutcome {
     pub patched: HashMap<String, Vec<String>>,
     /// 确认无平台信息、归入 `Other` 的 canonical id。
     pub confirmed_other: Vec<String>,
+    pub failed: Vec<String>,
     /// 回填期间搜索世代已变化，结果未写回目录。
     pub stale: bool,
 }
@@ -172,13 +302,15 @@ impl PlatformBackfillOutcome {
     fn from_batch(items: Vec<yezi_core::services::PlatformLiteBatchItem>) -> Self {
         let mut outcome = Self::default();
         for item in items {
-            let Some(result) = item.result.filter(|r| r.is_stale != Some(true)) else {
-                continue;
-            };
-            if result.platforms.is_empty() {
-                outcome.confirmed_other.push(item.id);
-            } else {
-                outcome.patched.insert(item.id, result.platforms);
+            use yezi_core::models::PlatformOutcome;
+            match item.outcome() {
+                PlatformOutcome::Known => {
+                    if let Some(result) = item.result {
+                        outcome.patched.insert(item.id, result.platforms);
+                    }
+                }
+                PlatformOutcome::ConfirmedOther => outcome.confirmed_other.push(item.id),
+                PlatformOutcome::TemporaryOther => outcome.failed.push(item.id),
             }
         }
         outcome
@@ -191,31 +323,117 @@ mod tests {
 
     #[test]
     fn platform_batch_only_confirms_successful_rows() {
-        let items = ["app", "empty", "limited", "stale"]
-            .into_iter()
-            .map(|name| {
-                let id = format!("org/{name}");
-                yezi_core::services::PlatformLiteBatchItem {
-                    input_ids: vec![id.clone()],
-                    result: (name != "limited").then(|| yezi_core::models::PlatformsLiteResult {
-                        id: id.clone(),
-                        platforms: if name == "app" {
-                            vec!["linux".into()]
-                        } else {
-                            vec![]
-                        },
-                        is_stale: (name == "stale").then_some(true),
-                        from_cache: false,
-                    }),
-                    error: (name == "limited").then(|| "rate limited".into()),
-                    id,
-                }
-            })
-            .collect();
+        let items = [
+            "app",
+            "empty",
+            "limited",
+            "stale",
+            "stale-mac",
+            "error-with-data",
+        ]
+        .into_iter()
+        .map(|name| {
+            let id = format!("org/{name}");
+            yezi_core::services::PlatformLiteBatchItem {
+                input_ids: vec![id.clone()],
+                result: (name != "limited").then(|| yezi_core::models::PlatformsLiteResult {
+                    id: id.clone(),
+                    platforms: match name {
+                        "app" | "error-with-data" => vec!["linux".into()],
+                        "stale-mac" => vec!["macos".into()],
+                        _ => vec![],
+                    },
+                    is_stale: name.starts_with("stale").then_some(true),
+                    from_cache: name.starts_with("stale"),
+                }),
+                error: matches!(name, "limited" | "error-with-data").then(|| "rate limited".into()),
+                id,
+            }
+        })
+        .collect();
         let outcome = PlatformBackfillOutcome::from_batch(items);
         assert_eq!(outcome.patched.len(), 1);
         assert_eq!(outcome.patched["org/app"], ["linux"]);
         assert_eq!(outcome.confirmed_other, ["org/empty"]);
+        assert_eq!(
+            outcome.failed,
+            [
+                "org/limited",
+                "org/stale",
+                "org/stale-mac",
+                "org/error-with-data"
+            ]
+        );
+
+        let rows = [
+            "org/empty",
+            "org/limited",
+            "org/stale",
+            "org/stale-mac",
+            "org/error-with-data",
+        ]
+        .map(|id| {
+            let mut row = crate::stores::tests::make_summary(id, &[]);
+            row.core.is_cataloged = Some(false);
+            row
+        });
+        let confirmed = outcome.confirmed_other.into_iter().collect();
+        let retry = select_list_lite_targets(&rows, &confirmed, &HashSet::new(), 0);
+        assert_eq!(
+            retry
+                .iter()
+                .map(|target| target.key.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "org/limited",
+                "org/stale",
+                "org/stale-mac",
+                "org/error-with-data"
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn failed_platform_is_other_until_manual_refresh(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (tokio, core) = crate::stores::tests::make_test_core(dir.path());
+        let store = cx.update(|cx| {
+            crate::window::init_components(cx);
+            Locale::init(cx, Locale::EnUs);
+            YeziGlobal::init(cx, core, tokio);
+            crate::theme::init(cx);
+            AppStore::init(cx)
+        });
+        crate::test_support::wait_until(cx, |cx| store.read(cx).is_startup_loaded());
+        // 无效坐标让核心确定性地返回单行错误，无需访问 GitHub。
+        let id = "bad-coordinate";
+        let mut row = crate::stores::tests::make_summary(id, &[]);
+        row.core.is_cataloged = Some(false);
+        let request = |force, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                store.update(cx, |s, cx| {
+                    s.lazy_backfill_platforms(std::slice::from_ref(&row), force, cx);
+                    s.platform_filter.inflight_backfill.contains(id)
+                })
+            })
+        };
+        assert!(request(false, cx));
+        crate::test_support::wait_until(cx, |cx| {
+            store.read(cx).platform_filter.inflight_backfill.is_empty()
+        });
+        cx.read(|cx| {
+            let s = store.read(cx);
+            assert!(s.platform_filter.resolved_other_ids.contains(id));
+            assert!(!s
+                .enrich_cache()
+                .confirmed_other_fresh(id, crate::utils::time::now_epoch_ms()));
+        });
+        assert!(!request(false, cx));
+        assert!(request(true, cx));
+        crate::test_support::wait_until(cx, |cx| {
+            store.read(cx).platform_filter.inflight_backfill.is_empty()
+        });
     }
 
     #[gpui::test]
@@ -252,6 +470,7 @@ mod tests {
         });
         crate::test_support::wait_until(cx, |cx| store.read(cx).is_startup_loaded());
 
+        let fresh = Rc::new(RefCell::new(None));
         let first = Rc::new(RefCell::new(None));
         cx.update(|cx| {
             store.update(cx, |store, cx| {
@@ -275,6 +494,22 @@ mod tests {
                 // Buffered/recovered 401 notification can follow login to the same visible
                 // identity. The event itself invalidates the previous credential generation.
                 store.handle_pumped_event(&CoreEvent::OAuthExpired, true, cx);
+                let mut page = yezi_core::models::StarredPageResult {
+                    rows: vec![row.clone()],
+                    has_more: false,
+                    is_stale: Some(true),
+                    private_ids: vec![],
+                    confirmed_other_ids: vec![],
+                };
+                store.record_starred_page("user:alice", 1, &page, 500, cx);
+                assert!(store.enrich_cache.peek_card(id).is_none());
+                page.is_stale = None;
+                store.record_starred_page("user:alice", 1, &page, 1000, cx);
+                let out = Rc::clone(&fresh);
+                store.lazy_backfill_platforms_then(&[row], false, cx, move |_, result, _| {
+                    out.replace(Some(result.clone()));
+                });
+                assert!(store.platform_filter.inflight_backfill.contains(id));
                 assert_eq!(store.library.active_login(), Some("same-user"));
             });
         });
@@ -284,19 +519,22 @@ mod tests {
         assert!(old.stale, "old request must not patch the new session");
         assert!(old.patched.is_empty() && old.confirmed_other.is_empty());
 
-        let fresh = Rc::new(RefCell::new(None));
-        cx.update(|cx| {
-            store.update(cx, |store, cx| {
-                let out = Rc::clone(&fresh);
-                store.lazy_backfill_platforms_then(&[row], false, cx, move |_, result, _| {
-                    out.replace(Some(result.clone()));
-                });
-            });
-        });
         crate::test_support::wait_until(cx, |_| fresh.borrow().is_some());
         let fresh = fresh.borrow();
         let fresh = fresh.as_ref().unwrap();
         assert!(!fresh.stale);
         assert_eq!(fresh.patched[id], ["linux"]);
+        store.update(cx, |s, _| {
+            let (rows, _, is_fresh) = s
+                .starred_session
+                .read_page("user:alice", 1, 601_000)
+                .unwrap();
+            assert!(!is_fresh);
+            assert_eq!(rows[0].core.platforms, ["linux"]);
+            assert_eq!(
+                s.enrich_cache.peek_card(id).unwrap().core.platforms,
+                ["linux"]
+            );
+        });
     }
 }

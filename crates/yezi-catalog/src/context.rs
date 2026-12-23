@@ -8,13 +8,59 @@ use yezi_net::singleflight::FlightRegistry;
 
 tokio::task_local! { static CATALOG: Arc<CatalogContext>; }
 
+/// 失败只抑制当前会话的自动联网，仍允许读取本地事实及手动刷新。
+#[derive(Default)]
+pub(crate) struct PlatformFailures(Mutex<PlatformSession>);
+
+#[derive(Default)]
+struct PlatformSession {
+    credential: Option<CredentialKey>,
+    failed: HashSet<String>,
+}
+
+impl PlatformFailures {
+    fn session(&self) -> std::sync::MutexGuard<'_, PlatformSession> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn allows(&self, key: &CredentialKey, id: &str, force: bool) -> bool {
+        let session = self.session();
+        force || session.credential.as_ref() != Some(key) || !session.failed.contains(id)
+    }
+
+    pub(crate) fn record(
+        &self,
+        key: CredentialKey,
+        id: &str,
+        outcome: crate::models::PlatformOutcome,
+    ) {
+        let mut session = self.session();
+        if !key.is_current() {
+            return;
+        }
+        if session.credential.as_ref() != Some(&key) {
+            session.credential = Some(key);
+            session.failed.clear();
+        }
+        if outcome == crate::models::PlatformOutcome::TemporaryOther {
+            session.failed.insert(id.to_owned());
+        } else {
+            session.failed.remove(id);
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        *self.session() = PlatformSession::default();
+    }
+}
+
 pub struct CatalogContext {
     /// 同一客户端的趋势分组、平台分组与逐仓回退共用网络上限。
     pub repo_slots: tokio::sync::Semaphore,
     pub(crate) metrics: crate::github::metrics::RequestMetrics,
-    pub(crate) graphql_retry: Mutex<Option<(CredentialKey, tokio::time::Instant)>>,
-    /// 仅抑制当前凭据会话中失败仓库的自动补查，不作为平台事实。
-    pub(crate) platform_failures: Mutex<(Option<CredentialKey>, HashSet<String>)>,
+    pub(crate) graphql_retry: crate::github::http::BatchCooldown,
+    pub(crate) rest_core_retry: Arc<crate::github::http::BatchCooldown>,
+    pub(crate) platform_failures: PlatformFailures,
     pub(crate) list_cursors: crate::github::list_page::ListCursors,
     pub icon_lanes: Arc<LaneGenerations>,
     pub(crate) flights: FlightRegistry,
@@ -31,8 +77,9 @@ impl Default for CatalogContext {
         Self {
             repo_slots: tokio::sync::Semaphore::new(crate::github::repo_batch::REPO_CONCURRENCY),
             metrics: Default::default(),
-            graphql_retry: Mutex::default(),
-            platform_failures: Mutex::default(),
+            graphql_retry: Default::default(),
+            rest_core_retry: Default::default(),
+            platform_failures: Default::default(),
             list_cursors: Default::default(),
             icon_lanes: Arc::default(),
             flights: FlightRegistry::default(),
@@ -76,6 +123,34 @@ impl CatalogContext {
 mod tests {
     use super::*;
     use crate::models::ReadmeVariant;
+
+    #[tokio::test]
+    async fn old_platform_result_cannot_clear_a_new_sessions_failure() {
+        use crate::models::PlatformOutcome::{ConfirmedOther, Known, TemporaryOther};
+        let signals = crate::RuntimeSignals::with_hub(Arc::new(crate::events::EventHub::default()));
+        let failures = PlatformFailures::default();
+        let key = || CredentialKey::explicit(Some(&signals), Some("fixture"));
+        let id = "org/tool";
+        signals
+            .scope(async {
+                let first = key();
+                failures.record(first.clone(), id, TemporaryOther);
+                assert!(!failures.allows(&first, id, false));
+                assert!(failures.allows(&first, id, true));
+                signals.replace_oauth_session(Some("fixture"));
+                let current = key();
+                assert!(failures.allows(&current, id, false));
+                failures.record(current.clone(), id, TemporaryOther);
+                failures.record(first, id, Known);
+                assert!(!failures.allows(&current, id, false));
+                failures.record(current.clone(), id, ConfirmedOther);
+                assert!(failures.allows(&current, id, false));
+                failures.record(current.clone(), id, TemporaryOther);
+                failures.clear();
+                assert!(failures.allows(&current, id, false));
+            })
+            .await;
+    }
 
     #[test]
     fn clearing_one_catalog_memo_preserves_the_other_catalogs_public_entry() {

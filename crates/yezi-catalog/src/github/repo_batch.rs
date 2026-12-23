@@ -469,7 +469,10 @@ impl CatalogService {
         requests: Vec<RepoFetchRequest>,
         api_base: Option<&str>,
     ) -> Vec<RepoFetchResult> {
-        let stop = &BatchStop::default();
+        let stop = &BatchStop::new(
+            &self.context,
+            crate::request_scope::CredentialKey::current(None),
+        );
         let fetch = |(idx, request): (usize, RepoFetchRequest)| async move {
             let Ok(_permit) = self.context.repo_slots.acquire().await else {
                 return (idx, Err(RepoFetchError::Unavailable));

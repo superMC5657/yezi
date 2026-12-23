@@ -1,5 +1,6 @@
 use crate::models::{
-    AppDetail, AppSummary, HydratedRepoCard, PlatformsLiteResult, ReadmeVariantsResponse,
+    AppDetail, AppSummary, HydratedRepoCard, PlatformOutcome, PlatformsLiteResult,
+    ReadmeVariantsResponse,
 };
 use crate::repositories::{card_hydrator, detail_service, DetailSources};
 use crate::AppState;
@@ -66,14 +67,36 @@ pub async fn get_platforms_lite(
 use crate::github::repo_batch::REPO_CONCURRENCY as PLATFORM_LITE_CONCURRENCY;
 
 /// Association is in first-input order. Aliases share one resolution and one write-back.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug)]
 pub struct PlatformLiteBatchItem {
     pub id: String,
     pub input_ids: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<PlatformsLiteResult>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl PlatformLiteBatchItem {
+    pub fn outcome(&self) -> PlatformOutcome {
+        PlatformOutcome::classify(self.result.as_ref().filter(|_| self.error.is_none()))
+    }
+}
+
+// 在交付时统一判定，避免账号切换撤回结果后仍保留旧分类。
+impl serde::Serialize for PlatformLiteBatchItem {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut row = serializer.serialize_map(None)?;
+        row.serialize_entry("id", &self.id)?;
+        row.serialize_entry("input_ids", &self.input_ids)?;
+        row.serialize_entry("outcome", &self.outcome())?;
+        if let Some(result) = &self.result {
+            row.serialize_entry("result", result)?;
+        }
+        if let Some(error) = &self.error {
+            row.serialize_entry("error", error)?;
+        }
+        row.end()
+    }
 }
 
 /// 列表平台回填：已登录时先合并查询，按共享核心分配的预算逐仓补查。
@@ -650,7 +673,7 @@ mod repo_card_hydration_tests {
         )
     }
 
-    fn card(id: &str, platforms: &[&str], confirmed_other: bool) -> RepoCardUpsert {
+    pub(super) fn card(id: &str, platforms: &[&str], confirmed_other: bool) -> RepoCardUpsert {
         let (owner, repo) = id.split_once('/').unwrap();
         RepoCardUpsert {
             summary: AppSummary {
@@ -965,6 +988,13 @@ mod batch_tests {
         assert_eq!(total.load(Ordering::SeqCst), 20);
         assert_eq!(peak.load(Ordering::SeqCst), 5);
         assert_eq!(rows.len(), 21);
+        let wire = serde_json::to_value(&rows).unwrap();
+        assert_eq!(wire[0]["outcome"], "confirmed_other");
+        assert_eq!(wire[19]["outcome"], "known");
+        for i in [4, 7, 20] {
+            assert_eq!(rows[i].outcome(), PlatformOutcome::TemporaryOther);
+            assert_eq!(wire[i]["outcome"], "temporary_other");
+        }
         assert_eq!(rows[0].input_ids, ["example/app-0", "EXAMPLE/APP-0"]);
         assert!(rows[0].result.as_ref().unwrap().platforms.is_empty());
         assert_eq!(rows[4].result.as_ref().unwrap().is_stale, Some(true));
@@ -1036,6 +1066,9 @@ mod batch_tests {
         .await;
         assert!(old.iter().all(|item| item.result.is_none()
             && item.error.as_deref() == Some(PLATFORM_BATCH_ACCOUNT_CHANGED)));
+        assert!(old
+            .iter()
+            .all(|item| item.outcome() == PlatformOutcome::TemporaryOther));
         let fresh = platforms_lite_batch_in_session(
             prepare_platform_batch(vec!["fixture/first".into()]),
             &capacity,
@@ -1404,7 +1437,8 @@ mod batch_tests {
 
         #[tokio::test]
         async fn platform_batch_stops_queued_groups_and_rest_on_auth_or_limit() {
-            let failures: [fn() -> Reply; 6] = [
+            let failures: [fn() -> Reply; 7] = [
+                || Reply::ok("{").header("X-RateLimit-Remaining", "0"),
                 || Reply::status("429 Too Many Requests"),
                 || Reply::status("401 Unauthorized"),
                 || Reply::status("403 Forbidden").header("Retry-After", "60"),
@@ -1494,6 +1528,7 @@ mod batch_tests {
                 "forbidden",
                 "no-header",
                 "last-point",
+                "invalid-json",
             ] {
                 let (_temp, state) = mock_state(Some("synthetic-lite"));
                 let srv = serve_concurrent(move |_| async move {
@@ -1506,14 +1541,21 @@ mod batch_tests {
                         "secondary" => reply.header("Retry-After", "60"),
                         "no-header" => reply,
                         _ => {
-                            let reply = if case == "forbidden" { Reply::status("403 Forbidden") } else { reply };
+                            let reply = match case {
+                                "forbidden" => Reply::status("403 Forbidden"),
+                                "invalid-json" => Reply::ok("{"),
+                                _ => reply,
+                            };
                             reply.header("X-RateLimit-Remaining", "0")
                                 .header("X-RateLimit-Reset", (crate::now_secs() + 60).to_string())
                         }
                     }
                 }).await;
                 let first = lookup(&state, &srv, &ids(&["lib"]), true).await;
-                assert_eq!(first[0].result.is_some(), case != "forbidden");
+                assert_eq!(
+                    first[0].result.is_some(),
+                    !matches!(case, "forbidden" | "invalid-json")
+                );
                 let second = lookup(&state, &srv, &ids(&["other"]), true).await;
                 assert_eq!(traffic(&srv), (1, 0), "{case}");
                 assert!(second[0].error.is_some());
@@ -1591,6 +1633,38 @@ mod batch_tests {
         }
 
         #[tokio::test]
+        async fn single_and_batch_share_failure_suppression_and_manual_recovery() {
+            let (_temp, state) = mock_state(None);
+            let down = serve_concurrent(|_| async { Reply::status("502 Bad Gateway") }).await;
+            let srv = github(|| {}).await;
+            let single = |base, force| {
+                detail_service::resolve_platforms_lite(
+                    &state,
+                    DetailSources {
+                        github_api_base: Some(base),
+                        forge: None,
+                    },
+                    "acme/tool",
+                    force,
+                )
+            };
+            let page = ids(&["tool"]);
+            let _ = single(&down.base, false).await;
+            assert_eq!(traffic(&down), (0, 1));
+            let blocked = lookup(&state, &srv, &page, false).await;
+            assert_eq!(blocked[0].outcome(), PlatformOutcome::TemporaryOther);
+            assert_eq!(traffic(&srv), (0, 0));
+            let failed = lookup(&state, &down, &page, true).await;
+            assert_eq!(failed[0].outcome(), PlatformOutcome::TemporaryOther);
+            assert!(single(&srv.base, false).await.is_err());
+            assert_eq!(traffic(&srv), (0, 0));
+            assert!(!single(&srv.base, true).await.unwrap().platforms.is_empty());
+            let cached = lookup(&state, &srv, &page, false).await;
+            assert_eq!(cached[0].outcome(), PlatformOutcome::Known);
+            assert_eq!(traffic(&srv), (0, 1));
+        }
+
+        #[tokio::test]
         async fn platform_failure_waits_for_manual_refresh_or_another_session_without_writing_other(
         ) {
             let (_temp, state) = mock_state(Some("synthetic"));
@@ -1638,6 +1712,235 @@ mod batch_tests {
                 [r#"["windows"]"#]
             );
             assert_eq!(traffic(&srv), (3, 2));
+        }
+
+        #[tokio::test]
+        async fn rest_403_stops_only_on_secondary_limit_message() {
+            for (message, calls) in [
+                ("You have exceeded a secondary rate limit.", 1),
+                ("Resource not accessible", 3),
+            ] {
+                let (_temp, state) = mock_state(None);
+                let srv = serve_concurrent(move |_| async move {
+                    Reply::status("403 Forbidden")
+                        .header("X-RateLimit-Remaining", "42")
+                        .body(json!({"message":message}).to_string())
+                })
+                .await;
+                let _busy = state
+                    .catalog
+                    .context
+                    .repo_slots
+                    .acquire_many((PLATFORM_LITE_CONCURRENCY - 1) as u32)
+                    .await
+                    .unwrap();
+                lookup(&state, &srv, &ids(&["one", "two"]), true).await;
+                lookup(&state, &srv, &ids(&["three"]), true).await;
+                assert_eq!(traffic(&srv), (0, calls));
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_secs(61)).await;
+                tokio::time::resume();
+                lookup(&state, &srv, &ids(&["three"]), true).await;
+                assert_eq!(traffic(&srv), (0, calls + 1));
+            }
+        }
+
+        #[tokio::test]
+        async fn ambiguous_graphql_probe_404_does_not_confirm_other() {
+            let (_temp, state) = mock_state(Some("synthetic"));
+            let srv = serve_concurrent(|raw| async move {
+                if raw.starts_with("POST ") {
+                    return Reply::ok(json!({"data":{"r0":null,"r1":{"isPrivate":false,"visibility":"PUBLIC",
+                        "latestRelease":{"tagName":"v1","releaseAssets":{"pageInfo":{"hasNextPage":true},"nodes":[]}}}},
+                        "errors":[{"type":"NOT_FOUND","path":["r0"]}]}).to_string());
+                }
+                Reply::status("404 Not Found")
+            }).await;
+            let names = ids(&["one", "two"]);
+            for id in &names {
+                state
+                    .db()
+                    .unwrap()
+                    .upsert_repo_cards_batch(&[super::super::repo_card_hydration_tests::card(
+                        id,
+                        &[],
+                        false,
+                    )])
+                    .unwrap();
+            }
+            let rows = lookup(&state, &srv, &names, true).await;
+            assert_eq!(traffic(&srv), (1, 2));
+            assert!(rows
+                .iter()
+                .all(|r| r.outcome() == PlatformOutcome::TemporaryOther));
+            for id in &names {
+                assert!(
+                    !state
+                        .db()
+                        .unwrap()
+                        .get_repo_card_platform_state(id)
+                        .unwrap()
+                        .unwrap()
+                        .confirmed_other
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn rest_core_limit_stops_queued_and_new_batches_until_the_later_deadline() {
+            for status in [
+                "429 Too Many Requests",
+                "403 Forbidden",
+                "200 OK",
+                "304 Not Modified",
+            ] {
+                let (_temp, state) = mock_state(None);
+                let reset = crate::now_secs() + 120;
+                let srv = serve_concurrent(move |_| async move {
+                    let response = match status {
+                        "200 OK" => Reply::ok(r#"{"tag_name":"v1","assets":[]}"#),
+                        _ => Reply::status(status),
+                    };
+                    match status {
+                        "429 Too Many Requests" => response.header("Retry-After", "120"),
+                        "403 Forbidden" => response
+                            .header("Retry-After", "60")
+                            .header("X-RateLimit-Remaining", "0")
+                            .header("X-RateLimit-Reset", reset.to_string()),
+                        _ => response
+                            .header("X-RateLimit-Remaining", "0")
+                            .header("X-RateLimit-Reset", reset.to_string()),
+                    }
+                })
+                .await;
+                let _busy = state
+                    .catalog
+                    .context
+                    .repo_slots
+                    .acquire_many((PLATFORM_LITE_CONCURRENCY - 1) as u32)
+                    .await
+                    .unwrap();
+                state
+                    .db()
+                    .unwrap()
+                    .save_etag(
+                        "https://api.github.com/repos/acme/one/releases/latest",
+                        r#""v1""#,
+                        r#"{"tag_name":"v1","assets":[]}"#,
+                        1,
+                    )
+                    .unwrap();
+                let rows = lookup(&state, &srv, &ids(&["one", "two"]), true).await;
+                assert_eq!(traffic(&srv), (0, 1), "{status}");
+                assert!(rows[1].error.is_some());
+                if status.starts_with('2') || status.starts_with('3') {
+                    assert_eq!(rows[0].result.as_ref().unwrap().is_stale, None);
+                }
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_secs(65)).await;
+                tokio::time::resume();
+                let blocked = lookup(&state, &srv, &ids(&["three"]), true).await;
+                assert_eq!(traffic(&srv), (0, 1), "{status} must pause other batches");
+                assert!(blocked[0].error.is_some());
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_secs(125)).await;
+                tokio::time::resume();
+                lookup(&state, &srv, &ids(&["three"]), false).await;
+                assert_eq!(traffic(&srv), (0, 1), "no automatic retry after cooldown");
+                lookup(&state, &srv, &ids(&["three"]), true).await;
+                assert_eq!(traffic(&srv), (0, 2));
+                state.signals.replace_oauth_session(None);
+                lookup(&state, &srv, &ids(&["four"]), true).await;
+                assert_eq!(
+                    traffic(&srv),
+                    (0, 3),
+                    "new session must not inherit cooldown"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn corrupt_release_is_repaired_by_one_unconditional_manual_request() {
+            let (_temp, state) = mock_state(None);
+            let url = "https://api.github.com/repos/acme/tool/releases/latest";
+            state
+                .db()
+                .unwrap()
+                .save_etag(url, r#""bad""#, "{", 1)
+                .unwrap();
+            let page = ids(&["tool"]);
+            let down = serve_concurrent(|_| async { Reply::status("502 Bad Gateway") }).await;
+            lookup(&state, &down, &page, false).await;
+            let srv = github(|| {}).await;
+            lookup(&state, &srv, &page, false).await;
+            assert_eq!(traffic(&srv), (0, 0));
+            let rows = lookup(&state, &srv, &page, true).await;
+            assert!(!rows[0].result.as_ref().unwrap().platforms.is_empty());
+            assert_eq!(traffic(&srv), (0, 1));
+            assert!(!srv.requests()[0]
+                .to_ascii_lowercase()
+                .contains("if-none-match:"));
+            let (tag, body) = state
+                .db()
+                .unwrap()
+                .get_etag_and_payload(url)
+                .unwrap()
+                .unwrap();
+            assert_eq!(tag, r#""rest""#);
+            assert!(body.contains("Tool.dmg"));
+            lookup(&state, &srv, &page, true).await;
+            assert!(srv.requests()[1]
+                .to_ascii_lowercase()
+                .contains("if-none-match:"));
+        }
+
+        #[tokio::test]
+        async fn failed_rest_with_cached_release_never_confirms_platforms() {
+            for status in [
+                "502 Bad Gateway",
+                "429 Too Many Requests",
+                "401 Unauthorized",
+            ] {
+                for (name, assets) in [
+                    ("empty", json!([])),
+                    (
+                        "old",
+                        json!([{"name":"Tool.dmg","size":9_000_000,
+                        "browser_download_url":"https://acme.test/Tool.dmg"}]),
+                    ),
+                ] {
+                    let (_temp, state) = mock_state(None);
+                    let srv = serve_concurrent(move |_| async move { Reply::status(status) }).await;
+                    let page = ids(&[name]);
+                    let url = format!("https://api.github.com/repos/acme/{name}/releases/latest");
+                    state
+                        .db()
+                        .unwrap()
+                        .save_etag(
+                            &url,
+                            r#""old""#,
+                            &json!({"tag_name":"v1","assets":assets}).to_string(),
+                            1,
+                        )
+                        .unwrap();
+                    let rows = lookup(&state, &srv, &page, false).await;
+                    assert!(
+                        rows[0]
+                            .result
+                            .as_ref()
+                            .is_some_and(|r| r.is_stale == Some(true)),
+                        "{status}: {rows:?}"
+                    );
+                    assert!(state
+                        .db()
+                        .unwrap()
+                        .get_repo_card_platform_state(&page[0])
+                        .unwrap()
+                        .is_none());
+                    lookup(&state, &srv, &page, false).await;
+                    assert_eq!(traffic(&srv), (0, 1));
+                }
+            }
         }
 
         #[tokio::test]

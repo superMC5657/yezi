@@ -10,6 +10,7 @@ vi.mock('./api/catalog', () => ({
 }));
 
 import {
+  REPO_ENRICH_CACHE_TTL_MS,
   clearPrivateSharedRepoCards,
   healSummaryPlaceholders,
   hydrateCardsByIds,
@@ -115,6 +116,19 @@ describe('repoEnrichCache', () => {
     recordSharedConfirmedOthers(['acme/tool']);
     expect(readSharedRepoEnrich('acme/tool')?.platforms).toEqual(['windows']);
     expect(isSharedRepoConfirmedOther('acme/tool')).toBe(false);
+  });
+
+  it('单仓平台补丁保留卡片原有时效，不写入同页其他仓库', () => {
+    const now = Date.now();
+    const old = row('acme/old', { description: 'cached' });
+    recordSharedRepoCards([old], now - REPO_ENRICH_CACHE_TTL_MS + 1000);
+    recordSharedRepoPlatforms(
+      [row('acme/old'), row('acme/sibling', { platforms: ['linux'] })],
+      new Map([['acme/old', ['windows']]]),
+    );
+    expect(peekFreshRepoCard('acme/old', now)).toMatchObject({ description: 'cached', platforms: ['windows'] });
+    expect(peekFreshRepoCard('acme/old', now + 2000)).toBeUndefined();
+    expect(peekFreshRepoCard('acme/sibling')).toBeUndefined();
   });
 
   it('未确认的空平台不入池', () => {

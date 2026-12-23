@@ -90,7 +90,14 @@ impl StarredFeed {
         );
 
         let sub_events = cx.subscribe(&app_store, |this, _, ev: &AppEvent, cx| match ev {
-            AppEvent::OAuthChanged => this.check_private_owner(cx),
+            AppEvent::OAuthChanged => {
+                // 同名重登也要丢弃旧会话的在途快照和分页。
+                this.query_gen = this.query_gen.wrapping_add(1);
+                this.loading = false;
+                this.loading_more = false;
+                this.check_private_owner(cx);
+                cx.notify();
+            }
             AppEvent::ViewNearBottom { view }
                 if near_bottom_triggers_starred_paging(*view, this.active) =>
             {
@@ -158,6 +165,11 @@ impl StarredFeed {
     fn can_read_query(key: &str, login: Option<&str>) -> bool {
         !is_private_starred_key(key)
             || login.is_some_and(|login| crate::stores::self_query_key(login) == key)
+    }
+
+    fn accepts_page(&self, gen: u64, target: &StarredTarget, cx: &App) -> bool {
+        self.query_gen == gen
+            && Self::can_read_query(&target.key, self.app_store.read(cx).library.active_login())
     }
 
     fn check_private_owner(&mut self, cx: &mut Context<Self>) {
@@ -340,13 +352,49 @@ impl StarredFeed {
         }
     }
 
-    fn queue_icons_and_backfill(&self, rows: &[AppSummary], cx: &mut Context<Self>) {
+    fn keep_visible_stale_page(&self, force_refresh: bool, cx: &mut Context<Self>) {
+        if force_refresh {
+            self.backfill_platforms(&self.rows, true, cx);
+        }
+        cx.notify();
+    }
+
+    fn backfill_platforms(&self, rows: &[AppSummary], force_refresh: bool, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let gen = self.query_gen;
+        self.app_store.update(cx, |s, cx| {
+            s.lazy_backfill_platforms_then(rows, force_refresh, cx, move |_, outcome, cx| {
+                if outcome.stale || outcome.patched.is_empty() {
+                    return;
+                }
+                let _ = view.update(cx, |this, cx| {
+                    if this.query_gen != gen {
+                        return;
+                    }
+                    for row in &mut this.rows {
+                        if let Some(platforms) =
+                            outcome.patched.get(&canonical_lookup_id(&row.core.id))
+                        {
+                            row.core.platforms.clone_from(platforms);
+                        }
+                    }
+                    this.visible = None;
+                    cx.notify();
+                });
+            });
+        });
+    }
+
+    fn queue_icons_and_backfill(
+        &self,
+        rows: &[AppSummary],
+        force_refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
         if rows.is_empty() {
             return;
         }
-        self.app_store.update(cx, |s, cx| {
-            s.lazy_backfill_platforms(rows, false, cx);
-        });
+        self.backfill_platforms(rows, force_refresh, cx);
         if let Some(icon_store) = self.app_store.read(cx).icon_store() {
             let pairs: Vec<(String, String)> = rows
                 .iter()
@@ -470,12 +518,7 @@ impl StarredFeed {
                 (Some(env), hydrated, is_fresh)
             },
             move |this, (env_opt, hydrated, is_fresh), cx| {
-                if this.query_gen != gen
-                    || !Self::can_read_query(
-                        &target.key,
-                        this.app_store.read(cx).library.active_login(),
-                    )
-                {
+                if !this.accepts_page(gen, &target, cx) {
                     return;
                 }
                 let mut restored_any = false;
@@ -491,6 +534,26 @@ impl StarredFeed {
                     let mut empty_pages = Vec::new();
                     let max_page = env.pages.iter().map(|p| p.page).max().unwrap_or(0);
                     let now = now_epoch_ms();
+                    this.app_store.update(cx, |s, _| {
+                        s.update_enrich_cache(|cache| {
+                            for (id, card) in &by_id {
+                                if card.summary.core.is_cataloged != Some(true)
+                                    && yezi_core::models::repo_card_is_fresh(
+                                        card.updated_at,
+                                        (now / 1000) as i64,
+                                    )
+                                    && cache.fresh_card(id, now).is_none()
+                                {
+                                    cache.put_card(
+                                        id,
+                                        card.summary.clone(),
+                                        card.updated_at as u64 * 1000,
+                                        card.is_private,
+                                    );
+                                }
+                            }
+                        });
+                    });
                     for p in env.pages {
                         let mut p_rows = Vec::new();
                         let mut p_ids = Vec::new();
@@ -537,7 +600,7 @@ impl StarredFeed {
                         this.page_ids = page_ids;
                         this.empty_pages = empty_pages;
                         this.remember_current(cx);
-                        this.queue_icons_and_backfill(&this.rows.clone(), cx);
+                        this.queue_icons_and_backfill(&this.rows.clone(), false, cx);
                     }
                 }
                 if sync_when_stale && !(restored_any && is_fresh) {
@@ -620,32 +683,19 @@ impl StarredFeed {
                 (res, core.icons().lane_generation(IconLane::Starred))
             },
             move |this, (res, lane_gen), cx| {
-                if this.query_gen != gen
-                    || !Self::can_read_query(
-                        &target.key,
-                        this.app_store.read(cx).library.active_login(),
-                    )
-                {
+                if !this.accepts_page(gen, &target, cx) {
                     return;
                 }
                 this.loading = false;
                 match res {
                     Ok(page_res) => {
                         if page_res.is_stale == Some(true) && !this.rows.is_empty() {
-                            cx.notify();
+                            this.keep_visible_stale_page(force_refresh, cx);
                             return;
                         }
                         this.pin_icon_gate(lane_gen, cx);
                         this.app_store.update(cx, |s, cx| {
-                            if !page_res.confirmed_other_ids.is_empty() {
-                                s.confirm_platform_other_ids(&page_res.confirmed_other_ids, cx);
-                            }
-                            s.starred_session.record_network_page(
-                                &target.key,
-                                1,
-                                &page_res,
-                                now_epoch_ms(),
-                            );
+                            s.record_starred_page(&target.key, 1, &page_res, now_epoch_ms(), cx);
                         });
                         let first_ids: Vec<String> = page_res
                             .rows
@@ -670,7 +720,7 @@ impl StarredFeed {
                         if page_res.is_stale != Some(true) {
                             this.persist_l2_snapshot(&target, cx);
                         }
-                        this.queue_icons_and_backfill(&this.rows.clone(), cx);
+                        this.queue_icons_and_backfill(&this.rows.clone(), force_refresh, cx);
                     }
                     Err(err) => {
                         this.error = Some(err.to_string());
@@ -712,26 +762,19 @@ impl StarredFeed {
                     .await
             },
             move |this, res, cx| {
-                if this.query_gen != gen
-                    || !Self::can_read_query(
-                        &target.key,
-                        this.app_store.read(cx).library.active_login(),
-                    )
-                {
+                if !this.accepts_page(gen, &target, cx) {
                     return;
                 }
                 this.loading_more = false;
                 match res {
                     Ok(page_res) => {
                         this.app_store.update(cx, |s, cx| {
-                            if !page_res.confirmed_other_ids.is_empty() {
-                                s.confirm_platform_other_ids(&page_res.confirmed_other_ids, cx);
-                            }
-                            s.starred_session.record_network_page(
+                            s.record_starred_page(
                                 &target.key,
                                 next_page,
                                 &page_res,
                                 now_epoch_ms(),
+                                cx,
                             );
                         });
                         let new_ids: Vec<String> = page_res
@@ -754,7 +797,7 @@ impl StarredFeed {
                         if page_res.is_stale != Some(true) {
                             this.persist_l2_snapshot(&target, cx);
                         }
-                        this.queue_icons_and_backfill(&added, cx);
+                        this.queue_icons_and_backfill(&added, false, cx);
                     }
                     Err(err) => {
                         this.error = Some(err.to_string());
