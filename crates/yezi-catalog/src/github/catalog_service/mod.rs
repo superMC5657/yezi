@@ -399,7 +399,7 @@ impl CatalogService {
     }
 
     /// 仅修改本地条目的动态字段，避免打断其他仓库并发中的更新检查。
-    pub(crate) fn apply_local_release(&self, id: &str, tag: String, date: String) -> bool {
+    pub(crate) fn apply_local_release(&self, id: &str, tag: String, date: Option<String>) -> bool {
         let mut store = self.write_store();
         if store.remote.contains(id) {
             return false;
@@ -407,11 +407,11 @@ impl CatalogService {
         let Some(item) = store.collected.get_mut(id) else {
             return false;
         };
-        if item.default_version == tag && item.released_at.as_ref() == Some(&date) {
+        if item.default_version == tag && item.released_at == date {
             return false;
         }
         item.default_version = tag;
-        item.released_at = Some(date);
+        item.released_at = date;
         true
     }
 

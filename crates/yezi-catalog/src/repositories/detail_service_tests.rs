@@ -1664,6 +1664,7 @@ fn persist_github_detail_does_not_reuse_old_releases_even_at_same_tag() {
             version: state.catalog().projection_version(),
             watch: None,
             clear_validators: false,
+            confirmed: None,
             icon_cache_probe: None,
         },
     )
@@ -1700,6 +1701,7 @@ fn persist_github_detail_does_not_reuse_old_releases_even_at_same_tag() {
             version: state.catalog().projection_version(),
             watch: None,
             clear_validators: false,
+            confirmed: None,
             icon_cache_probe: None,
         },
     )
@@ -2294,6 +2296,7 @@ fn previously_fetched_detail_cannot_restore_catalog_overlay_after_source_change(
             version: generation,
             watch: None,
             clear_validators: false,
+            confirmed: None,
             icon_cache_probe: None,
         }
     )
@@ -2376,6 +2379,7 @@ fn other_connection_cannot_restore_removed_catalog_metadata_from_delayed_detail(
                 version,
                 watch: None,
                 clear_validators: false,
+                confirmed: None,
                 icon_cache_probe: None,
             }
         )
@@ -2786,4 +2790,411 @@ async fn same_tag_asset_removal_invalidates_detail_platforms() {
         .platforms
         .is_empty());
     assert_eq!(srv.hits(), 1);
+}
+
+#[tokio::test]
+async fn graphql_same_tag_rebuild_expires_only_changed_details_and_preserves_validators() {
+    let state = test_state();
+    *state.github_token.lock().unwrap() = Some("fixture".into());
+    let id = "acme/tool";
+    let endpoint = crate::github::github_latest_release_endpoint("acme", "tool");
+    let srv=serve(|_|Reply::ok(serde_json::json!({"data":{"r0":{"latestRelease":{
+        "tagName":"v1.0.0","description":"new","publishedAt":null,
+        "releaseAssets":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"tool.deb","digest":format!("sha256:{}","a".repeat(64))}]}
+    }}}}).to_string())).await;
+    for (hash, fresh) in [("a", true), ("b", false)] {
+        let mut cached = detail(id, "acme", "tool");
+        cached.releases[0].name = "tool.deb".into();
+        cached.releases[0].sha256 = Some(hash.repeat(64));
+        {
+            let db = state.db().unwrap();
+            db.save_app_detail(id, &cached).unwrap();
+            db.save_etag(&endpoint, "validator", "original", 12)
+                .unwrap();
+        }
+        let mut batch = UpdateBatch::new(&state, true, UpdateKind::Installed).unwrap();
+        let rows = batch
+            .fetch(
+                &state,
+                Some(&srv.base),
+                &[UpdateTarget {
+                    id,
+                    asset: Some("tool.deb"),
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let db = state.db().unwrap();
+        assert_eq!(db.get_app_detail(id, Some(3600)).unwrap().is_some(), fresh);
+        assert_eq!(
+            db.get_etag_and_payload(&endpoint).unwrap(),
+            Some(("validator".into(), "original".into()))
+        );
+    }
+}
+
+#[tokio::test]
+async fn graphql_local_release_notifies_once_and_rejects_newer_rest_or_daily_snapshots() {
+    let mut state = test_state();
+    let hub = Arc::new(crate::events::EventHub::default());
+    state.signals = crate::RuntimeSignals::with_hub(hub.clone());
+    let mut events = hub.subscribe();
+    *state.github_token.lock().unwrap() = Some("fixture".into());
+    let id = "acme/tool";
+    {
+        let db = state.db().unwrap();
+        let mut item = catalog_item(id, &[]);
+        item.homepage = Some("https://example.org".into());
+        db.upsert_custom_app_payload(&item).unwrap();
+        db.mark_custom_app_collected(id).unwrap();
+        state.catalog.sync_from_db(&db).unwrap();
+    }
+    let srv=serve(|_|Reply::ok(r#"{"data":{"r0":{"latestRelease":{"tagName":"v2","publishedAt":"2026-11-13T00:00:00Z"}}}}"#)).await;
+    let targets = [UpdateTarget { id, asset: None }];
+    for changed in [true, false] {
+        let mut batch = UpdateBatch::new(&state, true, UpdateKind::Watched).unwrap();
+        assert_eq!(
+            batch
+                .fetch(&state, Some(&srv.base), &targets)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            matches!(
+                events.try_recv(),
+                Ok(crate::events::CoreEvent::CatalogSynced)
+            ),
+            changed
+        );
+        assert!(events.try_recv().is_err());
+        let db = state.db().unwrap();
+        assert_eq!(db.pending_local_releases("2026-11-13").unwrap(), [id]);
+        state.catalog.sync_from_db(&db).unwrap();
+        assert_eq!(
+            state.catalog.get_catalog_item(id).unwrap().default_version,
+            "v2"
+        );
+    }
+    for daily in [false, true] {
+        let mut batch = UpdateBatch::new(&state, true, UpdateKind::Watched).unwrap();
+        let newer_release = async {
+            let db = state.db().unwrap();
+            let mut newer = detail(id, "acme", "tool");
+            newer.core.latest_version = "v3".into();
+            db.save_app_detail(id, &newer).unwrap();
+            if daily {
+                let row = crate::db::local_releases::LocalRelease {
+                    published_at: None,
+                    id: id.into(),
+                    stars: 1,
+                    forks: 1,
+                    tag: Some("v3".into()),
+                    released_at: Some("2026-11-14".into()),
+                };
+                db.with_immediate_transaction(|| {
+                    db.save_local_releases_in_tx(&[row], "2026-11-14", crate::now_secs() + 2)
+                })
+                .unwrap();
+            } else {
+                let url = crate::github::github_latest_release_endpoint("Acme", "Tool");
+                db.save_etag(
+                    &url,
+                    "v3",
+                    &release_json("v3", "tool.exe"),
+                    crate::now_secs() + 1,
+                )
+                .unwrap();
+            }
+            state
+                .catalog
+                .apply_local_releases(db.list_local_library_items().unwrap());
+        };
+        let (rows, _) = tokio::join!(biased;
+            batch.fetch(&state, Some(&srv.base), &targets),
+            newer_release
+        );
+        assert!(rows.unwrap().is_empty());
+        assert_eq!(
+            state.catalog.get_catalog_item(id).unwrap().default_version,
+            "v3"
+        );
+        assert!(state
+            .db()
+            .unwrap()
+            .get_app_detail(id, Some(3600))
+            .unwrap()
+            .is_some());
+        assert!(events.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn delayed_detail_and_lightweight_cannot_restore_assets_after_graphql_rebuild() {
+    for (mode, has_detail) in [
+        ("200", true),
+        ("304", true),
+        ("200", false),
+        ("probe", true),
+    ] {
+        let state = test_state();
+        *state.github_token.lock().unwrap() = Some("fixture".into());
+        let id = "acme/tool";
+        let endpoint = crate::github::github_latest_release_endpoint("acme", "tool");
+        let mut old = detail(id, "acme", "tool");
+        old.releases[0].name = "tool.deb".into();
+        old.releases[0].sha256 = Some("b".repeat(64));
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&release_json("v1.0.0", "tool.deb")).unwrap();
+        raw["assets"][0]["digest"] = format!("sha256:{}", "b".repeat(64)).into();
+        let old_raw = raw.to_string();
+        {
+            let db = state.db().unwrap();
+            if has_detail {
+                db.save_app_detail(id, &old).unwrap();
+                db.save_etag(&endpoint, "old", &old_raw, 1).unwrap();
+            }
+        }
+        let (release, wait) = tokio::sync::watch::channel(false);
+        let rest = crate::test_support::serve_concurrent(move |req| {
+            let mut wait = wait.clone();
+            let raw = raw.clone();
+            async move {
+                if !req.contains("/releases/latest") {
+                    return Reply::status("404 Not Found");
+                }
+                wait.wait_for(|ready| *ready).await.unwrap();
+                if mode == "304" || mode == "probe" {
+                    assert!(req.to_ascii_lowercase().contains("if-none-match"));
+                    Reply::status("304 Not Modified")
+                } else {
+                    Reply::ok(raw.to_string()).header("etag", "late")
+                }
+            }
+        })
+        .await;
+        let manual=serve(|_|Reply::ok(serde_json::json!({"data":{"r0":{"latestRelease":{
+            "tagName":"v1.0.0","description":"new","publishedAt":null,
+            "releaseAssets":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"tool.deb","digest":format!("sha256:{}","a".repeat(64))}]}
+        }}}}).to_string())).await;
+        let (rejected, ()) = tokio::join!(biased;
+            async {
+                if mode=="probe" {
+                    resolve_latest_release_lightweight(&state,github(&rest.base),id,true).await.is_err()
+                }else{
+                    resolve_app_detail_revalidated(&state,github(&rest.base),id).await.is_err()
+                }
+            },
+            async {
+                let mut batch=UpdateBatch::new(&state,true,UpdateKind::Installed).unwrap();
+                assert_eq!(batch.fetch(&state,Some(&manual.base),&[UpdateTarget{id,asset:Some("tool.deb")}]).await.unwrap().len(),1);
+                release.send(true).unwrap();
+            }
+        );
+        assert!(rejected, "{mode}, cached {has_detail}");
+        assert!(rest
+            .requests()
+            .iter()
+            .any(|req| req.contains("/releases/latest")));
+        if has_detail {
+            let failed = serve(|req| {
+                if req.contains("/releases/latest") {
+                    assert!(!req.to_lowercase().contains("if-none-match"));
+                }
+                Reply::status("503 Unavailable")
+            })
+            .await;
+            assert!(
+                resolve_app_detail_revalidated(&state, github(&failed.base), id)
+                    .await
+                    .is_err()
+            );
+        }
+        let db = state.db().unwrap();
+        assert!(db.get_app_detail(id, Some(3600)).unwrap().is_none());
+        assert_eq!(
+            db.get_etag_and_payload(&endpoint).unwrap(),
+            has_detail.then(|| ("old".into(), old_raw))
+        );
+        assert_eq!(
+            db.release_evidence(id).unwrap().unwrap().digests["tool.deb"],
+            "a".repeat(64)
+        );
+    }
+}
+
+#[tokio::test]
+async fn graphql_accepts_validator_renewal_and_same_tag_statistics_during_request() {
+    let state = test_state();
+    *state.github_token.lock().unwrap() = Some("fixture".into());
+    let id = "acme/tool";
+    let url = crate::github::github_latest_release_endpoint("Acme", "Tool");
+    {
+        let db = state.db().unwrap();
+        let mut item = catalog_item(id, &[]);
+        item.homepage = Some("https://example.org".into());
+        db.upsert_custom_app_payload(&item).unwrap();
+        db.mark_custom_app_collected(id).unwrap();
+        db.save_etag(&url, "old", &release_json("v1", "tool.exe"), 1)
+            .unwrap();
+        state.catalog.sync_from_db(&db).unwrap();
+    }
+    let srv = serve(|_| {
+        Reply::ok(r#"{"data":{"r0":{"latestRelease":{"tagName":"v2","publishedAt":null}}}}"#)
+    })
+    .await;
+    let mut batch = UpdateBatch::new(&state, true, UpdateKind::Watched).unwrap();
+    let targets = [UpdateTarget { id, asset: None }];
+    let (rows, ()) = tokio::join!(biased;
+        batch.fetch(&state,Some(&srv.base),&targets),
+        async {
+            let db=state.db().unwrap();
+            db.touch_etag(&url,2).unwrap();
+            let row=crate::db::local_releases::LocalRelease{id:id.into(),stars:42,forks:6,tag:Some("v1".into()),released_at:Some("2026-11-13".into()), published_at:parse_rfc3339_unix("2026-11-13T00:00:00Z")};
+            db.with_immediate_transaction(||db.save_local_releases_in_tx(&[row],"2026-11-13",3)).unwrap();
+            state.catalog.apply_local_releases(db.list_local_library_items().unwrap());
+        }
+    );
+    assert_eq!(rows.unwrap()[id].tag, "v2");
+    let item = state.catalog.get_catalog_item(id).unwrap();
+    assert_eq!((item.stars, item.forks), (42, 6));
+    assert_eq!(item.default_version, "v2");
+    assert_eq!(item.released_at, None);
+    let rest = serve(|_| Reply::ok(release_json("v3", "tool.exe")).header("etag", "fresh")).await;
+    let row = resolve_latest_release_lightweight(&state, github(&rest.base), id, true)
+        .await
+        .unwrap();
+    assert_eq!(row.tag, "v3");
+    let db = state.db().unwrap();
+    state.catalog.sync_from_db(&db).unwrap();
+    assert_eq!(
+        state.catalog.get_catalog_item(id).unwrap().default_version,
+        "v3"
+    );
+    assert_eq!(
+        db.local_release_snapshot(id)
+            .unwrap()
+            .unwrap()
+            .tag
+            .as_deref(),
+        Some("v3")
+    );
+}
+
+#[tokio::test]
+async fn anonymous_batch_rechecks_confirmed_release_before_final_commit() {
+    let state = test_state();
+    let id = "acme/tool";
+    let srv = serve(|_| Reply::ok(release_json("v1", "tool.exe")).header("etag", "old")).await;
+    let batch = UpdateBatch::new(&state, true, UpdateKind::Installed).unwrap();
+    let checked = batch
+        .resolve(&state, github(&srv.base), id, None)
+        .await
+        .unwrap();
+    assert!(checked.remote_confirmed);
+    let db = state.db().unwrap();
+    assert!(batch.still_current(&db, id).unwrap());
+    let new = ReleaseEvidence::from_rest(&release_json("v2", "tool.exe")).unwrap();
+    db.confirm_release(id, &new, crate::now_secs()).unwrap();
+    assert!(!batch.still_current(&db, id).unwrap());
+}
+
+#[tokio::test]
+async fn withdrawal_from_platforms_and_updates_retires_all_release_projections() {
+    for platform in [false, true] {
+        let state = test_state();
+        let id = "acme/tool";
+        *state.github_token.lock().unwrap() = Some("fixture".into());
+        {
+            let db = state.db().unwrap();
+            db.upsert_repo_card(&card(id, &["windows"], false)).unwrap();
+            db.save_app_detail(id, &detail(id, "acme", "tool")).unwrap();
+            db.watch_app(id, false).unwrap();
+            db.set_watch_notified(id, "v1.0.0", 1).unwrap();
+            db.confirm_release(
+                id,
+                &ReleaseEvidence {
+                    tag: Some("v1.0.0".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        }
+        let server = serve(|_| {
+            Reply::ok(
+                r#"{"data":{"r0":{"isPrivate":false,"visibility":"PUBLIC","latestRelease":null}}}"#,
+            )
+        })
+        .await;
+        if platform {
+            resolve_platforms_lite_batch(
+                &state,
+                github(&server.base),
+                &[id.into()],
+                true,
+                RequestCredential::github(&state).unwrap(),
+            )
+            .await
+            .unwrap();
+        } else {
+            let mut batch = UpdateBatch::new(&state, true, UpdateKind::Watched).unwrap();
+            batch
+                .fetch(
+                    &state,
+                    Some(&server.base),
+                    &[UpdateTarget { id, asset: None }],
+                )
+                .await
+                .unwrap();
+            assert!(batch.withdrawn(id));
+        }
+        assert!(local_latest_release(&state, id, UpdateKind::Watched).is_none());
+        let db = state.db().unwrap();
+        assert!(db.get_pending_watch_notifications().unwrap().is_empty());
+        assert!(db.release_evidence(id).unwrap().unwrap().tag.is_none());
+        assert!(db.get_app_detail(id, Some(3600)).unwrap().is_none());
+        let row = db.get_repo_card(id).unwrap().unwrap();
+        assert!(row.confirmed_other && row.summary.core.platforms.is_empty());
+        assert_eq!(row.summary.core.latest_version, "latest");
+        assert_eq!(server.hits(), 1);
+    }
+}
+
+#[test]
+fn installed_local_release_keeps_only_matching_cached_notes() {
+    let state = test_state();
+    let id = "acme/tool";
+    {
+        let db = state.db().unwrap();
+        db.save_app_detail(id, &detail(id, "acme", "tool")).unwrap();
+        db.confirm_release(
+            id,
+            &ReleaseEvidence {
+                tag: Some("v1.0.0".into()),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+    }
+    let check = || local_latest_release(&state, id, UpdateKind::Installed).unwrap();
+    assert_eq!(check().body, "## v1.0.0");
+    state
+        .db()
+        .unwrap()
+        .confirm_release(
+            id,
+            &ReleaseEvidence {
+                tag: Some("v2".into()),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+    let next = check();
+    assert_eq!(next.tag, "v2");
+    assert!(next.body.is_empty());
 }

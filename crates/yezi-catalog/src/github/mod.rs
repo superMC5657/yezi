@@ -22,6 +22,7 @@ pub mod refresh;
 pub mod release_fetch;
 pub mod repo_batch;
 pub mod search;
+pub(crate) mod update_releases;
 
 #[cfg(test)]
 mod tests;

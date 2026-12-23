@@ -1,0 +1,191 @@
+//! 已登录的手动更新检查。批次内按别名隔离错误，部分发布数据不能替换 REST 正文及其验证器。
+use super::graphql::{
+    graphql_post_raw_with_timeout, rate_limited, release_repository, repository_query_with,
+    GqlError, GraphqlClient,
+};
+use super::metrics::Scene;
+use crate::db::release_evidence::asset_digests;
+use crate::repositories::detail_service::{parse_rfc3339_unix, LightweightRelease};
+use crate::{CatalogHost, RequestCredential};
+use serde_json::{json, Value};
+
+pub const BATCH_SIZE: usize = 50;
+
+#[derive(Clone, Copy)]
+pub enum UpdateKind {
+    Installed,
+    Watched,
+}
+
+impl UpdateKind {
+    fn needs_changelog(self) -> bool {
+        matches!(self, Self::Installed)
+    }
+}
+
+pub(crate) struct Repository<'a> {
+    pub id: String,
+    pub owner: String,
+    pub repo: String,
+    pub asset: Option<&'a str>,
+}
+
+pub(crate) struct Response {
+    pub releases: Vec<(usize, Option<LightweightRelease>, bool)>,
+    pub limited: bool,
+}
+
+pub(crate) async fn fetch(
+    state: &dyn CatalogHost,
+    auth: &RequestCredential,
+    api_base: Option<&str>,
+    group: &[Repository<'_>],
+    kind: UpdateKind,
+) -> Result<Response, GqlError> {
+    debug_assert!(!group.is_empty() && group.len() <= BATCH_SIZE);
+    let ctx = GraphqlClient {
+        client: &crate::shared_http_client(),
+        api_base: api_base.unwrap_or(super::GITHUB_API_BASE),
+        token: auth.token().ok_or(GqlError::Unauthorized)?,
+    };
+    let fields = if kind.needs_changelog() {
+        "isPrivate latestRelease { tagName publishedAt description }"
+    } else {
+        "isPrivate latestRelease { tagName publishedAt }"
+    };
+    let (query, vars) = repository_query_with(
+        group
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (i, c.owner.as_str(), c.repo.as_str())),
+        fields,
+        |i, defs, vars| {
+            let Some(name) = group[i].asset else {
+                return String::new();
+            };
+            defs.push(format!("$asset{i}:String!"));
+            vars[format!("asset{i}")] = json!(name);
+            format!("latestRelease {{ releaseAssets(first:2,name:$asset{i}) {{ pageInfo {{ hasNextPage }} nodes {{ name digest }} }} }}")
+        },
+    );
+    let request = graphql_post_raw_with_timeout(
+        ctx,
+        &query,
+        vars,
+        "check_updates",
+        super::http::api_timeout(),
+    );
+    let (body, can_continue) = auth
+        .scope(state.signals(), Scene::Updates.track(request))
+        .await?;
+    let errors = body["errors"].as_array().map_or(&[][..], Vec::as_slice);
+    let limited = !can_continue || rate_limited(&body);
+    if errors
+        .iter()
+        .any(|e| e["path"][0].as_str().is_none() && !rate_limited(e))
+    {
+        return Err(if limited {
+            GqlError::RateLimited
+        } else {
+            GqlError::Other("GraphQL 查询失败".into())
+        });
+    }
+    let mut releases = Vec::new();
+    for (i, repo) in group.iter().enumerate() {
+        let Some(repository) = release_repository(&body, errors, i) else {
+            continue;
+        };
+        let private = repository["isPrivate"] != false;
+        match repository.get("latestRelease") {
+            Some(Value::Null) => releases.push((i, None, private)),
+            Some(value) => {
+                if let Some(row) = parse_release(value, repo.asset, kind) {
+                    releases.push((i, Some(row), private));
+                }
+            }
+            None => {}
+        }
+    }
+    Ok(Response { releases, limited })
+}
+
+fn parse_release(
+    release: &Value,
+    asset: Option<&str>,
+    kind: UpdateKind,
+) -> Option<LightweightRelease> {
+    let tag = release["tagName"].as_str()?.trim();
+    if tag.is_empty() {
+        return None;
+    }
+    let published_at = match release.get("publishedAt")? {
+        Value::Null => None,
+        value => Some(parse_rfc3339_unix(value.as_str()?)?),
+    };
+    let body = if kind.needs_changelog() {
+        match release.get("description")? {
+            Value::Null => String::new(),
+            value => value.as_str()?.to_owned(),
+        }
+    } else {
+        String::new()
+    };
+    let mut digests = Default::default();
+    let mut missing_asset = None;
+    if let Some(name) = asset {
+        let assets = &release["releaseAssets"];
+        if assets["pageInfo"]["hasNextPage"].as_bool()? {
+            return None;
+        }
+        let nodes = assets["nodes"].as_array()?;
+        if nodes
+            .iter()
+            .any(|n| n["name"].as_str().is_none() || n.get("digest").is_none())
+        {
+            return None;
+        }
+        if !nodes.iter().any(|n| n["name"] == name) {
+            missing_asset = Some(name.to_owned());
+        }
+        digests = asset_digests(&assets["nodes"]);
+        digests.retain(|key, _| key == name);
+    }
+    Some(LightweightRelease {
+        tag: tag.to_owned(),
+        body,
+        published_at,
+        remote_confirmed: true,
+        asset_digests: digests,
+        missing_asset,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn global_limit_never_turns_an_unresolved_alias_into_withdrawal() {
+        let data =
+            json!({"data":{"r0":{"latestRelease":null},"r1":{"latestRelease":{"tagName":"v2"}}}});
+        let errors = [json!({"type":"RATE_LIMITED"})];
+        assert!(release_repository(&data, &errors, 0).is_none());
+        assert!(release_repository(&data, &errors, 1).is_some());
+        assert!(release_repository(&data, &[], 0).unwrap()["latestRelease"].is_null());
+    }
+
+    #[test]
+    fn reject_incomplete_asset_pages_and_ignore_ambiguous_or_invalid_digests() {
+        let name = "widget.rpm";
+        let asset = json!({"name":name, "digest":format!("sha256:{}", "b".repeat(64))});
+        let mut release = json!({"tagName":"v1","publishedAt":null,"description":null,
+            "releaseAssets":{"nodes":[asset,asset],"pageInfo":{"hasNextPage":false}}});
+        let parse = |row: &Value| parse_release(row, Some(name), UpdateKind::Installed);
+        assert!(parse(&release).unwrap().asset_digests.is_empty());
+        release["releaseAssets"]["nodes"] = json!([{"name":name,"digest":"sha256:bad"}]);
+        assert!(parse(&release).unwrap().asset_digests.is_empty());
+        release["releaseAssets"]["pageInfo"]["hasNextPage"] = json!(true);
+        assert!(parse(&release).is_none());
+        assert!(parse(&Value::Null).is_none());
+    }
+}

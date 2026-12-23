@@ -57,13 +57,23 @@ pub(super) fn repository_query<'a>(
     repos: impl Iterator<Item = (usize, &'a str, &'a str)>,
     fields: &str,
 ) -> (String, Value) {
+    repository_query_with(repos, fields, |_, _, _| String::new())
+}
+
+/// 附加的仓库选择与变量仅供需要按仓库筛选资产的更新检查使用。
+pub(super) fn repository_query_with<'a>(
+    repos: impl Iterator<Item = (usize, &'a str, &'a str)>,
+    fields: &str,
+    mut extra: impl FnMut(usize, &mut Vec<String>, &mut Value) -> String,
+) -> (String, Value) {
     let mut defs = Vec::new();
     let mut selections = Vec::new();
     let mut vars = json!({});
     for (i, owner, repo) in repos {
         defs.push(format!("$o{i}:String!, $n{i}:String!"));
+        let selection = extra(i, &mut defs, &mut vars);
         selections.push(format!(
-            "r{i}:repository(owner:$o{i},name:$n{i}) {{ ...RepoFields }}"
+            "r{i}:repository(owner:$o{i},name:$n{i}) {{ ...RepoFields {selection} }}"
         ));
         vars[format!("o{i}")] = json!(owner);
         vars[format!("n{i}")] = json!(repo);

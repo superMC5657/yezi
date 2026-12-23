@@ -25,6 +25,7 @@ pub use yezi_model::homepage::{lowercase_http_scheme, resolve_homepage};
 /// 预读的 ETag 条件请求缓存束（由调用方短锁预读传入，彻底消除底层 DB 直连）。
 #[derive(Debug, Clone, Default)]
 pub struct DetailEtagPrefetch {
+    pub(crate) tracked_asset: Option<String>,
     pub release_etag: Option<String>,
     pub release_payload: Option<String>,
     pub projected_release_etag: Option<String>,
@@ -43,6 +44,7 @@ pub struct DetailFetchOutput {
     pub etag_writes: Vec<EtagWrite>,
     pub release_cache_written: bool,
     pub(crate) release_without_validator: bool,
+    pub(crate) confirmed_release: Option<crate::db::release_evidence::ReleaseEvidence>,
     pub icon_resolution: Option<crate::icons::DetailIconResolution>,
     pub diag: DetailFetchDiag,
 }
@@ -652,6 +654,17 @@ impl CatalogService {
             auth_attempt.check_401(401, &format!("op=detail-release id={id}"));
         }
 
+        let confirmed_release = match &release_outcome {
+            EtagGetOutcome::Fresh { text, .. } => Some(text.as_str()),
+            EtagGetOutcome::NotModified => prefetch.release_payload.as_deref(),
+            _ => None,
+        }
+        .and_then(|raw| {
+            crate::db::release_evidence::ReleaseEvidence::from_rest_tracked(
+                raw,
+                prefetch.tracked_asset.as_deref(),
+            )
+        });
         // 完整请求的 CAS 保护同一份缓存。304 续期及无验证器的 200 也参与本地库日期投影。
         if self.is_local_only(id) {
             let confirmed = match &release_outcome {
@@ -687,6 +700,7 @@ impl CatalogService {
                     etag_writes,
                     release_cache_written: false,
                     release_without_validator: false,
+                    confirmed_release,
                     icon_resolution: None,
                     diag,
                 });
@@ -716,6 +730,7 @@ impl CatalogService {
                     etag_writes,
                     release_cache_written: false,
                     release_without_validator: false,
+                    confirmed_release,
                     icon_resolution: None,
                     diag,
                 });
@@ -969,6 +984,7 @@ impl CatalogService {
             etag_writes,
             release_cache_written,
             release_without_validator,
+            confirmed_release,
             icon_resolution: Some(icon_resolution),
             diag,
         })

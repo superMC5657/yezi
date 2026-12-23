@@ -3,10 +3,9 @@ use super::graphql::{
     graphql_post_raw_with_timeout, rate_limited, release_repository, repository_query,
     GraphqlClient,
 };
+use super::update_releases::BATCH_SIZE;
 use crate::{db::local_releases::LocalRelease, CatalogHost, RequestCredential};
 use serde_json::Value;
-
-const BATCH_SIZE: usize = 50;
 
 fn parse_repo(id: &str, repo: &Value) -> Option<LocalRelease> {
     if repo.get("isPrivate")?.as_bool()? {

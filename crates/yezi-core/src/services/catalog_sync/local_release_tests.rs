@@ -323,20 +323,25 @@ async fn rate_limited_local_batch_keeps_successes_and_stops_before_next_page() {
 
 #[tokio::test]
 async fn review_probe_late_detail_cannot_undo_newer_local_release() {
-    delayed_detail("v1", false).await;
+    delayed_detail("v1", false, false).await;
 }
 
 #[tokio::test]
 async fn same_tag_refresh_retains_new_stats() {
-    delayed_detail("v2", false).await;
+    delayed_detail("v2", false, false).await;
 }
 
 #[tokio::test]
 async fn release_conflict_still_reuses_readme() {
-    delayed_detail("v1", true).await;
+    delayed_detail("v1", true, false).await;
 }
 
-async fn delayed_detail(tag: &'static str, variants: bool) {
+#[tokio::test]
+async fn delayed_same_tag_detail_cannot_roll_back_republished_time() {
+    delayed_detail("v2", false, true).await;
+}
+
+async fn delayed_detail(tag: &'static str, variants: bool, republished: bool) {
     let state = local_state();
     *state.github_token.lock().unwrap() = Some("fixture".into());
     {
@@ -370,7 +375,7 @@ async fn delayed_detail(tag: &'static str, variants: bool) {
             }
             if raw.contains("/releases/latest ") {
                 let release = json!({
-                    "tag_name": tag, "body": "notes", "published_at": "2026-11-13T00:00:00Z",
+                    "tag_name": tag, "body": "notes", "published_at": if tag=="v2" && !republished {"2026-12-21T17:00:00Z"}else{"2026-11-13T00:00:00Z"},
                     "assets": [{
                         "name": "app-setup.exe", "size": 20000000,
                         "browser_download_url": "https://github.com/org/a/releases/download/v1/app-setup.exe"
@@ -437,7 +442,27 @@ async fn delayed_detail(tag: &'static str, variants: bool) {
             .iter()
             .any(|r| r.contains("/contents/README.md")));
     }
-    if tag == "v2" {
+    if republished {
+        let db = state.db().unwrap();
+        let known = db.release_evidence("org/a").unwrap().unwrap();
+        assert_eq!(known.date().as_deref(), Some("2026-12-21"));
+        assert_eq!(
+            state.catalog.get_catalog_item("org/a").unwrap().released_at,
+            known.date()
+        );
+        assert!(db
+            .get_etag("https://api.github.com/repos/org/a/releases/latest")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            rest.requests()
+                .iter()
+                .filter(|r| r.contains("/releases/latest "))
+                .count(),
+            1
+        );
+    }
+    if tag == "v2" && !republished {
         let item = state.catalog.get_catalog_item("org/a").unwrap();
         assert_eq!((item.stars, item.forks), (45, 3));
         let detail = detail.unwrap();
@@ -460,4 +485,54 @@ async fn delayed_detail(tag: &'static str, variants: bool) {
             .default_version,
         "v2"
     );
+}
+
+#[tokio::test]
+async fn delayed_daily_sync_cannot_roll_back_manual_release_but_updates_other_repositories() {
+    use crate::repositories::detail_service::{UpdateBatch, UpdateKind, UpdateTarget};
+    let state = local_state();
+    *state.github_token.lock().unwrap() = Some("fixture".into());
+    let (release, wait) = tokio::sync::watch::channel(false);
+    let daily = crate::test_support::serve_concurrent(move |_| {
+        let mut wait = wait.clone();
+        async move {
+            wait.wait_for(|ready| *ready).await.unwrap();
+            Reply::ok(json!({"data":{"r0":repo(),"r1":repo()}}).to_string())
+        }
+    })
+    .await;
+    let manual = serve(|_| {
+        Reply::ok(
+            json!({"data":{"r0":{"latestRelease":{"tagName":"v3","publishedAt":null}}}})
+                .to_string(),
+        )
+    })
+    .await;
+    let day = "2026-12-23";
+    let (updated, ()) = tokio::join!(biased;
+        refresh_local_releases(&state,day,&daily.base),
+        async {
+            let mut batch=UpdateBatch::new(&state,true,UpdateKind::Watched).unwrap();
+            let rows=batch.fetch(&state,Some(&manual.base),&[UpdateTarget{id:"org/a",asset:None}]).await.unwrap();
+            assert_eq!(rows["org/a"].tag,"v3");
+            release.send(true).unwrap();
+        }
+    );
+    assert!(updated.unwrap());
+    let db = state.db().unwrap();
+    assert_eq!(db.pending_local_releases(day).unwrap(), ["org/a"]);
+    for _ in 0..2 {
+        let a = state.catalog.get_catalog_item("org/a").unwrap();
+        assert_eq!(a.default_version, "v3");
+        assert_eq!(a.released_at, None);
+        assert_eq!(
+            state
+                .catalog
+                .get_catalog_item("org/b")
+                .unwrap()
+                .default_version,
+            "v2"
+        );
+        state.catalog.sync_from_db(&db).unwrap();
+    }
 }

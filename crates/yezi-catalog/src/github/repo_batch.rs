@@ -120,6 +120,7 @@ enum LatestRelease {
 
 #[derive(Clone, Debug)]
 pub(crate) struct LatestPlatforms {
+    pub asset_names: Vec<String>,
     pub tag: Option<String>,
     pub platforms: Vec<String>,
 }
@@ -132,12 +133,16 @@ enum ReleaseFacts {
 fn read_release(release: LatestRelease) -> ReleaseFacts {
     let LatestRelease::Published(release) = release else {
         return ReleaseFacts::Complete(LatestPlatforms {
+            asset_names: Vec::new(),
             tag: None,
             platforms: Vec::new(),
         });
     };
     let tag = release.tag_name.trim();
-    let tag = (!tag.is_empty()).then(|| tag.to_owned());
+    if tag.is_empty() {
+        return ReleaseFacts::Incomplete(None);
+    }
+    let tag = Some(tag.to_owned());
     if release.release_assets.page_info.has_next_page {
         return ReleaseFacts::Incomplete(tag);
     }
@@ -155,6 +160,12 @@ fn read_release(release: LatestRelease) -> ReleaseFacts {
     ReleaseFacts::Complete(LatestPlatforms {
         tag,
         platforms: platforms_from_raw_assets(&assets, SizeGate::Strict),
+        asset_names: release
+            .release_assets
+            .nodes
+            .into_iter()
+            .map(|asset| asset.name)
+            .collect(),
     })
 }
 
