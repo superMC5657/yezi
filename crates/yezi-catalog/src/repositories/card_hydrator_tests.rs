@@ -279,7 +279,7 @@ mod backfill_tests {
         assert_eq!(confirmed.core.icon, "https://example.com/c.png");
     }
 
-    fn release_json(tag: &str, asset: &str) -> String {
+    pub(super) fn release_json(tag: &str, asset: &str) -> String {
         serde_json::json!({
             "tag_name": tag,
             "body": null,
@@ -889,6 +889,39 @@ mod repo_card_pipeline_tests {
     use super::*;
 
     #[test]
+    fn later_starred_page_preserves_new_platforms_and_withdrawal() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let catalog = crate::github::CatalogService::new_empty();
+        let id = "acme/tool";
+        let mut old = super::cached_summary_tests::batch_detail(id, "");
+        old.core.latest_version = "v1".into();
+        old.core.platforms = vec!["macos".into()];
+        db.save_app_detail(id, &old).unwrap();
+        db.save_etag(
+            "https://api.github.com/repos/acme/tool/releases/latest",
+            "etag",
+            &super::backfill_tests::release_json("v1", "tool.dmg"),
+            crate::now_secs(),
+        )
+        .unwrap();
+        for (tag, platforms) in [(Some("v2"), vec!["windows".to_string()]), (None, vec![])] {
+            db.reconcile_repo_release_in_tx(id, tag, &platforms, platforms.is_empty())
+                .unwrap();
+            db.patch_repo_card_platforms(id, "acme", "tool", &platforms, tag, platforms.is_empty())
+                .unwrap();
+            let items = crate::github::developer_starred::parse_starred_payloads(
+                r#"[{"name":"tool","full_name":"acme/tool","private":false}]"#,
+            )
+            .unwrap();
+            cards_from_repo_payloads(&db, &catalog, items, true);
+            let row = db.get_repo_card_platform_state(id).unwrap().unwrap();
+            assert_eq!(row.platforms, platforms);
+            assert_eq!(row.latest_version, tag.unwrap_or_default());
+            assert_eq!(row.confirmed_other, platforms.is_empty());
+        }
+    }
+
+    #[test]
     fn starred_cards_persist_private_flag_and_report_confirmed_other() {
         let db = crate::db::Database::open_in_memory().unwrap();
         let catalog = crate::github::CatalogService::new_empty();
@@ -1059,7 +1092,7 @@ mod repo_card_pipeline_tests {
 }
 
 mod cached_summary_tests {
-    fn batch_detail(id: &str, icon: &str) -> crate::models::AppDetail {
+    pub(super) fn batch_detail(id: &str, icon: &str) -> crate::models::AppDetail {
         crate::models::AppDetail {
             core: crate::models::AppCore {
                 id: id.to_string(),

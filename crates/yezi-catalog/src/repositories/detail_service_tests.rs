@@ -2598,3 +2598,30 @@ async fn revoked_readme_never_launches_file_requests() {
     );
     assert_eq!(sent_since(&srv, 0), ["/contents?ref=HEAD"]);
 }
+
+#[tokio::test]
+async fn same_tag_asset_removal_invalidates_detail_platforms() {
+    let state = test_state();
+    let id = "acme/tool";
+    let mut old = detail(id, "acme", "tool");
+    old.core.latest_version = "v1".into();
+    state.db().unwrap().save_app_detail(id, &old).unwrap();
+    *state.github_token.lock().unwrap() = Some("fixture".into());
+    let srv=serve(|_| Reply::ok(r#"{"data":{"r0":{"isPrivate":false,"visibility":"PUBLIC","latestRelease":{"tagName":"v1","releaseAssets":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}"#)).await;
+    let sources = github(&srv.base);
+    let batch = resolve_platforms_lite_batch(&state, sources, &[id.into()], true)
+        .await
+        .unwrap();
+    assert!(batch
+        .resolve(&state, sources, id, true)
+        .await
+        .unwrap()
+        .platforms
+        .is_empty());
+    assert!(resolve_platforms_lite(&state, sources, id, false)
+        .await
+        .unwrap()
+        .platforms
+        .is_empty());
+    assert_eq!(srv.hits(), 1);
+}

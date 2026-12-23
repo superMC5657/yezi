@@ -21,6 +21,7 @@ use crate::log_support::HttpDiag;
 use crate::models::{AppCore, AppDetail, PlatformsLiteResult};
 use crate::repositories::{DetailRepository, EtagWrite};
 use crate::{CatalogHost, RequestCredential};
+use std::collections::HashMap;
 
 /// 远端数据源注入点：生产取 `Default`；测试把 GitHub REST 基址指向本地 mock，
 /// 并以 mock adapter 替换多源 `ForgeProvider`（缓存键恒为 `api.github.com` 形态）。
@@ -1390,6 +1391,44 @@ pub async fn resolve_platforms_lite(
     clean_id: &str,
     force_refresh: bool,
 ) -> crate::AppResult<PlatformsLiteResult> {
+    resolve_platforms_lite_inner(state, sources, clean_id, force_refresh, false).await
+}
+
+#[derive(Default)]
+pub struct PlatformBatch {
+    settled: HashMap<String, PlatformsLiteResult>,
+    private_fallback: std::collections::HashSet<String>,
+}
+
+impl PlatformBatch {
+    pub async fn resolve(
+        &self,
+        state: &dyn CatalogHost,
+        sources: DetailSources<'_>,
+        id: &str,
+        force: bool,
+    ) -> crate::AppResult<PlatformsLiteResult> {
+        if let Some(result) = self.settled.get(id) {
+            return Ok(result.clone());
+        }
+        resolve_platforms_lite_inner(
+            state,
+            sources,
+            id,
+            force,
+            self.private_fallback.contains(id),
+        )
+        .await
+    }
+}
+
+async fn resolve_platforms_lite_inner(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+    force_refresh: bool,
+    private: bool,
+) -> crate::AppResult<PlatformsLiteResult> {
     let start = std::time::Instant::now();
     if let Some(clean_plats) = state
         .catalog()
@@ -1406,7 +1445,74 @@ pub async fn resolve_platforms_lite(
     if let Some(coord) = non_github_coord(clean_id) {
         return platforms_lite_from_forge(state, sources, clean_id, coord, start).await;
     }
-    platforms_lite_from_github(state, sources, clean_id, start).await
+    platforms_lite_from_github(state, sources, clean_id, start, private).await
+}
+
+/// 已登录时合并查出多个未收录 GitHub 仓库的平台并写回单仓富卡，只返回有结论的仓库。
+/// 其余仓库（匿名、已有缓存、查询失败）由 [`resolve_platforms_lite`] 逐仓处理。
+pub async fn resolve_platforms_lite_batch(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    clean_ids: &[String],
+    force_refresh: bool,
+) -> crate::AppResult<PlatformBatch> {
+    let mut settled = PlatformBatch::default();
+    let auth = RequestCredential::github(state)?;
+    let Some(token) = auth.token() else {
+        return Ok(settled);
+    };
+    let targets: Vec<_> = clean_ids
+        .iter()
+        .filter(|id| non_github_coord(id).is_none() && !state.catalog().is_cataloged(id))
+        .filter(|id| force_refresh || platforms_lite_from_cache(state, id).is_none())
+        .filter_map(|id| Some((id, state.catalog().get_repo_coordinates(id).ok()?)))
+        .collect();
+    if targets.is_empty() {
+        return Ok(settled);
+    }
+    let repos: Vec<_> = targets
+        .iter()
+        .map(|(_, coords)| (coords.owner.as_str(), coords.repo.as_str()))
+        .collect();
+    let query = crate::github::repo_batch::fetch_latest_platforms(
+        state.catalog(),
+        token,
+        sources.github_api_base,
+        &repos,
+    );
+    let replies = auth.scope(state.signals(), query).await;
+
+    let db = state.db()?;
+    auth.check(state, &db)?;
+    db.with_immediate_transaction(|| {
+        for ((id, coords), latest) in targets.iter().zip(replies) {
+            let public = latest.as_ref().is_some_and(|reply| reply.public);
+            let Some(latest) = latest.and_then(|reply| reply.latest) else {
+                if !public {
+                    settled.private_fallback.insert(id.to_string());
+                }
+                continue;
+            };
+            let (platforms, tag) = (latest.platforms, latest.tag.as_deref());
+            db.reconcile_repo_release_in_tx(id, tag, &platforms, platforms.is_empty())?;
+            db.patch_repo_card_platforms(
+                id,
+                &coords.owner,
+                &coords.repo,
+                &platforms,
+                tag,
+                platforms.is_empty(),
+            )?;
+            if !public {
+                db.mark_repo_card_private(id)?;
+            }
+            settled
+                .settled
+                .insert(id.to_string(), lite_result(id, platforms, false, None));
+        }
+        Ok(())
+    })?;
+    Ok(settled)
 }
 
 fn lite_result(
@@ -1600,6 +1706,7 @@ async fn platforms_lite_from_github(
     sources: DetailSources<'_>,
     clean_id: &str,
     start: std::time::Instant,
+    private: bool,
 ) -> crate::AppResult<PlatformsLiteResult> {
     let version = state.catalog().projection_version();
     let ctx = format!("op=platforms-lite id={}", clean_id);
@@ -1663,7 +1770,7 @@ async fn platforms_lite_from_github(
                     release = probe.stage_release(state, &db, clean_id, &mut rel)?;
                     if stale != Some(true) {
                         let tag = probe.release_text().and_then(extract_release_tag);
-                        return write_back_lite_platforms(
+                        let projection = write_back_lite_platforms(
                             state,
                             &db,
                             clean_id,
@@ -1671,7 +1778,11 @@ async fn platforms_lite_from_github(
                             &probe.repo,
                             &platforms,
                             tag.as_deref(),
-                        );
+                        )?;
+                        if private {
+                            db.mark_repo_card_private(clean_id)?;
+                        }
+                        return Ok(projection);
                     }
                     Ok(None)
                 })?;
@@ -1707,6 +1818,7 @@ async fn platforms_lite_from_github(
             // 已知存在的仓库在 `releases/latest` 返回确定性 404 = 零发布，确认 Other。
             if probe.diag.status == Some(404) {
                 if let Ok(db) = state.db() {
+                    probe.auth.check(state, &db)?;
                     let exists = write_if_current(state, &db, version, || {
                         let exists = repo_known_to_exist(state, &db, clean_id);
                         if exists {
@@ -1719,6 +1831,9 @@ async fn platforms_lite_from_github(
                                 &[],
                                 None,
                             )?;
+                            if private {
+                                db.mark_repo_card_private(clean_id)?;
+                            }
                         }
                         Ok(exists)
                     })?;

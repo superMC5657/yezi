@@ -63,7 +63,7 @@ pub async fn get_platforms_lite(
         .await
 }
 
-pub(crate) const PLATFORM_LITE_CONCURRENCY: usize = 5;
+use crate::github::repo_batch::REPO_CONCURRENCY as PLATFORM_LITE_CONCURRENCY;
 
 /// Association is in first-input order. Aliases share one resolution and one write-back.
 #[derive(Debug, serde::Serialize)]
@@ -76,70 +76,16 @@ pub struct PlatformLiteBatchItem {
     pub error: Option<String>,
 }
 
+/// 列表平台回填：已登录时先合并查询，没有结论的仓库再逐仓查询。
 pub async fn get_platforms_lite_batch(
     state: &AppState,
     ids: Vec<String>,
     force_refresh: bool,
 ) -> Vec<PlatformLiteBatchItem> {
-    platforms_lite_batch_in_session(
-        ids,
-        &state.platform_lite_slots,
-        &state.signals,
-        |id| async move {
-            state
-                .scope(Box::pin(detail_service::resolve_platforms_lite(
-                    state,
-                    DetailSources::default(),
-                    &id,
-                    force_refresh,
-                )))
-                .await
-        },
-    )
-    .await
+    platforms_lite_batch_from(state, DetailSources::default(), ids, force_refresh).await
 }
 
-const PLATFORM_BATCH_ACCOUNT_CHANGED: &str = "平台回填期间账号状态已切换";
-
-async fn platforms_lite_batch_in_session<F, Fut>(
-    input: Vec<String>,
-    capacity: &tokio::sync::Semaphore,
-    signals: &yezi_net::signals::RuntimeSignals,
-    resolve: F,
-) -> Vec<PlatformLiteBatchItem>
-where
-    F: Fn(String) -> Fut,
-    Fut: std::future::Future<Output = crate::AppResult<PlatformsLiteResult>>,
-{
-    let generation = signals.auth_generation();
-    let resolve = &resolve;
-    let mut results = platforms_lite_batch_with(input, capacity, |id| async move {
-        if !signals.is_auth_generation(generation) {
-            return Err(crate::AppError::new(PLATFORM_BATCH_ACCOUNT_CHANGED));
-        }
-        resolve(id).await
-    })
-    .await;
-    if !signals.is_auth_generation(generation) {
-        for item in &mut results {
-            if item.result.take().is_some() {
-                item.error = Some(PLATFORM_BATCH_ACCOUNT_CHANGED.into());
-            }
-        }
-    }
-    results
-}
-
-async fn platforms_lite_batch_with<F, Fut>(
-    input: Vec<String>,
-    capacity: &tokio::sync::Semaphore,
-    resolve: F,
-) -> Vec<PlatformLiteBatchItem>
-where
-    F: Fn(String) -> Fut,
-    Fut: std::future::Future<Output = crate::AppResult<PlatformsLiteResult>>,
-{
-    use futures_util::{stream, StreamExt};
+fn prepare_platform_batch(input: Vec<String>) -> Vec<PlatformLiteBatchItem> {
     use std::collections::HashMap;
     let mut slots: HashMap<String, usize> = HashMap::new();
     let mut items: Vec<PlatformLiteBatchItem> = Vec::new();
@@ -165,6 +111,92 @@ where
             });
         }
     }
+    items
+}
+
+async fn platforms_lite_batch_from(
+    state: &AppState,
+    sources: DetailSources<'_>,
+    ids: Vec<String>,
+    force_refresh: bool,
+) -> Vec<PlatformLiteBatchItem> {
+    let generation = state.signals.auth_generation();
+    let items = prepare_platform_batch(ids);
+    let clean_ids: Vec<_> = items
+        .iter()
+        .filter(|item| item.error.is_none())
+        .map(|item| item.id.clone())
+        .collect();
+    let settled = state
+        .scope(Box::pin(detail_service::resolve_platforms_lite_batch(
+            state,
+            sources,
+            &clean_ids,
+            force_refresh,
+        )))
+        .await
+        .unwrap_or_default();
+    let settled = &settled;
+    platforms_lite_batch_in_session(
+        items,
+        &state.catalog.context.repo_slots,
+        &state.signals,
+        generation,
+        |id| async move {
+            state
+                .scope(Box::pin(settled.resolve(
+                    state,
+                    sources,
+                    &id,
+                    force_refresh,
+                )))
+                .await
+        },
+    )
+    .await
+}
+
+const PLATFORM_BATCH_ACCOUNT_CHANGED: &str = "平台回填期间账号状态已切换";
+
+async fn platforms_lite_batch_in_session<F, Fut>(
+    items: Vec<PlatformLiteBatchItem>,
+    capacity: &tokio::sync::Semaphore,
+    signals: &yezi_net::signals::RuntimeSignals,
+    generation: u64,
+    resolve: F,
+) -> Vec<PlatformLiteBatchItem>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = crate::AppResult<PlatformsLiteResult>>,
+{
+    let resolve = &resolve;
+    let mut results = platforms_lite_batch_with(items, capacity, |id| async move {
+        if !signals.is_auth_generation(generation) {
+            return Err(crate::AppError::new(PLATFORM_BATCH_ACCOUNT_CHANGED));
+        }
+        resolve(id).await
+    })
+    .await;
+    if !signals.is_auth_generation(generation) {
+        for item in &mut results {
+            if item.result.take().is_some() {
+                item.error = Some(PLATFORM_BATCH_ACCOUNT_CHANGED.into());
+            }
+        }
+    }
+    results
+}
+
+async fn platforms_lite_batch_with<F, Fut>(
+    items: Vec<PlatformLiteBatchItem>,
+    capacity: &tokio::sync::Semaphore,
+    resolve: F,
+) -> Vec<PlatformLiteBatchItem>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = crate::AppResult<PlatformsLiteResult>>,
+{
+    use futures_util::{stream, StreamExt};
     let mut results = stream::iter(items.into_iter().enumerate())
         .map(|(pos, mut item)| {
             let resolve = &resolve;
@@ -813,7 +845,7 @@ mod batch_tests {
             "not-a-coordinate".into(),
         ]);
         let capacity = tokio::sync::Semaphore::new(PLATFORM_LITE_CONCURRENCY);
-        let rows = platforms_lite_batch_with(input, &capacity, |id| {
+        let rows = platforms_lite_batch_with(prepare_platform_batch(input), &capacity, |id| {
             let (total, active, peak) = (&total, &active, &peak);
             async move {
                 total.fetch_add(1, Ordering::SeqCst);
@@ -874,7 +906,8 @@ mod batch_tests {
                 is_stale: None,
             })
         };
-        let inputs = |owner| (0..10).map(|i| format!("{owner}/app-{i}")).collect();
+        let inputs =
+            |owner| prepare_platform_batch((0..10).map(|i| format!("{owner}/app-{i}")).collect());
         let (first, second) = tokio::join!(
             platforms_lite_batch_with(inputs("first"), &capacity, resolve),
             platforms_lite_batch_with(inputs("second"), &capacity, resolve),
@@ -899,9 +932,10 @@ mod batch_tests {
             })
         };
         let old = platforms_lite_batch_in_session(
-            vec!["fixture/first".into(), "fixture/second".into()],
+            prepare_platform_batch(vec!["fixture/first".into(), "fixture/second".into()]),
             &capacity,
             &signals,
+            signals.auth_generation(),
             |id| {
                 if id == "fixture/second" {
                     signals.replace_oauth_session(None);
@@ -914,23 +948,372 @@ mod batch_tests {
         assert!(old.iter().all(|item| item.result.is_none()
             && item.error.as_deref() == Some(PLATFORM_BATCH_ACCOUNT_CHANGED)));
         let fresh = platforms_lite_batch_in_session(
-            vec!["fixture/first".into()],
+            prepare_platform_batch(vec!["fixture/first".into()]),
             &capacity,
             &signals,
+            signals.auth_generation(),
             fixture,
         )
         .await;
         assert_eq!(fresh[0].result.as_ref().unwrap().platforms, ["linux"]);
     }
 
+    mod grouped {
+        use super::super::*;
+        use crate::test_support::{serve_concurrent, Reply, TestServer};
+        use serde_json::{json, Value};
+
+        fn mock_state(token: Option<&str>) -> (tempfile::TempDir, AppState) {
+            let temp = tempfile::tempdir().unwrap();
+            let state = AppState::test_with_dir(
+                crate::db::Database::open_in_memory().unwrap(),
+                crate::github::CatalogService::new_empty(),
+                temp.path().into(),
+            );
+            state.signals.replace_oauth_session(token);
+            *state.github_token.lock().unwrap() = token.map(str::to_string);
+            (temp, state)
+        }
+
+        /// GraphQL：`lib-*` 没有发布，`huge` 的清单不完整，含 `down` 的一组返回 502，其余为 Windows 应用。
+        /// REST：任意仓库的最新发布都是 macOS 应用。
+        async fn github(on_query: impl Fn() + Send + Sync + 'static) -> TestServer {
+            serve_concurrent(move |raw| {
+                let reply = if raw.starts_with("POST /graphql ") {
+                    on_query();
+                    let sent: Value =
+                        serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+                    let vars = sent["variables"].as_object().unwrap();
+                    let names: Vec<_> = (0..vars.len() / 2)
+                        .map(|i| vars[&format!("n{i}")].as_str().unwrap())
+                        .collect();
+                    if names.contains(&"down") {
+                        Reply::status("502 Bad Gateway")
+                    } else {
+                        let rows: serde_json::Map<String, Value> = names
+                            .iter()
+                            .enumerate()
+                            .map(|(i, name)| {
+                                let release = (!name.starts_with("lib-")).then(|| {
+                                    json!({"tagName": "v7", "releaseAssets": {
+                                        "pageInfo": {"hasNextPage": *name == "huge"},
+                                        "nodes": [{"name": "tool-setup.exe", "size": 9_000_000}]}})
+                                });
+                                (format!("r{i}"), json!({"isPrivate":false,"visibility":"PUBLIC","latestRelease": release}))
+                            })
+                            .collect();
+                        Reply::ok(json!({ "data": rows }).to_string())
+                    }
+                } else {
+                    let body = json!({"tag_name": "v7", "assets": [{"name": "Tool.dmg",
+                        "size": 9_000_000, "browser_download_url": "https://acme.test/Tool.dmg"}]});
+                    Reply::ok(body.to_string()).header("ETag", "\"rest\"")
+                };
+                async move { reply }
+            })
+            .await
+        }
+
+        /// `(GraphQL 请求数, REST 请求数)`。
+        fn traffic(srv: &TestServer) -> (usize, usize) {
+            let requests = srv.requests();
+            let graphql = requests
+                .iter()
+                .filter(|raw| raw.starts_with("POST /graphql "))
+                .count();
+            (graphql, requests.len() - graphql)
+        }
+
+        async fn lookup(
+            state: &AppState,
+            srv: &TestServer,
+            ids: &[String],
+            force: bool,
+        ) -> Vec<PlatformLiteBatchItem> {
+            let sources = DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            };
+            platforms_lite_batch_from(state, sources, ids.to_vec(), force).await
+        }
+
+        fn platforms(rows: &[PlatformLiteBatchItem]) -> Vec<String> {
+            rows.iter()
+                .map(|row| match &row.result {
+                    Some(result) => format!("{:?}", result.platforms),
+                    None => "error".to_string(),
+                })
+                .collect()
+        }
+
+        fn ids(names: &[&str]) -> Vec<String> {
+            names.iter().map(|name| format!("Acme/{name}")).collect()
+        }
+
+        #[tokio::test]
+        async fn signed_in_page_of_twenty_costs_two_requests_and_is_remembered() {
+            let srv = github(|| {}).await;
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let page: Vec<String> = (0..20)
+                .map(|i| format!("acme/{}-{i}", if i % 2 == 0 { "app" } else { "lib" }))
+                .collect();
+            let expected: Vec<_> = (0..20)
+                .map(|i| if i % 2 == 0 { "[\"windows\"]" } else { "[]" })
+                .collect();
+
+            let rows = lookup(&state, &srv, &page, false).await;
+            assert_eq!(platforms(&rows), expected);
+            assert!(rows
+                .iter()
+                .all(|row| row.result.as_ref().unwrap().is_stale.is_none()));
+            assert_eq!(traffic(&srv), (2, 0));
+
+            // 12 小时内再查同一页不联网，没有发布的仓库也一样。
+            assert_eq!(
+                platforms(&lookup(&state, &srv, &page, false).await),
+                expected
+            );
+            assert_eq!(traffic(&srv), (2, 0));
+
+            // 强制刷新仍是合并查询。
+            assert_eq!(
+                platforms(&lookup(&state, &srv, &page, true).await),
+                expected
+            );
+            assert_eq!(traffic(&srv), (4, 0));
+        }
+
+        #[tokio::test]
+        async fn grouped_requests_share_capacity_across_lists() {
+            use std::sync::{
+                atomic::{AtomicUsize, Ordering},
+                Arc,
+            };
+            let active = Arc::new(AtomicUsize::new(0));
+            let peak = Arc::new(AtomicUsize::new(0));
+            let srv =
+                serve_concurrent({
+                    let peak = peak.clone();
+                    move |_| {
+                        let (active, peak) = (active.clone(), peak.clone());
+                        async move {
+                            peak.fetch_max(
+                                active.fetch_add(1, Ordering::SeqCst) + 1,
+                                Ordering::SeqCst,
+                            );
+                            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                            active.fetch_sub(1, Ordering::SeqCst);
+                            let data = (0..10).map(|i| (format!("r{i}"),json!({
+                            "isPrivate":false,"visibility":"PUBLIC","latestRelease":null
+                        }))).collect::<serde_json::Map<_,_>>();
+                            Reply::ok(json!({"data":data}).to_string())
+                        }
+                    }
+                })
+                .await;
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let ids = (0..60).map(|i| format!("org/tool{i}")).collect::<Vec<_>>();
+            let (a, b) = tokio::join!(
+                lookup(&state, &srv, &ids, true),
+                lookup(&state, &srv, &ids, true)
+            );
+            assert_eq!((a.len(), b.len()), (60, 60));
+            assert_eq!(traffic(&srv), (12, 0));
+            assert!(peak.load(Ordering::SeqCst) <= PLATFORM_LITE_CONCURRENCY);
+        }
+
+        #[tokio::test]
+        async fn anonymous_uses_rest_and_one_remaining_signed_in_target_uses_graphql() {
+            let srv = github(|| {}).await;
+            let (_temp, state) = mock_state(None);
+            let rows = lookup(&state, &srv, &ids(&["one", "two"]), false).await;
+            assert_eq!(platforms(&rows), ["[\"macos\"]"; 2]);
+            assert_eq!(traffic(&srv), (0, 2));
+
+            // 第二页只剩一个没查过的仓库。
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            lookup(&state, &srv, &ids(&["one", "two"]), false).await;
+            assert_eq!(traffic(&srv), (1, 2));
+            lookup(&state, &srv, &ids(&["one", "two", "three"]), false).await;
+            assert_eq!(traffic(&srv), (2, 2));
+        }
+
+        #[tokio::test]
+        async fn confirmed_withdrawal_replaces_the_previous_platform_on_the_next_read() {
+            let srv = github(|| {}).await;
+            let (_temp, state) = mock_state(Some("synthetic"));
+            state
+                .db()
+                .unwrap()
+                .patch_repo_card_platforms(
+                    "acme/lib-one",
+                    "acme",
+                    "lib-one",
+                    &["windows".into()],
+                    Some("v1"),
+                    false,
+                )
+                .unwrap();
+            let page = ids(&["lib-one"]);
+            assert_eq!(platforms(&lookup(&state, &srv, &page, true).await), ["[]"]);
+            assert_eq!(platforms(&lookup(&state, &srv, &page, false).await), ["[]"]);
+            assert_eq!(traffic(&srv), (1, 0));
+        }
+
+        #[tokio::test]
+        async fn repos_without_a_verdict_fall_back_one_by_one() {
+            let srv = github(|| {}).await;
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let rows = lookup(&state, &srv, &ids(&["one", "huge"]), false).await;
+            assert_eq!(platforms(&rows), ["[\"windows\"]", "[\"macos\"]"]);
+            assert_eq!(traffic(&srv), (1, 1));
+
+            let rows = lookup(&state, &srv, &ids(&["down", "two"]), false).await;
+            assert_eq!(platforms(&rows), ["[\"macos\"]"; 2]);
+            assert_eq!(traffic(&srv), (2, 3));
+            // 明确公开但超出资产页上限的仓库可保留，其余未知可见性按私有处理。
+            let db = state.db().unwrap();
+            let mut private = db.list_private_repo_card_ids().unwrap();
+            private.sort();
+            assert_eq!(private, ["acme/down", "acme/two"]);
+        }
+
+        #[tokio::test]
+        async fn review_probe_logout_removes_private_platforms() {
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let srv = serve_concurrent(|raw| async move {
+                let mut row = json!({"latestRelease": {
+                    "tagName": "v7", "releaseAssets": {
+                        "pageInfo": {"hasNextPage": false},
+                        "nodes": [{"name": "tool-setup.exe", "size": 9000000}]
+                    }
+                }});
+                if raw.contains("isPrivate") {
+                    row["isPrivate"] = json!(true);
+                }
+                if raw.contains("visibility") {
+                    row["visibility"] = json!("PRIVATE");
+                }
+                Reply::ok(json!({"data": {"r0": row, "r1": row}}).to_string())
+            })
+            .await;
+            let rows = lookup(&state, &srv, &ids(&["one", "two"]), false).await;
+            assert_eq!(platforms(&rows), [r#"["windows"]"#; 2]);
+            assert_eq!(
+                state
+                    .db()
+                    .unwrap()
+                    .list_private_repo_card_ids()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert!(traffic(&srv).0 > 0);
+            let db = state.db().unwrap();
+            crate::oauth::revoke_oauth_session(
+                &state.catalog.context,
+                &db,
+                &state.github_token,
+                crate::oauth::RevokeReason::ManualLogout,
+            )
+            .unwrap();
+            assert!(db
+                .get_repo_card_platform_state("acme/one")
+                .unwrap()
+                .is_none());
+        }
+
+        #[tokio::test]
+        async fn private_incomplete_assets_are_purged_after_rest_fallback() {
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let srv = serve_concurrent(|raw| async move {
+                if raw.starts_with("POST /graphql ") {
+                    return Reply::ok(
+                        json!({"data":{"r0":{"isPrivate":true,"visibility":"PRIVATE",
+                        "latestRelease":{"tagName":"v7","releaseAssets":{
+                            "pageInfo":{"hasNextPage":true},"nodes":[]
+                        }}}}})
+                        .to_string(),
+                    );
+                }
+                Reply::ok(
+                    json!({"tag_name":"v7","assets":[{
+                        "name":"Tool.dmg","size":9000000,
+                        "browser_download_url":"https://acme.test/Tool.dmg"
+                    }]})
+                    .to_string(),
+                )
+                .header("ETag", r#""rest""#)
+            })
+            .await;
+            let rows = lookup(&state, &srv, &ids(&["one"]), false).await;
+            assert_eq!(platforms(&rows), [r#"["macos"]"#]);
+            let db = state.db().unwrap();
+            crate::oauth::revoke_oauth_session(
+                &state.catalog.context,
+                &db,
+                &state.github_token,
+                crate::oauth::RevokeReason::ManualLogout,
+            )
+            .unwrap();
+            assert!(db
+                .get_repo_card_platform_state("acme/one")
+                .unwrap()
+                .is_none());
+            assert!(db
+                .get_cached_payload("https://api.github.com/repos/acme/one/releases/latest")
+                .unwrap()
+                .is_none());
+        }
+
+        #[tokio::test]
+        async fn review_probe_missing_release_is_unknown() {
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let srv = serve_concurrent(|raw| async move {
+                if raw.starts_with("POST /graphql ") {
+                    let body = json!({"data": {"r0": {}, "r1": {"latestRelease": null}}});
+                    return Reply::ok(body.to_string());
+                }
+                let release = json!({"tag_name": "v7", "assets": [{
+                    "name": "Tool.dmg", "size": 9000000,
+                    "browser_download_url": "https://acme.test/Tool.dmg"
+                }]});
+                Reply::ok(release.to_string()).header("ETag", "\"rest\"")
+            })
+            .await;
+            let rows = lookup(&state, &srv, &ids(&["one", "two"]), false).await;
+            assert_eq!(platforms(&rows), ["[\"macos\"]", "[]"]);
+        }
+
+        #[tokio::test]
+        async fn account_change_during_the_query_drops_and_stores_nothing() {
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let signals = state.signals.clone();
+            let srv = github(move || {
+                signals.replace_oauth_session(None);
+            })
+            .await;
+            let rows = lookup(&state, &srv, &ids(&["one", "two"]), false).await;
+            assert!(rows.iter().all(|row| row.result.is_none()
+                && row.error.as_deref() == Some(PLATFORM_BATCH_ACCOUNT_CHANGED)));
+            assert_eq!(traffic(&srv), (1, 0));
+            let db = state.db().unwrap();
+            assert!(db
+                .get_repo_card_platform_state("acme/one")
+                .unwrap()
+                .is_none());
+        }
+    }
+
     #[tokio::test]
     async fn blank_batch_never_hits_the_resolver() {
         let capacity = tokio::sync::Semaphore::new(PLATFORM_LITE_CONCURRENCY);
-        let rows =
-            platforms_lite_batch_with(vec![" ".into(), String::new()], &capacity, |_| async {
-                panic!("blank entries must not trigger an underlying fetch")
-            })
-            .await;
+        let rows = platforms_lite_batch_with(
+            prepare_platform_batch(vec![" ".into(), String::new()]),
+            &capacity,
+            |_| async { panic!("blank entries must not trigger an underlying fetch") },
+        )
+        .await;
         assert!(rows.is_empty());
     }
 }

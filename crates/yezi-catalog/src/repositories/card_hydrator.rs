@@ -830,10 +830,30 @@ fn backfill_uncataloged_card_in(
             None
         };
     backfill_from_repo_card(ctx, item);
+    // 已核对的发布（含撤版）优先于过期详情和旧 REST 载荷。未知平台也不能跨版本继承。
+    let release = ctx
+        .card(&item.core.id)
+        .map(|s| &s.platform)
+        .filter(|s| {
+            s.confirmed_other
+                || !s.platforms.is_empty()
+                || !is_placeholder_version(&s.latest_version)
+        })
+        .map(|_| {
+            (
+                item.core.latest_version.clone(),
+                item.core.platforms.clone(),
+            )
+        });
     if let Some(cached) = ctx.detail(&item.core.id) {
         crate::github::CatalogService::apply_detail_to_summary_core(&mut item.core, cached);
     }
-    backfill_release_from_etag_cache(ctx, item);
+    if let Some((version, platforms)) = release {
+        item.core.latest_version = version;
+        item.core.platforms = platforms;
+    } else {
+        backfill_release_from_etag_cache(ctx, item);
+    }
     staged
 }
 
@@ -1083,7 +1103,9 @@ fn resolve_local_enrich_hit_in(
             }
         }
     }
-    let detail = ctx.detail(&coord.id);
+    let detail = ctx
+        .detail(&coord.id)
+        .filter(|d| d.cached_at != Some(0) || ctx.card(&coord.id).is_none());
     if let Some(detail) = detail {
         let desc_ok = !detail.core.description.trim().is_empty()
             && !crate::github::models::is_placeholder_description(&detail.core.description);
@@ -1125,6 +1147,8 @@ pub enum CardWrite {
     Upsert { is_private: Option<bool> },
     /// 公开榜仅写已明确公开的响应，不与任何在预读阶段出现的私有数据合并。
     UpsertPublicTrend,
+    /// 同时查询了正式版。空平台且未确认 Other 时，资产页不完整，必须留待单仓补查。
+    UpsertPublicTrendRelease { confirmed_other: bool },
 }
 
 /// 一条远端组装好的卡片及其写透策略。
@@ -1209,8 +1233,10 @@ fn hydrate_rows(
             .card(&summary.core.id)
             .and_then(|s| s.card.as_ref())
             .is_some_and(|c| c.is_private);
-        if card == CardWrite::UpsertPublicTrend
-            && (cached_private || ctx.detail(&summary.core.id).is_some_and(|d| d.is_private))
+        if matches!(
+            card,
+            CardWrite::UpsertPublicTrend | CardWrite::UpsertPublicTrendRelease { .. }
+        ) && (cached_private || ctx.detail(&summary.core.id).is_some_and(|d| d.is_private))
         {
             out.push(HydratedRow {
                 summary,
@@ -1224,14 +1250,28 @@ fn hydrate_rows(
         let had_confirmed_icon = ctx
             .confirmed_icon(&core.id, &core.owner, &core.repo)
             .is_some();
+        // 已确认的平台与版本属于同一次发布，旧详情只补充其他字段。
+        let release = match card {
+            CardWrite::UpsertPublicTrendRelease { .. } => {
+                Some((core.latest_version.clone(), core.platforms.clone()))
+            }
+            _ => None,
+        };
         if let Some(cycle) = backfill_uncataloged_card_in(ctx, &mut summary) {
             cycles.push(cycle);
         }
-        let confirmed_other = repo_card_confirmed_other(ctx, &summary);
+        if let Some((version, platforms)) = release {
+            summary.core.latest_version = version;
+            summary.core.platforms = platforms;
+        }
+        let confirmed_other = match card {
+            CardWrite::UpsertPublicTrendRelease { confirmed_other } => confirmed_other,
+            _ => repo_card_confirmed_other(ctx, &summary),
+        };
         let privacy = match card {
             CardWrite::Skip => None,
             CardWrite::Upsert { is_private } => Some(is_private),
-            CardWrite::UpsertPublicTrend => Some(None),
+            CardWrite::UpsertPublicTrend | CardWrite::UpsertPublicTrendRelease { .. } => Some(None),
         };
         if let Some(is_private) = privacy {
             cards.extend(stage_repo_card(
@@ -1332,10 +1372,19 @@ pub async fn write_public_trend_cards(
     let (rows, validations): (Vec<_>, Vec<_>) = incoming
         .into_iter()
         .map(|(summary, validation)| {
+            let card = match &validation {
+                TrendRepoRevalidation::Fetched(Some(RepoCacheWrite::Seed {
+                    confirmed_other,
+                    ..
+                })) => CardWrite::UpsertPublicTrendRelease {
+                    confirmed_other: *confirmed_other,
+                },
+                _ => CardWrite::UpsertPublicTrend,
+            };
             (
                 RemoteRow {
                     summary,
-                    card: CardWrite::UpsertPublicTrend,
+                    card,
                     project_curated: false,
                 },
                 validation,
@@ -1384,7 +1433,19 @@ pub async fn write_public_trend_cards(
                     Some(RepoCacheWrite::Validated { url, etag, payload }) => {
                         db.save_etag(&url, &etag, &payload, revalidated_at)?
                     }
-                    Some(RepoCacheWrite::Seed { url, payload }) => {
+                    Some(RepoCacheWrite::Seed {
+                        url,
+                        payload,
+                        confirmed_other,
+                    }) => {
+                        if !state.catalog().is_cataloged(id) {
+                            db.reconcile_repo_release_in_tx(
+                                id,
+                                Some(&row.summary.core.latest_version),
+                                &row.summary.core.platforms,
+                                confirmed_other,
+                            )?;
+                        }
                         payload_seeds.push((url, payload))
                     }
                     None => {}
@@ -1464,6 +1525,18 @@ impl RemoteSnapshot {
             .card
             .as_ref()
             .map(|card| card.updated_at)
+    }
+
+    /// 远端失败时沿用的旧卡片。GraphQL 结果只写入富卡，不覆盖带 ETag 的载荷，因此富卡不早于载荷时优先用它。
+    pub fn last_known_card(&self, coord: &RepoCoord) -> Option<AppSummary> {
+        if self.repo_card_updated_at(coord) < self.repo_etag_checked_at(coord) {
+            return None;
+        }
+        let mut summary = self.0.card(&coord.id)?.card.as_ref()?.summary.clone();
+        if let Some(icon) = self.confirmed_icon(coord).filter(|s| !s.trim().is_empty()) {
+            summary.core.icon = icon;
+        }
+        Some(summary)
     }
 
     /// 仓库 ETag 最近一次 revalidate 的原始时间。

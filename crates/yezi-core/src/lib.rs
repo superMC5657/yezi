@@ -57,8 +57,6 @@ pub struct AppState {
     /// 实例级强类型领域事件总线。
     pub events: Arc<EventHub>,
     /// 实例级信号路由（配额落库、401 吊销与事件广播）。
-    /// Shared across simultaneous shell batch calls for this runtime.
-    pub(crate) platform_lite_slots: tokio::sync::Semaphore,
     pub(crate) signals: RuntimeSignals,
 }
 
@@ -82,7 +80,6 @@ impl AppState {
             sync_lock: tokio::sync::Mutex::new(()),
             login_notice: Default::default(),
             startup_catalog_synced: Default::default(),
-            platform_lite_slots: tokio::sync::Semaphore::new(services::PLATFORM_LITE_CONCURRENCY),
             downloads: crate::installer::DownloadRegistry::new(),
             install_locks: crate::installer::InstallLockRegistry::new(),
             inventory_scan: tokio::sync::Mutex::new(()),

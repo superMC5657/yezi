@@ -85,7 +85,7 @@ pub(crate) async fn get_with_etag_diag(
     (outcome, diag)
 }
 
-/// 已启动的请求可正常收尾，尚未出队的仓库仅回退旧载荷。
+/// 匿名逐仓请求共用的限流停止信号：已启动的请求可正常收尾，尚未出队的仓库仅回退旧载荷。
 #[derive(Default)]
 pub(super) struct BatchStop(std::sync::atomic::AtomicBool);
 
@@ -125,13 +125,12 @@ pub(super) async fn get_with_etag_diag_inner(
         ..HttpRequestSpec::api_get()
     };
     if batch.is_some() {
-        spec.check_401_ctx = Some("trend-enrich");
         spec.retry_policy = yezi_net::executor::D7Policy::Never;
     }
     let got = HttpExecutor::get_with_client(spec, client, &url, &headers, |r| {
         seen_status = Some(r.status().as_u16());
         if let Some(stop) = batch {
-            if matches!(r.status().as_u16(), 401 | 429)
+            if r.status().as_u16() == 429
                 || (r.status().as_u16() == 403
                     && (r.headers().contains_key(reqwest::header::RETRY_AFTER)
                         || r.headers()

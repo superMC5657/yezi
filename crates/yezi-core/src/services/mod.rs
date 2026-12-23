@@ -29,7 +29,6 @@ pub(crate) mod window_writes;
 mod tests;
 
 pub use catalog_custom::*;
-pub(crate) use catalog_detail::PLATFORM_LITE_CONCURRENCY;
 pub use catalog_detail::*;
 pub use catalog_feed::*;
 pub use catalog_search::*;

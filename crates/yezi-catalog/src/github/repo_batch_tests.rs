@@ -28,7 +28,7 @@ fn node(repo: &str) -> Value {
     json!({
         "name": repo, "description": "A video tool", "stargazerCount": 12, "forkCount": 3,
         "homepageUrl": "https://acme.test", "isPrivate": false, "visibility": "PUBLIC",
-        "defaultBranchRef": {"name": "trunk"}, "licenseInfo": {"key": "mit", "spdxId": "MIT"},
+        "latestRelease": null, "defaultBranchRef": {"name": "trunk"}, "licenseInfo": {"key": "mit", "spdxId": "MIT"},
         "repositoryTopics": {"nodes": [{"topic": {"name": "manager"}}, {"topic": {"name": "file"}}]},
     })
 }
@@ -118,6 +118,7 @@ async fn logged_in_cold_repos_share_one_graphql_request_and_match_rest_cards() {
         let Some(RepoCacheWrite::Seed {
             url,
             payload: seeded,
+            ..
         }) = &a.cache_write
         else {
             panic!("missing seed")
@@ -139,9 +140,9 @@ async fn logged_in_cold_repos_share_one_graphql_request_and_match_rest_cards() {
 }
 
 #[tokio::test]
-async fn etag_repos_stay_on_conditional_rest_and_keep_their_position() {
+async fn logged_in_repos_with_an_etag_join_the_same_request() {
     let srv = mock(json_reply(json!({
-        "data": {"r0": node("one"), "r1": node("three")}
+        "data": {"r0": node("one"), "r1": node("warm"), "r2": node("three")}
     })))
     .await;
     let warm = RepoFetchRequest {
@@ -151,9 +152,95 @@ async fn etag_repos_stay_on_conditional_rest_and_keep_their_position() {
     };
     let out = fetch(&srv, Some(TOKEN), vec![cold("one"), warm, cold("three")]).await;
     assert_eq!(names(&out), [Some("one"), Some("warm"), Some("three")]);
-    assert_eq!(traffic(&srv), (1, vec!["/repos/acme/warm".to_string()]));
-    let warm = out[1].as_ref().unwrap();
-    assert!(warm.touched_url.is_some() && warm.cache_write.is_none());
+    assert_eq!(traffic(&srv), (1, vec![]));
+    assert!(!out[1].as_ref().unwrap().is_stale);
+}
+
+/// 按请求变量回显仓库名；含 `down` 的一组返回 502。
+#[tokio::test]
+async fn full_board_is_queried_in_groups_and_one_failed_group_stays_alone() {
+    let srv = serve_concurrent(|raw| async move {
+        let sent: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let vars = sent["variables"].as_object().unwrap();
+        if vars.values().any(|name| name == "down") {
+            return Reply::status("502 Bad Gateway");
+        }
+        let data: serde_json::Map<String, Value> = (0..vars.len() / 2)
+            .map(|i| {
+                (
+                    format!("r{i}"),
+                    node(vars[&format!("n{i}")].as_str().unwrap()),
+                )
+            })
+            .collect();
+        Reply::ok(json!({ "data": data }).to_string())
+    })
+    .await;
+    let mut repos: Vec<String> = (0..25).map(|i| format!("repo-{i}")).collect();
+    repos[12] = "down".into();
+    let out = fetch(&srv, Some(TOKEN), repos.iter().map(|r| cold(r)).collect()).await;
+    assert_eq!(srv.hits(), 3);
+    let expected: Vec<_> = repos
+        .iter()
+        .enumerate()
+        .map(|(i, repo)| (!(10..20).contains(&i)).then_some(repo.as_str()))
+        .collect();
+    assert_eq!(names(&out), expected);
+}
+
+#[tokio::test]
+async fn latest_release_files_settle_platforms_with_the_same_request() {
+    let release = |more: bool, files: &[(&str, u64)]| {
+        let nodes: Vec<_> = files
+            .iter()
+            .map(|(name, size)| json!({"name": name, "size": size}))
+            .collect();
+        json!({"tagName": " v3 ", "releaseAssets": {"pageInfo": {"hasNextPage": more}, "nodes": nodes}})
+    };
+    let with = |repo: &str, latest: Value| {
+        let mut row = node(repo);
+        row["latestRelease"] = latest;
+        row
+    };
+    const BIG: u64 = 9_000_000;
+    let srv = mock(json_reply(json!({"data": {
+        "r0": with("app", release(false, &[("tool-setup.exe", BIG), ("tool.dmg", BIG)])),
+        "r1": with("library", Value::Null),
+        "r2": with("source", release(false, &[("checksums.txt", 100)])),
+        "r3": with("huge", release(true, &[("tool-setup.exe", BIG)])),
+    }})))
+    .await;
+    let repos = ["app", "library", "source", "huge"];
+    let out = fetch(&srv, Some(TOKEN), repos.into_iter().map(cold).collect()).await;
+    let seen: Vec<_> = out
+        .iter()
+        .map(|row| {
+            let row = row.as_ref().unwrap();
+            let Some(RepoCacheWrite::Seed {
+                confirmed_other, ..
+            }) = row.cache_write
+            else {
+                panic!("missing seed")
+            };
+            let core = &row.item.core;
+            (
+                core.latest_version.as_str(),
+                core.platforms.join(","),
+                confirmed_other,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("v3", "windows,macos".to_string(), false),
+            ("latest", String::new(), true),
+            ("v3", String::new(), true),
+            // 清单不完整：版本可用，平台留给单仓查询。
+            ("v3", String::new(), false),
+        ]
+    );
+    assert_eq!(traffic(&srv), (1, vec![]));
 }
 
 #[tokio::test]
@@ -193,7 +280,7 @@ async fn missing_repo_fails_alone_without_a_second_request() {
 }
 
 #[tokio::test]
-async fn aliases_without_a_verdict_fall_back_to_rest_individually() {
+async fn aliases_without_a_verdict_show_old_data_and_leave_the_rest_alone() {
     let srv = mock(json_reply(json!({
         "data": {"r0": node("one"), "r1": null, "r2": node("partial")},
         "errors": [
@@ -202,21 +289,16 @@ async fn aliases_without_a_verdict_fall_back_to_rest_individually() {
         ]
     })))
     .await;
-    let out = fetch(
-        &srv,
-        Some(TOKEN),
-        vec![cold("one"), cold("saml"), cold("partial")],
-    )
-    .await;
-    assert_eq!(names(&out), [Some("one"), Some("saml"), Some("partial")]);
-    assert_eq!(
-        traffic(&srv),
-        (
-            1,
-            vec!["/repos/acme/partial".into(), "/repos/acme/saml".into()]
-        )
-    );
-    assert!(out[2].as_ref().unwrap().cache_write.is_some());
+    let partial = RepoFetchRequest {
+        cached_payload: Some(rest_body("partial").to_string()),
+        ..cold("partial")
+    };
+    let out = fetch(&srv, Some(TOKEN), vec![cold("one"), cold("saml"), partial]).await;
+    assert_eq!(names(&out), [Some("one"), None, Some("partial")]);
+    assert!(matches!(out[1], Err(RepoFetchError::Unavailable)));
+    let stale = |i: usize| out[i].as_ref().unwrap().is_stale;
+    assert!(!stale(0) && stale(2));
+    assert_eq!(traffic(&srv), (1, vec![]));
 }
 
 #[tokio::test]
@@ -258,50 +340,33 @@ async fn unauthorized_batch_reports_expiry_once_and_sends_nothing_else() {
 }
 
 #[tokio::test]
-async fn failed_batch_falls_back_to_rest() {
-    let replies: [fn() -> Reply; 4] = [
-        || Reply::status("502 Bad Gateway"),
-        || Reply::status("403 Forbidden").body(r#"{"message":"Resource not accessible"}"#),
-        || Reply::ok("not json"),
-        || Reply::ok(r#"{"data":null,"errors":[{"message":"Something went wrong"}]}"#),
-    ];
-    for reply in replies {
-        let srv = mock(reply).await;
-        let out = fetch(&srv, Some(TOKEN), vec![cold("one"), cold("two")]).await;
-        assert_eq!(names(&out), [Some("one"), Some("two")]);
-        assert_eq!(
-            traffic(&srv),
-            (1, vec!["/repos/acme/one".into(), "/repos/acme/two".into()])
-        );
-    }
-}
-
-#[tokio::test]
-async fn timed_out_batch_respects_the_budget_then_falls_back_to_rest() {
-    let srv = serve_concurrent(|raw| async move {
-        if is_graphql(&raw) {
-            std::future::pending::<()>().await;
-        }
-        Reply::ok(rest_body("one").to_string())
-    })
-    .await;
+async fn timed_out_batch_respects_the_budget_and_shows_old_data() {
+    let srv = serve_concurrent(|_| std::future::pending::<Reply>()).await;
     let started = std::time::Instant::now();
+    let known = RepoFetchRequest {
+        cached_payload: Some(rest_body("known").to_string()),
+        ..cold("known")
+    };
     let out = CatalogService::new_empty()
         .fetch_online_repos(
             Some(TOKEN),
             Duration::from_secs(1),
-            vec![cold("one")],
+            vec![cold("one"), known],
             Some(&srv.base),
         )
         .await;
-    assert_eq!(names(&out), [Some("one")]);
-    assert_eq!(traffic(&srv), (1, vec!["/repos/acme/one".into()]));
+    assert_eq!(names(&out), [None, Some("known")]);
+    assert_eq!(traffic(&srv), (1, vec![]));
     assert!(started.elapsed() < Duration::from_secs(4));
 }
 
 #[tokio::test]
-async fn rate_limited_batch_is_neither_retried_nor_moved_to_rest() {
-    let replies: [fn() -> Reply; 5] = [
+async fn failed_or_limited_batch_shows_old_data_without_another_request() {
+    let replies: [fn() -> Reply; 9] = [
+        || Reply::status("502 Bad Gateway"),
+        || Reply::status("403 Forbidden").body(r#"{"message":"Resource not accessible"}"#),
+        || Reply::ok("not json"),
+        || Reply::ok(r#"{"data":null,"errors":[{"message":"Something went wrong"}]}"#),
         || Reply::status("429 Too Many Requests"),
         || Reply::status("403 Forbidden").header("Retry-After", "60"),
         || Reply::status("403 Forbidden").header("X-RateLimit-Remaining", "0"),
@@ -332,45 +397,20 @@ fn private_nodes_and_empty_repositories_keep_rest_semantics() {
     private["defaultBranchRef"] = Value::Null;
     private["licenseInfo"] = json!({"key": "other", "spdxId": "NOASSERTION"});
     private["description"] = Value::Null;
-    let replies = read_repo_replies(&json!({"data": {"r0": private}}), 2);
-    let RepoReply::Found(payload) = &replies[0] else {
-        panic!("{replies:?}")
+    let mut replies = read_repo_replies::<RepoNode>(&json!({"data": {"r0": private}}), 2);
+    // 响应缺少的别名没有结论。
+    assert!(matches!(replies.pop(), Some(RepoReply::Unavailable)));
+    let Some(RepoReply::Found(node)) = replies.pop() else {
+        panic!("missing repository")
     };
-    assert!(!repo_payload_is_public(payload));
+    let (payload, _) = node.into_rest_payload();
+    assert!(!repo_payload_is_public(&payload));
     assert_eq!(
-        yezi_model::github_meta::repo_json_is_private(payload),
+        yezi_model::github_meta::repo_json_is_private(&payload),
         Some(true)
     );
-    let card = CatalogService::parse_summary_from_repo_json("acme", "secret", payload, None);
+    let card = CatalogService::parse_summary_from_repo_json("acme", "secret", &payload, None);
     assert_eq!(card.unwrap().core.license, "unknown");
-    // 响应缺少的别名没有结论。
-    assert_eq!(replies[1], RepoReply::Unresolved);
-}
-
-#[tokio::test]
-async fn mixed_batches_stop_queued_rest_after_unauthorized_or_rate_limit() {
-    for status in ["401 Unauthorized", "429 Too Many Requests", "200 OK"] {
-        let srv = serve_concurrent(move |raw| async move {
-            if is_graphql(&raw) {
-                return Reply::status(status).body(r#"{"message":"secondary rate limit"}"#);
-            }
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            Reply::status("304 Not Modified")
-        })
-        .await;
-        let mut requests = vec![cold("cold")];
-        requests.extend((0..39).map(|i| RepoFetchRequest {
-            cached_etag: Some("old".into()),
-            cached_payload: Some(rest_body("warm").to_string()),
-            ..cold(&format!("warm-{i}"))
-        }));
-        let out = fetch(&srv, Some(TOKEN), requests).await;
-        assert_eq!(out.len(), 40);
-        assert!(out[0].is_err());
-        assert!(out[1..].iter().all(Result::is_ok));
-        assert!(out.last().unwrap().as_ref().unwrap().is_stale);
-        assert!(traffic(&srv).1.len() <= REPO_REST_CONCURRENCY);
-    }
 }
 
 #[tokio::test]
@@ -383,5 +423,5 @@ async fn rest_rate_limit_stops_queued_anonymous_requests() {
     )
     .await;
     assert_eq!(out.len(), 30);
-    assert!(srv.hits() <= REPO_REST_CONCURRENCY);
+    assert!(srv.hits() <= REPO_CONCURRENCY);
 }

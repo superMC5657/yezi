@@ -625,6 +625,32 @@ impl Database {
         })
     }
 
+    /// 最新发布查询得到明确结论时，在合并富卡前使旧发布失效。
+    /// 显式撤版或无可安装资产不能继承旧平台；普通缺字段仍走单调合并。
+    pub fn reconcile_repo_release_in_tx(
+        &self,
+        id: &str,
+        tag: Option<&str>,
+        platforms: &[String],
+        confirmed_other: bool,
+    ) -> Result<()> {
+        let version = tag.map(sanitize_card_version).unwrap_or_default();
+        // 同标签也可以增删安装包。保留旧行供离线展示，但不能让它覆盖已核对的资产。
+        self.exec_write(
+            "UPDATE app_details SET cached_at=0 WHERE app_id=?1 AND
+             (?2='' OR TRIM(latest_version)<>?2 OR COALESCE(summary_platforms_json, platforms_json)<>?3 OR ?4)",
+            params![id,version,serde_json::to_string(platforms).unwrap_or_default(),platforms.is_empty() && !confirmed_other],
+        )?;
+        if platforms.is_empty() {
+            self.exec_write(
+                "UPDATE repo_card_cache SET latest_version=?2, platforms_json='[]', confirmed_other=?3
+                 WHERE id=?1",
+                params![id, version, confirmed_other],
+            )?;
+        }
+        Ok(())
+    }
+
     /// 平台/版本轻量补丁（来自 `get_platforms_lite`）：已有行按三态单调规则合并且保持 `updated_at`；
     /// 无行时预写 `updated_at = 0` 的平台壳（批量水合不可见，待完整元数据到达时继承）。
     pub fn patch_repo_card_platforms(
@@ -795,6 +821,12 @@ impl Database {
     pub fn purge_cataloged_repo_cards(&self) -> Result<usize> {
         let sql = format!("DELETE FROM repo_card_cache WHERE id IN ({CATALOGED_IDS_SQL})");
         self.exec_write(&sql, [])
+    }
+
+    /// 平台补丁也可能是本地首次得知仓库非公开，须与补丁在同一事务内标记。
+    pub fn mark_repo_card_private(&self, id: &str) -> Result<()> {
+        self.exec_write("UPDATE repo_card_cache SET is_private=1 WHERE id=?1", [id])?;
+        Ok(())
     }
 
     /// 列出 `repo_card_cache` 中所有私有仓库的规范 id。

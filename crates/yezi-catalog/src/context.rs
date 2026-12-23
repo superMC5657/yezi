@@ -9,6 +9,8 @@ use yezi_net::singleflight::FlightRegistry;
 tokio::task_local! { static CATALOG: Arc<CatalogContext>; }
 
 pub struct CatalogContext {
+    /// 同一客户端的趋势分组、平台分组与逐仓回退共用网络上限。
+    pub repo_slots: tokio::sync::Semaphore,
     pub icon_lanes: Arc<LaneGenerations>,
     pub(crate) flights: FlightRegistry,
     pub(crate) doforce_cache: crate::trends::service::DoforceCache,
@@ -22,6 +24,7 @@ pub struct CatalogContext {
 impl Default for CatalogContext {
     fn default() -> Self {
         Self {
+            repo_slots: tokio::sync::Semaphore::new(crate::github::repo_batch::REPO_CONCURRENCY),
             icon_lanes: Arc::default(),
             flights: FlightRegistry::default(),
             doforce_cache: Default::default(),

@@ -202,6 +202,8 @@ pub enum RepoCacheWrite {
     Seed {
         url: String,
         payload: String,
+        /// 最新正式版确认没有可安装资产，平台无需再查。
+        confirmed_other: bool,
     },
 }
 

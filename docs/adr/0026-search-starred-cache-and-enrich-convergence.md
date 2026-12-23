@@ -27,10 +27,13 @@
 - 单仓直查与趋势 enrich 共用 `card_hydrator::write_through` 与 `card_hydrator::RemoteSnapshot::local_hit`（非强刷先查收录库 / 详情缓存 / 单仓富卡 / 仓库 ETag 载荷，再批量落盘与同步确认图标）。
 - `card_hydrator` 在 `app_details` 未提供平台或真实版本时，零网络读取 `api_etag_cache` 中 `get_platforms_lite` 落下的 `releases/latest` 载荷（原大小写与小写端点各查一次），推导平台并取 `tag_name`。重启后三链路都能复原已知平台与版本。
 - 趋势 `enrich_trend_repos` 的批量直查 `probe_icons = false`，首包只取仓库元数据；图标只由后台 `fetch_icons_stream(Trend)` 探一次，且只为未收录、无确认图标的仓入队。
-- 趋势批量直查（`crates/yezi-catalog/src/github/repo_batch.rs`）：有令牌时，不带 ETag 的仓库（含强刷）合并为一次 GraphQL 请求，每仓一个别名；匿名请求（GitHub GraphQL 不接受）与带 ETag 的仓库（GraphQL 没有 304）走 REST，并发上限 5。
+- 趋势批量直查（`crates/yezi-catalog/src/github/repo_batch.rs`）：有令牌时，12 小时内没有查过的仓库（强刷时为全部）走 GraphQL，每 10 仓一组同时查询，每仓一个别名，不区分是否有 ETag。GitHub 的处理时间随仓库数增长，分组比整榜一次更快，单组失败也只影响本组。GitHub GraphQL 不接受匿名请求，未登录时逐仓走 REST，携带已有 ETag，并发上限 5。
   - GraphQL 节点转成 `/repos/{o}/{r}` 同形载荷，以空 ETag 播种 `api_etag_cache`，不覆盖已有 ETag 的行。
-  - 单仓 `NOT_FOUND` 只让该仓缺席，即使本地有旧卡也不回填。其他别名错误或整批失败（超时、5xx、无法解析）时，对未得到结论的仓库逐个改走 REST。混合批次共用停止信号，遇到 401 或限流时保留已发出的请求结果，尚未出队的仓库直接回退本地数据。
-  - 趋势榜、本地库、讨论、组织关注与 Star 列表共用 `github/graphql.rs` 的请求层。401 仅对发出请求的有效登录会话上报。GraphQL 与 REST 配额相互独立，GraphQL 响应的配额头不写入 `github.com` 的 REST 配额槽位。
+  - 同一请求带回最新正式版的标签与安装包清单，随卡片写入平台与版本；没有发布或没有可安装资产时记为已确认 Other。单仓平台查询命中这份结果，不再请求 `releases/latest`。安装包超过 100 个时不下结论，仍由单仓平台查询确认。
+  - 单仓 `NOT_FOUND` 只让该仓缺席，即使本地有旧卡也不回填。其他别名错误或整组失败（401、限流、超时、5xx、无法解析）时，没有结论的仓库回退本地旧数据（富卡与 ETag 载荷取较新的一份），没有旧数据的保持占位，下次进入榜单再查；不逐仓改走 REST。匿名 REST 遇到限流时保留已发出的请求结果，尚未出队的仓库直接回退本地数据。
+- 列表平台回填（`get_platforms_lite_batch`，搜索、Star 与趋势共用）：有令牌且未收录 GitHub 仓库缺少 12 小时内的平台结论时，与趋势榜共用每 10 仓一组的 GraphQL 查询，只取最新正式版的标签与安装包清单，写入单仓富卡。未登录、安装包超过 100 个、仓库不存在或整组失败时，逐仓走带 ETag 的 `releases/latest`，并发上限 5。查询期间登录会话变化则丢弃结果且不落库。
+- GraphQL 请求层：
+  - 趋势榜、平台回填、本地库、讨论、组织关注与 Star 列表共用 `github/graphql.rs`。401 仅对发出请求的有效登录会话上报。GraphQL 与 REST 配额相互独立，GraphQL 响应的配额头不写入 `github.com` 的 REST 配额槽位。
 
 ### 2.3 三链路共享单仓富卡池（Repo Enrich Cache）
 

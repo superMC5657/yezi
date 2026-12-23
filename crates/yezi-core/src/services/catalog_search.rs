@@ -825,7 +825,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
             pre: Some(confirmed.unwrap_or_default()),
             cached_etag,
             cached_payload,
-            fallback_detail,
+            fallback_detail: pre.last_known_card(coord).or(fallback_detail),
         });
     }
     let remote_results = if batch_jobs.is_empty() {
@@ -846,7 +846,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
             rows.push((summary, revalidation));
         } else {
             results[idx] = Some(TrendEnrichedCard {
-                summary,
+                summary: pre.last_known_card(&targets[idx]).unwrap_or(summary),
                 updated_at: 0,
             });
         }
@@ -1205,7 +1205,8 @@ mod tests {
         }
     }
 
-    /// 任意仓库都存在的 GitHub mock：GraphQL 按别名回节点，REST 回 200 + ETag。
+    /// 任意仓库都存在的 GitHub mock：GraphQL 按别名回节点，偶数别名带 Windows 安装包，奇数没有发布；
+    /// REST 回 200 + ETag。
     async fn github_mock() -> crate::test_support::TestServer {
         use crate::test_support::{serve_concurrent, Reply};
         use serde_json::{json, Value};
@@ -1223,7 +1224,10 @@ mod tests {
                         "description": "Batch", "stargazerCount": 7, "forkCount": 1,
                         "homepageUrl": null, "isPrivate": false, "visibility": "PUBLIC",
                         "defaultBranchRef": {"name": "main"}, "licenseInfo": null,
-                        "repositoryTopics": {"nodes": []}});
+                        "repositoryTopics": {"nodes": []},
+                        "latestRelease": (i % 2 == 0).then(|| json!({"tagName": "v7",
+                            "releaseAssets": {"pageInfo": {"hasNextPage": sent["variables"][format!("n{i}")] == "large"},
+                                "nodes": [{"name": "tool-setup.exe", "size": 9_000_000}]}}))});
                     (format!("r{i}"), node)
                 })
                 .collect();
@@ -1269,10 +1273,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trend_enrich_full_cold_board_costs_one_request_logged_in_and_forty_anonymous() {
+    async fn trend_enrich_full_cold_board_costs_four_requests_logged_in_and_forty_anonymous() {
         let names: Vec<String> = (0..40).map(|i| format!("repo-{i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        for (token, expected) in [(Some("synthetic-batch"), 1), (None, 40)] {
+        for (token, expected) in [(Some("synthetic-batch"), 4), (None, 40)] {
             let srv = github_mock().await;
             let (_temp, state) = mock_state(token);
             let (rows, icons) = enrich_against(&state, &srv, &names, false).await;
@@ -1284,6 +1288,27 @@ mod tests {
                 .collect();
             assert_eq!(ids, names);
             assert_eq!(icons.len(), 40);
+            if token.is_none() {
+                continue;
+            }
+            // 平台与版本已随卡片返回并落库，单仓平台查询不再联网，没有安装包的仓库也一样。
+            for (row, expected) in rows.iter().flatten().zip([vec!["windows"], vec![]]) {
+                let core = &row.summary.core;
+                assert_eq!(core.platforms, expected);
+                let sources = crate::repositories::DetailSources {
+                    github_api_base: Some(&srv.base),
+                    forge: None,
+                };
+                let lite = crate::repositories::detail_service::resolve_platforms_lite(
+                    &state, sources, &core.id, false,
+                )
+                .await
+                .unwrap();
+                assert!(lite.from_cache);
+                assert_eq!(lite.platforms, expected);
+            }
+            assert_eq!(rows[0].as_ref().unwrap().summary.core.latest_version, "v7");
+            assert_eq!(srv.hits(), 4);
         }
     }
 
@@ -1299,7 +1324,7 @@ mod tests {
             .unwrap()
             .save_etag(&tagged, "E1", old, 1)
             .unwrap();
-        let (rows, _) = enrich_against(&state, &srv, &["cold", "tagged"], true).await;
+        let (rows, _) = enrich_against(&state, &srv, &["cold", "tagged"], false).await;
         assert!(rows
             .iter()
             .flatten()
@@ -1316,9 +1341,30 @@ mod tests {
         }
 
         // 12 小时内再次进入榜单零请求，且仍会为缺图标的仓库补图。
-        let (rows, icons) = enrich_against(&state, &srv, &["cold"], false).await;
-        assert!(rows[0].is_some());
-        assert_eq!((srv.hits(), icons), (1, vec!["acme/cold".to_string()]));
+        let (rows, icons) = enrich_against(&state, &srv, &["cold", "tagged"], false).await;
+        assert!(rows
+            .iter()
+            .flatten()
+            .all(|r| r.summary.core.description == "Batch"));
+        assert_eq!((rows.iter().flatten().count(), srv.hits()), (2, 1));
+        assert!(icons.contains(&"acme/cold".to_string()));
+
+        // 卡片过期后查询失败：沿用上次查到的卡片，而不是更早的 ETag 载荷，也不逐仓改走 REST。
+        state
+            .db()
+            .unwrap()
+            .exec_write("UPDATE repo_card_cache SET updated_at=2", [])
+            .unwrap();
+        let down = crate::test_support::serve_concurrent(|_| async {
+            crate::test_support::Reply::status("502 Bad Gateway")
+        })
+        .await;
+        let (rows, _) = enrich_against(&state, &down, &["tagged", "never-seen"], false).await;
+        let tagged = rows[0].as_ref().unwrap();
+        assert_eq!(tagged.summary.core.description, "Batch");
+        assert_eq!(tagged.updated_at, 0);
+        assert!(rows[1].is_none());
+        assert_eq!(down.hits(), 1);
     }
 
     #[test]
@@ -1360,5 +1406,124 @@ mod tests {
             normalize_trend_board_name(Some("Custom_Board")),
             "custom_board"
         );
+    }
+
+    #[tokio::test]
+    async fn review_probe_old_detail_cannot_override_current_release_platforms() {
+        let (_t, state) = mock_state(Some("synthetic"));
+        let mut core = synthetic_summary("one").core;
+        core.platforms = vec!["macos".into()];
+        core.latest_version = "v1".into();
+        let detail = crate::models::AppDetail {
+            core,
+            changelog: String::new(),
+            readme_markdown: String::new(),
+            readme_variants: None,
+            releases: vec![],
+            cached_at: Some(1),
+            is_stale: None,
+            is_private: false,
+        };
+        state
+            .db()
+            .unwrap()
+            .save_app_detail("acme/one", &detail)
+            .unwrap();
+        let srv = github_mock().await;
+        let (rows, _) = enrich_against(&state, &srv, &["one"], true).await;
+        let c = &rows[0].as_ref().unwrap().summary.core;
+        assert_eq!(c.latest_version, "v7");
+        assert_eq!(c.platforms, ["windows"]);
+        let db = state.db().unwrap();
+        let cached = db
+            .get_repo_card_platform_state("acme/one")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.platforms, ["windows"]);
+        assert_eq!(cached.latest_version, "v7");
+    }
+
+    #[tokio::test]
+    async fn incomplete_assets_never_inherit_platforms_or_other() {
+        for other in [false, true] {
+            let (_temp, state) = mock_state(Some("synthetic"));
+            let mut old = synthetic_summary("large");
+            old.core.latest_version = "v1".into();
+            if other {
+                old.core.platforms.clear();
+            }
+            assert!(card_hydrator::upsert_repo_card(
+                &state,
+                &old,
+                other,
+                Some(false)
+            ));
+            let srv = github_mock().await;
+            let (rows, _) = enrich_against(&state, &srv, &["large"], true).await;
+            let core = &rows[0].as_ref().unwrap().summary.core;
+            assert_eq!(core.latest_version, "v7");
+            assert!(core.platforms.is_empty());
+            let cached = state
+                .db()
+                .unwrap()
+                .get_repo_card_platform_state("acme/large")
+                .unwrap()
+                .unwrap();
+            assert!(cached.platforms.is_empty() && !cached.confirmed_other);
+        }
+    }
+
+    #[tokio::test]
+    async fn withdrawn_release_cannot_reuse_a_previous_releases_platforms() {
+        let (_temp, state) = mock_state(Some("synthetic"));
+        let mut old = synthetic_summary("withdrawn");
+        old.core.latest_version = "v1".into();
+        assert!(card_hydrator::upsert_repo_card(
+            &state,
+            &old,
+            false,
+            Some(false)
+        ));
+        let srv = github_mock().await;
+        let (rows, _) = enrich_against(&state, &srv, &["one", "withdrawn"], true).await;
+        assert!(rows[1].as_ref().unwrap().summary.core.platforms.is_empty());
+        let (cached, _) = enrich_against(&state, &srv, &["withdrawn"], false).await;
+        let core = &cached[0].as_ref().unwrap().summary.core;
+        assert!(core.platforms.is_empty() && core.latest_version != "v1");
+        assert_eq!(srv.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn review_probe_stale_card_without_detail_or_etag_survives_transient_failure() {
+        let (_t, state) = mock_state(Some("synthetic"));
+        assert!(card_hydrator::upsert_repo_card(
+            &state,
+            &synthetic_summary("stale"),
+            false,
+            Some(false)
+        ));
+        state
+            .db()
+            .unwrap()
+            .exec_write("UPDATE repo_card_cache SET updated_at=2", [])
+            .unwrap();
+        let srv = crate::test_support::serve_concurrent(|_| async {
+            crate::test_support::Reply::status("502 Bad Gateway")
+        })
+        .await;
+        let (rows, _) = enrich_against(&state, &srv, &["stale"], false).await;
+        assert_eq!(srv.hits(), 1);
+        assert_eq!(rows[0].as_ref().unwrap().updated_at, 0);
+        let gone = crate::test_support::serve_concurrent(|_| async {
+            crate::test_support::Reply::ok(
+                serde_json::json!({
+                    "data":{"r0":null},"errors":[{"type":"NOT_FOUND","path":["r0"]}]
+                })
+                .to_string(),
+            )
+        })
+        .await;
+        let (rows, _) = enrich_against(&state, &gone, &["stale"], false).await;
+        assert!(rows[0].is_none());
     }
 }

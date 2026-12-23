@@ -441,9 +441,6 @@ impl CoreRuntime {
             sync_lock: tokio::sync::Mutex::new(()),
             startup_catalog_synced: Default::default(),
             login_notice: Default::default(),
-            platform_lite_slots: tokio::sync::Semaphore::new(
-                crate::services::PLATFORM_LITE_CONCURRENCY,
-            ),
             downloads: crate::installer::DownloadRegistry::new(),
             // Stable, preview and custom databases operate on the same OS resources.
             // Do not silently fall back to process-local locking on filesystem errors.
