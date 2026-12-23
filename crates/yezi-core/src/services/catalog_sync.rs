@@ -16,6 +16,7 @@ pub const CATALOG_SYNC_RESET_UTC_HOUR: u8 = 6;
 pub const SETTING_CATALOG_LAST_SYNCED_DAY: &str = "catalog_last_synced_day";
 /// 设置项键：最近一次全部成功同步的清单源有序指纹（切换源后立即允许新源首次同步）。
 pub const SETTING_CATALOG_LAST_SYNCED_URL: &str = "catalog_last_synced_url";
+const LAST_SYNCED_VERSION: &str = "catalog_last_synced_version";
 
 fn utc_now() -> time::OffsetDateTime {
     time::OffsetDateTime::now_utc()
@@ -85,7 +86,11 @@ fn record_catalog_sync_cycle(
     cycle_day: &str,
 ) -> rusqlite::Result<()> {
     db.set_setting(SETTING_CATALOG_LAST_SYNCED_DAY, cycle_day)?;
-    db.set_setting(SETTING_CATALOG_LAST_SYNCED_URL, fingerprint)
+    db.set_setting(SETTING_CATALOG_LAST_SYNCED_URL, fingerprint)?;
+    db.set_setting(
+        LAST_SYNCED_VERSION,
+        crate::self_update::current_app_version(),
+    )
 }
 
 /// 收录清单同步：`force=true` 强制拉取远端；否则同周期日内跳过，跨周期走 ETag 条件请求。
@@ -319,13 +324,17 @@ async fn sync_once(state: &AppState, key: CatalogSyncKey) -> crate::AppResult<Sy
             }
             let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
             let mut requests = Vec::new();
-            if force || !should_skip_daily_auto_sync(&db, &fingerprint, &cycle_day) {
+            // 同日升级也要重读完整清单：旧客户端序列化的快照可能丢弃了新字段。
+            let full = force
+                || db.get_setting(LAST_SYNCED_VERSION)?.as_deref()
+                    != Some(crate::self_update::current_app_version());
+            if full || !should_skip_daily_auto_sync(&db, &fingerprint, &cycle_day) {
                 let primary_request = primary.as_ref().map(|url| (0, url));
                 for (index, url) in primary_request
                     .into_iter()
                     .chain(extras.iter().enumerate().map(|(i, url)| (i + 1, url)))
                 {
-                    let etag = if force {
+                    let etag = if full {
                         None
                     } else {
                         state.catalog.conditional_manifest_etag(&db, url)?

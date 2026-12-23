@@ -243,6 +243,52 @@ async fn removed_while_fetching_discards_late_results_even_after_readding() {
 }
 
 #[tokio::test]
+async fn upgrade_retries_full_sync_until_success_then_skips_the_same_day() {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let server = serve(move |req| {
+        assert!(!req.to_lowercase().contains("if-none-match:"));
+        if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+            return Reply::status("400 Bad Request");
+        }
+        Reply::ok(serde_json::json!([item("app", "App")]).to_string()).header("ETag", "\"ok\"")
+    })
+    .await;
+    let db = Database::open_in_memory().unwrap();
+    write_extras(&db, &[&server.base]);
+    let config = without_primary();
+    let state = restart(db, &config);
+    let sync = || sync_with_config(&state, false, &config);
+    assert!(sync().await.unwrap().updated);
+    state
+        .db()
+        .unwrap()
+        .set_setting(LAST_SYNCED_VERSION, "0.0.1")
+        .unwrap();
+    assert!(sync().await.unwrap().all_failed);
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_setting(LAST_SYNCED_VERSION)
+            .unwrap()
+            .as_deref(),
+        Some("0.0.1")
+    );
+    assert!(sync().await.unwrap().updated);
+    assert!(!sync().await.unwrap().updated);
+    assert_eq!(server.hits(), 3);
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_setting(LAST_SYNCED_VERSION)
+            .unwrap()
+            .as_deref(),
+        Some(crate::self_update::current_app_version())
+    );
+}
+
+#[tokio::test]
 async fn corrupt_snapshot_forces_unconditional_request_then_repairs_validator() {
     let server = serve(|req| {
         if req.to_ascii_lowercase().contains("if-none-match:") {
