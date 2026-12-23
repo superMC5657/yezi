@@ -12,7 +12,7 @@ import {
 } from '../../services/search/searchListCache';
 import { __resetIconStoreForTests, admitIconHit } from '../../services/iconStore';
 import { clearTrendEnrichCache } from '../../services/trends/enrich';
-import { isSharedRepoConfirmedOther, peekFreshRepoCard } from '../../services/repoEnrichCache';
+import { isSharedRepoConfirmedOther, peekFreshRepoCard, putRepoCard } from '../../services/repoEnrichCache';
 import { STARRED_OPTS_STORAGE_KEY } from '../../services/starred/starredCache';
 import { LOADING_SETTLE_MS } from '../../lib/platformFilter';
 import { makeApp } from '../test-utils/filterFixture';
@@ -310,7 +310,7 @@ describe('StarredFeed', () => {
     });
   });
 
-  it('shows Other for stale platforms until explicit sync without caching a verdict', async () => {
+  it.each([false, true])('retries temporary Other on explicit sync even for a stale page (%s)', async (stale) => {
     vi.useFakeTimers();
     const rows: AppSummary[] = [
       { ...makeApp({ id: 'acme/offline', name: 'OfflineRepo', platforms: [] }), is_cataloged: false },
@@ -337,6 +337,7 @@ describe('StarredFeed', () => {
     });
     expect(isSharedRepoConfirmedOther('acme/offline')).not.toBe(true);
     expect(liteSpy).toHaveBeenCalledTimes(1);
+    if (stale) vi.mocked(tauriApi.listGithubStarred).mockResolvedValueOnce({ rows: [], has_more: false, is_stale: true });
     liteSpy.mockResolvedValue({ id: 'acme/offline', platforms: ['linux'] });
     await act(async () => { fireEvent.click(syncButton()); });
     expect(liteSpy).toHaveBeenCalledTimes(2);
@@ -627,6 +628,23 @@ describe('StarredFeed', () => {
       expect(payload).not.toContain('is_cataloged');
     });
 
+    it('a fresh third page cannot renew a stale second page', async () => {
+      vi.spyOn(tauriApi, 'getStarredFeedCache').mockResolvedValue(null);
+      const save = vi.spyOn(tauriApi, 'saveStarredFeedCache').mockResolvedValue();
+      vi.spyOn(tauriApi, 'listGithubStarred')
+        .mockResolvedValueOnce({ rows: pageOf('first', 1), has_more: true })
+        .mockResolvedValueOnce({ rows: pageOf('stale', 1), has_more: true, is_stale: true })
+        .mockResolvedValueOnce({ rows: pageOf('third', 1), has_more: false });
+      render(<StarredFeed {...baseProps} />);
+      await queryAs('octocat');
+      await screen.findByText('first-0');
+      for (const label of ['stale-0', 'third-0']) {
+        fireEvent.click(screen.getByTestId('starred-load-more'));
+        await screen.findByText(label);
+      }
+      expect(save).toHaveBeenCalledTimes(1);
+    });
+
     it('platform and icon updates never rewrite the snapshot; load-more writes the next page ids once', async () => {
       vi.spyOn(tauriApi, 'getStarredFeedCache').mockResolvedValue(null);
       const saveSpy = vi.spyOn(tauriApi, 'saveStarredFeedCache').mockResolvedValue();
@@ -655,6 +673,68 @@ describe('StarredFeed', () => {
       expect(env.pages.map((p: { page: number }) => p.page)).toEqual([1, 2]);
       expect(env.pages[1].ids).toEqual(['more/app-0', 'more/app-1']);
       expect(env.hasMore).toBe(false);
+    });
+
+    it('withdrawn Star releases replace warm platforms without a second platform lookup', async () => {
+      const row = pageOf('withdrawn', 1, false)[0];
+      putRepoCard(row.id, { ...row, platforms: ['linux'], latest_version: 'v1' });
+      vi.spyOn(tauriApi, 'getStarredFeedCache').mockResolvedValue(null);
+      vi.spyOn(tauriApi, 'listGithubStarred').mockResolvedValue({
+        rows: [{ ...row, platforms: [], latest_version: 'latest' }],
+        has_more: false, confirmed_other_ids: [row.id],
+      });
+      render(<StarredFeed {...baseProps} />);
+      await queryAs('octocat');
+      await screen.findByText(row.name);
+      expect(peekFreshRepoCard(row.id)).toMatchObject({ platforms: [], latest_version: 'latest' });
+      expect(isSharedRepoConfirmedOther(row.id)).toBe(true);
+      expect(tauriApi.getPlatformsLiteBatch).not.toHaveBeenCalled();
+    });
+
+    it('does not refill the private pool when a Star snapshot finishes hydrating after logout', async () => {
+      const summary = pageOf('pending', 1, false)[0];
+      const reply = [{ summary, is_private: true, confirmed_other: false, updated_at: Math.floor(Date.now() / 1000) }];
+      let release!: () => void;
+      const pending = new Promise<typeof reply>(resolve => { release = () => resolve(reply); });
+      vi.spyOn(tauriApi, 'getStarredFeedCache').mockResolvedValue(snapshot([{ page: 1, ids: [summary.id] }]));
+      const hydrate = vi.spyOn(tauriApi, 'getRepoCardsBatch').mockReturnValue(pending);
+      const view = render(<StarredFeed {...baseProps} oauthUser={user('alice')} />);
+      await queryAs('');
+      await waitFor(() => expect(hydrate).toHaveBeenCalled());
+      view.rerender(<StarredFeed {...baseProps} oauthUser={null} />);
+      await act(async () => { release(); await pending; });
+      expect(peekFreshRepoCard(summary.id)).toBeUndefined();
+      expect(screen.queryByText(summary.name)).toBeNull();
+    });
+
+    it.each(['switch', 'relogin', 'unmount'])('discards pending private Star pages before cache writes on %s', async (change) => {
+      vi.spyOn(tauriApi, 'getStarredFeedCache').mockResolvedValue(null);
+      const save = vi.spyOn(tauriApi, 'saveStarredFeedCache').mockResolvedValue();
+      const confirm = vi.fn();
+      const id = 'late/app-0';
+      const reply = {
+        rows: [{ ...pageOf('late', 1, false)[0], platforms: [] }],
+        has_more: false, private_ids: [id], confirmed_other_ids: [id],
+      };
+      let release!: () => void;
+      const pending = new Promise<typeof reply>(resolve => { release = () => resolve(reply); });
+      const list = vi.spyOn(tauriApi, 'listGithubStarred').mockReturnValue(pending);
+      const props = { ...baseProps, onConfirmPlatformOtherIds: confirm };
+      const view = render(<StarredFeed {...props} oauthUser={user('alice')} />);
+      await queryAs('');
+      await waitFor(() => expect(list).toHaveBeenCalledOnce());
+      if (change === 'switch') view.rerender(<StarredFeed {...props} oauthUser={user('bob')} />);
+      if (change === 'relogin') act(() => { window.dispatchEvent(new CustomEvent('yezi:oauth-changed')); });
+      if (change === 'unmount') view.unmount();
+      await act(async () => { release(); await pending; });
+      expect(peekFreshRepoCard(id)).toBeUndefined();
+      expect(isSharedRepoConfirmedOther(id)).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(readSearchListCacheEntry({
+        namespace: 'starred', query: '@me:alice', page: 1, perPage: STARRED_PER_PAGE,
+      })).toBeUndefined();
+      expect(save).not.toHaveBeenCalled();
+      expect(screen.queryByText('late-0')).toBeNull();
     });
 
     it('logging out clears the @me state, its memory cache and private repo cards', async () => {

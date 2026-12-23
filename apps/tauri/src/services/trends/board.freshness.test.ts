@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TrendBoardId, TrendsResult } from '../../types';
-import { LOADING_SETTLE_MS } from '../../lib/platformFilter';
+import { isEnrichedRowLoading, LOADING_SETTLE_MS, matchPlatformSet } from '../../lib/platformFilter';
+import { clearSearchListCache, readSearchListCacheEntry, writeSearchListCache } from '../search/searchListCache';
 import { makeEnrichedApp, makeFreshTrendCard, makeTrendRepo } from '../../views/test-utils/trendFixture';
 import { tauriApi } from '../api';
 import { __resetIconStoreForTests, admitIconHit, getBufferedIcon } from '../iconStore';
 import { createTrendBoardSession, type TrendBoardSession } from './boardSession';
 import { clearTrendEnrichCache, peekFreshRepoCard } from './enrich';
-import { clearPrivateSharedRepoCards, putRepoCard, recordSharedPrivateRepos } from '../repoEnrichCache';
+import { recordSharedConfirmedOthers, isSharedRepoConfirmedOther, clearPrivateSharedRepoCards, putRepoCard, recordSharedPrivateRepos } from '../repoEnrichCache';
 
 const NOW = 1_700_000_000;
 
@@ -40,6 +41,7 @@ describe('趋势榜镜像新鲜度与切榜世代', () => {
   afterEach(() => {
     clearPrivateSharedRepoCards();
     clearTrendEnrichCache();
+    clearSearchListCache();
     __resetIconStoreForTests();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -59,15 +61,192 @@ describe('趋势榜镜像新鲜度与切榜世代', () => {
       cancel();
       expect(lookup).toHaveBeenCalledTimes(1);
       expect(session.getSnapshot().enrichedApps['acme/timeout']?.description).toBe('acme/timeout desc');
-      expect(session.getSnapshot().confirmedOtherIds.has('acme/timeout')).toBe(true);
+      const { enrichedApps, confirmedOtherIds } = session.getSnapshot();
+      const fallback = enrichedApps['acme/timeout'];
+      expect(isEnrichedRowLoading('acme/timeout', fallback, confirmedOtherIds)).toBe(false);
+      expect(matchPlatformSet(fallback, new Set(['other']))).toBe(true);
+      expect(matchPlatformSet(fallback, new Set(['windows']))).toBe(false);
+      expect(isSharedRepoConfirmedOther('acme/timeout')).toBe(false);
       expect(peekFreshRepoCard('acme/timeout')).toBeUndefined();
+      const fetchBatch = vi.fn().mockResolvedValue([]);
+      session.syncLiteVerify({
+        trendResult, rawItems: rows(trendResult), activeBoard: 'weekly', globalConfirmed: new Set(), fetchBatch,
+      });
+      expect(fetchBatch).not.toHaveBeenCalled();
 
       enrich(session, trendResult, 'weekly');
       await vi.advanceTimersByTimeAsync(0);
       expect(lookup).toHaveBeenCalledTimes(1);
-      show(session, board('acme/timeout'), 'weekly');
+      lookup.mockResolvedValueOnce([makeFreshTrendCard({ id: 'acme/timeout', platforms: ['linux'] })]);
+      show(session, board('acme/timeout'), 'weekly', true);
       await vi.advanceTimersByTimeAsync(0);
       expect(lookup).toHaveBeenCalledTimes(2);
+      expect(session.getSnapshot().confirmedOtherIds.has('acme/timeout')).toBe(false);
+      expect(session.getSnapshot().enrichedApps['acme/timeout'].platforms).toEqual(['linux']);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it.each([true, false])('趋势撤版或资产截断同步搜索和 Star，保留分页时间 (截断 %s)', async (incomplete) => {
+    vi.useFakeTimers({ now: NOW * 1000 });
+    const id = 'acme/tool';
+    const keys = ['search', 'starred'].map(namespace => ({ namespace, query: 'tool', page: 1, perPage: 20 }));
+    const old = makeEnrichedApp({ id, latest_version: 'v1', platforms: ['windows'] });
+    const cachedAt = Date.now() - 60_000;
+    for (const key of keys) writeSearchListCache(key, [old], { cachedAt });
+    const version = incomplete ? 'v2' : 'latest';
+    vi.spyOn(tauriApi, 'enrichTrendRepos').mockResolvedValue([{
+      ...makeFreshTrendCard({ id, latest_version: version, platforms: [] }),
+      confirmed_other: !incomplete, assets_incomplete: incomplete,
+    }]);
+    vi.spyOn(tauriApi, 'getConfirmedIconsBatch').mockResolvedValue([]);
+    const session = createTrendBoardSession();
+    try {
+      show(session, board(id), 'weekly', true);
+      await vi.advanceTimersByTimeAsync(0);
+      for (const key of keys) {
+        expect(readSearchListCacheEntry(key)).toMatchObject({
+          at: cachedAt, isFresh: true, rows: [{ latest_version: version, platforms: [] }],
+        });
+      }
+      expect(isSharedRepoConfirmedOther(id)).toBe(!incomplete);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('在途补查不阻塞另一榜单的同一仓库，旧回复不得覆盖新结果', async () => {
+    const id = 'acme/both';
+    const session = createTrendBoardSession({
+      initialEnrichedApps: { [id]: makeEnrichedApp({ id, platforms: [] }) },
+    });
+    const old = deferred<Awaited<ReturnType<typeof tauriApi.getPlatformsLiteBatch>>>();
+    const hit = (platform: string) => [{ id, input_ids: [id], outcome: 'known' as const, result: { id, platforms: [platform] } }];
+    const fetchBatch = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValue(hit('linux'));
+    try {
+      for (const activeBoard of ['weekly', 'daily'] as const) {
+        const trendResult = board(id);
+        session.resetLoadingBoard(activeBoard, trendResult);
+        session.syncLiteVerify({ activeBoard, trendResult, rawItems: rows(trendResult),
+          globalConfirmed: new Set(), fetchBatch });
+      }
+      expect(fetchBatch).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(session.getSnapshot().enrichedApps[id].platforms).toEqual(['linux']));
+      old.resolve(hit('windows'));
+      await old.promise;
+      await Promise.resolve();
+      expect(session.getSnapshot().enrichedApps[id].platforms).toEqual(['linux']);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it.each([true, false])('资产截断使旧平台或 Other 失效，强刷只补查一次 (%s)', async (other) => {
+    vi.useFakeTimers({ now: NOW * 1000 });
+    const id = 'acme/large';
+    putRepoCard(id, makeEnrichedApp({ id, latest_version: 'v1', platforms: other ? [] : ['windows'] }), NOW * 1000);
+    if (other) recordSharedConfirmedOthers([id]);
+    vi.spyOn(tauriApi, 'getConfirmedIconsBatch').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'enrichTrendRepos').mockResolvedValue([{
+      ...makeFreshTrendCard({ id, latest_version: 'v7', platforms: [] }),
+      confirmed_other: false, assets_incomplete: true,
+    }]);
+    const session = createTrendBoardSession();
+    const trendResult = board(id);
+    const batch = deferred<Awaited<ReturnType<typeof tauriApi.getPlatformsLiteBatch>>>();
+    const fetchBatch = vi.fn().mockReturnValue(batch.promise);
+    const params = { trendResult, rawItems: rows(trendResult), activeBoard: 'weekly' as const,
+      globalConfirmed: new Set(other ? [id] : []), fetchBatch };
+    try {
+      show(session, trendResult, 'weekly', true);
+      session.syncLiteVerify(params);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(peekFreshRepoCard(id)).toMatchObject({ latest_version: 'v7', platforms: [] });
+      expect(session.getSnapshot().enrichedApps[id]).toMatchObject({ latest_version: 'v7', platforms: [] });
+      expect(isSharedRepoConfirmedOther(id)).toBe(false);
+      expect(fetchBatch).toHaveBeenCalledExactlyOnceWith([id], true);
+      batch.resolve([{ id, input_ids: [id], outcome: 'known', result: { id, platforms: ['linux'] } }]);
+      await vi.advanceTimersByTimeAsync(0);
+      session.syncLiteVerify(params);
+      expect(session.getSnapshot().enrichedApps[id].platforms).toEqual(['linux']);
+      expect(fetchBatch).toHaveBeenCalledTimes(1);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('等强刷充实落定后只补查未确认的平台，并清除已撤下的发布', async () => {
+    vi.useFakeTimers({ now: NOW * 1000 });
+    const ids = ['acme/concrete', 'acme/withdrawn', 'acme/unknown'];
+    for (const id of ids) {
+      putRepoCard(id, makeEnrichedApp({ id, platforms: id === ids[1] ? ['windows'] : [] }), NOW * 1000);
+    }
+    vi.spyOn(tauriApi, 'getConfirmedIconsBatch').mockResolvedValue([]);
+    const lookup = deferred<Awaited<ReturnType<typeof tauriApi.enrichTrendRepos>>>();
+    const remote = vi.spyOn(tauriApi, 'enrichTrendRepos').mockReturnValue(lookup.promise);
+    const session = createTrendBoardSession();
+    const trendResult = board(...ids);
+    const fetchBatch = vi.fn().mockResolvedValue([]);
+    const params = { trendResult, rawItems: rows(trendResult), activeBoard: 'weekly' as const,
+      globalConfirmed: new Set<string>(), fetchBatch };
+    try {
+      show(session, trendResult, 'weekly', true);
+      session.syncLiteVerify(params);
+      session.syncLiteVerify(params);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(remote).toHaveBeenCalledTimes(1);
+      expect(fetchBatch).not.toHaveBeenCalled();
+      lookup.resolve([
+        makeFreshTrendCard({ id: ids[0], platforms: ['linux'] }),
+        { ...makeFreshTrendCard({ id: ids[1], platforms: [], latest_version: '' }), confirmed_other: true },
+        makeFreshTrendCard({ id: ids[2], platforms: [] }),
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchBatch).toHaveBeenCalledExactlyOnceWith([ids[2]], true);
+      expect(session.getSnapshot().enrichedApps[ids[1]].platforms).toEqual([]);
+      expect(session.getSnapshot().confirmedOtherIds.has(ids[1])).toBe(true);
+      expect(peekFreshRepoCard(ids[1])?.platforms).toEqual([]);
+      expect(isSharedRepoConfirmedOther(ids[2])).not.toBe(true);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it('平台补查失败后仅在本次展示 Other，手动刷新可重查，切榜丢弃旧定时器', async () => {
+    vi.useFakeTimers({ now: NOW * 1000 });
+    const id = 'acme/limited';
+    vi.spyOn(tauriApi, 'getRepoCardsBatch').mockResolvedValue([]);
+    vi.spyOn(tauriApi, 'enrichTrendRepos').mockResolvedValue([]);
+    const session = createTrendBoardSession({
+      initialEnrichedApps: { [id]: makeEnrichedApp({ id, platforms: [] }) },
+    });
+    const trendResult = board(id, 'acme/missing');
+    const params = { trendResult, rawItems: rows(trendResult), globalConfirmed: new Set<string>() };
+    const fetchBatch = vi.fn().mockResolvedValue([{ id, input_ids: [id], outcome: 'temporary_other', error: '429' }]);
+    try {
+      session.resetLoadingBoard('weekly', trendResult);
+      session.syncLiteVerify({ ...params, activeBoard: 'weekly', fetchBatch });
+      session.scheduleSettle(params);
+      await vi.advanceTimersByTimeAsync(LOADING_SETTLE_MS);
+      expect(fetchBatch).toHaveBeenCalledTimes(1);
+      expect(session.getSnapshot().confirmedOtherIds.has(id)).toBe(true);
+      expect(isSharedRepoConfirmedOther(id)).not.toBe(true);
+      session.syncLiteVerify({ ...params, activeBoard: 'weekly', fetchBatch });
+      expect(fetchBatch).toHaveBeenCalledTimes(1);
+      fetchBatch.mockResolvedValue([{ id, input_ids: [id], outcome: 'known' as const, result: { id, platforms: ['linux'] } }]);
+      enrich(session, trendResult, 'weekly', true);
+      session.syncLiteVerify({ ...params, activeBoard: 'weekly', fetchBatch });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchBatch).toHaveBeenCalledTimes(2);
+      expect(fetchBatch).toHaveBeenLastCalledWith([id], true);
+      expect(session.getSnapshot().enrichedApps[id].platforms).toEqual(['linux']);
+      expect(session.getSnapshot().confirmedOtherIds.has(id)).toBe(false);
+      session.resetLoadingBoard('weekly', trendResult);
+      session.scheduleSettle(params);
+      session.resetLoadingBoard('daily', board('acme/new'));
+      await vi.advanceTimersByTimeAsync(LOADING_SETTLE_MS);
+      expect(session.getSnapshot().enrichedApps['acme/missing']).toBeUndefined();
     } finally {
       session.dispose();
     }

@@ -3,6 +3,8 @@
  * 空选择为有效状态（不选任何平台）；缺失或空 `platforms` 归入前端虚拟 `other` 桶。
  */
 
+import type { PlatformLiteBatchItem } from '../services/api';
+
 export type PlatformId = 'windows' | 'macos' | 'linux' | 'ios' | 'android' | 'other';
 
 /** 渲染顺序即侧栏宫格顺序：5 端 + 其他（3+3 两排）。 */
@@ -129,7 +131,7 @@ export function parseSelectedPlatformArray(input: readonly string[] | null | und
   return out;
 }
 
-/** loading 落定超时：超时后仍未获平台信息则降级为已确认 Other，避免无限 shimmer。 */
+/** 趋势榜缺少富卡时生成展示占位的等待时间。 */
 export const LOADING_SETTLE_MS = 15_000;
 
 /** lite 单次目标上限（App 列表与趋势榜单同值，调用方切片前 20）。 */
@@ -141,7 +143,7 @@ export interface LoadingLiteTarget {
   liteId: string;
 }
 
-/* loading 生命周期：inflight/seq 守卫、lite 批量、settle 定时 */
+/* loading 生命周期：inflight/seq 守卫、lite 批量 */
 
 /** 判定趋势行是否仍处于平台 loading 状态。 */
 export function isEnrichedRowLoading(
@@ -230,44 +232,56 @@ export function createSeqGuard(readCurrent: () => number): SeqGuard {
 }
 
 /** 请求归一、去重、并发和写回由 Core 负责，前端只整理当前视图的结果。 */
-export type LiteBatchFetch = (ids: string[]) => Promise<import('../services/api').PlatformLiteBatchItem[]>;
+export type LiteBatchFetch = (ids: string[]) => Promise<PlatformLiteBatchItem[]>;
 
 export async function runLiteBatch(
   targets: readonly LoadingLiteTarget[],
   fetchBatch: LiteBatchFetch,
   shouldAbort?: () => boolean,
-): Promise<{ patched: Map<string, string[]>; confirmedEmpty: string[] }> {
+) {
   const patched = new Map<string, string[]>();
   const confirmedEmpty: string[] = [];
-  if (!targets.length || shouldAbort?.()) return { patched, confirmedEmpty };
+  const failed: string[] = [];
+  const outcome = { patched, confirmedEmpty, failed };
+  if (!targets.length || shouldAbort?.()) return outcome;
   const visible = targets.slice(0, LITE_TARGET_CAP);
-  // Use the credential lifecycle event, not the login label: a same-name
-  // re-login or recovered revocation makes an earlier IPC reply obsolete.
   let sessionChanged = false;
   const invalidateSession = () => { sessionChanged = true; };
   const owner = typeof window === 'undefined' ? undefined : window;
   owner?.addEventListener('yezi:oauth-changed', invalidateSession, { once: true });
+  const lookup = new Map<string, PlatformLiteBatchItem>();
   try {
     const results = await fetchBatch(visible.map(target => target.liteId));
-    if (!Array.isArray(results) || sessionChanged || shouldAbort?.()) return { patched, confirmedEmpty };
-    const lookup = new Map<string, string[]>();
     for (const item of results) {
-      if (!item.result || item.error || item.result.is_stale || !Array.isArray(item.result.platforms)) continue;
-      for (const id of item.input_ids) lookup.set(normalizeLoadingKey(id), item.result.platforms);
-    }
-    const emptied = new Set<string>();
-    for (const target of visible) {
-      const item = lookup.get(normalizeLoadingKey(target.liteId));
-      if (!item) continue;
-      if (item.length) patched.set(target.key, item);
-      else if (!emptied.has(target.key)) { emptied.add(target.key); confirmedEmpty.push(target.key); }
+      for (const id of item.input_ids) lookup.set(normalizeLoadingKey(id), item);
     }
   } catch {
-    // A failed transport does not turn unresolved platform rows into authoritative Other.
+    // IPC 失败和缺失行同样只影响本次展示。
   } finally {
     owner?.removeEventListener('yezi:oauth-changed', invalidateSession);
   }
-  return { patched, confirmedEmpty };
+  if (sessionChanged || shouldAbort?.()) return outcome;
+  for (const target of visible) {
+    const item = lookup.get(normalizeLoadingKey(target.liteId));
+    if (item?.outcome === 'confirmed_other') confirmedEmpty.push(target.key);
+    else if (item?.outcome === 'known' && item.result?.platforms.length) {
+      patched.set(target.key, item.result.platforms);
+    } else failed.push(target.key);
+  }
+  return outcome;
+}
+
+/** 仅维护视图中的临时 Other，确认结果由核心判定。 */
+export function updateTemporaryOther(
+  previous: Set<string>,
+  { patched, confirmedEmpty, failed }: Awaited<ReturnType<typeof runLiteBatch>>,
+): Set<string> {
+  if (!previous.size && !failed.length) return previous;
+  const next = new Set(previous);
+  for (const id of patched.keys()) next.delete(id);
+  for (const id of confirmedEmpty) next.delete(id);
+  for (const id of failed) next.add(id);
+  return next;
 }
 
 /** 主列表 lite 目标选择：空平台 + 未确认 + 非在途，取前 `cap`（默认 20）。 */
@@ -287,66 +301,6 @@ export function selectListLiteTargets(
     if (out.length >= cap) break;
   }
   return out;
-}
-
-/** 主列表 loading 快照：多列表去重合并，跳过具平台与已确认（含空集合启用 loading 语义）。 */
-export function collectListLoadingKeys(
-  lists: readonly (readonly LoadingRow[])[],
-  resolved: ReadonlySet<string>,
-): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const list of lists) {
-    for (const s of list) {
-      if (s.platforms && s.platforms.length > 0) continue;
-      const key = normalizeLoadingKey((s as { id?: unknown }).id);
-      if (!key || seen.has(key) || resolved.has(key)) continue;
-      seen.add(key);
-      out.push(key);
-    }
-  }
-  return out;
-}
-
-/* settle 定时：15s 后仍 loading 即降级为已确认 Other（杜绝永久 loading） */
-
-interface SettleSchedule {
-  /** 发起时快照的 loading 键（去重保序后）。 */
-  keys: string[];
-  /** 落定时复核：仅保留仍处于 loading 的键，避免覆盖已获取到的平台。 */
-  recheck: (keys: readonly string[]) => string[];
-  /** 确认提交（仅仍 loading 非空时调用一次）。 */
-  onConfirm: (stillLoading: string[]) => void;
-}
-
-/** 调度 settle 定时器：超时后复核快照并确认仍处于 loading 的键；返回清理函数。 */
-export function scheduleSettleConfirm(schedule: SettleSchedule): () => void {
-  const keys: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of schedule.keys) {
-    const k = normalizeLoadingKey(raw);
-    if (!k || seen.has(k)) continue;
-    seen.add(k);
-    keys.push(k);
-  }
-  if (keys.length === 0) return () => {};
-  const timer = setTimeout(() => {
-    let still: string[] = [];
-    try {
-      still = schedule.recheck(keys).map((k) => normalizeLoadingKey(k)).filter((k) => k !== '');
-    } catch {
-      return;
-    }
-    if (still.length === 0) return;
-    try {
-      schedule.onConfirm(still);
-    } catch {
-      // 确认提交失败不影响主流程（下次列表变化重排定时）
-    }
-  }, LOADING_SETTLE_MS);
-  return () => {
-    clearTimeout(timer);
-  };
 }
 
 export const PLATFORM_FILTER_STORAGE_KEY = 'yezi:platform-filter:v2';

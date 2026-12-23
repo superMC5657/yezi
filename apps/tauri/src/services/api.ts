@@ -40,6 +40,7 @@ export interface PlatformsLiteResult {
 }
 
 export interface PlatformLiteBatchItem {
+  outcome: 'known' | 'confirmed_other' | 'temporary_other';
   id: string;
   input_ids: string[];
   result?: PlatformsLiteResult;

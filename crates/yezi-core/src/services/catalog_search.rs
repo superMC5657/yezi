@@ -661,6 +661,9 @@ pub struct TrendEnrichedCard {
     #[serde(flatten)]
     pub summary: AppSummary,
     pub updated_at: i64,
+    pub confirmed_other: bool,
+    /// 已成功读取发布，但资产列表未取完，旧平台结论失效。
+    pub assets_incomplete: bool,
 }
 
 /// 只有公开的 200／304 可以刷新卡片、写入 ETag 或派发补图。
@@ -851,6 +854,8 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
                 if let Some(updated_at) = updated_at {
                     Scene::Trends.record(Sample::Local);
                     results[idx] = Some(TrendEnrichedCard {
+                        confirmed_other: pre.confirmed_other(&hit),
+                        assets_incomplete: false,
                         summary: hit,
                         updated_at,
                     });
@@ -895,6 +900,8 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
         } else {
             Scene::Trends.record(Sample::Stale);
             results[idx] = Some(TrendEnrichedCard {
+                confirmed_other: false,
+                assets_incomplete: false,
                 summary: pre.last_known_card(&targets[idx]).unwrap_or(summary),
                 updated_at: 0,
             });
@@ -910,6 +917,8 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
                 icon_coords.push(coord.clone());
             }
             results[idx] = Some(TrendEnrichedCard {
+                confirmed_other: row.confirmed_other,
+                assets_incomplete: row.assets_incomplete,
                 summary: row.summary,
                 updated_at: revalidated_at,
             });
@@ -1401,6 +1410,7 @@ mod tests {
             // 平台与版本已随卡片返回并落库，单仓平台查询不再联网，没有安装包的仓库也一样。
             for (row, expected) in rows.iter().flatten().zip([vec!["windows"], vec![]]) {
                 let core = &row.summary.core;
+                assert_eq!(row.confirmed_other, expected.is_empty());
                 assert_eq!(core.platforms, expected);
                 let sources = crate::repositories::DetailSources {
                     github_api_base: Some(&srv.base),
@@ -1416,6 +1426,23 @@ mod tests {
             }
             assert_eq!(rows[0].as_ref().unwrap().summary.core.latest_version, "v7");
             assert_eq!(srv.hits(), 4);
+        }
+    }
+
+    #[tokio::test]
+    async fn forced_trend_enrich_distinguishes_verified_empty_from_unknown() {
+        for token in [Some("synthetic-batch"), None] {
+            let srv = github_mock().await;
+            let (_temp, state) = mock_state(token);
+            let repos = ["repo-0", "repo-1"];
+            for force in [false, true] {
+                let (rows, _) = enrich_against(&state, &srv, &repos, force).await;
+                let empty = rows[1].as_ref().unwrap();
+                assert!(empty.summary.core.platforms.is_empty());
+                assert_eq!(empty.confirmed_other, token.is_some());
+                assert!(!rows[0].as_ref().unwrap().confirmed_other);
+            }
+            assert_eq!(srv.hits(), if token.is_some() { 2 } else { 4 });
         }
     }
 
@@ -1567,6 +1594,7 @@ mod tests {
             ));
             let srv = github_mock().await;
             let (rows, _) = enrich_against(&state, &srv, &["large"], true).await;
+            assert!(rows[0].as_ref().unwrap().assets_incomplete);
             let core = &rows[0].as_ref().unwrap().summary.core;
             assert_eq!(core.latest_version, "v7");
             assert!(core.platforms.is_empty());

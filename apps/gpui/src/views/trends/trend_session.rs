@@ -344,13 +344,18 @@ impl TrendSessionState {
         for TrendEnrichedCard {
             summary: app,
             updated_at,
+            confirmed_other,
+            assets_incomplete,
         } in summaries
         {
             let lower = normalize_id(&app.core.id);
             if repo_card_is_fresh(updated_at, (now_ms / 1000) as i64) {
+                if confirmed_other && app.core.platforms.is_empty() {
+                    self.confirmed_other_ids.insert(lower.clone());
+                }
                 cache.put_card(&lower, app.clone(), updated_at as u64 * 1000, false);
             }
-            if !app.core.platforms.is_empty() {
+            if assets_incomplete || !app.core.platforms.is_empty() {
                 self.confirmed_other_ids.remove(&lower);
             }
             self.enriched_by_id.insert(lower, app);
@@ -404,6 +409,7 @@ impl TrendSessionState {
             cache,
             |key| match_catalog_app(key, matching_base).is_some(),
             now_ms,
+            false,
         )
     }
 
@@ -412,6 +418,7 @@ impl TrendSessionState {
         cache: &RepoEnrichCache,
         has_catalog: impl Fn(&str) -> bool,
         now_ms: u64,
+        force_refresh: bool,
     ) -> Vec<TrendEnrichRequest> {
         let mut seen = HashSet::new();
         self.repos
@@ -421,7 +428,7 @@ impl TrendSessionState {
                 !has_catalog(&key)
                     && seen.insert(key)
                     && !cache.is_private_repo(&item.id)
-                    && cache.fresh_card(&item.id, now_ms).is_none()
+                    && (force_refresh || cache.fresh_card(&item.id, now_ms).is_none())
             })
             .take(MAX_ENRICH_REPOS)
             .map(|item| TrendEnrichRequest {
@@ -622,6 +629,8 @@ mod tests {
         session.apply_online_summaries(
             gen,
             [TrendEnrichedCard {
+                assets_incomplete: false,
+                confirmed_other: false,
                 summary: cards[2].summary.clone(),
                 updated_at: 0,
             }],
@@ -636,6 +645,8 @@ mod tests {
         session.apply_online_summaries(
             gen,
             [TrendEnrichedCard {
+                assets_incomplete: false,
+                confirmed_other: false,
                 summary: cards[1].summary.clone(),
                 updated_at: now,
             }],
@@ -646,6 +657,8 @@ mod tests {
         session.apply_online_summaries(
             forced,
             cards.into_iter().skip(1).map(|c| TrendEnrichedCard {
+                assets_incomplete: false,
+                confirmed_other: c.summary.core.repo == "beacon",
                 summary: c.summary,
                 updated_at: now,
             }),
@@ -653,6 +666,13 @@ mod tests {
             now_ms,
         );
         assert!(session.collect_uncached_ids(&cache, &[], now_ms).is_empty());
+        assert!(session.confirmed_other_ids.contains("acme/beacon"));
+        assert!(!session.confirmed_other_ids.contains("acme/comet"));
+        let forced = session.build_enrich_indexed(&cache, |id| id == "acme/atlas", now_ms, true);
+        assert_eq!(
+            forced.iter().map(|r| r.repo.as_str()).collect::<Vec<_>>(),
+            ["beacon", "comet"]
+        );
         assert!(missing(&session, &cache, now_ms).is_empty());
         assert!(cache.clear_private_repos().is_empty());
     }

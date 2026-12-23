@@ -73,7 +73,7 @@ vi.mock('./services/api', () => {
         }
         if (prop === 'getPlatformsLiteBatch') {
           return async (ids: string[]) => ids.map(id => ({
-            id, input_ids: [id], result: { id, platforms: [], is_stale: false },
+            id, input_ids: [id], outcome: 'confirmed_other', result: { id, platforms: [], is_stale: false },
           }));
         }
         if (prop === 'recordSearchQuery') return async () => undefined;

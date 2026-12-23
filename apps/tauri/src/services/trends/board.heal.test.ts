@@ -312,7 +312,7 @@ describe('createTrendBoardSession 生命周期与会话隔离', () => {
       rawItems: [{ type: 'uncataloged', repo: repoA }],
       activeBoard: 'daily',
       globalConfirmed: new Set<string>(),
-      fetchBatch: async ids => ids.map(id => ({ id, input_ids: [id], result: { id, platforms: ['windows'] } })),
+      fetchBatch: async ids => ids.map(id => ({ id, input_ids: [id], outcome: 'known', result: { id, platforms: ['windows'] } })),
     });
     await vi.waitFor(() => {
       expect(session.getSnapshot().enrichedApps['acme/alpha']?.platforms).toEqual(['windows']);

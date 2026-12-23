@@ -6,10 +6,13 @@ import type { AppSummary, TrendRepo } from '../../types';
 import { tauriApi } from '../api';
 import { admitIconHit } from '../iconStore';
 import { normalizeId } from '../normalizeId';
+import { patchSearchListCacheRows } from '../search/searchListCache';
 import {
   mergeIconSticky,
   isRepoCardSourceFresh,
   peekRepoCardEntry,
+  recordListPageSignals,
+  resetRepoRelease,
   putRepoCard,
   takeFreshEnrichEntry,
 } from '../repoEnrichCache';
@@ -53,6 +56,7 @@ async function enrichTrendReposCore(
   force: boolean,
   board?: string,
   isCurrent?: () => boolean,
+  incomplete?: Set<string>,
 ): Promise<Map<string, AppSummary>> {
   const out = new Map<string, AppSummary>();
   const missing: TrendRepo[] = [];
@@ -85,10 +89,11 @@ async function enrichTrendReposCore(
   }
   if (isCurrent?.() === false) return out;
   const at = Date.now();
+  const resetVersions = new Map<string, string>();
   capped.forEach((r, i) => {
     const row = summaries[i];
     if (!row || !Array.isArray(row.platforms)) return;
-    const { updated_at, ...summary } = row;
+    const { updated_at, confirmed_other, assets_incomplete, ...summary } = row;
     const isFresh = isRepoCardSourceFresh(updated_at, at);
     const key = trendEnrichKey(r.owner, r.repo);
     // 确认图标（含 data: 与远端 URL）注入 iconStore M1 缓冲（via=m2），
@@ -103,16 +108,34 @@ async function enrichTrendReposCore(
     const s = mergeIconSticky(peekRepoCardEntry(key), summary);
     out.set(key, s);
     if (s.is_cataloged === true || !isFresh) return;
+    if (assets_incomplete || (confirmed_other && !s.platforms.length)) {
+      resetVersions.set(key, s.latest_version);
+      if (assets_incomplete) {
+        resetRepoRelease(key, s.latest_version);
+        incomplete?.add(key);
+      } else {
+        recordListPageSignals({ rows: [s], confirmed_other_ids: [key] });
+      }
+    }
     putRepoCard(key, s, updated_at * 1000);
   });
+  if (resetVersions.size) {
+    // 搜索和 Star 共享分页卡片，撤版或资产不完整时只替换发布字段，保留列表时间。
+    patchSearchListCacheRows(rows => rows.map(row => {
+      const version = resetVersions.get(normalizeId(row.id));
+      return version === undefined || row.is_cataloged
+        ? row
+        : { ...row, latest_version: version, platforms: [] };
+    }));
+  }
   return out;
 }
 
 export async function enrichTrendRepos(
   repos: TrendRepo[],
-  opts?: { forceRefresh?: boolean; board?: string; isCurrent?: () => boolean },
+  opts?: { forceRefresh?: boolean; board?: string; isCurrent?: () => boolean; incomplete?: Set<string> },
 ): Promise<Map<string, AppSummary>> {
-  return enrichTrendReposCore(repos, opts?.forceRefresh === true, opts?.board, opts?.isCurrent);
+  return enrichTrendReposCore(repos, opts?.forceRefresh === true, opts?.board, opts?.isCurrent, opts?.incomplete);
 }
 
 /** 格式化星数显示（>=1000 显示为 `k`）。 */

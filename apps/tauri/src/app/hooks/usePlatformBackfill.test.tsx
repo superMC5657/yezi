@@ -288,32 +288,40 @@ describe('usePlatformBackfill：三链路共享富卡池', () => {
 });
 
 describe('usePlatformBackfill：首绘回填与 settle 超时', () => {
-  it('首绘 apps 非空自动触发回填（自动路径 DB-only）', async () => {
+  it('首绘 apps 非空自动触发非强制回填', async () => {
     mocks.getPlatformsLite.mockResolvedValue({ id: 'acme/empty', platforms: ['windows'] });
     renderBackfill({ apps: [makeRow('acme/empty')] });
     await act(async () => {});
     expect(mocks.getPlatformsLite).toHaveBeenCalledWith('acme/empty', false);
   });
 
-  it('15s 仍 loading：降级确认 Other（不无限 shimmer）', async () => {
+  it('失败和旧数据仅展示 Other，自动回填跳过，手动刷新恢复', async () => {
     vi.useFakeTimers();
-    const apps = [makeRow('acme/empty')];
-    const { rendered } = renderBackfill({
-      apps,
-      appsRef: { current: apps },
-      // lite 走 stale：行保持 loading，交由 settle 超时兜底。
+    const apps = ['limited', 'stale', 'other'].map(name => makeRow(`acme/${name}`));
+    mocks.getPlatformsLite.mockImplementation(async (id: string) => {
+      if (id.endsWith('/limited')) throw new Error('429');
+      return { id, platforms: [], is_stale: id.endsWith('/stale') };
     });
-    mocks.getPlatformsLite.mockResolvedValue({ id: 'acme/empty', platforms: [], is_stale: true });
-
+    const { rendered, refs, deps } = renderBackfill({ apps });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(LOADING_SETTLE_MS + 10); });
+    expect(rendered.result.current.platformResolvedOtherIds).toEqual(new Set(apps.map(a => a.id)));
+    expect(isSharedRepoConfirmedOther('acme/limited')).toBe(false);
+    expect(isSharedRepoConfirmedOther('acme/stale')).toBe(false);
+    expect(isSharedRepoConfirmedOther('acme/other')).toBe(true);
+    mocks.getPlatformsLite.mockImplementation(async (id: string) => ({ id, platforms: ['linux'] }));
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
+      rendered.result.current.lazyBackfillPlatforms(apps, ++refs.searchSeqRef.current);
     });
-    expect(rendered.result.current.platformResolvedOtherIds.size).toBe(0);
-
+    expect(mocks.batchIds).toHaveBeenCalledTimes(1);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(LOADING_SETTLE_MS + 10);
+      rendered.result.current.lazyBackfillPlatforms(apps, ++refs.searchSeqRef.current, true);
     });
-    expect(rendered.result.current.platformResolvedOtherIds.has('acme/empty')).toBe(true);
+    expect(mocks.batchIds).toHaveBeenLastCalledWith(['acme/limited', 'acme/stale'], true);
+    expect(rendered.result.current.platformResolvedOtherIds).toEqual(new Set(['acme/other']));
+    expect(deps.patchPlatforms).toHaveBeenCalledWith(new Map([
+      ['acme/limited', ['linux']], ['acme/stale', ['linux']],
+    ]));
   });
 
   it('已具平台的行不触发 settle 确认', async () => {
@@ -341,6 +349,26 @@ describe('usePlatformBackfill：首绘回填与 settle 超时', () => {
 });
 
 describe('useListPlatformBackfill：独立分页列表通用回填通道', () => {
+  it('切换列表时同一仓库可重新认领，旧回复不会盖掉新平台', async () => {
+    const id = 'acme/overlap';
+    const seqRef = { current: 1 };
+    let finishOld!: () => void;
+    mocks.getPlatformsLite.mockImplementationOnce(() => new Promise(resolve => {
+      finishOld = () => resolve({ id, platforms: ['windows'] });
+    })).mockResolvedValue({ id, platforms: ['linux'] });
+    const setRows = vi.fn();
+    const { rerender } = renderHook(() => useListPlatformBackfill({
+      rows: [makeRow(id)], setRows, seqRef, sharedResolvedOtherIds: new Set<string>(),
+    }));
+    await act(async () => { await Promise.resolve(); });
+    seqRef.current++;
+    await act(async () => { rerender(); });
+    expect(mocks.batchIds).toHaveBeenCalledTimes(2);
+    await act(async () => { finishOld(); });
+    expect(setRows).toHaveBeenCalledTimes(1);
+    expect(setRows.mock.calls[0][0]([makeRow(id)])[0].platforms).toEqual(['linux']);
+  });
+
   it('超过 LITE_TARGET_CAP (20) 的空行分批补完，且 stale 行同 seq 不重复请求', async () => {
     const initial = Array.from({ length: 24 }, (_, i) => makeRow(`acme/r-${i}`));
     mocks.getPlatformsLite.mockImplementation(async (id: string) => {

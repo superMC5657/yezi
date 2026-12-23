@@ -122,8 +122,9 @@ pub fn build_trend_card(
             });
         }
     }
-    if entry.enrichment_loading {
-        card.platform_loading(true)
+    if entry.best_summary().is_none() {
+        // 无富卡时以本榜补全进度为准，失败后仅本行临时显示 Other。
+        card.platform_loading(entry.enrichment_loading)
     } else {
         card
     }

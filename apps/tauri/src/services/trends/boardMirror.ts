@@ -181,6 +181,7 @@ export function collectMissingEnrichRepos(
 export function mergeEnrichFoundMirror(
   prev: Record<string, AppSummary>,
   found: Map<string, AppSummary>,
+  replacePlatforms?: ReadonlySet<string>,
 ): { next: Record<string, AppSummary>; hasNewEnrich: boolean; concreteKeys: string[] } {
   let changed = false;
   let hasNewEnrich = false;
@@ -190,7 +191,7 @@ export function mergeEnrichFoundMirror(
     const prevApp = next[key] ?? prev[key];
     const incomingEmpty = !app.platforms || app.platforms.length === 0;
     const prevHasPlatforms = !!prevApp?.platforms && prevApp.platforms.length > 0;
-    if (incomingEmpty && prevHasPlatforms) continue;
+    if (incomingEmpty && prevHasPlatforms && !replacePlatforms?.has(key)) continue;
     const mergedApp = resolveIconWithBuffer(prevApp, app);
     if (next[key] !== mergedApp) {
       next[key] = mergedApp;
@@ -360,51 +361,7 @@ export function confirmLiteEmpty(
   return aliasConfirmed;
 }
 
-export function collectSettleLoading(
-  rawItems: readonly DisplayTrendItem[],
-  enrichedApps: Record<string, AppSummary>,
-  combinedConfirmed: ReadonlySet<string>,
-): { loadingKeys: string[]; repoByKey: Map<string, TrendRepo> } {
-  const loadingKeys: string[] = [];
-  const repoByKey = new Map<string, TrendRepo>();
-  for (const item of rawItems) {
-    if (item.type !== 'uncataloged') continue;
-    const key = (item.repo.id || '').trim().toLowerCase();
-    if (!key) continue;
-    if (!repoByKey.has(key)) repoByKey.set(key, item.repo);
-    const enriched = enrichedApps[key];
-    if (enriched?.platforms && enriched.platforms.length > 0) continue;
-    const enrichedKey = (enriched?.id || '').trim().toLowerCase();
-    if (
-      combinedConfirmed.has(key) ||
-      (enrichedKey !== '' && combinedConfirmed.has(enrichedKey))
-    ) {
-      continue;
-    }
-    loadingKeys.push(key);
-  }
-  return { loadingKeys, repoByKey };
-}
-
-export function filterStillLoading(
-  loadingKeys: readonly string[],
-  latestEnriched: Record<string, AppSummary>,
-  globalConfirmed: ReadonlySet<string> | undefined,
-  localConfirmed: ReadonlySet<string>,
-): string[] {
-  const stillLoading: string[] = [];
-  for (const key of loadingKeys) {
-    const cur = latestEnriched[key];
-    if (cur?.platforms && cur.platforms.length > 0) continue;
-    const curKey = (cur?.id || '').trim().toLowerCase();
-    if (globalConfirmed?.has(key) || localConfirmed.has(key)) continue;
-    if (curKey !== '' && (globalConfirmed?.has(curKey) || localConfirmed.has(curKey))) continue;
-    stillLoading.push(key);
-  }
-  return stillLoading;
-}
-
-function synthesizeSettleSummary(repo: TrendRepo): AppSummary | null {
+export function synthesizeSettleSummary(repo: TrendRepo): AppSummary | null {
   if (!repo.id || !repo.owner || !repo.repo) return null;
   const shortName = (repo.repo || repo.name || repo.id).trim() || repo.id;
   return {
@@ -427,54 +384,6 @@ function synthesizeSettleSummary(repo: TrendRepo): AppSummary | null {
     homepage: null,
     platforms: [],
   };
-}
-
-export function buildSettleHydration(
-  stillLoading: readonly string[],
-  latestEnriched: Record<string, AppSummary>,
-  repoByKey: Map<string, TrendRepo>,
-  allRepos: readonly TrendRepo[],
-): { toHydrate: Record<string, AppSummary>; aliasKeys: string[] } {
-  const toHydrate: Record<string, AppSummary> = {};
-  const aliasKeys: string[] = [];
-  for (const key of stillLoading) {
-    const cur = latestEnriched[key];
-    if (cur?.platforms && cur.platforms.length > 0) continue;
-    if (cur) {
-      const curKey = (cur.id || '').trim().toLowerCase();
-      aliasKeys.push(key);
-      if (curKey !== '' && curKey !== key) aliasKeys.push(curKey);
-      if (isDataIcon(cur.icon)) {
-        toHydrate[key] = { ...cur, icon: '' };
-      } else if (!toHydrate[key]) {
-        toHydrate[key] = cur;
-      }
-      continue;
-    }
-    const repo =
-      repoByKey.get(key) ?? allRepos.find((r) => (r.id || '').trim().toLowerCase() === key);
-    if (!repo) continue;
-    const synth = synthesizeSettleSummary(repo);
-    if (!synth) continue;
-    aliasKeys.push(key);
-    toHydrate[key] = synth;
-  }
-  return { toHydrate, aliasKeys };
-}
-
-export function mergeSettleSyntheticMirror(
-  prev: Record<string, AppSummary>,
-  toHydrate: Record<string, AppSummary>,
-): Record<string, AppSummary> {
-  if (Object.keys(toHydrate).length === 0) return prev;
-  let changed = false;
-  const next = { ...prev };
-  for (const [k, v] of Object.entries(toHydrate)) {
-    if (next[k]) continue;
-    next[k] = v;
-    changed = true;
-  }
-  return changed ? next : prev;
 }
 
 /** 详情补丁并入单行：平台补齐，其余字段仅取实质变更（图标通道由 iconStore 写口扇出）。 */

@@ -10,6 +10,7 @@ import {
   detailHealKeysFor,
   hydrateCardsByIds,
   isSharedPrivateRepo,
+  isSharedRepoConfirmedOther,
   patchFreshRepoCard,
   peekFreshRepoCard,
   subscribeRepoCardHeals,
@@ -26,7 +27,8 @@ import {
   createInflightGuard,
   createSeqGuard,
   runLiteBatch,
-  scheduleSettleConfirm,
+  LOADING_SETTLE_MS,
+  updateTemporaryOther,
   unionConfirmedSets,
   type LiteBatchFetch,
 } from '../../lib/platformFilter';
@@ -34,7 +36,6 @@ import { normalizeId } from '../normalizeId';
 import { isPersistableIcon } from './cache';
 import {
   enrichTrendRepos,
-  markTrendConfirmedOthers,
   snapshotTrendEnrichCache,
   snapshotTrendRepoCards,
   unmarkTrendConfirmedOthers,
@@ -43,18 +44,15 @@ import {
   addConfirmedMirror,
   applyRepoCardHealToMirror,
   boardRepoKeys,
-  buildSettleHydration,
+  synthesizeSettleSummary,
   buildSwrFill,
   collectEmptyIconKeys,
   collectMissingEnrichRepos,
-  collectSettleLoading,
   collectUnmarkAliasKeys,
   confirmLiteEmpty,
-  filterStillLoading,
   mergeDbIconsIntoMirror,
   mergeEnrichFoundMirror,
   mergeLitePatchedMirror,
-  mergeSettleSyntheticMirror,
   mergeSwrConfirmedMirror,
   mergeSwrEnrichedMirror,
   recordLitePatched,
@@ -94,7 +92,7 @@ export interface TrendBoardSession {
     rawItems: ReadonlyArray<DisplayTrendItem>;
     activeBoard: TrendBoardId;
     globalConfirmed?: ReadonlySet<string>;
-    fetchBatch: LiteBatchFetch;
+    fetchBatch: (ids: string[], force: boolean) => ReturnType<LiteBatchFetch>;
   }): void;
   scheduleSettle(params: {
     trendResult: TrendsResult | null;
@@ -111,6 +109,9 @@ export function createTrendBoardSession(
   const privateInlineIcons = new Map<string, string>();
   let enrichedApps = containPrivateIcons(options.initialEnrichedApps ?? snapshotTrendEnrichCache());
   let confirmedOtherIds = new Set<string>();
+  let failedPlatforms = new Set<string>();
+  let manualLite = false;
+  let incompleteAssets = new Set<string>();
   const listeners = new Set<(state: TrendMirrorState) => void>();
 
   let sessionEpoch = 0;
@@ -119,7 +120,8 @@ export function createTrendBoardSession(
   let lastSwrResult: TrendsResult | null = null;
   let currentActiveBoard: TrendBoardId = 'weekly';
   let currentTrendResult: TrendsResult | null = null;
-  let latestGlobalConfirmed: ReadonlySet<string> | undefined;
+  // 超时合成的卡片只参与展示，不能触发平台补查或进入共享缓存。
+  let placeholders: Record<string, AppSummary> | undefined;
 
   const attemptedEnrichKeys = new Set<string>();
   const enrichCycle: {
@@ -134,14 +136,34 @@ export function createTrendBoardSession(
 
   let boardSeq = 0;
   const liteSeqGuard = createSeqGuard(() => boardSeq);
-  const liteInflightGuard = createInflightGuard();
+  let liteInflight = createInflightGuard();
+  let pendingEnrich: { resume?: () => void } | undefined;
+
+  function advanceBoard() {
+    boardSeq += 1;
+    liteInflight = createInflightGuard();
+    pendingEnrich = undefined;
+    manualLite = false;
+    incompleteAssets = new Set();
+  }
+
   let lastTrustedResult: TrendsResult | null = null;
   let trustedConcreteCache = new Set<string>();
   /** 当前榜单的批量水合（`get_repo_cards_batch`）：enrich 决策等待其完成，避免重复请求。 */
   let hydration: { trendResult: TrendsResult; boardSeq: number; promise: Promise<void> } | null = null;
 
   function getSnapshot(): TrendMirrorState {
-    return { enrichedApps, confirmedOtherIds };
+    const displayedOther = unionConfirmedSets(confirmedOtherIds, failedPlatforms);
+    // 超时占位只参与展示和筛选，真实卡片到达后继续按其平台状态判定。
+    if (placeholders) {
+      for (const key of Object.keys(placeholders)) {
+        if (!enrichedApps[key]) displayedOther.add(key);
+      }
+    }
+    return {
+      enrichedApps: placeholders ? { ...placeholders, ...enrichedApps } : enrichedApps,
+      confirmedOtherIds: displayedOther,
+    };
   }
 
   function notify(): void {
@@ -284,10 +306,16 @@ export function createTrendBoardSession(
     force: boolean,
     board: TrendBoardId,
     isStale: () => boolean,
-  ): void {
-    void enrichTrendRepos(toEnrich, { forceRefresh: force, board, isCurrent: () => !isStale() }).then((found) => {
+  ): Promise<void> {
+    return enrichTrendRepos(toEnrich, { forceRefresh: force, board, incomplete: incompleteAssets, isCurrent: () => !isStale() }).then((found) => {
       if (isStale() || found.size === 0) return;
-      const { next, concreteKeys } = mergeEnrichFoundMirror(enrichedApps, found);
+      const empty = new Set([...found.keys()].filter(isSharedRepoConfirmedOther));
+      if (incompleteAssets.size) {
+        updateConfirmedOtherIds(prev => removeConfirmedForConcrete(prev, [...incompleteAssets]));
+      }
+      const { next, concreteKeys } = mergeEnrichFoundMirror(enrichedApps, found, unionConfirmedSets(empty, incompleteAssets));
+      for (const key of [...empty, ...concreteKeys]) failedPlatforms.delete(key);
+      if (empty.size) updateConfirmedOtherIds((prev) => addConfirmedMirror(prev, [...empty]));
       if (next !== enrichedApps) updateEnrichedApps(next);
       const freshRows = [...found].filter(([k]) => !isPrivateKey(k) && peekFreshRepoCard(k));
       queueAssembledRowIcons(freshRows.map(([, row]) => row));
@@ -385,8 +413,10 @@ export function createTrendBoardSession(
       });
       const onOAuthChanged = (): void => {
         sessionEpoch += 1;
+        placeholders = undefined;
+        failedPlatforms.clear();
         swrBackfillToken += 1;
-        boardSeq += 1;
+        advanceBoard();
         hydration = null;
         attemptedEnrichKeys.clear();
         const next = { ...enrichedApps };
@@ -423,7 +453,7 @@ export function createTrendBoardSession(
       hydration = null;
       privateKeys.clear();
       privateInlineIcons.clear();
-      boardSeq += 1;
+      advanceBoard();
       setActiveTrendIconGate(null);
       const cleanups = activeCleanups;
       activeCleanups = [];
@@ -455,9 +485,13 @@ export function createTrendBoardSession(
     },
 
     resetLoadingBoard(activeBoard, trendResult) {
+      if (placeholders) {
+        placeholders = undefined;
+        notify();
+      }
       currentActiveBoard = activeBoard;
       currentTrendResult = trendResult;
-      boardSeq += 1;
+      advanceBoard();
       advanceTrendIconGateOnRefresh();
       setActiveTrendIconGate({ board: activeBoard });
     },
@@ -484,6 +518,10 @@ export function createTrendBoardSession(
         boardSeqAtStart !== boardSeq || enrichCycle.seq !== seqAtStart ||
         currentActiveBoard !== activeBoard || currentTrendResult !== trendResult;
       // 冷启动：先等本榜批量水合落定，再判定真正缺失（或超 12h）的仓库，避免重复 enrich。
+      // 同一轮的多次渲染只保留最后一次补验，等发布信息并入镜像后再选缺口。
+      if (pendingEnrich && !enrichForce) return;
+      const pending: { resume?: () => void } = {};
+      pendingEnrich = pending;
       void ensureHydration(trendResult).then(() => {
         if (isStale()) return;
         const now = Date.now();
@@ -501,13 +539,31 @@ export function createTrendBoardSession(
           toEnrich.push(repo);
         }
         if (toEnrich.length === 0) return;
-        runEnrichment(toEnrich, enrichForce, activeBoard, isStale);
+        return runEnrichment(toEnrich, enrichForce, activeBoard, isStale);
+      }).finally(() => {
+        if (pendingEnrich !== pending) return;
+        pendingEnrich = undefined;
+        if (isStale()) return;
+        manualLite = enrichForce;
+        pending.resume?.();
       });
     },
 
-    syncLiteVerify({ trendResult, rawItems, globalConfirmed, fetchBatch }) {
+    syncLiteVerify: function verify(params) {
+      const { trendResult, rawItems, globalConfirmed, fetchBatch } = params;
       if (trendResult?.status !== 'ok' || globalConfirmed === undefined) return;
-      const combinedConfirmed = unionConfirmedSets(globalConfirmed, confirmedOtherIds);
+      if (pendingEnrich) {
+        pendingEnrich.resume = () => verify(params);
+        return;
+      }
+      const liteInflightGuard = liteInflight;
+      const force = manualLite;
+      manualLite = false;
+      const shared = force ? new Set([...globalConfirmed].filter(isSharedRepoConfirmedOther)) : globalConfirmed;
+      const combinedConfirmed = unionConfirmedSets(shared, confirmedOtherIds, force ? undefined : failedPlatforms);
+      for (const key of incompleteAssets) {
+        if (!confirmedOtherIds.has(key) && (force || !failedPlatforms.has(key))) combinedConfirmed.delete(key);
+      }
       const seq = liteSeqGuard.capture();
       const epochAtStart = sessionEpoch;
       const trusted = getTrustedConcrete(trendResult);
@@ -524,13 +580,16 @@ export function createTrendBoardSession(
       if (runTargets.length === 0) return;
       void (async () => {
         try {
-          const { patched, confirmedEmpty } = await runLiteBatch(
+          const outcome = await runLiteBatch(
             runTargets,
-            fetchBatch,
+            ids => fetchBatch(ids, force),
             () => epochAtStart !== sessionEpoch || liteSeqGuard.isStale(seq),
           );
           if (epochAtStart !== sessionEpoch || liteSeqGuard.isStale(seq)) return;
           const preLiteSnapshot = enrichedApps;
+          const { patched, confirmedEmpty, failed } = outcome;
+          failedPlatforms = updateTemporaryOther(failedPlatforms, outcome);
+          if (failed.length) notify();
           if (patched.size > 0) {
             const aliasKeys = collectUnmarkAliasKeys(patched.keys(), preLiteSnapshot);
             if (aliasKeys.length > 0) unmarkTrendConfirmedOthers(aliasKeys);
@@ -561,47 +620,29 @@ export function createTrendBoardSession(
     },
 
     scheduleSettle({ trendResult, rawItems, globalConfirmed }) {
-      latestGlobalConfirmed = globalConfirmed;
       if (globalConfirmed === undefined || trendResult?.status !== 'ok') return () => {};
-      const combinedConfirmed = unionConfirmedSets(globalConfirmed, confirmedOtherIds);
-      const epoch = sessionEpoch;
-      const settleBoardSeq = boardSeq;
-      const { loadingKeys, repoByKey } = collectSettleLoading(
-        rawItems,
-        enrichedApps,
-        combinedConfirmed,
-      );
-      if (loadingKeys.length === 0) return () => {};
-      const repos = trendResult.repos;
-      return scheduleSettleConfirm({
-        keys: loadingKeys,
-        recheck: (snapshot) =>
-          filterStillLoading(snapshot, enrichedApps, latestGlobalConfirmed, confirmedOtherIds),
-        onConfirm: (stillLoading) => {
-          if (epoch !== sessionEpoch || settleBoardSeq !== boardSeq) return;
-          const { toHydrate, aliasKeys } = buildSettleHydration(
-            stillLoading.filter((key) => !privateKeys.has(key)),
-            enrichedApps,
-            repoByKey,
-            repos,
-          );
-          if (aliasKeys.length === 0) return;
-          try {
-            markTrendConfirmedOthers(aliasKeys);
-          } catch {
-            // 标记失败仍尝试本地落定
-          }
-          updateConfirmedOtherIds((prev) =>
-            addConfirmedMirror(
-              prev,
-              aliasKeys.map((k) => String(k).trim().toLowerCase()).filter((k) => k.length > 0),
-            ),
-          );
-          if (Object.keys(toHydrate).length > 0) {
-            updateEnrichedApps((prev) => mergeSettleSyntheticMirror(prev, toHydrate));
-          }
-        },
+      const seq = boardSeq;
+      const missing = rawItems.flatMap(item => {
+        if (item.type !== 'uncataloged') return [];
+        const key = normalizeId(item.repo.id);
+        return key && !enrichedApps[key] && !placeholders?.[key] && !globalConfirmed.has(key)
+          ? [item.repo] : [];
       });
+      if (!missing.length) return () => {};
+      const timer = setTimeout(() => {
+        if (seq !== boardSeq) return;
+        let changed = false;
+        for (const repo of missing) {
+          const key = normalizeId(repo.id);
+          if (enrichedApps[key] || confirmedOtherIds.has(key) || isPrivateKey(key)) continue;
+          const card = synthesizeSettleSummary(repo);
+          if (!card) continue;
+          (placeholders ??= {})[key] = card;
+          changed = true;
+        }
+        if (changed) notify();
+      }, LOADING_SETTLE_MS);
+      return () => clearTimeout(timer);
     },
   };
 }

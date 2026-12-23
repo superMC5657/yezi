@@ -367,7 +367,8 @@
 }
 
 .app-tag-platforms-loading > span[aria-hidden='true'] {
-  animation: platform-loading-pulse 1.2s ease-in-out infinite;
+  /* 未获结论时保留静态占位，超时不参与平台筛选。 */
+  animation: platform-loading-pulse 1.25s ease-in-out 12 forwards;
 }
 
 @keyframes platform-loading-pulse {

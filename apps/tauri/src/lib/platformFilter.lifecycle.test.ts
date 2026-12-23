@@ -1,25 +1,19 @@
 /** `lib/platformFilter` loading 生命周期与 `app/selectors` 同源导出测试。 */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import * as lib from './platformFilter';
 import {
   LOADING_SETTLE_MS,
   LITE_TARGET_CAP,
-  collectListLoadingKeys,
   createInflightGuard,
   createSeqGuard,
   isEnrichedRowLoading,
   normalizeLoadingKey,
   runLiteBatch,
-  scheduleSettleConfirm,
   selectListLiteTargets,
   unionConfirmedSets,
 } from './platformFilter';
 import { normalizeId } from '../services/normalizeId';
 import * as selectors from '../app/selectors';
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 describe('platformFilter 深模块：常量与主列表/榜单同口径', () => {
   it('settle 15s、lite 上限 20', () => {
@@ -82,7 +76,7 @@ describe('platformFilter 深模块：inflight + seq 守卫', () => {
   });
 });
 
-describe('platformFilter 深模块：主列表目标选择 + 快照', () => {
+describe('platformFilter 深模块：主列表目标选择', () => {
   it('selectListLiteTargets 仅空 + 未确认 + 非在途入选，上限 20', () => {
     const rows = [
       { id: 'c/concrete', platforms: ['windows'] },
@@ -101,39 +95,30 @@ describe('platformFilter 深模块：主列表目标选择 + 快照', () => {
       selectListLiteTargets(many, { resolved: new Set<string>(), inflight: createInflightGuard() }),
     ).toHaveLength(20);
   });
-
-  it('collectListLoadingKeys 跳过具平台与已确认，键归一去重', () => {
-    expect(
-      collectListLoadingKeys(
-        [
-          [{ id: 'A/B', platforms: [] as string[] }, { id: 'c/c', platforms: ['windows'] }],
-          [{ id: 'a/b', platforms: [] as string[] }, { id: 'r/r', platforms: [] as string[] }],
-        ],
-        new Set(['r/r']),
-      ),
-    ).toEqual(['a/b']);
-  });
 });
 
-describe('platformFilter 深模块：lite 批量 + settle 定时', () => {
-  it('runLiteBatch：非空治愈进 patched，空非 stale 进 confirmedEmpty，stale/失败保持 loading', async () => {
-    const { patched, confirmedEmpty } = await runLiteBatch(
+describe('platformFilter 深模块：lite 批量', () => {
+  it('runLiteBatch：按核心分类落定，临时 Other 即使带旧平台也不写入', async () => {
+    const { patched, confirmedEmpty, failed } = await runLiteBatch(
       [
         { key: 'c/ok', liteId: 'c/ok' },
         { key: 'e/empty', liteId: 'e/empty' },
         { key: 's/stale', liteId: 's/stale' },
+        { key: 'p/temporary', liteId: 'p/temporary' },
         { key: 'f/fail', liteId: 'f/fail' },
       ],
       async (ids) => ids.map(id => ({
         id,
+        outcome: id === 'c/ok' ? 'known' : id === 'e/empty' ? 'confirmed_other' : 'temporary_other',
         input_ids: [id],
         ...(id === 'f/fail' ? { error: 'offline' } : {
-          result: { id, platforms: id === 'c/ok' ? ['windows'] : [], is_stale: id === 's/stale' },
+          result: { id, platforms: id === 'c/ok' || id === 'p/temporary' ? ['windows'] : [], is_stale: id === 's/stale' },
         }),
       })),
     );
     expect(patched.get('c/ok')).toEqual(['windows']);
     expect(confirmedEmpty).toEqual(['e/empty']);
+    expect(failed).toEqual(['s/stale', 'p/temporary', 'f/fail']);
     expect(patched.has('s/stale')).toBe(false);
     expect(patched.has('f/fail')).toBe(false);
   });
@@ -141,26 +126,11 @@ describe('platformFilter 深模块：lite 批量 + settle 定时', () => {
   it('runLiteBatch：shouldAbort 即整批丢弃', async () => {
     const { patched, confirmedEmpty } = await runLiteBatch(
       [{ key: 'c/ok', liteId: 'c/ok' }],
-      async () => [{ id: 'c/ok', input_ids: ['c/ok'], result: { id: 'c/ok', platforms: ['windows'] } }],
+      async () => [{ id: 'c/ok', input_ids: ['c/ok'], outcome: 'known', result: { id: 'c/ok', platforms: ['windows'] } }],
       () => true,
     );
     expect(patched.size).toBe(0);
     expect(confirmedEmpty).toEqual([]);
-  });
-
-  it('scheduleSettleConfirm：15s 后仍 loading 即确认提交；已治愈永不确认', () => {
-    vi.useFakeTimers();
-    const onConfirm = vi.fn();
-    const cancel = scheduleSettleConfirm({
-      keys: ['p/a', 'p/b'],
-      recheck: (snapshot) => snapshot.filter((k) => k !== 'p/b'),
-      onConfirm,
-    });
-    expect(onConfirm).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(15_000);
-    expect(onConfirm).toHaveBeenCalledTimes(1);
-    expect(onConfirm.mock.calls[0]?.[0]).toEqual(['p/a']);
-    cancel();
   });
 });
 

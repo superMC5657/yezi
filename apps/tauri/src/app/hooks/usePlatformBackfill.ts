@@ -9,13 +9,12 @@ import {
   recordSharedRepoPlatforms,
 } from '../../services/repoEnrichCache';
 import {
-  collectListLoadingKeys,
   createInflightGuard,
   createSeqGuard,
   normalizeLoadingKey,
   runLiteBatch,
-  scheduleSettleConfirm,
   selectListLiteTargets,
+  updateTemporaryOther,
   unionConfirmedSets,
   type InflightGuard,
   type SeqGuard,
@@ -26,7 +25,7 @@ import type { CatalogListsStore } from './useCatalogLists';
 interface UsePlatformBackfillParams {
   catalogLists: Pick<
     CatalogListsStore,
-    'apps' | 'onlineApps' | 'recentlyViewedApps' | 'appsRef' | 'onlineAppsRef' | 'recentsRef' | 'patchPlatforms'
+    'apps' | 'patchPlatforms'
   >;
   searchSeqRef: React.MutableRefObject<number>;
 }
@@ -49,6 +48,25 @@ function isUncatalogedRow(s: AppSummary): boolean {
   return s.is_cataloged !== true;
 }
 
+/** 失败行仅参与展示和筛选，手动刷新时只跳过已确认的空结果。 */
+function usePlatformFallback(confirmed: ReadonlySet<string>) {
+  const cycleRef = useRef<ReturnType<typeof backfillCycle> | null>(null);
+  const [failed, setFailed] = useState(new Set<string>());
+  useEffect(() => {
+    const clear = () => {
+      cycleRef.current = null;
+      setFailed(new Set());
+    };
+    window.addEventListener('yezi:oauth-changed', clear);
+    return () => window.removeEventListener('yezi:oauth-changed', clear);
+  }, []);
+  const displayed = useMemo(() => unionConfirmedSets(confirmed, failed), [confirmed, failed]);
+  const settle = useCallback((outcome: Awaited<ReturnType<typeof runLiteBatch>>) => {
+    setFailed(prev => updateTemporaryOther(prev, outcome));
+  }, []);
+  return { displayed, settle, cycleRef };
+}
+
 /** 批量执行列表平台轻量回填，并同步结果至列表、列表缓存与共享富卡池。 */
 async function executeLiteBackfillBatch(opts: {
   summaries: readonly AppSummary[];
@@ -58,6 +76,7 @@ async function executeLiteBackfillBatch(opts: {
   seqGuard: SeqGuard;
   resolvedOther: ReadonlySet<string>;
   attempted?: Set<string>;
+  settle: (outcome: Awaited<ReturnType<typeof runLiteBatch>>) => void;
   onPatched: (patched: Map<string, string[]>) => void;
   onConfirmedEmpty: (confirmedEmpty: string[]) => void;
   onSettled?: () => void;
@@ -101,12 +120,14 @@ async function executeLiteBackfillBatch(opts: {
     for (const t of runTargets) opts.attempted.add(t.key);
   }
   try {
-    const { patched, confirmedEmpty } = await runLiteBatch(
+    const outcome = await runLiteBatch(
       runTargets,
       (ids) => tauriApi.getPlatformsLiteBatch(ids, opts.forceRefresh),
       () => opts.seqGuard.isStale(opts.seq),
     );
     if (opts.seqGuard.isStale(opts.seq)) return;
+    opts.settle(outcome);
+    const { patched, confirmedEmpty } = outcome;
     const uncatalogedKeys = new Set(
       opts.summaries.filter(isUncatalogedRow).map((s) => normalizeLoadingKey(s.id)),
     );
@@ -125,32 +146,22 @@ async function executeLiteBackfillBatch(opts: {
   }
 }
 
+// 新查询可以立即认领同一仓库，旧请求的 finally 只释放自己的在途集合。
+function backfillCycle(seq: number) {
+  return { seq, keys: new Set<string>(), inflight: createInflightGuard() };
+}
+
 export function usePlatformBackfill({
   catalogLists,
   searchSeqRef,
 }: UsePlatformBackfillParams) {
-  const {
-    apps,
-    onlineApps,
-    recentlyViewedApps,
-    appsRef,
-    onlineAppsRef,
-    recentsRef,
-    patchPlatforms,
-  } = catalogLists;
-  // 平台加载中追踪：summary 为空但详情尚未落定的行保持 loading（不展示 Other、不计入 other 桶、不过滤），
-  // 详情取回仍为空才记入已确认 other（展示徽标、计入统计、参与过滤）。后端一律 `[]`，other 纯前端虚拟。
-  const [platformResolvedOtherIds, setPlatformResolvedOtherIds] = useState<Set<string>>(() => new Set<string>());
-  const inflightGuardRef = useRef<InflightGuard | null>(null);
-  if (!inflightGuardRef.current) inflightGuardRef.current = createInflightGuard();
-  const platformResolvedOtherRef = useRef<Set<string>>(new Set());
-  platformResolvedOtherRef.current = platformResolvedOtherIds;
+  const { apps, patchPlatforms } = catalogLists;
+  const [confirmed, setPlatformResolvedOtherIds] = useState<Set<string>>(() => new Set());
+  const { displayed: platformResolvedOtherIds, settle, cycleRef } = usePlatformFallback(confirmed);
+  const resolvedRef = useRef({ confirmed, platformResolvedOtherIds });
+  resolvedRef.current = { confirmed, platformResolvedOtherIds };
   const seqGuardRef = useRef<SeqGuard | null>(null);
   if (!seqGuardRef.current) seqGuardRef.current = createSeqGuard(() => searchSeqRef.current);
-  const attemptedRef = useRef<{ seq: number; keys: Set<string> }>({
-    seq: searchSeqRef.current,
-    keys: new Set(),
-  });
 
   const confirmPlatformOtherIds = useCallback((ids: readonly string[]) => {
     if (ids.length === 0) return;
@@ -160,67 +171,29 @@ export function usePlatformBackfill({
   // 平台懒回填：对未落定的行分批调用轻量接口补全平台信息；过期 seq 整批丢弃。
   const lazyBackfillPlatforms = useCallback((summaries: AppSummary[], seq: number, forceRefresh = false) => {
     const guard = seqGuardRef.current;
-    const inflight = inflightGuardRef.current;
-    if (!guard || !inflight) return;
-    if (attemptedRef.current.seq !== seq || forceRefresh) {
-      attemptedRef.current = { seq, keys: new Set() };
-    }
+    if (!guard || guard.isStale(seq)) return;
+    if (cycleRef.current?.seq !== seq) cycleRef.current = backfillCycle(seq);
+    const { inflight, keys } = cycleRef.current;
+    if (forceRefresh) keys.clear();
     void executeLiteBackfillBatch({
       summaries,
       seq,
       forceRefresh,
       inflight,
       seqGuard: guard,
-      resolvedOther: platformResolvedOtherRef.current,
-      attempted: attemptedRef.current.keys,
+      resolvedOther: forceRefresh ? resolvedRef.current.confirmed : resolvedRef.current.platformResolvedOtherIds,
+      settle,
+      attempted: keys,
       onPatched: patchPlatforms,
       onConfirmedEmpty: confirmPlatformOtherIds,
     });
-  }, [confirmPlatformOtherIds, patchPlatforms]);
+  }, [confirmPlatformOtherIds, patchPlatforms, settle, cycleRef]);
 
   // 主列表变化时自动触发首绘平台回填
   useEffect(() => {
     if (apps.length === 0) return;
     lazyBackfillPlatforms(apps, searchSeqRef.current);
   }, [apps, lazyBackfillPlatforms, searchSeqRef]);
-
-  // 长期处于 loading 的行超时后降级为已确认 Other，避免无限 shimmer
-  useEffect(() => {
-    if (apps.length === 0 && onlineApps.length === 0 && recentlyViewedApps.length === 0) return;
-    const keys = collectListLoadingKeys(
-      [apps, onlineApps, recentlyViewedApps],
-      platformResolvedOtherIds,
-    );
-    if (keys.length === 0) return;
-    return scheduleSettleConfirm({
-      keys,
-      recheck: (snapshot) => {
-        const currentById = new Map<string, AppSummary>();
-        for (const s of [...appsRef.current, ...onlineAppsRef.current, ...recentsRef.current]) {
-          const k = (s.id || '').trim().toLowerCase();
-          if (k && !currentById.has(k)) currentById.set(k, s);
-        }
-        const resolved = platformResolvedOtherRef.current;
-        return snapshot.filter((key) => {
-          const cur = currentById.get(key);
-          if (cur?.platforms && cur.platforms.length > 0) return false;
-          return !resolved.has(key);
-        });
-      },
-      onConfirm: (stillLoading) => {
-        confirmPlatformOtherIds(stillLoading);
-      },
-    });
-  }, [
-    apps,
-    onlineApps,
-    recentlyViewedApps,
-    platformResolvedOtherIds,
-    appsRef,
-    onlineAppsRef,
-    recentsRef,
-    confirmPlatformOtherIds,
-  ]);
 
   return {
     platformResolvedOtherIds,
@@ -239,7 +212,7 @@ interface UseListPlatformBackfillParams {
   forceRefresh?: boolean;
 }
 
-/** 独立分页列表的平台回填与超时落定 Hook。 */
+/** 独立分页列表的平台回填 Hook。 */
 export function useListPlatformBackfill({
   rows,
   setRows,
@@ -252,14 +225,8 @@ export function useListPlatformBackfill({
   rowsRef.current = rows;
   const [localResolvedOtherIds, setLocalResolvedOtherIds] = useState<Set<string>>(() => new Set<string>());
   const [drainTick, setDrainTick] = useState(0);
-  const inflightGuardRef = useRef<InflightGuard | null>(null);
-  if (!inflightGuardRef.current) inflightGuardRef.current = createInflightGuard();
   const seqGuardRef = useRef<SeqGuard | null>(null);
   if (!seqGuardRef.current) seqGuardRef.current = createSeqGuard(() => seqRef.current);
-  const attemptedRef = useRef<{ seq: number; keys: Set<string> }>({
-    seq: seqRef.current,
-    keys: new Set<string>(),
-  });
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -268,13 +235,14 @@ export function useListPlatformBackfill({
     };
   }, []);
 
-  const resolvedOtherIds = useMemo(
+  const confirmed = useMemo(
     () =>
       localResolvedOtherIds.size === 0
         ? sharedResolvedOtherIds
         : unionConfirmedSets(sharedResolvedOtherIds, localResolvedOtherIds),
     [sharedResolvedOtherIds, localResolvedOtherIds],
   );
+  const { displayed: resolvedOtherIds, settle, cycleRef } = usePlatformFallback(confirmed);
   const resolvedOtherRef = useRef<ReadonlySet<string>>(resolvedOtherIds);
   resolvedOtherRef.current = resolvedOtherIds;
 
@@ -293,20 +261,20 @@ export function useListPlatformBackfill({
   useEffect(() => {
     if (rows.length === 0) return;
     const guard = seqGuardRef.current;
-    const inflight = inflightGuardRef.current;
-    if (!guard || !inflight) return;
+    if (!guard) return;
     const seq = guard.capture();
-    if (attemptedRef.current.seq !== seq) {
-      attemptedRef.current = { seq, keys: new Set<string>() };
-    }
-    const attempted = attemptedRef.current.keys;
+    if (cycleRef.current?.seq !== seq) cycleRef.current = backfillCycle(seq);
+    const { inflight, keys: attempted } = cycleRef.current;
     void executeLiteBackfillBatch({
       summaries: rows,
       seq,
       forceRefresh,
       inflight,
       seqGuard: guard,
-      resolvedOther: resolvedOtherRef.current,
+      resolvedOther: forceRefresh
+        ? new Set([...confirmed].filter((id) => localResolvedOtherIds.has(id) || isSharedRepoConfirmedOther(id)))
+        : resolvedOtherRef.current,
+      settle,
       attempted,
       onPatched: (patched) => {
         if (!mountedRef.current) return;
@@ -317,7 +285,7 @@ export function useListPlatformBackfill({
         confirmOtherIds(confirmedEmpty);
       },
       onSettled: () => {
-        if (!mountedRef.current || guard.isStale(seq)) return;
+        if (!mountedRef.current || guard.isStale(seq) || cycleRef.current?.inflight !== inflight) return;
         const remaining = rowsRef.current.filter((s) => {
           const k = normalizeLoadingKey(s.id);
           return k !== '' && !attempted.has(k);
@@ -331,31 +299,7 @@ export function useListPlatformBackfill({
         }
       },
     });
-  }, [rows, drainTick, forceRefresh, rowsRef, setRows, confirmOtherIds]);
-
-  useEffect(() => {
-    if (rows.length === 0) return;
-    const keys = collectListLoadingKeys([rows], resolvedOtherIds);
-    if (keys.length === 0) return;
-    return scheduleSettleConfirm({
-      keys,
-      recheck: (snapshot) => {
-        const currentById = new Map<string, AppSummary>();
-        for (const s of rowsRef.current) {
-          const k = normalizeLoadingKey(s.id);
-          if (k && !currentById.has(k)) currentById.set(k, s);
-        }
-        const resolved = resolvedOtherRef.current;
-        return snapshot.filter((key) => {
-          const cur = currentById.get(key);
-          if (!cur) return false;
-          if (cur.platforms && cur.platforms.length > 0) return false;
-          return !resolved.has(key);
-        });
-      },
-      onConfirm: confirmOtherIds,
-    });
-  }, [rows, resolvedOtherIds, rowsRef, confirmOtherIds]);
+  }, [rows, drainTick, forceRefresh, rowsRef, setRows, confirmOtherIds, settle, cycleRef, confirmed, localResolvedOtherIds]);
 
   return { resolvedOtherIds };
 }

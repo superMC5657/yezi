@@ -50,8 +50,20 @@ struct L2Page {
     rows: Vec<AppSummary>,
     has_more: bool,
     has_private: bool,
-    /// 未过 `SEARCH_LIST_FRESH_MS` 且全部 ID 都已水合，可直接视为最终结果。
-    fresh_complete: bool,
+    complete: bool,
+    cached_ms: u64,
+}
+
+impl L2Page {
+    /// 首页在短窗口外需要后台重验，续页在列表 TTL 内可直接追加。
+    fn usable_without_fetch(&self, page: u32, now: u64) -> bool {
+        let ttl = if page == 1 {
+            SEARCH_LIST_FRESH_MS
+        } else {
+            SEARCH_LIST_TTL_MS
+        };
+        self.complete && now.checked_sub(self.cached_ms).is_some_and(|age| age < ttl)
+    }
 }
 
 /// 读取 L2 列表索引并按索引中的原始顺序水合行（目录优先，缺失项批量拉取卡片）。
@@ -63,7 +75,7 @@ async fn read_l2_page(
     let entry = core.catalog().get_search_list_cache(cache_key).ok()??;
     let env = SearchListIndexEnvelope::parse(&entry.payload_json)?;
     let cached_ms = (entry.cached_at.max(0) as u64).saturating_mul(1000);
-    let elapsed = now_ms().saturating_sub(cached_ms);
+    let elapsed = now_ms().checked_sub(cached_ms)?;
     if elapsed >= SEARCH_LIST_TTL_MS {
         return None;
     }
@@ -101,7 +113,8 @@ async fn read_l2_page(
         rows,
         has_more: env.has_more,
         has_private: entry.has_private,
-        fresh_complete: elapsed < SEARCH_LIST_FRESH_MS && complete,
+        cached_ms,
+        complete,
     })
 }
 
@@ -139,11 +152,27 @@ fn append_unique_rows(
     out
 }
 
-fn persist_search_page_to_stores(
+#[derive(Clone, Copy)]
+pub(super) enum PageSource<'a> {
+    Disk(u64),
+    Network { core: &'a CoreRuntime, stale: bool },
+    Fallback,
+}
+
+pub(super) fn cache_online_page(
     store: &mut AppStore,
-    core: Option<&Arc<CoreRuntime>>,
-    entry: &SearchPageWrite<'_>,
+    source: PageSource<'_>,
+    mut page: SearchPageWrite<'_>,
 ) {
+    let core = match source {
+        PageSource::Disk(cached_ms) => {
+            page.now_ms = cached_ms;
+            None
+        }
+        PageSource::Network { core, stale: false } => Some(core),
+        PageSource::Fallback | PageSource::Network { stale: true, .. } => return,
+    };
+    let entry = &page;
     store
         .search
         .list_cache
@@ -194,6 +223,9 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
         }
         store.search.list_cache.sweep_expired(now);
         store.online_search_read.cancel();
+        if force_refresh {
+            store.platform_filter.advance_backfill_seq();
+        }
         let (seq, sid) = store.search.begin_online_search(&q, now);
         if !force_refresh {
             if let Some(hit) = store
@@ -272,26 +304,30 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
                 return;
             }
             if let Some(page) = l2 {
+                let fresh = page.usable_without_fetch(1, now_ms());
                 let assembled = assemble_and_hydrate(store, page.rows);
                 if !assembled.is_empty() {
-                    store.search.list_cache.write(
-                        &SearchPageWrite {
-                            query: &req.query,
-                            page: 1,
-                            per_page: DEFAULT_ONLINE_PER_PAGE,
-                            rows: &assembled,
-                            has_more: page.has_more,
-                            has_private: page.has_private,
-                            now_ms: now_ms(),
-                        },
-                        &mut store.enrich_cache,
-                    );
+                    if page.complete {
+                        cache_online_page(
+                            store,
+                            PageSource::Disk(page.cached_ms),
+                            SearchPageWrite {
+                                query: &req.query,
+                                page: 1,
+                                per_page: DEFAULT_ONLINE_PER_PAGE,
+                                rows: &assembled,
+                                has_more: page.has_more,
+                                has_private: page.has_private,
+                                now_ms: page.cached_ms,
+                            },
+                        );
+                    }
                     store.set_online_apps(assembled.clone(), cx);
                     store.search.online_search_performed = true;
                     store.search.online_page = 1;
                     store.search.online_has_more = page.has_more;
                     store.lazy_backfill_platforms(&assembled, false, cx);
-                    if page.fresh_complete {
+                    if fresh {
                         store.search.is_searching_online = false;
                         cx.notify();
                         return;
@@ -320,6 +356,13 @@ pub(super) fn show_first_online_page(
     page: yezi_core::services::OnlineSearchResult,
     cx: &mut Context<AppStore>,
 ) -> Vec<AppSummary> {
+    store.apply_list_signals(
+        &page.rows,
+        &page.private_ids,
+        &page.confirmed_other_ids,
+        page.is_stale,
+        cx,
+    );
     let assembled = assemble_and_hydrate(store, page.rows);
     store.set_online_apps(assembled.clone(), cx);
     store.search.online_page = 1;
@@ -368,28 +411,25 @@ fn spawn_online_first_page(
                         store.search.settle_search_id(&res.sid);
                         sync_icon_search_gate(store, &res.sid, cx);
                     }
-                    apply_page_side_effects(store, &res.private_ids, &res.confirmed_other_ids, cx);
                     let has_private = !res.private_ids.is_empty();
                     let has_more = res.has_more;
                     let stale = res.is_stale;
                     let assembled = show_first_online_page(store, res, cx);
                     if !assembled.is_empty() {
                         store.lazy_backfill_platforms(&assembled, req.force_refresh, cx);
-                        if !stale {
-                            persist_search_page_to_stores(
-                                store,
-                                Some(&core),
-                                &SearchPageWrite {
-                                    query: &req.query,
-                                    page: 1,
-                                    per_page: DEFAULT_ONLINE_PER_PAGE,
-                                    rows: &assembled,
-                                    has_more,
-                                    has_private,
-                                    now_ms: now_ms(),
-                                },
-                            );
-                        }
+                        cache_online_page(
+                            store,
+                            PageSource::Network { core: &core, stale },
+                            SearchPageWrite {
+                                query: &req.query,
+                                page: 1,
+                                per_page: DEFAULT_ONLINE_PER_PAGE,
+                                rows: &assembled,
+                                has_more,
+                                has_private,
+                                now_ms: now_ms(),
+                            },
+                        );
                     }
                 }
                 Err(err) => {
@@ -400,25 +440,6 @@ fn spawn_online_first_page(
             cx.notify();
         },
     )
-}
-
-/// 记录私有仓库与已确认「其他平台」ID（首屏与翻页共用）。
-fn apply_page_side_effects(
-    store: &mut AppStore,
-    private_ids: &[String],
-    confirmed_other_ids: &[String],
-    cx: &mut Context<AppStore>,
-) {
-    if !private_ids.is_empty() {
-        store.enrich_cache.record_private_repos(private_ids);
-    }
-    if !confirmed_other_ids.is_empty() {
-        let t = now_ms();
-        for cid in confirmed_other_ids {
-            store.enrich_cache.mark_confirmed_other(cid, t);
-        }
-        store.confirm_platform_other_ids(confirmed_other_ids, cx);
-    }
 }
 
 /// 在线结果翻页加载更多（带并发锁与 `search_seq` 防串页）：L1 → L2 → 网络，网络失败时回退过期 L2。
@@ -491,7 +512,10 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
         app_store.downgrade(),
         async move {
             let l2 = read_l2_page(&core, &cache_key, &catalog_by_id).await;
-            if l2.as_ref().is_some_and(|p| p.fresh_complete) {
+            if l2
+                .as_ref()
+                .is_some_and(|p| p.usable_without_fetch(next_page, now_ms()))
+            {
                 return (l2, None, core);
             }
             let res = core
@@ -513,19 +537,27 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                 return;
             }
             store.search.is_loading_online_more = false;
-            // (页面行, has_more, has_private, 是否写回缓存)
-            let page: Option<(Vec<AppSummary>, bool, bool, bool)> = match net_res {
-                None => l2.map(|p| (p.rows, p.has_more, p.has_private, false)),
+            // (页面行, has_more, has_private, 缓存来源)
+            let page: Option<(Vec<AppSummary>, bool, bool, PageSource<'_>)> = match net_res {
+                None => l2.map(|p| {
+                    (
+                        p.rows,
+                        p.has_more,
+                        p.has_private,
+                        PageSource::Disk(p.cached_ms),
+                    )
+                }),
                 Some(Ok(page_res)) => {
                     store.search.online_error = None;
                     if !page_res.sid.trim().is_empty() {
                         store.search.settle_search_id(&page_res.sid);
                         sync_icon_search_gate(store, &page_res.sid, cx);
                     }
-                    apply_page_side_effects(
-                        store,
+                    store.apply_list_signals(
+                        &page_res.rows,
                         &page_res.private_ids,
                         &page_res.confirmed_other_ids,
+                        page_res.is_stale,
                         cx,
                     );
                     let has_more = page_res.has_more;
@@ -533,7 +565,10 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                         page_res.rows,
                         has_more,
                         !page_res.private_ids.is_empty(),
-                        !page_res.is_stale,
+                        PageSource::Network {
+                            core: &core,
+                            stale: page_res.is_stale,
+                        },
                     ))
                 }
                 Some(Err(err)) => {
@@ -544,11 +579,11 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                     } else {
                         store.search.online_more_error = Some(kind);
                     }
-                    l2.map(|p| (p.rows, p.has_more, p.has_private, false))
+                    l2.map(|p| (p.rows, p.has_more, p.has_private, PageSource::Fallback))
                 }
             };
             match page {
-                Some((rows, has_more, has_private, persist)) if !rows.is_empty() => {
+                Some((rows, has_more, has_private, source)) if !rows.is_empty() => {
                     let page_rows = assemble_and_hydrate(store, rows);
                     let appended =
                         append_unique_rows(&store.catalog.online_apps, &page_rows, store);
@@ -556,34 +591,19 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                     store.search.online_page = next_page;
                     store.search.online_has_more = has_more;
                     store.lazy_backfill_platforms(&appended, false, cx);
-                    if persist {
-                        persist_search_page_to_stores(
-                            store,
-                            Some(&core),
-                            &SearchPageWrite {
-                                query: &query,
-                                page: next_page,
-                                per_page: DEFAULT_ONLINE_PER_PAGE,
-                                rows: &page_rows,
-                                has_more,
-                                has_private,
-                                now_ms: now_ms(),
-                            },
-                        );
-                    } else {
-                        store.search.list_cache.write(
-                            &SearchPageWrite {
-                                query: &query,
-                                page: next_page,
-                                per_page: DEFAULT_ONLINE_PER_PAGE,
-                                rows: &page_rows,
-                                has_more,
-                                has_private,
-                                now_ms: now_ms(),
-                            },
-                            &mut store.enrich_cache,
-                        );
-                    }
+                    cache_online_page(
+                        store,
+                        source,
+                        SearchPageWrite {
+                            query: &query,
+                            page: next_page,
+                            per_page: DEFAULT_ONLINE_PER_PAGE,
+                            rows: &page_rows,
+                            has_more,
+                            has_private,
+                            now_ms: now_ms(),
+                        },
+                    );
                 }
                 Some((_, has_more, _, _)) => {
                     if has_more {
@@ -597,4 +617,22 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
         },
     );
     app_store.update(cx, |store, _| store.online_search_read.replace(read));
+}
+
+#[test]
+fn complete_disk_page_uses_original_age_and_longer_continuation_window() {
+    let mut page = L2Page {
+        rows: vec![],
+        has_more: false,
+        has_private: false,
+        complete: true,
+        cached_ms: 5000,
+    };
+    let now = page.cached_ms + 20 * 60_000;
+    assert!(!page.usable_without_fetch(1, now));
+    assert!(page.usable_without_fetch(2, now));
+    assert!(!page.usable_without_fetch(2, page.cached_ms + SEARCH_LIST_TTL_MS));
+    assert!(!page.usable_without_fetch(2, page.cached_ms - 1));
+    page.complete = false;
+    assert!(!page.usable_without_fetch(2, now));
 }

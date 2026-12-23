@@ -358,9 +358,11 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
           if (!previous.input_ids.includes(input)) previous.input_ids.push(input);
           continue;
         }
-        grouped.set(id, canonical
-          ? { id, input_ids: [input], result: handleGetPlatformsLite({ id }) }
-          : { id, input_ids: [input], error: 'invalid repository id' });
+        const result = canonical ? handleGetPlatformsLite({ id }) : undefined;
+        grouped.set(id, result
+          ? { id, input_ids: [input], result,
+              outcome: result.is_stale ? 'temporary_other' : result.platforms.length ? 'known' : 'confirmed_other' }
+          : { id, input_ids: [input], outcome: 'temporary_other', error: 'invalid repository id' });
       }
       return [...grouped.values()];
     }

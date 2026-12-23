@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useLatestCallback } from './mountCtx';
 import type { TFunction } from 'i18next';
 import type { AppSummary, Navigate, ViewType } from '../../types';
@@ -14,13 +14,10 @@ import {
 } from '../../services/search/searchListCache';
 import {
   hydrateCardsByIds,
-  recordSharedConfirmedOthers,
-  recordSharedPrivateRepos,
-  recordSharedRepoPlatforms,
+  recordListPageSignals,
 } from '../../services/repoEnrichCache';
 import { normalizeId } from '../../services/normalizeId';
 import { zlogWarn } from '../../lib/z-log';
-import type { OnlineSearchPage } from '../../services/api/catalog';
 import type { CatalogListsStore } from './useCatalogLists';
 
 interface UseSearchStateParams {
@@ -39,15 +36,6 @@ interface UseSearchStateParams {
 }
 
 const EMPTY_CATALOG: readonly AppSummary[] = [];
-
-/** 回包里的私有仓 / 已确认 Other 记入共享富卡池（已确认 Other 的行随后由平台回填零 IPC 落定）。 */
-function recordPageSignals(page: OnlineSearchPage): boolean {
-  const privateIds = page.private_ids ?? [];
-  if (privateIds.length > 0) recordSharedPrivateRepos(privateIds);
-  const confirmed = page.confirmed_other_ids ?? [];
-  if (confirmed.length > 0) recordSharedConfirmedOthers(confirmed);
-  return privateIds.length > 0;
-}
 
 /** 在线分页 L1 + L2 同步写：L1 存组装行（卡片进共享卡片表），L2 只存有序 id。 */
 function persistOnlinePage(
@@ -160,6 +148,20 @@ export function useSearchState({
     // 关闭上一轮在线搜索的回声窗，防止旧词迟到的 icon-ready 事件立期望。
     currentSearchIdRef.current = `local-${seq}`;
   };
+
+  const invalidateOnline = useLatestCallback(() => {
+    if (!isSearchingOnlineRef.current && !isOnlineResultSetRef.current && !isLoadingOnlineMoreRef.current) return;
+    resetOnlineState(++searchSeqRef.current);
+    localInFlightQueryRef.current = null;
+    setIsSearchingLocal(false);
+  });
+  useLayoutEffect(() => {
+    window.addEventListener('yezi:oauth-changed', invalidateOnline);
+    return () => {
+      window.removeEventListener('yezi:oauth-changed', invalidateOnline);
+      ++searchSeqRef.current;
+    };
+  }, [invalidateOnline, searchSeqRef]);
 
   // 搜索 stale 守卫 + 错误回退合一：seq 过期返回 true（调用方直接 return）；
   // 否则若传入 err 则记录日志并执行 fallback，返回 false。
@@ -329,12 +331,14 @@ export function useSearchState({
         if (l2Hit) {
           const hydrated = await hydrateCardsByIds(l2Hit.ids, {
             catalogApps: catalogAppsRef?.current ?? EMPTY_CATALOG,
+            isCurrent: () => seq === searchSeqRef.current,
           });
           if (guardFreshSearch(seq)) return;
           if (hydrated.rows.length > 0) {
             const complete = hydrated.rows.length === l2Hit.ids.length;
             if (l2Hit.withinTtl && complete) {
               writeSearchListCache(firstKey, hydrated.rows, {
+                cachedAt: l2Hit.cachedAt,
                 hasMore: l2Hit.hasMore,
                 hasPrivate: l2Hit.hasPrivate,
               });
@@ -351,7 +355,7 @@ export function useSearchState({
       try {
         const pageRes = await tauriApi.searchAppsOnline(q, searchId, 1, perPage, forceRefresh);
         if (guardFreshSearch(seq)) return;
-        const hasPrivate = recordPageSignals(pageRes);
+        const hasPrivate = recordListPageSignals(pageRes);
         const onlineResults = pageRes.rows;
         // 以后端回声为唯一真源。
         if (pageRes.sid) settlePageEcho(currentSearchIdRef, pageRes.sid);
@@ -359,11 +363,9 @@ export function useSearchState({
         if (onlineResults && (onlineResults.length > 0 || pageRes.has_more)) {
           // 仅同词缓存命中时与当轮缓存行粘性合并，绝不混入旧词残留行。
           const prevForSameQuery = hadCacheHit ? (onlineAppsRef.current ?? []) : [];
-          const deduped = assembleOnlineRowsWithIcons(prevForSameQuery, onlineResults);
+          const deduped = assembleOnlineRowsWithIcons(prevForSameQuery, onlineResults, pageRes.is_stale);
           onlineAppsRef.current = deduped;
           setOnlineApps(deduped);
-          // 收录投影或 `releases/latest` 回填已带平台的行回哺共享富卡池。
-          recordSharedRepoPlatforms(deduped);
           lazyBackfillPlatforms(deduped, seq, forceRefresh);
           setIsOnlineResultSet(true);
           isOnlineResultSetRef.current = true;
@@ -449,10 +451,12 @@ export function useSearchState({
       if (l2Hit) {
         const hydrated = await hydrateCardsByIds(l2Hit.ids, {
           catalogApps: catalogAppsRef?.current ?? EMPTY_CATALOG,
+          isCurrent: () => seq === searchSeqRef.current,
         });
         if (seq !== searchSeqRef.current) return;
         if (hydrated.rows.length > 0 && hydrated.rows.length === l2Hit.ids.length) {
           writeSearchListCache(pageKey, hydrated.rows, {
+            cachedAt: l2Hit.cachedAt,
             hasMore: l2Hit.hasMore,
             hasPrivate: l2Hit.hasPrivate,
           });
@@ -468,11 +472,11 @@ export function useSearchState({
         false,
       );
       if (!settleMoreEcho(currentSearchIdRef, seq, searchSeqRef.current, moreRes.sid || '')) return;
-      const morePrivate = recordPageSignals(moreRes);
+      const morePrivate = recordListPageSignals(moreRes);
       const more = moreRes.rows;
       if (more && (more.length > 0 || moreRes.has_more)) {
         // 按 id 去重后与缓冲图标粘性合并追加到在线段
-        const assembledMore = assembleOnlineRowsWithIcons(onlineAppsRef.current ?? [], more);
+        const assembledMore = assembleOnlineRowsWithIcons(onlineAppsRef.current ?? [], more, moreRes.is_stale);
         setOnlineApps((prev) => {
           const seen = new Set(prev.map((a) => (a.id || '').toLowerCase()));
           const fresh: AppSummary[] = [];
@@ -484,7 +488,6 @@ export function useSearchState({
           }
           return fresh.length > 0 ? [...prev, ...fresh] : prev;
         });
-        recordSharedRepoPlatforms(assembledMore);
         lazyBackfillPlatforms(assembledMore, seq, false);
         const hasMore = moreRes.has_more ?? more.length >= perPage;
         onlinePageRef.current = nextPage;

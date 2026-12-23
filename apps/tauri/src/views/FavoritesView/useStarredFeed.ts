@@ -2,7 +2,7 @@
  * 收藏页「Star 同步」状态机：查询目标解析、L1 分页缓存 / SQLite L2 快照恢复与水合、
  * 查询世代门控、第 1 页 SWR 重验、续页与快照写回，以及列表平台回填。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AppSummary } from '../../types';
 import { tauriApi } from '../../services/api';
@@ -16,8 +16,7 @@ import { normalizeId } from '../../services/normalizeId';
 import { advanceStarredIconGateOnNewQuery, patchAppIconList, subscribeIconWrites } from '../../services/iconStore';
 import {
   hydrateCardsByIds,
-  recordSharedConfirmedOthers,
-  recordSharedPrivateRepos,
+  recordListPageSignals,
 } from '../../services/repoEnrichCache';
 import {
   STARRED_L2_MAX_PERSISTED_PAGES,
@@ -34,6 +33,7 @@ import {
   forgetPrivateStarredQueries,
   getLastQueryMemory,
   getQueryMemory,
+  invalidateNetworkSync,
   isNetworkSynced,
   markNetworkSynced,
   rememberQuery,
@@ -179,6 +179,23 @@ export function useStarredFeed({
   const catalogRef = useRef({ catalogApps, localApps });
   catalogRef.current = { catalogApps, localApps };
 
+  // 同名重登也会更换凭据。失效的回包不得重新填充共享卡片或分页缓存。
+  useLayoutEffect(() => {
+    const invalidate = () => {
+      queryGenRef.current++;
+      setLoading(false);
+      setLoadingMore(false);
+    };
+    window.addEventListener('yezi:oauth-changed', invalidate);
+    return () => {
+      queryGenRef.current++;
+      window.removeEventListener('yezi:oauth-changed', invalidate);
+    };
+  }, []);
+
+  const isCurrent = (target: StarredTarget, gen: number) =>
+    gen === queryGenRef.current && belongsToLogin(target, loginRef.current);
+
   /** 把一次查询的结果放到屏上并记住进度。 */
   const showQuery = (memory: StarredQueryMemory, nextRows: AppSummary[]) => {
     targetRef.current = memory.target;
@@ -194,8 +211,11 @@ export function useStarredFeed({
   const hydrateSnapshot = async (target: StarredTarget, hit: StarredL2Hit, gen: number): Promise<boolean> => {
     const env = hit.envelope;
     const allIds = env.pages.flatMap((p) => p.ids);
-    const hydrated = await hydrateCardsByIds(allIds, catalogRef.current);
-    if (gen !== queryGenRef.current || !belongsToLogin(target, loginRef.current)) return false;
+    const hydrated = await hydrateCardsByIds(allIds, {
+      ...catalogRef.current,
+      isCurrent: () => isCurrent(target, gen),
+    });
+    if (!isCurrent(target, gen)) return false;
     if (hydrated.confirmedOtherIds.length > 0) onConfirmPlatformOtherIds?.(hydrated.confirmedOtherIds);
     const memory = memoryFromPages(target, env.pages, env.hasMore);
     if (hit.isFresh) {
@@ -310,19 +330,19 @@ export function useStarredFeed({
     rememberQuery({ target, pages: nextPages, hasMore: nextHasMore, emptyPages: [...emptyPagesRef.current] });
   };
 
-  const fetchPage = async (target: StarredTarget, page: number, forceRefresh = false) => {
+  const fetchPage = async (target: StarredTarget, gen: number, page: number, forceRefresh = false) => {
     const res = await tauriApi.listGithubStarred(target.username, page, STARRED_PER_PAGE, forceRefresh);
+    if (!isCurrent(target, gen)) return;
     if (res.is_stale && page === 1 && rowsRef.current.length && targetRef.current?.key === target.key) {
       return res;
     }
-    if (res.private_ids && res.private_ids.length > 0) recordSharedPrivateRepos(res.private_ids);
-    if (res.confirmed_other_ids && res.confirmed_other_ids.length > 0) {
-      recordSharedConfirmedOthers(res.confirmed_other_ids);
+    recordListPageSignals(res);
+    if (!res.is_stale && res.confirmed_other_ids && res.confirmed_other_ids.length > 0) {
       onConfirmPlatformOtherIds?.(res.confirmed_other_ids);
     }
     // 同一目标合并屏上旧行的已解析图标，避免同步第 1 页时图标闪烁
     const prev = targetRef.current?.key === target.key ? rowsRef.current : [];
-    const assembled = assembleOnlineRowsWithIcons(prev, res.rows);
+    const assembled = assembleOnlineRowsWithIcons(prev, res.rows, res.is_stale);
     if (assembled.length === 0) {
       if (!emptyPagesRef.current.includes(page)) emptyPagesRef.current = [...emptyPagesRef.current, page];
     } else {
@@ -334,15 +354,17 @@ export function useStarredFeed({
 
   /** 同步第 1 页并更新列表；前缀一致时保留已加载的后续页。 */
   const syncFirstPage = async (target: StarredTarget, gen: number, forceRefresh: boolean) => {
-    const res = await fetchPage(target, 1, forceRefresh);
-    if (gen !== queryGenRef.current) return;
+    const res = await fetchPage(target, gen, 1, forceRefresh);
+    if (!res || !isCurrent(target, gen)) return;
     if (forceRefresh) setManualPlatformGen(gen);
     if (res.is_stale && rowsRef.current.length > 0) return;
+    const wasSynced = isNetworkSynced(target.key);
     if (!res.is_stale) markNetworkSynced(target.key);
+    else invalidateNetworkSync(target.key);
     const firstIds = res.rows.map((r) => normalizeId(r.id)).filter(Boolean);
     const current = rowsRef.current;
     const samePrefix =
-      pagesRef.current > 1 &&
+      wasSynced && pagesRef.current > 1 &&
       res.rows.length > 0 &&
       current.length >= res.rows.length &&
       res.rows.every((r, i) => normalizeId(current[i]?.id) === normalizeId(r.id));
@@ -433,11 +455,12 @@ export function useStarredFeed({
     setLoadingMore(true);
     setError(null);
     try {
-      const res = await fetchPage(target, nextPage);
-      if (gen !== queryGenRef.current) return;
+      const res = await fetchPage(target, gen, nextPage);
+      if (!res || !isCurrent(target, gen)) return;
       setRows((prev) => appendUniqueOnlineRows(prev, res.rows));
       setPages(nextPage);
       setHasMore(res.has_more);
+      if (res.is_stale) invalidateNetworkSync(target.key);
       setPageIds(nextPage, res.rows.map((r) => normalizeId(r.id)).filter(Boolean));
       remember(target, nextPage, res.has_more);
       if (res.is_stale !== true) persistPageIds(target, res.has_more);

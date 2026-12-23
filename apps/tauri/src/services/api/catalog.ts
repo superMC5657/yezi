@@ -152,7 +152,7 @@ export async function searchAppsOnline(
   }
 }
 
-export type TrendEnrichedCard = AppSummary & { updated_at?: number };
+export type TrendEnrichedCard = AppSummary & { updated_at?: number; confirmed_other?: boolean; assets_incomplete?: boolean };
 
 export async function enrichTrendRepos(
   repos: { owner: string; repo: string }[],

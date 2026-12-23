@@ -660,6 +660,96 @@ mod tests {
     }
 
     #[gpui::test]
+    fn confirmed_empty_release_wins_over_warm_platforms(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        store.update(cx, |s, cx| {
+            let id = "acme/tool";
+            for (version, stale, confirmed) in [
+                ("latest", true, true),
+                ("latest", false, false),
+                ("latest", false, true),
+                ("v2", false, true),
+            ] {
+                let mut old = make_alt_app(id, "Tool", vec![], vec!["linux"]);
+                old.core.is_cataloged = Some(false);
+                old.core.latest_version = "v1".into();
+                let now = crate::utils::time::now_epoch_ms();
+                s.enrich_cache.put_card(id, old.clone(), now, false);
+                s.starred_session.write_page(
+                    "user:alice",
+                    1,
+                    std::slice::from_ref(&old),
+                    false,
+                    now,
+                );
+                let mut row = old;
+                row.core.platforms.clear();
+                row.core.latest_version = version.into();
+                let result = super::search_controller::show_first_online_page(
+                    s,
+                    yezi_core::services::OnlineSearchResult {
+                        rows: vec![row],
+                        sid: "list".into(),
+                        has_more: false,
+                        is_stale: stale,
+                        private_ids: vec![],
+                        confirmed_other_ids: if confirmed { vec![id.into()] } else { vec![] },
+                    },
+                    cx,
+                );
+                let (restored, _, _) = s.starred_session.read_page("user:alice", 1, now).unwrap();
+                assert_eq!(restored[0].core.platforms, result[0].core.platforms);
+                assert_eq!(
+                    restored[0].core.latest_version,
+                    result[0].core.latest_version
+                );
+                if confirmed && !stale {
+                    assert!(result[0].core.platforms.is_empty());
+                    assert_eq!(result[0].core.latest_version, version);
+                    assert!(s
+                        .enrich_cache
+                        .confirmed_other_fresh(id, crate::utils::time::now_epoch_ms()));
+                } else {
+                    assert_eq!(result[0].core.platforms, ["linux"]);
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn ordinary_page_only_backfills_unsettled_rows(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        store.update(cx, |s, cx| {
+            let empty = |id: &str| {
+                let mut row = make_alt_app(id, "Tool", vec![], vec![]);
+                row.core.is_cataloged = Some(false);
+                row
+            };
+            let library = empty("org/library");
+            s.apply_list_signals(
+                std::slice::from_ref(&library),
+                &[],
+                &["org/library".into()],
+                false,
+                cx,
+            );
+            let rows = [
+                library,
+                empty("org/new"),
+                make_alt_app("org/app", "App", vec![], vec!["linux"]),
+            ];
+            let targets = crate::stores::select_list_lite_targets(
+                &rows,
+                &s.platform_filter.resolved_other_ids,
+                &s.platform_filter.inflight_backfill,
+                crate::stores::LITE_TARGET_CAP,
+            );
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].key, "org/new");
+        });
+    }
+
+    #[gpui::test]
     fn filtered_first_page_keeps_the_remote_cursor(cx: &mut TestAppContext) {
         let store = init_online_page_one(cx);
         store.update(cx, |s, cx| {
@@ -989,6 +1079,54 @@ mod tests {
             assert!(!s.search.is_loading_online_more);
             assert!(!s.search.online_has_more);
             assert_eq!(s.search.online_page, 2);
+        });
+
+        // 续页离线回退可展示，但不应重置 L1 时间或写入 L2。
+        cx.update(|cx| {
+            store.update(cx, |s, _| {
+                use super::search_controller::{cache_online_page, PageSource};
+                use crate::stores::{
+                    build_search_list_db_key, SearchPageWrite, SEARCH_LIST_FRESH_MS,
+                };
+                let rows = [make_alt_app("acme/old", "Old", vec![], vec!["windows"])];
+                let page = || SearchPageWrite {
+                    query: "fallback",
+                    page: 2,
+                    per_page: 20,
+                    rows: &rows,
+                    has_more: true,
+                    has_private: false,
+                    now_ms: SEARCH_LIST_FRESH_MS + 100,
+                };
+                for source in [
+                    PageSource::Fallback,
+                    PageSource::Network {
+                        core: &core,
+                        stale: true,
+                    },
+                ] {
+                    cache_online_page(s, source, page());
+                    assert!(s
+                        .search
+                        .list_cache
+                        .read("fallback", 2, 20, page().now_ms)
+                        .is_none());
+                }
+                cache_online_page(s, PageSource::Disk(1), page());
+                assert!(
+                    !s.search
+                        .list_cache
+                        .read("fallback", 2, 20, page().now_ms)
+                        .unwrap()
+                        .is_fresh
+                );
+                let key = build_search_list_db_key("fallback", 2, 20).0;
+                assert!(core
+                    .catalog()
+                    .get_search_list_cache(&key)
+                    .unwrap()
+                    .is_none());
+            })
         });
     }
 }

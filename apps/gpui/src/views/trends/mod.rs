@@ -304,7 +304,7 @@ impl TrendsView {
         };
         let uncached_ids = self.hydrate_from_cache(cx);
         if uncached_ids.is_empty() {
-            self.schedule_backfill_and_icons(cx);
+            self.start_online_enrich(gen, force_refresh, cx);
             return;
         }
 
@@ -348,10 +348,11 @@ impl TrendsView {
             store.enrich_cache(),
             |key| store.catalog.trend_by_key(key).is_some(),
             now_epoch_ms(),
+            force_refresh,
         );
         if requests.is_empty() {
             self.session.enriching = false;
-            self.schedule_backfill_and_icons(cx);
+            self.schedule_backfill_and_icons(force_refresh, cx);
             cx.notify();
             return;
         }
@@ -383,18 +384,9 @@ impl TrendsView {
                 this.pin_icon_gate(lane_gen, cx);
                 this.session.enriching = false;
                 if let Ok(results) = res {
-                    this.app_store.update(cx, |s, _| {
-                        s.update_enrich_cache(|cache| {
-                            this.session.apply_online_summaries(
-                                gen,
-                                results.into_iter().flatten(),
-                                cache,
-                                now_epoch_ms(),
-                            );
-                        });
-                    });
+                    this.apply_enrichment(gen, results, cx);
                 }
-                this.schedule_backfill_and_icons(cx);
+                this.schedule_backfill_and_icons(force_refresh, cx);
                 this.report_counts_if_needed(cx);
                 cx.notify();
             },
@@ -402,7 +394,41 @@ impl TrendsView {
         self.online_enrich_read.replace(task);
     }
 
-    fn schedule_backfill_and_icons(&self, cx: &mut Context<Self>) {
+    fn apply_enrichment(
+        &mut self,
+        gen: u64,
+        results: Vec<Option<yezi_core::services::TrendEnrichedCard>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.board_gen != gen {
+            return;
+        }
+        self.app_store.update(cx, |store, cx| {
+            for card in results.iter().flatten() {
+                if card.assets_incomplete {
+                    store.reset_repo_release(&card.summary);
+                } else if card.confirmed_other {
+                    store.apply_list_signals(
+                        std::slice::from_ref(&card.summary),
+                        &[],
+                        std::slice::from_ref(&card.summary.core.id),
+                        false,
+                        cx,
+                    );
+                }
+            }
+            store.update_enrich_cache(|cache| {
+                self.session.apply_online_summaries(
+                    gen,
+                    results.into_iter().flatten(),
+                    cache,
+                    now_epoch_ms(),
+                );
+            });
+        });
+    }
+
+    fn schedule_backfill_and_icons(&self, force_refresh: bool, cx: &mut Context<Self>) {
         let store = self.app_store.read(cx);
         let items = self
             .session
@@ -424,7 +450,7 @@ impl TrendsView {
         let weak_view = cx.entity().downgrade();
         let gen = self.session.board_gen;
         self.app_store.update(cx, |s, cx| {
-            s.lazy_backfill_platforms_then(&summaries, false, cx, move |_, outcome, cx| {
+            s.lazy_backfill_platforms_then(&summaries, force_refresh, cx, move |_, outcome, cx| {
                 let outcome = outcome.clone();
                 cx.defer(move |cx| {
                     let _ = weak_view.update(cx, |view, cx| {
@@ -465,6 +491,7 @@ impl TrendsView {
         let mut resolved = store.platform_filter.resolved_other_ids.clone();
         resolved.extend(self.session.confirmed_other_ids.iter().cloned());
         let mut visible = Vec::new();
+        let mut temporary_other = 0;
         let summaries = self
             .session
             .repos
@@ -477,6 +504,9 @@ impl TrendsView {
                     .trend_by_key(&lower_id)
                     .or_else(|| self.session.enriched_by_id.get(&lower_id));
                 let enrichment_loading = summary.is_none() && self.session.enriching;
+                if summary.is_none() && !enrichment_loading {
+                    temporary_other += 1;
+                }
                 if trend_row_visible(
                     summary,
                     enrichment_loading,
@@ -495,7 +525,8 @@ impl TrendsView {
                 }
                 summary.map(|app| (app.core.id.as_str(), app.core.platforms.as_slice()))
             });
-        let counts = crate::stores::selectors::count_platform_rows(summaries, &resolved);
+        let mut counts = crate::stores::selectors::count_platform_rows(summaries, &resolved);
+        counts.other += temporary_other;
         (visible, counts, self.session.repos.len())
     }
 
@@ -831,6 +862,139 @@ mod tests {
     }
 
     #[gpui::test]
+    fn trend_missing_card_counts_as_other_only_after_enrichment(cx: &mut gpui::TestAppContext) {
+        use crate::stores::platform_filter::PlatformId;
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        let view = cx.new(|cx| TrendsView::new(store.clone(), cx));
+        view.update(cx, |v, cx| {
+            let id = "org/missing";
+            v.session.repos = vec![sample_item(id, None)];
+            store.update(cx, |s, _| {
+                s.platform_filter.set_selected([PlatformId::Windows].into())
+            });
+            v.session.enriching = true;
+            let (rows, counts, _) = v.compute_visible_and_counts(cx);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(counts.other, 0);
+            v.session.enriching = false;
+            v.apply_enrichment(v.session.board_gen, vec![None], cx);
+            let (rows, counts, _) = v.compute_visible_and_counts(cx);
+            assert!(rows.is_empty());
+            assert_eq!(counts.other, 1);
+            store.update(cx, |s, _| {
+                s.platform_filter.set_selected([PlatformId::Other].into())
+            });
+            let (rows, _, _) = v.compute_visible_and_counts(cx);
+            assert_eq!(rows.len(), 1);
+            assert!(!rows[0].enrichment_loading);
+            assert!(!store
+                .read(cx)
+                .platform_filter
+                .resolved_other_ids
+                .contains(id));
+            assert!(store.read(cx).enrich_cache().peek_card(id).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn trend_session_incomplete_release_invalidates_windows_and_confirmed_other(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        let view = cx.new(|cx| TrendsView::new(store.clone(), cx));
+        let now = now_epoch_ms();
+        view.update(cx, |view, cx| {
+            let gen = view.session.board_gen;
+            for other in [true, false] {
+                let id = if other { "org/empty" } else { "org/large" };
+                view.session.repos = vec![sample_item(id, None)];
+                let mut app =
+                    trend_card::bare_trend_to_summary(&view.session.build_display_items(&[])[0]);
+                app.core.is_cataloged = Some(false);
+                app.core.latest_version = "v1".into();
+                if !other {
+                    app.core.platforms.push("windows".into());
+                }
+                store.update(cx, |s, cx| {
+                    s.search.list_cache.write(
+                        &crate::stores::SearchPageWrite {
+                            query: id,
+                            page: 1,
+                            per_page: 20,
+                            rows: std::slice::from_ref(&app),
+                            has_more: false,
+                            has_private: false,
+                            now_ms: now,
+                        },
+                        &mut s.enrich_cache,
+                    );
+                    s.starred_session.write_page(
+                        "user:alice",
+                        1,
+                        std::slice::from_ref(&app),
+                        false,
+                        now,
+                    );
+                    if other {
+                        s.apply_list_signals(
+                            std::slice::from_ref(&app),
+                            &[],
+                            &[id.into()],
+                            false,
+                            cx,
+                        );
+                        view.session.confirmed_other_ids.insert(id.into());
+                    }
+                });
+                app.core.platforms.clear();
+                app.core.latest_version = "v7".into();
+                view.apply_enrichment(
+                    gen,
+                    vec![Some(yezi_core::services::TrendEnrichedCard {
+                        summary: app,
+                        updated_at: (now / 1000) as i64,
+                        confirmed_other: false,
+                        assets_incomplete: true,
+                    })],
+                    cx,
+                );
+                assert!(!view.session.confirmed_other_ids.contains(id));
+                store.update(cx, |s, _| {
+                    let search = s.search.list_cache.read(id, 1, 20, now).unwrap();
+                    let (stars, _, _) = s.starred_session.read_page("user:alice", 1, now).unwrap();
+                    for row in [&search.rows[0], &stars[0]] {
+                        assert!(row.core.platforms.is_empty());
+                        assert_eq!(row.core.latest_version, "v7");
+                    }
+                });
+                let s = store.read(cx);
+                let row = s.enrich_cache().fresh_card(id, now).unwrap();
+                assert!(row.core.platforms.is_empty());
+                assert_eq!(row.core.latest_version, "v7");
+                assert!(!s.enrich_cache().confirmed_other_fresh(id, now));
+                let targets = crate::stores::select_list_lite_targets(
+                    std::slice::from_ref(row),
+                    &s.platform_filter.resolved_other_ids,
+                    &s.platform_filter.inflight_backfill,
+                    20,
+                );
+                assert_eq!(targets.len(), 1);
+                assert_eq!(targets[0].key, id);
+            }
+        });
+    }
+
+    #[gpui::test]
     fn trends_logout_after_leaving_rejects_late_private_results(cx: &mut gpui::TestAppContext) {
         use yezi_core::models::HydratedRepoCard;
         use yezi_core::services::TrendEnrichedCard;
@@ -896,6 +1060,8 @@ mod tests {
                     v.session.apply_online_summaries(
                         gen,
                         [TrendEnrichedCard {
+                            assets_incomplete: false,
+                            confirmed_other: false,
                             summary: cards[0].summary.clone(),
                             updated_at: (now / 1000) as i64,
                         }],

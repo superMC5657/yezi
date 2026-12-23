@@ -38,7 +38,7 @@ import {
   readSearchListCacheEntry,
 } from '../../services/search/searchListCache';
 import { clearTrendEnrichCache } from '../../services/trends/enrich';
-import { isSharedRepoConfirmedOther, recordSharedRepoPlatforms } from '../../services/repoEnrichCache';
+import { isSharedRepoConfirmedOther, peekFreshRepoCard, recordSharedRepoPlatforms } from '../../services/repoEnrichCache';
 import {
   applyRuntimeConfigOverride,
   resetRuntimeConfigOverrideForTest,
@@ -426,6 +426,8 @@ describe('useSearchState：用户选择在线搜索', () => {
     });
 
     expect(rendered.result.current.onlineApps?.map((a) => a.id)).toEqual(['online/stale-app']);
+    recordSharedRepoPlatforms(rendered.result.current.onlineApps ?? [], new Map([['online/stale-app', ['windows']]]));
+    expect(peekFreshRepoCard('online/stale-app')).toBeUndefined();
     expect(readSearchListCacheEntry({ query: 'staleword', page: 1, perPage: ONLINE_SEARCH_PER_PAGE })).toBeUndefined();
   });
 
@@ -719,6 +721,37 @@ describe('useSearchState：L2 search_list_cache 冷启动水合与写盘', () =>
     expect(deps.lazyBackfillPlatforms).toHaveBeenCalled();
   });
 
+  it.each(['first', 'more', 'hydrate'])('账号切换后丢弃旧搜索结果与私仓水合 %s', async (lane) => {
+    const { rendered } = renderSearch();
+    mocks.searchApps.mockResolvedValue([]);
+    mocks.getSearchListCache.mockResolvedValue(lane === 'hydrate' ? { ...l2Row(60_000), has_private: true } : null);
+    if (lane === 'more') {
+      mocks.searchAppsOnline.mockResolvedValueOnce({ rows: [makeApp('acme/first')], sid: 's', has_more: true });
+      await act(async () => { await rendered.result.current.handleSearchSubmit('private'); });
+      mocks.saveSearchListCache.mockClear();
+    }
+    let finish!: (value: unknown) => void;
+    const response = new Promise(resolve => { finish = resolve; });
+    const request = lane === 'hydrate' ? mocks.getRepoCardsBatch : mocks.searchAppsOnline;
+    request.mockClear().mockReturnValueOnce(response);
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = lane === 'more' ? rendered.result.current.handleOnlineLoadMore()
+        : rendered.result.current.handleSearchSubmit('private');
+      await vi.waitFor(() => expect(request).toHaveBeenCalled());
+    });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+      finish(lane === 'hydrate' ? cards().map(card => ({ ...card, is_private: true }))
+        : { rows: [makeApp(ids[0])], private_ids: [ids[0]], sid: 's' });
+      await pending;
+    });
+    expect(rendered.result.current.onlineApps).toEqual([]);
+    expect(rendered.result.current.isSearchingOnline).toBe(false);
+    expect(mocks.saveSearchListCache).not.toHaveBeenCalled();
+    expect(peekFreshRepoCard(ids[0])).toBeUndefined();
+  });
+
   it('L2 has_private 快照回填 L1 时保留私有标记：登出清除后 L1 不再命中', async () => {
     mocks.searchApps.mockResolvedValue([]);
     mocks.getSearchListCache.mockResolvedValue({ ...l2Row(60_000), has_private: true });
@@ -731,6 +764,37 @@ describe('useSearchState：L2 search_list_cache 冷启动水合与写盘', () =>
     expect(readSearchListCacheEntry(key)?.rows.map((a) => a.id)).toEqual(ids);
     clearPrivateSearchListCacheEntries();
     expect(readSearchListCacheEntry(key)).toBeUndefined();
+  });
+
+  it('完整续页在 30 分钟内直接追加并保留磁盘时间', async () => {
+    const disk = l2Row(20 * 60_000);
+    mocks.searchApps.mockResolvedValue([]);
+    mocks.getSearchListCache.mockResolvedValueOnce(null).mockResolvedValueOnce(disk);
+    mocks.getRepoCardsBatch.mockImplementation(async () => cards());
+    mocks.searchAppsOnline.mockResolvedValueOnce({
+      rows: [makeApp('acme/first')], sid: 'disk', has_more: true,
+    });
+    const { rendered } = renderSearch();
+    await act(async () => { await rendered.result.current.handleSearchSubmit('disk'); });
+    await act(async () => { await rendered.result.current.handleOnlineLoadMore(); });
+    expect(mocks.searchAppsOnline).toHaveBeenCalledTimes(1);
+    expect(rendered.result.current.onlineApps.map(row => row.id)).toEqual(['acme/first', ...ids]);
+    expect(readSearchListCacheEntry({ query: 'disk', page: 2, perPage: ONLINE_SEARCH_PER_PAGE }))
+      .toMatchObject({ at: disk.cached_at * 1000, isFresh: false });
+  });
+
+  it('后台重验失败后仍按磁盘时间判断 L1 新鲜度', async () => {
+    const disk = l2Row(20 * 60_000);
+    mocks.searchApps.mockResolvedValue([]);
+    mocks.getSearchListCache.mockResolvedValue(disk);
+    mocks.getRepoCardsBatch.mockImplementation(async () => cards());
+    mocks.searchAppsOnline.mockRejectedValue(new Error('offline'));
+    const { rendered } = renderSearch('home');
+    const key = { query: 'alpha', page: 1, perPage: ONLINE_SEARCH_PER_PAGE };
+    await act(async () => { await rendered.result.current.handleSearchSubmit('alpha'); });
+    expect(readSearchListCacheEntry(key)).toMatchObject({ at: disk.cached_at * 1000, isFresh: false });
+    await act(async () => { await rendered.result.current.handleSearchSubmit('alpha'); });
+    expect(mocks.searchAppsOnline).toHaveBeenCalledTimes(2);
   });
 
   it('L2 超 5min：先展示快照，再后台 searchAppsOnline(forceRefresh=false) 静默重验', async () => {
@@ -784,6 +848,28 @@ describe('useSearchState：L2 search_list_cache 冷启动水合与写盘', () =>
       ONLINE_SEARCH_PER_PAGE,
     );
     expect(isSharedRepoConfirmedOther('acme/r1')).toBe(true);
+  });
+
+  it.each(['latest', 'v2'])('续页确认无可安装资产时清除旧平台并采用版本 %s', async latest_version => {
+    const id = 'acme/withdrawn';
+    recordSharedRepoPlatforms([makeApp(id, { is_cataloged: false, platforms: ['linux'], latest_version: 'v1' })]);
+    mocks.searchApps.mockResolvedValue([]);
+    mocks.getSearchListCache.mockResolvedValue(null);
+    mocks.searchAppsOnline.mockResolvedValueOnce({
+      rows: [makeApp('acme/first')], sid: 'release-state', has_more: true,
+    }).mockResolvedValueOnce({
+      rows: [makeApp(id, { is_cataloged: false, platforms: [], latest_version })],
+      confirmed_other_ids: [id], sid: 'release-state', has_more: false,
+    });
+    const { rendered } = renderSearch();
+    await act(async () => { await rendered.result.current.handleSearchSubmit('release-state'); });
+    await act(async () => { await rendered.result.current.handleOnlineLoadMore(); });
+    const expected = { id, platforms: [], latest_version };
+    expect(rendered.result.current.onlineApps[1]).toMatchObject(expected);
+    expect(peekFreshRepoCard(id)).toMatchObject(expected);
+    expect(isSharedRepoConfirmedOther(id)).toBe(true);
+    expect(readSearchListCacheEntry({ query: 'release-state', page: 2, perPage: ONLINE_SEARCH_PER_PAGE })?.rows[0])
+      .toMatchObject(expected);
   });
 
   it('联网 stale 回退不写 L2', async () => {
