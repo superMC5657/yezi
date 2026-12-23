@@ -247,7 +247,6 @@ pub(crate) async fn check_inventory_with_evidence(
     let mut batch = UpdateBatch::new(state, is_force, UpdateKind::Installed)?;
     let total = eligible_apps.len();
     let checked_count = Arc::new(AtomicUsize::new(0));
-    let failed_count = Arc::new(AtomicUsize::new(0));
     if is_force {
         hub.emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
             checked: 0,
@@ -294,10 +293,9 @@ pub(crate) async fn check_inventory_with_evidence(
                 let hub = hub.clone();
                 let state_ref = state;
                 let checked_count = Arc::clone(&checked_count);
-                let failed_count = Arc::clone(&failed_count);
                 let revision = observed[&app.app_id].1;
                 async move {
-                    let mut write_row: Option<crate::db::UpdateCheckRow> = None;
+                    let mut result = Ok(None);
 
                     match latest_version_for_app(state_ref, &app, force_refresh, reader, reply, npm)
                         .await
@@ -350,11 +348,11 @@ pub(crate) async fn check_inventory_with_evidence(
                                     hub.emit(CoreEvent::UpdateItemFound(row.item()));
                                 }
                             }
-                            write_row = Some(row);
+                            result = Ok(Some(row));
                         }
                         Err(_) if batch.withdrawn(&app.app_id) => {}
                         Err(e) => {
-                            failed_count.fetch_add(1, Ordering::SeqCst);
+                            result = Err(app.app_id.clone());
                             let mut ev = crate::z_log::WideEvent::new("updater", "item failed");
                             ev.field("id", &app.app_id)
                                 .field("host", "github.com")
@@ -373,7 +371,7 @@ pub(crate) async fn check_inventory_with_evidence(
                         }));
                     }
 
-                    write_row
+                    result
                 }
             })
             .buffer_unordered(6);
@@ -381,7 +379,17 @@ pub(crate) async fn check_inventory_with_evidence(
         results.extend(check_stream.collect::<Vec<_>>().await);
     }
     let mut updates: Vec<UpdateItem> = Vec::new();
-    let mut write_rows: Vec<_> = results.into_iter().flatten().collect();
+    let mut write_rows = Vec::new();
+    let mut failed = std::collections::HashSet::new();
+    for result in results {
+        match result {
+            Ok(Some(row)) => write_rows.push(row),
+            Ok(None) => {}
+            Err(id) => {
+                failed.insert(id);
+            }
+        }
+    }
 
     // 网络等待期间可能已卸载或重新安装；提交与复核共用同一短锁。
     let committed = state.db().map_err(crate::AppError::from).and_then(|db| {
@@ -390,21 +398,19 @@ pub(crate) async fn check_inventory_with_evidence(
         }
         batch.check(state, &db)?;
         let mut commit = || {
-            let mut stale = std::collections::HashSet::new();
             for row in &write_rows {
                 if !batch.still_current(&db, &row.app_id)? {
-                    stale.insert(row.app_id.clone());
+                    failed.insert(row.app_id.clone());
                 }
             }
-            failed_count.fetch_add(stale.len(), Ordering::SeqCst);
-            write_rows.retain(|row| !stale.contains(&row.app_id));
+            write_rows.retain(|row| !failed.contains(&row.app_id));
             reconcile_update_results(
                 &db,
                 &observed,
                 &mut updates,
                 &mut write_rows,
                 is_force,
-                failed_count.load(Ordering::SeqCst) > 0,
+                &mut failed,
             )
         };
         if is_force {
@@ -425,16 +431,16 @@ pub(crate) async fn check_inventory_with_evidence(
     let mut ev = crate::z_log::WideEvent::new("updater", "check done").with_started(check_start);
     ev.field("total", total)
         .field("updates", updates.len())
-        .field("failures", failed_count.load(Ordering::SeqCst))
+        .field("failures", failed.len())
         .dev("persisted", if is_force { write_rows.len() } else { 0 });
     ev.info();
 
-    if is_force && total > 0 && failed_count.load(Ordering::SeqCst) == total {
+    if is_force && total > 0 && failed.len() == total {
         return Err("未能取得任何远端版本，已保留本地更新记录".into());
     }
     Ok(CheckReport {
         items: updates,
-        unconfirmed: failed_count.load(Ordering::SeqCst),
+        unconfirmed: failed.len(),
         rate_limited: batch.rate_limited(),
     })
 }
@@ -445,7 +451,7 @@ fn reconcile_update_results(
     updates: &mut Vec<UpdateItem>,
     rows: &mut Vec<crate::db::UpdateCheckRow>,
     persist: bool,
-    partial: bool,
+    failed: &mut std::collections::HashSet<String>,
 ) -> crate::AppResult<()> {
     let current = db.get_installed_apps()?;
     let unchanged: std::collections::HashSet<_> = current
@@ -459,6 +465,8 @@ fn reconcile_update_results(
         .collect();
     let rules = db.get_all_rules()?;
     let by_id: HashMap<_, _> = rules.iter().map(|r| (r.app_id.as_str(), r)).collect();
+    // 已卸载或替换的安装记录不再参与本次检查，旧请求的失败也不计入未确认数。
+    failed.retain(|id| unchanged.contains(id));
     rows.retain(|row| unchanged.contains(&row.app_id));
     updates.clear();
     for row in rows.iter_mut() {
@@ -481,7 +489,7 @@ fn reconcile_update_results(
             .map(|app| app.app_id)
             .collect();
         db.prune_update_results_not_in(&managed)?;
-        if partial {
+        if !failed.is_empty() {
             *updates = filter_cached_updates(current, &rules, db.get_cached_updates()?);
         }
     }
@@ -972,7 +980,7 @@ mod inventory_tests {
             &mut late,
             &mut rows,
             true,
-            false,
+            &mut Default::default(),
         )
         .unwrap();
         assert!(late.is_empty() && rows.is_empty());

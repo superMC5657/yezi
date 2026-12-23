@@ -32,6 +32,25 @@ fn releases(request: &str) -> Value {
 }
 
 #[tokio::test]
+async fn failed_request_for_replaced_installation_does_not_count_against_current_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, mut app, _) = inventory_fixture(dir.path(), dir.path(), "portable_zip");
+    let state = &rt.state;
+    let srv = serve_concurrent(|_| async { Reply::status("429 Too Many Requests") }).await;
+    let (result, ()) = tokio::join!(biased;
+        check_for_updates_inner(state, true, sources(&srv.base)),
+        async {
+            app.version = "3.0.0".into();
+            state.db().unwrap().save_installed_app(&app).unwrap();
+        }
+    );
+    assert!(srv.hits() > 0);
+    let report = result.unwrap();
+    assert_eq!(report.unconfirmed, 0);
+    assert!(report.items.is_empty());
+}
+
+#[tokio::test]
 async fn manual_inventory_batches_and_offline_checks_read_only_confirmed_rows() {
     let dir = tempfile::tempdir().unwrap();
     let (rt, app, _) = inventory_fixture(dir.path(), dir.path(), "portable_zip");
