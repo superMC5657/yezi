@@ -680,23 +680,11 @@ impl Render for LaunchpadDiscussionModal {
         let mut hero_icon = AppIconFrame::new(display_name.clone())
             .id("lp-disc-hero-icon")
             .size(AppIconFrameSize::Lg);
-        if let Some(id) = self.app_id.as_ref() {
-            hero_icon = hero_icon.app_id(id.clone());
-        }
         if let Some(store) = icon_store {
             hero_icon = hero_icon.icon_store(store);
         }
-        if let Some(url) = entry
-            .map(|e| e.summary.core.icon.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                catalog_summary
-                    .as_ref()
-                    .map(|s| s.core.icon.as_str())
-                    .filter(|s| !s.trim().is_empty())
-            })
-        {
-            hero_icon = hero_icon.remote_url_hint(url.to_string());
+        if let Some(entry) = entry {
+            hero_icon = hero_icon.icon_source(&entry.summary.core.icon);
         }
 
         let invites = entry.filter(|e| self.same_discussion(e));

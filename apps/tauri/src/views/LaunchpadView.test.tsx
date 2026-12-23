@@ -209,6 +209,33 @@ describe('LaunchpadView', () => {
     expect(screen.queryByTestId('launchpad-star-b/pending')).toBeNull();
   });
 
+  it('缺图标时显示首字母，不沿用其他列表按仓库选择的图标', async () => {
+    const { admitIconHit } = await import('../services/iconStore');
+    const row = entry('test/no-icon');
+    admitIconHit({ id: row.summary.id, icon: 'data:image/png;base64,QUJD', level: 2 });
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [row]));
+    const { container } = renderView({});
+    await screen.findByTestId('launchpad-star-test/no-icon');
+    expect(container.querySelector('.app-icon-fallback-badge')?.textContent).toBe('NO');
+  });
+
+  it('空平台落定为其他并计入侧栏', async () => {
+    const row = entry('test/no-platform', { platforms: [] });
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [row]));
+    const onDisplayPlatformCounts = vi.fn();
+    const { container } = renderView({ selectedPlatforms: new Set<PlatformId>(['other']), onDisplayPlatformCounts });
+    await screen.findByTestId('launchpad-star-test/no-platform');
+    expect(container.querySelector('.launchpad-platform-skeleton')).toBeNull();
+    expect(onDisplayPlatformCounts.mock.calls.at(-1)?.[0].other).toBe(1);
+  });
+
+  it('未声明平台的作品不会出现在 Windows 筛选结果中', async () => {
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('a/empty', { platforms: [] })]));
+    renderView({ selectedPlatforms: new Set<PlatformId>(['windows']) });
+    await screen.findByRole('button', { name: '重置设备筛选' });
+    expect(screen.queryByTestId('launchpad-star-a/empty')).toBeNull();
+  });
+
   it('平台筛空时渲染 FilterEmptyState，侧栏上报全量未裁剪分布', async () => {
     api.getLaunchpadFeed.mockResolvedValue(
       feed([entry('a/win', { is_pinned: true, platforms: ['windows'] })], [entry('b/mac', { platforms: ['macos'] })]),

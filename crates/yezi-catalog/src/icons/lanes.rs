@@ -1,4 +1,4 @@
-//! `IconFetch` 四路世代通道：搜索 / 趋势 / Star 列表 / 广场各持独立世代计数器。
+//! `IconFetch` 三路世代通道：搜索 / 趋势 / Star 列表各持独立世代计数器。
 //!
 //! 流式探测命中按 ADR-0015 双重世代新鲜度检查合入 `app_icon_cycles`（新鲜世代全量收编，
 //! 过期世代只补空槽）并同步 `repo_card_cache` 图标；仅当前世代经 [`IconEventSink`] 发射
@@ -17,7 +17,6 @@ pub struct LaneGenerations {
     search: Mutex<(u64, CancellationToken)>,
     trend: Mutex<(u64, CancellationToken)>,
     starred: Mutex<(u64, CancellationToken)>,
-    launchpad: Mutex<(u64, CancellationToken)>,
 }
 
 impl LaneGenerations {
@@ -29,7 +28,6 @@ impl LaneGenerations {
             IconLane::Search => &self.search,
             IconLane::Trend => &self.trend,
             IconLane::Starred => &self.starred,
-            IconLane::Launchpad => &self.launchpad,
         }
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -58,8 +56,6 @@ pub enum IconLane {
     Trend,
     /// Star 列表：新查询第 1 页推进，续拉页沿用。
     Starred,
-    /// 广场：每次 `get_launchpad_feed` 推进。
-    Launchpad,
 }
 
 impl IconLane {
@@ -69,7 +65,6 @@ impl IconLane {
             IconFetchCtx::Search { gen, .. } => (IconLane::Search, *gen),
             IconFetchCtx::Trend { gen, .. } => (IconLane::Trend, *gen),
             IconFetchCtx::Starred { gen } => (IconLane::Starred, *gen),
-            IconFetchCtx::Launchpad { gen } => (IconLane::Launchpad, *gen),
         }
     }
 }
@@ -359,16 +354,6 @@ pub fn spawn_starred_icon_stream(
         lanes.current(IconLane::Starred)
     };
     spawn_icon_fetch_lane(host, hub, IconFetchCtx::Starred { gen }, coords, token);
-}
-
-pub fn spawn_launchpad_icon_stream(
-    host: &impl crate::CatalogHost,
-    hub: &EventHub,
-    coords: Vec<RepoCoord>,
-    token: Option<String>,
-) {
-    let gen = host.catalog_ctx().icon_lanes.advance(IconLane::Launchpad);
-    spawn_icon_fetch_lane(host, hub, IconFetchCtx::Launchpad { gen }, coords, token);
 }
 
 #[cfg(test)]

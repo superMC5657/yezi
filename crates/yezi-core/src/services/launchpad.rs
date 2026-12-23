@@ -46,26 +46,14 @@ impl ReactionContent {
     }
 }
 
-/// 广场清单：按需拉取（启动阶段不预取），失败降级本地快照；缺图标条目交后台补图。
+/// 广场清单：按需拉取（启动阶段不预取），失败降级本地快照。
 pub async fn get_launchpad_feed(
     state: &AppState,
     force_refresh: bool,
 ) -> crate::AppResult<LaunchpadFeedResponse> {
-    let feed = state
+    Ok(state
         .scope(crate::launchpad::feed::load_feed(state, force_refresh))
-        .await?;
-    let token = state.active_github_token();
-    state
-        .scope(async {
-            crate::icons::spawn_launchpad_icon_stream(
-                state,
-                state.events.as_ref(),
-                feed.missing_icons,
-                token,
-            );
-        })
-        .await;
-    Ok(feed.response)
+        .await?)
 }
 
 /// 广场实时讨论脉冲：批量拉取顶帖数、评论数、本人顶帖态与源仓星数并落盘。

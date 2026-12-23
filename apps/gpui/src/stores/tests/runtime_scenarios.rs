@@ -814,7 +814,6 @@ fn icon_lanes_notify_only_changed_targets_and_patch_all_mirrors(cx: &mut TestApp
         s.set_search_gate(Some("query".into()), Some(7));
         s.set_trend_gate(Some("board".into()), Some(7));
         s.set_starred_gate(Some(7));
-        s.set_launchpad_gate(Some(7));
     });
     draw(&mut window);
     let seen = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -849,7 +848,6 @@ fn icon_lanes_notify_only_changed_targets_and_patch_all_mirrors(cx: &mut TestApp
                 gen,
             },
             IconFetchCtx::Starred { gen },
-            IconFetchCtx::Launchpad { gen },
         ]
     };
     frame_trace::enable_for_test();

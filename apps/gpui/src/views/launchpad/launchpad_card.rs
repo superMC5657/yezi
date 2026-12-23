@@ -102,19 +102,13 @@ fn build_source_url(entry: &LaunchpadEntry) -> String {
     format!("https://{host}/{}", entry.summary.core.id)
 }
 
-/// 作品图标：透传 `core.icon`（远端 URL 作为补图提示，已落盘本地路径直接展示）与 `icon_bg`。
-fn launchpad_icon_frame(entry: &LaunchpadEntry, preview: bool) -> AppIconFrame {
+/// 作品和预览都按清单 URL 取图，避免继承其他页面按仓库选择的图标。
+fn launchpad_icon_frame(entry: &LaunchpadEntry) -> AppIconFrame {
     let core = &entry.summary.core;
-    let frame = AppIconFrame::new(core.name.clone())
+    AppIconFrame::new(core.name.clone())
         .size(AppIconFrameSize::Md)
         .icon_bg(core.icon_bg.clone())
-        .icon_source(&core.icon);
-    if preview {
-        // 投稿预检图标只按图源解析，不继承或修改同一应用的已选图标/徽章。
-        frame
-    } else {
-        frame.app_id(core.id.clone())
-    }
+        .icon_source(&core.icon)
 }
 
 /// 渲染单张广场作品卡片。
@@ -322,7 +316,7 @@ pub fn render_launchpad_card(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(launchpad_icon_frame(entry, preview_disabled))
+                .child(launchpad_icon_frame(entry))
                 .child(
                     div()
                         .flex_1()
@@ -1087,15 +1081,8 @@ mod tests {
                 });
             }
             for (preview, source, expected) in [
-                (
-                    false,
-                    "",
-                    if pinned {
-                        "app-icon-fallback-maker/open-app"
-                    } else {
-                        "app-icon-image-maker/open-app"
-                    },
-                ),
+                (false, "", "app-icon-fallback-"),
+                (false, B_URL, "app-icon-image-"),
                 (
                     true,
                     "https://example.invalid/unavailable.png",
@@ -1103,15 +1090,7 @@ mod tests {
                 ),
                 (true, B_URL, "app-icon-image-"),
                 (true, "", "app-icon-fallback-"),
-                (
-                    false,
-                    "",
-                    if pinned {
-                        "app-icon-fallback-maker/open-app"
-                    } else {
-                        "app-icon-image-maker/open-app"
-                    },
-                ),
+                (false, "", "app-icon-fallback-"),
             ] {
                 card.update(&mut vcx, |card, cx| {
                     card.preview = preview;

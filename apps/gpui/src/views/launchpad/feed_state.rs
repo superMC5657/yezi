@@ -2,11 +2,10 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use yezi_core::forge::canonical_lookup_id;
 use yezi_core::launchpad::{LaunchpadEntry, LaunchpadFeedResponse, LaunchpadPulseItem};
 use yezi_core::models::AppSummary;
 
-use crate::stores::platform_filter::{match_platform_set_with_loading, PlatformCounts, PlatformId};
+use crate::stores::platform_filter::{match_platform_set, PlatformCounts, PlatformId};
 use crate::stores::selectors::select_platform_counts;
 
 use super::sort::{normalize_id, sort_launchpad_items, LaunchpadSortMode};
@@ -156,36 +155,6 @@ impl LaunchpadFeedState {
                 if let Some(ver) = &pulse.latest_version {
                     entry.summary.core.latest_version = ver.clone();
                 }
-                changed = true;
-            }
-        }
-        if changed {
-            self.invalidate_projection();
-        }
-        changed
-    }
-
-    /// 把 `lazy_backfill_platforms` 回填得到的平台写回空平台条目（键为 canonical id）；
-    /// 若 `gen != self.feed_gen` 则丢弃。返回是否有条目被修补。
-    pub fn apply_platform_backfill(
-        &mut self,
-        gen: u64,
-        patched: &HashMap<String, Vec<String>>,
-    ) -> bool {
-        if gen != self.feed_gen || patched.is_empty() {
-            return false;
-        }
-        let Some(feed) = self.feed.as_mut() else {
-            return false;
-        };
-        let mut changed = false;
-        for entry in feed.spotlight.iter_mut().chain(feed.items.iter_mut()) {
-            if !entry.summary.core.platforms.is_empty() {
-                continue;
-            }
-            let key = canonical_lookup_id(&entry.summary.core.id);
-            if let Some(platforms) = patched.get(&key) {
-                entry.summary.core.platforms = platforms.clone();
                 changed = true;
             }
         }
@@ -345,7 +314,6 @@ impl LaunchpadFeedState {
     pub fn partitioned_views(
         &self,
         selected_platforms: &BTreeSet<PlatformId>,
-        resolved_other_ids: &HashSet<String>,
         now_ms: f64,
     ) -> (
         Vec<LaunchpadEntry>,
@@ -355,7 +323,12 @@ impl LaunchpadFeedState {
     ) {
         crate::frame_trace::count("28.launchpad.partition");
         let dedup = self.deduplicated_summaries();
-        let counts = select_platform_counts(&dedup, resolved_other_ids);
+        let other = dedup
+            .iter()
+            .filter(|a| a.core.platforms.is_empty())
+            .map(|a| normalize_id(&a.core.id))
+            .collect();
+        let counts = select_platform_counts(&dedup, &other);
         let Some(feed) = self.feed.as_ref() else {
             return (Vec::new(), Vec::new(), counts, 0);
         };
@@ -363,12 +336,7 @@ impl LaunchpadFeedState {
         let sorted_items = sort_launchpad_items(&feed.items, self.sort_mode, now_ms);
 
         let filter_fn = |entry: &LaunchpadEntry| {
-            match_platform_set_with_loading(
-                Some(&entry.summary.core.id),
-                &entry.summary.core.platforms,
-                selected_platforms,
-                resolved_other_ids,
-            )
+            match_platform_set(&entry.summary.core.platforms, selected_platforms)
         };
 
         let visible_spotlight: Vec<LaunchpadEntry> = feed

@@ -5,7 +5,7 @@
 - 关联：ADR-0006（多托管源 `ForgeProvider`）、ADR-0009（独立生态清单仓库）、ADR-0010（规范应用标识）、ADR-0018（开源协议门禁）、ADR-0020（OAuth 令牌边界）、ADR-0025（动态系统代理与资产缓存收敛；本 ADR 受控扩展其镜像回退范围）、ADR-0027（单仓富卡独立缓存表）
 - 修订：§2.2 的置顶边界已调整为允许 Launchpad 顶部 `Spotlight` 赞助位接入经审核的开发者向商业赞助与广告，仍与 `catalog_apps` / 推荐算法物理隔离且保持客户端零埋点。
 - 落地计划：`.scratch/029-feature-launchpad/`、`.scratch/037-feature-launchpad-preflight-and-badges/`
-- 实现：`crates/yezi-catalog/src/launchpad/`、`crates/yezi-core/src/services/launchpad.rs`、`crates/yezi-catalog/src/github/discussions.rs`、`crates/yezi-db/src/launchpad.rs`、`crates/yezi-net/src/forge/http.rs`（共享无令牌清单传输）、`crates/yezi-catalog/src/icons/lanes.rs`（广场补图世代通道）、`crates/yezi-model/src/deeplink.rs`、`config/yezi.toml`、`src/views/LaunchpadView.tsx`、`src/views/LaunchpadView/`、`src/components/ShareBadgeModal.tsx`、`src/services/api/launchpad.ts`、`src/demo/handlers/launchpad.ts`；独立数据仓：`superMC5657/yezi-launchpad`（本地 `z:\web_workplace\yezi-launchpad`）
+- 实现：`crates/yezi-catalog/src/launchpad/`、`crates/yezi-core/src/services/launchpad.rs`、`crates/yezi-catalog/src/github/discussions.rs`、`crates/yezi-db/src/launchpad.rs`、`crates/yezi-net/src/forge/http.rs`（共享无令牌清单传输）、`crates/yezi-model/src/deeplink.rs`、`config/yezi.toml`、`src/views/LaunchpadView.tsx`、`src/views/LaunchpadView/`、`src/components/ShareBadgeModal.tsx`、`src/services/api/launchpad.ts`、`src/demo/handlers/launchpad.ts`；独立数据仓：`superMC5657/yezi-launchpad`（本地 `z:\web_workplace\yezi-launchpad`）
 
 ## 1. 背景
 
@@ -19,6 +19,7 @@
 - 客户端只在进入「广场」视图或收到 `yezi://launchpad/...` 深链时拉取清单，启动阶段不预取。
 - 清单落在独立快照表 `launchpad_feed_cache`（单条 ≤ 512 KiB、最多 3 行、14 天离线窗口），实时讨论计数、本人顶帖态与源仓统计落在 `launchpad_discussion_cache`（最多 500 行、14 天离线窗口，两者均随 `prune_bounded_caches` 清扫，登出清除 `viewer_has_upvoted`）与 `api_etag_cache`；永不写入 `catalog_apps` / `custom_apps`。精选、最新入库、分类、趋势与本地目录搜索都不读广场数据。
 - 未收录条目按 ADR-0027 非破坏写入 `repo_card_cache`（已收录跳过、`data:` 图标剥空），点击后复用 `AppDetailModal` + `ForgeProvider` 拉取 Release 与 README，安装仍走 SHA-256 校验与镜像通道。已转正进入目录的条目经 `CatalogService::stamp_summary` 透出收录态；未收录卡片提供「移入收录」衔接转正流程。
+- 卡片的平台和图标只取自清单，缺失时客户端不向 GitHub 补查。图标按清单 URL 读取，不继承其他页面的仓库图标，缺省时展示首字母。空平台归入其他。登录后的讨论脉冲仍会更新星数、Fork 数和最新版本。
 - 上游不可达、返回 429/5xx 或畸形数据时只降级广场视图：回退快照并置 `is_stale`，无快照时页内重试。
 
 ### 2.2 D1 与置顶赞助的边界

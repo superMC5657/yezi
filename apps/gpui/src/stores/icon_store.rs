@@ -1,6 +1,6 @@
 //! 原生无 base64 图标与远端图片磁盘缓存管线（ADR-0015 & ADR-0025）。
 //!
-//! - [`IconStore`]：维护 `id_lower -> IconEntry` 优先级记忆、四路 [`IconLane`] 世代门控，
+//! - [`IconStore`]：维护 `id_lower -> IconEntry` 优先级记忆、三路 [`IconLane`] 世代门控，
 //!   并以本地 `PathBuf` 直连 GPUI 图像解码器；远端图标通过防重队列调用 `yezi-core`
 //!   `icons().get_or_fetch_icon` 落盘后再通知视图重绘。
 //! - [`AssetImageCache`]：面向 `CachedAvatar` 与 Markdown/讨论插图的内存 LRU 缓存，
@@ -89,14 +89,13 @@ pub struct IconEntry {
 }
 
 const CANDIDATE_RANKS: [usize; 5] = [1, 2, 3, 4, 0];
-const WITHOUT_LANE: usize = 4;
+const WITHOUT_LANE: usize = 3;
 
 fn lane_slot(lane: IconLane) -> usize {
     match lane {
         IconLane::Search => 0,
         IconLane::Trend => 1,
         IconLane::Starred => 2,
-        IconLane::Launchpad => 3,
     }
 }
 
@@ -106,8 +105,8 @@ fn lane_slot(lane: IconLane) -> usize {
 struct IconChoices {
     standby: [Option<PathBuf>; 5],
     manual: bool,
-    pending: [[Option<PendingIcon>; 5]; 5],
-    core_retry_gen: [Option<u64>; 4],
+    pending: [[Option<PendingIcon>; WITHOUT_LANE + 1]; 5],
+    core_retry_gen: [Option<u64>; WITHOUT_LANE],
 }
 
 struct PendingIcon {
@@ -258,7 +257,6 @@ pub enum AdmitRejectReason {
     StaleBoard,
     StaleTrendGen,
     StaleStarredGen,
-    StaleLaunchpadGen,
     LevelStale,
     NonLocalOrNonRemoteDropped,
 }
@@ -367,7 +365,6 @@ pub struct IconStore {
     trend_gate: KeyedGateSlot,
     starred_gate: GenGateSlot,
     awaiting_starred_session: bool,
-    launchpad_gate: GenGateSlot,
 }
 
 impl Default for IconStore {
@@ -398,7 +395,6 @@ impl IconStore {
             trend_gate: KeyedGateSlot::default(),
             starred_gate: GenGateSlot::default(),
             awaiting_starred_session: false,
-            launchpad_gate: GenGateSlot::default(),
         }
     }
 
@@ -534,16 +530,6 @@ impl IconStore {
         self.starred_gate.advance_watermark();
     }
 
-    /// 设置 Launchpad 通道活跃世代。
-    pub fn set_launchpad_gate(&mut self, gen: Option<u64>) {
-        self.launchpad_gate.set_active(gen);
-    }
-
-    /// Launchpad 刷新时推进世代水位。
-    pub fn advance_launchpad_gate(&mut self) {
-        self.launchpad_gate.advance_watermark();
-    }
-
     fn check_and_record_gate(
         &mut self,
         ctx: Option<&IconFetchCtx>,
@@ -617,13 +603,6 @@ impl IconStore {
                 let expected_gen = gate_override.and_then(|g| g.expected_gen);
                 if self.awaiting_starred_session || !self.starred_gate.check(*gen, expected_gen) {
                     return Err(AdmitRejectReason::StaleStarredGen);
-                }
-                Ok(())
-            }
-            IconFetchCtx::Launchpad { gen } => {
-                let expected_gen = gate_override.and_then(|g| g.expected_gen);
-                if !self.launchpad_gate.check(*gen, expected_gen) {
-                    return Err(AdmitRejectReason::StaleLaunchpadGen);
                 }
                 Ok(())
             }
@@ -754,7 +733,7 @@ impl IconStore {
         }
     }
 
-    /// 统一图标准入入口：执行四路世代门控、L1–L5 优先级单调检查与 `force` 手动轮换覆盖，
+    /// 统一图标准入入口：执行三路世代门控、L1–L5 优先级单调检查与 `force` 手动轮换覆盖，
     /// 并对仅含远端 URL 的条目通过防重队列调用 `yezi-core` 落盘。
     pub fn admit_icon_hit(
         &mut self,
@@ -2544,7 +2523,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn icon_store_enforces_four_lane_generation_gating(cx: &mut TestAppContext) {
+    fn icon_store_enforces_lane_generation_gating(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let img_path = dir.path().join("icon.png");
         fs::write(&img_path, b"png").unwrap();
@@ -2655,32 +2634,6 @@ mod tests {
             )
         });
         assert!(ok_starred.accepted);
-
-        // 4. Launchpad lane
-        store.update(cx, |s, _| {
-            s.set_launchpad_gate(Some(4));
-        });
-        let stale_lp = store.update(cx, |s, cx| {
-            s.admit_icon_hit(
-                AdmitIconHitArgs::local("g/h", img_path.clone())
-                    .context(IconFetchCtx::Launchpad { gen: 3 }),
-                cx,
-            )
-        });
-        assert!(!stale_lp.accepted);
-        assert_eq!(
-            stale_lp.reject_reason,
-            Some(AdmitRejectReason::StaleLaunchpadGen)
-        );
-
-        let ok_lp = store.update(cx, |s, cx| {
-            s.admit_icon_hit(
-                AdmitIconHitArgs::local("g/h", img_path.clone())
-                    .context(IconFetchCtx::Launchpad { gen: 4 }),
-                cx,
-            )
-        });
-        assert!(ok_lp.accepted);
     }
 
     #[gpui::test]

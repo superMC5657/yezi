@@ -381,7 +381,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
       ariaLabelledBy={titleId}
     >
       <header className="modal-header modal-header-hero launchpad-dm-header">
-        <AppIconFrame size="lg" icon={app.icon} name={app.name} appId={app.id} />
+        <AppIconFrame size="lg" icon={app.icon} name={app.name} />
         <div className="launchpad-dm-heading">
           <div className="launchpad-dm-title">
             <h3 id={titleId} className="modal-hero-title">{app.name}</h3>

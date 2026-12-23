@@ -639,10 +639,6 @@ fn icon_lane_maps_ctx_to_lane_and_expected_gen() {
         IconLane::of(&IconFetchCtx::Starred { gen: 5 }),
         (IconLane::Starred, 5)
     );
-    assert_eq!(
-        IconLane::of(&IconFetchCtx::Launchpad { gen: 9 }),
-        (IconLane::Launchpad, 9)
-    );
 }
 
 #[test]

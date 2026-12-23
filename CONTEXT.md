@@ -44,7 +44,7 @@
 | **流式更新检查** | `Streaming Update Check` | 「我的应用」并发流式检查更新，实时发射 `yezi://update-check-progress` 驱动进度条；检查期间保留上一份更新快照并在完成后整体替换。 | 批量更新、后台检测 |
 | **统一配置中枢** | `Unified Project Config` | 仓库内置 `config/yezi.toml` 作为超参、外部地址与日志配额的单一配置源 (SSOT)，前后端共享解析并经 `get_runtime_config` 同步运行期值；由 `[compile_locks].locked` 声明式控制编译期锁定段/路径（本段自身恒锁），其余参数支持外部 `yezi.toml` 校验覆写（ADR-0034）。 | 配置文件、硬编码常量 |
 | **规范应用标识** | `Canonical App Id` | 全系统唯一应用标识，统一为小写 `owner/repo`（GitHub）、`forge:owner/repo` 或 `forge:host/owner/repo`；所有入站标识均须经 `canonical_app_id()` 归一化。详见 ADR-0010。 | 随机 UUID、应用别名 ID |
-| **统一图标获取** | `IconFetch` | 后端流式图标补探核心（`crates/yezi-catalog/src/icons/fetch.rs`），供搜索、趋势、Star 列表与广场共用；只做探测与调度、不触 DB，命中经 `CoreEvent::IconReady` 广播（Tauri 壳桥接为 `yezi://icon-ready`）并由前端统一收口。 | 图标管道、补图核心 |
+| **统一图标获取** | `IconFetch` | 后端流式图标补探核心（`crates/yezi-catalog/src/icons/fetch.rs`），供搜索、趋势与 Star 列表共用；只做探测与调度、不触 DB，命中经 `CoreEvent::IconReady` 广播（Tauri 壳桥接为 `yezi://icon-ready`）并由前端统一收口。 | 图标管道、补图核心 |
 | **搜索列表缓存** | `Search List Cache` | 在线搜索与 Star 列表的分页有序 id 索引（前端内存 + 在线搜索 SQLite `search_list_cache`），与卡片数据分离存储、按 id 共享水合；登出时清除私有快照。见 ADR-0027。 | 搜索缓存、结果缓存 |
 | **单仓富卡派生缓存** | `Repo Enrich Cache` | 趋势、在线搜索、Star 列表、广场与应用详情共享的未收录应用轻量富卡池（SQLite `repo_card_cache` + 前端内存镜像 `apps/tauri/src/services/repoEnrichCache.ts`），与 `catalog_apps` / `custom_apps` 物理隔离；统一存储三态平台与非 `data:` 图标，供列表批量水合。见 ADR-0027。 | 平台缓存、富卡缓存 |
 | **Star 列表快照缓存** | `Starred Feed Cache` | 星标页「Star 同步」的 SQLite 瘦索引快照（`starred_feed_cache`），按页有序保存 id 并配合 `repo_card_cache` 批量水合；`@me:` 私有快照随登出清除。见 ADR-0027。 | Star 缓存、收藏快照 |
@@ -117,6 +117,6 @@
    - 趋势抓榜由 Rust 后端 `get_trend_board`（`crates/yezi-catalog/src/trends/`）统一执行抓源、解析、429 单次重试、排序与 SQLite `trend_board_cache` 读写（doforce 走直连优先、失败经系统代理回退并截断响应体积；前端只保留轻量 L1 内存缓存），卡片数据由 `repo_card_cache` 水合，缺失仓由有限批量 enrich 与后台流式 `IconFetch` 补齐（ADR-0014、ADR-0025、ADR-0027）。
    - 精选页展示后端一次组装的推荐货架（`get_featured_page`，ADR-0023）与最近浏览区块。
 10. **D10 统一图标与列表富卡管道 (Unified Icon & Rich-Card Pipeline)**:
-    - 后端统一图标补探核心 `fetch_icons_stream` 服务于搜索、趋势、Star 列表与广场，四路通道（搜索 / 趋势 / Star 列表 / 广场）由 `crates/yezi-catalog/src/icons/lanes.rs` 的 `IconLane` 持有独立世代计数器互不干扰，命中落库与发射前各做一次世代检查，经 `CoreEvent::IconReady` 广播（Tauri 壳桥接为 `yezi://icon-ready`，level 1–5 与 `via: live | m2` 正交，详见 ADR-0015）。
+    - 后端统一图标补探核心 `fetch_icons_stream` 服务于搜索、趋势与 Star 列表，三路通道由 `crates/yezi-catalog/src/icons/lanes.rs` 的 `IconLane` 持有独立世代计数器互不干扰，命中落库与发射前各做一次世代检查，经 `CoreEvent::IconReady` 广播（Tauri 壳桥接为 `yezi://icon-ready`，level 1–5 与 `via: live | m2` 正交，详见 ADR-0015）。
     - 前端图标写入收口于 `apps/tauri/src/services/iconStore.ts`（`useAppSubscriptions` 单一订阅 `yezi://icon-ready` 后按通道门控并扇出列表与镜像）；真实 Tauri 运行时下未缓存图标、头像与正文/讨论插图均仅经后端落盘缓存后以 `data:` 渲染，失败直接回退首字母徽章或透明占位，不回落 WebView 直连（ADR-0025）。
-    - `Search List Cache` 与 `Repo Enrich Cache` 协同维护有序分页 id 索引与共享富卡池（`data:` 图标进 M1 缓冲，持久化层只存远端 URL 并在读出时叠加确认图标；详情落定经 `upsertRepoCardFromDetail` 单点合入并向订阅方扇出）；详情页走全层级（L1–L4）图标探测。
+    - `Search List Cache` 与 `Repo Enrich Cache` 协同维护有序分页 id 索引与共享富卡池（`data:` 图标进 M1 缓冲，持久化层只存远端 URL 并在读出时叠加确认图标；详情落定经 `upsertRepoCardFromDetail` 单点合入并向订阅方扇出）；详情页走全层级（L1–L4）图标探测；广场只用清单给出的平台与图标，不补查（ADR-0029）。

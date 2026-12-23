@@ -52,8 +52,7 @@ pub use image_sniff::{
 #[cfg(test)]
 pub(crate) use lanes::record_stream_hit_with;
 pub use lanes::{
-    spawn_icon_fetch_lane, spawn_launchpad_icon_stream, spawn_starred_icon_stream, IconEventSink,
-    IconLane, LaneGenerations,
+    spawn_icon_fetch_lane, spawn_starred_icon_stream, IconEventSink, IconLane, LaneGenerations,
 };
 pub(crate) use probe::{
     probe_repo_logo, remember_repo_default_branch, verify_custom_icon_d8, ProbedIcon,

@@ -176,7 +176,7 @@ export const LaunchpadCard = React.memo(function LaunchpadCard({
       }}
     >
       <div className="app-card-header">
-        <AppIconFrame size="md" icon={app.icon} name={app.name} appId={app.id} />
+        <AppIconFrame size="md" icon={app.icon} name={app.name} />
         <div className="app-meta">
           <div className="app-title">
             <span className="app-name">{app.name}</span>

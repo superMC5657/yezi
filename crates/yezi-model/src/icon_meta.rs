@@ -9,7 +9,6 @@ pub enum IconFetchCtx {
     Search { search_id: String, gen: u64 },
     Trend { board: String, gen: u64 },
     Starred { gen: u64 },
-    Launchpad { gen: u64 },
 }
 
 /// 图标就绪事件载荷（`CoreEvent::IconReady`）。

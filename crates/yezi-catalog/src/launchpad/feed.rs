@@ -16,13 +16,6 @@ pub(crate) struct LaunchpadManifestLoad {
     pub is_stale: bool,
 }
 
-/// 一次广场清单读取的产物：响应体与仍缺图标、需后台补图的 GitHub 条目。
-#[derive(Clone)]
-pub struct LaunchpadFeed {
-    pub response: LaunchpadFeedResponse,
-    pub missing_icons: Vec<crate::icons::RepoCoord>,
-}
-
 pub(super) fn with_db<T>(
     db: &Mutex<Database>,
     f: impl FnOnce(&Database) -> T,
@@ -161,15 +154,14 @@ pub(crate) async fn load_launchpad_manifest(
     })
 }
 
-/// 本地水合清单条目（DB 阶段，持锁）：合并较新的讨论脉冲、写未收录富卡、盖章与 Star 状态，
-/// 并为空图标条目规划确认图标延迟任务（与入参对齐，磁盘读取留待锁外）。
-pub(crate) fn hydrate_entries_deferred(
+/// 仅叠加讨论、收录与 Star 状态，图标和平台保留清单原值。
+pub(crate) fn hydrate_entries(
     db: &Database,
     catalog: &crate::github::CatalogService,
     entries: &mut [LaunchpadEntry],
     logged_in: bool,
     manifest_generated_secs: i64,
-) -> Vec<crate::icons::DeferredIcon> {
+) {
     let disc_keys: Vec<(String, u64)> = entries
         .iter()
         .filter_map(|e| {
@@ -232,49 +224,13 @@ pub(crate) fn hydrate_entries_deferred(
         entry.viewer_has_starred =
             logged_in && is_github && db.is_starred(&core.owner, &core.repo).unwrap_or(false);
     }
-    crate::repositories::card_hydrator::plan_blank_icons(
-        db,
-        entries.iter().map(|e| &e.summary.core),
-    )
 }
 
-/// 叠加确认图标后仍缺图标的 GitHub 条目（交由后台补图）。
-fn missing_icon_coords(entries: &[LaunchpadEntry]) -> Vec<crate::icons::RepoCoord> {
-    entries
-        .iter()
-        .map(|e| &e.summary.core)
-        .filter(|c| c.icon.trim().is_empty() && c.forge.as_deref().unwrap_or("github") == "github")
-        .map(|c| crate::icons::RepoCoord {
-            id: c.id.clone(),
-            owner: c.owner.clone(),
-            repo: c.repo.clone(),
-        })
-        .collect()
-}
-
-/// 同步水合（图标磁盘阶段就地执行，测试入口）：返回仍缺图标的 GitHub 项。
-#[cfg(test)]
-pub(crate) fn hydrate_entries(
-    db: &Database,
-    catalog: &crate::github::CatalogService,
-    entries: &mut [LaunchpadEntry],
-    logged_in: bool,
-    manifest_generated_secs: i64,
-) -> Vec<crate::icons::RepoCoord> {
-    let jobs = hydrate_entries_deferred(db, catalog, entries, logged_in, manifest_generated_secs);
-    crate::repositories::card_hydrator::overlay_planned_icons_inline(
-        db,
-        &jobs,
-        entries.iter_mut().map(|e| &mut e.summary.core),
-    );
-    missing_icon_coords(entries)
-}
-
-/// 读取广场：装载清单、置顶分流、本地水合并在锁外叠加确认图标。
+/// 读取广场清单并合并互动状态。
 pub async fn load_feed(
     state: &dyn CatalogHost,
     force_refresh: bool,
-) -> Result<LaunchpadFeed, String> {
+) -> Result<LaunchpadFeedResponse, String> {
     let cfg = &crate::config::get_project_config().launchpad;
     let url = cfg.default_source_url.trim().to_string();
     // 仅当启用了非 direct 加速镜像时，首跳可重试失败才经镜像回退一次。
@@ -295,7 +251,7 @@ pub async fn load_feed(
     let table = state
         .signals()
         .request_flights()
-        .get::<FeedFlight, _, Result<LaunchpadFeed, String>>();
+        .get::<FeedFlight, _, Result<LaunchpadFeedResponse, String>>();
     auth.scope(state.signals(), async {
         let result = table
             .run(key, || {
@@ -314,7 +270,7 @@ async fn load_feed_once(
     url: &str,
     mirror_prefix: Option<&str>,
     auth: &crate::RequestCredential,
-) -> Result<LaunchpadFeed, String> {
+) -> Result<LaunchpadFeedResponse, String> {
     let cfg = &crate::config::get_project_config().launchpad;
     let load = load_launchpad_manifest(
         state.db_handle(),
@@ -334,31 +290,13 @@ async fn load_feed_once(
     let (mut spotlight, mut items) =
         partition_spotlight_and_recent(&load.manifest, crate::now_secs());
     let logged_in = auth.token().is_some();
-    let jobs: Vec<_> = {
+    {
         let db = state.db()?;
         auth.check(state, &db)?;
-        let mut jobs =
-            hydrate_entries_deferred(&db, state.catalog(), &mut spotlight, logged_in, manifest_ts);
-        jobs.extend(hydrate_entries_deferred(
-            &db,
-            state.catalog(),
-            &mut items,
-            logged_in,
-            manifest_ts,
-        ));
-        jobs
-    };
-    crate::repositories::card_hydrator::overlay_planned_icons(
-        state,
-        jobs,
-        spotlight
-            .iter_mut()
-            .chain(items.iter_mut())
-            .map(|e| &mut e.summary.core),
-    )
-    .await;
-    let mut missing_icons = missing_icon_coords(&spotlight);
-    missing_icons.extend(missing_icon_coords(&items));
+        for entries in [&mut spotlight, &mut items] {
+            hydrate_entries(&db, state.catalog(), entries, logged_in, manifest_ts);
+        }
+    }
 
     let discussions_repo = load
         .manifest
@@ -368,17 +306,14 @@ async fn load_feed_once(
         .filter(|s| !s.is_empty())
         .unwrap_or(cfg.discussions_repo.as_str())
         .to_string();
-    Ok(LaunchpadFeed {
-        response: LaunchpadFeedResponse {
-            spotlight,
-            items,
-            discussions_repo,
-            submit_issue_url: cfg.submit_issue_url.clone(),
-            submit_web_url: cfg.submit_web_url.clone(),
-            generated_at: load.manifest.generated_at.clone(),
-            cached_at: load.cached_at,
-            is_stale: load.is_stale,
-        },
-        missing_icons,
+    Ok(LaunchpadFeedResponse {
+        spotlight,
+        items,
+        discussions_repo,
+        submit_issue_url: cfg.submit_issue_url.clone(),
+        submit_web_url: cfg.submit_web_url.clone(),
+        generated_at: load.manifest.generated_at.clone(),
+        cached_at: load.cached_at,
+        is_stale: load.is_stale,
     })
 }

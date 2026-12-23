@@ -207,6 +207,23 @@ fn hydration_never_touches_catalog_tables_and_stamps_cataloged_items() {
     let manifest =
         crate::launchpad::sanitize_manifest(crate::launchpad::parse_manifest(MANIFEST).unwrap());
     let (_, mut items) = crate::launchpad::partition_spotlight_and_recent(&manifest, 0);
+    let mut cycle = crate::db::AppIconCycle::new("acme/hyper-term", "acme", "hyper-term");
+    crate::icons::merge_detail_icon(
+        &mut cycle,
+        2,
+        "https://example.test/from-search.png",
+        false,
+        crate::now_secs(),
+    );
+    db.upsert_icon_cycle(&cycle).unwrap();
+    let core = &mut items
+        .iter_mut()
+        .find(|item| item.summary.core.id == "acme/hyper-term")
+        .unwrap()
+        .summary
+        .core;
+    core.icon.clear();
+    core.platforms.clear();
     hydrate_entries(&db, &catalog, &mut items, false, 0);
 
     assert_eq!(count(&db, "catalog_apps"), catalog_rows);
@@ -223,6 +240,7 @@ fn hydration_never_touches_catalog_tables_and_stamps_cataloged_items() {
         .find(|e| e.summary.core.id == "acme/hyper-term")
         .unwrap();
     assert_ne!(ht.summary.core.is_cataloged, Some(true));
+    assert!(ht.summary.core.icon.is_empty() && ht.summary.core.platforms.is_empty());
     let card = db.get_repo_card("acme/hyper-term").unwrap().unwrap();
     assert!(!card.summary.core.icon.starts_with("data:"));
 }
@@ -235,13 +253,12 @@ fn hydration_overlays_local_star_state_only_when_logged_in() {
     let manifest = crate::launchpad::parse_manifest(MANIFEST).unwrap();
     let (_, mut items) = crate::launchpad::partition_spotlight_and_recent(&manifest, 0);
     let mut anon = items.clone();
-    let missing = hydrate_entries(&db, &catalog, &mut items, true, 0);
+    hydrate_entries(&db, &catalog, &mut items, true, 0);
     let ht = items
         .iter()
         .find(|e| e.summary.core.id == "acme/hyper-term")
         .unwrap();
     assert!(ht.viewer_has_starred);
-    assert!(missing.iter().any(|c| c.id == "acme/hyper-term"));
 
     hydrate_entries(&db, &catalog, &mut anon, false, 0);
     assert!(anon.iter().all(|e| !e.viewer_has_starred));

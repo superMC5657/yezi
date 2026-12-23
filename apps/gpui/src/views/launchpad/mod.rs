@@ -5,7 +5,7 @@ pub mod launchpad_card;
 pub mod sort;
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -15,7 +15,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{Disableable as _, Icon};
-use yezi_core::icons::IconLane;
 use yezi_core::launchpad::{LaunchpadEntry, LaunchpadFeedResponse};
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
@@ -31,7 +30,6 @@ use crate::stores::navigation::{OpenModal, ViewFocus, ViewType};
 use crate::stores::platform_filter::{PlatformCounts, PlatformId};
 use crate::stores::AppEvent;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
-use crate::views::trends::queue_summary_icons;
 use crate::views::view_shell::ViewShell;
 use crate::views::viewport::Viewport;
 
@@ -138,7 +136,6 @@ struct FeedProjectionKey {
     content_revision: u64,
     sort: LaunchpadSortMode,
     selected: BTreeSet<PlatformId>,
-    resolved: HashSet<String>,
 }
 
 /// 广场视图组件。
@@ -160,22 +157,13 @@ pub struct LaunchpadView {
     /// 深链高亮卡片顶部的窗口坐标（由卡片前置零高 `canvas` 在 prepaint 写入），供主内容区锚点滚动。
     focus_anchor_top: Rc<Cell<Option<Pixels>>>,
     last_reported_counts: Option<PlatformCounts>,
-    /// 上一次观测到的路由活跃态，用于离页时推进图标水位并清空侧栏计数槽。
+    /// 上一次观测到的路由活跃态，用于离页时取消在途读取并清空侧栏计数槽。
     was_active: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl LaunchpadView {
     pub fn new(app_store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
-        let store_for_release = app_store.clone();
-        cx.on_release(move |_, cx| {
-            if let Some(icon_store) = store_for_release.read(cx).icon_store() {
-                icon_store.update(cx, |s, _| {
-                    s.advance_launchpad_gate();
-                });
-            }
-        })
-        .detach();
         let store_sub = cx.observe(&app_store, |this, _, cx| {
             this.sync_route(cx);
             if this.was_active {
@@ -236,14 +224,13 @@ impl LaunchpadView {
         }
     }
 
-    /// 离页时推进广场图标水位（丢弃在途补图）并清空侧栏计数槽；在 store 观察回调中执行，
+    /// 离页时取消在途读取并清空侧栏计数槽；在 store 观察回调中执行，
     /// 不依赖本视图离屏后不再触发的 `render`。
     fn sync_route(&mut self, cx: &mut Context<Self>) {
         let active = self.app_store.read(cx).current_view() == ViewType::Launchpad;
         if self.was_active && !active {
             self.cancel_reads();
             self.last_reported_counts = None;
-            self.advance_icon_gate(cx);
         } else if let (true, false, Some(force_refresh)) =
             (active, self.was_active, self.pending_pulse_force)
         {
@@ -262,33 +249,6 @@ impl LaunchpadView {
         cx.notify();
     }
 
-    /// 新一轮加载：推进水位丢弃上一轮在途补图，并在 core 分配 `IconLane::Launchpad` 世代前放开期望世代。
-    fn begin_icon_gate(&self, cx: &mut Context<Self>) {
-        if let Some(icon_store) = self.app_store.read(cx).icon_store() {
-            icon_store.update(cx, |s, _| {
-                s.advance_launchpad_gate();
-                s.set_launchpad_gate(None);
-            });
-        }
-    }
-
-    /// 绑定 core `get_launchpad_feed` 实际推进的 `IconLane::Launchpad` 世代。
-    fn pin_icon_gate(&self, lane_gen: u64, cx: &mut Context<Self>) {
-        if let Some(icon_store) = self.app_store.read(cx).icon_store() {
-            icon_store.update(cx, |s, _| {
-                s.set_launchpad_gate(Some(lane_gen));
-            });
-        }
-    }
-
-    fn advance_icon_gate(&self, cx: &mut App) {
-        if let Some(icon_store) = self.app_store.read(cx).icon_store() {
-            icon_store.update(cx, |s, _| {
-                s.advance_launchpad_gate();
-            });
-        }
-    }
-
     fn cancel_reads(&mut self) {
         self.feed_read.cancel();
         self.pulse_read.cancel();
@@ -305,7 +265,6 @@ impl LaunchpadView {
         self.pending_pulse_force = None;
         self.initial_load_started = true;
         let gen = self.state.begin_load(force_refresh);
-        self.begin_icon_gate(cx);
         cx.notify();
 
         let Some(core) = YeziGlobal::try_global(cx).map(|g| std::sync::Arc::clone(&g.core)) else {
@@ -315,11 +274,8 @@ impl LaunchpadView {
         };
         let task = spawn_core(
             cx,
-            async move {
-                let res = core.launchpad().get_launchpad_feed(force_refresh).await;
-                (res, core.icons().lane_generation(IconLane::Launchpad))
-            },
-            move |this, (res, lane_gen), cx| {
+            async move { core.launchpad().get_launchpad_feed(force_refresh).await },
+            move |this, res, cx| {
                 if gen != this.state.feed_gen
                     || this.app_store.read(cx).current_view() != ViewType::Launchpad
                 {
@@ -327,10 +283,8 @@ impl LaunchpadView {
                 }
                 match res {
                     Ok(feed) => {
-                        this.pin_icon_gate(lane_gen, cx);
                         this.state.apply_feed_response(gen, feed);
                         this.consume_focus_id_if_ready(cx);
-                        this.preheat_and_backfill(cx);
                         this.refresh_projection(cx);
                         this.sync_discussions_pulse(gen, force_refresh, cx);
                     }
@@ -399,31 +353,6 @@ impl LaunchpadView {
             self.refresh_projection(cx);
             cx.notify();
         }
-    }
-
-    fn preheat_and_backfill(&self, cx: &mut Context<Self>) {
-        let dedup = self.state.deduplicated_summaries();
-        if dedup.is_empty() {
-            return;
-        }
-        // ADR-0029：绝不写入 full_catalog_apps / 亲和力，仅用于本页平台标签懒补齐与图标下载；
-        // 回填结果写回本页 Feed 副本。
-        let weak_view = cx.entity().downgrade();
-        let gen = self.state.feed_gen;
-        self.app_store.update(cx, |s, cx| {
-            s.lazy_backfill_platforms_then(&dedup, false, cx, move |_, outcome, cx| {
-                let patched = outcome.patched.clone();
-                cx.defer(move |cx| {
-                    let _ = weak_view.update(cx, |view, cx| {
-                        if view.state.apply_platform_backfill(gen, &patched) {
-                            view.refresh_projection(cx);
-                            cx.notify();
-                        }
-                    });
-                });
-            });
-        });
-        queue_summary_icons(&self.app_store, &dedup, cx);
     }
 
     fn consume_focus_id_if_ready(&mut self, cx: &mut Context<Self>) {
@@ -660,27 +589,23 @@ impl LaunchpadView {
             return;
         }
         let selected = &store.platform_filter.selected_platforms;
-        let resolved = &store.platform_filter.resolved_other_ids;
         if self.projection_key.as_ref().is_some_and(|key| {
             key.feed_gen == self.state.feed_gen
                 && key.content_revision == self.state.content_revision
                 && key.sort == self.state.sort_mode
                 && &key.selected == selected
-                && &key.resolved == resolved
                 && self.last_reported_counts.is_some()
         }) {
             return;
         }
         // Sample the recommendation clock when this projection changes, not on every paint.
         let (spotlight, recent, counts, unfiltered) =
-            self.state
-                .partitioned_views(selected, resolved, current_epoch_ms());
+            self.state.partitioned_views(selected, current_epoch_ms());
         self.projection_key = Some(FeedProjectionKey {
             feed_gen: self.state.feed_gen,
             content_revision: self.state.content_revision,
             sort: self.state.sort_mode,
             selected: selected.clone(),
-            resolved: resolved.clone(),
         });
         self.projection = Rc::new(FeedProjection {
             spotlight,
@@ -1616,6 +1541,11 @@ pub(crate) mod tests {
                     });
                     vcx.run_until_parked();
                 }
+                let selector = if route == 1 {
+                    "app-icon-fallback-"
+                } else {
+                    selector
+                };
                 assert!(
                     vcx.debug_bounds(selector).is_some(),
                     "{selector} missing on route {route}"
@@ -1721,7 +1651,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn feed_state_keeps_pulse_node_id_backfills_platforms_and_drops_stale_gen() {
+    fn feed_state_keeps_pulse_node_id_and_drops_stale_gen() {
         use yezi_core::launchpad::LaunchpadPulseItem;
         let mut state = LaunchpadFeedState::default();
         let stale_gen = state.begin_load(false);
@@ -1759,15 +1689,10 @@ pub(crate) mod tests {
         let entry = &state.feed.as_ref().unwrap().items[0];
         assert_eq!(entry.discussion_node_id.as_deref(), Some("D_node"));
         assert_eq!(entry.discussion_upvotes, 9);
-
-        let mut patched = std::collections::HashMap::new();
-        patched.insert("alice/tool-one".to_string(), vec!["windows".to_string()]);
-        assert!(!state.apply_platform_backfill(stale_gen, &patched));
-        assert!(state.apply_platform_backfill(gen, &patched));
-        assert_eq!(
-            state.feed.as_ref().unwrap().items[0].summary.core.platforms,
-            vec!["windows".to_string()]
-        );
+        let (_, rows, counts, _) =
+            state.partitioned_views(&BTreeSet::from([PlatformId::Windows]), 0.);
+        assert!(rows.is_empty());
+        assert_eq!(counts.get(PlatformId::Other), 1);
     }
 
     #[gpui::test]

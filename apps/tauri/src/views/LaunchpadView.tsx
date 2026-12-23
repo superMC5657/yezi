@@ -16,8 +16,7 @@ import { LaunchpadCard } from './LaunchpadView/LaunchpadCard';
 import { lazyNamed } from '../lib/lazyNamed';
 import { sortLaunchpadItems } from './LaunchpadView/sortLaunchpad';
 import {
-  matchPlatformSetWithLoading,
-  isPlatformLoading,
+  matchPlatformSet,
   PLATFORM_IDS,
   type PlatformId,
 } from '../lib/platformFilter';
@@ -28,7 +27,6 @@ import {
   selectPlatformCounts,
 } from '../app/selectors';
 import { useMoveInToDraft } from '../app/hooks/useMoveInToDraft';
-import { queueAssembledRowIcons } from '../services/iconStore';
 import { normalizeId } from '../services/normalizeId';
 import type { LaunchpadEntry, LaunchpadSortMode } from '../types';
 import { hasDiscussion, useLaunchpadFeed } from './LaunchpadView/useLaunchpadFeed';
@@ -54,12 +52,11 @@ const LaunchpadDiscussionModal = lazyNamed(
 /** 未提供全局平台选择时视为全选。 */
 const ALL_PLATFORMS: ReadonlySet<string> = new Set<string>(PLATFORM_IDS);
 
-const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'customIds', 'platformResolvedOtherIds', 'selectedPlatforms', 'oauthUser');
+const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'customIds', 'selectedPlatforms', 'oauthUser');
 
 export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
   const {
     selectedPlatforms = ALL_PLATFORMS,
-    platformResolvedOtherIds = EMPTY_IDS,
     installedIds = EMPTY_IDS,
     installingIds,
     managedIds = null,
@@ -96,11 +93,12 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
     [allEntries, discussionAppId],
   );
 
-  useEffect(() => {
-    queueAssembledRowIcons(allEntries.map((e) => e.summary));
-  }, [allEntries]);
-
   // 侧栏平台芯片：广场全量条目分布（不随平台勾选变化），离开视图恢复全库分布。
+  // 清单缺省的平台已经落定为 Other，不依赖其他列表的网络回填状态。
+  const platformResolvedOtherIds = useMemo(
+    () => new Set(allEntries.filter(e => !e.summary.platforms.length).map(e => e.summary.id.toLowerCase())),
+    [allEntries],
+  );
   const platformCounts = useMemo(
     () => (feed ? selectPlatformCounts(allEntries.map((e) => e.summary), platformResolvedOtherIds) : null),
     [feed, allEntries, platformResolvedOtherIds],
@@ -109,8 +107,8 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
 
   const matches = useCallback(
     (e: LaunchpadEntry) =>
-      matchPlatformSetWithLoading(e.summary, selectedPlatforms as ReadonlySet<string>, platformResolvedOtherIds),
-    [selectedPlatforms, platformResolvedOtherIds],
+      matchPlatformSet(e.summary, selectedPlatforms as ReadonlySet<string>),
+    [selectedPlatforms],
   );
   const visibleSpotlight = useMemo(() => (feed ? feed.spotlight.filter(matches) : []), [feed, matches]);
   const visibleRecent = useMemo(
@@ -193,7 +191,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
         entry={entry}
         variant={variant}
         highlighted={highlightId === key}
-        platformLoading={isPlatformLoading(entry.summary, platformResolvedOtherIds)}
+        platformLoading={false}
         isInstalled={selectIsInstalled(id, installedIds)}
         isManaged={selectManagedState(id, managedIds)}
         isInstalling={installingIds?.has(normalizeId(id)) ?? false}

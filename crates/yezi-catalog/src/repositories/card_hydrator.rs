@@ -91,33 +91,6 @@ pub async fn recently_viewed(
     Ok(rows)
 }
 
-/// 空图标行的确认图标规划（DB 阶段，持锁；与入参对齐，非空图标行不解析）。
-pub(crate) fn plan_blank_icons<'a>(
-    db: &crate::db::Database,
-    cores: impl IntoIterator<Item = &'a AppCore>,
-) -> Vec<DeferredIcon> {
-    let pendings: Vec<PendingIcon> = cores
-        .into_iter()
-        .map(|c| {
-            if c.icon.trim().is_empty() {
-                PendingIcon::confirmed(&c.id, &c.owner, &c.repo)
-            } else {
-                PendingIcon::none()
-            }
-        })
-        .collect();
-    crate::icons::plan_pending_icons(db, &pendings)
-}
-
-/// 锁外解析已规划的确认图标并叠加到对应行（调用方此时不得持有 `db` 锁）。
-pub(crate) async fn overlay_planned_icons<'a>(
-    state: &dyn CatalogHost,
-    jobs: Vec<DeferredIcon>,
-    cores: impl Iterator<Item = &'a mut AppCore>,
-) {
-    crate::icons::resolve_and_patch_icons(state, jobs, cores.map(Some)).await;
-}
-
 #[cfg(test)]
 fn test_icons_dir() -> std::path::PathBuf {
     std::env::temp_dir()
