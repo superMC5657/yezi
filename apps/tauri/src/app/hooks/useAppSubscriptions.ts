@@ -268,13 +268,13 @@ export function useAppSubscriptions({
       loadOAuthUser(true);
     }
     const handleOAuthChanged = (event: Event) => {
+      forgetPrivateStarredQueries();
       if (!(event as CustomEvent).detail?.recovered) loadOAuthUser();
     };
     trackSubscription(
       ctx,
       tauriApi.onOAuthExpired((recovered) => {
         if (!ctx.mounted) return;
-        forgetPrivateStarredQueries();
         if (recovered) {
           // Even when the account has logged in again, forget caches from the old session.
           window.dispatchEvent(new CustomEvent('yezi:oauth-changed', { detail: { recovered: true } }));

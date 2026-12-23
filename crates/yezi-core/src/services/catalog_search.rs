@@ -14,7 +14,7 @@ pub struct OnlineSearchResult {
     pub has_more: bool,
     pub rows: Vec<AppSummary>,
     pub sid: String,
-    /// 关键词搜索联网失败、回退旧载荷时为 `true`；前端据此不把这批行当新鲜结果写入列表缓存。
+    /// 搜索或单仓直查联网失败、回退旧载荷时为 `true`；前端据此不把这批行当新鲜结果写入列表缓存。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_stale: bool,
     /// 本页 `repo_card_cache` 已确认无可安装资产（平台为空）的未收录行规范 id。
@@ -44,6 +44,7 @@ struct DirectLookupHit {
     confirmed_other: bool,
     is_private: bool,
     needs_icon_stream: bool,
+    is_stale: bool,
 }
 
 /// 派生搜索结果后台流式图标探测（`Search` 通道世代推进后协作取消）。
@@ -72,6 +73,8 @@ async fn direct_github_lookup(
     state: &AppState,
     coord: &crate::forge::UniversalRepoCoord,
     is_force: bool,
+    auth: &yezi_catalog::RequestCredential,
+    api_base: Option<&str>,
 ) -> Option<DirectLookupHit> {
     let target = RepoCoord {
         id: coord.to_app_id(),
@@ -80,7 +83,8 @@ async fn direct_github_lookup(
     };
     let pre = card_hydrator::preload(state, std::slice::from_ref(&target), true, |_| {}).await;
     let pre_confirmed = pre.confirmed_icon(&target);
-    let token = crate::services::resolve_active_github_token(state);
+    auth.check_current(state).ok()?;
+    let token = auth.token();
     let (mut cached_etag, mut cached_payload, mut soft_fresh_payload) =
         pre.etag_inputs(&target, crate::now_secs(), is_force);
     // 纵深防御：无有效 GitHub 令牌时绝不从残留 ETag 载荷复活私有仓库。
@@ -101,7 +105,7 @@ async fn direct_github_lookup(
             cached_payload = None;
         }
     }
-    let local_hit = if is_force {
+    let local_hit = if is_force || (token.is_none() && pre.known_private(&target)) {
         None
     } else {
         pre.local_hit(
@@ -113,10 +117,10 @@ async fn direct_github_lookup(
         )
     };
     let from_repo_card = matches!(&local_hit, Some((_, LocalHitSource::RepoCard)));
-    let (item, cache_write, touched_url, is_stale_hit) = match local_hit {
+    let (item, cache_write, touched_url, is_stale_hit, remote_private) = match local_hit {
         Some((hit, _)) => {
             Scene::Repo.record(Sample::Local);
-            (hit, None, None, false)
+            (hit, None, None, false, None)
         }
         None => {
             let out = state
@@ -124,29 +128,32 @@ async fn direct_github_lookup(
                 .fetch_online_repo_with_etag_outcome(
                     &target.owner,
                     &target.repo,
-                    token.as_deref(),
+                    token,
                     Some(pre_confirmed.clone().unwrap_or_default()),
                     cached_etag,
                     cached_payload.clone(),
                     false,
+                    api_base,
                 )
                 .await
                 .ok()?;
-            (out.item, out.cache_write, out.touched_url, out.is_stale)
+            (
+                out.item,
+                out.cache_write,
+                out.touched_url,
+                out.is_stale,
+                Some(!out.is_explicitly_public),
+            )
         }
     };
     if is_stale_hit {
         Scene::Repo.record(Sample::Stale);
     }
-    let payload_private = cache_write
-        .as_ref()
-        .map(|write| match write {
-            RepoCacheWrite::Validated { payload, .. } | RepoCacheWrite::Seed { payload, .. } => {
-                payload.as_str()
-            }
-        })
-        .or(cached_payload.as_deref())
-        .and_then(crate::github::search::repo_json_is_private);
+    let payload_private = remote_private.or_else(|| {
+        cached_payload
+            .as_deref()
+            .and_then(crate::github::search::repo_json_is_private)
+    });
     let card = if from_repo_card || is_stale_hit {
         CardWrite::Skip
     } else {
@@ -159,21 +166,29 @@ async fn direct_github_lookup(
         card,
         project_curated: true,
     };
-    let hydrated = card_hydrator::write_through(state, vec![row], Some(pre.icons()), |db| {
-        let now = crate::now_secs();
-        if let Some(RepoCacheWrite::Validated {
-            url,
-            etag,
-            payload: text,
-        }) = &cache_write
-        {
-            let _ = db.save_etag(url, etag, text, now);
-        }
-        if let Some(url) = &touched_url {
-            let _ = db.touch_etag(url, now);
-        }
-    })
+    let hydrated = card_hydrator::write_through_authorized(
+        state,
+        vec![row],
+        auth,
+        Default::default(),
+        Some(pre.icons()),
+        |db| {
+            let now = crate::now_secs();
+            if let Some(RepoCacheWrite::Validated {
+                url,
+                etag,
+                payload: text,
+            }) = &cache_write
+            {
+                let _ = db.save_etag(url, etag, text, now);
+            }
+            if let Some(url) = &touched_url {
+                let _ = db.touch_etag(url, now);
+            }
+        },
+    )
     .await
+    .ok()?
     .pop()?;
     let card_private = from_repo_card && hydrated.cached_private;
     let item = hydrated.summary;
@@ -185,6 +200,7 @@ async fn direct_github_lookup(
         confirmed_other: hydrated.confirmed_other,
         is_private: payload_private.unwrap_or(card_private),
         needs_icon_stream,
+        is_stale: is_stale_hit,
     })
 }
 
@@ -268,6 +284,7 @@ async fn search_apps_online_inner(
     let actual_search_id = search_id.unwrap_or_else(|| current_gen.to_string());
     let eff_page = crate::config::LimitsConfig::normalize_online_search_page(page);
     let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
+    let auth = yezi_catalog::RequestCredential::github(state)?;
     // 优先检查是否为多源或单仓仓库直查坐标
     if let Some(coord) = crate::forge::RepositoryUrlParser::parse(&query) {
         if coord.forge != crate::forge::ForgeType::GitHub {
@@ -376,10 +393,10 @@ async fn search_apps_online_inner(
                     actual_search_id.clone(),
                 ));
             }
-            if let Some(hit) = Scene::Repo
-                .track(direct_github_lookup(state, &coord, is_force))
-                .await
-            {
+            let direct = direct_github_lookup(state, &coord, is_force, &auth, None);
+            let hit = auth.scope(&state.signals, Scene::Repo.track(direct)).await;
+            auth.check_current(state)?;
+            if let Some(hit) = hit {
                 if hidden_ids.contains(&hit.item.core.id) {
                     return Ok(OnlineSearchResult::rows_only(
                         Vec::new(),
@@ -394,35 +411,38 @@ async fn search_apps_online_inner(
                     .dev("force", is_force);
                 ev.info();
                 if hit.needs_icon_stream {
-                    let token = crate::services::resolve_active_github_token(state);
+                    let token = auth.token().map(str::to_owned);
                     let icon_coord = RepoCoord {
                         id: hit.item.core.id.to_lowercase(),
                         owner: hit.item.core.owner.clone(),
                         repo: hit.item.core.repo.clone(),
                     };
-                    spawn_search_icon_stream(
-                        state,
-                        vec![icon_coord],
-                        token,
-                        &actual_search_id,
-                        current_gen,
-                    );
+                    auth.scope(&state.signals, async {
+                        spawn_search_icon_stream(
+                            state,
+                            vec![icon_coord],
+                            token,
+                            &actual_search_id,
+                            current_gen,
+                        );
+                    })
+                    .await;
                 }
                 let id = hit.item.core.id.to_lowercase();
                 let mut result =
                     OnlineSearchResult::rows_only(vec![hit.item], actual_search_id.clone());
+                result.is_stale = hit.is_stale;
                 if hit.confirmed_other {
                     result.confirmed_other_ids.push(id.clone());
                 }
                 if hit.is_private {
                     result.private_ids.push(id);
                 }
+                auth.check_current(state)?;
                 return Ok(result);
             }
         }
     }
-
-    let auth = yezi_catalog::RequestCredential::github(state)?;
 
     // 旧载荷供离线降级，匿名请求还可使用 ETag。
     let endpoint = crate::github::search::online_search_endpoint(&query, page, per_page);
@@ -502,18 +522,25 @@ async fn search_apps_online_inner(
         .collect();
     let etag_write = fetched.etag_write;
     let touched_url = fetched.touched_url;
-    let hydrated = card_hydrator::write_through_authorized(state, rows, &auth, |db| {
-        let now = crate::now_secs();
-        if let Some((url, etag, text)) = &etag_write {
-            let _ = db.save_etag(url, etag, text, now);
-        }
-        if let Some(url) = &touched_url {
-            let _ = db.touch_etag(url, now);
-        }
-        if !repo_seeds.is_empty() {
-            let _ = db.seed_repo_payloads_batch(&repo_seeds, now);
-        }
-    })
+    let hydrated = card_hydrator::write_through_authorized(
+        state,
+        rows,
+        &auth,
+        fetched.generation,
+        None,
+        |db| {
+            let now = crate::now_secs();
+            if let Some((url, etag, text)) = &etag_write {
+                let _ = db.save_etag(url, etag, text, now);
+            }
+            if let Some(url) = &touched_url {
+                let _ = db.touch_etag(url, now);
+            }
+            if !repo_seeds.is_empty() {
+                let _ = db.seed_repo_payloads_batch(&repo_seeds, now);
+            }
+        },
+    )
     .await?;
     let confirmed_other_set: std::collections::HashSet<String> = hydrated
         .iter()
@@ -563,6 +590,7 @@ async fn search_apps_online_inner(
     })
     .await;
 
+    auth.check_current(state)?;
     let row_ids: Vec<String> = filtered_results
         .iter()
         .map(|r| r.core.id.to_lowercase())
@@ -1291,6 +1319,64 @@ mod tests {
         );
         *state.github_token.lock().unwrap() = token.map(str::to_string);
         (temp, state)
+    }
+
+    #[tokio::test]
+    async fn direct_private_search_rejects_delayed_responses_after_session_change() {
+        use crate::test_support::{serve, Reply};
+        for replacement in [None, Some("other"), Some("same")] {
+            let (_temp, state) = mock_state(Some("same"));
+            let signals = state.signals.clone();
+            signals.replace_oauth_session(Some("same"));
+            let auth = yezi_catalog::RequestCredential::github(&state).unwrap();
+            let srv = serve(move |_| {
+                signals.replace_oauth_session(replacement);
+                Reply::ok(r#"{"name":"tool","description":"private","private":true,"visibility":"private","stargazers_count":3,"forks_count":1}"#)
+                    .header("etag","old")
+            }).await;
+            let coord = crate::forge::RepositoryUrlParser::parse("acme/tool").unwrap();
+            let hit = state
+                .scope(auth.scope(
+                    &state.signals,
+                    direct_github_lookup(&state, &coord, true, &auth, Some(&srv.base)),
+                ))
+                .await;
+            assert_eq!(srv.hits(), 1);
+            assert!(hit.is_none());
+            let db = state.db().unwrap();
+            assert!(db.get_repo_card("acme/tool").unwrap().is_none());
+            assert!(!db
+                .has_etag_entry("https://api.github.com/repos/acme/tool")
+                .unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_lookup_keeps_stale_when_repository_is_offline() {
+        use crate::test_support::{serve, Reply};
+        let (_temp, state) = mock_state(None);
+        let auth = yezi_catalog::RequestCredential::github(&state).unwrap();
+        let srv = serve(|_| Reply::status("403 Forbidden")).await;
+        let coord = crate::forge::RepositoryUrlParser::parse("acme/tool").unwrap();
+        state.db().unwrap().save_etag("https://api.github.com/repos/acme/tool","old",
+            r#"{"name":"tool","description":"old","private":false,"visibility":"public","stargazers_count":3,"forks_count":1}"#, 1).unwrap();
+        let hit = state
+            .scope(direct_github_lookup(
+                &state,
+                &coord,
+                true,
+                &auth,
+                Some(&srv.base),
+            ))
+            .await
+            .unwrap();
+        assert!(hit.is_stale);
+        assert!(state
+            .db()
+            .unwrap()
+            .get_repo_card("acme/tool")
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]

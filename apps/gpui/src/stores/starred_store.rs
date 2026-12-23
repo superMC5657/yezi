@@ -162,7 +162,7 @@ impl StarredTarget {
 
     pub fn owner_scope(&self) -> String {
         if self.key.starts_with(PRIVATE_QUERY_PREFIX) {
-            "self".to_string()
+            self.key.clone()
         } else {
             self.username
                 .as_deref()
@@ -281,6 +281,8 @@ impl StarredSessionStore {
         now_ms: u64,
     ) {
         if result.is_stale == Some(true) {
+            // 任何一页回退都禁止续期整份快照，直到下一轮首页同步。
+            self.network_synced_keys.remove(key);
             return;
         }
         if page == 1 {

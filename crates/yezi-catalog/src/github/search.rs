@@ -166,6 +166,7 @@ pub fn online_search_endpoint(
 /// 关键词在线搜索结果：卡片 + 待落库的新 ETag `(url, etag, payload)` + 是否 304 命中（需 touch）+ 是否回退旧载荷 + 单仓 JSON 播种对。
 #[derive(Debug, Clone)]
 pub struct OnlineSearchFetch {
+    pub generation: super::ListGeneration,
     /// 服务端是否仍有下一页，先于本地隐藏与投影过滤计算。
     pub has_more: bool,
     pub summaries: Vec<AppSummary>,
@@ -284,6 +285,7 @@ impl CatalogService {
     ) -> Result<OnlineSearchFetch, String> {
         let Some(url) = online_search_endpoint(query, page, per_page) else {
             return Ok(OnlineSearchFetch {
+                generation: Default::default(),
                 summaries: Vec::new(),
                 has_more: false,
                 private_ids: Vec::new(),
@@ -313,14 +315,16 @@ impl CatalogService {
                     api_base,
                 )
                 .await;
-            let (data, is_stale, has_more) = match result {
+            let (data, is_stale, has_more, generation) = match result {
                 Ok(result) => (
                     OnlineSearchResponse { items: result.rows },
                     result.stale,
                     result.has_more,
+                    result.generation,
                 ),
                 Err(
                     err @ (super::graphql::GqlError::HttpStatus(404)
+                    | super::graphql::GqlError::InsufficientScopes
                     | super::graphql::GqlError::Forbidden(_)),
                 ) => return Err(err.into_message()),
                 Err(err) => {
@@ -333,12 +337,13 @@ impl CatalogService {
                         strip_private_search_items(&mut cached);
                     }
                     let has_more = cached.items.len() >= size;
-                    (cached, true, has_more)
+                    (cached, true, has_more, Default::default())
                 }
             };
             let (summaries, private_ids, repo_payloads) =
                 summaries_from_search(&client, data, Some(token)).await;
             return Ok(OnlineSearchFetch {
+                generation,
                 has_more,
                 summaries,
                 private_ids,
@@ -362,6 +367,7 @@ impl CatalogService {
                 let (summaries, private_ids, repo_payloads) =
                     summaries_from_search(&client, data, token).await;
                 Ok(OnlineSearchFetch {
+                    generation: Default::default(),
                     has_more,
                     summaries,
                     private_ids,
@@ -382,6 +388,7 @@ impl CatalogService {
                 let (summaries, private_ids, repo_payloads) =
                     summaries_from_search(&client, data, token).await;
                 Ok(OnlineSearchFetch {
+                    generation: Default::default(),
                     has_more,
                     summaries,
                     private_ids,
@@ -409,6 +416,7 @@ impl CatalogService {
                     let (summaries, private_ids, repo_payloads) =
                         summaries_from_search(&client, data, token).await;
                     return Ok(OnlineSearchFetch {
+                        generation: Default::default(),
                         has_more,
                         summaries,
                         private_ids,
@@ -532,6 +540,7 @@ impl CatalogService {
         cached_etag: Option<String>,
         cached_payload: Option<String>,
         probe_icons: bool,
+        api_base: Option<&str>,
     ) -> Result<RepoEtagFetchOutcome, String> {
         self.fetch_online_repo_with_etag_outcome_at(
             owner,
@@ -541,7 +550,7 @@ impl CatalogService {
             cached_etag,
             cached_payload,
             probe_icons,
-            None,
+            api_base,
             None,
         )
         .await

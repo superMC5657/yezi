@@ -166,6 +166,7 @@ pub fn starred_url_for_token(
 /// 是否回退旧载荷（`Some(true)`）。
 #[derive(Debug)]
 pub struct StarredFetchOutcome {
+    pub generation: super::ListGeneration,
     pub page: StarredPage,
     pub etag_write: Option<(String, String, String)>,
     pub touched_url: Option<String>,
@@ -232,25 +233,29 @@ impl CatalogService {
             use super::graphql::GqlError;
             let result = self
                 .list_page(
-                    super::list_page::List::Starred(username),
+                    super::list_page::List::starred(username),
                     token,
                     page.max(1),
                     per_page.clamp(1, STARRED_PAGE_MAX),
                     api_base,
                 )
                 .await;
-            let (page, is_stale) = match result {
+            let (page, is_stale, generation) = match result {
                 Ok(list) => (
                     StarredPage {
                         repos: parse_starred_value_items(list.rows),
                         has_more: list.has_more,
                     },
                     list.stale.then_some(true),
+                    list.generation,
                 ),
                 Err(err) => {
                     let recoverable = !matches!(
                         err,
-                        GqlError::Unauthorized | GqlError::HttpStatus(404) | GqlError::Forbidden(_)
+                        GqlError::Unauthorized
+                            | GqlError::HttpStatus(404)
+                            | GqlError::InsufficientScopes
+                            | GqlError::Forbidden(_)
                     );
                     let Some(body) = cached.filter(|_| recoverable) else {
                         return Err((err.into_message(), recoverable));
@@ -258,10 +263,12 @@ impl CatalogService {
                     (
                         page_from_cached(body, false, per_page).map_err(|e| (e, false))?,
                         Some(true),
+                        Default::default(),
                     )
                 }
             };
             return Ok(StarredFetchOutcome {
+                generation,
                 page,
                 etag_write: None,
                 touched_url: None,
@@ -286,6 +293,7 @@ impl CatalogService {
                         has_more: has_next,
                     };
                     return Ok(StarredFetchOutcome {
+                        generation: Default::default(),
                         page,
                         etag_write: etag.map(|e| (target_url, e, text)),
                         touched_url: None,
@@ -295,6 +303,7 @@ impl CatalogService {
                 EtagGetOutcome::NotModified => match cached {
                     Some(body) => {
                         return Ok(StarredFetchOutcome {
+                            generation: Default::default(),
                             page: page_from_cached(body, has_next, per_page)
                                 .map_err(|e| (e, false))?,
                             etag_write: None,
@@ -322,6 +331,7 @@ impl CatalogService {
                     if recoverable {
                         if let Some(body) = cached {
                             return Ok(StarredFetchOutcome {
+                                generation: Default::default(),
                                 page: page_from_cached(body, false, per_page)
                                     .map_err(|e| (e, false))?,
                                 etag_write: None,

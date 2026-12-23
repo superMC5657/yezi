@@ -122,10 +122,16 @@ impl Drop for RequestMetrics {
 }
 
 tokio::task_local! { static SCENE: Scene; }
+tokio::task_local! { static LIST_PHASE: Scene; }
 
 impl Scene {
     pub async fn track<F: std::future::Future>(self, future: F) -> F::Output {
         SCENE.scope(self, future).await
+    }
+
+    // 列表分阶段的耗时另行统计，保留搜索、Star 与新仓榜各自的请求总量。
+    pub(super) async fn list_phase<F: std::future::Future>(self, future: F) -> F::Output {
+        LIST_PHASE.scope(self, future).await
     }
 
     pub fn record(self, sample: Sample) {
@@ -147,6 +153,11 @@ impl Scene {
 fn record_request(default: Scene, sample: Sample) {
     let scene = SCENE.try_with(|scene| *scene).unwrap_or(default);
     scene.record(sample);
+    if matches!(scene, Scene::Search | Scene::Starred) {
+        if let Ok(phase) = LIST_PHASE.try_with(|phase| *phase) {
+            phase.record(sample);
+        }
+    }
 }
 
 pub(super) fn graphql(bytes: usize, cost: Option<u64>) {
@@ -160,6 +171,18 @@ pub(super) fn http(default: Scene, status: Option<u16>, elapsed: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn board_traffic_does_not_count_as_search_first_page() {
+        let ctx = std::sync::Arc::new(crate::CatalogContext::default());
+        ctx.scope(Scene::NewBoard.track(Scene::ListFirst.list_phase(async {
+            graphql(23, Some(1));
+        })))
+        .await;
+        let metrics = ctx.metrics.0.lock().unwrap();
+        assert_eq!(metrics[&Scene::NewBoard].bytes, 23);
+        assert!(!metrics.contains_key(&Scene::ListFirst));
+    }
+
     #[tokio::test]
     async fn conditional_get_reports_actual_statuses_without_resource_identifiers() {
         use crate::github::http::{get_with_etag, EtagGetOutcome};

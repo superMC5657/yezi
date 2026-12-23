@@ -1310,12 +1310,15 @@ fn test_starred_feed_cache_scope_prefix_delete() {
         .unwrap();
     db.save_starred_feed_cache("torvalds", "torvalds", "{}")
         .unwrap();
+    db.save_starred_feed_cache("@me:legacy", "self", "{}")
+        .unwrap();
     assert_eq!(db.delete_starred_feed_cache_by_scope_prefix("").unwrap(), 0);
     assert_eq!(
         db.delete_starred_feed_cache_by_scope_prefix("@me:")
             .unwrap(),
-        2
+        3
     );
+    assert!(db.get_starred_feed_cache("@me:legacy").unwrap().is_none());
     assert!(db.get_starred_feed_cache("torvalds").unwrap().is_some());
 }
 

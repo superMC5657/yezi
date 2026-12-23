@@ -169,6 +169,7 @@ export function useStarredFeed({
   const emptyPagesRef = useRef<number[]>(initial?.memory.emptyPages ?? []);
   // 每次新查询（或清空）+1：旧查询在途回包一律丢弃。
   const queryGenRef = useRef(0);
+  const [manualPlatformGen, setManualPlatformGen] = useState<number>();
   const editedInput = useRef(false);
   const prevLoginRef = useRef(login);
   const loginRef = useRef(login);
@@ -302,7 +303,7 @@ export function useStarredFeed({
     seqRef: queryGenRef,
     sharedResolvedOtherIds: platformResolvedOtherIds,
     onConfirmOtherIds: onConfirmPlatformOtherIds,
-    forceRefresh: false,
+    forceRefresh: manualPlatformGen === queryGenRef.current,
   });
 
   const remember = (target: StarredTarget, nextPages: number, nextHasMore: boolean) => {
@@ -335,6 +336,7 @@ export function useStarredFeed({
   const syncFirstPage = async (target: StarredTarget, gen: number, forceRefresh: boolean) => {
     const res = await fetchPage(target, 1, forceRefresh);
     if (gen !== queryGenRef.current) return;
+    if (forceRefresh) setManualPlatformGen(gen);
     if (res.is_stale && rowsRef.current.length > 0) return;
     if (!res.is_stale) markNetworkSynced(target.key);
     const firstIds = res.rows.map((r) => normalizeId(r.id)).filter(Boolean);
@@ -426,6 +428,7 @@ export function useStarredFeed({
     const target = targetRef.current;
     if (!target || loading || loadingMore || !hasMore) return;
     const gen = queryGenRef.current;
+    setManualPlatformGen(undefined);
     const nextPage = pages + 1;
     setLoadingMore(true);
     setError(null);

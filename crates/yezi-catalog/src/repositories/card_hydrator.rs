@@ -1171,6 +1171,7 @@ pub struct HydratedRow {
     pub had_confirmed_icon: bool,
     /// `repo_card_cache` 已有完整卡片时的私有标记。
     pub cached_private: bool,
+    pub assets_incomplete: bool,
 }
 
 impl HydratedRow {
@@ -1229,6 +1230,7 @@ fn hydrate_rows(
                 confirmed_other: false,
                 had_confirmed_icon: true,
                 cached_private: false,
+                assets_incomplete: false,
             });
             continue;
         }
@@ -1246,6 +1248,7 @@ fn hydrate_rows(
                 confirmed_other: false,
                 had_confirmed_icon: false,
                 cached_private: true,
+                assets_incomplete: false,
             });
             continue;
         }
@@ -1271,6 +1274,12 @@ fn hydrate_rows(
             CardWrite::UpsertPublicTrendRelease { confirmed_other } => confirmed_other,
             _ => repo_card_confirmed_other(ctx, &summary),
         };
+        let assets_incomplete = matches!(
+            card,
+            CardWrite::UpsertPublicTrendRelease {
+                confirmed_other: false
+            }
+        ) && summary.core.platforms.is_empty();
         let privacy = match card {
             CardWrite::Skip => None,
             CardWrite::Upsert { is_private } => Some(is_private),
@@ -1290,6 +1299,7 @@ fn hydrate_rows(
             confirmed_other,
             had_confirmed_icon,
             cached_private,
+            assets_incomplete,
         });
     }
     (out, cycles, cards)
@@ -1304,54 +1314,32 @@ fn flush_staged(
     flush_repo_cards(db, cards);
 }
 
-/// 远端卡片写透：短锁批量预取（`before_load` 在同一临界区先执行，如落库新 ETag）→
-/// 锁外解析确认图标（`known` 已解析的坐标不再读盘）→ 纯内存非破坏回填 → 短锁批量落库 → 盖章。
-pub async fn write_through(
-    state: &dyn CatalogHost,
-    rows: Vec<RemoteRow>,
-    known: Option<&ResolvedIcons>,
-    before_load: impl FnOnce(&crate::db::Database),
-) -> Vec<HydratedRow> {
-    let keys = keys_for_rows(state.catalog(), &rows);
-    let ctx = prefetch_backfill(state, &keys, known, before_load).await;
-    write_through_snapshot(state, rows, RemoteSnapshot(ctx))
-}
-
 /// Mutable search results belong to the requesting account. Check again after the
 /// off-thread icon read, with the lock that serializes login and the final writes.
 pub async fn write_through_authorized(
     state: &dyn CatalogHost,
     rows: Vec<RemoteRow>,
     auth: &crate::RequestCredential,
+    generation: crate::github::ListGeneration,
+    known: Option<&ResolvedIcons>,
     before_load: impl FnOnce(&crate::db::Database),
 ) -> crate::AppResult<Vec<HydratedRow>> {
     let keys = keys_for_rows(state.catalog(), &rows);
     let (mut ctx, batch) = {
         let db = state.db()?;
         auth.check(state, &db)?;
-        BackfillCtx::load(&db, &keys, None)
+        generation.check()?;
+        BackfillCtx::load(&db, &keys, known)
     };
     ctx.icons.extend(batch.resolve_offloaded(state).await);
     let (out, cycles, cards) = hydrate_rows(&ctx, state.catalog(), rows);
     let db = state.db()?;
     auth.check(state, &db)?;
+    generation.check()?;
     before_load(&db);
     flush_staged(&db, &cycles, &cards);
+    generation.record_rows(crate::github::metrics::Scene::Search, out.len(), &cards);
     Ok(out)
-}
-
-fn write_through_snapshot(
-    state: &dyn CatalogHost,
-    rows: Vec<RemoteRow>,
-    snapshot: RemoteSnapshot,
-) -> Vec<HydratedRow> {
-    let (out, cycles, cards) = hydrate_rows(&snapshot.0, state.catalog(), rows);
-    if !cycles.is_empty() || !cards.is_empty() {
-        if let Ok(db) = state.db() {
-            flush_staged(&db, &cycles, &cards);
-        }
-    }
-    out
 }
 
 /// 公开趋势仓库的远端验证来源。304 仅验证本次请求携带的实体，不验证后来替换它的缓存。
@@ -1519,6 +1507,10 @@ impl RemoteSnapshot {
             .and_then(|row| row.card.as_ref())
             .is_some_and(|c| c.is_private)
             || self.0.detail(&coord.id).is_some_and(|d| d.is_private)
+    }
+
+    pub fn confirmed_other(&self, summary: &AppSummary) -> bool {
+        repo_card_confirmed_other(&self.0, summary)
     }
 
     /// 单仓完整卡片的原始时间。
@@ -1787,6 +1779,7 @@ fn load_starred_snapshot(
 pub async fn cards_from_repo_payloads_offloaded(
     state: &dyn CatalogHost,
     auth: &crate::RequestCredential,
+    generation: crate::github::ListGeneration,
     items: Vec<crate::github::developer_starred::StarredRepoPayload>,
     persist: bool,
     before_load: impl FnOnce(&crate::db::Database),
@@ -1794,6 +1787,7 @@ pub async fn cards_from_repo_payloads_offloaded(
     let (mut ctx, icons) = {
         let db = state.db()?;
         auth.check(state, &db)?;
+        generation.check()?;
         before_load(&db);
         load_starred_snapshot(&db, state.catalog(), &items)
     };
@@ -1803,8 +1797,14 @@ pub async fn cards_from_repo_payloads_offloaded(
     {
         let db = state.db()?;
         auth.check(state, &db)?;
+        generation.check()?;
         flush_staged(&db, &cycles, &cards);
     }
+    generation.record_rows(
+        crate::github::metrics::Scene::Starred,
+        hydrated.len(),
+        &cards,
+    );
     Ok(assemble_starred(state.catalog(), hydrated, metas))
 }
 

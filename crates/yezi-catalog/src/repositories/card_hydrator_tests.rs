@@ -63,13 +63,31 @@ mod backfill_tests {
             crate::db::Database::open_in_memory().unwrap(),
             crate::github::CatalogService::new_empty(),
         );
+        *state.github_token.lock().unwrap() = Some("fixture".into());
+        state.signals().replace_oauth_session(Some("fixture"));
         let auth = crate::RequestCredential::github(&state).unwrap();
-        state.signals().replace_oauth_session(Some("new-account"));
-        let result = cards_from_repo_payloads_offloaded(&state, &auth, vec![], true, |_| {
-            panic!("stale payload write")
-        })
+        let items = crate::github::developer_starred::parse_starred_payloads(
+            r#"[{"name":"secret","full_name":"acme/secret","private":true}]"#,
+        )
+        .unwrap();
+        assert_eq!(items.len(), 1);
+        state.signals().replace_oauth_session(Some("fixture"));
+        let result = cards_from_repo_payloads_offloaded(
+            &state,
+            &auth,
+            Default::default(),
+            items,
+            true,
+            |_| panic!("stale payload write"),
+        )
         .await;
         assert!(result.is_err());
+        assert!(state
+            .db()
+            .unwrap()
+            .get_repo_card("acme/secret")
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -95,15 +113,22 @@ mod backfill_tests {
         let coord = items[0].coord.clone();
         traced_statements();
         let auth = crate::RequestCredential::github(&state).unwrap();
-        let cards = cards_from_repo_payloads_offloaded(&state, &auth, items, true, |db| {
-            db.save_etag(
-                &crate::github::github_latest_release_endpoint("acme", "tool"),
-                "release-tag",
-                &release_json("v7.3", "tool-setup-x64.exe"),
-                1,
-            )
-            .unwrap();
-        })
+        let cards = cards_from_repo_payloads_offloaded(
+            &state,
+            &auth,
+            Default::default(),
+            items,
+            true,
+            |db| {
+                db.save_etag(
+                    &crate::github::github_latest_release_endpoint("acme", "tool"),
+                    "release-tag",
+                    &release_json("v7.3", "tool-setup-x64.exe"),
+                    1,
+                )
+                .unwrap();
+            },
+        )
         .await
         .unwrap();
         let statements = traced_statements();

@@ -109,19 +109,16 @@ async fn list_github_starred_inner(
         .map(str::trim)
         .filter(|u| !u.is_empty())
         .is_none();
-    let fetched = match state
-        .catalog
-        .fetch_starred_page_diag(
-            username.as_deref(),
-            token.as_deref(),
-            page,
-            per_page,
-            cached_etag.as_deref(),
-            cached_payload.as_deref(),
-            None,
-        )
-        .await
-    {
+    let request = state.catalog.fetch_starred_page_diag(
+        username.as_deref(),
+        token.as_deref(),
+        page,
+        per_page,
+        cached_etag.as_deref(),
+        cached_payload.as_deref(),
+        None,
+    );
+    let fetched = match auth.scope(&state.signals, request).await {
         Ok(out) => out,
         Err((err, recoverable)) => {
             let affinity_fallback = if is_self_query && recoverable {
@@ -136,6 +133,7 @@ async fn list_github_starred_inner(
             match affinity_fallback {
                 Some(fallback_page) => crate::github::developer_starred::StarredFetchOutcome {
                     page: fallback_page,
+                    generation: Default::default(),
                     etag_write: None,
                     touched_url: None,
                     is_stale: Some(true),
@@ -167,6 +165,7 @@ async fn list_github_starred_inner(
     let cards = crate::repositories::card_hydrator::cards_from_repo_payloads_offloaded(
         state,
         &auth,
+        fetched.generation,
         fetched.page.repos,
         persist_cards,
         move |db| {
@@ -184,13 +183,17 @@ async fn list_github_starred_inner(
     )
     .await?;
     let rows = cards.rows;
-    crate::icons::spawn_starred_icon_stream(
-        state,
-        state.events.as_ref(),
-        cards.need_icon,
-        token,
-        page == 1,
-    );
+    auth.scope(&state.signals, async {
+        crate::icons::spawn_starred_icon_stream(
+            state,
+            state.events.as_ref(),
+            cards.need_icon,
+            token,
+            page == 1,
+        );
+    })
+    .await;
+    auth.check_current(state)?;
     if fetched.is_stale == Some(true) {
         crate::github::metrics::Scene::Starred.record(crate::github::metrics::Sample::Stale);
         let mut ev =
@@ -214,12 +217,24 @@ async fn list_github_starred_inner(
     })
 }
 
+// 异步写队列可能在退出或切换账号后才获得数据库锁。
+fn owns_starred_snapshot(db: &crate::db::Database, key: &str) -> crate::AppResult<bool> {
+    let Some(login) = key.trim().strip_prefix("@me:") else {
+        return Ok(true);
+    };
+    let (user, authenticated) = crate::oauth::read_oauth_user_snapshot(db)?;
+    Ok(authenticated && user.is_some_and(|u| !u.is_expired && u.login.eq_ignore_ascii_case(login)))
+}
+
 /// 读取 Star 同步快照：`cache_key` 经 trim，空返回 `None`；新鲜度由 UI 判定。
 pub fn get_starred_feed_cache(
     state: &AppState,
     cache_key: String,
 ) -> crate::AppResult<Option<StarredFeedCacheEntry>> {
     let db = state.db()?;
+    if !owns_starred_snapshot(&db, &cache_key)? {
+        return Ok(None);
+    }
     Ok(db
         .get_starred_feed_cache(&cache_key)?
         .map(|(payload_json, cached_at)| StarredFeedCacheEntry {
@@ -236,5 +251,29 @@ pub fn save_starred_feed_cache(
     payload_json: String,
 ) -> crate::AppResult<()> {
     let db = state.db()?;
+    if !owns_starred_snapshot(&db, &cache_key)? {
+        return Ok(());
+    }
     Ok(db.save_starred_feed_cache(&cache_key, &owner_scope, &payload_json)?)
+}
+
+#[cfg(test)]
+#[test]
+fn private_starred_snapshot_requires_the_current_login() {
+    let db = crate::db::Database::open_in_memory().unwrap();
+    assert!(owns_starred_snapshot(&db, "user:alice").unwrap());
+    assert!(!owns_starred_snapshot(&db, "@me:alice").unwrap());
+    let user = crate::oauth::OAuthUser {
+        login: "Alice".into(),
+        avatar_url: String::new(),
+        has_list_scope: true,
+        has_org_scope: false,
+        is_expired: false,
+    };
+    crate::oauth::save_oauth_session(&db, "synthetic", Some(&user)).unwrap();
+    assert!(owns_starred_snapshot(&db, "@me:alice").unwrap());
+    assert!(!owns_starred_snapshot(&db, "@me:bob").unwrap());
+    db.remove_setting(crate::oauth::SETTING_OAUTH_TOKEN)
+        .unwrap();
+    assert!(!owns_starred_snapshot(&db, "@me:alice").unwrap());
 }

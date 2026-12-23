@@ -12,7 +12,7 @@ import {
 } from '../../services/search/searchListCache';
 import { __resetIconStoreForTests, admitIconHit } from '../../services/iconStore';
 import { clearTrendEnrichCache } from '../../services/trends/enrich';
-import { peekFreshRepoCard } from '../../services/repoEnrichCache';
+import { isSharedRepoConfirmedOther, peekFreshRepoCard } from '../../services/repoEnrichCache';
 import { STARRED_OPTS_STORAGE_KEY } from '../../services/starred/starredCache';
 import { LOADING_SETTLE_MS } from '../../lib/platformFilter';
 import { makeApp } from '../test-utils/filterFixture';
@@ -310,7 +310,7 @@ describe('StarredFeed', () => {
     });
   });
 
-  it('settles stale/failed rows to Other after 15s without hammering getPlatformsLite', async () => {
+  it('shows Other for stale platforms until explicit sync without caching a verdict', async () => {
     vi.useFakeTimers();
     const rows: AppSummary[] = [
       { ...makeApp({ id: 'acme/offline', name: 'OfflineRepo', platforms: [] }), is_cataloged: false },
@@ -328,15 +328,20 @@ describe('StarredFeed', () => {
     });
 
     expect(screen.getByText('OfflineRepo')).toBeTruthy();
-    expect(container.querySelector('.app-tag-platforms-loading')).not.toBeNull();
+    expect(container.querySelector('.app-tag-platforms-loading')).toBeNull();
+    expect(container.textContent).toContain('其他');
     expect(liteSpy).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(LOADING_SETTLE_MS + 10);
     });
-    expect(container.querySelector('.app-tag-platforms-loading')).toBeNull();
-    expect(container.textContent).toContain('其他');
+    expect(isSharedRepoConfirmedOther('acme/offline')).not.toBe(true);
     expect(liteSpy).toHaveBeenCalledTimes(1);
+    liteSpy.mockResolvedValue({ id: 'acme/offline', platforms: ['linux'] });
+    await act(async () => { fireEvent.click(syncButton()); });
+    expect(liteSpy).toHaveBeenCalledTimes(2);
+    expect(liteSpy).toHaveBeenLastCalledWith('acme/offline', true);
+    expect(container.textContent).not.toContain('其他');
   });
 
   it('updates mounted rows immediately on icon writes and detail cache patches', async () => {

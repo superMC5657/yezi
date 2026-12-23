@@ -694,24 +694,26 @@ async fn latest_signed_in_page_beats_older_rest_fallback() {
 }
 
 #[tokio::test]
-async fn search_not_found_never_restores_an_old_page() {
-    let srv = mock(json_reply(
-        json!({"errors":[{"type":"NOT_FOUND","path":["search"]}]}),
-    ))
-    .await;
-    let result = CatalogService::new_empty()
-        .search_github_online(
-            "editor",
-            Some(TOKEN),
-            None,
-            None,
-            None,
-            Some(r#"{"items":[]}"#),
-            Some(&srv.base),
-            false,
-        )
+async fn search_denial_never_restores_an_old_page() {
+    for kind in ["NOT_FOUND", "FORBIDDEN", "INSUFFICIENT_SCOPES"] {
+        let srv = mock(json_reply(
+            json!({"errors":[{"type":kind,"path":["search"]}]}),
+        ))
         .await;
-    assert!(result.is_err());
+        let result = CatalogService::new_empty()
+            .search_github_online(
+                "editor",
+                Some(TOKEN),
+                None,
+                None,
+                None,
+                Some(r#"{"items":[]}"#),
+                Some(&srv.base),
+                false,
+            )
+            .await;
+        assert!(result.is_err());
+    }
 }
 
 #[tokio::test]

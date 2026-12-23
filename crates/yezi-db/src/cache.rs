@@ -238,7 +238,7 @@ impl Database {
             return Ok(0);
         }
         let deleted = self.conn.execute(
-            "DELETE FROM starred_feed_cache WHERE substr(owner_scope, 1, length(?1)) = ?1",
+            "DELETE FROM starred_feed_cache WHERE substr(owner_scope, 1, length(?1)) = ?1 OR substr(cache_key, 1, length(?1)) = ?1",
             params![prefix],
         )?;
         Ok(deleted)

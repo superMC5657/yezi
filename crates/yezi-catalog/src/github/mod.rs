@@ -11,6 +11,7 @@ pub mod discussions;
 pub(crate) mod graphql;
 pub mod http;
 pub(crate) mod list_page;
+pub use list_page::ListGeneration;
 pub mod local_releases;
 pub mod markdown;
 pub mod metrics;

@@ -68,6 +68,11 @@ export function markNetworkSynced(key: string): void {
   networkSyncedKeys.add(key);
 }
 
+/** 续页回退后停止整份快照写入，直到首页重新同步。 */
+export function invalidateNetworkSync(key: string): void {
+  networkSyncedKeys.delete(key);
+}
+
 export function isNetworkSynced(key: string): boolean {
   return networkSyncedKeys.has(key);
 }
