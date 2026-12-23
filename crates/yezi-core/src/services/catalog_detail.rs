@@ -76,7 +76,7 @@ pub struct PlatformLiteBatchItem {
     pub error: Option<String>,
 }
 
-/// 列表平台回填：已登录时先合并查询，没有结论的仓库再逐仓查询。
+/// 列表平台回填：已登录时先合并查询，按共享核心分配的预算逐仓补查。
 pub async fn get_platforms_lite_batch(
     state: &AppState,
     ids: Vec<String>,
@@ -127,6 +127,73 @@ async fn platforms_lite_batch_from(
         .filter(|item| item.error.is_none())
         .map(|item| item.id.clone())
         .collect();
+    let Some(key) = detail_service::platform_batch_key(state, sources, &clean_ids, force_refresh)
+    else {
+        return resolve_platform_batch(state, sources, items, clean_ids, generation, force_refresh)
+            .await;
+    };
+    struct PlatformFlight;
+    let table = state
+        .signals
+        .request_flights()
+        .get::<PlatformFlight, _, Vec<PlatformLiteBatchItem>>();
+    let shared = table
+        .run(key, || {
+            let valid = clean_ids
+                .iter()
+                .map(|id| PlatformLiteBatchItem {
+                    id: id.clone(),
+                    input_ids: Vec::new(),
+                    result: None,
+                    error: None,
+                })
+                .collect();
+            Box::pin(resolve_platform_batch(
+                state,
+                sources,
+                valid,
+                clean_ids,
+                generation,
+                force_refresh,
+            ))
+        })
+        .await;
+    // 每个调用方保留自己的别名、无效输入和位置，只复用结果。
+    let mut rows = items;
+    let current = state.signals.is_auth_generation(generation);
+    for (row, resolved) in rows
+        .iter_mut()
+        .filter(|row| row.error.is_none())
+        .zip(shared.iter())
+    {
+        debug_assert_eq!(row.id, resolved.id);
+        if current {
+            row.result = resolved.result.clone();
+            row.error = resolved.error.clone();
+        } else {
+            row.error = Some(PLATFORM_BATCH_ACCOUNT_CHANGED.into());
+        }
+    }
+    rows
+}
+
+async fn resolve_platform_batch(
+    state: &AppState,
+    sources: DetailSources<'_>,
+    items: Vec<PlatformLiteBatchItem>,
+    clean_ids: Vec<String>,
+    generation: u64,
+    force_refresh: bool,
+) -> Vec<PlatformLiteBatchItem> {
+    // 等待方可能在原调用取消后接手，不能以新账号的凭据重发旧请求。
+    if !state.signals.is_auth_generation(generation) {
+        let mut items = items;
+        for item in &mut items {
+            item.error
+                .get_or_insert_with(|| PLATFORM_BATCH_ACCOUNT_CHANGED.to_owned());
+        }
+        return items;
+    }
     let settled = state
         .scope(Box::pin(detail_service::resolve_platforms_lite_batch(
             state,
@@ -134,8 +201,7 @@ async fn platforms_lite_batch_from(
             &clean_ids,
             force_refresh,
         )))
-        .await
-        .unwrap_or_default();
+        .await;
     let settled = &settled;
     platforms_lite_batch_in_session(
         items,
@@ -143,6 +209,7 @@ async fn platforms_lite_batch_from(
         &state.signals,
         generation,
         |id| async move {
+            let settled = settled.as_ref().map_err(Clone::clone)?;
             state
                 .scope(Box::pin(settled.resolve(
                     state,
@@ -1084,7 +1151,7 @@ mod batch_tests {
         }
 
         #[tokio::test]
-        async fn grouped_requests_share_capacity_across_lists() {
+        async fn equivalent_platform_batches_share_requests_and_capacity() {
             use std::sync::{
                 atomic::{AtomicUsize, Ordering},
                 Arc,
@@ -1118,8 +1185,89 @@ mod batch_tests {
                 lookup(&state, &srv, &ids, true)
             );
             assert_eq!((a.len(), b.len()), (60, 60));
-            assert_eq!(traffic(&srv), (12, 0));
+            assert_eq!(traffic(&srv), (6, 0));
             assert!(peak.load(Ordering::SeqCst) <= PLATFORM_LITE_CONCURRENCY);
+            assert_eq!(platforms(&a), platforms(&b));
+            lookup(&state, &srv, &ids, true).await;
+            assert_eq!(traffic(&srv), (12, 0), "finished requests are not cached");
+        }
+
+        #[tokio::test]
+        async fn platform_flights_share_fallback_but_preserve_aliases_and_refresh_mode() {
+            let srv = github(|| {}).await;
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let a = ids(&["huge", "one"]);
+            let b = vec![
+                "acme/HUGE".into(),
+                "bad-coordinate".into(),
+                "acme/huge".into(),
+                "acme/one".into(),
+            ];
+            let (first, second) = tokio::join!(
+                lookup(&state, &srv, &a, true),
+                lookup(&state, &srv, &b, true)
+            );
+            assert_eq!(traffic(&srv), (1, 1));
+            assert_eq!(platforms(&first), ["[\"macos\"]", "[\"windows\"]"]);
+            assert_eq!(
+                platforms(&second),
+                ["[\"macos\"]", "error", "[\"windows\"]"]
+            );
+            assert_eq!(first[0].input_ids, ["Acme/huge"]);
+            assert_eq!(second[0].input_ids, ["acme/HUGE", "acme/huge"]);
+            let page = ids(&["different"]);
+            tokio::join!(
+                lookup(&state, &srv, &page, false),
+                lookup(&state, &srv, &page, true)
+            );
+            assert_eq!(traffic(&srv), (3, 1));
+        }
+
+        #[tokio::test]
+        async fn platform_flights_survive_leader_cancellation_and_reject_old_sessions() {
+            let srv = github(|| {}).await;
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let page = ids(&["one"]);
+            let busy = state
+                .catalog
+                .context
+                .repo_slots
+                .acquire_many(PLATFORM_LITE_CONCURRENCY as u32)
+                .await
+                .unwrap();
+            let mut leader = Box::pin(lookup(&state, &srv, &page, true));
+            let mut follower = Box::pin(lookup(&state, &srv, &page, true));
+            assert!(futures_util::poll!(&mut leader).is_pending());
+            assert!(futures_util::poll!(&mut follower).is_pending());
+            drop(leader);
+            drop(busy);
+            let rows = tokio::time::timeout(std::time::Duration::from_secs(3), follower)
+                .await
+                .unwrap();
+            assert_eq!(platforms(&rows), ["[\"windows\"]"]);
+            assert_eq!(traffic(&srv), (1, 0));
+
+            let busy = state
+                .catalog
+                .context
+                .repo_slots
+                .acquire_many(PLATFORM_LITE_CONCURRENCY as u32)
+                .await
+                .unwrap();
+            let mut owner = Box::pin(lookup(&state, &srv, &page, true));
+            let mut old = Box::pin(lookup(&state, &srv, &page, true));
+            assert!(futures_util::poll!(&mut owner).is_pending());
+            assert!(futures_util::poll!(&mut old).is_pending());
+            state.signals.replace_oauth_session(Some("synthetic-lite"));
+            drop(owner);
+            drop(busy);
+            let (fresh, old) = tokio::join!(lookup(&state, &srv, &page, true), old);
+            assert_eq!(
+                old[0].error.as_deref(),
+                Some(PLATFORM_BATCH_ACCOUNT_CHANGED)
+            );
+            assert_eq!(platforms(&fresh), ["[\"windows\"]"]);
+            assert_eq!(traffic(&srv), (2, 0));
         }
 
         #[tokio::test]

@@ -11,6 +11,7 @@ tokio::task_local! { static CATALOG: Arc<CatalogContext>; }
 pub struct CatalogContext {
     /// 同一客户端的趋势分组、平台分组与逐仓回退共用网络上限。
     pub repo_slots: tokio::sync::Semaphore,
+    pub(crate) metrics: crate::github::metrics::RequestMetrics,
     pub(crate) list_cursors: crate::github::list_page::ListCursors,
     pub icon_lanes: Arc<LaneGenerations>,
     pub(crate) flights: FlightRegistry,
@@ -26,6 +27,7 @@ impl Default for CatalogContext {
     fn default() -> Self {
         Self {
             repo_slots: tokio::sync::Semaphore::new(crate::github::repo_batch::REPO_CONCURRENCY),
+            metrics: Default::default(),
             list_cursors: Default::default(),
             icon_lanes: Arc::default(),
             flights: FlightRegistry::default(),

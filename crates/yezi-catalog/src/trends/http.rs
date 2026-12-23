@@ -227,6 +227,16 @@ pub(crate) async fn fetch_trends_text(
         (outcome, TrendVia::Direct)
     };
 
+    if is_github_api_host(&host) {
+        let status = match &outcome {
+            TrendSend::Resp(resp) => Some(resp.status().as_u16()),
+            _ => None,
+        };
+        crate::github::metrics::Scene::NewBoard.record(crate::github::metrics::Sample::Http(
+            status,
+            start.elapsed(),
+        ));
+    }
     let via_str = (via == TrendVia::Proxy).then_some("proxy");
     let make_err = |kind: TrendErrorKind,
                     status: Option<u16>,

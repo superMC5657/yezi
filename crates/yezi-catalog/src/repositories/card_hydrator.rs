@@ -603,7 +603,7 @@ pub(crate) fn resolve_collection_apps_sync(
 }
 
 /// `api_etag_cache` 仓库载荷软 TTL（12 小时，对齐趋势 L2 周期）：未满 12h 零网络秒返，
-/// 满 12h 后进入条件请求发 `If-None-Match`（`304` 零配额 `touch_etag` 续期）。
+/// 满 12h 后进入条件请求发 `If-None-Match`（`304` 后用 `touch_etag` 续期）。
 pub(crate) const ENRICH_ETAG_SOFT_TTL_SECS: i64 = 12 * 3600;
 
 /// 一批行的本地水合快照：已解析确认图标 + `app_icon_cycles` + `repo_card_cache` + `app_details` 摘要
@@ -773,7 +773,10 @@ impl BackfillCtx {
         is_force: bool,
     ) -> (Option<String>, Option<String>, Option<String>) {
         let cached_payload = self.payload(repo_url);
-        if is_force {
+        if !crate::github::refresh::Resource::Repository
+            .mode(is_force)
+            .allow_etag()
+        {
             (None, cached_payload, None)
         } else {
             (

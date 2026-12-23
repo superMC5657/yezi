@@ -364,16 +364,18 @@ async fn sync_once(state: &AppState, key: CatalogSyncKey) -> crate::AppResult<Sy
             let fingerprint = sources_fingerprint(primary.as_deref(), &extras)?;
             let mut requests = Vec::new();
             // 同日升级也要重读完整清单：旧客户端序列化的快照可能丢弃了新字段。
-            let full = force
-                || db.get_setting(LAST_SYNCED_VERSION)?.as_deref()
-                    != Some(crate::self_update::current_app_version());
-            if full || !should_skip_daily_auto_sync(&db, &fingerprint, &cycle_day) {
+            let mode = crate::github::refresh::Resource::Catalog.mode(
+                force
+                    || db.get_setting(LAST_SYNCED_VERSION)?.as_deref()
+                        != Some(crate::self_update::current_app_version()),
+            );
+            if !mode.use_local() || !should_skip_daily_auto_sync(&db, &fingerprint, &cycle_day) {
                 let primary_request = primary.as_ref().map(|url| (0, url));
                 for (index, url) in primary_request
                     .into_iter()
                     .chain(extras.iter().enumerate().map(|(i, url)| (i + 1, url)))
                 {
-                    let etag = if full {
+                    let etag = if !mode.allow_etag() {
                         None
                     } else {
                         state.catalog.conditional_manifest_etag(&db, url)?

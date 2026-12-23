@@ -795,7 +795,11 @@ async fn rest_get_cached(
         Err(_) => (None, None),
     };
     let cached = cached.filter(|p| !p.trim().is_empty());
-    let send_etag = if force_refresh || cached.is_none() {
+    let send_etag = if !super::refresh::Resource::Discussion
+        .mode(force_refresh)
+        .allow_etag()
+        || cached.is_none()
+    {
         None
     } else {
         etag
@@ -1338,7 +1342,7 @@ pub(crate) async fn fetch_pulse_while_current(
     Ok(out)
 }
 
-/// 未登录只读脉冲刷新：走 `api_etag_cache` 条件缓存（`304` 零配额消耗），`buffer_unordered(4)` 有界并发。
+/// 未登录只读脉冲刷新：走 `api_etag_cache` 条件缓存（`304` 复用正文），`buffer_unordered(4)` 有界并发。
 pub async fn fetch_pulse_anonymous(
     db: &Mutex<Database>,
     client: &reqwest::Client,

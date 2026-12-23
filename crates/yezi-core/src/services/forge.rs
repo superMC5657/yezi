@@ -59,13 +59,15 @@ pub async fn list_github_starred(
     force_refresh: bool,
 ) -> crate::AppResult<StarredPageResult> {
     state
-        .scope(list_github_starred_inner(
-            state,
-            username,
-            page,
-            per_page,
-            force_refresh,
-        ))
+        .scope(
+            crate::github::metrics::Scene::Starred.track(list_github_starred_inner(
+                state,
+                username,
+                page,
+                per_page,
+                force_refresh,
+            )),
+        )
         .await
 }
 
@@ -90,7 +92,15 @@ async fn list_github_starred_inner(
     let (cached_etag, cached_payload) = {
         let db = state.db()?;
         (
-            db.get_etag(&url).ok().flatten(),
+            if token.is_none()
+                && crate::github::refresh::Resource::Starred
+                    .mode(force_refresh)
+                    .allow_etag()
+            {
+                db.get_etag(&url).ok().flatten()
+            } else {
+                None
+            },
             db.get_cached_payload(&url).ok().flatten(),
         )
     };
@@ -182,6 +192,7 @@ async fn list_github_starred_inner(
         page == 1,
     );
     if fetched.is_stale == Some(true) {
+        crate::github::metrics::Scene::Starred.record(crate::github::metrics::Sample::Stale);
         let mut ev =
             crate::z_log::WideEvent::new("detail", "starred page stale").with_started(start);
         ev.field("page", page).dev("force", force_refresh);

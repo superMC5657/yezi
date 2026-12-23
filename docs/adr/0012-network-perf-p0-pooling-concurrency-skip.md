@@ -14,7 +14,7 @@ Tauri 无服务端，全请求出站直调 GitHub/聚合源/CDN。网络层同�
 2. 并发：三处 buffered 保序并发——目录 enrich 5、图标验图 3、starred 探测 4；单仓 10s 熔断，失败落 None。
 3. 重试：仅 timeout/connect+429/5xx，最多 2 次；5xx 与传输错误退避 200ms→800ms，429 消费 `Retry-After`（60s 上限/5s 缺省），各 forge provider 同口径（github/http.rs 及其共享 helper）；401/404/304 直返。
 4. 首包：图标先 HEAD 探类型/长度，再 Range 取首 32KB 验 magic（≥300B）；不支持者回退全量首块截断（`icons/probe.rs::verify_image`，SimpleIcons 快路径见同文件 `probe_simple_icons` 的 `buffered(3)`）。
-5. 跳过：详情与手动刷新的更新检查走 ETag 条件请求（304 零配额复用 payload），下载命中 hash 直接 skip，目录落库异步不挡首屏。
+5. 跳过：详情与手动刷新的更新检查走 ETag 条件请求（304 复用 payload），下载命中 hash 直接 skip，目录落库异步不挡首屏。
 6. 趋势：fetch_trends_text 限长 2MB、10s 超时、三 host 白名单；429 仅按 Retry-After 重试一次（上限 60s）。
 
 ## 后果

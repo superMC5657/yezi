@@ -1,6 +1,6 @@
 //! GitHub GraphQL 共用的认证、限额和传输层。
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 已登录 GitHub GraphQL 调用上下文。
 #[derive(Clone, Copy)]
@@ -143,6 +143,7 @@ async fn send_payload(
         .post(format!("{}/graphql", ctx.api_base.trim_end_matches('/')))
         .headers(headers)
         .json(payload);
+    let started = Instant::now();
     let resp = send(request, timeout, MAX_API_BYTES, |resp| {
         // 次级限流可能只在 403 正文里说明。
         if resp.status() == reqwest::StatusCode::FORBIDDEN {
@@ -151,8 +152,13 @@ async fn send_payload(
             success_body(resp)
         }
     })
-    .await
-    .map_err(|e| GqlError::Other(format!("请求 GitHub GraphQL 接口失败: {e}")))?;
+    .await;
+    super::metrics::http(
+        super::metrics::Scene::OtherGraphql,
+        resp.as_ref().ok().map(|r| r.status().as_u16()),
+        started.elapsed(),
+    );
+    let resp = resp.map_err(|e| GqlError::Other(format!("请求 GitHub GraphQL 接口失败: {e}")))?;
     let status = resp.status().as_u16();
     if auth_attempt.check_401(status, &format!("op={op}")) {
         return Err(GqlError::Unauthorized);

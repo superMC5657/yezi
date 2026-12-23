@@ -123,7 +123,7 @@ export async function searchAppsOnline(
   searchId?: string,
   page?: number,
   perPage?: number,
-  // 显式手动提交（搜索提交/加载更多）传 true 走网络；缺席即后端 DB-only 回退。
+  // 默认允许联网。强刷跳过单仓本地快径和匿名关键词请求的 ETag。
   forceRefresh = false,
 ): Promise<OnlineSearchPage> {
   try {
@@ -156,7 +156,7 @@ export type TrendEnrichedCard = AppSummary & { updated_at?: number };
 
 export async function enrichTrendRepos(
   repos: { owner: string; repo: string }[],
-  // 趋势刷新链传 true 走网络 + 流式；缺席即后端 DB-only（读 enrich 缓存）。
+  // 普通补全先读本地，缺失时联网。强刷跳过本地快径和匿名仓库 ETag。
   forceRefresh = false,
   board?: string,
 ): Promise<(TrendEnrichedCard | null)[]> {
@@ -329,7 +329,7 @@ export function getPlatformsLiteBatch(ids: string[], forceRefresh = false) {
 
 export async function getPlatformsLite(
   id: string,
-  // 手动重试传 true 走 ETag 条件请求；缺席即读 TTL 缓存/DB（默认 DB-only）。
+  // 默认优先读取有效缓存，手动重试直接联网校验，REST 仍可带 ETag。
   forceRefresh = false,
 ): Promise<PlatformsLiteResult> {
   try {

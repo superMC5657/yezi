@@ -145,6 +145,11 @@ pub(super) async fn get_with_etag_diag_inner(
         }
     })
     .await;
+    super::metrics::http(
+        super::metrics::Scene::OtherRest,
+        got.result.as_ref().ok().map(|r| r.status().as_u16()),
+        start.elapsed(),
+    );
     let res = match got.result {
         Ok(r) => r,
         Err(e) => {

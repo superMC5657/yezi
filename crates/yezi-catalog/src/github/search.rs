@@ -233,6 +233,11 @@ impl CatalogService {
         force_refresh: bool,
     ) -> Result<OnlineSearchFetch, String> {
         struct SearchOnline;
+        let cached_etag = cached_etag.filter(|_| {
+            super::refresh::Resource::Search
+                .mode(force_refresh)
+                .allow_etag()
+        });
         let credential = crate::request_scope::CredentialKey::current(token);
         let key = (
             online_search_endpoint(query, page, per_page),
@@ -867,6 +872,22 @@ mod tests {
         assert!(second.etag_write.is_none());
         assert!(!second.is_stale);
         assert_eq!(second.summaries[0].core.stars, 5);
+
+        let forced = svc
+            .search_github_online(
+                "tool",
+                None,
+                Some(1),
+                Some(20),
+                Some(&etag),
+                Some(&text),
+                Some(&srv.base),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(forced.etag_write.is_some());
+        assert!(forced.touched_url.is_none());
     }
 
     #[tokio::test]

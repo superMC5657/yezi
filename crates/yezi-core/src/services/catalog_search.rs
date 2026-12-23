@@ -1,3 +1,4 @@
+use crate::github::metrics::{Sample, Scene};
 use crate::github::search::RepoCacheWrite;
 use crate::icons::{IconFetchCtx, IconLane, RepoCoord};
 use crate::models::{AppCore, AppSummary};
@@ -113,7 +114,10 @@ async fn direct_github_lookup(
     };
     let from_repo_card = matches!(&local_hit, Some((_, LocalHitSource::RepoCard)));
     let (item, cache_write, touched_url, is_stale_hit) = match local_hit {
-        Some((hit, _)) => (hit, None, None, false),
+        Some((hit, _)) => {
+            Scene::Repo.record(Sample::Local);
+            (hit, None, None, false)
+        }
         None => {
             let out = state
                 .catalog
@@ -131,6 +135,9 @@ async fn direct_github_lookup(
             (out.item, out.cache_write, out.touched_url, out.is_stale)
         }
     };
+    if is_stale_hit {
+        Scene::Repo.record(Sample::Stale);
+    }
     let payload_private = cache_write
         .as_ref()
         .map(|write| match write {
@@ -236,14 +243,14 @@ pub async fn search_apps_online(
     force_refresh: bool,
 ) -> crate::AppResult<OnlineSearchResult> {
     state
-        .scope(search_apps_online_inner(
+        .scope(Scene::Search.track(search_apps_online_inner(
             state,
             query,
             search_id,
             page,
             per_page,
             force_refresh,
-        ))
+        )))
         .await
 }
 
@@ -295,7 +302,7 @@ async fn search_apps_online_inner(
                 };
                 let mut ev =
                     crate::z_log::WideEvent::new("search", "online ok").with_started(search_start);
-                ev.field("query", crate::log_support::short_reason(&query))
+                ev.field("query_chars", query.chars().count())
                     .field("hits", 1)
                     .dev("mode", "forge")
                     .dev("forge", coord.forge.as_str())
@@ -369,7 +376,10 @@ async fn search_apps_online_inner(
                     actual_search_id.clone(),
                 ));
             }
-            if let Some(hit) = direct_github_lookup(state, &coord, is_force).await {
+            if let Some(hit) = Scene::Repo
+                .track(direct_github_lookup(state, &coord, is_force))
+                .await
+            {
                 if hidden_ids.contains(&hit.item.core.id) {
                     return Ok(OnlineSearchResult::rows_only(
                         Vec::new(),
@@ -378,7 +388,7 @@ async fn search_apps_online_inner(
                 }
                 let mut ev =
                     crate::z_log::WideEvent::new("search", "online ok").with_started(search_start);
-                ev.field("query", crate::log_support::short_reason(&query))
+                ev.field("query_chars", query.chars().count())
                     .field("hits", 1)
                     .dev("mode", "direct")
                     .dev("force", is_force);
@@ -418,10 +428,11 @@ async fn search_apps_online_inner(
     let endpoint = crate::github::search::online_search_endpoint(&query, page, per_page);
     let (cached_etag, cached_payload) = match (&endpoint, state.db()) {
         (Some(ep), Ok(db)) => {
-            let etag = if is_force {
-                None
-            } else {
+            let mode = crate::github::refresh::Resource::Search.mode(is_force);
+            let etag = if auth.token().is_none() && mode.allow_etag() {
                 db.get_etag(ep).ok().flatten()
+            } else {
+                None
             };
             (etag, db.get_cached_payload(ep).ok().flatten())
         }
@@ -447,7 +458,7 @@ async fn search_apps_online_inner(
         Err(e) => {
             let mut ev =
                 crate::z_log::WideEvent::new("search", "online failed").with_started(search_start);
-            ev.field("query", crate::log_support::short_reason(&query))
+            ev.field("query_chars", query.chars().count())
                 .field("reason", crate::log_support::short_reason(&e))
                 .dev("page", eff_page)
                 .dev("force", is_force);
@@ -456,6 +467,9 @@ async fn search_apps_online_inner(
         }
     };
     let search_stale = fetched.is_stale;
+    if search_stale {
+        Scene::Search.record(Sample::Stale);
+    }
     let search_not_modified = fetched.touched_url.is_some();
     let private_set: std::collections::HashSet<String> = fetched.private_ids.into_iter().collect();
     let repo_seeds: Vec<(String, String)> = if search_stale {
@@ -519,7 +533,7 @@ async fn search_apps_online_inner(
     let results: Vec<AppSummary> = hydrated.into_iter().map(|h| h.summary).collect();
 
     let mut ev = crate::z_log::WideEvent::new("search", "online ok").with_started(search_start);
-    ev.field("query", crate::log_support::short_reason(&query))
+    ev.field("query_chars", query.chars().count())
         .field("hits", results.len())
         .dev("mode", "keyword")
         .dev("page", eff_page)
@@ -807,6 +821,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
                     LocalHitSource::Detail => None,
                 };
                 if let Some(updated_at) = updated_at {
+                    Scene::Trends.record(Sample::Local);
                     results[idx] = Some(TrendEnrichedCard {
                         summary: hit,
                         updated_at,
@@ -834,7 +849,9 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
     let remote_results = if batch_jobs.is_empty() {
         Vec::new()
     } else {
-        fetch(launch_token.clone(), batch_jobs).await
+        Scene::Trends
+            .track(fetch(launch_token.clone(), batch_jobs))
+            .await
     };
 
     let mut positions = Vec::new();
@@ -848,6 +865,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
             positions.push(idx);
             rows.push((summary, revalidation));
         } else {
+            Scene::Trends.record(Sample::Stale);
             results[idx] = Some(TrendEnrichedCard {
                 summary: pre.last_known_card(&targets[idx]).unwrap_or(summary),
                 updated_at: 0,

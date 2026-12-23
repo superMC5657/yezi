@@ -38,7 +38,8 @@
   - `app`：启动横幅、配置/DB 异常、Panic、用户数据导入、深链解析失败
   - `catalog`：清单同步、自定义源审计、License Gate 审计
   - `launchpad`：广场清单同步、快照降级、条目规范校验与讨论区通道
-  - `search`：在线搜索与直查
+  - `search`：在线搜索与直查。查询内容仅记录字符数。
+  - `github_metrics` 在 Debug 级别按固定场景每 32 个样本输出一次汇总，实例释放时输出剩余汇总。计数含核心本地命中、200、304、其他 HTTP 结果、旧数据与平台补查，`p95_ms` 取最近 128 个逻辑 HTTP 请求的第 95 百分位。样本量为零时不解读耗时。
   - `detail`：应用详情、Multi-Forge、`platforms-lite` 失败降级、Star 列表分页（`starred page ok/stale`）
   - `trends`：抓榜失败 / 429 限流 / 截断 / enrich 部分缺席汇总；doforce 经系统代理回退的抓取带 `via=proxy`（成功记一行 `fetch ok`）
   - `download`：安装包下载起止、镜像自动兜底、SHA-256 校验失败、本地命中跳过

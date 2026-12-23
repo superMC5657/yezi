@@ -13,9 +13,9 @@
 1. 选用 Rust 嵌入式关系型数据库 `rusqlite`（开启 `bundled` 特性，零外部环境依赖），在本地用户目录 `%APPDATA%/com.yezi.app/yezi.db` 统一管理数据。
 2. **ETag 条件请求缓存机制**：
    - 建立 `api_etag_cache` 表，存储 GitHub 各 Release 接口返回的 ETag 标识与 Payload 快照。
-   - 发起更新轮询时携带 `If-None-Match: <etag>` 请求头。若内容无更新，GitHub 返回 `304 Not Modified`，完全不扣减每小时 API 限额，实现无限制零配额更新检测。
+   - 发起更新轮询时携带 `If-None-Match: <etag>` 请求头。返回 `304 Not Modified` 时复用正文，仍有一次网络往返。按 [GitHub REST 条件请求说明](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests)，正确携带授权头并收到 304 才能确定免扣主配额。
    - 打开应用详情时，各部分只请求一次（`detail_service.rs`、`github/readme_fetch.rs`）：
-     - 详情请求 `releases/latest`、`/repos/{owner}/{repo}` 和默认 README，都带 ETag。收录库已给出官方图标时，不再查找仓库里的图标。
+     - 详情请求 `releases/latest`、`/repos/{owner}/{repo}` 和按需获取的默认 README。各端点独立使用可用的 ETag，手动强刷跳过验证器。收录库已给出官方图标时，不再查找仓库里的图标。
      - 两个客户端会同时请求详情和 README 语言变体。变体先列根目录，非强制刷新时只等待同一应用正在进行的详情，不启动新的详情请求。默认分支直接用 `HEAD` 表示，不另外查询分支名。
      - GitHub 返回的 README 原文以文件的 git blob 哈希作 ETag。它与目录列表里的 `sha` 相同时，直接用详情已下载的原文，只下载其余语言；不同则重新下载。
 3. 建立 `installed_apps` 表维护已安装应用的安装途径（MSI/便携版）、路径、安装哈希与快捷方式信息。

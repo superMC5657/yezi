@@ -68,7 +68,11 @@ pub(crate) async fn load_launchpad_manifest(
 ) -> Result<LaunchpadManifestLoad, String> {
     let (snapshot, cached_etag) = with_db(db, |db| {
         let snap = db.get_launchpad_feed_cache(url).ok().flatten();
-        let etag = if force_refresh || snap.is_none() {
+        let etag = if !crate::github::refresh::Resource::Launchpad
+            .mode(force_refresh)
+            .allow_etag()
+            || snap.is_none()
+        {
             None
         } else {
             db.get_etag(url).ok().flatten()

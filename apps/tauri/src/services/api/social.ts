@@ -43,7 +43,7 @@ export async function getDeveloperProfile(developer: string): Promise<DeveloperP
 }
 
 // Star 列表单页：`username` 缺省即当前登录账号（含私有 Star）；缺字段回包按空页计。
-// 后端走 ETag 条件请求（未变 304 零配额）；`forceRefresh` 为手动同步透传位。
+// 登录后用 GraphQL 游标同步。匿名查询指定用户时，手动同步仍可带 ETag。
 export async function listGithubStarred(
   username: string | undefined,
   page: number,

@@ -11,7 +11,9 @@ use crate::forge::{
 };
 use crate::github::catalog_service::{CatalogProjection, CatalogVersion};
 use crate::github::http::EtagGetOutcome;
+use crate::github::metrics::{Sample, Scene};
 use crate::github::readme_fetch::DownloadedReadme;
+use crate::github::refresh::{RefreshMode, Resource};
 use crate::github::release_fetch::{
     apply_release_cache_effects, decide_shallow_release, extract_release_tag, ShallowError,
     ShallowMiss, ShallowRelease, ShallowSource,
@@ -84,17 +86,13 @@ pub async fn resolve_app_detail(
         state,
         sources,
         clean_id,
-        if force_refresh {
-            DetailMode::Force
-        } else {
-            DetailMode::Cached
-        },
+        Resource::Detail.mode(force_refresh),
     )
     .await
 }
 
 /// 跳过 `app_details` TTL 快径、直接走条件请求重验的详情决议（安装/更新下载前使用）：
-/// 版本未变时 GitHub 仍返回 `304`（零配额消耗），版本已推进时立刻用最新载荷重建详情与资产；
+/// 版本未变时 GitHub 仍返回 `304`（复用本地正文），版本已推进时立刻用最新载荷重建详情与资产；
 /// 若网络失败降级为过期缓存且 `update_results` 已知存在更新版本，则拒绝静默回退旧版。
 pub async fn resolve_app_detail_revalidated(
     state: &dyn CatalogHost,
@@ -102,7 +100,7 @@ pub async fn resolve_app_detail_revalidated(
     clean_id: &str,
 ) -> crate::AppResult<AppDetail> {
     let detail =
-        resolve_app_detail_shared(state, sources, clean_id, DetailMode::Revalidate).await?;
+        resolve_app_detail_shared(state, sources, clean_id, RefreshMode::Revalidate).await?;
     if detail.is_stale == Some(true) {
         if let Ok(db) = state.db() {
             if let Some(known_latest) =
@@ -123,19 +121,13 @@ pub async fn resolve_app_detail_revalidated(
     Ok(detail)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum DetailMode {
-    Cached,
-    Revalidate,
-    Force,
-}
 struct DetailFlight;
 
 fn detail_key(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     id: &str,
-    mode: DetailMode,
+    mode: RefreshMode,
     auth: &RequestCredential,
 ) -> impl Eq + std::hash::Hash + Clone + Send + Sync + 'static {
     (
@@ -155,7 +147,7 @@ async fn resolve_app_detail_shared(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     clean_id: &str,
-    mode: DetailMode,
+    mode: RefreshMode,
 ) -> crate::AppResult<AppDetail> {
     let canonical =
         crate::forge::canonical_app_id(clean_id).unwrap_or_else(|| clean_id.trim().to_owned());
@@ -174,18 +166,16 @@ async fn resolve_app_detail_shared(
         crate::request_scope::memo_scope(auth_key, async {
             let outcome = table
                 .run(key, || {
-                    Box::pin(resolve_app_detail_inner(
-                        state,
-                        sources,
-                        &canonical,
-                        mode != DetailMode::Cached,
-                        mode == DetailMode::Force,
-                        &auth,
-                    ))
+                    Box::pin(Scene::Detail.track(resolve_app_detail_inner(
+                        state, sources, &canonical, mode, &auth,
+                    )))
                 })
                 .await;
-            if outcome.is_ok() {
+            if let Ok(detail) = outcome.as_ref() {
                 auth.check_current(state)?;
+                if detail.is_stale == Some(true) {
+                    Scene::Detail.record(Sample::Stale);
+                }
             }
             outcome.as_ref().clone()
         }),
@@ -197,14 +187,15 @@ async fn resolve_app_detail_inner(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     clean_id: &str,
-    bypass_ttl: bool,
-    force_refresh: bool,
+    mode: RefreshMode,
     auth: &RequestCredential,
 ) -> crate::AppResult<AppDetail> {
     auth.check_current(state)?;
     let start = std::time::Instant::now();
-    if !bypass_ttl {
+    let force_refresh = !mode.allow_etag();
+    if mode.use_local() {
         if let Some(hit) = project_from_cache(state, clean_id, true) {
+            Scene::Detail.record(Sample::Local);
             let mut ev = crate::z_log::WideEvent::new("detail", "fetch ok").with_started(start);
             ev.field("id", clean_id)
                 .field("via", "cache:db")
@@ -1391,13 +1382,34 @@ pub async fn resolve_platforms_lite(
     clean_id: &str,
     force_refresh: bool,
 ) -> crate::AppResult<PlatformsLiteResult> {
-    resolve_platforms_lite_inner(state, sources, clean_id, force_refresh, false).await
+    resolve_platforms_lite_inner(state, sources, clean_id, force_refresh, None).await
+}
+
+/// 仅合并同一来源、会话、目录版本和读取策略下的 GitHub 批次。
+/// 输入顺序决定失败时的补查预算，因此保留归一化后首次出现的顺序。
+pub fn platform_batch_key(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    ids: &[String],
+    force_refresh: bool,
+) -> Option<impl Eq + std::hash::Hash + Clone + Send + Sync + 'static> {
+    if ids.is_empty() || ids.iter().any(|id| non_github_coord(id).is_some()) {
+        return None;
+    }
+    let auth = RequestCredential::github(state).ok()?;
+    Some((
+        ids.to_vec(),
+        auth.key(),
+        state.catalog().projection_version(),
+        sources.github_api_base.map(str::to_owned),
+        Resource::Platforms.mode(force_refresh),
+    ))
 }
 
 #[derive(Default)]
 pub struct PlatformBatch {
-    settled: HashMap<String, PlatformsLiteResult>,
-    private_fallback: std::collections::HashSet<String>,
+    settled: HashMap<String, crate::AppResult<PlatformsLiteResult>>,
+    probes: HashMap<String, bool>,
 }
 
 impl PlatformBatch {
@@ -1409,16 +1421,9 @@ impl PlatformBatch {
         force: bool,
     ) -> crate::AppResult<PlatformsLiteResult> {
         if let Some(result) = self.settled.get(id) {
-            return Ok(result.clone());
+            return result.clone();
         }
-        resolve_platforms_lite_inner(
-            state,
-            sources,
-            id,
-            force,
-            self.private_fallback.contains(id),
-        )
-        .await
+        resolve_platforms_lite_inner(state, sources, id, force, self.probes.get(id).copied()).await
     }
 }
 
@@ -1427,7 +1432,7 @@ async fn resolve_platforms_lite_inner(
     sources: DetailSources<'_>,
     clean_id: &str,
     force_refresh: bool,
-    private: bool,
+    probe_public: Option<bool>,
 ) -> crate::AppResult<PlatformsLiteResult> {
     let start = std::time::Instant::now();
     if let Some(clean_plats) = state
@@ -1435,21 +1440,41 @@ async fn resolve_platforms_lite_inner(
         .get_catalog_item(clean_id)
         .and_then(|i| crate::github::detail_assets::clean_catalog_platforms(&i.platforms))
     {
+        Scene::Platforms.record(Sample::Local);
         return Ok(lite_result(clean_id, clean_plats, true, None));
     }
-    if !force_refresh {
+    if Resource::Platforms.mode(force_refresh).use_local() {
         if let Some(lite) = platforms_lite_from_cache(state, clean_id) {
+            Scene::Platforms.record(if lite.is_stale == Some(true) {
+                Sample::Stale
+            } else {
+                Sample::Local
+            });
             return Ok(lite);
         }
     }
     if let Some(coord) = non_github_coord(clean_id) {
         return platforms_lite_from_forge(state, sources, clean_id, coord, start).await;
     }
-    platforms_lite_from_github(state, sources, clean_id, start, private).await
+    if probe_public.is_some() {
+        Scene::Platforms.record(Sample::Probe);
+    }
+    let result = Scene::Platforms
+        .track(platforms_lite_from_github(
+            state,
+            sources,
+            clean_id,
+            start,
+            probe_public == Some(false),
+        ))
+        .await?;
+    if result.is_stale == Some(true) {
+        Scene::Platforms.record(Sample::Stale);
+    }
+    Ok(result)
 }
 
-/// 已登录时合并查出多个未收录 GitHub 仓库的平台并写回单仓富卡，只返回有结论的仓库。
-/// 其余仓库（匿名、已有缓存、查询失败）由 [`resolve_platforms_lite`] 逐仓处理。
+/// 合并查询未收录 GitHub 仓库。明确失败的行保留错误，避免在逐仓阶段重新发请求。
 pub async fn resolve_platforms_lite_batch(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
@@ -1464,7 +1489,10 @@ pub async fn resolve_platforms_lite_batch(
     let targets: Vec<_> = clean_ids
         .iter()
         .filter(|id| non_github_coord(id).is_none() && !state.catalog().is_cataloged(id))
-        .filter(|id| force_refresh || platforms_lite_from_cache(state, id).is_none())
+        .filter(|id| {
+            !Resource::Platforms.mode(force_refresh).use_local()
+                || platforms_lite_from_cache(state, id).is_none()
+        })
         .filter_map(|id| Some((id, state.catalog().get_repo_coordinates(id).ok()?)))
         .collect();
     if targets.is_empty() {
@@ -1480,7 +1508,9 @@ pub async fn resolve_platforms_lite_batch(
         sources.github_api_base,
         &repos,
     );
-    let replies = auth.scope(state.signals(), query).await;
+    let replies = auth
+        .scope(state.signals(), Scene::Platforms.track(query))
+        .await;
 
     let db = state.db()?;
     auth.check(state, &db)?;
@@ -1488,9 +1518,7 @@ pub async fn resolve_platforms_lite_batch(
         for ((id, coords), latest) in targets.iter().zip(replies) {
             let public = latest.as_ref().is_some_and(|reply| reply.public);
             let Some(latest) = latest.and_then(|reply| reply.latest) else {
-                if !public {
-                    settled.private_fallback.insert(id.to_string());
-                }
+                settled.probes.insert(id.to_string(), public);
                 continue;
             };
             let (platforms, tag) = (latest.platforms, latest.tag.as_deref());
@@ -1508,7 +1536,7 @@ pub async fn resolve_platforms_lite_batch(
             }
             settled
                 .settled
-                .insert(id.to_string(), lite_result(id, platforms, false, None));
+                .insert(id.to_string(), Ok(lite_result(id, platforms, false, None)));
         }
         Ok(())
     })?;
@@ -1857,9 +1885,11 @@ pub async fn resolve_latest_release_lightweight(
     clean_id: &str,
     force_refresh: bool,
 ) -> Result<LightweightRelease, String> {
-    if !force_refresh {
-        return local_latest_release(state, clean_id)
-            .ok_or_else(|| "检查更新网络不可达且无本地缓存".to_string());
+    if Resource::Updates.mode(force_refresh).use_local() {
+        let hit = local_latest_release(state, clean_id)
+            .ok_or_else(|| "检查更新网络不可达且无本地缓存".to_string())?;
+        Scene::Updates.record(Sample::Local);
+        return Ok(hit);
     }
     if let Some(coord) = non_github_coord(clean_id) {
         let token = host_token(state, &coord);
@@ -1878,7 +1908,13 @@ pub async fn resolve_latest_release_lightweight(
             asset_digests: Default::default(),
         });
     }
-    github_latest_release_lightweight(state, sources, clean_id).await
+    let release = Scene::Updates
+        .track(github_latest_release_lightweight(state, sources, clean_id))
+        .await?;
+    if !release.remote_confirmed {
+        Scene::Updates.record(Sample::Stale);
+    }
+    Ok(release)
 }
 
 /// Only exact, unique asset names and validated SHA-256 digests can suppress a
@@ -2200,7 +2236,7 @@ async fn resolve_readme_once(
             async {
                 // 列目录期间主详情可能刚开始，或已经结束。只旁听现有任务，不能触发新的详情请求。
                 if !force_refresh {
-                    let key = detail_key(state, sources, clean_id, DetailMode::Cached, auth);
+                    let key = detail_key(state, sources, clean_id, RefreshMode::Cached, auth);
                     state
                         .signals()
                         .request_flights()
