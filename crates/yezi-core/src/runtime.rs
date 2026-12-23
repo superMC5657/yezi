@@ -1922,6 +1922,7 @@ async fn issue34_shutdown_cancels_reads_drains_real_sqlite_and_tracks_running_bl
                     write_wait.recv_timeout(Duration::from_secs(3)).unwrap();
                     settings.ui_prefs_set("ui.trends.opts", r#"{"board":"weekly"}"#)?;
                     signals.notify_rate_limit_event(models::HostQuotaEvent {
+                        resource: Default::default(),
                         host: "fixture.invalid".into(),
                         rate_limit_remaining: Some(23),
                         rate_limit_limit: Some(60),

@@ -90,8 +90,18 @@ pub fn format_all_quota_lines(
     hosts
         .into_iter()
         .filter_map(|host| {
-            let line = format_quota_line(quotas.get(host)?, locale)?;
-            Some((host.clone(), line))
+            use yezi_core::models::QuotaResource;
+            let quota = quotas.get(host)?;
+            let line = format_quota_line(quota, locale)?;
+            let label = match quota.resource {
+                QuotaResource::Core if quota.host == "github.com" => {
+                    "github.com · REST Core".into()
+                }
+                QuotaResource::Core => quota.host.clone(),
+                QuotaResource::Search => format!("{} · REST Search", quota.host),
+                QuotaResource::Graphql => format!("{} · GraphQL", quota.host),
+            };
+            Some((label, line))
         })
         .collect()
 }
@@ -875,12 +885,55 @@ mod tests {
     }
 
     #[test]
+    fn github_quota_updates_and_removals_are_per_resource() {
+        use yezi_core::models::QuotaResource::*;
+        let mut store = crate::stores::library_store::LibraryStore::new();
+        for (resource, remaining) in [(Core, 42), (Search, 0), (Graphql, 31)] {
+            store.upsert_host_quota(HostQuotaEvent {
+                host: "github.com".into(),
+                resource,
+                rate_limit_remaining: Some(remaining),
+                rate_limit_limit: Some(60),
+                rate_limit_reset: None,
+                revision: 0,
+            });
+        }
+        let rows = format_all_quota_lines(&store.host_quotas, Locale::EnUs);
+        assert_eq!(
+            rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            [
+                "github.com · REST Core",
+                "github.com · GraphQL",
+                "github.com · REST Search"
+            ]
+        );
+        store.upsert_host_quota(HostQuotaEvent {
+            host: "github.com".into(),
+            resource: Graphql,
+            rate_limit_remaining: None,
+            rate_limit_limit: None,
+            rate_limit_reset: None,
+            revision: 0,
+        });
+        assert_eq!(store.host_quotas.len(), 2);
+        assert_eq!(
+            store.host_quotas["github.com"].rate_limit_remaining,
+            Some(42)
+        );
+        assert_eq!(
+            store.host_quotas["github.com#search"].rate_limit_remaining,
+            Some(0)
+        );
+    }
+
+    #[test]
     fn quota_lines_cover_every_host_sorted() {
         let mut quotas = std::collections::HashMap::new();
         for host in ["gitlab.com", "github.com", "codeberg.org"] {
             quotas.insert(
                 host.to_string(),
                 HostQuotaEvent {
+                    resource: Default::default(),
                     host: host.to_string(),
                     rate_limit_remaining: Some(10),
                     rate_limit_limit: Some(60),
@@ -892,6 +945,7 @@ mod tests {
         quotas.insert(
             "gitea.com".to_string(),
             HostQuotaEvent {
+                resource: Default::default(),
                 host: "gitea.com".to_string(),
                 rate_limit_remaining: None,
                 rate_limit_limit: None,
@@ -903,7 +957,10 @@ mod tests {
             .into_iter()
             .map(|(h, _)| h)
             .collect();
-        assert_eq!(hosts, vec!["codeberg.org", "github.com", "gitlab.com"]);
+        assert_eq!(
+            hosts,
+            vec!["codeberg.org", "github.com · REST Core", "gitlab.com"]
+        );
     }
 
     #[test]

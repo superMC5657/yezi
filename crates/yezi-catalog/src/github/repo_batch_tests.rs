@@ -320,6 +320,10 @@ async fn graphql_headers_do_not_replace_the_rest_quota() {
     assert_eq!(names(&out), [Some("one")]);
     assert_eq!(traffic(&srv), (1, vec![]));
     assert!(quota_rx.try_recv().is_err());
+    let quotas = signals.quota_snapshot(|| Some(vec![])).unwrap();
+    assert_eq!(quotas.len(), 1);
+    assert_eq!(quotas[0].resource, crate::models::QuotaResource::Graphql);
+    assert_eq!(quotas[0].rate_limit_remaining, Some(3));
 }
 
 #[tokio::test]

@@ -99,3 +99,28 @@ it('clears missed old account quotas on recovery and rejects tardy pre-logout hy
   });
   expect(view.queryByText(/github\.com/)).toBeNull();
 });
+
+it('keeps REST Core, Search and GraphQL separate across delayed startup and removal', async () => {
+  await i18n.changeLanguage('en-US');
+  let emit!: (event: HostQuota) => void;
+  vi.spyOn(tauriApi, 'onQuotaUpdated').mockImplementation(async handler => {
+    emit = handler;
+    return () => {};
+  });
+  let hydrate!: (snapshot: StartupSnapshot) => void;
+  const startup = new Promise<StartupSnapshot>(resolve => { hydrate = resolve; });
+  const core: HostQuota = { host: 'github.com', rate_limit_remaining: 42, rate_limit_limit: 60, rate_limit_reset: null };
+  function Fixture() { return <HostQuotaRows store={useHostQuotas(startup)} />; }
+  render(<Fixture />);
+  await act(async () => {
+    emit({ ...core, resource: 'graphql', rate_limit_remaining: 31 });
+    emit({ ...core, resource: 'search', rate_limit_remaining: 0 });
+    hydrate({ generation: 1, downloads: [], host_quotas: [core, { ...core, resource: 'graphql' }] });
+  });
+  expect(screen.getByText(/REST Core: 42/)).toBeTruthy();
+  expect(screen.getByText(/REST Search: 0/)).toBeTruthy();
+  expect(screen.getByText(/GraphQL: 31/)).toBeTruthy();
+  await act(async () => emit({ ...core, resource: 'graphql', rate_limit_remaining: null, rate_limit_limit: null }));
+  expect(screen.queryByText(/GraphQL/)).toBeNull();
+  expect(screen.getAllByText(/github\.com/)).toHaveLength(2);
+});

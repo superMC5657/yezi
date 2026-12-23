@@ -64,6 +64,7 @@ export function exportBackupTo(fileName: string) {
 }
 
 export interface HostQuota {
+  resource?: 'core' | 'search' | 'graphql';
   host: string;
   rate_limit_remaining: number | null;
   rate_limit_limit: number | null;

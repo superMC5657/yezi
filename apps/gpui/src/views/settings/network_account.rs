@@ -11,7 +11,7 @@ use crate::components::{FeedbackState, InlineNotice};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppSettings, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
-use crate::views::settings::oauth_account_card::OAuthAccountCard;
+use crate::views::settings::oauth_account_card::{format_all_quota_lines, OAuthAccountCard};
 use crate::views::settings::{
     settings_col_row, settings_fill_button, settings_input_box, settings_row, settings_row_label,
     settings_section,
@@ -88,6 +88,7 @@ pub struct NetworkAccountSection {
     account_focus: FocusHandle,
     proxy_input: Entity<InputState>,
     catalog: CatalogEditor,
+    quota_tick: Option<gpui::Task<()>>,
     testing_mirror: bool,
     latency_result: Entity<FeedbackState>,
     mirror_notice: Entity<FeedbackState>,
@@ -161,6 +162,7 @@ impl NetworkAccountSection {
             account_focus: cx.focus_handle(),
             proxy_input,
             catalog,
+            quota_tick: None,
             testing_mirror: false,
             latency_result,
             mirror_notice,
@@ -316,8 +318,30 @@ impl NetworkAccountSection {
 }
 
 impl Render for NetworkAccountSection {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
+        let store = self.app_store.read(cx);
+        store.track(crate::stores::Resource::Quotas, window);
+        let quotas = format_all_quota_lines(&store.library.host_quotas, locale);
+        // 只在倒计时文案会变化时安排下一次绘制。视图销毁时任务同步取消。
+        let now = crate::utils::time::now_epoch_secs();
+        let next_tick = store
+            .library
+            .host_quotas
+            .values()
+            .filter_map(|q| q.rate_limit_reset)
+            .map(|reset| reset.saturating_sub(now))
+            .filter(|seconds| *seconds >= 120)
+            .map(|seconds| (seconds % 60 + 1) as u64)
+            .min();
+        self.quota_tick = next_tick.map(|seconds| {
+            cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(seconds))
+                    .await;
+                let _ = view.update(cx, |_, cx| cx.notify());
+            })
+        });
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
@@ -358,7 +382,20 @@ impl Render for NetworkAccountSection {
                     })
                     .child(self.oauth_card.clone()),
             )
-            // Row 2: Download mirror / proxy
+            .when(!quotas.is_empty(), |panel| {
+                panel.child(
+                    settings_col_row(false, 4.0, theme)
+                        .child(settings_row_label(t(locale, "settings.quota_title"), theme))
+                        .children(quotas.into_iter().map(|(label, value)| {
+                            div()
+                                .debug_selector(|| format!("quota-{label}"))
+                                .text_size(theme.typography.sm)
+                                .text_color(palette.text_secondary)
+                                .child(format!("{label}: {value}"))
+                        })),
+                )
+            })
+            // Download mirror / proxy
             .child(
                 settings_row(false, theme)
                     .child(
@@ -409,7 +446,7 @@ impl Render for NetworkAccountSection {
                             )),
                     ),
             )
-            // Row 3: Catalog source URL + Sync now
+            // Catalog source URL + Sync now
             .child(
                 settings_col_row(true, 8.0, theme)
                     .child(
@@ -513,6 +550,69 @@ mod tests {
             mirror_setting("http://insecure.example.org"),
             "http://insecure.example.org"
         );
+    }
+
+    #[gpui::test]
+    fn network_section_renders_and_removes_live_quota_resources(cx: &mut gpui::TestAppContext) {
+        use yezi_core::models::{HostQuotaEvent, QuotaResource::*};
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
+        let mut opts = yezi_core::runtime::BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                YeziGlobal::init(cx, core, tokio);
+                let store = AppStore::init(cx);
+                let section = cx.new(|cx| NetworkAccountSection::new(store.clone(), window, cx));
+                (store, gpui_component::Root::new(section, window, cx))
+            });
+        let mut vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
+        let publish = |resource, remaining, cx: &mut gpui::App| {
+            store.update(cx, |store, cx| {
+                store.handle_core_event(
+                    &yezi_core::events::CoreEvent::QuotaUpdated(HostQuotaEvent {
+                        host: "github.com".into(),
+                        resource,
+                        rate_limit_remaining: remaining,
+                        rate_limit_limit: remaining.map(|_| 100),
+                        rate_limit_reset: None,
+                        revision: 0,
+                    }),
+                    cx,
+                );
+            });
+        };
+        vcx.update(|_, cx| {
+            publish(Core, Some(50), cx);
+            publish(Search, Some(0), cx);
+            publish(Graphql, Some(12), cx);
+        });
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        for label in [
+            "quota-github.com · REST Core",
+            "quota-github.com · REST Search",
+            "quota-github.com · GraphQL",
+        ] {
+            assert!(vcx.debug_bounds(label).is_some(), "{label}");
+        }
+        vcx.update(|_, cx| publish(Search, None, cx));
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(vcx.debug_bounds("quota-github.com · REST Search").is_none());
+        assert!(vcx.debug_bounds("quota-github.com · REST Core").is_some());
+        assert!(vcx.debug_bounds("quota-github.com · GraphQL").is_some());
     }
 
     #[gpui::test]

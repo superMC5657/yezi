@@ -12,7 +12,6 @@ struct StartupVersions {
     resync: u64,
     updates: u64,
     oauth: u64,
-    quotas: u64,
     downloads: u64,
 }
 
@@ -27,7 +26,6 @@ impl StartupVersions {
             resync: store.last_resync_generation,
             updates: store.updates_revision,
             oauth: store.oauth_load_seq,
-            quotas: store.quota_events_revision,
             downloads: store.download_events_revision,
         }
     }
@@ -209,6 +207,7 @@ impl AppStore {
             if self.startup_lanes == 0 {
                 self.download_events_by_id.clear();
                 self.startup_loaded = true;
+                self.startup_quota_updates.clear();
                 crate::frame_trace::milestone("snapshot_ready");
             }
             cx.notify();
@@ -304,10 +303,16 @@ impl AppStore {
                     self.refresh_oauth_user(cx);
                 }
             }
-            if self.quota_events_revision == before.quotas {
-                if let Some(quotas) = snap.host_quotas {
-                    self.library.replace_host_quotas(quotas);
-                    changed.insert(Resource::Quotas);
+            if let Some(quotas) = snap.host_quotas {
+                // 已收到的更新和清除只覆盖对应的资源，其他配额仍可从启动快照恢复。
+                for row in quotas {
+                    if !self
+                        .startup_quota_updates
+                        .contains(&row.resource.key(&row.host))
+                    {
+                        self.library.upsert_host_quota(row);
+                        changed.insert(Resource::Quotas);
+                    }
                 }
             }
             let safe_downloads = snap
@@ -466,6 +471,17 @@ mod tests {
                     &CoreEvent::DownloadProgress(progress("live/download", 90)),
                     cx,
                 );
+                use yezi_core::models::{HostQuotaEvent, QuotaResource::*};
+                let quota = |resource, remaining| HostQuotaEvent {
+                    host: "github.com".into(),
+                    resource,
+                    rate_limit_remaining: remaining,
+                    rate_limit_limit: remaining.map(|_| 60),
+                    rate_limit_reset: None,
+                    revision: 0,
+                };
+                store.handle_core_event(&CoreEvent::QuotaUpdated(quota(Search, Some(0))), cx);
+                store.handle_core_event(&CoreEvent::QuotaUpdated(quota(Graphql, None)), cx);
                 store.library.favorite_ids.insert("latest/edit".into());
                 store
                     .social_write_serials
@@ -473,6 +489,11 @@ mod tests {
                 store.apply_startup_projection(
                     yezi_core::services::StartupSnapshot {
                         oauth_user: Some(Some(user("first"))),
+                        host_quotas: Some(vec![
+                            quota(Core, Some(42)),
+                            quota(Search, Some(8)),
+                            quota(Graphql, Some(20)),
+                        ]),
                         favorites: Some(vec!["previous/row".into()]),
                         settings: Some(HashMap::from([("theme".into(), "dark".into())])),
                         downloads: vec![
@@ -491,6 +512,15 @@ mod tests {
                     cx,
                 );
                 assert_eq!(store.library.active_login(), Some("second"));
+                assert_eq!(
+                    store.library.host_quotas["github.com"].rate_limit_remaining,
+                    Some(42)
+                );
+                assert_eq!(
+                    store.library.host_quotas["github.com#search"].rate_limit_remaining,
+                    Some(0)
+                );
+                assert!(!store.library.host_quotas.contains_key("github.com#graphql"));
                 assert!(store.library.favorite_ids.contains("latest/edit"));
                 assert!(store.library.favorite_ids.contains("previous/row"));
                 assert_eq!(store.persisted_settings["theme"], "light");

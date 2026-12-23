@@ -617,6 +617,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
 
     // 10 类 CoreEvent 载荷字段契约守卫
     let quota = HostQuotaEvent {
+        resource: Default::default(),
         host: "github.com".to_string(),
         rate_limit_remaining: Some(4999),
         rate_limit_limit: Some(5000),

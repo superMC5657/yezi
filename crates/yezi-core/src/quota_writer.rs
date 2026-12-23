@@ -117,6 +117,7 @@ mod tests {
                 QuotaWrite {
                     oauth_generation: None,
                     event: HostQuotaEvent {
+                        resource: Default::default(),
                         host: host.into(),
                         rate_limit_remaining: Some(remaining),
                         rate_limit_limit: Some(100),

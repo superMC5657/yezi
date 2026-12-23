@@ -781,9 +781,31 @@ pub struct StarredFeedCacheEntry {
     pub cached_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuotaResource {
+    #[default]
+    Core,
+    Search,
+    Graphql,
+}
+
+impl QuotaResource {
+    pub fn key(self, host: &str) -> String {
+        let host = host.to_ascii_lowercase();
+        match self {
+            Self::Core => host,
+            Self::Search => format!("{host}#search"),
+            Self::Graphql => format!("{host}#graphql"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostQuotaEvent {
     pub host: String,
+    #[serde(default)]
+    pub resource: QuotaResource,
     pub rate_limit_remaining: Option<u32>,
     pub rate_limit_limit: Option<u32>,
     pub rate_limit_reset: Option<i64>,

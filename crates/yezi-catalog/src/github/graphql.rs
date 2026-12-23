@@ -136,6 +136,8 @@ async fn send_payload(
         return Err(GqlError::Unauthorized);
     }
     let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
+    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", &headers);
+    let order = quota.order();
     let request = ctx
         .client
         .post(format!("{}/graphql", ctx.api_base.trim_end_matches('/')))
@@ -155,7 +157,7 @@ async fn send_payload(
     if auth_attempt.check_401(status, &format!("op={op}")) {
         return Err(GqlError::Unauthorized);
     }
-    // GraphQL 有独立的配额，仅用于限流判断和分页，不写入 github.com 的 REST 配额。
+    quota.observe_graphql(order, status, resp.headers());
     let remaining = resp
         .headers()
         .get("x-ratelimit-remaining")

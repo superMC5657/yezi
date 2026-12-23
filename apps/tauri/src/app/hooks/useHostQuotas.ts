@@ -5,21 +5,26 @@ import { newMountCtx, releaseMountCtx, trackSubscription } from './mountCtx';
 
 const EMPTY: readonly HostQuota[] = [];
 
+export function quotaKey(row: HostQuota) {
+  const host = row.host.toLowerCase();
+  return row.resource && row.resource !== 'core' ? `${host}#${row.resource}` : host;
+}
+
 function makeQuotaStore() {
   let rows = EMPTY;
   const subscribers = new Set<() => void>();
   const apply = (items: readonly HostQuota[], replace: boolean) => {
     if (!replace && items.length === 0) return;
-    const merged = new Map((replace ? EMPTY : rows).map((row) => [row.host.toLowerCase(), row]));
+    const merged = new Map((replace ? EMPTY : rows).map((row) => [quotaKey(row), row]));
     for (const item of items) {
-      const host = item.host.toLowerCase();
+      const host = quotaKey(item);
       if (item.rate_limit_remaining == null && item.rate_limit_limit == null && item.rate_limit_reset == null) {
         merged.delete(host);
       } else {
         merged.set(host, item);
       }
     }
-    rows = [...merged.values()].sort((a, b) => a.host.localeCompare(b.host));
+    rows = [...merged.values()].sort((a, b) => quotaKey(a).localeCompare(quotaKey(b)));
     subscribers.forEach((listener) => listener());
   };
   return {
@@ -46,7 +51,7 @@ export function useHostQuotas(startup: Promise<StartupSnapshot> | undefined) {
     let recovered = false;
     const listening = tauriApi.onQuotaUpdated?.((quota) => {
       if (!ctx.mounted) return;
-      liveHosts.add(quota.host.toLowerCase());
+      liveHosts.add(quotaKey(quota));
       store.merge([quota]);
     });
     if (listening) trackSubscription(ctx, listening);
@@ -61,10 +66,10 @@ export function useHostQuotas(startup: Promise<StartupSnapshot> | undefined) {
       }
     });
     if (recovery) trackSubscription(ctx, recovery);
-    // Listen before applying the possibly older startup frame; a live host wins per host.
+    // Listen before applying the possibly older startup frame; a live resource wins only for its own quota.
     const hydrate = (rows: HostQuota[] | undefined) => {
       if (ctx.mounted && !recovered && Array.isArray(rows)) {
-        store.merge(rows.filter((row) => !liveHosts.has(row.host.toLowerCase())));
+        store.merge(rows.filter((row) => !liveHosts.has(quotaKey(row))));
       }
     };
     if (startup) {

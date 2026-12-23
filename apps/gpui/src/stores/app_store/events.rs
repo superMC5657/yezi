@@ -71,7 +71,9 @@ impl AppStore {
         });
         match event {
             CoreEvent::QuotaUpdated(ev) => {
-                self.quota_events_revision = self.quota_events_revision.wrapping_add(1);
+                if !self.startup_loaded {
+                    self.startup_quota_updates.insert(ev.resource.key(&ev.host));
+                }
                 changes.resources.insert(Resource::Quotas);
                 self.library.upsert_host_quota(ev.clone());
             }
@@ -217,7 +219,6 @@ impl AppStore {
             self.library.replace_updates(updates.clone());
         }
         if let Some(quotas) = &snapshot.host_quotas {
-            self.quota_events_revision = self.quota_events_revision.wrapping_add(1);
             self.library.replace_host_quotas(quotas.clone());
         }
         if let Some(user) = &snapshot.oauth_user {

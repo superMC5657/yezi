@@ -610,6 +610,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
 
     // 1. 触发全量 10 类 CoreEvent
     core.events.emit(CoreEvent::QuotaUpdated(HostQuotaEvent {
+        resource: Default::default(),
         host: "github.com".to_string(),
         rate_limit_remaining: Some(4200),
         rate_limit_limit: Some(5000),
@@ -2752,7 +2753,7 @@ async fn actual_quota_store_recovers_a_missed_logout_without_reviving_startup(
     });
     cx.read(|cx| {
         let lines = format_all_quota_lines(&store.read(cx).library.host_quotas, Locale::EnUs);
-        assert_eq!(lines[0].0, "github.com");
+        assert_eq!(lines[0].0, "github.com · REST Core");
         assert!(lines[0].1.contains("51"));
     });
 

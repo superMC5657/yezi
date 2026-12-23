@@ -559,7 +559,7 @@ impl LibraryStore {
     }
 
     pub fn upsert_host_quota(&mut self, ev: HostQuotaEvent) {
-        let host = ev.host.to_ascii_lowercase();
+        let host = ev.resource.key(&ev.host);
         if ev.rate_limit_remaining.is_none()
             && ev.rate_limit_limit.is_none()
             && ev.rate_limit_reset.is_none()

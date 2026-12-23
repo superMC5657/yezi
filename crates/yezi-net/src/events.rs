@@ -321,6 +321,7 @@ mod tests {
     fn sample_events_all_10() -> Vec<CoreEvent> {
         vec![
             CoreEvent::QuotaUpdated(HostQuotaEvent {
+                resource: Default::default(),
                 host: "github.com".to_string(),
                 rate_limit_remaining: Some(4999),
                 rate_limit_limit: Some(5000),

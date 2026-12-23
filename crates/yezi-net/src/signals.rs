@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
-use yezi_model::models::HostQuotaEvent;
+use yezi_model::models::{HostQuotaEvent, QuotaResource};
 
 tokio::task_local! {
     static TASK_SIGNALS: RuntimeSignals;
@@ -108,6 +108,20 @@ impl QuotaAttempt {
     }
 
     pub fn observe(&self, order: u64, status: u16, headers: &reqwest::header::HeaderMap) {
+        self.observe_resource(order, status, headers, QuotaResource::Core);
+    }
+
+    pub fn observe_graphql(&self, order: u64, status: u16, headers: &reqwest::header::HeaderMap) {
+        self.observe_resource(order, status, headers, QuotaResource::Graphql);
+    }
+
+    fn observe_resource(
+        &self,
+        order: u64,
+        status: u16,
+        headers: &reqwest::header::HeaderMap,
+        default: QuotaResource,
+    ) {
         if status == 401 {
             return;
         }
@@ -122,15 +136,14 @@ impl QuotaAttempt {
         let Some((remaining, limit, reset)) = extract_rate_limit_headers(headers) else {
             return;
         };
-        if signals.accept_quota(
-            quota_payload(host, remaining, limit, reset),
+        let Some(resource) = quota_resource(host, headers, default) else {
+            return;
+        };
+        signals.accept_quota(
+            quota_payload(host, resource, remaining, limit, reset),
             *generation,
             order,
-        ) {
-            signals
-                .net()
-                .observe_quota_warning(host, remaining, limit, reset);
-        }
+        );
     }
 }
 
@@ -365,17 +378,27 @@ impl RuntimeSignals {
             .unwrap_or_else(|e| e.into_inner());
         quotas.session_epoch = session.generation;
         if announce {
-            for host in ["api.github.com", "github.com"] {
-                quotas.latest.remove(host);
-                quotas.orders.remove(host);
-                quotas.revision += 1;
-                self.events.emit(CoreEvent::QuotaUpdated(HostQuotaEvent {
-                    host: host.into(),
-                    rate_limit_remaining: None,
-                    rate_limit_limit: None,
-                    rate_limit_reset: None,
-                    revision: quotas.revision,
-                }));
+            for resource in [
+                QuotaResource::Core,
+                QuotaResource::Search,
+                QuotaResource::Graphql,
+            ] {
+                for host in ["api.github.com", "github.com"] {
+                    let key = resource.key(host);
+                    quotas.orders.remove(&key);
+                    if quotas.latest.remove(&key).is_none() && resource != QuotaResource::Core {
+                        continue;
+                    }
+                    quotas.revision += 1;
+                    self.events.emit(CoreEvent::QuotaUpdated(HostQuotaEvent {
+                        host: host.into(),
+                        resource,
+                        rate_limit_remaining: None,
+                        rate_limit_limit: None,
+                        rate_limit_reset: None,
+                        revision: quotas.revision,
+                    }));
+                }
             }
         }
     }
@@ -441,7 +464,7 @@ impl RuntimeSignals {
             for row in baseline {
                 state
                     .latest
-                    .entry(row.host.to_ascii_lowercase())
+                    .entry(row.resource.key(&row.host))
                     .or_insert(row);
             }
             state.complete = true;
@@ -473,8 +496,9 @@ impl RuntimeSignals {
             .snapshot
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if latest.orders.get(&ev.host).is_some_and(|old| order <= *old)
-            || latest.latest.get(&ev.host).is_some_and(|old| {
+        let key = ev.resource.key(&ev.host);
+        if latest.orders.get(&key).is_some_and(|old| order <= *old)
+            || latest.latest.get(&key).is_some_and(|old| {
                 old.rate_limit_reset
                     .zip(ev.rate_limit_reset)
                     .is_some_and(|(old, new)| new < old)
@@ -483,7 +507,11 @@ impl RuntimeSignals {
             return false;
         }
         ev.revision = latest.revision + 1;
-        if let Some(ref tx) = self.quota_tx {
+        if let Some(tx) = self
+            .quota_tx
+            .as_ref()
+            .filter(|_| ev.resource == QuotaResource::Core)
+        {
             if tx
                 .send(QuotaWrite {
                     event: ev.clone(),
@@ -495,9 +523,19 @@ impl RuntimeSignals {
             }
         }
         latest.revision = ev.revision;
-        latest.orders.insert(ev.host.clone(), order);
-        latest.latest.insert(ev.host.clone(), ev.clone());
+        latest.orders.insert(key.clone(), order);
+        latest.latest.insert(key.clone(), ev.clone());
+        let warning = ev
+            .rate_limit_remaining
+            .zip(ev.rate_limit_limit)
+            .map(|(r, l)| (r, l, ev.rate_limit_reset));
         self.events.emit(CoreEvent::QuotaUpdated(ev));
+        drop(latest);
+        drop(session);
+        if let Some((remaining, limit, reset)) = warning {
+            self.net
+                .observe_quota_warning(&key, remaining, limit, reset);
+        }
         true
     }
 }
@@ -551,9 +589,36 @@ pub fn extract_rate_limit_headers(
     Some((remaining, limit, reset))
 }
 
-fn quota_payload(host: &str, remaining: u32, limit: u32, reset: Option<i64>) -> HostQuotaEvent {
+// 不把未知的 GitHub 资源计入 REST 主配额。GraphQL 由请求端点确定，即使响应缺少资源头。
+fn quota_resource(
+    host: &str,
+    headers: &reqwest::header::HeaderMap,
+    default: QuotaResource,
+) -> Option<QuotaResource> {
+    if !is_github_quota_host(host) || default == QuotaResource::Graphql {
+        return Some(default);
+    }
+    let Some(raw) = headers.get("x-ratelimit-resource") else {
+        return Some(default);
+    };
+    match raw.to_str().ok()?.trim() {
+        "core" => Some(QuotaResource::Core),
+        "search" => Some(QuotaResource::Search),
+        "graphql" => Some(QuotaResource::Graphql),
+        _ => None,
+    }
+}
+
+fn quota_payload(
+    host: &str,
+    resource: QuotaResource,
+    remaining: u32,
+    limit: u32,
+    reset: Option<i64>,
+) -> HostQuotaEvent {
     HostQuotaEvent {
         host: host.to_ascii_lowercase(),
+        resource,
         rate_limit_remaining: Some(remaining),
         rate_limit_limit: Some(limit),
         rate_limit_reset: reset,
@@ -567,13 +632,19 @@ pub fn notify_rate_limit_with(
     headers: &reqwest::header::HeaderMap,
 ) {
     if let Some((remaining, limit, reset)) = extract_rate_limit_headers(headers) {
-        let ev = quota_payload(host, remaining, limit, reset);
+        let Some(resource) = quota_resource(host, headers, QuotaResource::Core) else {
+            return;
+        };
+        let ev = quota_payload(host, resource, remaining, limit, reset);
         if let Some(sig) = signals.cloned().or_else(RuntimeSignals::scoped) {
             sig.notify_rate_limit_event(ev);
-            sig.net.observe_quota_warning(host, remaining, limit, reset);
         } else {
-            crate::context::NetContext::current()
-                .observe_quota_warning(host, remaining, limit, reset);
+            crate::context::NetContext::current().observe_quota_warning(
+                &resource.key(host),
+                remaining,
+                limit,
+                reset,
+            );
         }
     }
 }
@@ -632,6 +703,69 @@ pub async fn probe_and_announce_rate_limit(token: Option<&str>) -> Option<(u32, 
 #[cfg(test)]
 mod request_auth_tests {
     use super::*;
+
+    #[test]
+    fn github_quota_resources_order_independently_and_expire_together() {
+        let (tx, mut writes) = mpsc::unbounded_channel();
+        let (auth, _) = mpsc::unbounded_channel();
+        let hub = Arc::new(EventHub::default());
+        let mut events = hub.subscribe();
+        let signals = RuntimeSignals::with_channels(hub, tx, auth);
+        signals.replace_oauth_session(Some("fixture"));
+        let mut sent = reqwest::header::HeaderMap::new();
+        sent.insert("authorization", "Bearer fixture".parse().unwrap());
+        let attempt = QuotaAttempt::for_headers(Some(&signals), "github.com", &sent);
+        let reply = |kind: &str, remaining: &str, reset: &str| {
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert("x-ratelimit-resource", kind.parse().unwrap());
+            h.insert("x-ratelimit-remaining", remaining.parse().unwrap());
+            h.insert("x-ratelimit-limit", "100".parse().unwrap());
+            h.insert("x-ratelimit-reset", reset.parse().unwrap());
+            h
+        };
+        let earlier = attempt.order();
+        let later = attempt.order();
+        attempt.observe(attempt.order(), 200, &reply("core", "90", "4000"));
+        attempt.observe(later, 403, &reply("search", "0", "100"));
+        attempt.observe(earlier, 200, &reply("search", "9", "100"));
+        attempt.observe(attempt.order(), 200, &reply("graphql", "75", "3000"));
+        attempt.observe(attempt.order(), 200, &reply("other", "1", "9000"));
+        let rows = signals.quota_snapshot(|| Some(vec![])).unwrap();
+        assert_eq!(rows.len(), 3);
+        for (resource, remaining, reset) in [
+            (QuotaResource::Core, 90, 4000),
+            (QuotaResource::Graphql, 75, 3000),
+            (QuotaResource::Search, 0, 100),
+        ] {
+            let row = rows.iter().find(|q| q.resource == resource).unwrap();
+            assert_eq!(
+                (row.rate_limit_remaining, row.rate_limit_reset),
+                (Some(remaining), Some(reset))
+            );
+        }
+        assert_eq!(
+            writes.try_recv().unwrap().event.resource,
+            QuotaResource::Core
+        );
+        assert!(writes.try_recv().is_err());
+        signals.replace_oauth_session(Some("fixture"));
+        attempt.observe(attempt.order(), 200, &reply("graphql", "50", "4000"));
+        assert!(signals.quota_snapshot(|| None).unwrap().is_empty());
+        let mut cleared = Vec::new();
+        while let Ok(CoreEvent::QuotaUpdated(q)) = events.try_recv() {
+            if q.rate_limit_remaining.is_none() && q.host == "github.com" {
+                cleared.push(q.resource);
+            }
+        }
+        assert_eq!(
+            cleared,
+            [
+                QuotaResource::Core,
+                QuotaResource::Search,
+                QuotaResource::Graphql
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn same_token_relogin_cannot_grant_an_old_continuation_revocation_authority() {

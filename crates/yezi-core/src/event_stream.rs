@@ -239,6 +239,7 @@ mod tests {
         rt.state
             .signals
             .notify_rate_limit_event(crate::models::HostQuotaEvent {
+                resource: Default::default(),
                 host: "github.com".into(),
                 rate_limit_remaining: Some(10),
                 rate_limit_limit: Some(100),

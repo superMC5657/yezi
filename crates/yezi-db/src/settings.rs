@@ -365,6 +365,7 @@ impl Database {
         reset: Option<i64>,
     ) -> Result<()> {
         self.update_host_rate_limit_batch(&[yezi_model::models::HostQuotaEvent {
+            resource: Default::default(),
             host: host.to_ascii_lowercase(),
             rate_limit_remaining: remaining,
             rate_limit_limit: limit,
@@ -398,7 +399,8 @@ impl Database {
             } else {
                 None
             };
-            for event in events {
+            // host_tokens 只保存主机默认配额。搜索和 GraphQL 配额随会话失效。
+            for event in events.iter().filter(|e| e.resource == yezi_model::models::QuotaResource::Core) {
                 let host = clean(&event.host).to_ascii_lowercase();
                 self.exec_write(
                     r#"
@@ -439,6 +441,7 @@ impl Database {
                 [],
                 |row| {
                     Ok(yezi_model::models::HostQuotaEvent {
+                        resource: Default::default(),
                         host: row.get(0)?,
                         rate_limit_remaining: row.get(1)?,
                         rate_limit_limit: row.get(2)?,
