@@ -89,6 +89,8 @@ fn normalize_pr_item(item: &CatalogItem) -> CatalogItem {
     // Upstream curation date is maintained by catalog repo maintainers upon merge;
     // strip projected local added_at so it never leaks into Issue/PR payloads.
     out.added_at = None;
+    // Release dates are written by the catalog repo's daily refresh.
+    out.released_at = None;
     out
 }
 
@@ -492,6 +494,7 @@ mod tests {
                 alternatives: Vec::new(),
                 default_version: "v0.1.0".to_string(),
                 added_at: None,
+                released_at: None,
                 license: license.to_string(),
                 stars: 0,
                 forks: 0,
@@ -739,12 +742,14 @@ mod tests {
     }
 
     #[test]
-    fn normalize_pr_item_strips_projected_added_at() {
+    fn normalize_pr_item_strips_projected_dates() {
         let mut item = full_entry("o/r").item;
         item.added_at = Some("2026-10-23".to_string());
+        item.released_at = Some("2026-12-21".to_string());
         let normalized = normalize_pr_item(&item);
         assert_eq!(normalized.added_at, None);
         let payload = pr_single_payload_json(&normalized);
         assert!(!payload.contains("added_at"));
+        assert!(!payload.contains("released_at"));
     }
 }

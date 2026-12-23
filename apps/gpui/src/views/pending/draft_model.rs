@@ -326,6 +326,7 @@ pub fn pending_preview_summary(entry: &CustomAppEntry) -> AppSummary {
             source: None,
             status: Some(entry.status.clone()),
             added_at: item.added_at.clone(),
+            released_at: item.released_at.clone(),
             alternatives: item.alternatives.clone(),
         },
     }
@@ -369,6 +370,7 @@ pub fn compute_pending_platform_counts(
                 source: None,
                 status: Some(e.status.clone()),
                 added_at: e.item.added_at.clone(),
+                released_at: e.item.released_at.clone(),
                 alternatives: e.item.alternatives.clone(),
             },
         })
@@ -393,6 +395,7 @@ pub fn make_blank_draft_item() -> CatalogItem {
         alternatives: Vec::new(),
         default_version: String::new(),
         added_at: None,
+        released_at: None,
         license: String::new(),
         stars: 0,
         forks: 0,
@@ -412,6 +415,7 @@ pub fn duplicate_archived_as_draft(source: &CatalogItem) -> CatalogItem {
     copy.owner = String::new();
     copy.repo = String::new();
     copy.added_at = None;
+    copy.released_at = None;
     copy.is_verified = false;
     copy
 }

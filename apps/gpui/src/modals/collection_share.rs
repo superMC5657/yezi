@@ -129,6 +129,7 @@ fn build_candidate_pool(store: &AppStore, seed_ids: &[String]) -> Vec<CandidateI
                         source: None,
                         status: None,
                         added_at: None,
+                        released_at: None,
                         alternatives: Vec::new(),
                     },
                 }

@@ -89,6 +89,14 @@ pub fn prepare_manifest(items: &mut [CatalogItem], official: bool) -> Result<(),
         {
             return Err(format!("收录清单第 {} 项仓库坐标与应用标识不符", i + 1));
         }
+        if item.released_at.as_deref().is_some_and(|day| {
+            day.len() != 10 || crate::date_utils::parse_iso_timestamp_ms(day).is_none()
+        }) {
+            return Err(format!(
+                "收录清单第 {} 项发布日期必须是有效的 YYYY-MM-DD",
+                i + 1
+            ));
+        }
         item.id = id;
         if !official {
             if !has_allowed_license(item) {

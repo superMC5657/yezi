@@ -44,6 +44,7 @@ fn core(id: &str, owner: &str, repo: &str, forge: &str, host: &str) -> AppCore {
         source: None,
         status: None,
         added_at: None,
+        released_at: None,
         alternatives: Vec::new(),
     }
 }
@@ -106,6 +107,7 @@ fn catalog_item(id: &str, platforms: &[&str]) -> crate::github::CatalogItem {
         alternatives: Vec::new(),
         default_version: "v9.0.0".to_string(),
         added_at: None,
+        released_at: None,
         license: "MIT".to_string(),
         stars: 1,
         forks: 1,

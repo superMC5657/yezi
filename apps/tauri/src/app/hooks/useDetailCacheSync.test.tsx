@@ -832,6 +832,7 @@ describe('useDetailCacheSync：官方主页同步', () => {
         platforms: ['linux'],
         is_verified: false,
         added_at: '2025-01-01',
+        released_at: '2026-11-11',
         stars: 9999,
         latest_version: 'v3.2.1',
       }),
@@ -851,6 +852,7 @@ describe('useDetailCacheSync：官方主页同步', () => {
         platforms: ['windows', 'ios'],
         is_verified: true,
         added_at: '2026-11-12',
+        released_at: undefined,
         stars: 9999,
         latest_version: 'v3.2.1',
         isLoading: false,
@@ -864,6 +866,7 @@ describe('useDetailCacheSync：官方主页同步', () => {
       name: 'Curated Atlas',
       is_verified: true,
       added_at: '2026-11-14',
+      released_at: '2026-11-15',
       platforms: ['macos'],
       is_cataloged: true,
     });
@@ -881,6 +884,7 @@ describe('useDetailCacheSync：官方主页同步', () => {
         id: 'acme/atlas',
         is_verified: true,
         added_at: '2026-11-14',
+        released_at: '2026-11-15',
         isLoading: true,
       }),
     );

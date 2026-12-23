@@ -352,6 +352,7 @@ fn test_app_details_cache_crud() {
             source: None,
             status: None,
             added_at: None,
+            released_at: None,
             alternatives: Vec::new(),
         },
         changelog: "修复已知问题".to_string(),

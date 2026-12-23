@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 14;
+const CURRENT_USER_VERSION: i64 = 15;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -113,6 +113,7 @@ impl Database {
                 alternatives_json TEXT NOT NULL DEFAULT '[]',
                 default_version TEXT NOT NULL DEFAULT '',
                 added_at TEXT,
+                released_at TEXT,
                 license TEXT NOT NULL DEFAULT '',
                 stars INTEGER NOT NULL DEFAULT 0,
                 forks INTEGER NOT NULL DEFAULT 0,
@@ -488,6 +489,11 @@ impl Database {
             "ALTER TABLE watched_apps ADD COLUMN dismissed_at INTEGER",
         )?;
         self.ensure_column(
+            "catalog_apps",
+            "released_at",
+            "ALTER TABLE catalog_apps ADD COLUMN released_at TEXT",
+        )?;
+        self.ensure_column(
             "installed_apps",
             "version_source",
             "ALTER TABLE installed_apps ADD COLUMN version_source TEXT NOT NULL DEFAULT 'auto'",
@@ -543,6 +549,7 @@ impl Database {
                     11 => self.migrate_v11_to_v12()?,
                     12 => self.migrate_v12_to_v13()?,
                     13 => self.migrate_v13_to_v14()?,
+                    14 => self.migrate_v14_to_v15()?,
                     other => {
                         return Err(rusqlite::Error::SqliteFailure(
                             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -865,6 +872,15 @@ impl Database {
             }
         }
         self.conn.execute_batch(include_str!("indexes_v13.sql"))
+    }
+
+    /// v14 → v15：已存的清单快照不含 `released_at`，且 304 不会补上它；
+    /// 清除 ETag 与同步日标记，使下次启动完整拉取一次。
+    fn migrate_v14_to_v15(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "UPDATE catalog_source_snapshots SET etag = NULL, conditional_ready = 0;
+             DELETE FROM user_settings WHERE key = 'catalog_last_synced_day';",
+        )
     }
 
     fn migrate_v13_to_v14(&self) -> Result<()> {

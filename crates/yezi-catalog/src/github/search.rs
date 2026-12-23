@@ -402,6 +402,7 @@ impl CatalogService {
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
         })

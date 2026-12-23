@@ -34,6 +34,7 @@ interface CatalogRaw {
   homepage?: string | null;
   platforms?: string[];
   added_at?: string;
+  released_at?: string;
 }
 
 const catalogEntries = catalogRaw as unknown as CatalogRaw[];
@@ -61,6 +62,7 @@ function toSummary(c: CatalogRaw): AppSummary {
     homepage: c.homepage ?? null,
     platforms: c.platforms && c.platforms.length > 0 ? c.platforms : [],
     added_at: c.added_at,
+    released_at: c.released_at,
     ...(alternatives.length > 0 ? { alternatives } : {}),
   };
 }

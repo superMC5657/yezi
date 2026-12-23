@@ -214,6 +214,8 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> Result<CustomAppEntry> {
         rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
     })?;
     let status: String = row.get(2)?;
+    // 草稿与备份不具备发布元数据的写入权。
+    item.released_at = None;
     let archived_int: i64 = row.get(6)?;
     let created_at: i64 = row.get(4)?;
     if item.added_at.is_none() {
@@ -319,6 +321,7 @@ impl Database {
         let now = now_secs();
         let mut clean_item = item.clone();
         clean_item.added_at = None;
+        clean_item.released_at = None;
         let payload = serde_json::to_string(&clean_item)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         self.exec_write(

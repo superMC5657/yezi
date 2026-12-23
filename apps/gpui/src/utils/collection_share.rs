@@ -56,6 +56,7 @@ mod tests {
                 platforms: vec![],
                 is_cataloged: Some(true),
                 added_at: None,
+                released_at: None,
                 alternatives: vec![],
             },
         };

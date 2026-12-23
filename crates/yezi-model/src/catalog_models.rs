@@ -58,6 +58,9 @@ pub struct CatalogItem {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<String>,
     pub default_version: String,
+    /// `default_version` 对应 Release 的发布日期（UTC `YYYY-MM-DD`）；没有正式 Release 时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_at: Option<String>,
     pub license: String,
@@ -188,6 +191,7 @@ impl CatalogItem {
                 source: None,
                 status: None,
                 added_at: self.added_at.clone(),
+                released_at: self.released_at.clone(),
                 alternatives: crate::alternatives::resolved_alternatives(self),
             },
         }
@@ -226,6 +230,7 @@ impl CatalogItem {
         if self.added_at.is_some() {
             core.added_at = self.added_at.clone();
         }
+        core.released_at.clone_from(&self.released_at);
         core.alternatives = crate::alternatives::resolved_alternatives(self);
         if Self::is_concrete_license(&self.license) {
             core.license = self.license.trim().to_string();
@@ -545,6 +550,7 @@ mod tests {
             alternatives: Vec::new(),
             default_version: "v1.0.0".to_string(),
             added_at: None,
+            released_at: None,
             license: "MIT".to_string(),
             stars: 0,
             forks: 0,
@@ -608,14 +614,16 @@ mod tests {
             homepage: None,
             platforms: vec![],
             added_at: None,
+            released_at: None,
             is_cataloged: None,
             source: None,
             status: None,
             alternatives: Vec::new(),
         };
 
+        core.released_at = Some("2026-12-22".into());
         item.overlay_detail_core(&mut core);
-
+        assert_eq!(core.released_at, None);
         assert_eq!(core.name, "New Name");
         assert_eq!(core.icon, "https://example.com/icon.png");
         assert_eq!(core.icon_bg, "#ff0000");
@@ -649,6 +657,7 @@ mod tests {
             homepage: homepage.map(str::to_string),
             platforms: vec![],
             added_at: None,
+            released_at: None,
             is_cataloged: None,
             source: None,
             status: None,

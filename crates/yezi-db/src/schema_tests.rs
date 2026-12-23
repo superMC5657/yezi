@@ -818,3 +818,37 @@ fn v14_rollback_preserves_v13_then_backfills_before_reopen() {
         assert_eq!(st.node_id, "D_55");
     }
 }
+
+#[test]
+fn v14_catalog_snapshots_are_refetched_once_to_gain_release_dates() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("yezi.db");
+    {
+        let db = Database::open(&path).unwrap();
+        db.conn
+            .execute_batch(
+                "ALTER TABLE catalog_apps DROP COLUMN released_at;
+                 INSERT INTO catalog_source_snapshots (url, items_json, etag, trusted)
+                     VALUES ('https://example.com/catalog.json', '[]', 'W/\"1\"', 0);
+                 UPDATE catalog_source_snapshots SET conditional_ready = 1;
+                 INSERT OR REPLACE INTO user_settings (key, value)
+                     VALUES ('catalog_last_synced_day', '2026-12-22'), ('theme', 'dark');
+                 PRAGMA user_version = 14;",
+            )
+            .unwrap();
+    }
+    let url = "https://example.com/catalog.json";
+    let db = Database::open(&path).unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+    assert!(!db.can_reuse_catalog_source_etag(url).unwrap());
+    let snapshot = db.catalog_snapshot(url).unwrap().unwrap();
+    assert_eq!(snapshot.etag, None);
+    assert_eq!(db.get_setting("catalog_last_synced_day").unwrap(), None);
+    assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
+    assert!(db
+        .record_exists(
+            "SELECT 1 FROM pragma_table_info('catalog_apps') WHERE name='released_at'",
+            []
+        )
+        .unwrap());
+}

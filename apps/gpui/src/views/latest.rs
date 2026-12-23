@@ -654,6 +654,7 @@ mod tests {
                 source: None,
                 status: None,
                 added_at: added_at.map(str::to_string),
+                released_at: None,
                 alternatives: Vec::new(),
             },
         }
@@ -748,6 +749,7 @@ mod tests {
                 alternatives: vec![],
                 default_version: "1.0.0".to_string(),
                 added_at: Some(now_ymd.clone()),
+                released_at: (i == 4).then(|| now_ymd.clone()),
                 license: "MIT".to_string(),
                 stars: 100 + i as u64,
                 forks: 2,

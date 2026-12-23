@@ -50,6 +50,7 @@ mod backfill_tests {
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
         }
@@ -382,6 +383,7 @@ mod backfill_tests {
             alternatives: Vec::new(),
             default_version: "v1.0.0".to_string(),
             added_at: None,
+            released_at: None,
             license: "MIT".to_string(),
             stars: 100,
             forks: 50,
@@ -544,6 +546,7 @@ mod backfill_tests {
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
             changelog: String::new(),
@@ -611,6 +614,7 @@ mod backfill_tests {
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
             changelog: String::new(),
@@ -723,6 +727,7 @@ mod backfill_tests {
             search_subdirs: vec![],
             homepage: None,
             added_at: None,
+            released_at: None,
         }]);
         let body2 = serde_json::json!([
             {"name": "Zeta", "full_name": "acme/zeta"},
@@ -769,6 +774,7 @@ mod backfill_tests {
                 search_subdirs: vec![],
                 homepage: None,
                 added_at: None,
+                released_at: None,
             },
             crate::github::CatalogItem {
                 id: "acme/no-icon".to_string(),
@@ -795,6 +801,7 @@ mod backfill_tests {
                 search_subdirs: vec![],
                 homepage: None,
                 added_at: None,
+                released_at: None,
             },
         ];
         db.seed_catalog_apps_if_empty(&seed_items).unwrap();
@@ -956,6 +963,7 @@ mod repo_card_pipeline_tests {
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
         };
@@ -1077,6 +1085,7 @@ mod cached_summary_tests {
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
             changelog: String::new(),
@@ -1165,6 +1174,7 @@ mod repo_card_hydration_tests {
                     source: None,
                     status: None,
                     added_at: None,
+                    released_at: None,
                     alternatives: Vec::new(),
                 },
             },
@@ -1190,6 +1200,7 @@ mod repo_card_hydration_tests {
             alternatives: Vec::new(),
             default_version: "v9".to_string(),
             added_at: None,
+            released_at: None,
             license: "MIT".to_string(),
             stars: 1,
             forks: 1,
@@ -1380,6 +1391,7 @@ mod recent_uncataloged_tests {
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
             changelog: String::new(),

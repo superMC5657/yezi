@@ -47,6 +47,7 @@ fn row_to_catalog_item(row: &rusqlite::Row<'_>) -> Result<CatalogItem> {
         alternatives: parse_json_vec(&alternatives_json),
         default_version: row.get(11)?,
         added_at: row.get(12)?,
+        released_at: row.get(24)?,
         license: row.get(13)?,
         stars: stars_i64.max(0) as u64,
         forks: forks_i64.max(0) as u64,
@@ -64,7 +65,7 @@ const SELECT_CATALOG_COLS: &str =
     "id, name, owner, repo, icon, icon_bg, description, description_en, \
     category, category_name, aliases_json, default_version, added_at, license, stars, forks, \
     is_verified, homepage, platforms_json, identifiers_json, install_dirs_json, \
-    search_subdirs_json, publishers_json, alternatives_json";
+    search_subdirs_json, publishers_json, alternatives_json, released_at";
 
 // 额外源与本地库同 ID 时，保留快照投影但不参与远端读取；本地撤回后立即重新可见。
 const VISIBLE_REMOTE: &str = "NOT EXISTS (
@@ -287,13 +288,15 @@ impl Database {
                 category, category_name, aliases_json, alternatives_json, default_version, added_at,
                 license, stars, forks, is_verified, homepage, platforms_json,
                 identifiers_json, install_dirs_json, search_subdirs_json, publishers_json,
-                forge, forge_host, manifest_synced_at, detail_synced_at, updated_at, source_url
+                forge, forge_host, manifest_synced_at, detail_synced_at, updated_at, source_url,
+                released_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                 ?9, ?10, ?11, ?25, ?12, ?13,
                 ?14, ?15, ?16, ?17, ?18, ?19,
                 ?20, ?21, ?22, ?23,
-                'github', 'github.com', ?24, 0, ?24, ?26
+                'github', 'github.com', ?24, 0, ?24, ?26,
+                ?27
             )
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
@@ -309,6 +312,7 @@ impl Database {
                 alternatives_json = excluded.alternatives_json,
                 default_version = excluded.default_version,
                 added_at = excluded.added_at,
+                released_at = excluded.released_at,
                 license = excluded.license,
                 stars = excluded.stars,
                 forks = excluded.forks,
@@ -351,6 +355,7 @@ impl Database {
                 now,
                 alternatives_json,
                 source_url,
+                item.released_at,
             ],
         )?;
         Ok(())
@@ -531,6 +536,7 @@ mod tests {
             alternatives: Vec::new(),
             default_version: "v1.0.0".to_string(),
             added_at: Some("2026-10-01".to_string()),
+            released_at: Some("2026-12-21".to_string()),
             license: "MIT".to_string(),
             stars,
             forks: 10,
@@ -608,6 +614,7 @@ mod tests {
                 source: Some("remote".to_string()),
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
             changelog: String::new(),

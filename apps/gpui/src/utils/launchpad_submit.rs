@@ -105,6 +105,7 @@ pub fn build_preview_launchpad_entry(
                 platforms: preflight.map(|p| p.platforms.clone()).unwrap_or_default(),
                 is_cataloged: Some(preflight.is_some_and(|p| p.already_in_catalog)),
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
                 forge: Some(
                     preflight

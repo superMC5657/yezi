@@ -139,6 +139,7 @@ pub fn custom_entry_to_summary(entry: &CustomAppEntry) -> AppSummary {
             source: Some("local".to_string()),
             status: Some(status),
             added_at,
+            released_at: entry.item.released_at.clone(),
             alternatives: entry.item.alternatives.clone(),
         },
     }

@@ -19,6 +19,7 @@ fn item(id: &str) -> CatalogItem {
         alternatives: Vec::new(),
         default_version: "v1.0.0".to_string(),
         added_at: None,
+        released_at: None,
         license: "MIT".to_string(),
         stars: 10,
         forks: 1,
@@ -784,6 +785,30 @@ fn only_valid_source_snapshots_enable_conditional_fetch_or_official_seed() {
     reconcile(&svc, &db, None, &[A], &[]);
     assert_eq!(svc.get_catalog_count(), 0);
     assert!(db.catalog_snapshot_urls().unwrap().is_empty());
+}
+
+#[test]
+fn manifest_requires_canonical_release_dates_for_lexical_sorting() {
+    for official in [false, true] {
+        for day in [
+            "",
+            "2026-12-9",
+            "2026-02-29",
+            "2026-04-31",
+            " 2026-01-02",
+            "2026-01-02T00:00:00Z",
+        ] {
+            let mut bad = item("o/bad");
+            bad.released_at = Some(day.into());
+            assert!(
+                prepare_manifest(&mut [item("o/good"), bad], official).is_err(),
+                "{day}"
+            );
+        }
+        let mut leap = item("o/leap");
+        leap.released_at = Some("2028-02-29".into());
+        prepare_manifest(&mut [leap, item("o/undated")], official).unwrap();
+    }
 }
 
 #[test]

@@ -897,6 +897,7 @@ impl CatalogService {
                 source: None,
                 status: None,
                 added_at: catalog_item.as_ref().and_then(|i| i.added_at.clone()),
+                released_at: catalog_item.as_ref().and_then(|i| i.released_at.clone()),
                 alternatives: catalog_item
                     .as_ref()
                     .map(crate::github::alternatives::resolved_alternatives)

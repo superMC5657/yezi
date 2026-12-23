@@ -341,6 +341,7 @@ async fn search_apps_online_inner(
                         source: None,
                         status: None,
                         added_at: None,
+                        released_at: None,
                         alternatives: Vec::new(),
                     },
                 };

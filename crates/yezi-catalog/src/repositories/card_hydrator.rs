@@ -549,6 +549,7 @@ fn placeholder_collection_summary(clean_id: &str) -> Option<AppSummary> {
             source: None,
             status: None,
             added_at: None,
+            released_at: None,
             alternatives: Vec::new(),
         },
     })

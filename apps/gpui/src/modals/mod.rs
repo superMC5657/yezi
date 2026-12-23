@@ -399,6 +399,7 @@ mod tests {
                 source: Some("remote".to_string()),
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: vec!["ClosedTool".to_string()],
             },
             changelog: String::new(),

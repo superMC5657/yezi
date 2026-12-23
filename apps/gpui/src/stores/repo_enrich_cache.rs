@@ -389,6 +389,7 @@ mod tests {
                 source: Some("local".to_string()),
                 status: Some("collected".to_string()),
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
         }

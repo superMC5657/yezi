@@ -25,6 +25,8 @@ export interface AppSummary {
   homepage: string | null;
   platforms: string[];
   added_at?: string;
+  /** 收录清单记录的最新 Release 发布日期（UTC `YYYY-MM-DD`）。 */
+  released_at?: string;
   /** 可替代的商业/闭源软件名称（仅作搜索与平替提示元数据）。 */
   alternatives?: string[];
   /** 最近一次浏览时间戳（Unix 秒），仅 `get_recently_viewed_apps` 返回，用于前端清空遮罩判断。 */
@@ -97,6 +99,8 @@ export interface AppDetail {
   /** 本地收录行状态（`collected` 系），仅徽标判定用；远端行缺席。 */
   status?: string;
   added_at?: string;
+  /** 收录清单记录的最新 Release 发布日期（UTC `YYYY-MM-DD`）。 */
+  released_at?: string;
   /** 可替代的商业/闭源软件名称（仅作搜索与平替提示元数据）。 */
   alternatives?: string[];
 }

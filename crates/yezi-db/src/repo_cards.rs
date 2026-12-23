@@ -386,6 +386,7 @@ fn card_to_stored(card: CardRow) -> StoredRepoCard {
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
         },

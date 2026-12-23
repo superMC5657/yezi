@@ -273,6 +273,7 @@ mod tests {
             alternatives: Vec::new(),
             default_version: "v1.0.0".to_string(),
             added_at: None,
+            released_at: None,
             license: "MIT".to_string(),
             stars: 0,
             forks: 0,

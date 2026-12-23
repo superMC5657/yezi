@@ -21,6 +21,7 @@ fn item(id: &str, category: &str, stars: u64, desc: &str, added_at: Option<&str>
         alternatives: Vec::new(),
         default_version: "v1".to_string(),
         added_at: added_at.map(str::to_string),
+        released_at: None,
         license: "MIT".to_string(),
         stars,
         forks: stars / 10,

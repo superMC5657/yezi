@@ -810,6 +810,7 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
             source: None,
             status: None,
             added_at: None,
+            released_at: None,
             alternatives: Vec::new(),
         },
         changelog: String::new(),

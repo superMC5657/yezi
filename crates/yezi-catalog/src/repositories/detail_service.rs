@@ -558,6 +558,7 @@ async fn resolve_forge_detail(
             source: None,
             status: None,
             added_at: None,
+            released_at: None,
             alternatives: catalog_item
                 .as_ref()
                 .map(crate::github::alternatives::resolved_alternatives)

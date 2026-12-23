@@ -128,6 +128,7 @@ fn build_external_seed_summary(seed: &SimilarAppSeed<'_>) -> AppSummary {
             source: None,
             status: None,
             added_at: None,
+            released_at: None,
             alternatives: crate::github::alternatives::resolved_alternatives_for(
                 &[],
                 seed.clean_id,

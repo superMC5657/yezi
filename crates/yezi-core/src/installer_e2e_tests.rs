@@ -4633,6 +4633,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
             changelog: "## v0.2.1".to_string(),

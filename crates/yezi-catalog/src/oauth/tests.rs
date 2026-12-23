@@ -210,6 +210,7 @@ fn manual_logout_purges_private_repo_cards_and_search_lists_only() {
                     source: None,
                     status: None,
                     added_at: None,
+                    released_at: None,
                     alternatives: Vec::new(),
                 },
             },

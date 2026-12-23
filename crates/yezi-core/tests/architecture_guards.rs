@@ -592,6 +592,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
         source: None,
         status: None,
         added_at: None,
+        released_at: None,
         alternatives: vec![],
     };
     let summary_val = serde_json::to_value(AppSummary { core: core.clone() }).unwrap();

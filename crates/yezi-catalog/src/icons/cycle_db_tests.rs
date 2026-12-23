@@ -480,6 +480,7 @@ fn test_prune_bounded_caches_lru_and_asset_protection() {
             homepage: None,
             platforms: vec![],
             added_at: None,
+            released_at: None,
             is_cataloged: Some(false),
             source: None,
             status: None,

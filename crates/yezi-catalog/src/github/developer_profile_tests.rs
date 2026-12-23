@@ -289,6 +289,7 @@ fn sample_catalog_item(
         alternatives: vec![],
         default_version: "v1.2.3".to_string(),
         added_at: None,
+        released_at: None,
         license: "MIT".to_string(),
         stars: 42,
         forks: 7,

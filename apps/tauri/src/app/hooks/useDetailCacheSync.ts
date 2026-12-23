@@ -619,6 +619,9 @@ export function useDetailCacheSync({
           if (curatedCatalogHit.added_at !== undefined && cachedForShow.added_at !== curatedCatalogHit.added_at) {
             cachedForShow = { ...cachedForShow, added_at: curatedCatalogHit.added_at };
           }
+          if (cachedForShow.released_at !== curatedCatalogHit.released_at) {
+            cachedForShow = { ...cachedForShow, released_at: curatedCatalogHit.released_at };
+          }
         }
         if (
           curatedCatalogHit?.platforms &&
@@ -703,6 +706,7 @@ export function useDetailCacheSync({
           homepage: nonBlankString(existing.homepage) ?? enrichInitialHomepage ?? null,
           platforms: existing.platforms,
           added_at: existing.added_at,
+          released_at: existing.released_at,
           isLoading: true,
           isRefreshing: forceRefresh,
         }

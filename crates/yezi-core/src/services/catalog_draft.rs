@@ -236,6 +236,7 @@ fn build_draft(app: AppCore, remote: Option<String>) -> CatalogItem {
         } else {
             app.latest_version.trim().into()
         },
+        released_at: None,
         added_at: app.added_at,
         license: first_non_blank(&[&app.license, "OpenSource"]).into(),
         stars: app.stars,
@@ -286,6 +287,7 @@ mod tests {
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
         }

@@ -1067,6 +1067,7 @@ mod cache_quota_tests {
                 homepage: None,
                 platforms: vec![],
                 added_at: None,
+                released_at: None,
                 is_cataloged: Some(false),
                 source: None,
                 status: None,

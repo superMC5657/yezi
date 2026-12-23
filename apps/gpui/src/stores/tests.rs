@@ -52,6 +52,7 @@ pub(super) fn make_summary(id: &str, platforms: &[&str]) -> AppSummary {
             source: None,
             status: None,
             added_at: None,
+            released_at: None,
             alternatives: Vec::new(),
         },
     }
@@ -113,6 +114,7 @@ pub(super) fn make_custom_entry(
             alternatives: Vec::new(),
             default_version: "v1.0.0".to_string(),
             added_at: None,
+            released_at: None,
             license: "MIT".to_string(),
             stars: 10,
             forks: 1,
@@ -1097,6 +1099,7 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
         alternatives: Vec::new(),
         default_version: "v1.0.0".to_string(),
         added_at: None,
+        released_at: None,
         license: "MIT".to_string(),
         stars: 1,
         forks: 0,

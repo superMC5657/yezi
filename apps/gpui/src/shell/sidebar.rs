@@ -751,6 +751,7 @@ mod tests {
                 source: None,
                 status: None,
                 added_at: None,
+                released_at: None,
                 alternatives: Vec::new(),
             },
         }
@@ -905,6 +906,7 @@ mod tests {
                             platforms: vec!["windows".to_string()],
                             homepage: None,
                             added_at: None,
+                            released_at: None,
                             alternatives: Vec::new(),
                             is_verified: false,
                             install_dirs: Vec::new(),
