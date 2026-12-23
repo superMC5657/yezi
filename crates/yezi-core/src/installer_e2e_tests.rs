@@ -3595,6 +3595,8 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
         .db()
         .unwrap()
         .save_update_check(&yezi_db::update_results::UpdateCheckRow {
+            build_changed: None,
+            published_at: None,
             app_id: "e2eowner/e2eexttool".into(),
             app_name: "E2eExtTool".into(),
             installed_version: "1.0.0".into(),
@@ -4724,6 +4726,8 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
         old.releases[0].size_bytes = 20_000_000;
         db.save_app_detail("acme/tool", &old).unwrap();
         db.save_update_check(&yezi_db::UpdateCheckRow {
+            build_changed: None,
+            published_at: None,
             app_id: "acme/tool".to_string(),
             app_name: "Tool".to_string(),
             installed_version: "v0.2.0".to_string(),

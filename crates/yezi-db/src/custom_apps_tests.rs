@@ -494,6 +494,7 @@ fn local_release_membership_covers_selection_write_and_eviction() {
     db.upsert_custom_app_payload(&draft_item(id, "o", "r"))
         .unwrap();
     let snapshot = crate::local_releases::LocalRelease {
+        published_at: None,
         id: id.into(),
         stars: 10,
         forks: 1,
@@ -518,6 +519,17 @@ fn local_release_membership_covers_selection_write_and_eviction() {
             active
         );
         if active {
+            assert!(!db
+                .patch_local_release_version(id, Some("old"), Some("2026-11-09"), 99, (0, 0))
+                .unwrap());
+            assert!(db
+                .patch_local_release_version(id, Some("v2"), Some("2026-11-10"), 101, (0, 0))
+                .unwrap());
+            let current = db.local_release_snapshot(id).unwrap().unwrap();
+            assert_eq!(current.tag.as_deref(), Some("v2"));
+            assert_eq!(current.day, "2026-11-11");
+            assert_eq!((current.stars, current.forks), (10, 1));
+            assert_eq!(db.pending_local_releases("2026-11-12").unwrap(), [id]);
             db.exec_write("UPDATE custom_apps SET status='submitted'", [])
                 .unwrap();
             assert!(db.pending_local_releases("2026-11-11").unwrap().is_empty());
@@ -553,6 +565,7 @@ fn local_release_is_projected_only_from_observed_data_and_cleared_on_exit() {
     assert_eq!(projected.default_version, "v2");
     assert_eq!(projected.released_at.as_deref(), Some("2026-12-20"));
     let no_release = crate::local_releases::LocalRelease {
+        published_at: None,
         id: "o/r".into(),
         stars: 42,
         forks: 2,

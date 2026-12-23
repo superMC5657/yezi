@@ -439,6 +439,7 @@ pub enum RevokeReason {
 /// 收集本地缓存中所有已知私有 GitHub 仓库规范 id（来自 `repo_card_cache`、`app_details` 与 `api_etag_cache`）。
 fn collect_private_repo_ids(db: &crate::db::Database) -> Vec<String> {
     let mut ids = std::collections::BTreeSet::new();
+    ids.extend(db.private_release_ids().unwrap_or_default());
     for id in db.list_private_repo_card_ids().unwrap_or_default() {
         ids.insert(id.to_lowercase());
     }
@@ -482,6 +483,8 @@ pub fn revoke_oauth_session(
     let private_ids = collect_private_repo_ids(db);
     let _ = db.delete_private_app_details_and_ids(&private_ids);
     let _ = db.delete_repo_etags_for_ids(&private_ids);
+    db.delete_release_evidence(&private_ids)
+        .map_err(|e| e.to_string())?;
     context.readme.clear_readme_memo_caches();
     context.list_cursors.clear();
     context.platform_failures.clear();

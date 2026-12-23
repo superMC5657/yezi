@@ -10,10 +10,28 @@ pub struct UpdateCheckRow {
     pub installed_version: String,
     pub latest_version: String,
     pub has_update: bool,
+    /// 部署证据与远端发布的比较结果，不含跳过、冻结等展示规则。
+    pub build_changed: Option<bool>,
+    /// 与 latest_version 同源的正式发布时间。包管理器版本没有该字段。
+    pub published_at: Option<i64>,
     pub changelog: String,
     pub icon: Option<String>,
     pub icon_bg: Option<String>,
     pub checked_at: i64,
+}
+
+impl UpdateCheckRow {
+    pub fn item(&self) -> UpdateItem {
+        UpdateItem {
+            app_id: self.app_id.clone(),
+            app_name: self.app_name.clone(),
+            current_version: self.installed_version.clone(),
+            latest_version: self.latest_version.clone(),
+            changelog: self.changelog.clone(),
+            icon: self.icon.clone(),
+            icon_bg: self.icon_bg.clone(),
+        }
+    }
 }
 
 impl Database {
@@ -32,8 +50,8 @@ impl Database {
             r#"
             INSERT INTO update_results (
                 app_id, app_name, installed_version, latest_version,
-                has_update, changelog, icon, icon_bg, checked_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                has_update, changelog, icon, icon_bg, checked_at, build_changed, published_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             ON CONFLICT(app_id) DO UPDATE SET
                 app_name = excluded.app_name,
                 installed_version = excluded.installed_version,
@@ -42,7 +60,9 @@ impl Database {
                 changelog = excluded.changelog,
                 icon = excluded.icon,
                 icon_bg = excluded.icon_bg,
-                checked_at = excluded.checked_at;
+                checked_at = excluded.checked_at,
+                build_changed = excluded.build_changed,
+                published_at = excluded.published_at;
             "#,
             params![
                 clean_id,
@@ -54,6 +74,8 @@ impl Database {
                 row.icon.clone().unwrap_or_default(),
                 row.icon_bg.clone().unwrap_or_default(),
                 checked_at,
+                row.build_changed,
+                row.published_at,
             ],
         )?;
         Ok(())
@@ -66,7 +88,7 @@ impl Database {
         if rows.is_empty() {
             return Ok(());
         }
-        self.with_immediate_transaction(|| {
+        self.in_write_scope(|| {
             for r in rows {
                 self.save_update_check(r)?;
             }
@@ -108,7 +130,6 @@ impl Database {
         )
     }
 
-    /// 轻量探测 DB 快径（`detail_service::resolve_latest_release_lightweight` 非 force 臂）：
     /// 返回该应用上次检查的远端版本对（不区分 `has_update`，调用方仍做版本比较）。
     pub fn get_cached_update_version(&self, app_id: &str) -> Result<Option<(String, String)>> {
         let cleaned = clean(app_id);
@@ -122,6 +143,56 @@ impl Database {
         )
     }
 
+    /// 关注只使用仓库版本，包管理器的 dist-tag 不代表 GitHub Release。
+    pub fn cached_watch_release(&self, id: &str) -> Result<Option<(String, Option<i64>)>> {
+        let row = self.query_row_opt_cached(
+            "SELECT u.latest_version,u.published_at,i.install_method FROM update_results u
+             JOIN installed_apps i USING(app_id) WHERE u.app_id=?1
+             AND NOT EXISTS(SELECT 1 FROM app_details d WHERE d.app_id=u.app_id AND d.cached_at>u.checked_at)",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+        )?;
+        Ok(row.and_then(|(tag, at, method)| {
+            (!yezi_model::is_node_pm_install_method(&method)).then_some((tag, at))
+        }))
+    }
+
+    /// 规则重算和离线检查共用部署判定。304 或缺少摘要不能推翻已有的重构建证据。
+    pub fn cached_build_change(
+        &self,
+        app_id: &str,
+        installed: &str,
+        tag: &str,
+    ) -> Result<Option<bool>> {
+        let verdict: Option<bool> = self.query_scalar_opt(
+            "SELECT build_changed FROM update_results
+             WHERE app_id=?1 AND installed_version=?2 AND latest_version=?3
+               AND build_changed IS NOT NULL",
+            params![app_id, installed, tag],
+        )?;
+        let Some(known) = self.release_evidence(app_id)? else {
+            return Ok(verdict);
+        };
+        if known.tag.as_deref() != Some(tag) {
+            return Ok(None);
+        }
+        if let Some(app) = self
+            .get_managed_record(app_id)?
+            .filter(|app| app.version == installed)
+        {
+            if known.missing_asset.as_ref() == Some(&app.asset_name) {
+                return Ok(None);
+            }
+            // RPM 只在已验证系统安装实例和上游标签的检查路径中比对摘要。
+            if let Some(digest) = known.digests.get(&app.asset_name) {
+                if self.deployed_deb_release(&app)?.as_deref() == Some(tag) {
+                    return Ok(Some(!digest.eq_ignore_ascii_case(&app.asset_sha256)));
+                }
+            }
+        }
+        Ok(verdict)
+    }
+
     /// 本地版本被重新探测后改写判定行的 `installed_version` 与 `has_update`，沿用上次查到的远端版本，
     /// 让更新提示随版本更正立即生效而不必联网重查。无行返回 false。
     pub fn rebase_update_result(
@@ -131,7 +202,7 @@ impl Database {
         has_update: bool,
     ) -> Result<bool> {
         let rows = self.exec_write(
-            "UPDATE update_results SET installed_version = ?2, has_update = ?3 WHERE app_id = ?1",
+            "UPDATE update_results SET build_changed=CASE WHEN installed_version=?2 THEN build_changed END, installed_version = ?2, has_update = ?3 WHERE app_id = ?1",
             params![clean(app_id), installed_version, has_update as i64],
         )?;
         Ok(rows > 0)
@@ -183,6 +254,8 @@ mod update_results_tests {
 
     fn row(id: &str, installed: &str, latest: &str, has_update: bool) -> UpdateCheckRow {
         UpdateCheckRow {
+            build_changed: None,
+            published_at: None,
             app_id: id.to_string(),
             app_name: format!("{id}-name"),
             installed_version: installed.to_string(),
@@ -193,6 +266,55 @@ mod update_results_tests {
             icon_bg: Some("bg".to_string()),
             checked_at: 1700000000,
         }
+    }
+
+    #[test]
+    fn existing_snapshots_migrate_without_inventing_build_or_date_evidence() {
+        let db = Database::open_in_memory().unwrap();
+        let check = row("o/r", "1.0", "v1", true);
+        db.save_update_check(&check).unwrap();
+        db.conn()
+            .execute_batch(
+                "ALTER TABLE update_results DROP COLUMN build_changed;
+                                 ALTER TABLE update_results DROP COLUMN published_at;",
+            )
+            .unwrap();
+        db.init_schema().unwrap();
+        db.init_schema().unwrap();
+        assert_eq!(db.get_cached_updates().unwrap().len(), 1);
+        assert_eq!(db.cached_build_change("o/r", "1.0", "v1").unwrap(), None);
+        assert!(!db
+            .record_exists(
+                "SELECT 1 FROM update_results WHERE published_at IS NOT NULL",
+                []
+            )
+            .unwrap());
+    }
+
+    #[test]
+    fn cached_build_verdict_requires_matching_versions_and_survives_validator_touch() {
+        let db = Database::open_in_memory().unwrap();
+        let mut check = row("o/r", "1.0", "v1", false);
+        check.build_changed = Some(true);
+        db.save_update_check(&check).unwrap();
+        let endpoint = yezi_model::github_meta::github_latest_release_endpoint("o", "r");
+        let verdict = || db.cached_build_change("o/r", "1.0", "v1").unwrap();
+        assert_eq!(verdict(), Some(true));
+        assert_eq!(db.cached_build_change("o/r", "2.0", "v1").unwrap(), None);
+        assert_eq!(db.cached_build_change("o/r", "1.0", "v2").unwrap(), None);
+        db.save_etag(&endpoint, "old", "{}", check.checked_at - 1)
+            .unwrap();
+        assert_eq!(verdict(), Some(true));
+        db.touch_etag(&endpoint, check.checked_at + 1).unwrap();
+        assert_eq!(verdict(), Some(true));
+        db.save_etag(
+            &endpoint,
+            "new",
+            r#"{"tag_name":"v2"}"#,
+            check.checked_at + 2,
+        )
+        .unwrap();
+        assert_eq!(verdict(), None);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! 分批读取本地库中公开仓库的正式发版信息，按别名隔离字段错误。
 use super::graphql::{
-    graphql_post_raw_with_timeout, rate_limited, repository_query, GraphqlClient,
+    graphql_post_raw_with_timeout, rate_limited, release_repository, repository_query,
+    GraphqlClient,
 };
 use crate::{db::local_releases::LocalRelease, CatalogHost, RequestCredential};
 use serde_json::Value;
@@ -11,21 +12,20 @@ fn parse_repo(id: &str, repo: &Value) -> Option<LocalRelease> {
     if repo.get("isPrivate")?.as_bool()? {
         return None;
     }
-    let (tag, released_at) = match repo.get("latestRelease")? {
+    let (tag, published_at) = match repo.get("latestRelease")? {
         Value::Null => (None, None),
         release => {
             let tag = release.get("tagName")?.as_str()?.trim();
             if tag.is_empty() {
                 return None;
             }
-            let published = release.get("publishedAt")?.as_str()?;
-            let millis = crate::date_utils::parse_iso_timestamp_ms(published)?;
-            (
-                Some(tag.to_owned()),
-                Some(crate::date_utils::format_epoch_secs_ymd(
-                    millis.div_euclid(1000),
-                )),
-            )
+            let published = match release.get("publishedAt")? {
+                Value::Null => None,
+                value => Some(
+                    crate::date_utils::parse_iso_timestamp_ms(value.as_str()?)?.div_euclid(1000),
+                ),
+            };
+            (Some(tag.to_owned()), published)
         }
     };
     Some(LocalRelease {
@@ -33,7 +33,8 @@ fn parse_repo(id: &str, repo: &Value) -> Option<LocalRelease> {
         stars: repo.get("stargazerCount")?.as_u64()?,
         forks: repo.get("forkCount")?.as_u64()?,
         tag,
-        released_at,
+        published_at,
+        released_at: published_at.map(crate::date_utils::format_epoch_secs_ymd),
     })
 }
 
@@ -77,9 +78,15 @@ pub async fn refresh_local_releases(
         token,
     };
     let mut updates = Vec::new();
-    let checked = crate::now_secs();
+    let mut before = std::collections::HashMap::new();
     for batch in ids.chunks(BATCH_SIZE) {
         auth.check_current(state)?;
+        {
+            let db = state.db()?;
+            for id in batch {
+                before.insert(id.as_str(), db.release_evidence(id)?);
+            }
+        }
         let (query, vars) = batch_query(batch);
         let response = auth
             .scope(
@@ -108,11 +115,9 @@ pub async fn refresh_local_releases(
             break;
         }
         for (i, id) in batch.iter().enumerate() {
-            let alias = format!("r{i}");
-            if errors.iter().any(|e| e["path"][0] == alias) {
-                continue;
-            }
-            if let Some(row) = parse_repo(id, &body["data"][&alias]) {
+            if let Some(row) =
+                release_repository(&body, errors, i).and_then(|repo| parse_repo(id, repo))
+            {
                 updates.push(row);
             }
         }
@@ -126,13 +131,25 @@ pub async fn refresh_local_releases(
     let db = state.db()?;
     auth.check(state, &db)?;
     let refreshed = db.with_immediate_transaction(|| {
-        if db.catalog_projection_revision()? != revision
-            || !db.save_local_releases_in_tx(&updates, day, checked)?
-        {
+        if db.catalog_projection_revision()? != revision {
+            return Ok(Vec::new());
+        }
+        let mut accepted = Vec::new();
+        for row in updates {
+            let incoming = crate::db::release_evidence::ReleaseEvidence {
+                tag: row.tag.clone(),
+                published_at: row.published_at,
+                ..Default::default()
+            };
+            if !db.release_changed_since(&row.id, before[row.id.as_str()].as_ref(), &incoming)? {
+                accepted.push(row);
+            }
+        }
+        if !db.save_local_releases_in_tx(&accepted, day, crate::now_secs())? {
             return Ok(Vec::new());
         }
         let mut items = db.list_local_library_items()?;
-        items.retain(|item| updates.iter().any(|row| row.id == item.id));
+        items.retain(|item| accepted.iter().any(|row| row.id == item.id));
         Ok(items)
     })?;
     Ok(state.catalog().apply_local_releases(refreshed))

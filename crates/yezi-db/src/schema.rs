@@ -403,6 +403,17 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_custom_apps_status ON custom_apps(status);
 
+            -- tag 为 NULL 明确表示已撤版，缺行表示尚无仓库发布证据。
+            CREATE TABLE IF NOT EXISTS release_evidence (
+                app_id TEXT PRIMARY KEY,
+                tag TEXT,
+                published_at INTEGER,
+                asset_digests TEXT NOT NULL,
+                missing_asset TEXT,
+                is_private INTEGER NOT NULL DEFAULT 0,
+                checked_at INTEGER NOT NULL
+            );
+
             -- 本地库的公开 GitHub 元数据独立于草稿与备份，仅在库内有效。
             CREATE TABLE IF NOT EXISTS local_release_cache (
                 app_id TEXT PRIMARY KEY,
@@ -433,6 +444,8 @@ impl Database {
                 installed_version TEXT NOT NULL,
                 latest_version TEXT NOT NULL,
                 has_update INTEGER NOT NULL DEFAULT 0,
+                build_changed INTEGER,
+                published_at INTEGER,
                 changelog TEXT NOT NULL DEFAULT '',
                 icon TEXT NOT NULL DEFAULT '',
                 icon_bg TEXT NOT NULL DEFAULT '',
@@ -532,6 +545,31 @@ impl Database {
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_app_details_private ON app_details(is_private) WHERE is_private = 1",
             [],
+        )?;
+        self.ensure_column(
+            "release_evidence",
+            "missing_asset",
+            "ALTER TABLE release_evidence ADD COLUMN missing_asset TEXT",
+        )?;
+        self.ensure_column(
+            "release_evidence",
+            "is_private",
+            "ALTER TABLE release_evidence ADD COLUMN is_private INTEGER NOT NULL DEFAULT 1",
+        )?;
+        self.ensure_column(
+            "watched_apps",
+            "notification_withdrawn",
+            "ALTER TABLE watched_apps ADD COLUMN notification_withdrawn INTEGER NOT NULL DEFAULT 0",
+        )?;
+        self.ensure_column(
+            "update_results",
+            "build_changed",
+            "ALTER TABLE update_results ADD COLUMN build_changed INTEGER",
+        )?;
+        self.ensure_column(
+            "update_results",
+            "published_at",
+            "ALTER TABLE update_results ADD COLUMN published_at INTEGER",
         )?;
         self.run_migrations()
     }

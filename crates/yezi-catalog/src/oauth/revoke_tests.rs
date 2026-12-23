@@ -200,6 +200,17 @@ fn seed_private_and_public_caches(db: &Database, host_pat: Option<&str>) {
 fn manual_logout_purges_all_private_caches_even_when_host_pat_exists() {
     let db = Database::open_in_memory().unwrap();
     seed_private_and_public_caches(&db, Some("ghp_account_b_pat"));
+    for id in ["org/secret", "org/secret-public"] {
+        db.confirm_release(
+            id,
+            &crate::db::release_evidence::ReleaseEvidence {
+                tag: Some("v2".into()),
+                ..Default::default()
+            },
+            crate::now_secs(),
+        )
+        .unwrap();
+    }
     let cache = std::sync::Mutex::new(Some("gho_account_a".to_string()));
 
     let fallback = revoke_oauth_session(
@@ -212,6 +223,8 @@ fn manual_logout_purges_all_private_caches_even_when_host_pat_exists() {
     assert_eq!(fallback.as_deref(), Some("ghp_account_b_pat"));
     assert_eq!(cache.lock().unwrap().as_deref(), Some("ghp_account_b_pat"));
 
+    assert!(db.release_evidence("org/secret").unwrap().is_none());
+    assert!(db.release_evidence("org/secret-public").unwrap().is_some());
     // Account A's private caches & signals MUST be purged despite host PAT fallback.
     assert!(db.get_starred_feed_cache("@me:alice").unwrap().is_none());
     assert!(db.get_repo_card("org/secret").unwrap().is_none());

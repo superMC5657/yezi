@@ -1599,6 +1599,8 @@ async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
         old.core.latest_version = "v0.2.1".to_string();
         db.save_app_detail("acme/tool", &old).unwrap();
         db.save_update_check(&crate::db::UpdateCheckRow {
+            build_changed: None,
+            published_at: None,
             app_id: "acme/tool".to_string(),
             app_name: "tool".to_string(),
             installed_version: "v0.2.0".to_string(),
@@ -2554,6 +2556,7 @@ fn local_release_snapshot_expires_only_conflicting_details_and_keeps_offline_ass
     db.mark_custom_app_collected(id).unwrap();
     let save = |day: &str, at: i64, tag: Option<&str>| {
         let snapshot = crate::db::local_releases::LocalRelease {
+            published_at: None,
             id: id.into(),
             stars: 4,
             forks: 2,

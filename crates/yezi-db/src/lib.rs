@@ -11,6 +11,7 @@ pub mod icon_cycle;
 pub mod launchpad;
 pub mod lifecycle;
 pub mod local_releases;
+pub mod release_evidence;
 pub mod repo_cards;
 pub mod rules;
 pub mod schema;

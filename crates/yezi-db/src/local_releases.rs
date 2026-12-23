@@ -11,6 +11,7 @@ pub struct LocalRelease {
     pub forks: u64,
     pub tag: Option<String>,
     pub released_at: Option<String>,
+    pub published_at: Option<i64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,6 +23,24 @@ pub struct LocalReleaseSnapshot {
 }
 
 impl Database {
+    pub fn expire_detail_for_asset(
+        &self,
+        id: &str,
+        tag: &str,
+        name: &str,
+        digest: &str,
+    ) -> Result<()> {
+        self.exec_write(
+            "UPDATE app_details SET cached_at=0 WHERE app_id=?1 AND latest_version=?2
+             AND cached_at>0 AND NOT EXISTS (
+               SELECT 1 FROM json_each(CASE WHEN json_valid(releases_json) THEN releases_json END)
+               WHERE json_extract(value,'$.name')=?3 AND lower(json_extract(value,'$.sha256'))=?4
+             )",
+            params![id, tag, name, digest],
+        )?;
+        Ok(())
+    }
+
     pub fn pending_local_releases(&self, cycle: &str) -> Result<Vec<String>> {
         self.query_vec(
             "SELECT a.id FROM custom_apps a LEFT JOIN local_release_cache c ON a.id = c.app_id
@@ -30,6 +49,26 @@ impl Database {
             [cycle],
             |row| row.get(0),
         )
+    }
+
+    /// 初次写入保留目录统计，空同步日仍允许当日刷新。
+    pub fn patch_local_release_version(
+        &self,
+        id: &str,
+        tag: Option<&str>,
+        date: Option<&str>,
+        started: i64,
+        stats: (u64, u64),
+    ) -> Result<bool> {
+        let changed = self.exec_write(
+            "INSERT INTO local_release_cache(app_id,cycle_day,checked_at,stars,forks,tag,released_at)
+             SELECT id,'',?4,?5,?6,?2,?3 FROM custom_apps WHERE id=?1 AND archived=0
+               AND status IN ('collected','local_collected','submitted')
+             ON CONFLICT(app_id) DO UPDATE SET tag=?2,released_at=?3,checked_at=?4
+             WHERE local_release_cache.checked_at<=?4",
+            params![id, tag, date, started, stats.0,stats.1],
+        )?;
+        Ok(changed > 0)
     }
 
     /// 同一仓库每个同步日只写一次，日期用于识别详情请求期间提交的发布快照。
@@ -63,7 +102,7 @@ impl Database {
                 AND status IN ('collected','local_collected','submitted')
              ON CONFLICT(app_id) DO UPDATE SET cycle_day=excluded.cycle_day,checked_at=excluded.checked_at,
                 stars=excluded.stars,forks=excluded.forks,tag=excluded.tag,released_at=excluded.released_at
-             WHERE local_release_cache.cycle_day < excluded.cycle_day")?;
+             WHERE local_release_cache.cycle_day < excluded.cycle_day AND local_release_cache.checked_at <= excluded.checked_at")?;
         for row in rows {
             if stmt.execute(params![
                 row.id,
@@ -84,18 +123,15 @@ impl Database {
         let ids: Vec<_> = saved.iter().map(|r| r.id.clone()).collect();
         let rest = self.newer_local_rest_releases(&ids)?;
         for row in saved {
-            let tag = rest
-                .get(&row.id)
-                .map(|(tag, _)| tag.as_str())
-                .or(row.tag.as_deref());
-            if let Some(tag) = tag {
+            let evidence = crate::release_evidence::ReleaseEvidence {
+                tag: row.tag.clone(),
+                published_at: row.published_at,
+                ..Default::default()
+            };
+            if let Some((tag, _)) = rest.get(&row.id) {
                 self.expire_app_detail_if_version_differs(&row.id, tag)?;
             } else {
-                // 撤版后只允许离线兜底，不能再把旧安装资产当作有效详情。
-                self.exec_write(
-                    "UPDATE app_details SET cached_at=0 WHERE app_id=?1",
-                    [&row.id],
-                )?;
+                self.confirm_release(&row.id, &evidence, checked_at)?;
             }
         }
         Ok(true)
@@ -151,6 +187,7 @@ impl Database {
                         forks: r.get(2)?,
                         tag: r.get(3)?,
                         released_at: r.get(4)?,
+                        published_at: None,
                     };
                     Ok((row.id.clone(), row))
                 },

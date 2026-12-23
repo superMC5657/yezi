@@ -252,6 +252,8 @@ pub(crate) async fn check_inventory_with_evidence(
                                 (app.icon.clone(), app.icon_bg.clone())
                             };
                         write_row = Some(crate::db::UpdateCheckRow {
+                            build_changed: None,
+                            published_at: None,
                             app_id: app.app_id.clone(),
                             app_name: app.app_name.clone(),
                             installed_version: app.version.clone(),
@@ -703,6 +705,8 @@ mod inventory_tests {
             icon_bg: None,
         };
         let row = crate::db::UpdateCheckRow {
+            build_changed: None,
+            published_at: None,
             app_id: app.app_id.clone(),
             app_name: app.app_name.clone(),
             installed_version: app.version.clone(),

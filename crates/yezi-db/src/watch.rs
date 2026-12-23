@@ -68,9 +68,20 @@ impl Database {
             .flatten())
     }
 
+    /// 外层 None 表示等待网络期间关注记录已删除或快照已变化。
+    pub fn current_watch_notification_time(
+        &self,
+        watch: &yezi_model::models::WatchedApp,
+    ) -> Result<Option<Option<i64>>> {
+        self.query_scalar_opt(
+            "SELECT last_notified_at FROM watched_apps WHERE app_id=?1 AND added_at=?2 AND last_notified_version IS ?3",
+            params![watch.app_id, watch.added_at, watch.last_notified_version],
+        )
+    }
+
     pub fn set_watch_notified(&self, app_id: &str, version: &str, at: i64) -> Result<()> {
         self.exec_write(
-            "UPDATE watched_apps SET last_notified_version = ?1, last_notified_at = ?2 WHERE app_id = ?3",
+            "UPDATE watched_apps SET last_notified_version = ?1, last_notified_at = ?2, notification_withdrawn=0 WHERE app_id = ?3",
             params![version, at, clean(app_id)],
         )?;
         Ok(())
@@ -83,9 +94,10 @@ impl Database {
     ) -> Result<Vec<yezi_model::models::WatchUpdatedPayload>> {
         self.query_vec(
             "SELECT app_id, last_notified_version FROM watched_apps \
-             WHERE last_notified_at IS NOT NULL \
+             WHERE notification_withdrawn=0 AND last_notified_at IS NOT NULL \
                AND last_notified_version IS NOT NULL \
                AND last_notified_version IS NOT dismissed_version \
+               AND NOT EXISTS (SELECT 1 FROM release_evidence e WHERE e.app_id=watched_apps.app_id AND e.tag IS NULL) \
              ORDER BY last_notified_at DESC, app_id",
             [],
             |row| {
@@ -110,7 +122,7 @@ impl Database {
     ) -> Result<bool> {
         let rows = self.exec_write(
             "UPDATE watched_apps SET dismissed_version = last_notified_version, dismissed_at = ?2 \
-             WHERE app_id = ?1 AND last_notified_at IS NOT NULL \
+             WHERE app_id = ?1 AND notification_withdrawn=0 AND last_notified_at IS NOT NULL \
                AND last_notified_version IS NOT dismissed_version \
                AND (?3 IS NULL OR last_notified_version = ?3)",
             params![clean(app_id), now_secs(), expected_version],
@@ -126,9 +138,10 @@ impl Database {
         self.query_vec(
             "SELECT app_id, dismissed_version, COALESCE(dismissed_at, last_notified_at) AS at \
              FROM watched_apps \
-             WHERE last_notified_at IS NOT NULL \
+             WHERE notification_withdrawn=0 AND last_notified_at IS NOT NULL \
                AND dismissed_version IS NOT NULL \
                AND dismissed_version = last_notified_version \
+               AND NOT EXISTS (SELECT 1 FROM release_evidence e WHERE e.app_id=watched_apps.app_id AND e.tag IS NULL) \
              ORDER BY at DESC, app_id",
             [],
             |row| {
@@ -145,7 +158,8 @@ impl Database {
     pub fn restore_watch_notification(&self, app_id: &str) -> Result<bool> {
         let rows = self.exec_write(
             "UPDATE watched_apps SET dismissed_version = NULL, dismissed_at = NULL \
-             WHERE app_id = ?1 AND dismissed_version IS NOT NULL",
+             WHERE app_id = ?1 AND notification_withdrawn=0 AND dismissed_version IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM release_evidence WHERE app_id=?1 AND tag IS NULL)",
             params![clean(app_id)],
         )?;
         Ok(rows > 0)

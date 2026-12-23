@@ -572,6 +572,8 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             db.save_installed_app(&app).unwrap();
         }
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
+            build_changed: None,
+            published_at: None,
             app_id: "acme/final-update".to_string(),
             app_name: "Final Update".to_string(),
             installed_version: "v1.0.0".to_string(),

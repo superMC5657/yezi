@@ -166,6 +166,8 @@ fn cached_update_finish_yields_to_ui_and_a_late_read_cannot_overwrite_a_live_res
         app.install_path = path.to_string_lossy().into_owned();
         db.save_installed_app(&app).unwrap();
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
+            build_changed: None,
+            published_at: None,
             app_id: app.app_id,
             app_name: app.app_name,
             installed_version: "v1.0.0".into(),

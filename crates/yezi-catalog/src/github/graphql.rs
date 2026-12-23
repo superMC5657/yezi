@@ -78,6 +78,23 @@ pub(super) fn repository_query<'a>(
     )
 }
 
+/// 路径错误只否定相应仓库。顶层限流可能把未执行的字段置空，不能由此确认撤版。
+pub(super) fn release_repository<'a>(
+    body: &'a Value,
+    errors: &[Value],
+    index: usize,
+) -> Option<&'a Value> {
+    let alias = format!("r{index}");
+    let repo = body["data"].get(&alias)?;
+    if errors.iter().any(|e| {
+        e["path"][0] == alias
+            || (e["path"][0].as_str().is_none() && repo["latestRelease"].is_null())
+    }) {
+        return None;
+    }
+    Some(repo)
+}
+
 pub(super) fn mentions_rate_limit(text: &str) -> bool {
     text.to_ascii_lowercase().contains("rate limit")
 }
