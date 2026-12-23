@@ -571,7 +571,7 @@ pub(super) fn filter_cached_updates(
         }
         let rule_opt = rules_map.get(item.app_id.as_str()).copied();
         if !allowed(&item.latest_version, rule_opt)
-            || (!checks_build(&method) && !is_version_newer(current, &item.latest_version))
+            || (!checks_build(method) && !is_version_newer(current, &item.latest_version))
         {
             continue;
         }
