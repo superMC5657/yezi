@@ -1,16 +1,10 @@
 import React, { useRef, useState } from 'react';
-import {
-  FileJson,
-  FileOutput,
-  FileInput,
-  FileArchive,
-  FolderOpen,
-  RotateCcw,
-} from 'lucide-react';
+import { FolderOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { tauriApi } from '../services/api';
 import { InlineNotice } from './InlineNotice';
+import { SettingsIconButton, SettingsRow } from './SettingsRow';
 import { type FeedbackEntry, useFeedbackState } from './useFeedbackState';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -84,7 +78,7 @@ interface DataBackupRowProps {
   installedCount?: number;
 }
 
-/** 导出与备份操作行：承载应用列表导出、用户数据导入导出及诊断日志入口。 */
+/** 数据与备份：用户数据、应用列表和诊断日志各占一行。 */
 export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0 }) => {
   const { t } = useTranslation();
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
@@ -124,126 +118,72 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
     }
   };
 
-  return (
-    <div
-      className="settings-row"
-      data-testid="data-export-unified-row"
-      style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}
+  const actionButton = (key: BusyAction, label: string, name: string, busyLabel: string, onClick: () => void, disabled = false) => (
+    <button
+      type="button"
+      className="btn-fluent btn-fill btn-compact"
+      aria-label={name}
+      aria-busy={busyAction === key}
+      onClick={onClick}
+      disabled={disabled || busyAction !== null}
     >
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '8px',
-        }}
-      >
-        <span style={{ fontWeight: 510, whiteSpace: 'nowrap' }}>
-          {t('settings.export_and_backup_title')}
-        </span>
+      {busyAction === key ? busyLabel : label}
+    </button>
+  );
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', justifyContent: 'flex-end' }}>
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            onClick={() => void runAction('apps_export', () => exportInstalledAppsBackup(t), 'backup.export_failed')}
-            disabled={installedCount === 0 || busyAction !== null}
-          >
-            {busyAction === 'apps_export' ? (
-              <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" />
-            ) : (
-              <FileJson size={13} strokeWidth={1.5} />
-            )}
-            <span>{t('settings.export_apps')}</span>
-          </button>
+  return (
+    <>
+      <SettingsRow title={t('settings.user_data')}>
+        {actionButton('backup_import', t('settings.import_btn'), t('settings.import_user_data'), t('backup.importing'),
+          () => fileInputRef.current?.click())}
+        {actionButton('backup_export', t('settings.export_btn'), t('settings.export_user_data'), t('backup.exporting'),
+          () => void runAction('backup_export', () => exportUserDataBackup(t), 'backup.export_failed'))}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/json,.json"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) {
+              void runAction(
+                'backup_import',
+                () => importUserDataBackup(f, t),
+                'backup.import_failed',
+                () => {
+                  if (fileInputRef.current) fileInputRef.current.value = '';
+                },
+              );
+            }
+          }}
+        />
+      </SettingsRow>
 
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            onClick={() => void runAction('backup_export', () => exportUserDataBackup(t), 'backup.export_failed')}
-            disabled={busyAction !== null}
-          >
-            {busyAction === 'backup_export' ? (
-              <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" />
-            ) : (
-              <FileOutput size={13} strokeWidth={1.5} />
-            )}
-            <span>
-              {busyAction === 'backup_export' ? t('backup.exporting') : t('settings.export_user_data')}
-            </span>
-          </button>
+      <SettingsRow title={t('settings.app_list')}>
+        {actionButton('apps_export', t('settings.export_btn'), t('settings.export_apps'), t('backup.exporting'),
+          () => void runAction('apps_export', () => exportInstalledAppsBackup(t), 'backup.export_failed'),
+          installedCount === 0)}
+      </SettingsRow>
 
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={busyAction !== null}
-          >
-            {busyAction === 'backup_import' ? (
-              <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" />
-            ) : (
-              <FileInput size={13} strokeWidth={1.5} />
-            )}
-            <span>
-              {busyAction === 'backup_import' ? t('backup.importing') : t('settings.import_user_data')}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            onClick={() => void runAction('log_export', () => exportDiagnosticLogs(t), 'zlog.export_failed')}
-            disabled={busyAction !== null}
-          >
-            {busyAction === 'log_export' ? (
-              <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" />
-            ) : (
-              <FileArchive size={13} strokeWidth={1.5} />
-            )}
-            <span>{busyAction === 'log_export' ? t('zlog.exporting') : t('zlog.export')}</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            onClick={() => void handleOpenLogDir()}
-            disabled={busyAction !== null}
-          >
-            <FolderOpen size={13} strokeWidth={1.5} />
-            <span>{t('zlog.open_folder')}</span>
-          </button>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/json,.json"
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) {
-                void runAction(
-                  'backup_import',
-                  () => importUserDataBackup(f, t),
-                  'backup.import_failed',
-                  () => {
-                    if (fileInputRef.current) fileInputRef.current.value = '';
-                  },
-                );
-              }
-            }}
-          />
-        </div>
-      </div>
+      <SettingsRow title={t('settings.logs')}>
+        <SettingsIconButton
+          label={t('zlog.open_folder')}
+          onClick={() => void handleOpenLogDir()}
+          disabled={busyAction !== null}
+        >
+          <FolderOpen strokeWidth={1.5} />
+        </SettingsIconButton>
+        {actionButton('log_export', t('settings.export_btn'), t('zlog.export'), t('zlog.exporting'),
+          () => void runAction('log_export', () => exportDiagnosticLogs(t), 'zlog.export_failed'))}
+      </SettingsRow>
 
       {feedback && (
-        <InlineNotice
-          tone={feedback.tone}
-          role={feedback.tone === 'error' ? 'alert' : 'status'}
-        >
-          {feedback.text}
-        </InlineNotice>
+        <div className="settings-notice">
+          <InlineNotice tone={feedback.tone} role={feedback.tone === 'error' ? 'alert' : 'status'}>
+            {feedback.text}
+          </InlineNotice>
+        </div>
       )}
-    </div>
+    </>
   );
 };

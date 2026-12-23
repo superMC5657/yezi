@@ -3,13 +3,14 @@
 //! 字号（12/14/16）；成功切换保持静默，失败仅行内展示（`docs/guides/notifications.md`）。
 
 use crate::assets::YeziIcon;
-use crate::components::{InlineNotice, SegmentedControl, SegmentedOption, SegmentedVariant};
 use crate::i18n::{t, Locale};
 use crate::stores::AppStore;
 use crate::theme::{FontScale, NoticeTone, ThemePreference, UiScale, YeziTheme};
-use crate::views::settings::{settings_row, settings_row_label, settings_section};
+use crate::views::settings::rows::{
+    settings_notice, settings_section, SettingsRow, SettingsSelect,
+};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, Context, Entity, IntoElement, ParentElement as _, Render,
+    prelude::FluentBuilder as _, Context, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, Window,
 };
 use gpui_component::v_flex;
@@ -86,104 +87,81 @@ impl Render for AppearanceSection {
             FontScale::Large => "16",
         };
 
+        let theme_label = t(locale, "settings.theme_mode");
+        let language_label = t(locale, "settings.language_title");
+        let scale_label = t(locale, "settings.ui_scale");
+        let font_label = t(locale, "settings.font_size");
         let card_body = v_flex()
             .w_full()
+            .child(
+                SettingsRow::new(theme_label)
+                    .first()
+                    .control(SettingsSelect::new(
+                        "settings-theme-select",
+                        theme_label,
+                        active_theme,
+                        vec![
+                            (
+                                "light",
+                                t(locale, "settings.theme_light").into(),
+                                Some(YeziIcon::Sun),
+                            ),
+                            (
+                                "dark",
+                                t(locale, "settings.theme_dark").into(),
+                                Some(YeziIcon::Moon),
+                            ),
+                            (
+                                "system",
+                                t(locale, "settings.theme_system").into(),
+                                Some(YeziIcon::Laptop),
+                            ),
+                        ],
+                        cx.listener(|this, v: &&str, _, cx| this.apply_setting("theme", v, cx)),
+                    )),
+            )
+            .child(
+                SettingsRow::new(language_label).control(SettingsSelect::new(
+                    "settings-language-select",
+                    language_label,
+                    active_lang,
+                    vec![
+                        ("zh-CN", "简体中文".into(), None),
+                        ("en-US", "English".into(), None),
+                    ],
+                    cx.listener(|this, v: &&str, _, cx| this.apply_setting("language", v, cx)),
+                )),
+            )
+            .child(SettingsRow::new(scale_label).control(SettingsSelect::new(
+                "settings-scale-select",
+                scale_label,
+                active_scale,
+                vec![
+                    ("100", "100%".into(), None),
+                    ("110", "110%".into(), None),
+                    ("125", "125%".into(), None),
+                    ("150", "150%".into(), None),
+                ],
+                cx.listener(|this, v: &&str, _, cx| this.apply_setting("ui_scale", v, cx)),
+            )))
+            .child(SettingsRow::new(font_label).control(SettingsSelect::new(
+                "settings-font-select",
+                font_label,
+                active_font,
+                vec![
+                    ("12", t(locale, "settings.font_size_compact").into(), None),
+                    ("14", t(locale, "settings.font_size_standard").into(), None),
+                    (
+                        "16",
+                        t(locale, "settings.font_size_comfortable").into(),
+                        None,
+                    ),
+                ],
+                cx.listener(|this, v: &&str, _, cx| this.apply_setting("font_size", v, cx)),
+            )))
             .when_some(self.error.clone(), |this, err| {
-                this.child(
-                    div()
-                        .px(px(16.0))
-                        .pt(px(8.0))
-                        .child(InlineNotice::new(NoticeTone::Error, err)),
-                )
-            })
-            .child(
-                settings_row(false, theme)
-                    .child(settings_row_label(t(locale, "settings.theme_mode"), theme))
-                    .child(
-                        SegmentedControl::new(
-                            "settings-theme-seg",
-                            active_theme,
-                            vec![
-                                SegmentedOption::new("light", t(locale, "settings.theme_light"))
-                                    .icon(YeziIcon::Sun),
-                                SegmentedOption::new("dark", t(locale, "settings.theme_dark"))
-                                    .icon(YeziIcon::Moon),
-                                SegmentedOption::new("system", t(locale, "settings.theme_system"))
-                                    .icon(YeziIcon::Laptop),
-                            ],
-                            cx.listener(|this, v: &&str, _, cx| {
-                                this.apply_setting("theme", v, cx);
-                            }),
-                        )
-                        .variant(SegmentedVariant::Inset),
-                    ),
-            )
-            .child(
-                settings_row(false, theme)
-                    .child(settings_row_label(
-                        t(locale, "settings.language_title"),
-                        theme,
-                    ))
-                    .child(
-                        SegmentedControl::new(
-                            "settings-lang-seg",
-                            active_lang,
-                            vec![
-                                SegmentedOption::new("zh-CN", "简体中文").icon(YeziIcon::Languages),
-                                SegmentedOption::new("en-US", "English").icon(YeziIcon::Globe),
-                            ],
-                            cx.listener(|this, v: &&str, _, cx| {
-                                this.apply_setting("language", v, cx);
-                            }),
-                        )
-                        .variant(SegmentedVariant::Inset),
-                    ),
-            )
-            .child(
-                settings_row(false, theme)
-                    .child(settings_row_label(t(locale, "settings.ui_scale"), theme))
-                    .child(
-                        SegmentedControl::new(
-                            "settings-scale-seg",
-                            active_scale,
-                            vec![
-                                SegmentedOption::new("100", "100%"),
-                                SegmentedOption::new("110", "110%"),
-                                SegmentedOption::new("125", "125%"),
-                                SegmentedOption::new("150", "150%"),
-                            ],
-                            cx.listener(|this, v: &&str, _, cx| {
-                                this.apply_setting("ui_scale", v, cx);
-                            }),
-                        )
-                        .variant(SegmentedVariant::Inset),
-                    ),
-            )
-            .child(
-                settings_row(true, theme)
-                    .child(settings_row_label(t(locale, "settings.font_size"), theme))
-                    .child(
-                        SegmentedControl::new(
-                            "settings-font-seg",
-                            active_font,
-                            vec![
-                                SegmentedOption::new("12", t(locale, "settings.font_size_compact")),
-                                SegmentedOption::new(
-                                    "14",
-                                    t(locale, "settings.font_size_standard"),
-                                ),
-                                SegmentedOption::new(
-                                    "16",
-                                    t(locale, "settings.font_size_comfortable"),
-                                ),
-                            ],
-                            cx.listener(|this, v: &&str, _, cx| {
-                                this.apply_setting("font_size", v, cx);
-                            }),
-                        )
-                        .variant(SegmentedVariant::Inset),
-                    ),
-            );
+                this.child(settings_notice(NoticeTone::Error, err))
+            });
 
         settings_section(
             "settings-section-appearance",

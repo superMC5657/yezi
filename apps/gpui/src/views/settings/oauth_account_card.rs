@@ -8,16 +8,14 @@ use crate::assets::YeziIcon;
 use crate::components::{CachedAvatar, InlineNotice, StatusBanner};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::external::try_open_external_url;
-use crate::views::settings::{
-    settings_col_row, settings_fill_button, settings_fill_button_ext, settings_row_label,
-};
+use crate::views::settings::rows::{settings_note, SettingsButton, SettingsRow};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AsyncApp, ClipboardItem, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task, Window,
+    div, prelude::FluentBuilder as _, px, AsyncApp, ClipboardItem, Context, Entity, IntoElement,
+    ParentElement as _, Render, Styled as _, Task, Window,
 };
-use gpui_component::{h_flex, v_flex, Icon};
+use gpui_component::{h_flex, v_flex};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use yezi_core::models::{DevicePollResult, HostQuotaEvent};
@@ -457,113 +455,60 @@ impl Render for OAuthAccountCard {
         let starting = matches!(self.flow, DeviceFlowState::Starting);
         let auth_active = matches!(self.flow, DeviceFlowState::Authorizing { .. });
 
-        settings_col_row(false, 12.0, theme)
-            .id("settings-oauth-account-card")
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(12.0))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                Icon::new(YeziIcon::ForgeGithub)
-                                    .size(px(16.0))
-                                    .text_color(palette.text_primary),
-                            )
-                            .child(settings_row_label(t(locale, "oauth.title"), theme)),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .when_some(oauth_user.clone(), |this, user| {
-                                let login_text = if user.is_expired {
-                                    format!("{} {}", user.login, t(locale, "oauth.expired_tag"))
+        SettingsRow::new(t(locale, "oauth.title"))
+            .first()
+            .when_some(oauth_user.clone(), |row, user| {
+                let login_text = if user.is_expired {
+                    format!("{} {}", user.login, t(locale, "oauth.expired_tag"))
+                } else {
+                    user.login.clone()
+                };
+                row.control(
+                    h_flex()
+                        .gap(px(8.0))
+                        .child(
+                            CachedAvatar::new(user.login.clone(), px(20.0))
+                                .maybe_src_url(Some(&user.avatar_url))
+                                .dimmed(user.is_expired),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme.typography.base)
+                                .text_color(if user.is_expired {
+                                    palette.status_warning
                                 } else {
-                                    user.login.clone()
-                                };
-                                this.child(
-                                    div()
-                                        .relative()
-                                        .flex_shrink_0()
-                                        .child(
-                                            CachedAvatar::new(user.login.clone(), px(28.0))
-                                                .maybe_src_url(Some(&user.avatar_url))
-                                                .dimmed(user.is_expired),
-                                        )
-                                        .when(user.is_expired, |av| {
-                                            av.child(
-                                                div()
-                                                    .absolute()
-                                                    .right(px(-2.0))
-                                                    .bottom(px(-2.0))
-                                                    .w(px(8.0))
-                                                    .h(px(8.0))
-                                                    .rounded_full()
-                                                    .bg(palette.status_warning)
-                                                    .border_2()
-                                                    .border_color(palette.bg_card),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(theme.typography.base)
-                                        .font_weight(FONT_WEIGHT_MEDIUM)
-                                        .text_color(if user.is_expired {
-                                            palette.status_warning
-                                        } else {
-                                            palette.text_primary
-                                        })
-                                        .child(login_text),
-                                )
-                                .when(user.is_expired, |b| {
-                                    b.child(settings_fill_button(
-                                        "oauth-relogin-btn",
-                                        Some(YeziIcon::LogIn),
-                                        t(locale, "oauth.relogin"),
-                                        starting,
-                                        theme,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.start_login(cx);
-                                        }),
-                                    ))
+                                    palette.text_secondary
                                 })
-                                .child(settings_fill_button(
-                                    "oauth-logout-btn",
-                                    Some(YeziIcon::LogOut),
-                                    t(locale, "oauth.logout"),
-                                    self.logging_out,
-                                    theme,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.handle_logout(cx);
-                                    }),
-                                ))
-                            })
-                            .when(oauth_user.is_none() && !auth_active, |this| {
-                                this.child(settings_fill_button(
-                                    "oauth-login-btn",
-                                    Some(YeziIcon::LogIn),
-                                    if starting {
-                                        t(locale, "oauth.starting")
-                                    } else {
-                                        t(locale, "oauth.login")
-                                    },
-                                    starting,
-                                    theme,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.start_login(cx);
-                                    }),
-                                ))
-                            }),
-                    ),
-            )
+                                .child(login_text),
+                        ),
+                )
+                .icon_button(
+                    SettingsButton::icon_only(
+                        "oauth-logout-btn",
+                        YeziIcon::LogOut,
+                        t(locale, "oauth.logout"),
+                    )
+                    .disabled(self.logging_out)
+                    .on_click(cx.listener(|this, _, _, cx| this.handle_logout(cx))),
+                )
+            })
+            .when(oauth_user.is_none() && !auth_active, |row| {
+                row.control(
+                    SettingsButton::new(
+                        "oauth-login-btn",
+                        t(
+                            locale,
+                            if starting {
+                                "oauth.starting"
+                            } else {
+                                "oauth.login"
+                            },
+                        ),
+                    )
+                    .disabled(starting)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_login(cx))),
+                )
+            })
             // Authorizing device flow instructions
             .when_some(
                 match &self.flow {
@@ -576,7 +521,7 @@ impl Render for OAuthAccountCard {
                 },
                 |this, (code, uri)| {
                     let code_copy = code.clone();
-                    this.child(
+                    this.details(
                         v_flex()
                             .w_full()
                             .px(px(16.0))
@@ -608,64 +553,67 @@ impl Render for OAuthAccountCard {
                                             .text_color(palette.text_primary)
                                             .child(code.clone()),
                                     )
-                                    .child(settings_fill_button(
-                                        "oauth-copy-code",
-                                        Some(if self.copied_code {
+                                    .child(
+                                        SettingsButton::new(
+                                            "oauth-copy-code",
+                                            t(
+                                                locale,
+                                                if self.copied_code {
+                                                    "oauth.copied"
+                                                } else {
+                                                    "oauth.copy_code"
+                                                },
+                                            ),
+                                        )
+                                        .icon(if self.copied_code {
                                             YeziIcon::Check
                                         } else {
                                             YeziIcon::Copy
-                                        }),
-                                        if self.copied_code {
-                                            t(locale, "oauth.copied")
-                                        } else {
-                                            t(locale, "oauth.copy_code")
-                                        },
-                                        false,
-                                        theme,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                code_copy.clone(),
-                                            ));
-                                            this.copied_code = true;
-                                            cx.notify();
-                                            cx.spawn(async move |weak, cx| {
-                                                cx.background_executor()
-                                                    .timer(Duration::from_secs(2))
-                                                    .await;
-                                                let _ = weak.update(cx, |this, cx| {
-                                                    this.copied_code = false;
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .detach();
-                                        }),
-                                    ))
-                                    .child(settings_fill_button_ext(
-                                        "oauth-open-uri",
-                                        None,
-                                        t(locale, "oauth.open_auth_page"),
-                                        Some(
-                                            Icon::new(YeziIcon::ExternalLink)
-                                                .size(px(13.0))
-                                                .into_any_element(),
+                                        })
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    code_copy.clone(),
+                                                ));
+                                                this.copied_code = true;
+                                                cx.notify();
+                                                cx.spawn(async move |weak, cx| {
+                                                    cx.background_executor()
+                                                        .timer(Duration::from_secs(2))
+                                                        .await;
+                                                    let _ = weak.update(cx, |this, cx| {
+                                                        this.copied_code = false;
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .detach();
+                                            }),
                                         ),
-                                        false,
-                                        theme,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.open_authorization(try_open_external_url, cx);
-                                        }),
-                                    ))
-                                    .child(settings_fill_button(
-                                        "oauth-cancel-poll-btn",
-                                        None,
-                                        t(locale, "common.cancel"),
-                                        false,
-                                        theme,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.cancel_polling();
-                                            cx.notify();
-                                        }),
-                                    )),
+                                    )
+                                    .child(
+                                        SettingsButton::new(
+                                            "oauth-open-uri",
+                                            t(locale, "oauth.open_auth_page"),
+                                        )
+                                        .trailing_icon(YeziIcon::ExternalLink)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.open_authorization(try_open_external_url, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        SettingsButton::new(
+                                            "oauth-cancel-poll-btn",
+                                            t(locale, "common.cancel"),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.cancel_polling();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
                             )
                             .when(self.open_failed, |el| {
                                 el.child(InlineNotice::new(
@@ -673,12 +621,7 @@ impl Render for OAuthAccountCard {
                                     t_args(locale, "oauth.open_failed", &[("url", uri.as_str())]),
                                 ))
                             })
-                            .child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .text_color(palette.text_tertiary)
-                                    .child(t(locale, "oauth.enter_code_hint").to_string()),
-                            ),
+                            .child(settings_note(t(locale, "oauth.enter_code_hint"), theme)),
                     )
                 },
             )
@@ -687,7 +630,7 @@ impl Render for OAuthAccountCard {
                     DeviceFlowState::Error { message } => Some(message.clone()),
                     _ => None,
                 },
-                |this, msg| this.child(InlineNotice::new(NoticeTone::Error, msg)),
+                |row, msg| row.status(InlineNotice::new(NoticeTone::Error, msg)),
             )
             // Expired / missing scope banners (hidden while authorizing)
             .when(!auth_active, |this| {
@@ -697,18 +640,16 @@ impl Render for OAuthAccountCard {
                         t(locale, "oauth.token_expired_title"),
                         t(locale, "oauth.token_expired_desc")
                     );
-                    b.child(StatusBanner::new(NoticeTone::Warning, msg).action(
-                        settings_fill_button(
-                            "oauth-expired-reauth-btn",
-                            None,
-                            t(locale, "oauth.reauth_now"),
-                            starting,
-                            theme,
-                            cx.listener(|this, _, _, cx| {
-                                this.start_login(cx);
-                            }),
+                    b.details(
+                        StatusBanner::new(NoticeTone::Warning, msg).action(
+                            SettingsButton::new(
+                                "oauth-expired-reauth-btn",
+                                t(locale, "oauth.reauth_now"),
+                            )
+                            .disabled(starting)
+                            .on_click(cx.listener(|this, _, _, cx| this.start_login(cx))),
                         ),
-                    ))
+                    )
                 })
                 .when_some(
                     oauth_user
@@ -717,18 +658,16 @@ impl Render for OAuthAccountCard {
                         .and_then(|u| select_scope_alert(u, locale)),
                     |b, desc| {
                         let msg = format!("{}: {}", t(locale, "oauth.scope_alert_title"), desc);
-                        b.child(StatusBanner::new(NoticeTone::Warning, msg).action(
-                            settings_fill_button(
-                                "oauth-scope-reauth-btn",
-                                None,
-                                t(locale, "oauth.reauth"),
-                                starting,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.start_login(cx);
-                                }),
+                        b.details(
+                            StatusBanner::new(NoticeTone::Warning, msg).action(
+                                SettingsButton::new(
+                                    "oauth-scope-reauth-btn",
+                                    t(locale, "oauth.reauth"),
+                                )
+                                .disabled(starting)
+                                .on_click(cx.listener(|this, _, _, cx| this.start_login(cx))),
                             ),
-                        ))
+                        )
                     },
                 )
             })

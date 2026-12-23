@@ -1,16 +1,11 @@
 import type { QuotaStore } from '../../../app/hooks/useHostQuotas';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  RotateCcw,
-  Zap,
-  ChevronUp,
-  ChevronDown,
-  RefreshCw,
-} from 'lucide-react';
+import { RotateCcw, Zap, RefreshCw, Trash2 } from 'lucide-react';
 import { HostQuotaRows } from '../../../components/HostQuotaRows';
 import { OAuthAccountCard } from '../../../components/OAuthAccountCard';
 import { InlineNotice } from '../../../components/InlineNotice';
+import { SettingsDisclosure, SettingsIconButton, SettingsRow } from '../../../components/SettingsRow';
 import type { OAuthUser } from '../../../types';
 import type { useCatalogEditor } from '../useCatalogEditor';
 
@@ -29,6 +24,8 @@ interface NetworkDataSectionProps {
   oauthUser?: OAuthUser | null;
   hostQuotas?: QuotaStore;
   proxyInput: string;
+  /** 输入内容与已保存的镜像不同时才显示保存按钮。 */
+  proxyDirty: boolean;
   proxySaved: boolean;
   savingProxy: boolean;
   setProxyInput: (val: string) => void;
@@ -44,6 +41,7 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
   oauthUser,
   hostQuotas,
   proxyInput,
+  proxyDirty,
   proxySaved,
   savingProxy,
   setProxyInput,
@@ -64,22 +62,13 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
         <HostQuotaRows store={hostQuotas} />
       </div>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 510 }}>{t('settings.proxy_title')}</span>
+      <SettingsRow
+        title={t('settings.proxy_title')}
+        hint={t('settings.proxy_hint')}
+        status={(proxyTestResult || proxySaved || proxyError) && (
+          <>
             {proxyTestResult && (
-              <span
-                style={{
-                  fontSize: 'var(--font-sm)',
-                  fontWeight: 510,
-                  color: PROXY_TONE_COLOR[proxyTestResult.tone],
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  whiteSpace: 'nowrap',
-                }}
-              >
+              <span className="settings-row-note" style={{ color: PROXY_TONE_COLOR[proxyTestResult.tone] }}>
                 <span className={`status-dot status-dot-${proxyTestResult.tone}`} />
                 <span>{proxyTestResult.text}</span>
               </span>
@@ -94,66 +83,51 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
                 {proxyError}
               </InlineNotice>
             )}
-          </div>
-        </div>
-
-        <div className="settings-input-group" style={{ maxWidth: '460px' }}>
+          </>
+        )}
+      >
+        <div className="settings-field">
           <input
             type="text"
             className="settings-input"
+            aria-label={t('settings.proxy_title')}
             value={proxyInput}
             disabled={savingProxy}
             onChange={(e) => setProxyInput(e.target.value)}
             placeholder={t('settings.proxy_placeholder')}
+            spellCheck={false}
           />
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
+          {proxyDirty && (
+            <button
+              type="button"
+              className="btn-fluent btn-ghost btn-compact"
+              onClick={handleSaveProxy}
+              disabled={savingProxy}
+            >
+              {t('settings.save_proxy')}
+            </button>
+          )}
+          <SettingsIconButton
+            label={isTestingProxy ? t('settings.testing_speed') : t('settings.test_speed')}
             onClick={handleTestProxy}
             disabled={isTestingProxy}
           >
-            {isTestingProxy ? <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" /> : <Zap size={13} strokeWidth={1.5} />}
-            <span>{isTestingProxy ? t('settings.testing_speed') : t('settings.test_speed')}</span>
-          </button>
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            onClick={handleSaveProxy}
-            disabled={savingProxy}
+            {isTestingProxy ? <RotateCcw strokeWidth={1.5} className="icon-spin" /> : <Zap strokeWidth={1.5} />}
+          </SettingsIconButton>
+        </div>
+      </SettingsRow>
+
+      <SettingsRow
+        title={t('settings.catalog_sync_title')}
+        status={sync.feedback && (
+          <InlineNotice
+            tone={sync.feedback.tone}
+            role={sync.feedback.tone === 'error' ? 'alert' : 'status'}
           >
-            <span>{t('settings.save_proxy')}</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-          <div className="settings-row-info">
-            <span style={{ fontWeight: 510 }}>{t('settings.catalog_sync_title')}</span>
-          </div>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn-fluent btn-fill btn-compact"
-              aria-expanded={expanded}
-              onClick={() => catalog.setExpanded(!expanded)}
-            >
-              {expanded ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
-              <span>{expanded ? t('common.collapse') : t('common.expand')}</span>
-            </button>
-            <button
-              type="button"
-              className="btn-fluent btn-fill btn-compact"
-              onClick={() => void sync.run()}
-              disabled={pending}
-            >
-              {sync.pending === 'syncing' ? <RotateCcw size={13} strokeWidth={1.5} className="icon-spin" /> : <RefreshCw size={13} strokeWidth={1.5} />}
-              <span>{sync.pending === 'syncing' ? t('settings.catalog_syncing') : t('settings.catalog_sync_now')}</span>
-            </button>
-          </div>
-        </div>
-
-        {expanded && (catalog.corrupt ? (
+            {sync.feedback.text}
+          </InlineNotice>
+        )}
+        details={expanded && (catalog.corrupt ? (
           <InlineNotice
             tone="error"
             role="alert"
@@ -169,9 +143,9 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
           <InlineNotice tone="error" role="alert">{t('settings.catalog_load_failed')}</InlineNotice>
         ) : (
           <>
-            {catalog.rows.length === 0 && <span>{t('settings.catalog_empty')}</span>}
+            {catalog.rows.length === 0 && <span className="settings-row-note">{t('settings.catalog_empty')}</span>}
             {catalog.rows.map(({ id, value }, index) => (
-              <div key={id} className="settings-input-group" style={{ maxWidth: 'none' }}>
+              <div key={id} className="settings-field">
                 <input
                   type="text"
                   className="settings-input"
@@ -182,15 +156,14 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
                   placeholder="https://.../catalog.json"
                   spellCheck={false}
                 />
-                <button
-                  type="button"
-                  className="btn-fluent btn-fill btn-compact"
-                  aria-label={t('settings.catalog_remove_source', { index: index + 1 })}
+                <SettingsIconButton
+                  label={t('settings.catalog_remove_source', { index: index + 1 })}
+                  title={t('settings.catalog_remove')}
                   disabled={pending}
                   onClick={() => catalog.remove(id)}
                 >
-                  {t('settings.catalog_remove')}
-                </button>
+                  <Trash2 strokeWidth={1.5} />
+                </SettingsIconButton>
               </div>
             ))}
             {catalog.invalid && (
@@ -199,40 +172,46 @@ export const NetworkDataSection: React.FC<NetworkDataSectionProps> = ({
             {catalog.confirming && (
               <InlineNotice tone="warning" role="status">{t('settings.catalog_warn_custom')}</InlineNotice>
             )}
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+            <div className="settings-row-actions">
               <button type="button" className="btn-fluent btn-fill btn-compact" disabled={pending} onClick={catalog.add}>
                 {t('settings.catalog_add_source')}
               </button>
-              <button
-                type="button"
-                className={catalog.confirming ? 'btn-fluent btn-danger btn-tinted btn-compact' : 'btn-fluent btn-fill btn-compact'}
-                disabled={pending || !catalog.dirty || !!catalog.invalid}
-                onClick={catalog.save}
-              >
-                {sync.pending === 'saving' ? t('settings.catalog_saving')
-                  : catalog.confirming ? t('settings.catalog_confirm_save') : t('settings.catalog_save_btn')}
-              </button>
-              <button
-                type="button"
-                className="btn-fluent btn-fill btn-compact"
-                disabled={pending || !catalog.canCancel}
-                onClick={catalog.cancel}
-              >
-                {t('common.cancel')}
-              </button>
+              {(catalog.dirty || catalog.canCancel) && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-fluent btn-fill btn-compact"
+                    disabled={pending || !catalog.canCancel}
+                    onClick={catalog.cancel}
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    className={catalog.confirming ? 'btn-fluent btn-danger btn-tinted btn-compact' : 'btn-fluent btn-primary btn-compact'}
+                    disabled={pending || !catalog.dirty || !!catalog.invalid}
+                    onClick={catalog.save}
+                  >
+                    {sync.pending === 'saving' ? t('settings.catalog_saving')
+                      : catalog.confirming ? t('settings.catalog_confirm_save') : t('settings.catalog_save_btn')}
+                  </button>
+                </>
+              )}
             </div>
           </>
         ))}
-
-        {sync.feedback && (
-          <InlineNotice
-            tone={sync.feedback.tone}
-            role={sync.feedback.tone === 'error' ? 'alert' : 'status'}
-          >
-            {sync.feedback.text}
-          </InlineNotice>
-        )}
-      </div>
+      >
+        <SettingsIconButton
+          label={sync.pending === 'syncing' ? t('settings.catalog_syncing') : t('settings.catalog_sync_now')}
+          onClick={() => void sync.run()}
+          disabled={pending}
+        >
+          {sync.pending === 'syncing'
+            ? <RotateCcw strokeWidth={1.5} className="icon-spin" />
+            : <RefreshCw strokeWidth={1.5} />}
+        </SettingsIconButton>
+        <SettingsDisclosure open={expanded} onToggle={() => catalog.setExpanded(!expanded)} />
+      </SettingsRow>
     </>
   );
 };

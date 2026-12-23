@@ -9,13 +9,13 @@ use crate::components::{FeedbackState, InlineNotice};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, ViewType};
 use crate::theme::{NoticeTone, YeziTheme};
-use crate::views::settings::{settings_fill_button, settings_row, settings_row_label};
+use crate::views::settings::rows::{SettingsButton, SettingsRow};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, AsyncApp, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
-use gpui_component::{h_flex, v_flex};
+use gpui_component::h_flex;
 use std::path::PathBuf;
 use tokio::sync::watch;
 use yezi_core::services::{
@@ -451,15 +451,10 @@ impl Render for ClientUpdateRow {
         let cur_ver = env!("CARGO_PKG_VERSION");
 
         let status_node: Option<AnyElement> = match &self.stage {
-            ClientUpdateStage::Idle => None,
-            ClientUpdateStage::Checking => Some(
-                div()
-                    .text_size(theme.typography.sm)
-                    .text_color(palette.text_tertiary)
-                    .child(t(locale, "client_update.checking").to_string())
-                    .into_any_element(),
-            ),
-            ClientUpdateStage::UpToDate | ClientUpdateStage::ReadyToRestart => None,
+            ClientUpdateStage::Idle
+            | ClientUpdateStage::Checking
+            | ClientUpdateStage::UpToDate
+            | ClientUpdateStage::ReadyToRestart => None,
             ClientUpdateStage::Available if self.feedback.read(cx).feedback().is_some() => None,
             ClientUpdateStage::Available => {
                 let ver = self
@@ -552,14 +547,13 @@ impl Render for ClientUpdateRow {
         });
 
         let action_node: AnyElement = match &self.stage {
-            ClientUpdateStage::Checking => settings_fill_button(
+            ClientUpdateStage::Checking => SettingsButton::new(
                 "client-update-check-btn",
-                Some(YeziIcon::RotateCcw),
                 t(locale, "client_update.checking"),
-                true,
-                theme,
-                |_, _, _| {},
-            ),
+            )
+            .icon(YeziIcon::LoaderCircle)
+            .disabled(true)
+            .into_any_element(),
             ClientUpdateStage::Available
             | ClientUpdateStage::Failed {
                 kind: ClientUpdateFailure::Download,
@@ -570,20 +564,17 @@ impl Render for ClientUpdateRow {
                     .as_ref()
                     .map(|u| u.version.as_str())
                     .unwrap_or("");
-                settings_fill_button(
+                SettingsButton::new(
                     "client-update-download-btn",
-                    Some(YeziIcon::Download),
                     t_args(
                         locale,
                         "client_update.download_and_install",
                         &[("version", ver)],
                     ),
-                    false,
-                    theme,
-                    cx.listener(|this, _, _, cx| {
-                        this.handle_download_and_install(cx);
-                    }),
                 )
+                .icon(YeziIcon::Download)
+                .on_click(cx.listener(|this, _, _, cx| this.handle_download_and_install(cx)))
+                .into_any_element()
             }
             ClientUpdateStage::Downloading { percent } => {
                 let label = match percent {
@@ -594,66 +585,44 @@ impl Render for ClientUpdateRow {
                     ),
                     None => t(locale, "client_update.downloading_btn").to_string(),
                 };
-                let cancel_requested = self.is_cancel_requested();
                 h_flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(settings_fill_button(
-                        "client-update-downloading-btn",
-                        Some(YeziIcon::RotateCcw),
-                        label,
-                        true,
-                        theme,
-                        |_, _, _| {},
-                    ))
-                    .child(settings_fill_button(
-                        "client-update-cancel-btn",
-                        Some(YeziIcon::X),
-                        t(locale, "client_update.cancel_btn"),
-                        cancel_requested,
-                        theme,
-                        cx.listener(|this, _, _, cx| {
-                            this.handle_cancel(cx);
-                        }),
-                    ))
+                    .gap(px(8.0))
+                    .child(
+                        SettingsButton::new("client-update-downloading-btn", label)
+                            .icon(YeziIcon::LoaderCircle)
+                            .disabled(true),
+                    )
+                    .child(
+                        SettingsButton::new(
+                            "client-update-cancel-btn",
+                            t(locale, "client_update.cancel_btn"),
+                        )
+                        .disabled(self.is_cancel_requested())
+                        .on_click(cx.listener(|this, _, _, cx| this.handle_cancel(cx))),
+                    )
                     .into_any_element()
             }
-            ClientUpdateStage::ReadyToRestart => settings_fill_button(
+            ClientUpdateStage::ReadyToRestart => SettingsButton::new(
                 "client-update-restart-btn",
-                Some(YeziIcon::RotateCcw),
                 t(locale, "client_update.restart_btn"),
-                false,
-                theme,
-                cx.listener(|this, _, _, cx| {
-                    this.handle_restart(cx);
-                }),
-            ),
+            )
+            .icon(YeziIcon::RotateCcw)
+            .on_click(cx.listener(|this, _, _, cx| this.handle_restart(cx)))
+            .into_any_element(),
             ClientUpdateStage::Idle
             | ClientUpdateStage::UpToDate
             | ClientUpdateStage::ManualInstallDeb { .. }
-            | ClientUpdateStage::Failed { .. } => settings_fill_button(
+            | ClientUpdateStage::Failed { .. } => SettingsButton::new(
                 "client-update-check-btn",
-                Some(YeziIcon::Search),
                 t(locale, "client_update.check_btn"),
-                false,
-                theme,
-                cx.listener(|this, _, _, cx| {
-                    this.handle_check(cx);
-                }),
-            ),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.handle_check(cx)))
+            .into_any_element(),
         };
 
-        settings_row(false, theme)
-            .id("settings-client-update-row")
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.0))
-                    .child(settings_row_label(t(locale, "client_update.title"), theme))
-                    .when_some(status_node, |this, el| this.child(el)),
-            )
-            .child(action_node)
+        SettingsRow::new(t(locale, "client_update.title"))
+            .control(action_node)
+            .when_some(status_node, |row, status| row.status(status))
     }
 }
 

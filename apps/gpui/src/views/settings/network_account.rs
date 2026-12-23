@@ -1,5 +1,5 @@
 //! 设置第 4 节：网络与账号（`NetworkAccountSection`）：
-//! 1. `#settings-account` 锚点容器内嵌 `OAuthAccountCard`；
+//! 1. `#settings-account` 锚点容器内嵌 `OAuthAccountCard`，其后是默认收起的 API 配额明细；
 //! 2. 下载加速镜像输入 + `test_proxy` 测速分级（`<400ms` 绿 / `>=400ms` 橙 / 失败红）；
 //! 3. 收录清单源设置（额外源列表 + 风险确认）与立即同步。
 
@@ -12,9 +12,9 @@ use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppSettings, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use crate::views::settings::oauth_account_card::{format_all_quota_lines, OAuthAccountCard};
-use crate::views::settings::{
-    settings_col_row, settings_fill_button, settings_input_box, settings_row, settings_row_label,
-    settings_section,
+use crate::views::settings::rows::{
+    highlight_ring, settings_actions, settings_note, settings_section, SettingsButton,
+    SettingsField, SettingsRow,
 };
 use catalog_sources::{CatalogAction, CatalogEditor};
 use gpui::{
@@ -88,6 +88,7 @@ pub struct NetworkAccountSection {
     account_focus: FocusHandle,
     proxy_input: Entity<InputState>,
     catalog: CatalogEditor,
+    quota_open: bool,
     quota_tick: Option<gpui::Task<()>>,
     testing_mirror: bool,
     latency_result: Entity<FeedbackState>,
@@ -137,6 +138,8 @@ impl NetworkAccountSection {
                 if matches!(event, InputEvent::Change) {
                     this.latency_result.update(cx, |n, cx| n.clear(cx));
                     this.mirror_notice.update(cx, |n, cx| n.clear(cx));
+                    // 保存按钮随输入内容是否改动出现或消失。
+                    cx.notify();
                 }
             }),
             cx.observe(&mirror_notice, |_, _, cx| cx.notify()),
@@ -162,6 +165,7 @@ impl NetworkAccountSection {
             account_focus: cx.focus_handle(),
             proxy_input,
             catalog,
+            quota_open: false,
             quota_tick: None,
             testing_mirror: false,
             latency_result,
@@ -211,6 +215,13 @@ impl NetworkAccountSection {
             window.focus(&self.account_focus, cx);
         }
         cx.notify();
+    }
+
+    /// 已保存的镜像设置；未设置时为 `direct`。
+    fn saved_mirror(&self, cx: &gpui::App) -> String {
+        mirror_setting(&mirror_input_value(
+            &self.app_store.read(cx).library.settings.active_mirror,
+        ))
     }
 
     fn apply_mirror(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -323,12 +334,13 @@ impl Render for NetworkAccountSection {
         let store = self.app_store.read(cx);
         store.track(crate::stores::Resource::Quotas, window);
         let quotas = format_all_quota_lines(&store.library.host_quotas, locale);
-        // 只在倒计时文案会变化时安排下一次绘制。视图销毁时任务同步取消。
+        // 只在明细展开、倒计时文案会变化时安排下一次绘制。视图销毁时任务同步取消。
         let now = crate::utils::time::now_epoch_secs();
         let next_tick = store
             .library
             .host_quotas
             .values()
+            .filter(|_| self.quota_open)
             .filter_map(|q| q.rate_limit_reset)
             .map(|reset| reset.saturating_sub(now))
             .filter(|seconds| *seconds >= 120)
@@ -365,9 +377,55 @@ impl Render for NetworkAccountSection {
                 )
         });
 
+        let mirror_label = t(locale, "settings.proxy_title");
+        let mirror_dirty =
+            mirror_setting(&self.proxy_input.read(cx).value()) != self.saved_mirror(cx);
+        let mirror_field = SettingsField::new(&self.proxy_input, mirror_label)
+            .when(mirror_dirty, |field| {
+                field.action(
+                    SettingsButton::new("mirror-save-btn", t(locale, "settings.save_proxy"))
+                        .ghost()
+                        .on_click(cx.listener(|this, _, window, cx| this.apply_mirror(window, cx))),
+                )
+            })
+            .action(
+                SettingsButton::icon_only(
+                    "mirror-test-btn",
+                    if self.testing_mirror {
+                        YeziIcon::LoaderCircle
+                    } else {
+                        YeziIcon::Zap
+                    },
+                    if self.testing_mirror {
+                        t(locale, "settings.testing_speed")
+                    } else {
+                        t(locale, "settings.test_speed")
+                    },
+                )
+                .disabled(self.testing_mirror)
+                .on_click(cx.listener(|this, _, _, cx| this.handle_test_speed(cx))),
+            );
+        let quota_row = (!quotas.is_empty()).then(|| {
+            SettingsRow::new(t(locale, "settings.quota_title"))
+                .icon_button(
+                    SettingsButton::disclosure("settings-quota-toggle", self.quota_open, locale)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.quota_open = !this.quota_open;
+                            cx.notify();
+                        })),
+                )
+                .when(self.quota_open, |row| {
+                    row.details(v_flex().gap(px(4.0)).children(quotas.into_iter().map(
+                        |(label, value)| {
+                            settings_note(format!("{label}: {value}"), theme)
+                                .debug_selector(move || format!("quota-{label}"))
+                        },
+                    )))
+                })
+        });
+
         let card_body = v_flex()
             .w_full()
-            // Row 1: Anchor container #settings-account (flush row)
             .child(
                 div()
                     .on_children_prepainted({
@@ -376,145 +434,68 @@ impl Render for NetworkAccountSection {
                     })
                     .id("settings-account")
                     .track_focus(&self.account_focus)
+                    .relative()
                     .w_full()
+                    .child(self.oauth_card.clone())
                     .when(self.highlighted_account, |this| {
-                        this.border_1().border_color(palette.border_nav_active)
-                    })
-                    .child(self.oauth_card.clone()),
+                        this.child(highlight_ring(theme))
+                    }),
             )
-            .when(!quotas.is_empty(), |panel| {
-                panel.child(
-                    settings_col_row(false, 4.0, theme)
-                        .child(settings_row_label(t(locale, "settings.quota_title"), theme))
-                        .children(quotas.into_iter().map(|(label, value)| {
-                            div()
-                                .debug_selector(|| format!("quota-{label}"))
-                                .text_size(theme.typography.sm)
-                                .text_color(palette.text_secondary)
-                                .child(format!("{label}: {value}"))
-                        })),
-                )
-            })
-            // Download mirror / proxy
+            .children(quota_row)
             .child(
-                settings_row(false, theme)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(settings_row_label(t(locale, "settings.proxy_title"), theme))
-                            .when_some(latency_pill, |this, pill| this.child(pill))
-                            .when_some(
-                                self.mirror_notice.read(cx).feedback().cloned(),
-                                |this, entry| this.child(InlineNotice::new(entry.tone, entry.text)),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w(px(220.0))
-                            .max_w(px(460.0))
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(settings_input_box(&self.proxy_input, theme))
-                            .child(settings_fill_button(
-                                "mirror-test-btn",
-                                Some(if self.testing_mirror {
-                                    YeziIcon::RotateCcw
-                                } else {
-                                    YeziIcon::Zap
-                                }),
-                                if self.testing_mirror {
-                                    t(locale, "settings.testing_speed")
-                                } else {
-                                    t(locale, "settings.test_speed")
-                                },
-                                self.testing_mirror,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.handle_test_speed(cx);
-                                }),
-                            ))
-                            .child(settings_fill_button(
-                                "mirror-save-btn",
-                                None,
-                                t(locale, "settings.save_proxy"),
-                                false,
-                                theme,
-                                cx.listener(|this, _, window, cx| this.apply_mirror(window, cx)),
-                            )),
+                SettingsRow::new(mirror_label)
+                    .hint(t(locale, "settings.proxy_hint"))
+                    .control(mirror_field)
+                    .when_some(latency_pill, |row, pill| row.status(pill))
+                    .when_some(
+                        self.mirror_notice.read(cx).feedback().cloned(),
+                        |row, entry| row.status(InlineNotice::new(entry.tone, entry.text)),
                     ),
             )
-            // Catalog source URL + Sync now
             .child(
-                settings_col_row(true, 8.0, theme)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(settings_row_label(
-                                t(locale, "settings.catalog_sync_title"),
-                                theme,
-                            ))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(settings_fill_button(
-                                        "settings-catalog-advanced-toggle",
-                                        Some(if self.catalog_advanced_open {
-                                            YeziIcon::ChevronUp
-                                        } else {
-                                            YeziIcon::ChevronDown
-                                        }),
-                                        if self.catalog_advanced_open {
-                                            t(locale, "common.collapse")
-                                        } else {
-                                            t(locale, "common.expand")
-                                        },
-                                        false,
-                                        theme,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.catalog_advanced_open =
-                                                !this.catalog_advanced_open;
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(settings_fill_button(
-                                        "settings-sync-catalog-btn",
-                                        Some(if self.catalog.syncing {
-                                            YeziIcon::RotateCcw
-                                        } else {
-                                            YeziIcon::RefreshCw
-                                        }),
-                                        if self.catalog.syncing {
-                                            t(locale, "settings.catalog_syncing")
-                                        } else {
-                                            t(locale, "settings.catalog_sync_now")
-                                        },
-                                        self.catalog.syncing,
-                                        theme,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.handle_catalog_action(
-                                                CatalogAction::Sync,
-                                                window,
-                                                cx,
-                                            );
-                                        }),
-                                    )),
-                            ),
+                SettingsRow::new(t(locale, "settings.catalog_sync_title"))
+                    .icon_button(
+                        SettingsButton::icon_only(
+                            "settings-sync-catalog-btn",
+                            if self.catalog.syncing {
+                                YeziIcon::LoaderCircle
+                            } else {
+                                YeziIcon::RefreshCw
+                            },
+                            if self.catalog.syncing {
+                                t(locale, "settings.catalog_syncing")
+                            } else {
+                                t(locale, "settings.catalog_sync_now")
+                            },
+                        )
+                        .disabled(self.catalog.syncing)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.handle_catalog_action(CatalogAction::Sync, window, cx);
+                        })),
                     )
-                    .when(self.catalog_advanced_open, |this| {
-                        let this = this.debug_selector(|| "settings-catalog-expanded".into());
-                        this.child(self.render_catalog_editor(locale, theme, cx))
-                    })
+                    .icon_button(
+                        SettingsButton::disclosure(
+                            "settings-catalog-advanced-toggle",
+                            self.catalog_advanced_open,
+                            locale,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.catalog_advanced_open = !this.catalog_advanced_open;
+                            cx.notify();
+                        })),
+                    )
                     .when_some(
                         self.catalog_notice.read(cx).feedback().cloned(),
-                        |this, entry| this.child(InlineNotice::new(entry.tone, entry.text)),
-                    ),
+                        |row, entry| row.status(InlineNotice::new(entry.tone, entry.text)),
+                    )
+                    .when(self.catalog_advanced_open, |row| {
+                        row.details(
+                            div()
+                                .debug_selector(|| "settings-catalog-expanded".into())
+                                .w_full()
+                                .child(self.render_catalog_editor(locale, theme, cx)),
+                        )
+                    }),
             );
 
         settings_section(
@@ -596,6 +577,12 @@ mod tests {
             publish(Search, Some(0), cx);
             publish(Graphql, Some(12), cx);
         });
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(vcx.debug_bounds("quota-github.com · REST Core").is_none());
+        let toggle = vcx.debug_bounds("settings-quota-toggle").unwrap().center();
+        vcx.simulate_click(toggle, gpui::Modifiers::none());
         vcx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });

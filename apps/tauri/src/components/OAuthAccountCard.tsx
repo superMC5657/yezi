@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Check, ExternalLink, LogIn, LogOut } from 'lucide-react';
+import { Copy, Check, ExternalLink, LogOut } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { GitHubIcon } from './icons/PlatformIcons';
 import { OAuthUser } from '../types';
 import { tauriApi } from '../services/api';
 import { notifyToast } from '../useToasts';
 import { CachedAvatar } from './CachedAvatar';
 import { InlineNotice } from './InlineNotice';
+import { SettingsIconButton, SettingsRow } from './SettingsRow';
 import { StatusBanner } from './StatusBanner';
 
 interface DeviceSession {
@@ -224,178 +224,146 @@ export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser })
         ? t('oauth.scope_alert_desc')
         : t('oauth.org_scope_alert_desc');
 
+  const hasDetails = !!session || !!error || (!!user && (user.is_expired || missingScopes.length > 0));
+
   return (
-    <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '12px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-        <div className="settings-row-info">
-          <span style={{ fontWeight: 510, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <GitHubIcon size={16} />
-            <span>{t('oauth.title')}</span>
-          </span>
-        </div>
-        {!managed && isLoadingUser ? (
-          <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>{t('oauth.loading_user')}</span>
-        ) : user ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-              {user.avatar_url && (
-                <CachedAvatar
-                  src={user.avatar_url}
-                  login={user.login}
-                  size={28}
-                  dimmed={user.is_expired}
-                  dimmedOpacity={0.6}
-                />
-              )}
-              {user.is_expired && (
-                <span
-                  style={{
-                    position: 'absolute',
-                    right: '-2px',
-                    bottom: '-2px',
-                    width: '8px',
-                    height: '8px',
-                    borderRadius: '50%',
-                    backgroundColor: 'var(--status-warning)',
-                    border: '2px solid var(--bg-card)',
-                  }}
-                  title={t('oauth.expired_tag')}
-                />
-              )}
-            </div>
-            <span style={{ fontSize: 'var(--font-base)', fontWeight: 510, color: user.is_expired ? 'var(--status-warning)' : undefined }}>
-              {user.login} {user.is_expired && t('oauth.expired_tag')}
-            </span>
-            {user.is_expired ? (
-              <button
-                type="button"
-                className="btn-fluent btn-fill btn-compact"
-                disabled={isStarting}
-                onClick={handleLogin}
-              >
-                <LogIn size={13} strokeWidth={1.5} />
-                <span>{t('oauth.relogin')}</span>
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="btn-fluent btn-fill btn-compact"
-              onClick={handleLogout}
+    <SettingsRow
+      title={t('oauth.title')}
+      details={hasDetails && (
+        <>
+          {user && user.is_expired && !session && (
+            <StatusBanner
+              tone="warning"
+              actions={
+                <button
+                  type="button"
+                  className="btn-fluent btn-fill btn-compact"
+                  onClick={handleLogin}
+                  disabled={isStarting}
+                >
+                  {t('oauth.reauth_now')}
+                </button>
+              }
             >
-              <LogOut size={13} strokeWidth={1.5} />
-              <span>{t('oauth.logout')}</span>
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            disabled={isStarting}
-            onClick={handleLogin}
-          >
-            <LogIn size={13} strokeWidth={1.5} />
-            <span>{isStarting ? t('oauth.starting') : t('oauth.login')}</span>
-          </button>
-        )}
-      </div>
+              <strong>{t('oauth.token_expired_title')}</strong>: {t('oauth.token_expired_desc')}
+            </StatusBanner>
+          )}
 
-      {user && user.is_expired && !session && (
-        <StatusBanner
-          tone="warning"
-          actions={
-            <button
-              type="button"
-              className="btn-fluent btn-fill btn-compact"
-              onClick={handleLogin}
-              disabled={isStarting}
+          {user && !user.is_expired && missingScopes.length > 0 && !session && (
+            <StatusBanner
+              tone="warning"
+              actions={
+                <button
+                  type="button"
+                  className="btn-fluent btn-fill btn-compact"
+                  disabled={isStarting}
+                  onClick={handleLogin}
+                >
+                  {isStarting ? t('oauth.starting') : t('oauth.reauth')}
+                </button>
+              }
             >
-              {t('oauth.reauth_now')}
-            </button>
-          }
-        >
-          <strong>{t('oauth.token_expired_title')}</strong>: {t('oauth.token_expired_desc')}
-        </StatusBanner>
-      )}
+              <strong>{t('oauth.scope_alert_title')}</strong>: {missingScopeDesc}
+            </StatusBanner>
+          )}
 
-      {user && !user.is_expired && missingScopes.length > 0 && !session && (
-        <StatusBanner
-          tone="warning"
-          actions={
-            <button
-              type="button"
-              className="btn-fluent btn-fill btn-compact"
-              disabled={isStarting}
-              onClick={handleLogin}
-            >
-              {isStarting ? t('oauth.starting') : t('oauth.reauth')}
-            </button>
-          }
-        >
-          <strong>{t('oauth.scope_alert_title')}</strong>: {missingScopeDesc}
-        </StatusBanner>
-      )}
+          {error && (
+            <InlineNotice tone="error" role="alert">
+              {error}
+            </InlineNotice>
+          )}
 
-      {error && (
-        <InlineNotice tone="error" role="alert">
-          {error}
-        </InlineNotice>
-      )}
-
-      {session && (
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: '8px',
-            background: 'var(--bg-fill-control)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-          }}
-        >
-          <span style={{ fontSize: 'var(--font-base)', fontWeight: 'var(--font-weight-semibold)', letterSpacing: 'var(--letter-spacing-tight)' }}>{t('oauth.complete_in_browser')}</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <code
+          {session && (
+            <div
               style={{
-                fontSize: 'var(--font-xl)',
-                fontWeight: 'var(--font-weight-semibold)',
-                letterSpacing: '3px',
-                padding: '6px 12px',
-                borderRadius: 'var(--radius-sm)',
-                background: 'var(--bg-acrylic-card)',
-                userSelect: 'all',
+                padding: '12px 16px',
+                borderRadius: '8px',
+                background: 'var(--bg-fill-control)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
               }}
             >
-              {session.userCode}
-            </code>
-            <button
-              type="button"
-              className="btn-fluent btn-fill btn-compact"
-              onClick={handleCopyCode}
-            >
-              {copied ? <Check size={13} strokeWidth={1.5} /> : <Copy size={13} strokeWidth={1.5} />}
-              <span>{copied ? t('oauth.copied') : t('oauth.copy_code')}</span>
-            </button>
-            <button
-              type="button"
-              className="btn-fluent btn-fill btn-compact"
-              onClick={() => tauriApi.openUrl(session.verificationUri)}
-            >
-              <span>{t('oauth.open_auth_page')}</span>
-              <ExternalLink size={13} strokeWidth={1.5} />
-            </button>
-            <button
-              type="button"
-              className="btn-fluent btn-fill btn-compact"
-              onClick={handleCancelSession}
-            >
-              {t('common.cancel')}
-            </button>
-          </div>
-          <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>
-            {t('oauth.enter_code_hint')}
-          </span>
-        </div>
+              <span style={{ fontSize: 'var(--font-base)', fontWeight: 'var(--font-weight-semibold)', letterSpacing: 'var(--letter-spacing-tight)' }}>{t('oauth.complete_in_browser')}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <code
+                  style={{
+                    fontSize: 'var(--font-xl)',
+                    fontWeight: 'var(--font-weight-semibold)',
+                    letterSpacing: '3px',
+                    padding: '6px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--bg-acrylic-card)',
+                    userSelect: 'all',
+                  }}
+                >
+                  {session.userCode}
+                </code>
+                <button
+                  type="button"
+                  className="btn-fluent btn-fill btn-compact"
+                  onClick={handleCopyCode}
+                >
+                  {copied ? <Check size={13} strokeWidth={1.5} /> : <Copy size={13} strokeWidth={1.5} />}
+                  <span>{copied ? t('oauth.copied') : t('oauth.copy_code')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-fluent btn-fill btn-compact"
+                  onClick={() => tauriApi.openUrl(session.verificationUri)}
+                >
+                  <span>{t('oauth.open_auth_page')}</span>
+                  <ExternalLink size={13} strokeWidth={1.5} />
+                </button>
+                <button
+                  type="button"
+                  className="btn-fluent btn-fill btn-compact"
+                  onClick={handleCancelSession}
+                >
+                  {t('common.cancel')}
+                </button>
+              </div>
+              <span style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>
+                {t('oauth.enter_code_hint')}
+              </span>
+            </div>
+          )}
+        </>
       )}
-    </div>
+    >
+      {!managed && isLoadingUser ? (
+        <span className="settings-row-note">{t('oauth.loading_user')}</span>
+      ) : user ? (
+        <>
+          {user.avatar_url && (
+            <CachedAvatar
+              src={user.avatar_url}
+              login={user.login}
+              size={20}
+              dimmed={user.is_expired}
+              dimmedOpacity={0.6}
+            />
+          )}
+          <span
+            className="settings-row-value"
+            style={user.is_expired ? { color: 'var(--status-warning)' } : undefined}
+          >
+            {user.login} {user.is_expired && t('oauth.expired_tag')}
+          </span>
+          <SettingsIconButton label={t('oauth.logout')} onClick={handleLogout}>
+            <LogOut strokeWidth={1.5} />
+          </SettingsIconButton>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="btn-fluent btn-fill btn-compact"
+          disabled={isStarting}
+          onClick={handleLogin}
+        >
+          {isStarting ? t('oauth.starting') : t('oauth.login')}
+        </button>
+      )}
+    </SettingsRow>
   );
 };

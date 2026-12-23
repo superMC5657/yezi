@@ -171,7 +171,7 @@ describe('settings characterization (real App path)', () => {
     const catalog = (await screen.findByText('收录清单')).closest('.settings-row') as HTMLElement;
     fireEvent.click(within(catalog).getByRole('button', { name: '展开' }));
     await within(catalog).findByDisplayValue('https://example.org/a.json');
-    fireEvent.click(within(catalog).getByText('立即同步'));
+    fireEvent.click(within(catalog).getByRole('button', { name: '立即同步' }));
 
     ipc.getSettings.mockResolvedValueOnce({ ...startupSettings, catalog_source_urls: '["https://example.org/b.json"]' });
     await act(async () => window.dispatchEvent(new Event('yezi:data-imported')));
@@ -183,7 +183,7 @@ describe('settings characterization (real App path)', () => {
       await act(async () => finish({ count: 123 }));
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(within(catalog).queryByText(/同步完成/)).toBeNull();
-      expect(within(catalog).getByText('立即同步')).toBeTruthy();
+      expect(within(catalog).getByRole('button', { name: '立即同步' })).toBeTruthy();
     } finally {
       window.removeEventListener('yezi:catalog-synced', refresh);
     }

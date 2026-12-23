@@ -1,9 +1,10 @@
 import React from 'react';
-import { CountBadge } from '../../../components/CountBadge';
+import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Shield } from 'lucide-react';
-import { SegmentedControl } from '../../../components/SegmentedControl';
 import { ClientUpdateRow } from '../../../components/ClientUpdateRow';
+import { SelectMenu } from '../../../components/SelectMenu';
+import { SettingsIconButton, SettingsRow } from '../../../components/SettingsRow';
+import { ToggleSwitch } from '../../../components/ToggleSwitch';
 import type { AppSettings } from '../../../types';
 
 interface UpdatesRulesSectionProps {
@@ -27,52 +28,33 @@ export const UpdatesRulesSection: React.FC<UpdatesRulesSectionProps> = ({
 
   return (
     <>
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span style={{ fontWeight: 510 }}>{t('settings.update_frequency')}</span>
-        </div>
-        <SegmentedControl
-          variant="inset"
-          value={updateFrequency}
-          onChange={(val) => onSelectUpdateFrequency(val)}
-          options={[
-            { value: 'startup', label: t('settings.freq_startup') },
-            { value: 'manual', label: t('settings.freq_manual') },
-          ]}
+      <SettingsRow title={t('settings.update_frequency')}>
+        <ToggleSwitch
+          label={t('settings.update_frequency')}
+          checked={updateFrequency === 'startup'}
+          onChange={(on) => onSelectUpdateFrequency(on ? 'startup' : 'manual')}
         />
-      </div>
+      </SettingsRow>
 
       <ClientUpdateRow />
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span style={{ fontWeight: 510 }}>{t('settings.watch_notify_frequency')}</span>
-        </div>
-        <SegmentedControl
-          variant="inset"
-          value={watchNotifyFrequency}
-          onChange={(val) => onSelectWatchFrequency(val as 'startup' | 'daily')}
+      <SettingsRow title={t('settings.watch_notify_frequency')}>
+        <SelectMenu
+          label={t('settings.watch_notify_frequency')}
+          value={watchNotifyFrequency as 'startup' | 'daily'}
+          onChange={onSelectWatchFrequency}
           options={[
             { value: 'startup', label: t('settings.watch_startup') },
             { value: 'daily', label: t('settings.watch_daily') },
           ]}
         />
-      </div>
+      </SettingsRow>
 
-      <div className="settings-row" style={{ alignItems: 'center' }}>
-        <div className="settings-row-info">
-          <span style={{ fontWeight: 510 }}>{t('settings.rules_title')}</span>
-        </div>
-        <button
-          type="button"
-          className="btn-fluent btn-fill btn-compact"
-          onClick={onOpenRules}
-        >
-          <Shield size={13} strokeWidth={1.5} />
-          <span>{t('settings.rules_btn')}</span>
-          <CountBadge value={updateRulesCount} hideZero />
-        </button>
-      </div>
+      <SettingsRow title={t('settings.rules_title')} count={updateRulesCount}>
+        <SettingsIconButton label={t('settings.rules_title')} onClick={onOpenRules}>
+          <ChevronRight strokeWidth={1.5} />
+        </SettingsIconButton>
+      </SettingsRow>
     </>
   );
 };

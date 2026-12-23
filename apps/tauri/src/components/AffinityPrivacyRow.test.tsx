@@ -4,13 +4,13 @@ import '../i18n';
 import { AffinityPrivacyRow } from './AffinityPrivacyRow';
 import { tauriApi } from '../services/api';
 
-/** 信号源分段开关中当前选中的选项文案（「关闭」/「开启」）。 */
-const sourceState = (source: 'local' | 'github') =>
-  screen.getByTestId(`affinity-source-${source}`).querySelector('.segmented-item.active')?.textContent;
+const sourceSwitch = (source: 'local' | 'github') =>
+  within(screen.getByTestId(`affinity-source-${source}`)).getByRole('switch');
+const sourceOn = (source: 'local' | 'github') => sourceSwitch(source).getAttribute('aria-checked') === 'true';
 
-/** 信号源分段开关中指定文案的选项按钮。 */
-const sourceOption = (source: 'local' | 'github', label: '关闭' | '开启') =>
-  within(screen.getByTestId(`affinity-source-${source}`)).getByRole('tab', { name: label });
+/** 画像明细默认收起，断言前先展开。 */
+const openStats = () =>
+  fireEvent.click(within(screen.getByTestId('affinity-privacy-row')).getByRole('button', { name: '展开' }));
 
 afterEach(() => {
   cleanup();
@@ -47,29 +47,28 @@ describe('AffinityPrivacyRow 本地推荐画像与隐私数据看板', () => {
       });
     const saveSettingSpy = vi.spyOn(tauriApi, 'saveSetting').mockResolvedValue(true);
 
-    const { container } = render(<AffinityPrivacyRow />);
+    render(<AffinityPrivacyRow />);
+    expect(screen.queryByTestId('affinity-privacy-stats')).toBeNull();
+    openStats();
 
     await waitFor(() => {
       expect(screen.getByTestId('affinity-privacy-stats').textContent).toContain('12');
     });
-    expect(container.querySelector('.settings-row-desc')).toBeNull();
     expect(screen.getByTestId('affinity-privacy-stats').textContent).toContain('4');
     expect(screen.getByTestId('affinity-privacy-top-signals').textContent).toContain('Rust / TypeScript');
 
     // 两个信号源开关各写各的设置键；旧后端只回 `enabled` 时两者随总开关
-    expect(sourceState('local')).toBe('开启');
-    expect(sourceState('github')).toBe('开启');
-    // 点击已选中的一项不写设置
-    fireEvent.click(sourceOption('github', '开启'));
-    expect(saveSettingSpy).not.toHaveBeenCalled();
-    fireEvent.click(sourceOption('github', '关闭'));
+    expect(sourceOn('local')).toBe(true);
+    expect(sourceOn('github')).toBe(true);
+    fireEvent.click(sourceSwitch('github'));
     await waitFor(() => {
       expect(saveSettingSpy).toHaveBeenCalledWith('enable_github_affinity', 'false');
     });
     await waitFor(() => {
-      expect(sourceOption('local', '关闭').hasAttribute('disabled')).toBe(false);
+      expect(sourceSwitch('local').hasAttribute('disabled')).toBe(false);
     });
-    fireEvent.click(sourceOption('local', '关闭'));
+    expect(sourceOn('github')).toBe(false);
+    fireEvent.click(sourceSwitch('local'));
     await waitFor(() => {
       expect(saveSettingSpy).toHaveBeenCalledWith('enable_local_affinity', 'false');
     });
@@ -92,9 +91,10 @@ describe('AffinityPrivacyRow 本地推荐画像与隐私数据看板', () => {
     });
     render(<AffinityPrivacyRow />);
     await waitFor(() => {
-      expect(sourceState('github')).toBe('关闭');
+      expect(sourceOn('github')).toBe(false);
     });
-    expect(sourceState('local')).toBe('开启');
+    expect(sourceOn('local')).toBe(true);
+    openStats();
     expect(screen.getByTestId('affinity-sync-btn').hasAttribute('disabled')).toBe(true);
     const stats = screen.getByTestId('affinity-privacy-stats');
     const githubTag = stats.querySelector<HTMLElement>('[data-source="github"]');
@@ -116,6 +116,7 @@ describe('AffinityPrivacyRow 本地推荐画像与隐私数据看板', () => {
       last_synced_at: null,
     });
     render(<AffinityPrivacyRow />);
+    openStats();
     await waitFor(() => {
       expect(screen.getByTestId('affinity-privacy-stats').textContent).toContain('1');
     });
@@ -144,6 +145,7 @@ describe('AffinityPrivacyRow 本地推荐画像与隐私数据看板', () => {
     });
     const clearSpy = vi.spyOn(tauriApi, 'clearFeedFeedback').mockResolvedValue(2);
     render(<AffinityPrivacyRow />);
+    openStats();
     await waitFor(() => {
       expect(screen.getByTestId('affinity-stat-installed').textContent).toContain('6');
     });
@@ -188,9 +190,11 @@ describe('AffinityPrivacyRow 本地推荐画像与隐私数据看板', () => {
     try {
       render(<AffinityPrivacyRow />);
 
-      const editBtn = await screen.findByTestId('affinity-edit-interests-btn');
-      expect(editBtn.textContent).toBe('重新选择');
-      expect(screen.getByTestId('affinity-clear-interests-btn')).toBeTruthy();
+      // 平时只列出已选方向，清空收在编辑区里
+      expect((await screen.findByTestId('affinity-interest-seeds')).textContent).toBe('开发工具 · 休闲游戏');
+      const editBtn = screen.getByTestId('affinity-edit-interests-btn');
+      expect(editBtn.getAttribute('aria-label')).toBe('选择方向');
+      expect(screen.queryByTestId('affinity-clear-interests-btn')).toBeNull();
 
       // 展开编辑并验证已选中的方向预填充
       fireEvent.click(editBtn);
@@ -223,14 +227,13 @@ describe('AffinityPrivacyRow 本地推荐画像与隐私数据看板', () => {
       expect(affinityEvents.length).toBeGreaterThanOrEqual(1);
 
       // 点击清空按钮直接清除已选方向
+      fireEvent.click(screen.getByTestId('affinity-edit-interests-btn'));
       fireEvent.click(screen.getByTestId('affinity-clear-interests-btn'));
       await waitFor(() => {
         expect(saveSeedsSpy).toHaveBeenCalledWith([]);
       });
-      await waitFor(() => {
-        expect(screen.queryByTestId('affinity-interest-seeds')).toBeNull();
-      });
-      expect(screen.getByTestId('affinity-edit-interests-btn').textContent).toBe('选择方向');
+      await screen.findByTestId('affinity-edit-interests-btn');
+      expect(screen.queryByTestId('affinity-interest-seeds')).toBeNull();
       expect(getSummarySpy.mock.calls.length).toBeGreaterThanOrEqual(3);
     } finally {
       window.removeEventListener('yezi:affinity-updated', onAffinity);
@@ -254,10 +257,8 @@ describe('AffinityPrivacyRow 本地推荐画像与隐私数据看板', () => {
 
     render(<AffinityPrivacyRow />);
     const editBtn = await screen.findByTestId('affinity-edit-interests-btn');
-    expect(editBtn.textContent).toBe('选择方向');
-    expect(screen.queryByTestId('affinity-clear-interests-btn')).toBeNull();
-
     fireEvent.click(editBtn);
+    expect(screen.queryByTestId('affinity-clear-interests-btn')).toBeNull();
     fireEvent.click(screen.getByTestId('affinity-interest-chip-security'));
     fireEvent.click(screen.getByTestId('affinity-save-interests-btn'));
 

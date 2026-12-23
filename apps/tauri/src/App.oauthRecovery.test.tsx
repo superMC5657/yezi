@@ -81,7 +81,7 @@ it('an open account settings card shares identity, including expired recovery an
   });
   expect(api.getOAuthUser).toHaveBeenCalledTimes(2);
 
-  fireEvent.click(card.getByRole('button', { name: i18n.t('oauth.relogin') }));
+  fireEvent.click(card.getByRole('button', { name: i18n.t('oauth.reauth_now') }));
   await card.findByText('TEST-1234');
   await card.findByText('new-account', undefined, { timeout: 3000 });
   expect(api.oauthDevicePoll).toHaveBeenCalledTimes(1);

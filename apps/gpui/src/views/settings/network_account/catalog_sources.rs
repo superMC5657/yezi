@@ -3,8 +3,6 @@ mod tests;
 
 use super::*;
 use crate::app_runtime::spawn_core_with;
-use crate::views::settings::settings_input_box_ext;
-use gpui_component::input::Input;
 use std::collections::HashSet;
 use std::future::Future;
 use yezi_core::models::{CatalogSourceFailureReason, SyncCatalogResult};
@@ -338,16 +336,16 @@ impl NetworkAccountSection {
                         NoticeTone::Error,
                         t(locale, "settings.catalog_corrupt"),
                     ))
-                    .child(settings_fill_button(
-                        "settings-recover-catalog-sources",
-                        None,
-                        t(locale, "settings.catalog_recover"),
-                        busy,
-                        theme,
-                        cx.listener(|this, _, window, cx| {
+                    .child(
+                        SettingsButton::new(
+                            "settings-recover-catalog-sources",
+                            t(locale, "settings.catalog_recover"),
+                        )
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.handle_catalog_action(CatalogAction::Recover, window, cx)
-                        }),
-                    ))
+                        })),
+                    )
                     .into_any_element();
             }
             return InlineNotice::new(NoticeTone::Error, t(locale, "settings.catalog_load_failed"))
@@ -363,22 +361,28 @@ impl NetworkAccountSection {
         } else {
             CatalogAction::Save
         };
+        let save = SettingsButton::new(
+            "settings-save-catalog-source",
+            t(
+                locale,
+                if confirming {
+                    "settings.catalog_confirm_save"
+                } else {
+                    "settings.catalog_save_btn"
+                },
+            ),
+        );
+        let save = if confirming {
+            save.danger()
+        } else {
+            save.primary()
+        };
         v_flex()
             .w_full()
             .gap(px(8.0))
-            .child(
-                div()
-                    .text_size(theme.typography.sm)
-                    .text_color(theme.palette.text_secondary)
-                    .child(t(
-                        locale,
-                        if self.catalog.rows.is_empty() {
-                            "settings.catalog_empty"
-                        } else {
-                            "settings.catalog_extra_sources"
-                        },
-                    )),
-            )
+            .when(self.catalog.rows.is_empty(), |el| {
+                el.child(settings_note(t(locale, "settings.catalog_empty"), theme))
+            })
             .children(self.catalog.rows.iter().enumerate().map(|(index, row)| {
                 let input = row.input.clone();
                 let label = t_args(
@@ -386,22 +390,22 @@ impl NetworkAccountSection {
                     "settings.catalog_address",
                     &[("index", &(index + 1).to_string())],
                 );
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(settings_input_box_ext(
-                        Input::new(&input).disabled(busy).aria_label(label),
-                        theme,
-                    ))
-                    .child(settings_fill_button(
-                        ("settings-remove-source", index),
-                        Some(YeziIcon::Trash2),
-                        t(locale, "settings.catalog_remove"),
-                        busy,
-                        theme,
-                        cx.listener(move |this, _, _, cx| this.remove_catalog_source(&input, cx)),
-                    ))
+                SettingsField::new(&row.input, label)
+                    .full_width()
+                    .disabled(busy)
+                    .action(
+                        SettingsButton::icon_only(
+                            ("settings-remove-source", index),
+                            YeziIcon::Trash2,
+                            t(locale, "settings.catalog_remove"),
+                        )
+                        .disabled(busy)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.remove_catalog_source(&input, cx)
+                            }),
+                        ),
+                    )
             }))
             .when_some(invalid, |el, key| {
                 el.child(InlineNotice::new(NoticeTone::Error, t(locale, key)))
@@ -413,43 +417,36 @@ impl NetworkAccountSection {
                 ))
             })
             .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(settings_fill_button(
-                        "settings-add-source",
-                        Some(YeziIcon::Plus),
-                        t(locale, "settings.catalog_add_source"),
-                        busy,
-                        theme,
-                        cx.listener(|this, _, window, cx| this.add_catalog_source(window, cx)),
-                    ))
-                    .child(settings_fill_button(
-                        "settings-save-catalog-source",
-                        None,
-                        t(
-                            locale,
-                            if confirming {
-                                "settings.catalog_confirm_save"
-                            } else {
-                                "settings.catalog_save_btn"
-                            },
+                settings_actions()
+                    .child(
+                        SettingsButton::new(
+                            "settings-add-source",
+                            t(locale, "settings.catalog_add_source"),
+                        )
+                        .disabled(busy)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.add_catalog_source(window, cx)),
                         ),
-                        busy || !dirty || invalid.is_some(),
-                        theme,
-                        cx.listener(move |this, _, window, cx| {
-                            this.handle_catalog_action(action, window, cx)
-                        }),
-                    ))
-                    .child(settings_fill_button(
-                        "settings-cancel-catalog-source",
-                        None,
-                        t(locale, "common.cancel"),
-                        busy || !can_cancel,
-                        theme,
-                        cx.listener(|this, _, window, cx| this.cancel_catalog_edit(window, cx)),
-                    )),
+                    )
+                    .when(can_cancel, |row| {
+                        row.child(
+                            SettingsButton::new(
+                                "settings-cancel-catalog-source",
+                                t(locale, "common.cancel"),
+                            )
+                            .disabled(busy)
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.cancel_catalog_edit(window, cx),
+                            )),
+                        )
+                        .child(
+                            save.disabled(busy || !dirty || invalid.is_some()).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.handle_catalog_action(action, window, cx)
+                                }),
+                            ),
+                        )
+                    }),
             )
             .into_any_element()
     }

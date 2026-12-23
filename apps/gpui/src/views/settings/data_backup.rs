@@ -4,18 +4,18 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{FeedbackState, InlineNotice};
+use crate::components::FeedbackState;
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme};
-use crate::views::settings::{
-    settings_col_row, settings_fill_button, settings_row_label, settings_section,
+use crate::views::settings::rows::{
+    settings_notice, settings_section, SettingsButton, SettingsRow,
 };
 use gpui::{
-    prelude::FluentBuilder as _, px, AppContext as _, AsyncApp, Context, Entity, IntoElement,
+    prelude::FluentBuilder as _, AppContext as _, AsyncApp, Context, Entity, IntoElement,
     ParentElement as _, PathPromptOptions, Render, Styled as _, Subscription, Window,
 };
-use gpui_component::h_flex;
+use gpui_component::v_flex;
 use std::path::PathBuf;
 use std::sync::Arc;
 use yezi_core::models::ImportUserDataResult;
@@ -433,105 +433,81 @@ impl Render for DataBackupSection {
         let any_busy = self.is_busy();
         let installed_empty = self.app_store.read(cx).library.installed_apps.is_empty();
 
-        let card_body = settings_col_row(true, 8.0, theme)
+        // 按钮只写动作，完整名称留给读屏软件；执行中改为进行时文案。
+        let action = |id: &'static str,
+                      kind: BusyAction,
+                      label: &'static str,
+                      name: &'static str,
+                      busy_label: &'static str| {
+            let running = self.busy == Some(kind);
+            SettingsButton::new(id, t(locale, if running { busy_label } else { label }))
+                .accessibility_label(t(locale, if running { busy_label } else { name }))
+                .disabled(any_busy)
+        };
+
+        let card_body = v_flex()
+            .w_full()
             .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(
-                        settings_row_label(t(locale, "settings.export_and_backup_title"), theme)
-                            .whitespace_nowrap(),
+                SettingsRow::new(t(locale, "settings.user_data"))
+                    .first()
+                    .control(
+                        action(
+                            "settings-import-backup",
+                            BusyAction::ImportBackup,
+                            "settings.import_btn",
+                            "settings.import_user_data",
+                            "backup.importing",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.import_backup(cx))),
                     )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .child(settings_fill_button(
-                                "settings-export-apps",
-                                Some(if self.busy == Some(BusyAction::ExportApps) {
-                                    YeziIcon::RotateCcw
-                                } else {
-                                    YeziIcon::FileJson
-                                }),
-                                t(locale, "settings.export_apps"),
-                                installed_empty || any_busy,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.export_apps_list(cx);
-                                }),
-                            ))
-                            .child(settings_fill_button(
-                                "settings-export-backup",
-                                Some(if self.busy == Some(BusyAction::ExportBackup) {
-                                    YeziIcon::RotateCcw
-                                } else {
-                                    YeziIcon::FileOutput
-                                }),
-                                if self.busy == Some(BusyAction::ExportBackup) {
-                                    t(locale, "backup.exporting")
-                                } else {
-                                    t(locale, "settings.export_user_data")
-                                },
-                                any_busy,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.export_backup(cx);
-                                }),
-                            ))
-                            .child(settings_fill_button(
-                                "settings-import-backup",
-                                Some(if self.busy == Some(BusyAction::ImportBackup) {
-                                    YeziIcon::RotateCcw
-                                } else {
-                                    YeziIcon::FileInput
-                                }),
-                                if self.busy == Some(BusyAction::ImportBackup) {
-                                    t(locale, "backup.importing")
-                                } else {
-                                    t(locale, "settings.import_user_data")
-                                },
-                                any_busy,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.import_backup(cx);
-                                }),
-                            ))
-                            .child(settings_fill_button(
-                                "settings-export-logs",
-                                Some(if self.busy == Some(BusyAction::ExportLogs) {
-                                    YeziIcon::RotateCcw
-                                } else {
-                                    YeziIcon::FileArchive
-                                }),
-                                if self.busy == Some(BusyAction::ExportLogs) {
-                                    t(locale, "zlog.exporting")
-                                } else {
-                                    t(locale, "zlog.export")
-                                },
-                                any_busy,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.export_logs(cx);
-                                }),
-                            ))
-                            .child(settings_fill_button(
-                                "settings-open-log-dir",
-                                Some(YeziIcon::FolderOpen),
-                                t(locale, "zlog.open_folder"),
-                                any_busy,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.open_logs_folder(cx);
-                                }),
-                            )),
+                    .control(
+                        action(
+                            "settings-export-backup",
+                            BusyAction::ExportBackup,
+                            "settings.export_btn",
+                            "settings.export_user_data",
+                            "backup.exporting",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))),
+                    ),
+            )
+            .child(
+                SettingsRow::new(t(locale, "settings.app_list")).control(
+                    action(
+                        "settings-export-apps",
+                        BusyAction::ExportApps,
+                        "settings.export_btn",
+                        "settings.export_apps",
+                        "backup.exporting",
+                    )
+                    .disabled(installed_empty || any_busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.export_apps_list(cx))),
+                ),
+            )
+            .child(
+                SettingsRow::new(t(locale, "settings.logs"))
+                    .icon_button(
+                        SettingsButton::icon_only(
+                            "settings-open-log-dir",
+                            YeziIcon::FolderOpen,
+                            t(locale, "zlog.open_folder"),
+                        )
+                        .disabled(any_busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_logs_folder(cx))),
+                    )
+                    .control(
+                        action(
+                            "settings-export-logs",
+                            BusyAction::ExportLogs,
+                            "settings.export_btn",
+                            "zlog.export",
+                            "zlog.exporting",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.export_logs(cx))),
                     ),
             )
             .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
-                this.child(InlineNotice::new(entry.tone, entry.text))
+                this.child(settings_notice(entry.tone, entry.text))
             });
 
         settings_section(

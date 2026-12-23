@@ -38,39 +38,32 @@ afterEach(async () => {
 describe('Settings subcomponents i18n verification', () => {
   it('renders OAuthAccountCard in zh-CN and en-US', async () => {
     await i18n.changeLanguage('zh-CN');
-    const { container, unmount } = render(<OAuthAccountCard />);
+    const { unmount } = render(<OAuthAccountCard />);
     expect(screen.getByText('GitHub 账号')).toBeTruthy();
-    expect(container.querySelector('.settings-row-desc')).toBeNull();
     expect(await screen.findByText('登录')).toBeTruthy();
     unmount();
 
     await i18n.changeLanguage('en-US');
-    const enRender = render(<OAuthAccountCard />);
+    render(<OAuthAccountCard />);
     expect(screen.getByText('GitHub Account')).toBeTruthy();
-    expect(enRender.container.querySelector('.settings-row-desc')).toBeNull();
     expect(await screen.findByText('Sign In')).toBeTruthy();
   });
 
   it('renders DataBackupRow in zh-CN and en-US', async () => {
     await i18n.changeLanguage('zh-CN');
-    const { container, unmount } = render(<DataBackupRow />);
-    expect(screen.getByText('导出与备份')).toBeTruthy();
-    expect(container.querySelector('.settings-row-desc')).toBeNull();
-    expect(screen.getByText('导出应用列表')).toBeTruthy();
-    expect(screen.getByText('导出用户数据')).toBeTruthy();
-    expect(screen.getByText('导入用户数据')).toBeTruthy();
-    expect(screen.getByText('导出日志')).toBeTruthy();
-    expect(screen.getByText('打开目录')).toBeTruthy();
+    const { unmount } = render(<DataBackupRow />);
+    for (const title of ['用户数据', '应用列表', '诊断日志']) expect(screen.getByText(title)).toBeTruthy();
+    for (const name of ['导入用户数据', '导出用户数据', '导出应用列表', '打开目录', '导出日志']) {
+      expect(screen.getByRole('button', { name })).toBeTruthy();
+    }
     unmount();
 
     await i18n.changeLanguage('en-US');
     render(<DataBackupRow />);
-    expect(screen.getByText('Export & Backup')).toBeTruthy();
-    expect(screen.getByText('Export Apps')).toBeTruthy();
-    expect(screen.getByText('Export User Data')).toBeTruthy();
-    expect(screen.getByText('Import User Data')).toBeTruthy();
-    expect(screen.getByText('Export Logs')).toBeTruthy();
-    expect(screen.getByText('Open Folder')).toBeTruthy();
+    for (const title of ['User Data', 'App List', 'Diagnostic Logs']) expect(screen.getByText(title)).toBeTruthy();
+    for (const name of ['Import User Data', 'Export User Data', 'Export Apps', 'Open Folder', 'Export Logs']) {
+      expect(screen.getByRole('button', { name })).toBeTruthy();
+    }
   });
 
   it('renders ClientUpdateRow in zh-CN and en-US', async () => {

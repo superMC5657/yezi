@@ -12,6 +12,7 @@ pub mod client_update_row;
 pub mod data_backup;
 pub mod network_account;
 pub mod oauth_account_card;
+mod rows;
 pub mod storage;
 pub mod updates_rules;
 
@@ -19,21 +20,21 @@ use crate::assets::YeziIcon;
 use crate::components::PageHeader;
 use crate::i18n::{t, t_static, Locale};
 use crate::stores::{AppStore, ViewFocus, ViewType};
-use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
+use crate::theme::YeziTheme;
 use crate::views::ViewShell;
 use affinity_privacy::{matches_affinity_search, AffinityPrivacySection};
 use appearance::{matches_appearance_search, AppearanceSection};
 use data_backup::{matches_data_backup_search, DataBackupSection};
 use gpui::Focusable as _;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, transparent_black, AnyElement, App, AppContext as _,
-    ClickEvent, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    div, prelude::FluentBuilder as _, px, transparent_black, AnyElement, AppContext as _, Context,
+    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex, Icon};
 use network_account::{matches_network_search, NetworkAccountSection};
+use rows::bare_input;
 use std::cell::Cell;
 use std::rc::Rc;
 use storage::{matches_storage_search, StorageSection};
@@ -86,173 +87,8 @@ pub fn filter_settings_sections(query: &str, locale: Locale) -> VisibleSettingsS
     }
 }
 
-/// `.settings-section`: 外置 11px eyebrow + 齐边无内边距卡片（暗色用 `border_default`，浅色用 `border_subtle` + `shadow_2xs`）。
-pub(super) fn settings_section(
-    id: &'static str,
-    eyebrow: impl Into<SharedString>,
-    highlighted: bool,
-    theme: &YeziTheme,
-    card_content: impl IntoElement,
-) -> AnyElement {
-    let palette = &theme.palette;
-    let border = if highlighted {
-        palette.border_nav_active
-    } else if theme.is_dark() {
-        palette.border_default
-    } else {
-        palette.border_subtle
-    };
-    v_flex()
-        .id(id)
-        .w_full()
-        .gap(px(8.0))
-        .child(
-            div()
-                .pl(px(2.0))
-                .text_size(theme.typography.xs)
-                .font_weight(FONT_WEIGHT_MEDIUM)
-                .text_color(palette.text_tertiary)
-                .child(eyebrow.into()),
-        )
-        .child(
-            v_flex()
-                .w_full()
-                .overflow_hidden()
-                .rounded(theme.radii.xl)
-                .border_1()
-                .border_color(border)
-                .bg(palette.bg_card)
-                .child(card_content),
-        )
-        .into_any_element()
-}
-
-/// 水平 `.settings-row`（min-h 44px, 8px 16px, gap 16px, hover bg_hover, 非末行底分隔线）。
-pub(super) fn settings_row(is_last: bool, theme: &YeziTheme) -> gpui::Div {
-    let palette = &theme.palette;
-    h_flex()
-        .w_full()
-        .min_h(theme.control(44.0))
-        .px(px(16.0))
-        .py(px(8.0))
-        .items_center()
-        .justify_between()
-        .flex_wrap()
-        .gap(px(16.0))
-        .hover(|s| s.bg(palette.bg_hover))
-        .when(!is_last, |s| {
-            s.border_b_1().border_color(palette.border_subtle)
-        })
-}
-
-/// 垂直 `.settings-row`（min-h 44px, 8px 16px, hover bg_hover, 非末行底分隔线）。
-pub(super) fn settings_col_row(is_last: bool, gap_px: f32, theme: &YeziTheme) -> gpui::Div {
-    let palette = &theme.palette;
-    v_flex()
-        .w_full()
-        .min_h(theme.control(44.0))
-        .px(px(16.0))
-        .py(px(8.0))
-        .gap(px(gap_px))
-        .hover(|s| s.bg(palette.bg_hover))
-        .when(!is_last, |s| {
-            s.border_b_1().border_color(palette.border_subtle)
-        })
-}
-
-/// `.settings-row` 主标题（13px, 510, text_primary）。
-pub(super) fn settings_row_label(text: impl Into<SharedString>, theme: &YeziTheme) -> gpui::Div {
-    div()
-        .text_size(theme.typography.base)
-        .font_weight(FONT_WEIGHT_MEDIUM)
-        .text_color(theme.palette.text_primary)
-        .child(text.into())
-}
-
-/// `.btn-fluent.btn-fill.btn-compact`（28px 无边框 `bg_fill_control` 紧凑填充按钮）。
-pub(super) fn settings_fill_button(
-    id: impl Into<ElementId>,
-    icon: Option<YeziIcon>,
-    label: impl Into<SharedString>,
-    disabled: bool,
-    theme: &YeziTheme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    settings_fill_button_ext(id, icon, label, None, disabled, theme, on_click)
-}
-
-/// 带尾部节点（`CountBadge` 或右侧图标）的 `.btn-fluent.btn-fill.btn-compact`。
-pub(super) fn settings_fill_button_ext(
-    id: impl Into<ElementId>,
-    icon: Option<YeziIcon>,
-    label: impl Into<SharedString>,
-    suffix: Option<AnyElement>,
-    disabled: bool,
-    theme: &YeziTheme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let palette = &theme.palette;
-    let id = id.into();
-    let label = label.into();
-    h_flex()
-        .debug_selector(|| id.to_string())
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(label.clone())
-        .flex_shrink_0()
-        .h(theme.control(28.0))
-        .px(px(8.0))
-        .gap(px(4.0))
-        .items_center()
-        .justify_center()
-        .rounded(theme.radii.sm)
-        .bg(palette.bg_fill_control)
-        .border_1()
-        .border_color(transparent_black())
-        .text_size(theme.typography.sm)
-        .font_weight(FONT_WEIGHT_MEDIUM)
-        .text_color(palette.text_secondary)
-        .whitespace_nowrap()
-        .when(disabled, |s| s.opacity(0.45))
-        .when(!disabled, |s| {
-            // A focused element turns Enter/Space into a keyboard click on `on_click`.
-            s.tab_index(0)
-                .focus_visible(|f| f.border_color(palette.brand_primary))
-                .cursor_pointer()
-                .hover(|h| {
-                    h.bg(palette.bg_fill_control_hover)
-                        .text_color(palette.text_primary)
-                })
-                .on_click(on_click)
-        })
-        .when_some(icon, |this, ic| this.child(Icon::new(ic).size(px(13.0))))
-        .child(label)
-        .when_some(suffix, |this, el| this.child(el))
-        .into_any_element()
-}
-
-/// `.settings-group .settings-input`（28px 无边框 `bg_fill_control` 填充输入框）。
-pub(super) fn settings_input_box(input: &Entity<InputState>, theme: &YeziTheme) -> AnyElement {
-    settings_input_box_ext(Input::new(input), theme)
-}
-
-fn settings_input_box_ext(input: Input, theme: &YeziTheme) -> AnyElement {
-    let palette = &theme.palette;
-    h_flex()
-        .flex_1()
-        .min_w_0()
-        .h(theme.control(28.0))
-        .px(px(8.0))
-        .items_center()
-        .rounded(theme.radii.sm)
-        .bg(palette.bg_fill_control)
-        .border_1()
-        .border_color(transparent_black())
-        .hover(|s| s.bg(palette.bg_fill_control_hover))
-        .text_size(theme.typography.sm)
-        .child(input.appearance(false).cleanable(false))
-        .into_any_element()
-}
+/// 内容列的最大宽度：标题与控件分列两端，过宽时视线难以对上同一行。
+const CONTENT_WIDTH: f32 = 720.0;
 
 pub struct SettingsView {
     app_store: Entity<AppStore>,
@@ -439,12 +275,7 @@ impl Render for SettingsView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(theme.typography.sm)
-                    .child(
-                        Input::new(&self.search_input)
-                            .appearance(false)
-                            .cleanable(false),
-                    ),
+                    .child(bare_input(&self.search_input, theme)),
             )
             .when(!self.search_query.is_empty(), |this| {
                 this.child(
@@ -476,9 +307,11 @@ impl Render for SettingsView {
         v_flex()
             .id("settings-view")
             .w_full()
+            .max_w(theme.space(CONTENT_WIDTH))
+            .mx_auto()
             .child(PageHeader::new(t_static(locale, "nav.items.settings")).actions(search_box))
             .when(visible.any(), |this| {
-                this.child(v_flex().w_full().gap(px(24.0)).children(sections))
+                this.child(v_flex().w_full().gap(px(20.0)).children(sections))
             })
             .when(!visible.any(), |this| {
                 this.child(
@@ -500,42 +333,6 @@ mod tests {
     use crate::theme;
     use gpui::{size, TestAppContext, VisualTestContext};
     use gpui_component::Root;
-
-    #[gpui::test]
-    fn fill_buttons_take_keyboard_focus_and_skip_disabled(cx: &mut TestAppContext) {
-        use crate::components::app_card::press_card_key;
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
-        struct Buttons(Rc<RefCell<Vec<&'static str>>>);
-        impl Render for Buttons {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let theme = YeziTheme::global(cx).clone();
-                h_flex().children([("first", false), ("disabled", true), ("last", false)].map(
-                    |(id, disabled)| {
-                        let events = self.0.clone();
-                        settings_fill_button(id, None, id, disabled, &theme, move |_, _, _| {
-                            events.borrow_mut().push(id)
-                        })
-                    },
-                ))
-            }
-        }
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
-            gpui_component::init(cx);
-            theme::init(cx);
-            let v = cx.new(|_| Buttons(events.clone()));
-            Root::new(v, window, cx)
-        });
-        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-        vcx.update(|window, cx| window.draw(cx).clear(cx));
-        for (navigation, key) in [("tab", "enter"), ("tab", "space"), ("shift-tab", "space")] {
-            press_card_key(&mut vcx, navigation);
-            press_card_key(&mut vcx, key);
-        }
-        assert_eq!(*events.borrow(), ["first", "last", "first"]);
-    }
 
     #[gpui::test]
     fn round_two_settings_clear_search_returns_focus_to_the_query(cx: &mut TestAppContext) {

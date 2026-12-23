@@ -485,8 +485,8 @@ impl YeziPalette {
         c.success_hover = self.status_success;
         c.success_active = self.status_success;
 
-        c.switch = self.bg_fill_control_hover;
-        c.switch_thumb = self.bg_card;
+        c.switch = self.border_highlight;
+        c.switch_thumb = gpui::white();
 
         c.tab = transparent_black();
         c.tab_active = self.bg_card;

@@ -1,12 +1,49 @@
 import { UninstallHistoryRow } from './UninstallHistoryRow';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronUp, FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
-import { CountBadge } from '../../../components/CountBadge';
+import { FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
 import { InlineNotice } from '../../../components/InlineNotice';
+import { SettingsDisclosure, SettingsIconButton, SettingsRow } from '../../../components/SettingsRow';
 import { tauriApi } from '../../../services/api';
 import type { AppSettings } from '../../../types';
 import { useCustomScanDirs } from '../../../app/hooks/useCustomScanDirs';
+
+interface DirectoryRowProps {
+  title: string;
+  value: string;
+  fallback: string;
+  pickerTitle: string;
+  onChange: (value: string) => void;
+}
+
+const DirectoryRow: React.FC<DirectoryRowProps> = ({ title, value, fallback, pickerTitle, onChange }) => (
+  <SettingsRow title={title}>
+    <div className="settings-field">
+      <input
+        type="text"
+        className="settings-input"
+        aria-label={title}
+        value={value || fallback}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={fallback}
+        spellCheck={false}
+      />
+      <SettingsIconButton
+        label={pickerTitle}
+        onClick={async () => {
+          try {
+            const picked = await tauriApi.selectFolder(value, pickerTitle);
+            if (picked) onChange(picked);
+          } catch {
+            /* 用户取消了文件夹选择器 */
+          }
+        }}
+      >
+        <FolderOpen strokeWidth={1.5} />
+      </SettingsIconButton>
+    </div>
+  </SettingsRow>
+);
 
 interface StorageSectionProps {
   downloadDir: string;
@@ -38,183 +75,57 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
 
   return (
     <>
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span style={{ fontWeight: 510 }}>{t('settings.download_dir')}</span>
-        </div>
-        <div className="settings-input-group">
-          <input
-            type="text"
-            className="settings-input"
-            value={downloadDir || '~/Downloads'}
-            onChange={(e) => onUpdateSetting('download_dir', e.target.value)}
-            placeholder="~/Downloads"
-          />
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            onClick={async () => {
-              try {
-                const picked = await tauriApi.selectFolder(downloadDir, t('settings.select_download_dir'));
-                if (picked) {
-                  onUpdateSetting('download_dir', picked);
-                }
-              } catch {
-                /* 用户取消了文件夹选择器 */
-              }
-            }}
-          >
-            <FolderOpen size={13} strokeWidth={1.5} />
-            <span>{t('settings.browse')}</span>
-          </button>
-        </div>
-      </div>
+      <DirectoryRow
+        title={t('settings.download_dir')}
+        value={downloadDir}
+        fallback="~/Downloads"
+        pickerTitle={t('settings.select_download_dir')}
+        onChange={(value) => onUpdateSetting('download_dir', value)}
+      />
+      <DirectoryRow
+        title={t('settings.portable_dir')}
+        value={portableDir}
+        fallback={'%LOCALAPPDATA%\\Programs\\yezi-apps'}
+        pickerTitle={t('settings.select_portable_dir')}
+        onChange={(value) => onUpdateSetting('portable_dir', value)}
+      />
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span style={{ fontWeight: 510 }}>{t('settings.portable_dir')}</span>
-        </div>
-        <div className="settings-input-group">
-          <input
-            type="text"
-            className="settings-input"
-            value={portableDir || '%LOCALAPPDATA%\\Programs\\yezi-apps'}
-            onChange={(e) => onUpdateSetting('portable_dir', e.target.value)}
-            placeholder="%LOCALAPPDATA%\Programs\yezi-apps"
-          />
-          <button
-            type="button"
-            className="btn-fluent btn-fill btn-compact"
-            onClick={async () => {
-              try {
-                const picked = await tauriApi.selectFolder(portableDir, t('settings.select_portable_dir'));
-                if (picked) {
-                  onUpdateSetting('portable_dir', picked);
-                }
-              } catch {
-                /* 用户取消了文件夹选择器 */
-              }
-            }}
-          >
-            <FolderOpen size={13} strokeWidth={1.5} />
-            <span>{t('settings.browse')}</span>
-          </button>
-        </div>
-      </div>
-
-      <div
-        className="settings-row"
-        style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '8px',
-          }}
-        >
-          <div className="settings-row-info">
-            <span style={{ fontWeight: 510 }}>{t('settings.custom_scan_dirs')}</span>
-          </div>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn-fluent btn-fill btn-compact"
-              aria-expanded={showCustomDirs}
-              onClick={() => setShowCustomDirs((prev) => !prev)}
-            >
-              {showCustomDirs ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
-              <span>{showCustomDirs ? t('common.collapse') : t('common.expand')}</span>
-              <CountBadge value={customDirs.length} hideZero />
-            </button>
-            <button
-              type="button"
-              className="btn-fluent btn-fill btn-compact"
-              onClick={() => void handleAddCustomDir()}
-              disabled={isSavingCustomDirs}
-              style={{ flexShrink: 0 }}
-            >
-              <FolderPlus size={13} strokeWidth={1.5} />
-              <span>{t('custom_scan_dirs.add')}</span>
-            </button>
-          </div>
-        </div>
-
-        {customDirError && (
+      <SettingsRow
+        title={t('settings.custom_scan_dirs')}
+        count={customDirs.length}
+        status={customDirError && (
           <InlineNotice tone="error" role="alert">
             {customDirError}
           </InlineNotice>
         )}
-
-        {showCustomDirs && (
+        details={showCustomDirs && (
           customDirs.length === 0 ? (
-            <div style={{ fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' }}>
-              {t('custom_scan_dirs.empty')}
+            <span className="settings-row-note">{t('custom_scan_dirs.empty')}</span>
+          ) : customDirs.map((entry) => (
+            <div key={entry.path} className="settings-list-item">
+              <span className="settings-list-path text-mono" title={entry.path}>{entry.path}</span>
+              {!entry.exists && <span className="status-tag">{t('custom_scan_dirs.missing')}</span>}
+              <SettingsIconButton
+                label={`${t('custom_scan_dirs.remove')} ${entry.path}`}
+                title={t('custom_scan_dirs.remove')}
+                onClick={() => void removeCustomDir(entry.path)}
+                disabled={isSavingCustomDirs}
+              >
+                <Trash2 strokeWidth={1.5} />
+              </SettingsIconButton>
             </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              {customDirs.map((entry) => (
-                <div
-                  key={entry.path}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '8px',
-                    padding: '6px 8px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: '1px solid var(--border-subtle)',
-                    background: 'var(--bg-acrylic)',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                    <span
-                      className="text-mono"
-                      style={{
-                        fontSize: 'var(--font-sm)',
-                        color: 'var(--text-primary)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {entry.path}
-                    </span>
-                    {!entry.exists && (
-                      <span
-                        className="status-tag"
-                        style={{
-                          fontSize: 'var(--font-xs)',
-                          color: 'var(--text-tertiary)',
-                          border: '1px solid var(--border-subtle)',
-                          padding: '1px 6px',
-                          borderRadius: 'var(--radius-xs)',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {t('custom_scan_dirs.missing')}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-fluent btn-compact"
-                    onClick={() => void removeCustomDir(entry.path)}
-                    disabled={isSavingCustomDirs}
-                    aria-label={`${t('custom_scan_dirs.remove')} ${entry.path}`}
-                    title={t('custom_scan_dirs.remove')}
-                    style={{ flexShrink: 0 }}
-                  >
-                    <Trash2 size={12} strokeWidth={1.5} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )
+          ))
         )}
-      </div>
+      >
+        <SettingsIconButton
+          label={t('custom_scan_dirs.add')}
+          onClick={() => void handleAddCustomDir()}
+          disabled={isSavingCustomDirs}
+        >
+          <FolderPlus strokeWidth={1.5} />
+        </SettingsIconButton>
+        <SettingsDisclosure open={showCustomDirs} onToggle={() => setShowCustomDirs((prev) => !prev)} />
+      </SettingsRow>
 
       <UninstallHistoryRow />
     </>

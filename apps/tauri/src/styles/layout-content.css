@@ -47,6 +47,11 @@
   margin-right: auto;
 }
 
+/* 设置页收窄居中：标题与控件分列两端，过宽时视线难以对上同一行 */
+.settings-view {
+  max-width: min(100%, 720px);
+}
+
 .content-area::-webkit-scrollbar {
   width: 5px;
 }

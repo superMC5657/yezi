@@ -1,10 +1,11 @@
 import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronUp, Copy, RefreshCw } from 'lucide-react';
+import { Copy, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { tauriApi } from '../../../services/api';
 import type { UninstallHistory } from '../../../services/api/installer';
 import { ReviewContext, reviewToken, revokeUnused, type UninstallReview } from '../../../app/hooks/useReviewQueue';
 import { InlineNotice } from '../../../components/InlineNotice';
+import { SettingsDisclosure, SettingsIconButton, SettingsRow } from '../../../components/SettingsRow';
 import { useFeedbackState } from '../../../components/useFeedbackState';
 import { copyTextToClipboard, formatBytes } from '../../../utils/appHelper';
 
@@ -12,8 +13,8 @@ const PAGE = 20;
 type HistoryAction = 'rescan' | 'restore' | 'delete_backup';
 
 const cardStyle: CSSProperties = {
-  display: 'flex', flexDirection: 'column', gap: 2, padding: '6px 8px', userSelect: 'text',
-  borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', background: 'var(--bg-acrylic)',
+  display: 'flex', flexDirection: 'column', gap: 2, padding: '8px 12px', userSelect: 'text',
+  borderRadius: 'var(--radius-sm)', background: 'var(--bg-fill-control)', overflowWrap: 'anywhere',
 };
 const metaStyle: CSSProperties = { fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' };
 
@@ -122,43 +123,18 @@ export function UninstallHistoryRow() {
 
   const open = rows !== undefined;
 
-  return <div className="settings-row"
-    style={{ flexDirection: 'column', alignItems: 'stretch', gap: '8px', overflowWrap: 'anywhere' }}>
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-      <div className="settings-row-info">
-        <span style={{ fontWeight: 510 }}>{t('uninstall_review.history')}</span>
-      </div>
-      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-        {open && hasKeptBackups && <button type="button" className="btn-fluent btn-fill btn-compact"
-          disabled={busy} onClick={() => void clearBackups()}>
-          <span>{t('uninstall_review.clear_backups')}</span>
-        </button>}
-        {open && <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy}
-          onClick={() => void refresh()}>
-          <RefreshCw size={13} strokeWidth={1.5} />
-          <span>{t('uninstall_review.refresh')}</span>
-        </button>}
-        <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy} aria-expanded={open}
-          onClick={() => {
-            if (open) {
-              copyRequest.current++;
-              setCopied(undefined);
-              setRows(undefined);
-            } else void refresh(0);
-          }}>
-          {open ? <ChevronUp size={13} strokeWidth={1.5} /> : <ChevronDown size={13} strokeWidth={1.5} />}
-          <span>{open ? t('common.collapse') : t('common.expand')}</span>
-        </button>
-      </div>
-    </div>
-    {open && <span className="settings-row-desc">{t('uninstall_review.help')}</span>}
-    {error && <InlineNotice tone="error" role="alert">{error}</InlineNotice>}
-    {backupNotice && <InlineNotice tone={backupNotice.tone} role="status">{backupNotice.text}</InlineNotice>}
-    {refreshError && <InlineNotice tone="warning" role="alert">
-      {t('uninstall_review.refresh_failed')} {refreshError}
-    </InlineNotice>}
-    {rows && <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-      {!rows.length && <div style={metaStyle}>{t('uninstall_review.no_history')}</div>}
+  return <SettingsRow
+    title={t('uninstall_review.history')}
+    hint={t('uninstall_review.help')}
+    status={(error || backupNotice || refreshError) && <>
+      {error && <InlineNotice tone="error" role="alert">{error}</InlineNotice>}
+      {backupNotice && <InlineNotice tone={backupNotice.tone} role="status">{backupNotice.text}</InlineNotice>}
+      {refreshError && <InlineNotice tone="warning" role="alert">
+        {t('uninstall_review.refresh_failed')} {refreshError}
+      </InlineNotice>}
+    </>}
+    details={rows && <>
+      {!rows.length && <span className="settings-row-note">{t('uninstall_review.no_history')}</span>}
       {rows.map(row => {
         if (row.status === 'corrupt') return <InlineNotice key={row.id} tone="error" role="alert">
           {t('uninstall_review.corrupt')} · {row.id}
@@ -199,12 +175,25 @@ export function UninstallHistoryRow() {
           </div>}
         </section>;
       })}
-      {(offset > 0 || more) && <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+      {(offset > 0 || more || hasKeptBackups) && <div className="settings-row-actions">
+        {hasKeptBackups && <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy}
+          onClick={() => void clearBackups()}>{t('uninstall_review.clear_backups')}</button>}
         {offset > 0 && <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy}
           onClick={() => void refresh(offset - PAGE)}>{t('uninstall_review.previous')}</button>}
         {more && <button type="button" className="btn-fluent btn-fill btn-compact" disabled={busy}
           onClick={() => void refresh(offset + PAGE)}>{t('uninstall_review.next')}</button>}
       </div>}
-    </div>}
-  </div>;
+    </>}
+  >
+    {open && <SettingsIconButton label={t('uninstall_review.refresh')} disabled={busy} onClick={() => void refresh()}>
+      <RefreshCw strokeWidth={1.5} />
+    </SettingsIconButton>}
+    <SettingsDisclosure open={open} disabled={busy} onToggle={() => {
+      if (open) {
+        copyRequest.current++;
+        setCopied(undefined);
+        setRows(undefined);
+      } else void refresh(0);
+    }} />
+  </SettingsRow>;
 }

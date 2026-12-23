@@ -1,5 +1,6 @@
 use super::*;
 use crate::stores::library_store::{ReviewPlan, UninstallReview};
+use crate::theme::FONT_WEIGHT_MEDIUM;
 use gpui_component::Disableable;
 use yezi_core::services::{LifecycleAction, UninstallHistory};
 const PAGE: u32 = 25;
@@ -169,70 +170,40 @@ impl StorageSection {
         let busy = self.history.busy;
         let offset = self.history.offset;
         let open = self.history.rows.is_some();
-        let mut actions = h_flex().items_center().gap(px(8.0));
-        if open && self.history.has_kept_backups {
-            actions = actions.child(settings_fill_button(
-                "history-clear-backups",
-                None,
-                t(l, "uninstall_review.clear_backups"),
-                busy,
-                theme,
-                cx.listener(|this, _, _, cx| this.clear_backups(cx)),
-            ));
-        }
-        if open {
-            actions = actions.child(settings_fill_button(
-                "history-refresh",
-                Some(YeziIcon::RefreshCw),
-                t(l, "uninstall_review.refresh"),
-                busy,
-                theme,
-                cx.listener(move |this, _, _, cx| this.history_action(None, offset, cx)),
-            ));
-        }
-        actions = actions.child(settings_fill_button(
-            "history-trigger",
-            Some(if open {
-                YeziIcon::ChevronUp
-            } else {
-                YeziIcon::ChevronDown
-            }),
-            t(
-                l,
-                if open {
-                    "common.collapse"
-                } else {
-                    "common.expand"
-                },
-            ),
-            busy,
-            theme,
-            cx.listener(|this, _, _, cx| {
-                if this.history.rows.take().is_none() {
-                    this.history_action(None, 0, cx);
-                }
-                cx.notify()
-            }),
-        ));
-        let mut panel = settings_col_row(true, 8.0, theme)
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(settings_row_label(t(l, "uninstall_review.history"), theme))
-                    .child(actions),
+        let mut panel = SettingsRow::new(t(l, "uninstall_review.history"))
+            .hint(t(l, "uninstall_review.help"))
+            .when(open, |row| {
+                row.icon_button(
+                    SettingsButton::icon_only(
+                        "history-refresh",
+                        YeziIcon::RefreshCw,
+                        t(l, "uninstall_review.refresh"),
+                    )
+                    .disabled(busy)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.history_action(None, offset, cx)),
+                    ),
+                )
+            })
+            .icon_button(
+                SettingsButton::disclosure("history-trigger", open, l)
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.history.rows.take().is_none() {
+                            this.history_action(None, 0, cx);
+                        }
+                        cx.notify()
+                    })),
             )
-            .when_some(self.history.error.clone(), |this, e| {
-                this.child(InlineNotice::new(NoticeTone::Error, e))
+            .when_some(self.history.error.clone(), |row, e| {
+                row.status(InlineNotice::new(NoticeTone::Error, e))
             })
             .when_some(
                 self.backup_notice.read(cx).feedback().cloned(),
-                |this, entry| this.child(InlineNotice::new(entry.tone, entry.text)),
+                |row, entry| row.status(InlineNotice::new(entry.tone, entry.text)),
             )
-            .when_some(self.history.refresh_error.clone(), |this, e| {
-                this.child(InlineNotice::new(NoticeTone::Warning, e))
+            .when_some(self.history.refresh_error.clone(), |row, e| {
+                row.status(InlineNotice::new(NoticeTone::Warning, e))
             });
         if let Some(rows) = &self.history.rows {
             let meta = || {
@@ -240,9 +211,8 @@ impl StorageSection {
                     .text_size(theme.typography.sm)
                     .text_color(palette.text_tertiary)
             };
-            panel = panel.child(meta().child(t(l, "uninstall_review.help")));
             if rows.is_empty() {
-                panel = panel.child(meta().child(t(l, "uninstall_review.no_history")));
+                panel = panel.details(settings_note(t(l, "uninstall_review.no_history"), theme));
             }
             let mut list = v_flex().w_full().gap(px(6.0));
             for (i, r) in rows.iter().enumerate() {
@@ -267,12 +237,10 @@ impl StorageSection {
                 let mut card = v_flex()
                     .w_full()
                     .gap(px(2.0))
-                    .px(px(8.0))
-                    .py(px(6.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
                     .rounded(theme.radii.sm)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .bg(palette.bg_panel)
+                    .bg(palette.bg_fill_control)
                     .child(
                         h_flex()
                             .w_full()
@@ -280,10 +248,17 @@ impl StorageSection {
                             .justify_between()
                             .flex_wrap()
                             .gap(px(8.0))
-                            .child(settings_row_label(
-                                format!("{} {}", r.name, r.version.as_deref().unwrap_or_default()),
-                                theme,
-                            ))
+                            .child(
+                                div()
+                                    .text_size(theme.typography.base)
+                                    .font_weight(FONT_WEIGHT_MEDIUM)
+                                    .text_color(palette.text_primary)
+                                    .child(format!(
+                                        "{} {}",
+                                        r.name,
+                                        r.version.as_deref().unwrap_or_default()
+                                    )),
+                            )
                             .child(meta().child(format!(
                                 "{} · {}",
                                 t(l, status),
@@ -375,7 +350,9 @@ impl StorageSection {
                 card = card.child(buttons);
                 list = list.child(card);
             }
-            panel = panel.child(list);
+            if !rows.is_empty() {
+                panel = panel.details(list);
+            }
             // Like Tauri, only the page buttons that lead somewhere are shown.
             let pages = [
                 (offset > 0).then(|| {
@@ -393,17 +370,22 @@ impl StorageSection {
                     )
                 }),
             ];
-            if pages.iter().any(Option::is_some) {
-                panel = panel.child(h_flex().w_full().justify_end().gap(px(8.0)).children(
+            let clear_backups = self.history.has_kept_backups.then(|| {
+                SettingsButton::new(
+                    "history-clear-backups",
+                    t(l, "uninstall_review.clear_backups"),
+                )
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.clear_backups(cx)))
+            });
+            if clear_backups.is_some() || pages.iter().any(Option::is_some) {
+                panel = panel.details(settings_actions().children(clear_backups).children(
                     pages.into_iter().flatten().map(|(id, label, page)| {
-                        settings_fill_button(
-                            id,
-                            None,
-                            t(l, label),
-                            busy,
-                            theme,
-                            cx.listener(move |this, _, _, cx| this.history_action(None, page, cx)),
-                        )
+                        SettingsButton::new(id, t(l, label))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.history_action(None, page, cx)
+                            }))
                     }),
                 ));
             }
@@ -487,9 +469,11 @@ mod tests {
         let trigger = vcx.debug_bounds("history-trigger").unwrap();
         let refresh = vcx.debug_bounds("history-refresh").unwrap();
         let add_dir = vcx.debug_bounds("settings-add-scan-dir").unwrap();
+        let toggle_dirs = vcx.debug_bounds("settings-toggle-scan-dirs").unwrap();
         assert!(trigger.top() > add_dir.bottom());
         assert!(refresh.right() <= trigger.left());
-        assert!((trigger.right() - add_dir.right()).abs() < px(1.0));
+        assert!((trigger.right() - toggle_dirs.right()).abs() < px(1.0));
+        assert!((refresh.right() - add_dir.right()).abs() < px(1.0));
         // A single short page has nowhere to go, so no pager is drawn.
         // Registry exports alone do not surface the kept-backups cleanup button.
         assert!(vcx.debug_bounds("history-clear-backups").is_none());

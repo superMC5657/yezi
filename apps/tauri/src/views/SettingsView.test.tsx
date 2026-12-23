@@ -89,14 +89,18 @@ function renderSettings(
   };
   function Harness({ theme }: { theme: AppSettings['theme'] }) {
     const [raw, setRaw] = useState(settings.catalog_source_urls);
+    const [mirror, setMirror] = useState(settings.active_mirror);
     const catalogSync = useCatalogSync(true, setRaw);
     return (
       <SettingsView
         catalogSync={catalogSync}
-        onSelectMirror={onSelectMirror}
+        onSelectMirror={async (id) => {
+          await onSelectMirror(id);
+          setMirror(id);
+        }}
         theme={theme}
         onSetTheme={() => undefined}
-        settings={{ ...settings, theme, catalog_source_urls: raw }}
+        settings={{ ...settings, theme, active_mirror: mirror, catalog_source_urls: raw }}
         onUpdateSetting={onUpdateSetting}
         installedCount={installedCount}
         updateRulesCount={0}
@@ -109,13 +113,18 @@ function renderSettings(
 }
 
 function expandCustomSource() {
-  const catalogRow = screen.getByText('收录清单').closest('.settings-row') as HTMLElement;
-  fireEvent.click(within(catalogRow).getByRole('button', { name: '展开' }));
+  fireEvent.click(within(rowOf('收录清单')).getByRole('button', { name: '展开' }));
 }
 
 const urlA = 'https://example.org/one.json';
 const urlB = 'https://example.org/two.json';
-const click = (name: string) => fireEvent.click(screen.getByText(name));
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+/** 从下拉菜单中选择：先按「设置名: 当前值」打开，再点目标选项。 */
+const choose = (trigger: string, option: string) => {
+  click(trigger);
+  fireEvent.click(screen.getByRole('option', { name: option }));
+};
+const rowOf = (title: string) => screen.getByText(title).closest('.settings-row') as HTMLElement;
 const input = (index: number) => screen.getByLabelText('额外源地址 ' + index) as HTMLInputElement;
 const change = (index: number, value: string) => fireEvent.change(input(index), { target: { value } });
 const remove = (index: number) => fireEvent.click(screen.getByLabelText('移除第 ' + index + ' 个额外源'));
@@ -298,8 +307,7 @@ describe('SettingsView additional catalog sources', () => {
 
   it('allows switching interface language between zh-CN and en-US', () => {
     const { calls } = renderSettings(baseSettings({ language: 'zh-CN' }));
-    const enBtn = screen.getByText('English');
-    fireEvent.click(enBtn);
+    choose('语言: 简体中文', 'English');
 
     expect(calls).toHaveLength(1);
     expect(calls[0].key).toBe('language');
@@ -323,23 +331,23 @@ describe('SettingsView additional catalog sources', () => {
 
     // 网络与代理设置行
     expect(screen.getByText('Download Mirror')).toBeTruthy();
-    const catalog = screen.getByText('Catalog').closest('.settings-row') as HTMLElement;
-    fireEvent.click(within(catalog).getByRole('button', { name: 'Expand' }));
+    fireEvent.click(within(rowOf('Catalog')).getByRole('button', { name: 'Expand' }));
     expect(screen.getByText('No additional sources')).toBeTruthy();
     click('Add source');
     expect(screen.getByLabelText('Additional source address 1')).toBeTruthy();
     expect(screen.getByText('Save and sync')).toBeTruthy();
 
-    // 导出与备份设置行
-    expect(screen.getByText('Export & Backup')).toBeTruthy();
-    expect(screen.getByText('Export Apps')).toBeTruthy();
-    expect(screen.getByText('Export User Data')).toBeTruthy();
-    expect(screen.getByText('Import User Data')).toBeTruthy();
-    expect(screen.getByText('Export Logs')).toBeTruthy();
-    expect(screen.getByText('Open Folder')).toBeTruthy();
+    // 数据与备份设置行：按钮只显示动作，完整名称供读屏使用
+    for (const [title, buttons] of [
+      ['User Data', ['Import User Data', 'Export User Data']],
+      ['App List', ['Export Apps']],
+      ['Diagnostic Logs', ['Open Folder', 'Export Logs']],
+    ] as const) {
+      expect(within(rowOf(title)).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(buttons);
+    }
 
     // 更新与通知设置行
-    expect(screen.getByText('Auto Check Updates')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Check for Updates on Startup' })).toBeTruthy();
     expect(screen.getByText('Version & Ignore Rules')).toBeTruthy();
 
     // 不展示图标缓存与通用图片缓存项
@@ -366,20 +374,19 @@ describe('SettingsView additional catalog sources', () => {
     expect(screen.getByText('用户画像')).toBeTruthy();
     expect(screen.getByText('数据与备份')).toBeTruthy();
 
-    // 用户画像分组包含 #settings-affinity，数据与备份展示导出与备份行
+    // 用户画像分组包含 #settings-affinity，数据与备份按对象分行
     expect(document.getElementById('settings-affinity')).toBeTruthy();
-    expect(screen.getByTestId('data-export-unified-row')).toBeTruthy();
-    expect(screen.getByText('导出与备份')).toBeTruthy();
-    expect(screen.getByText('导出应用列表')).toBeTruthy();
-    expect(screen.getByText('导出用户数据')).toBeTruthy();
-    expect(screen.getByText('导入用户数据')).toBeTruthy();
-    expect(screen.getByText('导出日志')).toBeTruthy();
-    expect(screen.getByText('打开目录')).toBeTruthy();
+    for (const [title, buttons] of [
+      ['用户数据', ['导入用户数据', '导出用户数据']],
+      ['应用列表', ['导出应用列表']],
+      ['诊断日志', ['打开目录', '导出日志']],
+    ] as const) {
+      expect(within(rowOf(title)).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(buttons);
+    }
 
-    // 不展示图标缓存与通用图片缓存项，且设置项不渲染静态说明文字
+    // 不展示图标缓存与通用图片缓存项
     expect(screen.queryByText('图标缓存')).toBeNull();
     expect(screen.queryByText('通用图片缓存')).toBeNull();
-    expect(document.querySelector('.settings-row-desc')).toBeNull();
   });
 
   it('同步成功后同时通知 catalog-synced 与 custom-apps-changed（转正立即刷新）', async () => {
@@ -394,7 +401,7 @@ describe('SettingsView additional catalog sources', () => {
     window.addEventListener('yezi:custom-apps-changed', onCustom);
     try {
       renderSettings(baseSettings());
-      fireEvent.click(screen.getByText('立即同步'));
+      click('立即同步');
       await waitFor(() => {
         expect(fired).toContain('catalog-synced');
         expect(fired).toContain('custom-apps-changed');
@@ -430,15 +437,17 @@ describe('SettingsView proxy save', () => {
     const save = vi.fn().mockResolvedValue(undefined);
     try {
       const { calls } = renderSettings(baseSettings(), save);
-      const input = screen.getByPlaceholderText(/留空.*系统代理/);
+      expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
+      const input = screen.getByLabelText('下载加速镜像');
       fireEvent.change(input, { target: { value: '  mirror.example.org  ' } });
       fireEvent.click(screen.getByRole('button', { name: '测速' }));
       await screen.findByText('10 ms (连接正常)');
       expect(test).toHaveBeenCalledWith('https://mirror.example.org');
       expect(save).not.toHaveBeenCalled();
       expect(calls).toEqual([]);
-      fireEvent.click(screen.getByText('保存'));
+      click('保存');
       await screen.findByTestId('proxy-saved');
+      expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
       expect(save).toHaveBeenCalledWith('https://mirror.example.org');
     } finally {
       test.mockRestore();
@@ -451,10 +460,10 @@ describe('SettingsView proxy save', () => {
     });
     const { calls } = renderSettings(baseSettings(), onSelectMirror);
     fireEvent.change(
-      screen.getByPlaceholderText(/留空.*系统代理/),
+      screen.getByLabelText('下载加速镜像'),
       { target: { value: 'https://bad.example.com' } },
     );
-    fireEvent.click(screen.getByText('保存'));
+    click('保存');
 
     await waitFor(() => {
       expect(screen.getByTestId('proxy-error').textContent).toMatch(/代理保存失败/);
@@ -476,27 +485,25 @@ describe('SettingsView proxy save', () => {
         .mockRejectedValueOnce(new Error('bad mirror'))
         .mockResolvedValueOnce(undefined);
       const { calls } = renderSettings(baseSettings(), onSelectMirror);
-      const input = screen.getByPlaceholderText(/留空.*系统代理/);
-      const saveBtn = screen.getByText('保存').closest('button')!;
+      const input = screen.getByLabelText('下载加速镜像');
 
       fireEvent.change(input, { target: { value: 'good.example.com' } });
-      fireEvent.click(saveBtn);
+      click('保存');
       await waitFor(() => {
         expect(screen.getByTestId('proxy-saved').textContent).toContain('已保存');
         expect(onSelectMirror).toHaveBeenCalledWith('https://good.example.com');
         expect(calls).toEqual([]);
       });
-      expect(saveBtn.querySelector('svg')).toBeNull();
       expect(screen.queryByTestId('proxy-error')).toBeNull();
 
       fireEvent.change(input, { target: { value: 'https://bad.example.com' } });
-      fireEvent.click(saveBtn);
+      click('保存');
       await waitFor(() => {
         expect(screen.getByTestId('proxy-error').textContent).toContain('代理保存失败');
       });
 
       fireEvent.change(input, { target: { value: '' } });
-      fireEvent.click(saveBtn);
+      click('保存');
       await waitFor(() => {
         expect(screen.queryByTestId('proxy-error')).toBeNull();
       });
@@ -511,7 +518,7 @@ describe('SettingsView proxy save', () => {
 });
 
 describe('SettingsView setting changes', () => {
-  it('切换主题 / 语言等设置项不出现任何「已应用」徽标或 Toast', async () => {
+  it('切换主题、缩放等设置项不弹出 Toast', async () => {
     const toasts: unknown[] = [];
     const onToast = (e: Event): void => {
       toasts.push((e as CustomEvent).detail);
@@ -519,15 +526,25 @@ describe('SettingsView setting changes', () => {
     window.addEventListener('yezi:toast', onToast);
     try {
       renderSettings(baseSettings());
-      const container = document.body;
-      fireEvent.click(screen.getByText('明亮'));
-      fireEvent.click(screen.getByText('125%'));
-      const badges = Array.from(container.querySelectorAll('.setting-applied-badge')).map((el) => el.textContent);
-      expect(badges.some((text) => /明亮|125%/.test(text ?? ''))).toBe(false);
+      choose('主题: 暗黑', '明亮');
+      choose('缩放: 100%', '125%');
       expect(toasts).toEqual([]);
     } finally {
       window.removeEventListener('yezi:toast', onToast);
     }
+  });
+});
+
+describe('SettingsView startup update check', () => {
+  it.each([
+    ['startup', 'true', 'manual'],
+    ['manual', 'false', 'startup'],
+  ] as const)('从 %s 切换开关后写入相反的取值', (current, checked, next) => {
+    const { calls } = renderSettings(baseSettings({ update_frequency: current }));
+    const toggle = screen.getByRole('switch', { name: '启动时检查更新' });
+    expect(toggle.getAttribute('aria-checked')).toBe(checked);
+    fireEvent.click(toggle);
+    expect(calls).toEqual([{ key: 'update_frequency', value: next }]);
   });
 });
 
@@ -540,7 +557,7 @@ describe('SettingsView unified export feedback', () => {
     window.addEventListener('yezi:toast', onToast);
     try {
       renderSettings(baseSettings());
-      fireEvent.click(screen.getByText('导出用户数据'));
+      click('导出用户数据');
       await waitFor(() => {
         expect(screen.getByText(/C:\\Users\\Demo\\logs\\yezi-backup-\d{8}-\d{6}\.json/)).toBeTruthy();
       });
@@ -558,7 +575,7 @@ describe('SettingsView unified export feedback', () => {
     window.addEventListener('yezi:toast', onToast);
     try {
       renderSettings(baseSettings());
-      fireEvent.click(screen.getByText('导出日志'));
+      click('导出日志');
       await waitFor(() => {
         expect(screen.getByText(/C:\\Users\\Demo\\logs\\yezi-logs-123\.zip/)).toBeTruthy();
       });
@@ -576,7 +593,7 @@ describe('SettingsView unified export feedback', () => {
     window.addEventListener('yezi:toast', onToast);
     try {
       renderSettings(baseSettings(), undefined, 1);
-      fireEvent.click(screen.getByText('导出应用列表'));
+      click('导出应用列表');
       await waitFor(() => {
         expect(
           screen.getByText(/应用列表已导出: C:\\Users\\Demo\\logs\\yezi-installed-backup-\d{8}-\d{6}\.json/),
@@ -601,16 +618,18 @@ describe('SettingsView unified export feedback', () => {
 
     try {
       renderSettings(baseSettings());
-      const toggleBtn = await screen.findByRole('button', { name: /展开\s*1$/ });
+      const row = rowOf('自定义扫描路径');
+      expect((await within(row).findByText('1')).className).toContain('count-badge');
+      const toggleBtn = within(row).getByRole('button', { name: '展开' });
       expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
       expect(screen.queryByText('D:\\MissingTools')).toBeNull();
 
       fireEvent.click(toggleBtn);
       await waitFor(() => expect(screen.getByText('D:\\MissingTools')).toBeTruthy());
-      expect(screen.getByRole('button', { name: /收起\s*1$/ }).getAttribute('aria-expanded')).toBe('true');
+      expect(within(row).getByRole('button', { name: '收起' }).getAttribute('aria-expanded')).toBe('true');
       expect(screen.getByText('路径不存在')).toBeTruthy();
 
-      fireEvent.click(screen.getByText('添加目录'));
+      click('添加目录');
       await waitFor(() =>
         expect(saveSpy).toHaveBeenCalledWith(['D:\\MissingTools', 'D:\\PortableApps']),
       );
@@ -620,7 +639,8 @@ describe('SettingsView unified export feedback', () => {
       fireEvent.click(screen.getByLabelText('移除目录 D:\\MissingTools'));
       await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(['D:\\PortableApps']));
 
-      fireEvent.click(screen.getByRole('button', { name: /收起\s*1$/ }));
+      expect(within(row).getByText('1')).toBeTruthy();
+      fireEvent.click(within(row).getByRole('button', { name: '收起' }));
       expect(screen.queryByText('D:\\PortableApps')).toBeNull();
     } finally {
       listSpy.mockRestore();
@@ -642,10 +662,10 @@ describe('SettingsView unified export feedback', () => {
       await waitFor(() => expect(listSpy).toHaveBeenCalled());
       expect(screen.queryByText('D:\\PortableApps')).toBeNull();
 
-      fireEvent.click(screen.getByText('添加目录'));
+      click('添加目录');
       await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(['D:\\PortableApps']));
       await waitFor(() => expect(screen.getByText('D:\\PortableApps')).toBeTruthy());
-      expect(screen.getByRole('button', { name: /收起\s*1$/ }).getAttribute('aria-expanded')).toBe('true');
+      expect(within(rowOf('自定义扫描路径')).getByRole('button', { name: '收起' }).getAttribute('aria-expanded')).toBe('true');
     } finally {
       listSpy.mockRestore();
       selectSpy.mockRestore();

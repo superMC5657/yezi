@@ -60,12 +60,12 @@
 
 4. **设置页重组为六组**：
    - 第一组为外观（`AppearanceSection`）：主题、语言、界面缩放、全局字号。
-   - 第二组为更新与规则（`UpdatesRulesSection`）：更新频率、客户端更新行、关注提醒频率、版本锁定规则入口。
+   - 第二组为更新与规则（`UpdatesRulesSection`）：启动时检查更新、客户端更新、关注提醒频率、版本与隐藏规则入口。
    - 第三组为存储与安装（`StorageSection`）：下载目录、便携版安装目录；图标与通用资源缓存由系统后台自动淘汰管理，不在设置页暴露清理项。
    - 第四组为网络（`NetworkDataSection`）：GitHub 账号卡片（`OAuthAccountCard`，锚点 `settings-account`）、下载加速代理与单键测速、收录清单同步。
    - 第五组为用户画像（`AffinityPrivacyRow`，锚点 `settings-affinity`）：本地亲和度画像的隐私数据看板、本地应用信息与 GitHub 用户信息两个推荐信号源开关、立即增量同步与推荐反馈清空。
-   - 第六组为数据与备份（`DataManagementSection` → `DataBackupRow`）：导出与备份统一操作行（应用列表 JSON 导出、用户数据导出/导入、脱敏诊断日志导出与日志目录打开入口；三项导出均弹出系统保存对话框并默认定位至日志目录）。
-   - 状态指示保留：账号卡片内展示登录态、头像/过期提示与锚点跳转（`#settings-account`）；设置项不渲染静态说明文字。
+   - 第六组为数据与备份（`DataManagementSection` → `DataBackupRow`）：用户数据、应用列表、诊断日志各一行（用户数据导入/导出、应用列表 JSON 导出、脱敏诊断日志导出与日志目录打开入口；三项导出均弹出系统保存对话框并默认定位至日志目录）。
+   - 状态指示保留：账号卡片内展示登录态、头像/过期提示与锚点跳转（`#settings-account`）；设置项不渲染静态说明文字，版式规则见 [ADR-0040](0040-neutral-flat-interface.md)「设置页」。
    - 详情缓存 TTL 由 `config/yezi.toml` 单一基线控制（基线 60 分钟，30 为非法挡位故按 60 生效），不在设置页暴露调节项（缓存策略详见 ADR-0007）。
 
 5. **开发与构建配置（单一主配置 `src-tauri/tauri.conf.json`）**：

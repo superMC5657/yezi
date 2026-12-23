@@ -1,13 +1,8 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  Sun,
-  Moon,
-  Laptop,
-  Languages,
-  Globe,
-} from 'lucide-react';
-import { SegmentedControl } from '../../../components/SegmentedControl';
+import { Sun, Moon, Laptop } from 'lucide-react';
+import { SelectMenu } from '../../../components/SelectMenu';
+import { SettingsRow } from '../../../components/SettingsRow';
 import { normalizeFontSizePreset } from '../../../utils/density';
 import type { AppSettings } from '../../../types';
 
@@ -22,12 +17,16 @@ interface AppearanceSectionProps {
   onSelectFontSize: (val: AppSettings['font_size']) => void;
 }
 
-const UI_SCALE_OPTIONS = ['100', '110', '125', '150'] as const;
+const LANGUAGE_OPTIONS = [
+  { value: 'zh-CN', label: '简体中文' },
+  { value: 'en-US', label: 'English' },
+] as const;
 
-const FONT_SIZE_OPTIONS = [
-  { value: '12', labelKey: 'settings.font_size_compact' as const },
-  { value: '14', labelKey: 'settings.font_size_standard' as const },
-  { value: '16', labelKey: 'settings.font_size_comfortable' as const },
+const UI_SCALE_OPTIONS = [
+  { value: '100', label: '100%' },
+  { value: '110', label: '110%' },
+  { value: '125', label: '125%' },
+  { value: '150', label: '150%' },
 ] as const;
 
 export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
@@ -41,112 +40,52 @@ export const AppearanceSection: React.FC<AppearanceSectionProps> = ({
   onSelectFontSize,
 }) => {
   const { t } = useTranslation();
-  const fontSizeOptions = FONT_SIZE_OPTIONS.map((item) => ({
-    value: item.value,
-    label: t(item.labelKey),
-  }));
-  const activeFontSize = normalizeFontSizePreset(fontSize);
-  const activeUiScale = UI_SCALE_OPTIONS.includes(uiScale as any) ? (uiScale as AppSettings['ui_scale']) : '100';
 
   return (
     <>
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span style={{ fontWeight: 510 }}>{t('settings.theme_mode')}</span>
-        </div>
-        <SegmentedControl
-          variant="inset"
+      <SettingsRow title={t('settings.theme_mode')}>
+        <SelectMenu
+          label={t('settings.theme_mode')}
           value={currentTheme}
-          onChange={(val) => onSelectTheme(val as 'light' | 'dark' | 'system')}
+          onChange={onSelectTheme}
           options={[
-            {
-              value: 'light',
-              label: (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <Sun size={13} strokeWidth={1.5} />
-                  <span>{t('settings.theme_light')}</span>
-                </span>
-              ),
-            },
-            {
-              value: 'dark',
-              label: (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <Moon size={13} strokeWidth={1.5} />
-                  <span>{t('settings.theme_dark')}</span>
-                </span>
-              ),
-            },
-            {
-              value: 'system',
-              label: (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <Laptop size={13} strokeWidth={1.5} />
-                  <span>{t('settings.theme_system')}</span>
-                </span>
-              ),
-            },
+            { value: 'light', label: t('settings.theme_light'), icon: <Sun strokeWidth={1.5} /> },
+            { value: 'dark', label: t('settings.theme_dark'), icon: <Moon strokeWidth={1.5} /> },
+            { value: 'system', label: t('settings.theme_system'), icon: <Laptop strokeWidth={1.5} /> },
           ]}
         />
-      </div>
+      </SettingsRow>
 
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span style={{ fontWeight: 510 }}>{t('settings.language_title')}</span>
-        </div>
-        <SegmentedControl
-          variant="inset"
-          value={language}
-          onChange={(val) => onSelectLanguage(val as 'zh-CN' | 'en-US')}
+      <SettingsRow title={t('settings.language_title')}>
+        <SelectMenu
+          label={t('settings.language_title')}
+          value={language as 'zh-CN' | 'en-US'}
+          onChange={onSelectLanguage}
+          options={LANGUAGE_OPTIONS}
+        />
+      </SettingsRow>
+
+      <SettingsRow title={t('settings.ui_scale')}>
+        <SelectMenu
+          label={t('settings.ui_scale')}
+          value={uiScale as AppSettings['ui_scale']}
+          onChange={onSelectUiScale}
+          options={UI_SCALE_OPTIONS}
+        />
+      </SettingsRow>
+
+      <SettingsRow title={t('settings.font_size')}>
+        <SelectMenu
+          label={t('settings.font_size')}
+          value={normalizeFontSizePreset(fontSize)}
+          onChange={onSelectFontSize}
           options={[
-            {
-              value: 'zh-CN',
-              label: (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <Languages size={13} strokeWidth={1.5} />
-                  <span>简体中文</span>
-                </span>
-              ),
-            },
-            {
-              value: 'en-US',
-              label: (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <Globe size={13} strokeWidth={1.5} />
-                  <span>English</span>
-                </span>
-              ),
-            },
+            { value: '12', label: t('settings.font_size_compact') },
+            { value: '14', label: t('settings.font_size_standard') },
+            { value: '16', label: t('settings.font_size_comfortable') },
           ]}
         />
-      </div>
-
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span style={{ fontWeight: 510 }}>{t('settings.ui_scale')}</span>
-        </div>
-        <SegmentedControl
-          variant="inset"
-          value={activeUiScale}
-          onChange={(val) => onSelectUiScale(val as AppSettings['ui_scale'])}
-          options={UI_SCALE_OPTIONS.map((scale) => ({
-            value: scale,
-            label: `${scale}%`,
-          }))}
-        />
-      </div>
-
-      <div className="settings-row">
-        <div className="settings-row-info">
-          <span style={{ fontWeight: 510 }}>{t('settings.font_size')}</span>
-        </div>
-        <SegmentedControl
-          variant="inset"
-          value={activeFontSize}
-          onChange={(val) => onSelectFontSize(val as AppSettings['font_size'])}
-          options={fontSizeOptions}
-        />
-      </div>
+      </SettingsRow>
     </>
   );
 };

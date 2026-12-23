@@ -29,9 +29,7 @@ interface SettingsSectionProps {
 
 const SettingsSection: React.FC<SettingsSectionProps> = ({ title, children }) => (
   <div className="settings-section">
-    <div className="settings-section-eyebrow">
-      <span>{title}</span>
-    </div>
+    <h2 className="settings-section-title">{title}</h2>
     <div className="settings-group">{children}</div>
   </div>
 );
@@ -207,7 +205,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const showData = matchGroup([
     t('settings.data_management'),
-    t('settings.export_and_backup_title'),
+    t('settings.user_data'),
+    t('settings.app_list'),
+    t('settings.logs'),
     t('settings.export_apps'),
     t('settings.export_user_data'),
     t('settings.import_user_data'),
@@ -288,6 +288,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             oauthUser={oauthUser}
             hostQuotas={hostQuotas}
             proxyInput={proxyInput}
+            proxyDirty={mirrorSetting(proxyInput) !== (settings.active_mirror || 'direct')}
             setProxyInput={(value) => {
               editingMirror.current = true;
               mirrorRevision.current++;
@@ -323,7 +324,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {!showAppearance && !showUpdates && !showStorage && !showNetwork && !showAffinity && !showData && (
-        <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-tertiary)' }}>
+        <div className="settings-empty">
           {t('settings.search_no_results')}
         </div>
       )}

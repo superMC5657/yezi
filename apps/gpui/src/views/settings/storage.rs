@@ -3,22 +3,22 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{CountBadge, FeedbackState, InlineNotice, StatusTag};
+use crate::components::{FeedbackState, InlineNotice, StatusTag};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme};
-use crate::views::settings::{
-    settings_col_row, settings_fill_button, settings_fill_button_ext, settings_input_box,
-    settings_row, settings_row_label, settings_section,
+use crate::views::settings::rows::{
+    settings_actions, settings_note, settings_notice, settings_section, SettingsButton,
+    SettingsField, SettingsRow,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, AppContext as _, AsyncApp, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, Styled as _, Subscription, Window,
+    Styled as _, Subscription, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Sizable as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 use yezi_core::scanner::scan_dirs::CustomScanDirEntry;
@@ -326,168 +326,112 @@ impl Render for StorageSection {
         let theme = &theme;
         let palette = &theme.palette;
 
-        let dir_row = |id_prefix: &'static str,
+        let dir_row = |button_id: &'static str,
                        label_key: &'static str,
+                       picker_key: &'static str,
                        input: &Entity<InputState>,
                        setting_key: &'static str,
                        cx: &mut Context<Self>| {
-            settings_row(false, theme)
-                .child(settings_row_label(t(locale, label_key), theme))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w(px(200.0))
-                        .max_w(px(440.0))
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(settings_input_box(input, theme))
-                        .child(settings_fill_button(
-                            SharedString::from(format!("{id_prefix}-browse")),
-                            Some(YeziIcon::FolderOpen),
-                            t(locale, "settings.browse"),
-                            false,
-                            theme,
-                            cx.listener(move |this, _, window, cx| {
-                                this.pick_setting_dir(setting_key, window, cx);
-                            }),
-                        )),
-                )
+            let label = t(locale, label_key);
+            SettingsRow::new(label).control(
+                SettingsField::new(input, label).action(
+                    SettingsButton::icon_only(
+                        button_id,
+                        YeziIcon::FolderOpen,
+                        t(locale, picker_key),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick_setting_dir(setting_key, window, cx);
+                    })),
+                ),
+            )
         };
 
-        let dirs_count = self.scan_dirs.len();
+        let scan_dirs = self.scan_dirs.iter().enumerate().map(|(ix, entry)| {
+            h_flex()
+                .id(("scan-dir-row", ix))
+                .w_full()
+                .gap(px(8.0))
+                .mr(px(-7.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(theme.typography.sm)
+                        .text_color(palette.text_secondary)
+                        .child(entry.path.clone()),
+                )
+                .when(!entry.exists, |row| {
+                    row.child(StatusTag::new(t(locale, "custom_scan_dirs.missing")).bordered(true))
+                })
+                .child(
+                    SettingsButton::icon_only(
+                        ("scan-dir-del", ix),
+                        YeziIcon::Trash2,
+                        t(locale, "custom_scan_dirs.remove"),
+                    )
+                    .disabled(self.loading_dirs)
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_scan_dir(ix, cx))),
+                )
+        });
+        let scan_row = SettingsRow::new(t(locale, "settings.custom_scan_dirs"))
+            .count(self.scan_dirs.len())
+            .icon_button(
+                SettingsButton::icon_only(
+                    "settings-add-scan-dir",
+                    YeziIcon::FolderPlus,
+                    t(locale, "custom_scan_dirs.add"),
+                )
+                .disabled(self.scan_dirs.len() >= MAX_CUSTOM_SCAN_DIRS)
+                .on_click(cx.listener(|this, _, _, cx| this.pick_add_scan_dir(cx))),
+            )
+            .icon_button(
+                SettingsButton::disclosure(
+                    "settings-toggle-scan-dirs",
+                    self.show_custom_dirs,
+                    locale,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_custom_dirs = !this.show_custom_dirs;
+                    cx.notify();
+                })),
+            )
+            .when(self.show_custom_dirs, |row| {
+                if self.scan_dirs.is_empty() {
+                    row.details(settings_note(t(locale, "custom_scan_dirs.empty"), theme))
+                } else {
+                    row.details(v_flex().w_full().gap(px(2.0)).children(scan_dirs))
+                }
+            });
+
         let card_body = v_flex()
             .w_full()
+            .child(
+                dir_row(
+                    "dl-dir-browse",
+                    "settings.download_dir",
+                    "settings.select_download_dir",
+                    &self.download_dir_input,
+                    "download_dir",
+                    cx,
+                )
+                .first(),
+            )
             .child(dir_row(
-                "dl-dir",
-                "settings.download_dir",
-                &self.download_dir_input.clone(),
-                "download_dir",
-                cx,
-            ))
-            .child(dir_row(
-                "portable-dir",
+                "portable-dir-browse",
                 "settings.portable_dir",
-                &self.portable_dir_input.clone(),
+                "settings.select_portable_dir",
+                &self.portable_dir_input,
                 "portable_dir",
                 cx,
             ))
-            .child(
-                settings_col_row(false, 8.0, theme)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(settings_row_label(
-                                t(locale, "settings.custom_scan_dirs"),
-                                theme,
-                            ))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(settings_fill_button_ext(
-                                        "settings-toggle-scan-dirs",
-                                        Some(if self.show_custom_dirs {
-                                            YeziIcon::ChevronUp
-                                        } else {
-                                            YeziIcon::ChevronDown
-                                        }),
-                                        if self.show_custom_dirs {
-                                            t(locale, "common.collapse")
-                                        } else {
-                                            t(locale, "common.expand")
-                                        },
-                                        (dirs_count > 0).then(|| {
-                                            CountBadge::new(dirs_count)
-                                                .hide_zero(true)
-                                                .into_any_element()
-                                        }),
-                                        false,
-                                        theme,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.show_custom_dirs = !this.show_custom_dirs;
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(settings_fill_button(
-                                        "settings-add-scan-dir",
-                                        Some(YeziIcon::FolderPlus),
-                                        t(locale, "custom_scan_dirs.add"),
-                                        dirs_count >= MAX_CUSTOM_SCAN_DIRS,
-                                        theme,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.pick_add_scan_dir(cx);
-                                        }),
-                                    )),
-                            ),
-                    )
-                    .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
-                        this.child(InlineNotice::new(entry.tone, entry.text))
-                    })
-                    .when(self.show_custom_dirs, |this| {
-                        this.when(self.scan_dirs.is_empty(), |b| {
-                            b.child(
-                                div()
-                                    .text_size(theme.typography.sm)
-                                    .text_color(palette.text_tertiary)
-                                    .child(t(locale, "custom_scan_dirs.empty").to_string()),
-                            )
-                        })
-                        .when(!self.scan_dirs.is_empty(), |b| {
-                            b.child(v_flex().w_full().gap(px(6.0)).children(
-                                self.scan_dirs.iter().enumerate().map(|(ix, entry)| {
-                                    h_flex()
-                                        .id(SharedString::from(format!("scan-dir-row-{ix}")))
-                                        .w_full()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .px(px(8.0))
-                                        .py(px(6.0))
-                                        .rounded(theme.radii.sm)
-                                        .border_1()
-                                        .border_color(palette.border_subtle)
-                                        .bg(palette.bg_panel)
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .font_family(theme.mono_font_family.clone())
-                                                .text_size(theme.typography.sm)
-                                                .text_color(palette.text_primary)
-                                                .child(entry.path.clone()),
-                                        )
-                                        .when(!entry.exists, |row| {
-                                            row.child(
-                                                StatusTag::new(t(
-                                                    locale,
-                                                    "custom_scan_dirs.missing",
-                                                ))
-                                                .bordered(true),
-                                            )
-                                        })
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "scan-dir-del-{ix}"
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .compact()
-                                            .icon(Icon::new(YeziIcon::Trash2).size(px(12.0)))
-                                            .tooltip(t(locale, "custom_scan_dirs.remove"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.remove_scan_dir(ix, cx);
-                                            })),
-                                        )
-                                }),
-                            ))
-                        })
-                    }),
-            )
-            .child(self.history_panel(cx));
+            .child(scan_row)
+            .child(self.history_panel(cx))
+            .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
+                this.child(settings_notice(entry.tone, entry.text))
+            });
 
         settings_section(
             "settings-section-storage",

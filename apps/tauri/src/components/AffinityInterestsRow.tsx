@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Compass } from 'lucide-react';
+import { Pencil } from 'lucide-react';
+import { getCategoryLabel } from '../utils/appHelper';
 import { InterestChips, orderedCategories, toggleCategory } from './InterestChips';
+import { SettingsIconButton, SettingsRow } from './SettingsRow';
 
 interface AffinityInterestsRowProps {
   interestSeeds: readonly string[];
@@ -9,7 +11,7 @@ interface AffinityInterestsRowProps {
   onSaveInterests: (categories: string[]) => Promise<boolean>;
 }
 
-/** 用户画像设置页中的「感兴趣的方向」子行，支持重新选择、取消与清空。 */
+/** 「感兴趣的方向」设置行：平时只列出已选方向，编辑时展开选择器。 */
 export const AffinityInterestsRow: React.FC<AffinityInterestsRowProps> = ({
   interestSeeds,
   busy,
@@ -21,6 +23,7 @@ export const AffinityInterestsRow: React.FC<AffinityInterestsRowProps> = ({
 
   const currentSet = new Set(interestSeeds.map((seed) => seed.trim().toLowerCase()).filter(Boolean));
   const currentList = orderedCategories(currentSet);
+  const summary = currentList.map((c) => getCategoryLabel(c, c, t)).join(' · ');
   const draftList = orderedCategories(draft);
   const dirty =
     currentList.length !== draftList.length ||
@@ -37,63 +40,11 @@ export const AffinityInterestsRow: React.FC<AffinityInterestsRowProps> = ({
   };
 
   return (
-    <div
-      data-testid="affinity-interests-row"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '8px',
-        paddingTop: '12px',
-        borderTop: '1px solid var(--border-subtle)',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: '16px',
-          flexWrap: 'wrap',
-        }}
-      >
-        <div className="settings-row-info" style={{ minWidth: 0 }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: 510 }}>
-            <Compass size={14} strokeWidth={1.5} />
-            <span>{t('affinity_privacy.interests_title')}</span>
-          </span>
-        </div>
-        {!editing && (
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            {currentList.length > 0 && (
-              <button
-                type="button"
-                data-testid="affinity-clear-interests-btn"
-                className="btn-fluent btn-fill btn-compact"
-                onClick={() => void handleSave([])}
-                disabled={busy}
-              >
-                <span>{t('affinity_privacy.clear_interests_btn')}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="affinity-edit-interests-btn"
-              className="btn-fluent btn-fill btn-compact"
-              onClick={openEditor}
-              disabled={busy}
-            >
-              <span>
-                {currentList.length > 0
-                  ? t('affinity_privacy.reselect_interests_btn')
-                  : t('affinity_privacy.select_interests_btn')}
-              </span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      {editing && (
-        <div data-testid="affinity-interests-editor" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+    <SettingsRow
+      title={t('affinity_privacy.interests_title')}
+      testId="affinity-interests-row"
+      details={editing && (
+        <div data-testid="affinity-interests-editor" className="settings-row-stack">
           <InterestChips
             selected={draft}
             onToggle={(cat) => setDraft((prev) => toggleCategory(prev, cat))}
@@ -102,16 +53,18 @@ export const AffinityInterestsRow: React.FC<AffinityInterestsRowProps> = ({
             className="interest-chips-inline"
             testIdPrefix="affinity-interest-chip"
           />
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              data-testid="affinity-save-interests-btn"
-              className="btn-fluent btn-primary btn-compact"
-              onClick={() => void handleSave(draftList)}
-              disabled={busy || !dirty}
-            >
-              <span>{t('common.save')}</span>
-            </button>
+          <div className="settings-row-actions">
+            {currentList.length > 0 && (
+              <button
+                type="button"
+                data-testid="affinity-clear-interests-btn"
+                className="btn-fluent btn-ghost btn-compact"
+                onClick={() => void handleSave([])}
+                disabled={busy}
+              >
+                {t('affinity_privacy.clear_interests_btn')}
+              </button>
+            )}
             <button
               type="button"
               data-testid="affinity-cancel-interests-btn"
@@ -119,11 +72,38 @@ export const AffinityInterestsRow: React.FC<AffinityInterestsRowProps> = ({
               onClick={() => setEditing(false)}
               disabled={busy}
             >
-              <span>{t('common.cancel')}</span>
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              data-testid="affinity-save-interests-btn"
+              className="btn-fluent btn-primary btn-compact"
+              onClick={() => void handleSave(draftList)}
+              disabled={busy || !dirty}
+            >
+              {t('common.save')}
             </button>
           </div>
         </div>
       )}
-    </div>
+    >
+      {!editing && (
+        <>
+          {currentList.length > 0 && (
+            <span className="settings-row-value" data-testid="affinity-interest-seeds" title={summary}>
+              {summary}
+            </span>
+          )}
+          <SettingsIconButton
+            data-testid="affinity-edit-interests-btn"
+            label={t('affinity_privacy.select_interests_btn')}
+            onClick={openEditor}
+            disabled={busy}
+          >
+            <Pencil strokeWidth={1.5} />
+          </SettingsIconButton>
+        </>
+      )}
+    </SettingsRow>
   );
 };

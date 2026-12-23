@@ -1,15 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ShieldCheck, RefreshCw, Compass, EyeOff, Monitor } from 'lucide-react';
-import { GitHubIcon } from './icons/PlatformIcons';
+import { RefreshCw } from 'lucide-react';
 import type { AffinityProfileSummary } from '../types';
 import { tauriApi } from '../services/api';
 import { subscribeAffinityUpdated } from '../services/feed';
 import { getCategoryLabel } from '../utils/appHelper';
 import { InlineNotice } from './InlineNotice';
 import { useFeedbackState } from './useFeedbackState';
-import { SegmentedControl } from './SegmentedControl';
 import { AffinityInterestsRow } from './AffinityInterestsRow';
+import { SettingsDisclosure, SettingsIconButton, SettingsRow } from './SettingsRow';
+import { ToggleSwitch } from './ToggleSwitch';
 
 const EMPTY_SUMMARY: AffinityProfileSummary = {
   enabled: true,
@@ -39,6 +39,7 @@ export const AffinityPrivacyRow: React.FC = () => {
   const [summary, setSummary] = useState<AffinityProfileSummary>(EMPTY_SUMMARY);
   const [busyAction, setBusyAction] = useState<'toggle' | 'sync' | 'clear_feedback' | 'interests' | null>(null);
   const [confirmClearFeedback, setConfirmClearFeedback] = useState(false);
+  const [showStats, setShowStats] = useState(false);
   const { feedback, showSuccess, showError } = useFeedbackState({ successDurationMs: 5000 });
 
   const loadSummary = useCallback(async () => {
@@ -151,130 +152,40 @@ export const AffinityPrivacyRow: React.FC = () => {
     }
   };
 
-  const sources = [
-    {
-      id: 'local' as const,
-      enabled: localEnabled,
-      icon: <Monitor size={14} strokeWidth={1.5} />,
-      label: 'affinity_privacy.local_source' as const,
-    },
-    {
-      id: 'github' as const,
-      enabled: githubEnabled,
-      icon: <GitHubIcon size={14} />,
-      label: 'affinity_privacy.github_source' as const,
-    },
-  ];
-
   const formattedSyncTime = summary.last_synced_at
     ? new Date(summary.last_synced_at * 1000).toLocaleString()
     : t('affinity_privacy.never_synced');
 
+  const syncLabel = busyAction === 'sync' ? t('affinity_privacy.syncing') : t('affinity_privacy.sync_btn');
+
   return (
-    <div
-      className="settings-row"
-      data-testid="affinity-privacy-row"
-      style={{ flexDirection: 'column', alignItems: 'stretch', gap: '12px' }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-        <div className="settings-row-info" style={{ flex: 1, minWidth: '240px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <Compass size={14} strokeWidth={1.5} />
-            <span style={{ fontWeight: 510 }}>
-              {t('affinity_privacy.title')}
-            </span>
-            <span
-              className="setting-applied-badge"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: 'var(--font-xs)' }}
-            >
-              <ShieldCheck size={14} strokeWidth={1.5} />
-              <span>{t('affinity_privacy.local_badge')}</span>
-            </span>
-            {feedback && (
-              <InlineNotice
-                variant="badge"
-                size="xs"
-                tone={feedback.tone}
-                role={feedback.tone === 'error' ? 'alert' : 'status'}
-              >
-                {feedback.text}
-              </InlineNotice>
-            )}
-          </div>
-        </div>
+    <>
+      <SettingsRow title={t('affinity_privacy.local_source')} testId="affinity-source-local">
+        <ToggleSwitch
+          label={t('affinity_privacy.local_source')}
+          checked={localEnabled}
+          disabled={busyAction !== null}
+          onChange={(next) => void setSourceEnabled('local', next)}
+        />
+      </SettingsRow>
 
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            data-testid="affinity-sync-btn"
-            className="btn-fluent btn-fill btn-compact"
-            title={githubEnabled ? undefined : t('affinity_privacy.sync_disabled_hint')}
-            onClick={() => void handleSyncNow()}
-            disabled={busyAction !== null || !githubEnabled}
-          >
-            <RefreshCw
-              size={13}
-              strokeWidth={1.5}
-              className={busyAction === 'sync' ? 'icon-spin' : undefined}
-            />
-            <span>
-              {busyAction === 'sync'
-                ? t('affinity_privacy.syncing')
-                : t('affinity_privacy.sync_btn')}
-            </span>
-          </button>
-
-          {typeof summary.feedback_count === 'number' && summary.feedback_count > 0 && (
-            <button
-              type="button"
-              data-testid="affinity-clear-feedback-btn"
-              className="btn-fluent btn-fill btn-compact"
-              onClick={() => void handleClearFeedback()}
-              onBlur={() => setConfirmClearFeedback(false)}
-              disabled={busyAction !== null}
-            >
-              <EyeOff size={13} strokeWidth={1.5} />
-              <span>
-                {confirmClearFeedback
-                  ? t('affinity_privacy.clear_feedback_confirm')
-                  : t('affinity_privacy.clear_feedback_btn')}
-              </span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {sources.map((source) => (
-        <div
-          key={source.id}
-          data-testid={`affinity-source-${source.id}`}
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '16px',
-            paddingTop: '12px',
-            borderTop: '1px solid var(--border-subtle)',
-          }}
+      <SettingsRow title={t('affinity_privacy.github_source')} testId="affinity-source-github">
+        <SettingsIconButton
+          data-testid="affinity-sync-btn"
+          label={syncLabel}
+          title={githubEnabled ? undefined : t('affinity_privacy.sync_disabled_hint')}
+          onClick={() => void handleSyncNow()}
+          disabled={busyAction !== null || !githubEnabled}
         >
-          <div className="settings-row-info" style={{ minWidth: 0 }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: 510 }}>
-              {source.icon}
-              <span>{t(source.label)}</span>
-            </span>
-          </div>
-          <SegmentedControl
-            variant="inset"
-            ariaLabel={t(source.label)}
-            value={source.enabled ? 'on' : 'off'}
-            onChange={(val) => void setSourceEnabled(source.id, val === 'on')}
-            options={[
-              { value: 'off', label: t('affinity_privacy.source_off'), disabled: busyAction !== null },
-              { value: 'on', label: t('affinity_privacy.source_on'), disabled: busyAction !== null },
-            ]}
-          />
-        </div>
-      ))}
+          <RefreshCw strokeWidth={1.5} className={busyAction === 'sync' ? 'icon-spin' : undefined} />
+        </SettingsIconButton>
+        <ToggleSwitch
+          label={t('affinity_privacy.github_source')}
+          checked={githubEnabled}
+          disabled={busyAction !== null}
+          onChange={(next) => void setSourceEnabled('github', next)}
+        />
+      </SettingsRow>
 
       <AffinityInterestsRow
         interestSeeds={interestSeeds}
@@ -282,97 +193,108 @@ export const AffinityPrivacyRow: React.FC = () => {
         onSaveInterests={handleSaveInterests}
       />
 
-      <div
-        data-testid="affinity-privacy-stats"
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          gap: '8px',
-          fontSize: 'var(--font-xs)',
-          color: 'var(--text-secondary)',
-        }}
-      >
-        <span className="app-tag" data-source="github" style={sourceTagStyle(githubEnabled)}>
-          {t('affinity_privacy.stat_starred', {
-            count: summary.starred_repo_count,
-          })}
-        </span>
-        <span className="app-tag" data-source="github" style={sourceTagStyle(githubEnabled)}>
-          {t('affinity_privacy.stat_forked', {
-            count: summary.forked_repo_count,
-          })}
-        </span>
-        <span className="app-tag" data-source="github" style={sourceTagStyle(githubEnabled)}>
-          {t('affinity_privacy.stat_owned', {
-            count: summary.owned_repo_count,
-          })}
-        </span>
-        <span className="app-tag" data-source="github" style={sourceTagStyle(githubEnabled)}>
-          {t('affinity_privacy.last_synced', {
-            time: formattedSyncTime,
-          })}
-        </span>
-        <span className="app-tag" data-source="local" style={sourceTagStyle(localEnabled)}>
-          {t('affinity_privacy.stat_favorites', {
-            count: summary.favorites_count,
-          })}
-        </span>
-        <span className="app-tag" data-source="local" style={sourceTagStyle(localEnabled)}>
-          {t('affinity_privacy.stat_watched', {
-            count: summary.watched_count,
-          })}
-        </span>
-        {optionalStats.map((s) =>
-          typeof s.value === 'number' ? (
-            <span
-              key={s.key}
-              className="app-tag"
-              data-testid={`affinity-stat-${s.key}`}
-              data-source={s.local ? 'local' : undefined}
-              style={s.local ? sourceTagStyle(localEnabled) : undefined}
-            >
-              {t(s.label as 'affinity_privacy.stat_installed', { count: s.value })}
+      <SettingsRow
+        title={t('affinity_privacy.title')}
+        hint={t('affinity_privacy.local_hint')}
+        testId="affinity-privacy-row"
+        details={showStats && (
+          <>
+            <div data-testid="affinity-privacy-stats" className="settings-tags">
+            <span className="app-tag" data-source="github" style={sourceTagStyle(githubEnabled)}>
+              {t('affinity_privacy.stat_starred', {
+                count: summary.starred_repo_count,
+              })}
             </span>
-          ) : null,
-        )}
-      </div>
+            <span className="app-tag" data-source="github" style={sourceTagStyle(githubEnabled)}>
+              {t('affinity_privacy.stat_forked', {
+                count: summary.forked_repo_count,
+              })}
+            </span>
+            <span className="app-tag" data-source="github" style={sourceTagStyle(githubEnabled)}>
+              {t('affinity_privacy.stat_owned', {
+                count: summary.owned_repo_count,
+              })}
+            </span>
+            <span className="app-tag" data-source="github" style={sourceTagStyle(githubEnabled)}>
+              {t('affinity_privacy.last_synced', {
+                time: formattedSyncTime,
+              })}
+            </span>
+            <span className="app-tag" data-source="local" style={sourceTagStyle(localEnabled)}>
+              {t('affinity_privacy.stat_favorites', {
+                count: summary.favorites_count,
+              })}
+            </span>
+            <span className="app-tag" data-source="local" style={sourceTagStyle(localEnabled)}>
+              {t('affinity_privacy.stat_watched', {
+                count: summary.watched_count,
+              })}
+            </span>
+            {optionalStats.map((s) =>
+              typeof s.value === 'number' ? (
+                <span
+                  key={s.key}
+                  className="app-tag"
+                  data-testid={`affinity-stat-${s.key}`}
+                  data-source={s.local ? 'local' : undefined}
+                  style={s.local ? sourceTagStyle(localEnabled) : undefined}
+                >
+                  {t(s.label as 'affinity_privacy.stat_installed', { count: s.value })}
+                </span>
+              ) : null,
+            )}
+            </div>
 
-      {(summary.top_categories.length > 0 || summary.top_languages.length > 0 || interestSeeds.length > 0) && (
-        <div
-          data-testid="affinity-privacy-top-signals"
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '8px',
-            fontSize: 'var(--font-xs)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          {summary.top_categories.length > 0 && (
-            <span>
-              {t('affinity_privacy.top_categories', {
-                items: summary.top_categories
-                  .map((c) => `${getCategoryLabel(c.category, c.category, t)} (${Math.round(c.weight * 100)}%)`)
-                  .join(' · '),
-              })}
-            </span>
-          )}
-          {summary.top_languages.length > 0 && (
-            <span>
-              {t('affinity_privacy.top_languages', {
-                items: summary.top_languages.join(' / '),
-              })}
-            </span>
-          )}
-          {interestSeeds.length > 0 && (
-            <span data-testid="affinity-interest-seeds">
-              {t('affinity_privacy.interest_seeds', {
-                items: interestSeeds.map((c) => getCategoryLabel(c, c, t)).join(' · '),
-              })}
-            </span>
-          )}
+            {(summary.top_categories.length > 0 || summary.top_languages.length > 0) && (
+              <div data-testid="affinity-privacy-top-signals" className="settings-tags">
+                {summary.top_categories.length > 0 && (
+                  <span className="settings-row-note">
+                    {t('affinity_privacy.top_categories', {
+                      items: summary.top_categories
+                        .map((c) => `${getCategoryLabel(c.category, c.category, t)} (${Math.round(c.weight * 100)}%)`)
+                        .join(' · '),
+                    })}
+                  </span>
+                )}
+                {summary.top_languages.length > 0 && (
+                  <span className="settings-row-note">
+                    {t('affinity_privacy.top_languages', {
+                      items: summary.top_languages.join(' / '),
+                    })}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {typeof summary.feedback_count === 'number' && summary.feedback_count > 0 && (
+              <div className="settings-row-actions">
+                <button
+                  type="button"
+                  data-testid="affinity-clear-feedback-btn"
+                  className="btn-fluent btn-fill btn-compact"
+                  onClick={() => void handleClearFeedback()}
+                  onBlur={() => setConfirmClearFeedback(false)}
+                  disabled={busyAction !== null}
+                >
+                  {confirmClearFeedback
+                    ? t('affinity_privacy.clear_feedback_confirm')
+                    : t('affinity_privacy.clear_feedback_btn')}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      >
+        <SettingsDisclosure open={showStats} onToggle={() => setShowStats((prev) => !prev)} />
+      </SettingsRow>
+
+      {feedback && (
+        <div className="settings-notice">
+          <InlineNotice tone={feedback.tone} role={feedback.tone === 'error' ? 'alert' : 'status'}>
+            {feedback.text}
+          </InlineNotice>
         </div>
       )}
-    </div>
+    </>
   );
 };

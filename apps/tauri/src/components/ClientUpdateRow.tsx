@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Search, Download, RotateCcw, CircleArrowUp } from 'lucide-react';
+import { Download, RotateCcw, CircleArrowUp } from 'lucide-react';
 import type { DownloadEvent, Update } from '@tauri-apps/plugin-updater';
 import { useTranslation } from 'react-i18next';
 import { notifyToast } from '../useToasts';
@@ -11,6 +11,7 @@ import {
   type ClientUpdateOffer,
 } from '../services/clientUpdate';
 import { InlineNotice } from './InlineNotice';
+import { SettingsRow } from './SettingsRow';
 
 type UpdatePhase =
   | { kind: 'idle' }
@@ -248,7 +249,6 @@ export const ClientUpdateRow: React.FC = () => {
     }
     return (
       <button type="button" className="btn-fluent btn-fill btn-compact" onClick={handleCheck}>
-        <Search size={13} strokeWidth={1.5} />
         <span>{t('client_update.check_btn')}</span>
       </button>
     );
@@ -257,9 +257,8 @@ export const ClientUpdateRow: React.FC = () => {
   const renderStatus = () => {
     switch (phase.kind) {
       case 'idle':
-        return null;
       case 'checking':
-        return <span className="settings-row-desc">{t('client_update.checking')}</span>;
+        return null;
       case 'latest':
         return <InlineNotice tone="success">{t('client_update.latest')}</InlineNotice>;
       case 'available':
@@ -314,12 +313,8 @@ export const ClientUpdateRow: React.FC = () => {
   };
 
   return (
-    <div className="settings-row">
-      <div className="settings-row-info">
-        <span style={{ fontWeight: 510 }}>{t('client_update.title')}</span>
-        {renderStatus()}
-      </div>
+    <SettingsRow title={t('client_update.title')} status={renderStatus()}>
       {renderAction()}
-    </div>
+    </SettingsRow>
   );
 };

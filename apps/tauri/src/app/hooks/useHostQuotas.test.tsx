@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HostQuotaRows } from '../../components/HostQuotaRows';
 import { tauriApi } from '../../services/api';
@@ -11,6 +11,9 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+/** 配额明细默认收起，断言前先展开。 */
+const expand = () => fireEvent.click(screen.getByRole('button', { expanded: false }));
 
 it('renders startup and live quotas without a second read or rollback by a delayed snapshot', async () => {
   await i18n.changeLanguage('en-US');
@@ -43,6 +46,8 @@ it('renders startup and live quotas without a second read or rollback by a delay
       ],
     });
   });
+  expect(screen.queryByText(/api\.github\.com/)).toBeNull();
+  expand();
   expect(screen.getByText('api.github.com: 17 / 60 remaining · Resets in 2 min')).toBeTruthy();
   expect(screen.getByText('codeberg.org: 0 / 20 remaining')).toBeTruthy();
   expect(screen.queryByText(/unknown\.invalid/)).toBeNull();
@@ -77,6 +82,7 @@ it('clears missed old account quotas on recovery and rejects tardy pre-logout hy
   function Fixture() { return <HostQuotaRows store={useHostQuotas(startup)} />; }
   const view = render(<Fixture />);
   await act(async () => { emit(q(123)); });
+  expand();
   expect(view.getByText(/github\.com/).textContent).toContain('123');
   await act(async () => {
     recover?.({ generation: 10, pending: true });
@@ -117,6 +123,7 @@ it('keeps REST Core, Search and GraphQL separate across delayed startup and remo
     emit({ ...core, resource: 'search', rate_limit_remaining: 0 });
     hydrate({ generation: 1, downloads: [], host_quotas: [core, { ...core, resource: 'graphql' }] });
   });
+  expand();
   expect(screen.getByText(/REST Core: 42/)).toBeTruthy();
   expect(screen.getByText(/REST Search: 0/)).toBeTruthy();
   expect(screen.getByText(/GraphQL: 31/)).toBeTruthy();
