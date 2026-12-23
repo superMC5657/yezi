@@ -185,7 +185,6 @@ pub(crate) async fn authed_req(
     method: reqwest::Method,
     url: &str,
     token: &str,
-    body: Option<serde_json::Value>,
     send_err: &str,
 ) -> Result<yezi_net::executor::HttpResponse, String> {
     let headers = star::auth_headers(token)?;
@@ -195,11 +194,8 @@ pub(crate) async fn authed_req(
     let mut req = crate::shared_http_client()
         .request(method.clone(), url)
         .headers(headers);
-    if method == reqwest::Method::PUT && body.is_none() {
+    if method == reqwest::Method::PUT {
         req = req.header("Content-Length", "0");
-    }
-    if let Some(b) = body {
-        req = req.json(&b);
     }
     let resp = send_api(req)
         .await

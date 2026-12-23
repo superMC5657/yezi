@@ -192,10 +192,23 @@ pub fn repo_payload_is_public(text: &str) -> bool {
     }
 }
 
+/// REST 验证过的载荷可替换已有行；GraphQL 播种必须保留既有 ETag。
+pub enum RepoCacheWrite {
+    Validated {
+        url: String,
+        etag: String,
+        payload: String,
+    },
+    Seed {
+        url: String,
+        payload: String,
+    },
+}
+
 /// 单仓条件请求结果（区分 `200 Fresh` / `304 NotModified` / 离线旧载荷回退 `is_stale`）。
 pub struct RepoEtagFetchOutcome {
     pub item: AppSummary,
-    pub etag_write: Option<(String, String, String)>,
+    pub cache_write: Option<RepoCacheWrite>,
     pub touched_url: Option<String>,
     pub is_stale: bool,
     pub is_explicitly_public: bool,
@@ -458,13 +471,14 @@ impl CatalogService {
             cached_payload,
             probe_icons,
             None,
+            None,
         )
         .await
     }
 
     /// `fetch_online_repo_with_etag_outcome` 的可换 API 基址实现（`api_base` 仅测试指向本地 mock）。
     #[allow(clippy::too_many_arguments)]
-    pub async fn fetch_online_repo_with_etag_outcome_at(
+    pub(super) async fn fetch_online_repo_with_etag_outcome_at(
         &self,
         owner: &str,
         repo: &str,
@@ -474,14 +488,23 @@ impl CatalogService {
         cached_payload: Option<String>,
         probe_icons: bool,
         api_base: Option<&str>,
+        stop: Option<&super::http::BatchStop>,
     ) -> Result<RepoEtagFetchOutcome, String> {
         let client = crate::shared_http_client();
         let headers = super::http::token_headers(token);
 
         let url = crate::github::github_repo_endpoint(owner, repo);
 
-        match super::http::get_with_etag(&client, &url, api_base, &headers, cached_etag.as_deref())
-            .await
+        match super::http::get_with_etag_diag_inner(
+            &client,
+            &url,
+            api_base,
+            &headers,
+            cached_etag.as_deref(),
+            stop,
+        )
+        .await
+        .0
         {
             super::http::EtagGetOutcome::Fresh { text, etag } => {
                 let item = Self::build_summary_from_repo_json(
@@ -495,10 +518,14 @@ impl CatalogService {
                 )
                 .await?;
                 let is_explicitly_public = repo_payload_is_public(&text);
-                let etag_write = etag.map(|e| (url, e, text));
+                let cache_write = etag.map(|etag| RepoCacheWrite::Validated {
+                    url,
+                    etag,
+                    payload: text,
+                });
                 Ok(RepoEtagFetchOutcome {
                     item,
-                    etag_write,
+                    cache_write,
                     touched_url: None,
                     is_stale: false,
                     is_explicitly_public,
@@ -518,7 +545,7 @@ impl CatalogService {
                     .await?;
                     return Ok(RepoEtagFetchOutcome {
                         item,
-                        etag_write: None,
+                        cache_write: None,
                         touched_url: Some(url),
                         is_stale: false,
                         is_explicitly_public: repo_payload_is_public(cached_text),
@@ -527,30 +554,52 @@ impl CatalogService {
                 Err(format!("未找到该 GitHub 仓库: {}/{}", owner, repo))
             }
             super::http::EtagGetOutcome::Unauthorized | super::http::EtagGetOutcome::Failed => {
-                if let Some(ref cached_text) = cached_payload {
-                    if let Ok(item) = Self::build_summary_from_repo_json(
-                        &client,
-                        owner,
-                        repo,
-                        cached_text,
-                        pre_confirmed,
-                        probe_icons,
-                        token,
-                    )
-                    .await
-                    {
-                        return Ok(RepoEtagFetchOutcome {
-                            item,
-                            etag_write: None,
-                            touched_url: None,
-                            is_stale: true,
-                            is_explicitly_public: repo_payload_is_public(cached_text),
-                        });
-                    }
-                }
-                Err(format!("未找到该 GitHub 仓库: {}/{}", owner, repo))
+                Self::stale_repo_outcome(
+                    &client,
+                    owner,
+                    repo,
+                    cached_payload.as_deref(),
+                    pre_confirmed,
+                    probe_icons,
+                    token,
+                )
+                .await
             }
         }
+    }
+
+    /// 单仓远端不可用时回退旧载荷（标 `is_stale`）；没有可解析的旧载荷返回 `Err`。
+    pub(crate) async fn stale_repo_outcome(
+        client: &reqwest::Client,
+        owner: &str,
+        repo: &str,
+        cached_payload: Option<&str>,
+        pre_confirmed: Option<String>,
+        probe_icons: bool,
+        token: Option<&str>,
+    ) -> Result<RepoEtagFetchOutcome, String> {
+        if let Some(cached_text) = cached_payload {
+            if let Ok(item) = Self::build_summary_from_repo_json(
+                client,
+                owner,
+                repo,
+                cached_text,
+                pre_confirmed,
+                probe_icons,
+                token,
+            )
+            .await
+            {
+                return Ok(RepoEtagFetchOutcome {
+                    item,
+                    cache_write: None,
+                    touched_url: None,
+                    is_stale: true,
+                    is_explicitly_public: repo_payload_is_public(cached_text),
+                });
+            }
+        }
+        Err(format!("未找到该 GitHub 仓库: {}/{}", owner, repo))
     }
 }
 
@@ -597,6 +646,7 @@ mod tests {
                 None,
                 false,
                 Some(&srv.base),
+                None,
             )
             .await
             .unwrap();
@@ -608,7 +658,14 @@ mod tests {
             "no inline probe: {}",
             item.core.icon
         );
-        let (url, tag, text) = out.etag_write.expect("fresh etag to persist");
+        let Some(super::RepoCacheWrite::Validated {
+            url,
+            etag: tag,
+            payload: text,
+        }) = out.cache_write
+        else {
+            panic!("fresh etag to persist")
+        };
         assert_eq!(url, "https://api.github.com/repos/acme/tool");
         assert_eq!(tag, "\"r1\"");
 
@@ -623,10 +680,11 @@ mod tests {
                 Some(text),
                 false,
                 Some(&srv.base),
+                None,
             )
             .await
             .unwrap();
-        assert!(again.etag_write.is_none());
+        assert!(again.cache_write.is_none());
         assert!(again.item.core.icon.is_empty());
         assert_eq!(
             srv.seen_inm
@@ -665,6 +723,7 @@ mod tests {
                 None,
                 false,
                 Some(&srv.base),
+                None,
             )
             .await
             .unwrap();

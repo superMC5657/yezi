@@ -8,13 +8,8 @@ use crate::launchpad::{
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
-/// 已登录 GitHub GraphQL 调用上下文。
-#[derive(Debug, Clone, Copy)]
-pub struct DiscussionClient<'a> {
-    pub client: &'a reqwest::Client,
-    pub api_base: &'a str,
-    pub token: &'a str,
-}
+use super::graphql::graphql_post_raw;
+pub use super::graphql::{GqlError, GraphqlClient as DiscussionClient};
 
 /// 讨论目标坐标（已校验的双段 GitHub `owner/repo` + 讨论编号）。
 #[derive(Debug, Clone, Copy)]
@@ -236,32 +231,6 @@ pub fn invalidate_anonymous_cache(db: &Database, target: DiscussionRef<'_>, scop
     }
 }
 
-/// GraphQL 调用错误分类。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GqlError {
-    Unauthorized,
-    /// `FORBIDDEN` / "Resource not accessible by integration"：顶帖回退 Reaction。
-    Forbidden(String),
-    /// 分类未开投票或 `UNPROCESSABLE`：顶帖回退 Reaction。
-    UpvoteUnavailable(String),
-    InsufficientScopes,
-    Other(String),
-}
-
-impl GqlError {
-    pub fn into_message(self) -> String {
-        match self {
-            GqlError::Unauthorized => "GitHub 授权已失效 (401)，请重新登录".to_string(),
-            GqlError::Forbidden(m) => format!("GitHub 拒绝了该操作: {}", m),
-            GqlError::UpvoteUnavailable(m) => format!("当前讨论不支持投票: {}", m),
-            GqlError::InsufficientScopes => {
-                "当前 GitHub 授权缺少所需权限，请在设置中重新登录".to_string()
-            }
-            GqlError::Other(m) => m,
-        }
-    }
-}
-
 /// 从 GraphQL 响应体提取 `data` 或映射 `errors`（纯函数）。
 pub fn map_graphql_response(body: &Value) -> Result<&Value, GqlError> {
     if let Some(errors) = body.get("errors").and_then(|e| e.as_array()) {
@@ -290,59 +259,6 @@ pub fn map_graphql_response(body: &Value) -> Result<&Value, GqlError> {
     body.get("data")
         .filter(|d| !d.is_null())
         .ok_or_else(|| GqlError::Other("GraphQL 响应缺少 data".to_string()))
-}
-
-async fn graphql_post_raw(
-    ctx: DiscussionClient<'_>,
-    query: &str,
-    variables: Value,
-    op: &str,
-) -> Result<(Value, bool), GqlError> {
-    let headers = crate::forge::http::api_headers(
-        crate::forge::http::GITHUB_ACCEPT_VALUE,
-        Some(ctx.token),
-        crate::forge::http::AuthScheme::Bearer,
-    );
-    use yezi_net::executor::{send, success_body, MAX_API_BYTES};
-    let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
-    let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", &headers);
-    let quota_order = quota.order();
-    let request = ctx
-        .client
-        .post(format!("{}/graphql", ctx.api_base.trim_end_matches('/')))
-        .headers(headers)
-        .json(&json!({ "query": query, "variables": variables }));
-    let resp = send(
-        request,
-        super::http::api_timeout(),
-        MAX_API_BYTES,
-        success_body,
-    )
-    .await
-    .map_err(|e| GqlError::Other(format!("请求 GitHub 讨论接口失败: {e}")))?;
-    quota.observe(quota_order, resp.status().as_u16(), resp.headers());
-    let status = resp.status().as_u16();
-    if auth_attempt.check_401(status, &format!("op={op}")) {
-        return Err(GqlError::Unauthorized);
-    }
-    if status == 403 {
-        return Err(GqlError::Forbidden(format!("HTTP {status}")));
-    }
-    if !(200..300).contains(&status) {
-        return Err(GqlError::Other(format!(
-            "GitHub 讨论接口返回 HTTP 状态码: {status}"
-        )));
-    }
-    // Leave the final few points for explicit user actions.
-    let can_page = resp
-        .headers()
-        .get("x-ratelimit-remaining")
-        .and_then(|v| v.to_str().ok()?.parse::<u32>().ok())
-        .is_none_or(|remaining| remaining > 5);
-    let payload = resp
-        .json()
-        .map_err(|e| GqlError::Other(format!("解析 GitHub 讨论响应失败: {}", e)))?;
-    Ok((payload, can_page))
 }
 
 async fn graphql_post(

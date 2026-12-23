@@ -70,7 +70,7 @@ pub struct TestServer {
 }
 
 impl TestServer {
-    /// 已收到的请求原文（请求行 + 头）。
+    /// 已收到的请求原文（请求行 + 头；[`serve_concurrent`] 含正文）。
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().map(|r| r.clone()).unwrap_or_default()
     }
@@ -106,6 +106,32 @@ where
     }
 }
 
+/// 读完一次请求（头 + `Content-Length` 正文）；对端提前关闭或头部超过 64KiB 返回 `None`。
+async fn read_request(sock: &mut tokio::net::TcpStream) -> Option<String> {
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(head) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let body = String::from_utf8_lossy(&raw[..head])
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, len)| len.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if raw.len() >= head + 4 + body {
+                return Some(String::from_utf8_lossy(&raw).into_owned());
+            }
+        } else if raw.len() > 64 * 1024 {
+            return None;
+        }
+        let n = sock.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            return None;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+    }
+}
+
 /// Loopback fixture for tests that hold one response until another connection
 /// completes. The ordinary `serve` fixture deliberately remains serial.
 pub async fn serve_concurrent<F, Fut>(handler: F) -> TestServer
@@ -123,22 +149,9 @@ where
             let handler = handler.clone();
             let seen = seen.clone();
             tokio::spawn(async move {
-                let mut buf = [0u8; 4096];
-                let mut used = 0;
-                loop {
-                    let n = sock.read(&mut buf[used..]).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    used += n;
-                    if buf[..used].ends_with(b"\r\n\r\n") {
-                        break;
-                    }
-                    if used == buf.len() {
-                        return;
-                    }
-                }
-                let req = String::from_utf8_lossy(&buf[..used]).into_owned();
+                let Some(req) = read_request(&mut sock).await else {
+                    return;
+                };
                 if let Ok(mut r) = seen.lock() {
                     r.push(req.clone());
                 }

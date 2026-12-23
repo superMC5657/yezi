@@ -8,6 +8,7 @@
 use crate::github::models::{
     is_placeholder_description, is_placeholder_license, is_placeholder_version,
 };
+use crate::github::search::RepoCacheWrite;
 use crate::icons::{DeferredIcon, PendingIcon, RepoCoord, ResolvedIcons};
 use crate::models::{AppCore, AppSummary, HydratedRepoCard};
 use crate::repositories::DetailRepository;
@@ -1338,9 +1339,7 @@ fn write_through_snapshot(
 
 /// 公开趋势仓库的远端验证来源。304 仅验证本次请求携带的实体，不验证后来替换它的缓存。
 pub enum TrendRepoRevalidation {
-    Fetched {
-        etag_write: Option<(String, String, String)>,
-    },
+    Fetched(Option<RepoCacheWrite>),
     NotModified {
         url: String,
         etag: String,
@@ -1388,6 +1387,7 @@ pub async fn write_public_trend_cards(
         let details_now = db.get_app_detail_summaries_batch(&ids, false)?;
         let mut all_cycles = Vec::new();
         let mut all_cards = Vec::new();
+        let mut payload_seeds = Vec::new();
         let mut out = Vec::with_capacity(count);
         for ((mut rows, cycles, cards), validation) in staged.into_iter().zip(validations) {
             let Some(row) = rows.pop() else {
@@ -1406,11 +1406,15 @@ pub async fn write_public_trend_cards(
                 continue;
             }
             match validation {
-                TrendRepoRevalidation::Fetched { etag_write } => {
-                    if let Some((url, etag, text)) = etag_write {
-                        db.save_etag(&url, &etag, &text, revalidated_at)?;
+                TrendRepoRevalidation::Fetched(write) => match write {
+                    Some(RepoCacheWrite::Validated { url, etag, payload }) => {
+                        db.save_etag(&url, &etag, &payload, revalidated_at)?
                     }
-                }
+                    Some(RepoCacheWrite::Seed { url, payload }) => {
+                        payload_seeds.push((url, payload))
+                    }
+                    None => {}
+                },
                 TrendRepoRevalidation::NotModified { url, etag, payload } => {
                     if !db.touch_etag_if_matches(&url, &etag, &payload, revalidated_at)? {
                         out.push(None);
@@ -1422,6 +1426,7 @@ pub async fn write_public_trend_cards(
             all_cards.extend(cards);
             out.push(Some(row));
         }
+        db.seed_repo_payloads_batch(&payload_seeds, revalidated_at)?;
         Ok((out, all_cycles, all_cards))
     });
     let Ok((out, all_cycles, all_cards)) = committed else {

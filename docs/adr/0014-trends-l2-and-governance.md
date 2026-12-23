@@ -31,7 +31,7 @@
 
 ## 6. 批量 40
 
-- BE `enrich_trend_repos`：`take(40)` 兜底截断 + `buffered(5)` 保序。
+- BE `enrich_trend_repos`：`take(40)` 兜底截断，结果按入参保序；远端拉取见 ADR-0026 §2.2。
 - FE `enrichTrendRepos`：单次批量 40 上限（`missing.slice(0, 40)` 一次取回，避免第二片顶掉第一片慢尾）；整批失败即整批缺席（不抛错，缺席留占位，榜单永不置空）。
 
 ## 7. 429 透传（单次重试）

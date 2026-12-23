@@ -33,8 +33,15 @@ pub(crate) async fn get_with_etag_with_link(
     base_headers: &HeaderMap,
     cached_etag: Option<&str>,
 ) -> (EtagGetOutcome, bool) {
-    let (outcome, _diag, has_next) =
-        get_with_etag_diag_inner(client, canonical_url, api_base, base_headers, cached_etag).await;
+    let (outcome, _diag, has_next) = get_with_etag_diag_inner(
+        client,
+        canonical_url,
+        api_base,
+        base_headers,
+        cached_etag,
+        None,
+    )
+    .await;
     (outcome, has_next)
 }
 
@@ -47,7 +54,15 @@ pub(crate) async fn get_with_etag_with_link_diag(
     base_headers: &HeaderMap,
     cached_etag: Option<&str>,
 ) -> (EtagGetOutcome, crate::log_support::HttpDiag, bool) {
-    get_with_etag_diag_inner(client, canonical_url, api_base, base_headers, cached_etag).await
+    get_with_etag_diag_inner(
+        client,
+        canonical_url,
+        api_base,
+        base_headers,
+        cached_etag,
+        None,
+    )
+    .await
 }
 
 /// 带诊断摘要的 ETag GET 通道（返回 `(EtagGetOutcome, HttpDiag)` 供宽事件聚合作业使用）。
@@ -58,17 +73,39 @@ pub(crate) async fn get_with_etag_diag(
     base_headers: &HeaderMap,
     cached_etag: Option<&str>,
 ) -> (EtagGetOutcome, crate::log_support::HttpDiag) {
-    let (outcome, diag, _) =
-        get_with_etag_diag_inner(client, canonical_url, api_base, base_headers, cached_etag).await;
+    let (outcome, diag, _) = get_with_etag_diag_inner(
+        client,
+        canonical_url,
+        api_base,
+        base_headers,
+        cached_etag,
+        None,
+    )
+    .await;
     (outcome, diag)
 }
 
-async fn get_with_etag_diag_inner(
+/// 已启动的请求可正常收尾，尚未出队的仓库仅回退旧载荷。
+#[derive(Default)]
+pub(super) struct BatchStop(std::sync::atomic::AtomicBool);
+
+impl BatchStop {
+    pub(super) fn stop(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+pub(super) async fn get_with_etag_diag_inner(
     client: &reqwest::Client,
     canonical_url: &str,
     api_base: Option<&str>,
     base_headers: &HeaderMap,
     cached_etag: Option<&str>,
+    batch: Option<&BatchStop>,
 ) -> (EtagGetOutcome, crate::log_support::HttpDiag, bool) {
     let url = crate::github::CatalogService::request_url(canonical_url, api_base);
     let mut headers = base_headers.clone();
@@ -83,12 +120,27 @@ async fn get_with_etag_diag_inner(
     let mut rate_summary: Option<String> = None;
     let mut seen_status = None;
     use yezi_net::executor::{HttpError, HttpExecutor, HttpRequestSpec};
-    let spec = HttpRequestSpec {
+    let mut spec = HttpRequestSpec {
         observe_host_quota: Some("github.com"),
         ..HttpRequestSpec::api_get()
     };
+    if batch.is_some() {
+        spec.check_401_ctx = Some("trend-enrich");
+        spec.retry_policy = yezi_net::executor::D7Policy::Never;
+    }
     let got = HttpExecutor::get_with_client(spec, client, &url, &headers, |r| {
         seen_status = Some(r.status().as_u16());
+        if let Some(stop) = batch {
+            if matches!(r.status().as_u16(), 401 | 429)
+                || (r.status().as_u16() == 403
+                    && (r.headers().contains_key(reqwest::header::RETRY_AFTER)
+                        || r.headers()
+                            .get("x-ratelimit-remaining")
+                            .is_some_and(|v| v == "0")))
+            {
+                stop.stop();
+            }
+        }
         if let Some(rs) = crate::log_support::rate_limit_summary(r.headers()) {
             rate_summary = Some(rs);
         }

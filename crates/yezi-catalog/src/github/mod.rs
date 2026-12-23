@@ -8,12 +8,14 @@ pub mod developer_starred;
 #[cfg(test)]
 mod developer_starred_tests;
 pub mod discussions;
+pub(crate) mod graphql;
 pub mod http;
 pub mod markdown;
 pub use yezi_model::catalog_models as models;
 pub mod readme_fetch;
 pub mod readme_parse;
 pub mod release_fetch;
+pub mod repo_batch;
 pub mod search;
 
 #[cfg(test)]

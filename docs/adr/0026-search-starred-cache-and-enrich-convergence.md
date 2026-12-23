@@ -27,6 +27,10 @@
 - 单仓直查与趋势 enrich 共用 `card_hydrator::write_through` 与 `card_hydrator::RemoteSnapshot::local_hit`（非强刷先查收录库 / 详情缓存 / 单仓富卡 / 仓库 ETag 载荷，再批量落盘与同步确认图标）。
 - `card_hydrator` 在 `app_details` 未提供平台或真实版本时，零网络读取 `api_etag_cache` 中 `get_platforms_lite` 落下的 `releases/latest` 载荷（原大小写与小写端点各查一次），推导平台并取 `tag_name`。重启后三链路都能复原已知平台与版本。
 - 趋势 `enrich_trend_repos` 的批量直查 `probe_icons = false`，首包只取仓库元数据；图标只由后台 `fetch_icons_stream(Trend)` 探一次，且只为未收录、无确认图标的仓入队。
+- 趋势批量直查（`crates/yezi-catalog/src/github/repo_batch.rs`）：有令牌时，不带 ETag 的仓库（含强刷）合并为一次 GraphQL 请求，每仓一个别名；匿名请求（GitHub GraphQL 不接受）与带 ETag 的仓库（GraphQL 没有 304）走 REST，并发上限 5。
+  - GraphQL 节点转成 `/repos/{o}/{r}` 同形载荷，以空 ETag 播种 `api_etag_cache`，不覆盖已有 ETag 的行。
+  - 单仓 `NOT_FOUND` 只让该仓缺席，即使本地有旧卡也不回填。其他别名错误或整批失败（超时、5xx、无法解析）时，对未得到结论的仓库逐个改走 REST。混合批次共用停止信号，遇到 401 或限流时保留已发出的请求结果，尚未出队的仓库直接回退本地数据。
+  - 趋势榜、本地库、讨论、组织关注与 Star 列表共用 `github/graphql.rs` 的请求层。401 仅对发出请求的有效登录会话上报。GraphQL 与 REST 配额相互独立，GraphQL 响应的配额头不写入 `github.com` 的 REST 配额槽位。
 
 ### 2.3 三链路共享单仓富卡池（Repo Enrich Cache）
 

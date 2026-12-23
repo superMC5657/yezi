@@ -154,8 +154,12 @@ mod backfill_tests {
             etag: "w1".into(),
             payload: "expected".into(),
         };
-        let fetched = |url: &str| TrendRepoRevalidation::Fetched {
-            etag_write: Some((url.into(), "w2".into(), "new".into())),
+        let fetched = |url: &str| {
+            TrendRepoRevalidation::Fetched(Some(RepoCacheWrite::Validated {
+                url: url.into(),
+                etag: "w2".into(),
+                payload: "new".into(),
+            }))
         };
 
         traced_statements();

@@ -839,3 +839,28 @@ async fn add_repo_to_star_list_skips_mutation_when_already_in_target_list() {
     assert_eq!(outcome, AddToListOutcome::Success);
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn star_list_401_reports_only_current_oauth_session() {
+    use crate::test_support::{serve_concurrent, Reply};
+    let (quota_tx, _quota_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (auth_tx, mut auth_rx) = tokio::sync::mpsc::unbounded_channel();
+    let signals = crate::RuntimeSignals::with_channels(
+        std::sync::Arc::new(crate::events::EventHub::default()),
+        quota_tx,
+        auth_tx,
+    );
+    signals.replace_oauth_session(Some("current"));
+    let srv = serve_concurrent(|_| async { Reply::status("401 Unauthorized") }).await;
+    for token in ["old", "current"] {
+        let outcome = signals
+            .scope(star::add_repo_to_star_list_with_base(
+                token, "acme", "tool", &srv.base,
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(outcome,AddToListOutcome::Failed(msg) if msg.contains("401")));
+        assert_eq!(auth_rx.try_recv().is_ok(), token == "current");
+    }
+    assert_eq!(srv.hits(), 2);
+}

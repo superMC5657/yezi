@@ -61,8 +61,7 @@ async fn check_following_with_base(
     api_base: Option<&str>,
 ) -> Result<bool, String> {
     let url = following_api_url_with_base(username, api_base)?;
-    let resp =
-        super::authed_req(reqwest::Method::GET, &url, token, None, "查询关注状态失败").await?;
+    let resp = super::authed_req(reqwest::Method::GET, &url, token, "查询关注状态失败").await?;
     match resp.status().as_u16() {
         204 => Ok(true),
         404 => Ok(false),
@@ -123,7 +122,7 @@ async fn mutate_follow_with_base(
     forbidden_msg: &str,
 ) -> Result<(), String> {
     let url = following_api_url_with_base(username, api_base)?;
-    let resp = super::authed_req(method, &url, token, None, action_label).await?;
+    let resp = super::authed_req(method, &url, token, action_label).await?;
     if resp.status().is_success() {
         return Ok(());
     }
@@ -136,10 +135,6 @@ async fn mutate_follow_with_base(
         forbidden_msg,
     )?;
     Err(format!("{}，HTTP 状态码: {}", action_label, resp.status()))
-}
-
-fn graphql_url(api_base: Option<&str>) -> String {
-    format!("{}/graphql", resolve_api_base(api_base))
 }
 
 /// 从 GitHub GraphQL `INSUFFICIENT_SCOPES` 错误文本中提取缺失 scope，避免误报成固定 scope。
@@ -177,32 +172,25 @@ async fn post_follow_graphql(
     op_tag: &str,
     org: &str,
 ) -> Result<serde_json::Value, String> {
-    let url = graphql_url(api_base);
-    let resp = super::authed_req(
-        reqwest::Method::POST,
-        &url,
+    use crate::github::graphql::{post_payload, GqlError, GraphqlClient};
+    let ctx = GraphqlClient {
+        client: &crate::shared_http_client(),
+        api_base: resolve_api_base(api_base),
         token,
-        Some(payload),
-        action_label,
-    )
-    .await?;
-    let code = resp.status().as_u16();
-    if !resp.status().is_success() {
-        let op_ctx = format!("{} org={}", op_tag, org);
-        super::map_auth_status(
-            code,
-            &op_ctx,
-            "GitHub 授权已失效 (401)，请重新登录",
-            &format!(
-                "{} (403)：令牌缺少 read:org 或 user 权限，或 API 限额已耗尽",
-                action_label
-            ),
-        )?;
-        return Err(format!("{}，HTTP 状态码: {}", action_label, code));
-    }
-    let val: serde_json::Value = resp
-        .json()
-        .map_err(|e| format!("{}响应解析失败: {}", action_label, e))?;
+    };
+    let (val, _) = match post_payload(ctx, &payload, op_tag).await {
+        Ok(response) => response,
+        Err(GqlError::Forbidden(_)) => {
+            let mut ev = crate::z_log::WideEvent::new("oauth", "forbidden");
+            ev.field("status", 403)
+                .dev("ctx", format!("{op_tag} org={org}"));
+            ev.warn();
+            return Err(format!(
+                "{action_label} (403)：令牌缺少 read:org 或 user 权限，或 API 限额已耗尽"
+            ));
+        }
+        Err(err) => return Err(err.into_message()),
+    };
     if let Some(errs) = val.get("errors").and_then(|e| e.as_array()) {
         if let Some(first) = errs.first() {
             let err_type = first.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -233,7 +221,7 @@ async fn check_org_following_with_base(
             "variables": { "login": clean }
         }),
         "查询组织关注状态",
-        "op=check_org_following",
+        "check_org_following",
         clean,
     )
     .await?;
@@ -255,11 +243,7 @@ async fn mutate_org_follow_with_base(
     } else {
         "取消关注组织"
     };
-    let op_tag = if follow {
-        "op=follow_org"
-    } else {
-        "op=unfollow_org"
-    };
+    let op_tag = if follow { "follow_org" } else { "unfollow_org" };
 
     let lookup = post_follow_graphql(
         token,
@@ -470,6 +454,38 @@ mod follow_tests {
             }
         });
         (format!("http://{}", addr), seen)
+    }
+
+    #[tokio::test]
+    async fn org_graphql_keeps_rest_quota_and_stops_mutation_on_rate_limit() {
+        use crate::test_support::{serve_concurrent, Reply};
+        let (quota_tx, mut quota_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (auth_tx, _auth_rx) = tokio::sync::mpsc::unbounded_channel();
+        let signals = crate::RuntimeSignals::with_channels(
+            std::sync::Arc::new(crate::events::EventHub::default()),
+            quota_tx,
+            auth_tx,
+        );
+        signals.replace_oauth_session(Some("tok"));
+        let srv = serve_concurrent(|_| async {
+            Reply::ok(r#"{"message":"secondary rate limit","data":{"organization":{"id":"org"}}}"#)
+                .header("X-RateLimit-Limit", "5000")
+                .header("X-RateLimit-Remaining", "42")
+                .header("X-RateLimit-Reset", "1999999999")
+        })
+        .await;
+        let err = signals
+            .scope(mutate_org_follow_with_base(
+                "tok",
+                "acme",
+                true,
+                Some(&srv.base),
+            ))
+            .await
+            .unwrap_err();
+        assert!(err.contains("限流"));
+        assert!(quota_rx.try_recv().is_err());
+        assert_eq!(srv.hits(), 1);
     }
 
     #[tokio::test]

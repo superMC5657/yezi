@@ -114,7 +114,6 @@ pub async fn check_starred(token: &str, owner: &str, repo: &str) -> Result<bool,
         reqwest::Method::GET,
         &starred_api_url(owner, repo),
         token,
-        None,
         "查询 Star 状态失败",
     )
     .await?;
@@ -142,7 +141,6 @@ pub async fn star_repo(token: &str, owner: &str, repo: &str) -> Result<StarRepoO
         reqwest::Method::PUT,
         &starred_api_url(owner, repo),
         token,
-        None,
         "Star 失败",
     )
     .await?;
@@ -217,26 +215,22 @@ fn parse_page_info(page_info: Option<&serde_json::Value>) -> Result<Option<Strin
 
 /// 发送单次 GraphQL 请求并解析响应 JSON；非 2xx 与 `INSUFFICIENT_SCOPES` 归一为 `AddToListOutcome`。
 async fn post_star_list_graphql(
-    client: &reqwest::Client,
-    gql_url: &str,
-    headers: &reqwest::header::HeaderMap,
+    ctx: crate::github::graphql::GraphqlClient<'_>,
     payload: &serde_json::Value,
     op_label: &str,
 ) -> Result<Result<serde_json::Value, AddToListOutcome>, String> {
-    let req = client.post(gql_url).headers(headers.clone()).json(payload);
-    let resp = super::send_api(req)
-        .await
-        .map_err(|e| format!("{}: {}", op_label, e))?;
-    if !resp.status().is_success() {
-        return Ok(Err(AddToListOutcome::Failed(format!(
-            "{} HTTP 状态码: {}",
-            op_label,
-            resp.status()
-        ))));
-    }
-    let val: serde_json::Value = resp
-        .json()
-        .map_err(|e| format!("解析{}响应失败: {}", op_label, e))?;
+    let val = match crate::github::graphql::post_payload(ctx, payload, "star-list").await {
+        Ok((body, _)) => body,
+        Err(crate::github::graphql::GqlError::Other(reason)) => {
+            return Err(format!("{op_label}: {reason}"))
+        }
+        Err(err) => {
+            return Ok(Err(AddToListOutcome::Failed(format!(
+                "{op_label}: {}",
+                err.into_message()
+            ))))
+        }
+    };
     if let Some(errs) = val.get("errors").and_then(|e| e.as_array()) {
         for err in errs {
             if is_insufficient_scopes(err) {
@@ -272,8 +266,11 @@ pub(crate) async fn add_repo_to_star_list_with_base(
 ) -> Result<AddToListOutcome, String> {
     let (owner, repo) = validate_github_repo_parts(owner, repo)?;
     let client = authed_client()?;
-    let headers = auth_headers(token)?;
-    let gql_url = format!("{}/graphql", api_base.trim_end_matches('/'));
+    let ctx = crate::github::graphql::GraphqlClient {
+        client: &client,
+        api_base,
+        token,
+    };
 
     // 1. 完整分页拉取 viewer.lists（首请求同时取目标仓库 node id）
     let first_page_query = r#"
@@ -363,13 +360,10 @@ pub(crate) async fn add_repo_to_star_list_with_base(
             })
         };
 
-        let val =
-            match post_star_list_graphql(&client, &gql_url, &headers, &payload, "GraphQL 列表查询")
-                .await?
-            {
-                Ok(v) => v,
-                Err(outcome) => return Ok(outcome),
-            };
+        let val = match post_star_list_graphql(ctx, &payload, "GraphQL 列表查询").await? {
+            Ok(v) => v,
+            Err(outcome) => return Ok(outcome),
+        };
 
         if val
             .get("errors")
@@ -522,14 +516,7 @@ pub(crate) async fn add_repo_to_star_list_with_base(
                     "after": item_cursor
                 }
             });
-            let val = match post_star_list_graphql(
-                &client,
-                &gql_url,
-                &headers,
-                &payload,
-                "GraphQL 列表项分页查询",
-            )
-            .await?
+            let val = match post_star_list_graphql(ctx, &payload, "GraphQL 列表项分页查询").await?
             {
                 Ok(v) => v,
                 Err(outcome) => return Ok(outcome),
@@ -591,14 +578,7 @@ pub(crate) async fn add_repo_to_star_list_with_base(
                 }
             "#;
             let create_payload = serde_json::json!({ "query": create_mutation });
-            let create_val = match post_star_list_graphql(
-                &client,
-                &gql_url,
-                &headers,
-                &create_payload,
-                "创建列表",
-            )
-            .await?
+            let create_val = match post_star_list_graphql(ctx, &create_payload, "创建列表").await?
             {
                 Ok(v) => v,
                 Err(outcome) => return Ok(outcome),
@@ -636,21 +616,10 @@ pub(crate) async fn add_repo_to_star_list_with_base(
         }
     });
 
-    let req = client.post(&gql_url).headers(headers).json(&add_payload);
-    let add_resp = super::send_api(req)
-        .await
-        .map_err(|e| format!("更新列表项失败: {}", e))?;
-
-    if !add_resp.status().is_success() {
-        return Ok(AddToListOutcome::Failed(format!(
-            "更新列表 HTTP 状态码: {}",
-            add_resp.status()
-        )));
-    }
-
-    let add_val: serde_json::Value = add_resp
-        .json()
-        .map_err(|e| format!("解析更新列表响应失败: {}", e))?;
+    let add_val = match post_star_list_graphql(ctx, &add_payload, "更新列表项").await? {
+        Ok(val) => val,
+        Err(outcome) => return Ok(outcome),
+    };
 
     if let Some(errs) = add_val.get("errors").and_then(|e| e.as_array()) {
         for err in errs {
@@ -682,7 +651,6 @@ pub async fn unstar_repo(token: &str, owner: &str, repo: &str) -> Result<(), Str
         reqwest::Method::DELETE,
         &starred_api_url(owner, repo),
         token,
-        None,
         "取消 Star 失败",
     )
     .await?;

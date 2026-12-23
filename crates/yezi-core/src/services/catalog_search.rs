@@ -1,3 +1,4 @@
+use crate::github::search::RepoCacheWrite;
 use crate::icons::{IconFetchCtx, IconLane, RepoCoord};
 use crate::models::{AppCore, AppSummary};
 use crate::repositories::card_hydrator::{
@@ -109,7 +110,7 @@ async fn direct_github_lookup(
         )
     };
     let from_repo_card = matches!(&local_hit, Some((_, LocalHitSource::RepoCard)));
-    let (item, etag_write, touched_url, is_stale_hit) = match local_hit {
+    let (item, cache_write, touched_url, is_stale_hit) = match local_hit {
         Some((hit, _)) => (hit, None, None, false),
         None => {
             let out = state
@@ -125,12 +126,16 @@ async fn direct_github_lookup(
                 )
                 .await
                 .ok()?;
-            (out.item, out.etag_write, out.touched_url, out.is_stale)
+            (out.item, out.cache_write, out.touched_url, out.is_stale)
         }
     };
-    let payload_private = etag_write
+    let payload_private = cache_write
         .as_ref()
-        .map(|(_, _, text)| text.as_str())
+        .map(|write| match write {
+            RepoCacheWrite::Validated { payload, .. } | RepoCacheWrite::Seed { payload, .. } => {
+                payload.as_str()
+            }
+        })
         .or(cached_payload.as_deref())
         .and_then(crate::github::search::repo_json_is_private);
     let card = if from_repo_card || is_stale_hit {
@@ -147,7 +152,12 @@ async fn direct_github_lookup(
     };
     let hydrated = card_hydrator::write_through(state, vec![row], Some(pre.icons()), |db| {
         let now = crate::now_secs();
-        if let Some((url, etag, text)) = &etag_write {
+        if let Some(RepoCacheWrite::Validated {
+            url,
+            etag,
+            payload: text,
+        }) = &cache_write
+        {
             let _ = db.save_etag(url, etag, text, now);
         }
         if let Some(url) = &touched_url {
@@ -630,9 +640,7 @@ impl EnrichFetchOutcome {
             };
             Some(TrendRepoRevalidation::NotModified { url, etag, payload })
         } else {
-            Some(TrendRepoRevalidation::Fetched {
-                etag_write: out.etag_write,
-            })
+            Some(TrendRepoRevalidation::Fetched(out.cache_write))
         };
         Self {
             item: Some(out.item),
@@ -641,47 +649,45 @@ impl EnrichFetchOutcome {
     }
 }
 
-/// 批量直查趋势仓库详情（并发上限 5，单仓失败回退本地详情或 `None`）。
+/// 批量直查趋势仓库详情，结果与 `jobs` 逐位对齐；单仓失败回退本地详情或 `None`。
+/// 只取仓库元数据快返，图标统一由后台 `fetch_icons_stream(Trend)` 补探一次。
 async fn fetch_enrich_batch(
     catalog: &crate::github::CatalogService,
     token: Option<String>,
     timeout_each: std::time::Duration,
     jobs: Vec<EnrichBatchJob>,
+    api_base: Option<&str>,
 ) -> Vec<EnrichFetchOutcome> {
-    use futures_util::StreamExt;
-    futures_util::stream::iter(jobs.into_iter().map(|job| {
-        let token = token.clone();
-        async move {
-            if job.coord.owner.is_empty() || job.coord.repo.is_empty() {
-                return EnrichFetchOutcome::default();
-            }
+    let (requests, contexts): (Vec<_>, Vec<_>) = jobs
+        .into_iter()
+        .map(|job| {
             let conditional = job.cached_etag.clone().zip(job.cached_payload.clone());
-            match tokio::time::timeout(
-                timeout_each,
-                catalog.fetch_online_repo_with_etag_outcome(
-                    &job.coord.owner,
-                    &job.coord.repo,
-                    token.as_deref(),
-                    job.pre,
-                    job.cached_etag,
-                    job.cached_payload,
-                    // 首包只取仓库元数据快返；图标统一由后台 `fetch_icons_stream(Trend)` 补探一次。
-                    false,
-                ),
-            )
-            .await
-            {
-                Ok(Ok(out)) => EnrichFetchOutcome::from_repo_response(out, conditional),
-                Ok(Err(_)) | Err(_) => EnrichFetchOutcome {
-                    item: job.fallback_detail,
-                    revalidation: None,
-                },
+            let request = crate::github::repo_batch::RepoFetchRequest {
+                owner: job.coord.owner,
+                repo: job.coord.repo,
+                pre_confirmed: job.pre,
+                cached_etag: job.cached_etag,
+                cached_payload: job.cached_payload,
+            };
+            (request, (conditional, job.fallback_detail))
+        })
+        .unzip();
+    catalog
+        .fetch_online_repos(token.as_deref(), timeout_each, requests, api_base)
+        .await
+        .into_iter()
+        .zip(contexts)
+        .map(|(result, (conditional, fallback_detail))| match result {
+            Ok(out) => EnrichFetchOutcome::from_repo_response(out, conditional),
+            Err(crate::github::repo_batch::RepoFetchError::NotFound) => {
+                EnrichFetchOutcome::default()
             }
-        }
-    }))
-    .buffered(5)
-    .collect()
-    .await
+            Err(_) => EnrichFetchOutcome {
+                item: fallback_detail,
+                revalidation: None,
+            },
+        })
+        .collect()
 }
 
 fn normalize_trend_board_name(board: Option<&str>) -> String {
@@ -710,7 +716,7 @@ pub async fn enrich_trend_repos(
             repos,
             board,
             force_refresh,
-            |token, jobs| fetch_enrich_batch(&state.catalog, token, timeout_each, jobs),
+            |token, jobs| fetch_enrich_batch(&state.catalog, token, timeout_each, jobs, None),
             |board, gen, coords, token| {
                 crate::icons::spawn_icon_fetch_lane(
                     state,
@@ -948,7 +954,7 @@ mod tests {
                     EnrichFetchOutcome::from_repo_response(
                         RepoEtagFetchOutcome {
                             item: synthetic_summary(name),
-                            etag_write: None,
+                            cache_write: None,
                             touched_url,
                             is_stale: false,
                             is_explicitly_public: repo_payload_is_public(public),
@@ -1044,11 +1050,11 @@ mod tests {
                         EnrichFetchOutcome::from_repo_response(
                             RepoEtagFetchOutcome {
                                 item: synthetic_summary(repo),
-                                etag_write: Some((
-                                    crate::github::github_repo_endpoint("acme", repo),
-                                    "etag".into(),
-                                    payload.into(),
-                                )),
+                                cache_write: Some(RepoCacheWrite::Validated {
+                                    url: crate::github::github_repo_endpoint("acme", repo),
+                                    etag: "etag".into(),
+                                    payload: payload.into(),
+                                }),
                                 touched_url: None,
                                 is_stale: false,
                                 is_explicitly_public: repo_payload_is_public(payload),
@@ -1111,7 +1117,7 @@ mod tests {
                 std::future::ready(vec![EnrichFetchOutcome::from_repo_response(
                     RepoEtagFetchOutcome {
                         item: summary,
-                        etag_write: None,
+                        cache_write: None,
                         touched_url: Some(url.clone()),
                         is_stale: false,
                         is_explicitly_public: true,
@@ -1176,7 +1182,7 @@ mod tests {
                     std::future::ready(vec![EnrichFetchOutcome::from_repo_response(
                         RepoEtagFetchOutcome {
                             item: synthetic_summary("public"),
-                            etag_write: None,
+                            cache_write: None,
                             touched_url: None,
                             is_stale: false,
                             is_explicitly_public: true,
@@ -1196,6 +1202,122 @@ mod tests {
             .unwrap();
             assert!(rows[0].is_some());
         }
+    }
+
+    /// 任意仓库都存在的 GitHub mock：GraphQL 按别名回节点，REST 回 200 + ETag。
+    async fn github_mock() -> crate::test_support::TestServer {
+        use crate::test_support::{serve_concurrent, Reply};
+        use serde_json::{json, Value};
+        serve_concurrent(|raw| async move {
+            if !raw.starts_with("POST /graphql ") {
+                let body = json!({"name": "tool", "description": "Rest", "stargazers_count": 1,
+                    "forks_count": 0, "private": false, "visibility": "public"});
+                return Reply::ok(body.to_string()).header("ETag", "\"rest\"");
+            }
+            let sent: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+            let count = sent["variables"].as_object().unwrap().len() / 2;
+            let data: serde_json::Map<String, Value> = (0..count)
+                .map(|i| {
+                    let node = json!({"name": sent["variables"][format!("n{i}")],
+                        "description": "Batch", "stargazerCount": 7, "forkCount": 1,
+                        "homepageUrl": null, "isPrivate": false, "visibility": "PUBLIC",
+                        "defaultBranchRef": {"name": "main"}, "licenseInfo": null,
+                        "repositoryTopics": {"nodes": []}});
+                    (format!("r{i}"), node)
+                })
+                .collect();
+            Reply::ok(json!({ "data": data }).to_string())
+        })
+        .await
+    }
+
+    /// 经真实批量拉取跑一次 enrich，返回卡片与进入补图通道的 id。
+    async fn enrich_against(
+        state: &AppState,
+        srv: &crate::test_support::TestServer,
+        repos: &[&str],
+        force: bool,
+    ) -> (Vec<Option<TrendEnrichedCard>>, Vec<String>) {
+        let icons = std::cell::RefCell::new(Vec::new());
+        let budget = std::time::Duration::from_secs(5);
+        let rows = state
+            .scope(enrich_trend_repos_inner(
+                state,
+                trend_requests(repos),
+                None,
+                force,
+                |token, jobs| {
+                    fetch_enrich_batch(&state.catalog, token, budget, jobs, Some(&srv.base))
+                },
+                |_, _, coords, _| icons.borrow_mut().extend(coords.into_iter().map(|c| c.id)),
+            ))
+            .await
+            .unwrap();
+        (rows, icons.into_inner())
+    }
+
+    fn mock_state(token: Option<&str>) -> (tempfile::TempDir, AppState) {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::test_with_dir(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+            temp.path().into(),
+        );
+        *state.github_token.lock().unwrap() = token.map(str::to_string);
+        (temp, state)
+    }
+
+    #[tokio::test]
+    async fn trend_enrich_full_cold_board_costs_one_request_logged_in_and_forty_anonymous() {
+        let names: Vec<String> = (0..40).map(|i| format!("repo-{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        for (token, expected) in [(Some("synthetic-batch"), 1), (None, 40)] {
+            let srv = github_mock().await;
+            let (_temp, state) = mock_state(token);
+            let (rows, icons) = enrich_against(&state, &srv, &names, false).await;
+            assert_eq!(srv.hits(), expected);
+            let ids: Vec<_> = rows
+                .iter()
+                .flatten()
+                .map(|r| &r.summary.core.repo)
+                .collect();
+            assert_eq!(ids, names);
+            assert_eq!(icons.len(), 40);
+        }
+    }
+
+    #[tokio::test]
+    async fn trend_enrich_graphql_seeds_payloads_without_replacing_a_stored_etag() {
+        let srv = github_mock().await;
+        let (_temp, state) = mock_state(Some("synthetic-batch"));
+        let tagged = crate::github::github_repo_endpoint("acme", "tagged");
+        let cold = crate::github::github_repo_endpoint("acme", "cold");
+        let old = r#"{"private":false,"visibility":"public","description":"Old"}"#;
+        state
+            .db()
+            .unwrap()
+            .save_etag(&tagged, "E1", old, 1)
+            .unwrap();
+        let (rows, _) = enrich_against(&state, &srv, &["cold", "tagged"], true).await;
+        assert!(rows
+            .iter()
+            .flatten()
+            .all(|r| r.updated_at > 1 && r.summary.core.description == "Batch"));
+        assert_eq!((rows.iter().flatten().count(), srv.hits()), (2, 1));
+        {
+            let db = state.db().unwrap();
+            assert_eq!(
+                db.get_etag_and_payload(&tagged).unwrap(),
+                Some(("E1".into(), old.into()))
+            );
+            let (etag, payload) = db.get_etag_and_payload(&cold).unwrap().unwrap();
+            assert!(etag.is_empty() && payload.contains("Batch"));
+        }
+
+        // 12 小时内再次进入榜单零请求，且仍会为缺图标的仓库补图。
+        let (rows, icons) = enrich_against(&state, &srv, &["cold"], false).await;
+        assert!(rows[0].is_some());
+        assert_eq!((srv.hits(), icons), (1, vec!["acme/cold".to_string()]));
     }
 
     #[test]
