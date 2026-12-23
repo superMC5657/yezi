@@ -57,6 +57,22 @@ mod backfill_tests {
     }
 
     #[tokio::test]
+    async fn starred_response_from_retired_account_cannot_seed_caches() {
+        use crate::CatalogHost;
+        let state = crate::TestCatalogHost::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        let auth = crate::RequestCredential::github(&state).unwrap();
+        state.signals().replace_oauth_session(Some("new-account"));
+        let result = cards_from_repo_payloads_offloaded(&state, &auth, vec![], true, |_| {
+            panic!("stale payload write")
+        })
+        .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
     async fn starred_write_through_reuses_preload_and_confirmed_icon_reads_only_cycles() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("starred.sqlite");
@@ -78,7 +94,8 @@ mod backfill_tests {
         .unwrap();
         let coord = items[0].coord.clone();
         traced_statements();
-        let cards = cards_from_repo_payloads_offloaded(&state, items, true, |db| {
+        let auth = crate::RequestCredential::github(&state).unwrap();
+        let cards = cards_from_repo_payloads_offloaded(&state, &auth, items, true, |db| {
             db.save_etag(
                 &crate::github::github_latest_release_endpoint("acme", "tool"),
                 "release-tag",
@@ -87,7 +104,8 @@ mod backfill_tests {
             )
             .unwrap();
         })
-        .await;
+        .await
+        .unwrap();
         let statements = traced_statements();
         assert_eq!(cards.rows.len(), 1);
         assert_eq!(cards.rows[0].core.latest_version, "v7.3");

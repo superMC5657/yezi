@@ -356,7 +356,7 @@ export function useSearchState({
         // 以后端回声为唯一真源。
         if (pageRes.sid) settlePageEcho(currentSearchIdRef, pageRes.sid);
         setOnlineSearchPerformed(true);
-        if (onlineResults && onlineResults.length > 0) {
+        if (onlineResults && (onlineResults.length > 0 || pageRes.has_more)) {
           // 仅同词缓存命中时与当轮缓存行粘性合并，绝不混入旧词残留行。
           const prevForSameQuery = hadCacheHit ? (onlineAppsRef.current ?? []) : [];
           const deduped = assembleOnlineRowsWithIcons(prevForSameQuery, onlineResults);
@@ -369,13 +369,12 @@ export function useSearchState({
           isOnlineResultSetRef.current = true;
           onlinePageRef.current = 1;
           onlineQueryRef.current = q;
-          // 满页即视为还有下一页（后端仍回数组，无 has_more 字段）；单条直查只回 1 条，天然到底。
-          const hasMore = onlineResults.length >= perPage;
+          const hasMore = pageRes.has_more ?? onlineResults.length >= perPage;
           setOnlineHasMore(hasMore);
           onlineHasMoreRef.current = hasMore;
           // 搜索列表缓存 L1 + L2（只存有序 id；卡片在共享富卡池与 `repo_card_cache`）；
           // 联网失败回退的旧载荷不入缓存，下次仍联网重试。
-          if (!pageRes.is_stale) {
+          if (!pageRes.is_stale && deduped.length > 0) {
             persistOnlinePage(q, 1, perPage, deduped, hasMore, hasPrivate);
           }
         } else {
@@ -471,7 +470,7 @@ export function useSearchState({
       if (!settleMoreEcho(currentSearchIdRef, seq, searchSeqRef.current, moreRes.sid || '')) return;
       const morePrivate = recordPageSignals(moreRes);
       const more = moreRes.rows;
-      if (more && more.length > 0) {
+      if (more && (more.length > 0 || moreRes.has_more)) {
         // 按 id 去重后与缓冲图标粘性合并追加到在线段
         const assembledMore = assembleOnlineRowsWithIcons(onlineAppsRef.current ?? [], more);
         setOnlineApps((prev) => {
@@ -487,12 +486,12 @@ export function useSearchState({
         });
         recordSharedRepoPlatforms(assembledMore);
         lazyBackfillPlatforms(assembledMore, seq, false);
-        const hasMore = more.length >= perPage;
+        const hasMore = moreRes.has_more ?? more.length >= perPage;
         onlinePageRef.current = nextPage;
         setOnlineHasMore(hasMore);
         onlineHasMoreRef.current = hasMore;
         // 搜索列表缓存 L1 + L2（与首屏同口径）；联网失败回退的旧载荷不入缓存。
-        if (!moreRes.is_stale) {
+        if (!moreRes.is_stale && assembledMore.length > 0) {
           persistOnlinePage(q, nextPage, perPage, assembledMore, hasMore, morePrivate);
         }
       } else {

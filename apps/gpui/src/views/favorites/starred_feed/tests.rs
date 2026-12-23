@@ -222,3 +222,34 @@ fn starred_feed_footer_count_uses_filtered_rows_length() {
     assert_eq!(starred_footer_count(&rows), 2);
     assert_eq!(starred_footer_count(&[]), 0);
 }
+
+#[test]
+fn stale_starred_network_page_preserves_memory_and_sync_status() {
+    let mut session = crate::stores::StarredSessionStore::new();
+    let key = "acme";
+    session.write_page(
+        key,
+        1,
+        &[star_app("acme/current", vec!["windows"])],
+        true,
+        100,
+    );
+    let mut result = yezi_core::models::StarredPageResult {
+        rows: vec![star_app("acme/other", vec![])],
+        has_more: false,
+        is_stale: Some(true),
+        private_ids: vec![],
+        confirmed_other_ids: vec![],
+    };
+    session.record_network_page(key, 1, &result, 200);
+    let (rows, more, _) = session.read_page(key, 1, 210).unwrap();
+    assert_eq!(rows[0].core.id, "acme/current");
+    assert!(more && !session.is_network_synced(key));
+    result.is_stale = None;
+    session.record_network_page(key, 1, &result, 300);
+    assert!(session.is_network_synced(key));
+    assert_eq!(
+        session.read_page(key, 1, 310).unwrap().0[0].core.id,
+        "acme/other"
+    );
+}

@@ -210,7 +210,7 @@ fn starred_error_message(
 }
 
 impl CatalogService {
-    /// 拉取一页 Star 列表（支持 ETag 条件请求与 `Link` 分页），错误附带可恢复标记以决定是否回退本地缓存。
+    /// 拉取一页 Star 列表（登录用 GraphQL 游标、匿名用 REST Link），错误附带可恢复标记。
     #[allow(clippy::too_many_arguments)]
     pub async fn fetch_starred_page_diag(
         &self,
@@ -228,6 +228,46 @@ impl CatalogService {
         let target_url =
             starred_url_for_token(username, token, page, per_page).map_err(|e| (e, false))?;
         let cached = usable_payload(cached_payload);
+        if let Some(token) = token.filter(|s| !s.trim().is_empty()) {
+            use super::graphql::GqlError;
+            let result = self
+                .list_page(
+                    super::list_page::List::Starred(username),
+                    token,
+                    page.max(1),
+                    per_page.clamp(1, STARRED_PAGE_MAX),
+                    api_base,
+                )
+                .await;
+            let (page, is_stale) = match result {
+                Ok(list) => (
+                    StarredPage {
+                        repos: parse_starred_value_items(list.rows),
+                        has_more: list.has_more,
+                    },
+                    list.stale.then_some(true),
+                ),
+                Err(err) => {
+                    let recoverable = !matches!(
+                        err,
+                        GqlError::Unauthorized | GqlError::HttpStatus(404) | GqlError::Forbidden(_)
+                    );
+                    let Some(body) = cached.filter(|_| recoverable) else {
+                        return Err((err.into_message(), recoverable));
+                    };
+                    (
+                        page_from_cached(body, false, per_page).map_err(|e| (e, false))?,
+                        Some(true),
+                    )
+                }
+            };
+            return Ok(StarredFetchOutcome {
+                page,
+                etag_write: None,
+                touched_url: None,
+                is_stale,
+            });
+        }
         let mut send_etag = cached.and(cached_etag);
         loop {
             let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);

@@ -284,6 +284,12 @@ pub fn parse_github_search_json(text: &str) -> Result<Vec<TrendRepoItem>, String
         return Ok(Vec::new());
     };
 
+    Ok(github_search_rows(items.iter()))
+}
+
+pub(super) fn github_search_rows<'a>(
+    items: impl IntoIterator<Item = &'a serde_json::Value>,
+) -> Vec<TrendRepoItem> {
     let mut out = Vec::new();
     for item in items {
         if item.get("private").and_then(|v| v.as_bool()) == Some(true)
@@ -321,7 +327,7 @@ pub fn parse_github_search_json(text: &str) -> Result<Vec<TrendRepoItem>, String
             url: Some(url),
         });
     }
-    Ok(out)
+    out
 }
 
 /// 按 `stars_gained` 降序（`None` 沉底，tie 按 `id` 升序）。

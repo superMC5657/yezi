@@ -22,7 +22,7 @@ pub const REPO_CONCURRENCY: usize = 5;
 /// 单组失败也只影响本组。
 const REPO_GRAPHQL_BATCH: usize = 10;
 
-const REPO_FIELDS: &str = "\
+pub(super) const REPO_FIELDS: &str = "\
     name description stargazerCount forkCount homepageUrl isPrivate visibility \
     defaultBranchRef { name } licenseInfo { key spdxId } \
     repositoryTopics(first: 20) { nodes { topic { name } } }";
@@ -179,8 +179,8 @@ struct RepoReleaseNode {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RepoNode {
-    name: String,
+pub(super) struct RepoMetadata {
+    pub(super) name: String,
     description: Option<String>,
     stargazer_count: u64,
     fork_count: u64,
@@ -190,13 +190,26 @@ struct RepoNode {
     default_branch_ref: Option<NameNode>,
     license_info: Option<LicenseNode>,
     repository_topics: TopicConnection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RepoNode {
+    #[serde(flatten)]
+    metadata: RepoMetadata,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     latest_release: LatestRelease,
 }
 
 impl RepoNode {
-    /// 转为 `/repos/{owner}/{repo}` 载荷的字段名与取值口径（`visibility` 小写、topics 按字母序）。
     fn into_rest_payload(self) -> (String, LatestRelease) {
+        (self.metadata.into_value().to_string(), self.latest_release)
+    }
+}
+
+impl RepoMetadata {
+    /// 转为 `/repos/{owner}/{repo}` 载荷的字段名与取值口径（`visibility` 小写、topics 按字母序）。
+    pub(super) fn into_value(self) -> Value {
         let mut topics: Vec<String> = self
             .repository_topics
             .nodes
@@ -204,7 +217,7 @@ impl RepoNode {
             .map(|node| node.topic.name)
             .collect();
         topics.sort_unstable();
-        let payload = json!({
+        json!({
             "name": self.name,
             "description": self.description,
             "stargazers_count": self.stargazer_count,
@@ -218,8 +231,6 @@ impl RepoNode {
                 .map(|license| json!({ "key": license.key, "spdx_id": license.spdx_id })),
             "topics": topics,
         })
-        .to_string();
-        (payload, self.latest_release)
     }
 }
 
@@ -359,6 +370,9 @@ impl CatalogService {
     ) -> Vec<RepoFetchResult> {
         let stop = &BatchStop::default();
         let fetch = |(idx, request): (usize, RepoFetchRequest)| async move {
+            let Ok(_permit) = self.context.repo_slots.acquire().await else {
+                return (idx, Err(RepoFetchError::Unavailable));
+            };
             if stop.stopped() {
                 let stale = Self::stale_repo_outcome(
                     &crate::shared_http_client(),
@@ -372,9 +386,6 @@ impl CatalogService {
                 .await;
                 return (idx, stale.map_err(|_| RepoFetchError::Unavailable));
             }
-            let Ok(_permit) = self.context.repo_slots.acquire().await else {
-                return (idx, Err(RepoFetchError::Unavailable));
-            };
             let result = tokio::time::timeout(
                 timeout_each,
                 self.fetch_online_repo_with_etag_outcome_at(

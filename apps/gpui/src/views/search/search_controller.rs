@@ -314,6 +314,19 @@ struct OnlineRequest {
     force_refresh: bool,
 }
 
+/// 本地过滤可能隐藏整页，续页依据来自服务端。
+pub(super) fn show_first_online_page(
+    store: &mut AppStore,
+    page: yezi_core::services::OnlineSearchResult,
+    cx: &mut Context<AppStore>,
+) -> Vec<AppSummary> {
+    let assembled = assemble_and_hydrate(store, page.rows);
+    store.set_online_apps(assembled.clone(), cx);
+    store.search.online_page = 1;
+    store.search.online_has_more = page.has_more;
+    assembled
+}
+
 /// 调 `search_apps_online` 拉取首屏，结果整体替换（SWR 预绘的行被重新校验结果覆盖）。
 fn spawn_online_first_page(
     req: OnlineRequest,
@@ -357,15 +370,12 @@ fn spawn_online_first_page(
                     }
                     apply_page_side_effects(store, &res.private_ids, &res.confirmed_other_ids, cx);
                     let has_private = !res.private_ids.is_empty();
-                    let row_count = res.rows.len();
-                    let has_more = row_count >= DEFAULT_ONLINE_PER_PAGE as usize;
-                    let assembled = assemble_and_hydrate(store, res.rows);
-                    store.set_online_apps(assembled.clone(), cx);
-                    store.search.online_page = 1;
-                    store.search.online_has_more = has_more && !assembled.is_empty();
+                    let has_more = res.has_more;
+                    let stale = res.is_stale;
+                    let assembled = show_first_online_page(store, res, cx);
                     if !assembled.is_empty() {
                         store.lazy_backfill_platforms(&assembled, req.force_refresh, cx);
-                        if !res.is_stale {
+                        if !stale {
                             persist_search_page_to_stores(
                                 store,
                                 Some(&core),
@@ -518,7 +528,7 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                         &page_res.confirmed_other_ids,
                         cx,
                     );
-                    let has_more = page_res.rows.len() >= DEFAULT_ONLINE_PER_PAGE as usize;
+                    let has_more = page_res.has_more;
                     Some((
                         page_res.rows,
                         has_more,
@@ -575,7 +585,12 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                         );
                     }
                 }
-                Some(_) => store.search.online_has_more = false,
+                Some((_, has_more, _, _)) => {
+                    if has_more {
+                        store.search.online_page = next_page;
+                    }
+                    store.search.online_has_more = has_more;
+                }
                 None => {}
             }
             cx.notify();

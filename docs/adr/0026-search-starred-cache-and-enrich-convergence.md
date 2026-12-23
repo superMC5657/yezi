@@ -13,13 +13,18 @@
 
 ## 2. 决策
 
-### 2.1 HTTP 条件请求覆盖搜索与 Star 列表
+### 2.1 搜索与 Star 列表分页
 
-- 关键词搜索（`/search/repositories`）、GitHub 单仓直查（`/repos/{o}/{r}`）与 Star 列表（`/user/starred`、`/users/{u}/starred`）均走 `github::http` 的 ETag 通道，键为规范端点 URL，存 `api_etag_cache`（上限 `API_ETAG_CACHE_MAX_ROWS = 3000`，按 `last_checked_at` LRU）。命令侧短锁预读 ETag 与旧载荷、`await` 期间零 DB、返回后单锁落库（`200` 写入、`304` touch），D7 有限重试与代理重探随通道继承。
+- 登录后关键词搜索与本人、指定用户的 Star 列表分别用 GraphQL 的 `search`、`viewer.starredRepositories`、`user.starredRepositories` 按页批量取仓库元数据。续页按会话、查询和页大小复用游标；缺游标时仅查询前序页的分页信息。游标只存在于当前实例，登出清空。请求与平台回填共用 5 个并发许可。
+
+- GraphQL 的 `hasNextPage` 作为 `has_more` 传给两个客户端。隐藏仓库或忽略单个异常节点后，即使可见行不足一页，也按此字段续页。匿名搜索按过滤前的返回条数判断，单仓直查没有下一页。
+- 登录态暂时失败时，优先使用当前会话最近成功的同查询、同页大小、同页码的 GraphQL 结果。实例内最多保留 64 页，更新某页时丢弃后续旧页，登出清空。没有匹配页时才使用可用的 REST 旧载荷。Star 重同步失败时保留当前列表，旧载荷不写为新鲜分页。
+
+- 匿名关键词搜索（`/search/repositories`）、GitHub 单仓直查（`/repos/{o}/{r}`）与匿名 Star 列表（`/users/{u}/starred`）走 `github::http` 的 ETag 通道，键为规范端点 URL，存 `api_etag_cache`（上限 `API_ETAG_CACHE_MAX_ROWS = 3000`，按 `last_checked_at` LRU）。命令侧短锁预读 ETag 与旧载荷、`await` 期间零 DB、返回后单锁落库（`200` 写入、`304` touch），D7 有限重试与代理重探随通道继承。
 - 只有旧载荷可解析时才发 `If-None-Match`；`304` 由旧载荷零配额组装。传输错误、限流（403/429）或 5xx 且有旧载荷时回退旧载荷：搜索标 `is_stale`，Star 列表返回 `StarredPageResult.is_stale = true`；404 不回退，401 经 `check_auth_expired` 通知。
 - Star 列表 `304` 可能省略 `Link` 头：满页（原始条数 ≥ `per_page`）即视为还有下一页。
-- `list_github_starred` 的 `forceRefresh` 只是手动同步透传位：条件请求本就由 GitHub 实时比对，强刷同样携带 ETag。在线搜索的 `forceRefresh=true` 跳过 ETag 预读与本地富卡快径。
-- 趋势 `new` 榜经 `fetch_trends_text` 请求 `api.github.com` 时附带当前活跃 GitHub Token 并上报限流；`github.com` HTML 与 doforce 永不携带凭据。
+- `list_github_starred` 的 `forceRefresh` 只是手动同步透传位：匿名请求强刷同样携带 ETag，登录后重取第一页及续页游标。在线搜索的 `forceRefresh=true` 跳过 ETag 预读与本地富卡快径。
+- 趋势 `new` 榜登录后按 `is:public` 通过 GraphQL 搜索并复核可见性，匿名走 REST 搜索；`github.com` HTML 与 doforce 永不携带凭据。
 
 ### 2.2 后端组卡收敛
 

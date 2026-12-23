@@ -573,6 +573,37 @@ describe('useSearchState：触底翻页', () => {
     expect(mocks.searchAppsOnline).not.toHaveBeenCalled();
   });
 
+  it('使用服务端分页结论，隐藏行后能续页且完整末页不再请求', async () => {
+    const { rendered } = renderSearch('home');
+    mocks.searchApps.mockResolvedValue([]);
+    mocks.searchAppsOnline
+      .mockResolvedValueOnce({ rows: [makeApp('acme/first')], sid: 'paged', has_more: true })
+      .mockResolvedValueOnce({
+        rows: Array.from({ length: ONLINE_SEARCH_PER_PAGE }, (_, i) => makeApp(`acme/end-${i}`)),
+        sid: 'paged',
+        has_more: false,
+      });
+    await act(async () => { await rendered.result.current.handleSearchSubmit('filtered'); });
+    expect(rendered.result.current.onlineHasMore).toBe(true);
+    await act(async () => { await rendered.result.current.handleOnlineLoadMore(); });
+    expect(rendered.result.current.onlineApps).toHaveLength(ONLINE_SEARCH_PER_PAGE + 1);
+    expect(rendered.result.current.onlineHasMore).toBe(false);
+    expect(mocks.searchAppsOnline).toHaveBeenCalledTimes(2);
+  });
+
+  it('整页均隐藏时保留下一页入口', async () => {
+    const { rendered } = renderSearch('home');
+    mocks.searchApps.mockResolvedValue([]);
+    mocks.searchAppsOnline
+      .mockResolvedValueOnce({ rows: [], sid: 'hidden', has_more: true })
+      .mockResolvedValueOnce({ rows: [makeApp('acme/end')], sid: 'hidden', has_more: false });
+    await act(async () => { await rendered.result.current.handleSearchSubmit('hidden'); });
+    expect(rendered.result.current.onlineHasMore).toBe(true);
+    await act(async () => { await rendered.result.current.handleOnlineLoadMore(); });
+    expect(rendered.result.current.onlineApps.map(row => row.id)).toEqual(['acme/end']);
+    expect(rendered.result.current.onlineHasMore).toBe(false);
+  });
+
   it('下一页按 id 去重追加；未满页收口 hasMore=false', async () => {
     const { rendered } = renderSearch('home');
     mocks.searchApps.mockResolvedValue([]);

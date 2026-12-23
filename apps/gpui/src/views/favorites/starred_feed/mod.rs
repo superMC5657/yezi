@@ -631,21 +631,21 @@ impl StarredFeed {
                 this.loading = false;
                 match res {
                     Ok(page_res) => {
+                        if page_res.is_stale == Some(true) && !this.rows.is_empty() {
+                            cx.notify();
+                            return;
+                        }
                         this.pin_icon_gate(lane_gen, cx);
                         this.app_store.update(cx, |s, cx| {
-                            s.starred_session.mark_network_synced(&target.key);
                             if !page_res.confirmed_other_ids.is_empty() {
                                 s.confirm_platform_other_ids(&page_res.confirmed_other_ids, cx);
                             }
-                            if !page_res.rows.is_empty() {
-                                s.starred_session.write_page(
-                                    &target.key,
-                                    1,
-                                    &page_res.rows,
-                                    page_res.has_more,
-                                    now_epoch_ms(),
-                                );
-                            }
+                            s.starred_session.record_network_page(
+                                &target.key,
+                                1,
+                                &page_res,
+                                now_epoch_ms(),
+                            );
                         });
                         let first_ids: Vec<String> = page_res
                             .rows
@@ -727,15 +727,12 @@ impl StarredFeed {
                             if !page_res.confirmed_other_ids.is_empty() {
                                 s.confirm_platform_other_ids(&page_res.confirmed_other_ids, cx);
                             }
-                            if !page_res.rows.is_empty() {
-                                s.starred_session.write_page(
-                                    &target.key,
-                                    next_page,
-                                    &page_res.rows,
-                                    page_res.has_more,
-                                    now_epoch_ms(),
-                                );
-                            }
+                            s.starred_session.record_network_page(
+                                &target.key,
+                                next_page,
+                                &page_res,
+                                now_epoch_ms(),
+                            );
                         });
                         let new_ids: Vec<String> = page_res
                             .rows

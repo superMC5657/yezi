@@ -425,3 +425,341 @@ async fn rest_rate_limit_stops_queued_anonymous_requests() {
     assert_eq!(out.len(), 30);
     assert!(srv.hits() <= REPO_CONCURRENCY);
 }
+
+#[tokio::test]
+async fn logged_in_lists_use_scoped_cursors_and_preserve_private_metadata() {
+    let srv = serve_concurrent(|raw| async move {
+        if !is_graphql(&raw) {
+            return Reply::status("400 Bad Request");
+        }
+        let body: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let q = body["query"].as_str().unwrap();
+        let vars = &body["variables"];
+        assert!(q.contains("owner") && q.contains("repositoryTopics"));
+        assert!(!q.contains("alice") && !q.contains("editor"));
+        let search = q.contains("search(");
+        let second = vars["after"].is_string();
+        let cursor = if search { "search-next" } else { "star-next" };
+        if second {
+            assert_eq!(vars["after"], cursor);
+        }
+        if search {
+            assert_eq!(vars["query"], "editor in:name,description sort:stars-desc");
+        } else {
+            assert!(q.contains("starredRepositories("));
+            if !q.contains("viewer") {
+                assert_eq!(vars["login"], "alice");
+            }
+        }
+        let mut item = node(if second { "second" } else { "first" });
+        item["owner"] = json!({"login":"acme"});
+        item["isPrivate"] = json!(true);
+        item["visibility"] = json!("PRIVATE");
+        let connection =
+            json!({"nodes":[item],"pageInfo":{"hasNextPage":!second,"endCursor":cursor}});
+        let data = if search {
+            json!({"search":connection})
+        } else if q.contains("viewer") {
+            json!({"viewer":{"starredRepositories":connection}})
+        } else {
+            json!({"user":{"starredRepositories":connection}})
+        };
+        Reply::ok(json!({"data":data}).to_string())
+    })
+    .await;
+    let svc = CatalogService::new_empty();
+    for page in [1, 2] {
+        let result = svc
+            .search_github_online(
+                "editor",
+                Some(TOKEN),
+                Some(page),
+                Some(1),
+                None,
+                None,
+                Some(&srv.base),
+                false,
+            )
+            .await
+            .unwrap();
+        let id = if page == 1 {
+            "acme/first"
+        } else {
+            "acme/second"
+        };
+        assert_eq!(result.private_ids, [id]);
+        assert_eq!(result.has_more, page == 1);
+        assert_eq!(result.summaries[0].core.id, id);
+        for user in [None, Some("alice")] {
+            let result = svc
+                .fetch_starred_page(user, Some(TOKEN), page, 1, None, None, Some(&srv.base))
+                .await
+                .unwrap();
+            assert_eq!(result.page.repos[0].coord.id, id);
+            assert!(result.page.repos[0].is_private);
+            assert_eq!(result.page.has_more, page == 1);
+        }
+    }
+    assert_eq!(traffic(&srv), (6, vec![]));
+}
+
+#[tokio::test]
+async fn signed_in_list_failure_only_uses_stale_payloads() {
+    let srv = mock(|| Reply::status("502 Bad Gateway")).await;
+    let svc = CatalogService::new_empty();
+    let search = svc
+        .search_github_online(
+            "editor",
+            Some(TOKEN),
+            None,
+            None,
+            None,
+            Some(r#"{"items":[]}"#),
+            Some(&srv.base),
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(search.is_stale);
+    let starred = svc
+        .fetch_starred_page(None, Some(TOKEN), 1, 20, None, Some("[]"), Some(&srv.base))
+        .await
+        .unwrap();
+    assert_eq!(starred.is_stale, Some(true));
+    assert_eq!(traffic(&srv), (2, vec![]));
+}
+
+#[tokio::test]
+async fn list_cursor_never_crosses_credentials_and_cold_resume_skips_nodes() {
+    let srv = serve_concurrent(|raw| async move {
+        let sent: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let v = &sent["variables"];
+        let has_rows = v["rows"] == true;
+        let first = v["after"].is_null();
+        let mut data = json!({"pageInfo":{"hasNextPage":first,"endCursor":"next"}});
+        if has_rows {
+            data["nodes"] = json!([]);
+        }
+        Reply::ok(json!({"data":{"search":data}}).to_string())
+    })
+    .await;
+    let catalog = CatalogService::new_empty();
+    for (page, token) in [(1, "fixture-a"), (2, "fixture-b")] {
+        catalog
+            .search_github_online(
+                "query",
+                Some(token),
+                Some(page),
+                Some(20),
+                None,
+                None,
+                Some(&srv.base),
+                false,
+            )
+            .await
+            .unwrap();
+    }
+    let vars: Vec<Value> = srv
+        .requests()
+        .iter()
+        .map(|raw| {
+            let body: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+            body["variables"].clone()
+        })
+        .collect();
+    assert_eq!(vars.len(), 3);
+    assert_eq!(vars[1]["rows"], false);
+    assert_eq!(vars[1]["first"], 20);
+    assert_eq!(vars[2]["after"], "next");
+}
+
+#[tokio::test]
+async fn waiting_for_a_shared_slot_observes_a_late_rate_limit() {
+    let srv = serve_concurrent(|_| async { Reply::status("429 Too Many Requests") }).await;
+    let svc = CatalogService::new_empty();
+    let _busy = svc
+        .context
+        .repo_slots
+        .acquire_many((REPO_CONCURRENCY - 1) as u32)
+        .await
+        .unwrap();
+    let rows = svc
+        .fetch_online_repos(
+            None,
+            BUDGET,
+            (0..8).map(|i| cold(&format!("r{i}"))).collect(),
+            Some(&srv.base),
+        )
+        .await;
+    assert_eq!(rows.len(), 8);
+    assert_eq!(srv.hits(), 1);
+}
+
+fn list_node(name: &str) -> Value {
+    let mut item = node(name);
+    item["owner"] = json!({"login":"acme"});
+    item
+}
+
+#[tokio::test]
+async fn partial_starred_nodes_preserve_usable_repositories() {
+    let srv = mock(json_reply(json!({"data":{"viewer":{"starredRepositories":{
+        "nodes":[list_node("first"),null,list_node("last")],
+        "pageInfo":{"hasNextPage":true,"endCursor":"next"}
+    }}},"errors":[{"path":["viewer","starredRepositories","nodes",1],"type":"NOT_FOUND"}]})))
+    .await;
+    let result = CatalogService::new_empty()
+        .fetch_starred_page(None, Some(TOKEN), 1, 3, None, None, Some(&srv.base))
+        .await
+        .unwrap();
+    assert_eq!(
+        result
+            .page
+            .repos
+            .iter()
+            .map(|row| row.coord.id.as_str())
+            .collect::<Vec<_>>(),
+        ["acme/first", "acme/last"]
+    );
+    assert!(result.page.has_more);
+}
+
+#[tokio::test]
+async fn latest_signed_in_page_beats_older_rest_fallback() {
+    let hits = std::sync::atomic::AtomicUsize::new(0);
+    let srv = mock(move || {
+        if hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2 {
+            return Reply::status("502 Bad Gateway");
+        }
+        let page =
+            json!({"nodes":[list_node("fresh")],"pageInfo":{"hasNextPage":false,"endCursor":null}});
+        Reply::ok(json!({"data":{"search":page,"user":{"starredRepositories":page}}}).to_string())
+    })
+    .await;
+    let svc = CatalogService::new_empty();
+    for stale in [false, true] {
+        let result = svc
+            .search_github_online(
+                "editor",
+                Some(TOKEN),
+                Some(1),
+                Some(1),
+                None,
+                Some(r#"{"items":[]}"#),
+                Some(&srv.base),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.is_stale, stale);
+        assert_eq!(result.summaries.len(), 1);
+        let stars = svc
+            .fetch_starred_page(
+                Some("alice"),
+                Some(TOKEN),
+                1,
+                1,
+                None,
+                Some("[]"),
+                Some(&srv.base),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stars.page.repos.len(), 1);
+        assert!(!stars.page.has_more);
+    }
+}
+
+#[tokio::test]
+async fn search_not_found_never_restores_an_old_page() {
+    let srv = mock(json_reply(
+        json!({"errors":[{"type":"NOT_FOUND","path":["search"]}]}),
+    ))
+    .await;
+    let result = CatalogService::new_empty()
+        .search_github_online(
+            "editor",
+            Some(TOKEN),
+            None,
+            None,
+            None,
+            Some(r#"{"items":[]}"#),
+            Some(&srv.base),
+            false,
+        )
+        .await;
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn stale_list_pages_never_cross_accounts_or_logout() {
+    let hits = std::sync::atomic::AtomicUsize::new(0);
+    let srv=mock(move || {
+        if hits.fetch_add(1,std::sync::atomic::Ordering::SeqCst)>0 {return Reply::status("502 Bad Gateway");}
+        Reply::ok(json!({"data":{"viewer":{"starredRepositories":{"nodes":[list_node("first")],"pageInfo":{"hasNextPage":false}}}}}).to_string())
+    }).await;
+    let svc = CatalogService::new_empty();
+    let lookup =
+        |token| svc.fetch_starred_page(None, Some(token), 1, 20, None, None, Some(&srv.base));
+    assert!(lookup(TOKEN).await.is_ok());
+    assert!(lookup("other").await.is_err());
+    assert_eq!(lookup(TOKEN).await.unwrap().is_stale, Some(true));
+    svc.context.list_cursors.clear();
+    assert!(lookup(TOKEN).await.is_err());
+}
+
+#[tokio::test]
+async fn filtered_search_nodes_retain_remote_pagination() {
+    let srv = mock(json_reply(
+        json!({"data":{"search":{"nodes":[null,list_node("valid")],
+        "pageInfo":{"hasNextPage":true,"endCursor":"next"}}}}),
+    ))
+    .await;
+    let page = CatalogService::new_empty()
+        .search_github_online(
+            "editor",
+            Some(TOKEN),
+            Some(1),
+            Some(2),
+            None,
+            None,
+            Some(&srv.base),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.summaries.len(), 1);
+    assert!(page.has_more);
+}
+
+#[tokio::test]
+async fn optional_node_error_keeps_repository_but_connection_error_rejects_page() {
+    let mut item = list_node("valid");
+    item["licenseInfo"] = Value::Null;
+    let page = json!({"nodes":[item],"pageInfo":{"hasNextPage":false}});
+    for (path, valid) in [
+        (
+            json!(["user", "starredRepositories", "nodes", 0, "licenseInfo"]),
+            true,
+        ),
+        (json!(["user"]), false),
+    ] {
+        let srv=mock(json_reply(json!({"data":{"user":{"starredRepositories":page}},"errors":[{"type":"NOT_FOUND","path":path}]}))).await;
+        let result = CatalogService::new_empty()
+            .fetch_starred_page(
+                Some("alice"),
+                Some(TOKEN),
+                1,
+                20,
+                None,
+                Some("[]"),
+                Some(&srv.base),
+            )
+            .await;
+        if valid {
+            assert_eq!(result.unwrap().page.repos[0].coord.id, "acme/valid");
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

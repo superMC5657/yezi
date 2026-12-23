@@ -311,6 +311,9 @@ export function useStarredFeed({
 
   const fetchPage = async (target: StarredTarget, page: number, forceRefresh = false) => {
     const res = await tauriApi.listGithubStarred(target.username, page, STARRED_PER_PAGE, forceRefresh);
+    if (res.is_stale && page === 1 && rowsRef.current.length && targetRef.current?.key === target.key) {
+      return res;
+    }
     if (res.private_ids && res.private_ids.length > 0) recordSharedPrivateRepos(res.private_ids);
     if (res.confirmed_other_ids && res.confirmed_other_ids.length > 0) {
       recordSharedConfirmedOthers(res.confirmed_other_ids);
@@ -323,7 +326,7 @@ export function useStarredFeed({
       if (!emptyPagesRef.current.includes(page)) emptyPagesRef.current = [...emptyPagesRef.current, page];
     } else {
       emptyPagesRef.current = emptyPagesRef.current.filter((p) => p !== page);
-      writeSearchListCache(cacheKey(target.key, page), assembled, { hasMore: res.has_more });
+      if (!res.is_stale) writeSearchListCache(cacheKey(target.key, page), assembled, { hasMore: res.has_more });
     }
     return { ...res, rows: assembled };
   };
@@ -332,7 +335,8 @@ export function useStarredFeed({
   const syncFirstPage = async (target: StarredTarget, gen: number, forceRefresh: boolean) => {
     const res = await fetchPage(target, 1, forceRefresh);
     if (gen !== queryGenRef.current) return;
-    markNetworkSynced(target.key);
+    if (res.is_stale && rowsRef.current.length > 0) return;
+    if (!res.is_stale) markNetworkSynced(target.key);
     const firstIds = res.rows.map((r) => normalizeId(r.id)).filter(Boolean);
     const current = rowsRef.current;
     const samePrefix =

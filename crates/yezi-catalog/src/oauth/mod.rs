@@ -483,6 +483,7 @@ pub fn revoke_oauth_session(
     let _ = db.delete_private_app_details_and_ids(&private_ids);
     let _ = db.delete_repo_etags_for_ids(&private_ids);
     context.readme.clear_readme_memo_caches();
+    context.list_cursors.clear();
 
     if reason == RevokeReason::ManualLogout || fallback.is_none() {
         let _ = db.delete_starred_feed_cache_by_scope_prefix("@me:");

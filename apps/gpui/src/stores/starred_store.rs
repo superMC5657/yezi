@@ -272,6 +272,25 @@ impl StarredSessionStore {
         self.last_query_key = Some(key);
     }
 
+    /// 过期页只用于空屏展示，不能延长 L1 或记录为同步成功。
+    pub fn record_network_page(
+        &mut self,
+        key: &str,
+        page: u32,
+        result: &yezi_core::models::StarredPageResult,
+        now_ms: u64,
+    ) {
+        if result.is_stale == Some(true) {
+            return;
+        }
+        if page == 1 {
+            self.mark_network_synced(key);
+        }
+        if !result.rows.is_empty() {
+            self.write_page(key, page, &result.rows, result.has_more, now_ms);
+        }
+    }
+
     pub fn write_page(
         &mut self,
         query_key: &str,

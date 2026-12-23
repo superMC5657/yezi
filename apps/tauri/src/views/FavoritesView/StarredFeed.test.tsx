@@ -564,6 +564,23 @@ describe('StarredFeed', () => {
       expect(spy.mock.calls.map((c) => c[0])).toEqual(['alice', 'bob']);
     });
 
+    it('stale re-sync keeps the newer on-screen page and memory cache', async () => {
+      vi.spyOn(tauriApi, 'getStarredFeedCache').mockResolvedValue(null);
+      const spy = vi.spyOn(tauriApi, 'listGithubStarred')
+        .mockResolvedValueOnce({ rows: pageOf('fresh', 2), has_more: false })
+        .mockResolvedValueOnce({ rows: pageOf('obsolete', 1), has_more: false, is_stale: true });
+      render(<StarredFeed {...baseProps} />);
+      await queryAs('octocat');
+      await screen.findByText('fresh-0');
+      await act(async () => { fireEvent.click(syncButton()); });
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('obsolete-0')).toBeNull();
+      expect(screen.getByText('fresh-0')).toBeTruthy();
+      expect(readSearchListCacheEntry({
+        namespace: 'starred', query: 'octocat', page: 1, perPage: STARRED_PER_PAGE,
+      })?.rows.map(r => r.id)).toEqual(['fresh/app-0', 'fresh/app-1']);
+    });
+
     it('re-sync keeps cards on screen, forces refresh and writes through to L1 + L2', async () => {
       vi.spyOn(tauriApi, 'getStarredFeedCache').mockResolvedValue(null);
       const saveSpy = vi.spyOn(tauriApi, 'saveStarredFeedCache').mockResolvedValue();

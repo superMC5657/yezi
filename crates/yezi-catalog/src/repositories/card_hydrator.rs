@@ -1783,23 +1783,26 @@ fn load_starred_snapshot(
 /// `persist = false` 时不刷新单仓富卡（stale 页）。
 pub async fn cards_from_repo_payloads_offloaded(
     state: &dyn CatalogHost,
+    auth: &crate::RequestCredential,
     items: Vec<crate::github::developer_starred::StarredRepoPayload>,
     persist: bool,
     before_load: impl FnOnce(&crate::db::Database),
-) -> StarredCards {
-    let loaded = state.db().ok().map(|db| {
+) -> crate::AppResult<StarredCards> {
+    let (mut ctx, icons) = {
+        let db = state.db()?;
+        auth.check(state, &db)?;
         before_load(&db);
         load_starred_snapshot(&db, state.catalog(), &items)
-    });
-    let pre = if let Some((mut ctx, icons)) = loaded {
-        ctx.icons.extend(icons.resolve_offloaded(state).await);
-        RemoteSnapshot(ctx)
-    } else {
-        RemoteSnapshot(BackfillCtx::default())
     };
-    let (rows, metas) = starred_rows(&pre.0, state.catalog(), items, persist);
-    let hydrated = write_through_snapshot(state, rows, pre);
-    assemble_starred(state.catalog(), hydrated, metas)
+    ctx.icons.extend(icons.resolve_offloaded(state).await);
+    let (rows, metas) = starred_rows(&ctx, state.catalog(), items, persist);
+    let (hydrated, cycles, cards) = hydrate_rows(&ctx, state.catalog(), rows);
+    {
+        let db = state.db()?;
+        auth.check(state, &db)?;
+        flush_staged(&db, &cycles, &cards);
+    }
+    Ok(assemble_starred(state.catalog(), hydrated, metas))
 }
 
 /// 同步组卡（测试入口，图标磁盘阶段就地执行）。

@@ -10,6 +10,7 @@ use crate::AppState;
 /// 前端以此 sid 为准做图标门控（以后端为准，后端说什么前端认什么）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OnlineSearchResult {
+    pub has_more: bool,
     pub rows: Vec<AppSummary>,
     pub sid: String,
     /// 关键词搜索联网失败、回退旧载荷时为 `true`；前端据此不把这批行当新鲜结果写入列表缓存。
@@ -26,6 +27,7 @@ pub struct OnlineSearchResult {
 impl OnlineSearchResult {
     fn rows_only(rows: Vec<AppSummary>, sid: String) -> Self {
         Self {
+            has_more: false,
             rows,
             sid,
             is_stale: false,
@@ -412,7 +414,7 @@ async fn search_apps_online_inner(
 
     let auth = yezi_catalog::RequestCredential::github(state)?;
 
-    // 关键词搜索走 ETag 条件请求，await 期间不持 DB 锁。
+    // 旧载荷供离线降级，匿名请求还可使用 ETag。
     let endpoint = crate::github::search::online_search_endpoint(&query, page, per_page);
     let (cached_etag, cached_payload) = match (&endpoint, state.db()) {
         (Some(ep), Ok(db)) => {
@@ -552,6 +554,7 @@ async fn search_apps_online_inner(
         .map(|r| r.core.id.to_lowercase())
         .collect();
     Ok(OnlineSearchResult {
+        has_more: fetched.has_more,
         confirmed_other_ids: row_ids
             .iter()
             .filter(|id| confirmed_other_set.contains(*id))

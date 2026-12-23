@@ -660,6 +660,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn filtered_first_page_keeps_the_remote_cursor(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        store.update(cx, |s, cx| {
+            super::search_controller::show_first_online_page(
+                s,
+                yezi_core::services::OnlineSearchResult {
+                    rows: Vec::new(),
+                    sid: "filtered".into(),
+                    has_more: true,
+                    is_stale: false,
+                    private_ids: Vec::new(),
+                    confirmed_other_ids: Vec::new(),
+                },
+                cx,
+            );
+            seed_l1_page(s, "editor", 2, &["acme/second"], false);
+        });
+        cx.update(|cx| load_more_online(&store, cx));
+        assert_eq!(online_ids(&store, cx), (2, vec!["acme/second".to_string()]));
+        assert!(!cx.read(|cx| store.read(cx).search.online_has_more));
+    }
+
+    #[gpui::test]
     fn online_load_more_appends_next_page_only_when_more_pages_and_idle(cx: &mut TestAppContext) {
         let store = init_online_page_one(cx);
         store.update(cx, |s, _| {

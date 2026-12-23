@@ -102,12 +102,12 @@ export function handleGetAffinityProfileSummary(): AffinityProfileSummary {
   };
 }
 
-export function handleSearchAppsOnline(a: InvokeArgs): { rows: AppSummary[]; sid: string } {
+export function handleSearchAppsOnline(a: InvokeArgs): { rows: AppSummary[]; sid: string; has_more: boolean } {
   warnUnknownArgs(['query', 'searchId', 'page', 'perPage', 'forceRefresh'], a, 'handleSearchAppsOnline');
   // Mock 回声：直透前端 `searchId` 为 `sid`（与 Rust `OnlineSearchResult` 同形收敛）。
   const sid = argStr(a, 'searchId');
   const qRaw = argStr(a, 'query').trim();
-  if (!qRaw) return { rows: [], sid };
+  if (!qRaw) return { rows: [], sid, has_more: false };
   const rawPer = argNum(a, 'perPage');
   const rawPage = argNum(a, 'page');
   const perPage = rawPer === undefined ? 20 : Math.min(50, Math.max(1, Math.floor(rawPer)));
@@ -117,7 +117,7 @@ export function handleSearchAppsOnline(a: InvokeArgs): { rows: AppSummary[]; sid
       : Math.floor(rawPage);
   if (qRaw.includes('/')) {
     const exact = findSummary(qRaw);
-    if (exact) return { rows: page === 1 ? [exact] : [], sid };
+    if (exact) return { rows: page === 1 ? [exact] : [], sid, has_more: false };
   }
   const q = qRaw.toLowerCase();
   const matched = summaries.filter((s) =>
@@ -126,7 +126,7 @@ export function handleSearchAppsOnline(a: InvokeArgs): { rows: AppSummary[]; sid
       .includes(q),
   );
   const start = (page - 1) * perPage;
-  return { rows: matched.slice(start, start + perPage), sid };
+  return { rows: matched.slice(start, start + perPage), sid, has_more: start + perPage < matched.length };
 }
 
 export function handleEnrichTrendRepos(a: InvokeArgs): (AppSummary | null)[] {

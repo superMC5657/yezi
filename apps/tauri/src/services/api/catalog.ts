@@ -103,6 +103,7 @@ export async function syncAffinitySignals(): Promise<number> {
 /** 在线搜索一页：`sid` 为后端回声；`is_stale` 为联网失败回退的旧载荷，不应作为新鲜结果缓存。 */
 export interface OnlineSearchPage {
   rows: AppSummary[];
+  has_more?: boolean;
   sid: string;
   is_stale?: boolean;
   /** 本页 `repo_card_cache` 已确认无可安装资产的未收录行规范 id。 */
@@ -136,6 +137,7 @@ export async function searchAppsOnline(
     return {
       rows: Array.isArray(res.rows) ? res.rows : [],
       sid: typeof res.sid === 'string' ? res.sid : '',
+      ...(typeof res.has_more === 'boolean' ? { has_more: res.has_more } : {}),
       ...(res.is_stale === true ? { is_stale: true } : {}),
       ...(confirmedOtherIds ? { confirmed_other_ids: confirmedOtherIds } : {}),
       ...(privateIds ? { private_ids: privateIds } : {}),

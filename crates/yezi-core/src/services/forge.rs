@@ -1,4 +1,3 @@
-use super::resolve_active_github_token;
 use crate::models::{DeveloperProfile, StarredFeedCacheEntry, StarredPageResult};
 use crate::AppState;
 
@@ -51,8 +50,7 @@ pub async fn get_developer_profile(
     Ok(fetched.profile)
 }
 
-/// Star 列表单页查询（按 Star 时间倒序）：走 ETag 条件请求，失败时回退旧载荷并标 `is_stale`。
-/// 图标在后台流式补齐；`force_refresh` 仍携带 ETag 进行条件校验。
+/// Star 列表按 Star 时间倒序。登录后按游标查询，匿名使用 ETag，失败回退标记为过期。
 pub async fn list_github_starred(
     state: &AppState,
     username: Option<String>,
@@ -79,7 +77,8 @@ async fn list_github_starred_inner(
     force_refresh: bool,
 ) -> crate::AppResult<StarredPageResult> {
     let start = std::time::Instant::now();
-    let token = resolve_active_github_token(state);
+    let auth = yezi_catalog::RequestCredential::github(state)?;
+    let token = auth.token().map(str::to_owned);
     let page = page.unwrap_or(1).max(1);
     let per_page = per_page.unwrap_or(20);
     let url = crate::github::developer_starred::starred_url_for_token(
@@ -157,6 +156,7 @@ async fn list_github_starred_inner(
     };
     let cards = crate::repositories::card_hydrator::cards_from_repo_payloads_offloaded(
         state,
+        &auth,
         fetched.page.repos,
         persist_cards,
         move |db| {
@@ -172,7 +172,7 @@ async fn list_github_starred_inner(
             }
         },
     )
-    .await;
+    .await?;
     let rows = cards.rows;
     crate::icons::spawn_starred_icon_stream(
         state,

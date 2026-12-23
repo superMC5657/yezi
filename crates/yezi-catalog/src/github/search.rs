@@ -166,6 +166,8 @@ pub fn online_search_endpoint(
 /// 关键词在线搜索结果：卡片 + 待落库的新 ETag `(url, etag, payload)` + 是否 304 命中（需 touch）+ 是否回退旧载荷 + 单仓 JSON 播种对。
 #[derive(Debug, Clone)]
 pub struct OnlineSearchFetch {
+    /// 服务端是否仍有下一页，先于本地隐藏与投影过滤计算。
+    pub has_more: bool,
     pub summaries: Vec<AppSummary>,
     /// 本页私有仓库的规范 id（`private`/`visibility == "private"`）。
     pub private_ids: Vec<String>,
@@ -217,7 +219,7 @@ pub struct RepoEtagFetchOutcome {
 }
 
 impl CatalogService {
-    /// 关键词在线搜索（GitHub Search API，支持 ETag 条件请求；失败时若存在可用缓存则降级返回旧载荷）。
+    /// 关键词在线搜索：登录后按游标查询，匿名走 REST 条件请求，失败可沿用旧载荷。
     #[allow(clippy::too_many_arguments)]
     pub async fn search_github_online(
         &self,
@@ -278,6 +280,7 @@ impl CatalogService {
         let Some(url) = online_search_endpoint(query, page, per_page) else {
             return Ok(OnlineSearchFetch {
                 summaries: Vec::new(),
+                has_more: false,
                 private_ids: Vec::new(),
                 etag_write: None,
                 touched_url: None,
@@ -289,6 +292,57 @@ impl CatalogService {
         let headers = super::http::token_headers(token);
         let cached_ok =
             cached_payload.filter(|p| serde_json::from_str::<OnlineSearchResponse>(p).is_ok());
+        let size = crate::config::get_project_config()
+            .limits
+            .clamp_online_search_per_page(per_page);
+        if let Some(token) = token.filter(|s| !s.trim().is_empty()) {
+            let result = self
+                .list_page(
+                    super::list_page::List::Search(&format!(
+                        "{} in:name,description",
+                        query.trim()
+                    )),
+                    token,
+                    page.unwrap_or(1).max(1),
+                    size as u32,
+                    api_base,
+                )
+                .await;
+            let (data, is_stale, has_more) = match result {
+                Ok(result) => (
+                    OnlineSearchResponse { items: result.rows },
+                    result.stale,
+                    result.has_more,
+                ),
+                Err(
+                    err @ (super::graphql::GqlError::HttpStatus(404)
+                    | super::graphql::GqlError::Forbidden(_)),
+                ) => return Err(err.into_message()),
+                Err(err) => {
+                    let Some(mut cached) =
+                        cached_ok.and_then(|body| serde_json::from_str(body).ok())
+                    else {
+                        return Err(err.into_message());
+                    };
+                    if matches!(err, super::graphql::GqlError::Unauthorized) {
+                        strip_private_search_items(&mut cached);
+                    }
+                    let has_more = cached.items.len() >= size;
+                    (cached, true, has_more)
+                }
+            };
+            let (summaries, private_ids, repo_payloads) =
+                summaries_from_search(&client, data, Some(token)).await;
+            return Ok(OnlineSearchFetch {
+                has_more,
+                summaries,
+                private_ids,
+                repo_payloads,
+                is_stale,
+                etag_write: None,
+                touched_url: None,
+            });
+        }
         // 没有可用旧载荷时不发 `If-None-Match`，避免 304 后无物可回。
         let send_etag = cached_ok.and(cached_etag);
         let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
@@ -299,9 +353,11 @@ impl CatalogService {
             EtagGetOutcome::Fresh { text, etag } => {
                 let data: OnlineSearchResponse = serde_json::from_str(&text)
                     .map_err(|e| format!("解析 GitHub 搜索结果失败: {}", e))?;
+                let has_more = data.items.len() >= size;
                 let (summaries, private_ids, repo_payloads) =
                     summaries_from_search(&client, data, token).await;
                 Ok(OnlineSearchFetch {
+                    has_more,
                     summaries,
                     private_ids,
                     etag_write: etag.map(|e| (url, e, text)),
@@ -317,9 +373,11 @@ impl CatalogService {
                 if token.is_none() {
                     strip_private_search_items(&mut data);
                 }
+                let has_more = data.items.len() >= size;
                 let (summaries, private_ids, repo_payloads) =
                     summaries_from_search(&client, data, token).await;
                 Ok(OnlineSearchFetch {
+                    has_more,
                     summaries,
                     private_ids,
                     etag_write: None,
@@ -329,6 +387,9 @@ impl CatalogService {
                 })
             }
             EtagGetOutcome::Unauthorized | EtagGetOutcome::Failed => {
+                if diag.status == Some(404) {
+                    return Err("GitHub 搜索请求失败（HTTP 404）".into());
+                }
                 let unauthorized = matches!(outcome, EtagGetOutcome::Unauthorized);
                 if unauthorized {
                     auth_attempt.check_401(401, "op=search_online");
@@ -339,9 +400,11 @@ impl CatalogService {
                     if unauthorized || token.is_none() {
                         strip_private_search_items(&mut data);
                     }
+                    let has_more = data.items.len() >= size;
                     let (summaries, private_ids, repo_payloads) =
                         summaries_from_search(&client, data, token).await;
                     return Ok(OnlineSearchFetch {
+                        has_more,
                         summaries,
                         private_ids,
                         etag_write: None,
@@ -808,8 +871,9 @@ mod tests {
 
     #[tokio::test]
     async fn keyword_search_falls_back_to_cached_payload_or_errors() {
-        // 无路由：mock 回 404，视为失败。
-        let srv = spawn_mock(HashMap::new()).await;
+        let srv =
+            crate::test_support::serve(|_| crate::test_support::Reply::status("502 Bad Gateway"))
+                .await;
         let cached = serde_json::json!({"items": []}).to_string();
         let out = test_service()
             .search_github_online(
@@ -830,12 +894,30 @@ mod tests {
             .await
             .err()
             .unwrap();
+        assert!(err.contains("502"));
+        let missing = spawn_mock(HashMap::new()).await;
+        let err = test_service()
+            .search_github_online(
+                "tool",
+                None,
+                None,
+                None,
+                None,
+                Some(&cached),
+                Some(&missing.base),
+                false,
+            )
+            .await
+            .err()
+            .unwrap();
         assert!(err.contains("404"), "{}", err);
     }
 
     #[tokio::test]
     async fn keyword_search_stale_fallback_without_token_strips_private_repos() {
-        let srv = spawn_mock(HashMap::new()).await;
+        let srv =
+            crate::test_support::serve(|_| crate::test_support::Reply::status("502 Bad Gateway"))
+                .await;
         let cached = serde_json::json!({
             "items": [
                 {

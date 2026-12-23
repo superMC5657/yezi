@@ -10,6 +10,7 @@ mod developer_starred_tests;
 pub mod discussions;
 pub(crate) mod graphql;
 pub mod http;
+pub(crate) mod list_page;
 pub mod local_releases;
 pub mod markdown;
 pub use yezi_model::catalog_models as models;

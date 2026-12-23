@@ -254,14 +254,10 @@ pub(crate) fn build_trending_url(board: TrendBoardId, language: Option<&str>) ->
     }
 }
 
-fn build_github_new_url() -> String {
+fn new_repos_query() -> String {
     let since_days = crate::date_utils::today_days().saturating_sub(182);
     let since = crate::date_utils::format_epoch_secs_ymd(since_days * 86_400);
-    let query = format!("created:>{}", since);
-    format!(
-        "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page=20",
-        urlencoding::encode(&query)
-    )
+    format!("created:>{since}")
 }
 
 async fn fetch_trending_repos(
@@ -278,10 +274,42 @@ async fn fetch_github_new_repos(
     state: &dyn CatalogHost,
     auth: &RequestCredential,
 ) -> Result<Vec<TrendRepoItem>, TrendFetchError> {
-    let url = build_github_new_url();
-    let text = fetch_trends_text(state, &url, auth.token()).await?;
+    let query = new_repos_query();
+    if let Some(token) = auth.token() {
+        return new_repos_graphql(state.catalog(), token, &query, None).await;
+    }
+    let url = format!(
+        "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page=20",
+        urlencoding::encode(&query)
+    );
+    let text = fetch_trends_text(state, &url, None).await?;
     parse_github_search_json(&text)
         .map_err(|msg| TrendFetchError::new(TrendErrorKind::Unavailable, msg))
+}
+
+async fn new_repos_graphql(
+    catalog: &crate::github::CatalogService,
+    token: &str,
+    query: &str,
+    api_base: Option<&str>,
+) -> Result<Vec<TrendRepoItem>, TrendFetchError> {
+    use crate::github::{graphql::GqlError, list_page::List};
+    let query = format!("{query} is:public");
+    let result = catalog
+        .list_page(List::Search(&query), token, 1, 20, api_base)
+        .await
+        .map_err(|err| {
+            let kind = match err {
+                GqlError::RateLimited => TrendErrorKind::RateLimited,
+                _ => TrendErrorKind::Unavailable,
+            };
+            TrendFetchError::new(kind, err.into_message())
+        })?;
+    let public = result
+        .rows
+        .iter()
+        .filter(|row| row["private"] == false && row["visibility"] == "public");
+    Ok(super::parse::github_search_rows(public))
 }
 
 async fn fetch_doforce_once(
@@ -608,4 +636,31 @@ async fn get_trend_board_once(
             .await
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn new_board_queries_only_public_repositories_and_rejects_private_nodes() {
+    use crate::test_support::{serve_concurrent, Reply};
+    use serde_json::{json, Value};
+    let srv=serve_concurrent(|raw|async move{
+        assert!(raw.starts_with("POST /graphql "));
+        let sent:Value=serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(sent["variables"]["query"],"created:>2026-01-01 is:public sort:stars-desc");
+        let repo=|name:&str,visibility:&str|json!({"owner":{"login":"acme"},"name":name,
+            "stargazerCount":8,"forkCount":1,"isPrivate":visibility=="PRIVATE","visibility":visibility,
+            "repositoryTopics":{"nodes":[]}});
+        Reply::ok(json!({"data":{"search":{"pageInfo":{"hasNextPage":false},
+            "nodes":[repo("app","PUBLIC"),repo("secret","PRIVATE"),repo("internal","INTERNAL")]}}}).to_string())
+    }).await;
+    let rows = new_repos_graphql(
+        &crate::github::CatalogService::new_empty(),
+        "synthetic",
+        "created:>2026-01-01",
+        Some(&srv.base),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "acme/app");
 }

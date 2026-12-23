@@ -247,7 +247,8 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
             }))
     });
 
-    let footer_controls = (visible_count > 0 && more_error.is_none()).then(|| {
+    let show_footer = visible_count > 0 || props.online_has_more;
+    let footer_controls = (show_footer && more_error.is_none()).then(|| {
         if props.online_has_more {
             let busy = props.is_searching_online || props.is_loading_online_more;
             let status_hint = if busy {
