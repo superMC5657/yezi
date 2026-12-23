@@ -16,6 +16,7 @@
 
 ## 3. TTL / 抖动 / 清扫双档
 
+- 新仓榜在 GraphQL 查询失败时可展示同一会话的公开仓库旧页。共享核心透传 `stale: true`，保留 SQLite 中原有的榜单和检查时间。Tauri 与 GPUI 均可展示旧页，且不延长内存缓存的有效期。
 - 榜缓存一级内存分档（前端 `trendsCache`，`trendsBoardTtlMs`）：daily 1h，weekly/monthly/new/rising/healthy 12h，其余 5min（`CACHE_TTL_MS`）；后端 `DOFORCE_SHARED` 12h；前端 enrich 12h；榜缓存二级落盘双档（`TrendCacheTarget::ttl_secs`）：daily 1h，其余 12h。
 - 榜缓存二级落盘有效 TTL = 基线 - min(key 稳定抖动 0-30s, 基线/4)，只扣减不延长；`elapsed<0`（时钟回拨/未来戳）一律按过期；当 L2 超过新鲜度 TTL 后若网络重拉失败，后端 `fetch_direct_board_with_l2` 与 `fetch_doforce_shared` 自动回退读取 SQLite 中未超 7 天保留窗口的陈旧快照（`stale: true`，前端仅写回非陈旧快照到 L1）。
 - 保留窗口清扫（`prune_expired_trend_board_cache`）：统一保留 7 天（`604800s`）供弱网/离线回退，未来戳保留；启动时 best-effort 调一次，无 timer。前端切榜顺手 `sweepExpiredTrendsCache + sweepExpiredTrendEnrichCache`（`fetchTrendsResult` 入口），不加 `setInterval`。

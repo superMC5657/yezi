@@ -543,6 +543,32 @@ mod tests {
     }
 
     #[test]
+    fn new_board_stale_refresh_displays_rows_without_extending_cache_age() {
+        let mut session = TrendSessionState::default();
+        session.opts.board = TrendBoardId::New;
+        let (gen, key) = session.begin_fetch(false);
+        let repos = vec![sample_repo("acme/tool", 42, None)];
+        assert!(session.apply_board_response(
+            gen,
+            &key,
+            TrendBoardResponse::ok(repos.clone(), false)
+        ));
+        let original = session.l1_boards.entries[&key].received_at;
+        let (gen, key) = session.begin_fetch(true);
+        assert!(session.apply_board_response(
+            gen,
+            &key,
+            TrendBoardResponse::ok(repos.clone(), true)
+        ));
+        assert!(session.stale);
+        assert_eq!(session.repos, repos);
+        assert!(session
+            .l1_boards
+            .read(&key, original + board_ttl(&key))
+            .is_none());
+    }
+
+    #[test]
     fn trend_session_hydration_displays_stale_without_renewing_source_age() {
         use crate::views::trends::trend_card::bare_trend_to_summary;
 

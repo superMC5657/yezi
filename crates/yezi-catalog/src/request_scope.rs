@@ -35,6 +35,7 @@ fn digest(text: Option<&str>) -> Option<String> {
 
 /// In-memory credential for one authoritative set of network reads. Do
 /// not use its key as a persisted cache key or put the credential in diagnostics.
+#[derive(Clone)]
 pub struct RequestCredential {
     key: CredentialKey,
     token: Option<String>,
@@ -96,7 +97,7 @@ impl RequestCredential {
         }
     }
 
-    pub(crate) fn check_current(&self, state: &dyn CatalogHost) -> Result<(), String> {
+    pub fn check_current(&self, state: &dyn CatalogHost) -> Result<(), String> {
         let db = state.db()?;
         self.check(state, &db)
     }

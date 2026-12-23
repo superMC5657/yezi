@@ -127,10 +127,24 @@ async fn platforms_lite_batch_from(
         .filter(|item| item.error.is_none())
         .map(|item| item.id.clone())
         .collect();
-    let Some(key) = detail_service::platform_batch_key(state, sources, &clean_ids, force_refresh)
+    let auth = match yezi_catalog::RequestCredential::github(state) {
+        Ok(auth) if state.signals.is_auth_generation(generation) => auth,
+        Ok(_) => return failed_platform_batch(items, PLATFORM_BATCH_ACCOUNT_CHANGED),
+        Err(err) => return failed_platform_batch(items, &err.to_string()),
+    };
+    let Some(key) =
+        detail_service::platform_batch_key(state, sources, &clean_ids, force_refresh, &auth)
     else {
-        return resolve_platform_batch(state, sources, items, clean_ids, generation, force_refresh)
-            .await;
+        return resolve_platform_batch(
+            state,
+            sources,
+            items,
+            clean_ids,
+            generation,
+            force_refresh,
+            auth,
+        )
+        .await;
     };
     struct PlatformFlight;
     let table = state
@@ -155,6 +169,7 @@ async fn platforms_lite_batch_from(
                 clean_ids,
                 generation,
                 force_refresh,
+                auth,
             ))
         })
         .await;
@@ -177,6 +192,16 @@ async fn platforms_lite_batch_from(
     rows
 }
 
+fn failed_platform_batch(
+    mut items: Vec<PlatformLiteBatchItem>,
+    reason: &str,
+) -> Vec<PlatformLiteBatchItem> {
+    for item in &mut items {
+        item.error.get_or_insert_with(|| reason.to_owned());
+    }
+    items
+}
+
 async fn resolve_platform_batch(
     state: &AppState,
     sources: DetailSources<'_>,
@@ -184,15 +209,11 @@ async fn resolve_platform_batch(
     clean_ids: Vec<String>,
     generation: u64,
     force_refresh: bool,
+    auth: yezi_catalog::RequestCredential,
 ) -> Vec<PlatformLiteBatchItem> {
     // 等待方可能在原调用取消后接手，不能以新账号的凭据重发旧请求。
     if !state.signals.is_auth_generation(generation) {
-        let mut items = items;
-        for item in &mut items {
-            item.error
-                .get_or_insert_with(|| PLATFORM_BATCH_ACCOUNT_CHANGED.to_owned());
-        }
-        return items;
+        return failed_platform_batch(items, PLATFORM_BATCH_ACCOUNT_CHANGED);
     }
     let settled = state
         .scope(Box::pin(detail_service::resolve_platforms_lite_batch(
@@ -200,6 +221,7 @@ async fn resolve_platform_batch(
             sources,
             &clean_ids,
             force_refresh,
+            auth,
         )))
         .await;
     let settled = &settled;
@@ -665,7 +687,7 @@ mod repo_card_hydration_tests {
         }
     }
 
-    fn curated(id: &str) -> crate::github::CatalogItem {
+    pub(super) fn curated(id: &str) -> crate::github::CatalogItem {
         let (owner, repo) = id.split_once('/').unwrap();
         crate::github::CatalogItem {
             id: id.to_string(),
@@ -1118,6 +1140,52 @@ mod batch_tests {
         }
 
         #[tokio::test]
+        async fn platform_batch_switch_after_dequeue_cannot_send_or_write_with_new_account() {
+            let (_temp, state) = mock_state(Some("synthetic-a"));
+            let srv = github(|| {}).await;
+            let sources = DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            };
+            let page = vec!["acme/huge".to_owned()];
+            let generation = state.signals.auth_generation();
+            let batch = state
+                .scope(detail_service::resolve_platforms_lite_batch(
+                    &state,
+                    sources,
+                    &page,
+                    true,
+                    yezi_catalog::RequestCredential::github(&state).unwrap(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(traffic(&srv), (1, 0));
+
+            // 模拟出队校验通过后、读取发布缓存前，切号线程先取得数据库锁。
+            let rows = platforms_lite_batch_in_session(
+                prepare_platform_batch(page),
+                &state.catalog.context.repo_slots,
+                &state.signals,
+                generation,
+                |id| {
+                    let _db = state.db().unwrap();
+                    *state.github_token.lock().unwrap() = Some("synthetic-b".into());
+                    state.signals.replace_oauth_session(Some("synthetic-b"));
+                    let (state, batch) = (&state, &batch);
+                    async move { state.scope(batch.resolve(state, sources, &id, true)).await }
+                },
+            )
+            .await;
+            assert!(rows[0].result.is_none() && rows[0].error.is_some());
+            let stored = state
+                .db()
+                .unwrap()
+                .get_repo_card_platform_state("acme/huge")
+                .unwrap();
+            assert_eq!((traffic(&srv), stored.is_some()), ((1, 0), false));
+        }
+
+        #[tokio::test]
         async fn signed_in_page_of_twenty_costs_two_requests_and_is_remembered() {
             let srv = github(|| {}).await;
             let (_temp, state) = mock_state(Some("synthetic-lite"));
@@ -1148,6 +1216,32 @@ mod batch_tests {
                 expected
             );
             assert_eq!(traffic(&srv), (4, 0));
+        }
+
+        #[tokio::test]
+        async fn platform_group_sizes_balance_the_last_wave_without_extra_calls() {
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let srv = github(|| {}).await;
+            for (len, expected) in [(11, vec![5, 6]), (22, vec![7, 7, 8]), (60, vec![10; 6])] {
+                let page = (0..len).map(|i| format!("org/app-{i}")).collect::<Vec<_>>();
+                let start = srv.hits();
+                let rows = lookup(&state, &srv, &page, true).await;
+                assert_eq!(rows.len(), page.len());
+                assert!(rows
+                    .iter()
+                    .zip(&page)
+                    .all(|(r, id)| &r.id == id && r.result.is_some()));
+                let mut sizes = srv.requests()[start..]
+                    .iter()
+                    .map(|raw| {
+                        let body: Value =
+                            serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+                        body["variables"].as_object().unwrap().len() / 2
+                    })
+                    .collect::<Vec<_>>();
+                sizes.sort_unstable();
+                assert_eq!(sizes, expected);
+            }
         }
 
         #[tokio::test]
@@ -1306,6 +1400,269 @@ mod batch_tests {
             assert_eq!(platforms(&lookup(&state, &srv, &page, true).await), ["[]"]);
             assert_eq!(platforms(&lookup(&state, &srv, &page, false).await), ["[]"]);
             assert_eq!(traffic(&srv), (1, 0));
+        }
+
+        #[tokio::test]
+        async fn platform_batch_stops_queued_groups_and_rest_on_auth_or_limit() {
+            let failures: [fn() -> Reply; 6] = [
+                || Reply::status("429 Too Many Requests"),
+                || Reply::status("401 Unauthorized"),
+                || Reply::status("403 Forbidden").header("Retry-After", "60"),
+                || Reply::ok(r#"{"errors":[{"type":"RATE_LIMITED"}]}"#),
+                || Reply::ok(r#"{"errors":[{"type":"FORBIDDEN"}]}"#),
+                || Reply::ok(r#"{"errors":[{"type":"INSUFFICIENT_SCOPES"}]}"#),
+            ];
+            for failure in failures {
+                let (_temp, state) = mock_state(Some("synthetic-lite"));
+                let srv = serve_concurrent(move |raw| async move {
+                    if raw.starts_with("POST /graphql ") {
+                        failure()
+                    } else {
+                        Reply::status("404 Not Found")
+                    }
+                })
+                .await;
+                let _busy = state
+                    .catalog
+                    .context
+                    .repo_slots
+                    .acquire_many((PLATFORM_LITE_CONCURRENCY - 1) as u32)
+                    .await
+                    .unwrap();
+                let mut local = super::super::repo_card_hydration_tests::curated("acme/collected");
+                local.platforms.clear();
+                state.catalog.set_collected_items(vec![local]);
+                let mut page = (0..20)
+                    .map(|i| format!("acme/tool-{i}"))
+                    .collect::<Vec<_>>();
+                page.push("acme/collected".into());
+                let rows = lookup(&state, &srv, &page, false).await;
+                assert_eq!(traffic(&srv), (1, 0));
+                assert_eq!(rows.len(), page.len());
+                assert!(rows
+                    .iter()
+                    .all(|row| row.error.is_some() && row.result.is_none()));
+                assert!(state
+                    .db()
+                    .unwrap()
+                    .get_repo_card_platform_state(&page[0])
+                    .unwrap()
+                    .is_none());
+            }
+        }
+
+        #[tokio::test]
+        async fn platform_batch_keeps_valid_aliases_when_quota_runs_out() {
+            for in_body in [true, false] {
+                let (_temp, state) = mock_state(Some("synthetic-lite"));
+                let srv = serve_concurrent(move |_| async move {
+                    let mut body = json!({"data":{
+                        "r0":{"isPrivate":false,"visibility":"PUBLIC","latestRelease":null},
+                        "r1":{"isPrivate":false,"visibility":"PUBLIC","latestRelease":{
+                            "tagName":"v7","releaseAssets":{"pageInfo":{"hasNextPage":true},"nodes":[]}
+                        }}
+                    }});
+                    if in_body {
+                        body["errors"] = json!([{"type":"RATE_LIMITED","path":["r2"]}]);
+                        Reply::ok(body.to_string())
+                    } else {
+                        Reply::ok(body.to_string()).header("X-RateLimit-Remaining", "0")
+                    }
+                }).await;
+                let page = ids(&["lib", "huge", "lost"]);
+                let rows = lookup(&state, &srv, &page, false).await;
+                assert_eq!(traffic(&srv), (1, 0));
+                assert_eq!(platforms(&rows), ["[]", "error", "error"]);
+                let db = state.db().unwrap();
+                assert!(
+                    db.get_repo_card_platform_state("acme/lib")
+                        .unwrap()
+                        .unwrap()
+                        .confirmed_other
+                );
+                for id in ["acme/huge", "acme/lost"] {
+                    assert!(db.get_repo_card_platform_state(id).unwrap().is_none());
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn platform_batch_graphql_cooldown_covers_payload_errors_and_primary_reset() {
+            for case in [
+                "secondary",
+                "primary",
+                "forbidden",
+                "no-header",
+                "last-point",
+            ] {
+                let (_temp, state) = mock_state(Some("synthetic-lite"));
+                let srv = serve_concurrent(move |_| async move {
+                    let mut body = json!({"data":{"r0":{"isPrivate":false,"visibility":"PUBLIC","latestRelease":null}}});
+                    if case != "last-point" {
+                        body["errors"] = json!([{"type":"RATE_LIMITED"}]);
+                    }
+                    let reply = Reply::ok(body.to_string());
+                    match case {
+                        "secondary" => reply.header("Retry-After", "60"),
+                        "no-header" => reply,
+                        _ => {
+                            let reply = if case == "forbidden" { Reply::status("403 Forbidden") } else { reply };
+                            reply.header("X-RateLimit-Remaining", "0")
+                                .header("X-RateLimit-Reset", (crate::now_secs() + 60).to_string())
+                        }
+                    }
+                }).await;
+                let first = lookup(&state, &srv, &ids(&["lib"]), true).await;
+                assert_eq!(first[0].result.is_some(), case != "forbidden");
+                let second = lookup(&state, &srv, &ids(&["other"]), true).await;
+                assert_eq!(traffic(&srv), (1, 0), "{case}");
+                assert!(second[0].error.is_some());
+                tokio::time::pause();
+                tokio::time::advance(std::time::Duration::from_secs(61)).await;
+                tokio::time::resume();
+                lookup(&state, &srv, &ids(&["other"]), true).await;
+                assert_eq!(traffic(&srv), (2, 0), "{case} should recover");
+            }
+        }
+
+        #[tokio::test]
+        async fn platform_batch_honors_retry_after_only_in_the_current_session() {
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let srv = serve_concurrent(|_| async {
+                Reply::status("429 Too Many Requests").header("Retry-After", "60")
+            })
+            .await;
+            let page = ids(&["one"]);
+            for _ in 0..2 {
+                assert_eq!(
+                    platforms(&lookup(&state, &srv, &page, true).await),
+                    ["error"]
+                );
+                assert_eq!(traffic(&srv), (1, 0));
+            }
+            state.signals.replace_oauth_session(Some("synthetic-lite"));
+            lookup(&state, &srv, &page, true).await;
+            assert_eq!(traffic(&srv), (2, 0));
+        }
+
+        #[tokio::test]
+        async fn platform_batch_rest_probes_stop_on_auth_or_limit_and_never_retry_outages() {
+            for (status, expected) in [
+                ("429 Too Many Requests", 1),
+                ("403 Forbidden", 1),
+                ("401 Unauthorized", 1),
+                ("502 Bad Gateway", 2),
+            ] {
+                let (_temp, state) = mock_state(Some("synthetic-lite"));
+                let srv = serve_concurrent(move |raw| async move {
+                    if raw.starts_with("POST /graphql ") {
+                        if status == "502 Bad Gateway" {
+                            return Reply::status(status);
+                        }
+                        let huge = json!({"isPrivate":false,"visibility":"PUBLIC",
+                            "latestRelease":{"tagName":"v1","releaseAssets":{
+                                "pageInfo":{"hasNextPage":true},"nodes":[]}}});
+                        Reply::ok(
+                            json!({"data":{"r0":huge,"r1":huge,"r2":huge,
+                            "r3":{"isPrivate":false,"visibility":"PUBLIC","latestRelease":null}}})
+                            .to_string(),
+                        )
+                    } else {
+                        Reply::status(status).header("Retry-After", "600")
+                    }
+                })
+                .await;
+                let _busy = state
+                    .catalog
+                    .context
+                    .repo_slots
+                    .acquire_many((PLATFORM_LITE_CONCURRENCY - 1) as u32)
+                    .await
+                    .unwrap();
+                let rows = lookup(&state, &srv, &ids(&["one", "two", "three", "lib"]), true).await;
+                assert_eq!(traffic(&srv), (1, expected), "{status}");
+                if status != "502 Bad Gateway" {
+                    assert!(rows[3].result.as_ref().unwrap().platforms.is_empty());
+                    assert!(rows[1..3]
+                        .iter()
+                        .all(|r| r.error.is_some() && r.result.is_none()));
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn platform_failure_waits_for_manual_refresh_or_another_session_without_writing_other(
+        ) {
+            let (_temp, state) = mock_state(Some("synthetic"));
+            let attempts = std::sync::atomic::AtomicUsize::new(0);
+            let srv = serve_concurrent(move |raw| {
+                let post = raw.starts_with("POST /graphql ");
+                let first = post && attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                async move {
+                    if first || !post {
+                        return Reply::status("502 Bad Gateway");
+                    }
+                    Reply::ok(json!({"data":{"r0":{"isPrivate":false,"visibility":"PUBLIC",
+                        "latestRelease":{"tagName":"v1","releaseAssets":{
+                            "pageInfo":{"hasNextPage":false},"nodes":[{"name":"setup.exe","size":9000000}]}}}}}).to_string())
+                }
+            }).await;
+            let page = ids(&["one", "two", "three"]);
+            let rows = lookup(&state, &srv, &page, false).await;
+            assert!(rows[0].result.as_ref().unwrap().is_stale == Some(true));
+            assert!(rows[2].error.is_some());
+            assert_eq!(traffic(&srv), (1, 2));
+            let rows = lookup(&state, &srv, &ids(&["THREE", "one"]), false).await;
+            assert_eq!(traffic(&srv), (1, 2));
+            assert!(rows.iter().all(|r| r.error.is_some() && r.result.is_none()));
+            for id in &page {
+                assert!(state
+                    .db()
+                    .unwrap()
+                    .get_repo_card_platform_state(id)
+                    .unwrap()
+                    .is_none());
+            }
+            assert_eq!(
+                platforms(&lookup(&state, &srv, &ids(&["one"]), true).await),
+                [r#"["windows"]"#]
+            );
+            assert_eq!(
+                platforms(&lookup(&state, &srv, &ids(&["one"]), false).await),
+                [r#"["windows"]"#]
+            );
+            assert_eq!(traffic(&srv), (2, 2));
+            state.signals.replace_oauth_session(Some("synthetic"));
+            assert_eq!(
+                platforms(&lookup(&state, &srv, &ids(&["three"]), false).await),
+                [r#"["windows"]"#]
+            );
+            assert_eq!(traffic(&srv), (3, 2));
+        }
+
+        #[tokio::test]
+        async fn platform_batch_bounds_rest_after_group_outages() {
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let srv = github(|| {}).await;
+            let page = (0..20)
+                .map(|i| {
+                    if i % 10 == 0 {
+                        format!("org{i}/down")
+                    } else {
+                        format!("org{i}/tool")
+                    }
+                })
+                .collect::<Vec<_>>();
+            let (rows, other) = tokio::join!(
+                lookup(&state, &srv, &page, false),
+                lookup(&state, &srv, &page, false)
+            );
+            assert_eq!(traffic(&srv), (2, 2));
+            assert_eq!(platforms(&rows), platforms(&other));
+            assert_eq!(platforms(&rows[..2]), ["[\"macos\"]"; 2]);
+            assert!(rows[2..]
+                .iter()
+                .all(|row| row.error.is_some() && row.result.is_none()));
         }
 
         #[tokio::test]

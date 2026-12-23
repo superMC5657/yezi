@@ -662,3 +662,50 @@ async fn low_quota_skips_optional_tally_and_preserves_the_detail() {
     assert_eq!(detail.comments.len(), 2);
     assert_eq!(server.hits(), 1);
 }
+
+#[tokio::test]
+async fn invalid_discussion_payloads_do_not_send_or_replace_validators() {
+    let server = serve(|req| {
+        if req.to_ascii_lowercase().contains("if-none-match") {
+            Reply::status("304 Not Modified")
+        } else if req.contains("/comments") {
+            Reply::ok("[]").header("ETag", "good")
+        } else {
+            Reply::ok(r#"{"number":7,"comments":0}"#).header("ETag", "good")
+        }
+    })
+    .await;
+    let bad = serve(|_| Reply::ok("broken").header("ETag", "invalid")).await;
+    let db = Mutex::new(Database::open_in_memory().unwrap());
+    for (url, corrupt) in [
+        (rest_discussion_url("o", "r", 7), "[]"),
+        (rest_comments_url("o", "r", 7), "{}"),
+    ] {
+        db.lock()
+            .unwrap()
+            .save_etag(&url, "old", corrupt, 1)
+            .unwrap();
+        for force in [false, false, true] {
+            assert!(matches!(
+                rest_get_cached(&db, &client(), Some(&server.base), &url, force).await,
+                RestLoad::Fresh(_)
+            ));
+        }
+        assert!(matches!(
+            rest_get_cached(&db, &client(), Some(&bad.base), &url, true).await,
+            RestLoad::Cached(_)
+        ));
+        assert_eq!(
+            db.lock().unwrap().get_etag(&url).unwrap().as_deref(),
+            Some("good")
+        );
+    }
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .map(|s| s.to_lowercase().contains("if-none-match"))
+            .collect::<Vec<_>>(),
+        [false, true, false, false, true, false]
+    );
+}

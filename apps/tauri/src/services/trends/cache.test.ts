@@ -41,6 +41,23 @@ describe('trends L1 内存缓存与后端桥接', () => {
     expect(spy).toHaveBeenLastCalledWith('weekly', { language: 'Python', forceRefresh: true });
   });
 
+  it('新仓榜强刷回退旧页可展示，但不会延长原榜单的 12 小时有效期', async () => {
+    const start = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const fetch = vi.spyOn(tauriApi, 'getTrendBoard')
+      .mockResolvedValueOnce(trendBoardResponseFixture())
+      .mockResolvedValueOnce(trendBoardResponseFixture({ stale: true }))
+      .mockResolvedValueOnce(trendBoardResponseFixture());
+    const first = await fetchTrendsResult('new');
+    now.mockReturnValue(start + 11 * 60 * 60 * 1000);
+    const fallback = await fetchTrendsResult('new', { forceRefresh: true });
+    expect(fallback.stale).toBe(true);
+    expect(fallback.repos).toEqual(first.repos);
+    now.mockReturnValue(start + 12 * 60 * 60 * 1000);
+    expect((await fetchTrendsResult('new')).stale).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('后端返回陈旧降级（stale: true）时不写入 L1 缓存', async () => {
     const spy = vi
       .spyOn(tauriApi, 'getTrendBoard')

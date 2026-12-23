@@ -2609,9 +2609,15 @@ async fn same_tag_asset_removal_invalidates_detail_platforms() {
     *state.github_token.lock().unwrap() = Some("fixture".into());
     let srv=serve(|_| Reply::ok(r#"{"data":{"r0":{"isPrivate":false,"visibility":"PUBLIC","latestRelease":{"tagName":"v1","releaseAssets":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}"#)).await;
     let sources = github(&srv.base);
-    let batch = resolve_platforms_lite_batch(&state, sources, &[id.into()], true)
-        .await
-        .unwrap();
+    let batch = resolve_platforms_lite_batch(
+        &state,
+        sources,
+        &[id.into()],
+        true,
+        RequestCredential::github(&state).unwrap(),
+    )
+    .await
+    .unwrap();
     assert!(batch
         .resolve(&state, sources, id, true)
         .await

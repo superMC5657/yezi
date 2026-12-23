@@ -7,6 +7,7 @@ use super::parse::{
     canonical_github_trend_coord, parse_doforce_json, parse_github_search_json,
     parse_trending_html, sort_healthy, sort_rising,
 };
+use crate::github::metrics::{Sample, Scene};
 use crate::{CatalogHost, RequestCredential};
 use std::collections::{HashMap, HashSet};
 
@@ -264,16 +265,16 @@ async fn fetch_trending_repos(
     state: &dyn CatalogHost,
     board: TrendBoardId,
     language: Option<&str>,
-) -> Result<Vec<TrendRepoItem>, TrendFetchError> {
+) -> Result<(Vec<TrendRepoItem>, bool), TrendFetchError> {
     let url = build_trending_url(board, language);
     let html = fetch_trends_text(state, &url, None).await?;
-    Ok(parse_trending_html(&html))
+    Ok((parse_trending_html(&html), false))
 }
 
 async fn fetch_github_new_repos(
     state: &dyn CatalogHost,
     auth: &RequestCredential,
-) -> Result<Vec<TrendRepoItem>, TrendFetchError> {
+) -> Result<(Vec<TrendRepoItem>, bool), TrendFetchError> {
     let query = new_repos_query();
     if let Some(token) = auth.token() {
         return new_repos_graphql(state.catalog(), token, &query, None).await;
@@ -284,6 +285,7 @@ async fn fetch_github_new_repos(
     );
     let text = fetch_trends_text(state, &url, None).await?;
     parse_github_search_json(&text)
+        .map(|repos| (repos, false))
         .map_err(|msg| TrendFetchError::new(TrendErrorKind::Unavailable, msg))
 }
 
@@ -292,7 +294,7 @@ async fn new_repos_graphql(
     token: &str,
     query: &str,
     api_base: Option<&str>,
-) -> Result<Vec<TrendRepoItem>, TrendFetchError> {
+) -> Result<(Vec<TrendRepoItem>, bool), TrendFetchError> {
     use crate::github::{graphql::GqlError, list_page::List};
     let query = format!("{query} is:public");
     let result = catalog
@@ -309,7 +311,7 @@ async fn new_repos_graphql(
         .rows
         .iter()
         .filter(|row| row["private"] == false && row["visibility"] == "public");
-    Ok(super::parse::github_search_rows(public))
+    Ok((super::parse::github_search_rows(public), result.stale))
 }
 
 async fn fetch_doforce_once(
@@ -483,28 +485,38 @@ async fn fetch_direct_board_with_l2<F, Fut>(
 ) -> TrendBoardResponse
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<TrendRepoItem>, TrendFetchError>>,
+    Fut: std::future::Future<Output = Result<(Vec<TrendRepoItem>, bool), TrendFetchError>>,
 {
     let DirectBoardContext { started, auth } = context;
     let target = TrendCacheTarget::Board(board);
     let key = build_trends_cache_key(board, language, category);
-    // Legacy New responses may contain private search results. Only reuse the
-    // locally persisted rank cache once authenticated results are excluded.
+    let scene = if board == TrendBoardId::New {
+        Scene::NewBoard
+    } else {
+        Scene::Trends
+    };
     if !force_refresh {
         if let Some(hit) = read_db_trend_cache(state, &key, target, false) {
+            scene.record(Sample::Local);
             return TrendBoardResponse::ok(hit, false);
         }
     }
 
-    match load().await {
-        Ok(repos) if repos.is_empty() => TrendBoardResponse::empty(),
-        Ok(repos) => {
+    match scene.track(load()).await {
+        // GraphQL 可返回同会话的旧页，展示时保留原榜单的检查时间。
+        Ok((repos, true)) => {
+            scene.record(Sample::Stale);
+            TrendBoardResponse::ok(repos, true)
+        }
+        Ok((repos, false)) if repos.is_empty() => TrendBoardResponse::empty(),
+        Ok((repos, false)) => {
             save_db_trend_cache(state, &key, target, &repos, Some(auth));
             TrendBoardResponse::ok(repos, false)
         }
         Err(err) => {
             if let Some(stale_hit) = read_db_trend_cache(state, &key, target, true) {
                 log_trend_fetch_failure(board.as_str(), &err, true, started);
+                scene.record(Sample::Stale);
                 return TrendBoardResponse::ok(stale_hit, true);
             }
             log_trend_fetch_failure(board.as_str(), &err, false, started);
@@ -653,7 +665,7 @@ async fn new_board_queries_only_public_repositories_and_rejects_private_nodes() 
         Reply::ok(json!({"data":{"search":{"pageInfo":{"hasNextPage":false},
             "nodes":[repo("app","PUBLIC"),repo("secret","PRIVATE"),repo("internal","INTERNAL")]}}}).to_string())
     }).await;
-    let rows = new_repos_graphql(
+    let (rows, stale) = new_repos_graphql(
         &crate::github::CatalogService::new_empty(),
         "synthetic",
         "created:>2026-01-01",
@@ -661,6 +673,89 @@ async fn new_board_queries_only_public_repositories_and_rejects_private_nodes() 
     )
     .await
     .unwrap();
+    assert!(!stale);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, "acme/app");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn new_board_stale_page_never_renews_rank_cache() {
+    use crate::test_support::{serve_concurrent, Reply};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = AtomicUsize::new(0);
+    let srv = serve_concurrent(move |_| {
+        let n = calls.fetch_add(1, Ordering::SeqCst);
+        async move {
+            match n {
+                1 => Reply::status("502 Bad Gateway"),
+                2 => Reply::status("429 Too Many Requests"),
+                _ => Reply::ok(
+                    serde_json::json!({"data":{"search":{
+                        "pageInfo":{"hasNextPage":false},
+                        "nodes":[{"owner":{"login":"acme"},"name":format!("app-{n}"),
+                            "stargazerCount":8,"forkCount":1,"isPrivate":false,
+                            "visibility":"PUBLIC","repositoryTopics":{"nodes":[]}}]
+                    }}})
+                    .to_string(),
+                ),
+            }
+        }
+    })
+    .await;
+    let state = crate::TestCatalogHost::test_with(
+        crate::db::Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+    );
+    *state.github_token.lock().unwrap() = Some("synthetic".into());
+    let auth = RequestCredential::github(&state).unwrap();
+    let key = build_trends_cache_key(TrendBoardId::New, None, None);
+    let refresh = || {
+        fetch_direct_board_with_l2(
+            &state,
+            TrendBoardId::New,
+            None,
+            None,
+            true,
+            DirectBoardContext {
+                started: std::time::Instant::now(),
+                auth: &auth,
+            },
+            || {
+                new_repos_graphql(
+                    state.catalog(),
+                    auth.token().unwrap(),
+                    "created:>2026-01-01",
+                    Some(&srv.base),
+                )
+            },
+        )
+    };
+    let first = refresh().await;
+    assert!(!first.stale);
+    assert_eq!(first.repos[0].id, "acme/app-0");
+    state
+        .db()
+        .unwrap()
+        .exec_write("UPDATE trend_board_cache SET cached_at=1", [])
+        .unwrap();
+    let snapshot = || {
+        state
+            .db()
+            .unwrap()
+            .get_trend_board_cache(&key)
+            .unwrap()
+            .unwrap()
+    };
+    let before = snapshot();
+    for _ in 0..2 {
+        let fallback = refresh().await;
+        assert_eq!(fallback.repos, first.repos);
+        assert!(fallback.stale);
+        assert_eq!(snapshot(), before);
+    }
+    let recovered = refresh().await;
+    assert!(!recovered.stale);
+    assert_eq!(recovered.repos[0].id, "acme/app-3");
+    assert!(snapshot().1 > before.1);
 }

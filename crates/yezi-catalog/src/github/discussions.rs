@@ -794,7 +794,20 @@ async fn rest_get_cached(
         ),
         Err(_) => (None, None),
     };
-    let cached = cached.filter(|p| !p.trim().is_empty());
+    let valid = |text: &str| {
+        serde_json::from_str::<Value>(text).is_ok_and(|body| {
+            if url
+                .split('?')
+                .next()
+                .is_some_and(|path| path.ends_with("/comments"))
+            {
+                body.is_array()
+            } else {
+                body.is_object()
+            }
+        })
+    };
+    let cached = cached.filter(|p| valid(p));
     let send_etag = if !super::refresh::Resource::Discussion
         .mode(force_refresh)
         .allow_etag()
@@ -810,7 +823,7 @@ async fn rest_get_cached(
         crate::forge::http::AuthScheme::Bearer,
     );
     match super::http::get_with_etag(client, url, api_base, &headers, send_etag.as_deref()).await {
-        super::http::EtagGetOutcome::Fresh { text, etag } => {
+        super::http::EtagGetOutcome::Fresh { text, etag } if valid(&text) => {
             if let Ok(db) = db.lock() {
                 let _ = db.save_etag(url, etag.as_deref().unwrap_or(""), &text, crate::now_secs());
             }

@@ -150,14 +150,38 @@ impl NetContext {
                 .compare_exchange(was, now, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
         {
-            log::warn!(target: "oauth", "auth expired status=401 {}", ctx);
+            log::warn!(target: "oauth", "auth expired status=401 op={}", auth_operation(ctx));
         }
     }
+}
+
+// 调用方的诊断上下文可能附带私有仓库坐标。日志只保留操作名。
+fn auth_operation(ctx: &str) -> &str {
+    ctx.split_ascii_whitespace()
+        .next()
+        .and_then(|s| s.strip_prefix("op="))
+        .filter(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
+        .unwrap_or("github")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_warning_omits_repository_and_arbitrary_context() {
+        assert_eq!(
+            auth_operation("op=detail-release id=org/private"),
+            "detail-release"
+        );
+        assert_eq!(auth_operation("op=star owner=org repo=private"), "star");
+        assert_eq!(auth_operation("op=org/private"), "github");
+        assert_eq!(auth_operation("https://github.com/org/private"), "github");
+    }
 
     #[test]
     fn quota_warning_rearms_on_health_or_reset_only_in_its_runtime() {

@@ -10,7 +10,7 @@ use crate::forge::{
     ForgeProvider, ForgeRegistry, ForgeType, RepositoryUrlParser, UniversalRepoCoord,
 };
 use crate::github::catalog_service::{CatalogProjection, CatalogVersion};
-use crate::github::http::EtagGetOutcome;
+use crate::github::http::{BatchStop, EtagGetOutcome};
 use crate::github::metrics::{Sample, Scene};
 use crate::github::readme_fetch::DownloadedReadme;
 use crate::github::refresh::{RefreshMode, Resource};
@@ -197,9 +197,7 @@ async fn resolve_app_detail_inner(
         if let Some(hit) = project_from_cache(state, clean_id, true) {
             Scene::Detail.record(Sample::Local);
             let mut ev = crate::z_log::WideEvent::new("detail", "fetch ok").with_started(start);
-            ev.field("id", clean_id)
-                .field("via", "cache:db")
-                .dev("cache_why", "ttl_hit");
+            ev.field("via", "cache:db").dev("cache_why", "ttl_hit");
             ev.info();
             if let Some(hint) = hit.platform_backfill {
                 persist_cached_platform_backfill(state, hint).await;
@@ -401,29 +399,19 @@ fn stale_or_fail(
     clean_id: &str,
     err: String,
     via: Option<String>,
-    endpoint: Option<&str>,
     start: std::time::Instant,
 ) -> Result<AppDetail, String> {
-    let reason = crate::log_support::short_reason(&err);
+    let reason = "fetch_error";
     if let Some(fallback) = project_from_cache(state, clean_id, false) {
         let mut ev = crate::z_log::WideEvent::new("detail", "fetch stale").with_started(start);
-        ev.field("id", clean_id)
-            .field("via", "cache:stale")
-            .field("reason", &reason)
+        ev.field("via", "cache:stale")
+            .field("reason", reason)
             .dev_opt("forge", via.as_deref());
-        if let Some(ep) = endpoint {
-            ev.dev_url("url", ep);
-        }
         ev.warn();
         return Ok(fallback.detail);
     }
     let mut ev = crate::z_log::WideEvent::new("detail", "fetch failed").with_started(start);
-    ev.field("id", clean_id)
-        .field("reason", &reason)
-        .dev_opt("forge", via.as_deref());
-    if let Some(ep) = endpoint {
-        ev.dev_url("url", ep);
-    }
+    ev.field("reason", reason).dev_opt("forge", via.as_deref());
     ev.warn();
     Err(err)
 }
@@ -455,7 +443,7 @@ async fn resolve_forge_detail(
         provider.fetch_latest_release(&coord.host, &coord.owner, &coord.repo, token)
     ) {
         Ok(pair) => pair,
-        Err(e) => return stale_or_fail(state, clean_id, e, Some(via), None, start),
+        Err(e) => return stale_or_fail(state, clean_id, e, Some(via), start),
     };
 
     let now = crate::now_secs();
@@ -604,10 +592,7 @@ async fn resolve_forge_detail(
         state.catalog().stamp_detail(&mut detail);
     }
     let mut ev = crate::z_log::WideEvent::new("detail", "fetch ok").with_started(start);
-    ev.field("id", clean_id)
-        .field("via", &via)
-        .dev("host", &coord.host)
-        .dev_opt("chk", chk_why.as_deref());
+    ev.field("via", &via).dev_opt("chk", chk_why.as_deref());
     if is_force {
         ev.dev("force", true);
     }
@@ -668,20 +653,17 @@ async fn resolve_github_detail(
             if let Some(fallback) = project_from_cache(state, clean_id, false) {
                 let mut ev =
                     crate::z_log::WideEvent::new("detail", "fetch stale").with_started(start);
-                ev.field("id", clean_id)
-                    .field("via", "cache:stale")
+                ev.field("via", "cache:stale")
                     .field("reason", "unknown_coords");
                 ev.warn();
                 return Ok(fallback.detail);
             }
             let mut ev = crate::z_log::WideEvent::new("detail", "fetch failed").with_started(start);
-            ev.field("id", clean_id).field("reason", "unknown_coords");
+            ev.field("reason", "unknown_coords");
             ev.warn();
             return Err(e);
         }
     };
-    let release_endpoint =
-        crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
     let req_started_secs = crate::now_secs();
     if is_force {
         state
@@ -733,9 +715,7 @@ async fn resolve_github_detail(
         .await
     {
         Ok(out) => out,
-        Err(err) => {
-            return stale_or_fail(state, clean_id, err, None, Some(&release_endpoint), start)
-        }
+        Err(err) => return stale_or_fail(state, clean_id, err, None, start),
     };
 
     let now = crate::now_secs();
@@ -817,12 +797,10 @@ async fn resolve_github_detail(
     };
     let action = if is_stale { "fetch stale" } else { "fetch ok" };
     let mut ev = crate::z_log::WideEvent::new("detail", action).with_started(start);
-    ev.field("id", clean_id)
-        .field("via", via)
+    ev.field("via", via)
         .dev("force", is_force)
         .dev_opt("rate", out.diag.rate_summary.as_deref())
-        .dev_opt("chk", out.diag.checksum_why.as_deref())
-        .dev_url("url", &release_endpoint);
+        .dev_opt("chk", out.diag.checksum_why.as_deref());
     for s in out.diag.steps {
         ev.step(s);
     }
@@ -874,8 +852,7 @@ fn persist_detail_and_sync_catalog(
         Err(_) => {
             log::warn!(
                 target: "detail",
-                "persist_detail_bundle failed id={}; keeping in-memory catalog unchanged",
-                clean_id
+                "persist_detail_bundle failed; keeping in-memory catalog unchanged"
             );
             Ok(false)
         }
@@ -1308,15 +1285,17 @@ async fn get_release(
     endpoint: &str,
     etag: Option<&str>,
     ctx: &str,
+    stop: Option<&BatchStop>,
 ) -> (EtagGetOutcome, HttpDiag) {
     let headers = crate::github::http::token_headers(auth.token());
     let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(Some(state.signals()), &headers);
-    let (outcome, diag) = crate::github::http::get_with_etag_diag(
+    let (outcome, diag, _) = crate::github::http::get_with_etag_diag_inner(
         &crate::shared_http_client(),
         endpoint,
         sources.github_api_base,
         &headers,
         etag,
+        stop,
     )
     .await;
     if matches!(outcome, EtagGetOutcome::Unauthorized) {
@@ -1331,6 +1310,7 @@ async fn probe_github_release(
     sources: DetailSources<'_>,
     clean_id: &str,
     ctx: &str,
+    batch: Option<&PlatformBatch>,
 ) -> Result<GithubReleaseProbe, String> {
     let coords = state.catalog().get_repo_coordinates(clean_id)?;
     let endpoint = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
@@ -1340,7 +1320,13 @@ async fn probe_github_release(
         .ok()
         .flatten()
         .map_or((None, None), |(e, p)| (Some(e), Some(p)));
-    let auth = RequestCredential::github(state).map_err(|e| e.to_string())?;
+    let auth = match batch {
+        Some(batch) => {
+            batch.auth.check_current(state)?;
+            batch.auth.clone()
+        }
+        None => RequestCredential::github(state).map_err(|e| e.to_string())?,
+    };
     let (outcome, diag) = auth
         .scope(
             state.signals(),
@@ -1351,6 +1337,7 @@ async fn probe_github_release(
                 &endpoint,
                 cached_etag.as_deref(),
                 ctx,
+                batch.map(|b| &b.stop),
             ),
         )
         .await;
@@ -1392,11 +1379,11 @@ pub fn platform_batch_key(
     sources: DetailSources<'_>,
     ids: &[String],
     force_refresh: bool,
+    auth: &RequestCredential,
 ) -> Option<impl Eq + std::hash::Hash + Clone + Send + Sync + 'static> {
     if ids.is_empty() || ids.iter().any(|id| non_github_coord(id).is_some()) {
         return None;
     }
-    let auth = RequestCredential::github(state).ok()?;
     Some((
         ids.to_vec(),
         auth.key(),
@@ -1406,13 +1393,23 @@ pub fn platform_batch_key(
     ))
 }
 
-#[derive(Default)]
 pub struct PlatformBatch {
+    auth: RequestCredential,
+    stop: BatchStop,
     settled: HashMap<String, crate::AppResult<PlatformsLiteResult>>,
-    probes: HashMap<String, bool>,
+    probes: HashMap<String, crate::github::repo_batch::ProbeVisibility>,
 }
 
 impl PlatformBatch {
+    fn failed(&self, state: &dyn CatalogHost, id: &str) -> bool {
+        let failures = state
+            .catalog_ctx()
+            .platform_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        failures.0.as_ref() == Some(&self.auth.key()) && failures.1.contains(id)
+    }
+
     pub async fn resolve(
         &self,
         state: &dyn CatalogHost,
@@ -1420,10 +1417,27 @@ impl PlatformBatch {
         id: &str,
         force: bool,
     ) -> crate::AppResult<PlatformsLiteResult> {
-        if let Some(result) = self.settled.get(id) {
-            return result.clone();
+        let result = match self.settled.get(id) {
+            Some(result) => result.clone(),
+            None => resolve_platforms_lite_inner(state, sources, id, force, Some(self)).await,
+        };
+        let key = self.auth.key();
+        let mut failures = state
+            .catalog_ctx()
+            .platform_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if key.is_current() {
+            if failures.0.as_ref() != Some(&key) {
+                *failures = (Some(key), Default::default());
+            }
+            if result.as_ref().is_ok_and(|r| r.is_stale != Some(true)) {
+                failures.1.remove(id);
+            } else {
+                failures.1.insert(id.to_owned());
+            }
         }
-        resolve_platforms_lite_inner(state, sources, id, force, self.probes.get(id).copied()).await
+        result
     }
 }
 
@@ -1432,7 +1446,7 @@ async fn resolve_platforms_lite_inner(
     sources: DetailSources<'_>,
     clean_id: &str,
     force_refresh: bool,
-    probe_public: Option<bool>,
+    batch: Option<&PlatformBatch>,
 ) -> crate::AppResult<PlatformsLiteResult> {
     let start = std::time::Instant::now();
     if let Some(clean_plats) = state
@@ -1453,19 +1467,18 @@ async fn resolve_platforms_lite_inner(
             return Ok(lite);
         }
     }
+    if !force_refresh && batch.is_some_and(|b| b.failed(state, clean_id)) {
+        return Err("平台查询失败，请手动刷新".into());
+    }
     if let Some(coord) = non_github_coord(clean_id) {
         return platforms_lite_from_forge(state, sources, clean_id, coord, start).await;
     }
-    if probe_public.is_some() {
-        Scene::Platforms.record(Sample::Probe);
+    if batch.is_some_and(|b| b.stop.stopped()) {
+        return Err("GitHub 授权失效或请求已限流，暂停本批平台补查".into());
     }
     let result = Scene::Platforms
         .track(platforms_lite_from_github(
-            state,
-            sources,
-            clean_id,
-            start,
-            probe_public == Some(false),
+            state, sources, clean_id, start, batch,
         ))
         .await?;
     if result.is_stale == Some(true) {
@@ -1480,14 +1493,22 @@ pub async fn resolve_platforms_lite_batch(
     sources: DetailSources<'_>,
     clean_ids: &[String],
     force_refresh: bool,
+    auth: RequestCredential,
 ) -> crate::AppResult<PlatformBatch> {
-    let mut settled = PlatformBatch::default();
-    let auth = RequestCredential::github(state)?;
+    auth.check_current(state)?;
+    let mut settled = PlatformBatch {
+        auth,
+        stop: BatchStop::default(),
+        settled: HashMap::new(),
+        probes: HashMap::new(),
+    };
+    let auth = &settled.auth;
     let Some(token) = auth.token() else {
         return Ok(settled);
     };
     let targets: Vec<_> = clean_ids
         .iter()
+        .filter(|id| force_refresh || !settled.failed(state, id))
         .filter(|id| non_github_coord(id).is_none() && !state.catalog().is_cataloged(id))
         .filter(|id| {
             !Resource::Platforms.mode(force_refresh).use_local()
@@ -1507,6 +1528,7 @@ pub async fn resolve_platforms_lite_batch(
         token,
         sources.github_api_base,
         &repos,
+        &settled.stop,
     );
     let replies = auth
         .scope(state.signals(), Scene::Platforms.track(query))
@@ -1515,11 +1537,18 @@ pub async fn resolve_platforms_lite_batch(
     let db = state.db()?;
     auth.check(state, &db)?;
     db.with_immediate_transaction(|| {
-        for ((id, coords), latest) in targets.iter().zip(replies) {
-            let public = latest.as_ref().is_some_and(|reply| reply.public);
-            let Some(latest) = latest.and_then(|reply| reply.latest) else {
-                settled.probes.insert(id.to_string(), public);
-                continue;
+        use crate::github::repo_batch::PlatformReply;
+        for ((id, coords), reply) in targets.iter().zip(replies) {
+            let (latest, public) = match reply {
+                PlatformReply::Complete { latest, public } => (latest, public),
+                PlatformReply::Probe(visibility) => {
+                    settled.probes.insert(id.to_string(), visibility);
+                    continue;
+                }
+                PlatformReply::Failed(message) => {
+                    settled.settled.insert(id.to_string(), Err(message.into()));
+                    continue;
+                }
             };
             let (platforms, tag) = (latest.platforms, latest.tag.as_deref());
             db.reconcile_repo_release_in_tx(id, tag, &platforms, platforms.is_empty())?;
@@ -1616,36 +1645,23 @@ fn write_back_lite_platforms(
 }
 
 /// `platforms-lite failed` 公共告警发射器。
-fn warn_platforms_lite_failed(
-    id: &str,
-    reason: &str,
-    status: Option<u16>,
-    endpoint: Option<&str>,
-    start: std::time::Instant,
-) {
+fn warn_platforms_lite_failed(reason: &str, status: Option<u16>, start: std::time::Instant) {
     let mut ev =
         crate::z_log::WideEvent::new("detail", "platforms-lite failed").with_started(start);
-    ev.field("id", id)
-        .field("reason", reason)
-        .dev_opt("status", status);
-    if let Some(ep) = endpoint {
-        ev.dev_url("url", ep);
-    }
+    ev.field("reason", reason).dev_opt("status", status);
     ev.warn();
 }
 
 fn warn_platforms_lite_stale(
-    id: &str,
     reason: &str,
     from: &str,
     probe: Option<&GithubReleaseProbe>,
     start: std::time::Instant,
 ) {
     let mut ev = crate::z_log::WideEvent::new("detail", "platforms-lite stale").with_started(start);
-    ev.field("id", id).field("reason", reason).dev("from", from);
+    ev.field("reason", reason).dev("from", from);
     if let Some(p) = probe {
-        ev.dev_opt("status", p.diag.status)
-            .dev_url("url", &p.endpoint);
+        ev.dev_opt("status", p.diag.status);
     }
     ev.warn();
 }
@@ -1668,8 +1684,7 @@ async fn platforms_lite_from_forge(
         Err(e) => {
             let mut ev =
                 crate::z_log::WideEvent::new("detail", "platforms-lite failed").with_started(start);
-            ev.field("id", clean_id)
-                .field("reason", crate::log_support::short_reason(&e))
+            ev.field("reason", "forge_error")
                 .dev("forge", coord.forge.as_str());
             ev.warn();
             return Err(e.into());
@@ -1734,11 +1749,19 @@ async fn platforms_lite_from_github(
     sources: DetailSources<'_>,
     clean_id: &str,
     start: std::time::Instant,
-    private: bool,
+    batch: Option<&PlatformBatch>,
 ) -> crate::AppResult<PlatformsLiteResult> {
     let version = state.catalog().projection_version();
-    let ctx = format!("op=platforms-lite id={}", clean_id);
-    let probe = match probe_github_release(state, sources, clean_id, &ctx).await {
+    let visibility = batch.and_then(|b| b.probes.get(clean_id));
+    if visibility.is_some() {
+        Scene::Platforms.record(Sample::Probe);
+    }
+    let private = matches!(
+        visibility,
+        Some(crate::github::repo_batch::ProbeVisibility::PrivateOrUnknown)
+    );
+    let ctx = "op=platforms-lite";
+    let probe = match probe_github_release(state, sources, clean_id, ctx, batch).await {
         Ok(p) => p,
         Err(e) => {
             if let Ok(db) = state.db() {
@@ -1748,13 +1771,7 @@ async fn platforms_lite_from_github(
                         &mut fallback,
                         catalog_item.as_ref(),
                     );
-                    warn_platforms_lite_stale(
-                        clean_id,
-                        "unknown_coords",
-                        "cache:stale",
-                        None,
-                        start,
-                    );
+                    warn_platforms_lite_stale("unknown_coords", "cache:stale", None, start);
                     return Ok(lite_result(
                         clean_id,
                         fallback.core.platforms,
@@ -1763,19 +1780,11 @@ async fn platforms_lite_from_github(
                     ));
                 }
             }
-            warn_platforms_lite_failed(clean_id, "unknown_coords", None, None, start);
+            warn_platforms_lite_failed("unknown_coords", None, start);
             return Err(e.into());
         }
     };
-    let fail = |reason: &str| {
-        warn_platforms_lite_failed(
-            clean_id,
-            reason,
-            probe.diag.status,
-            Some(&probe.endpoint),
-            start,
-        )
-    };
+    let fail = |reason: &str| warn_platforms_lite_failed(reason, probe.diag.status, start);
     match decide_shallow_release(
         &probe.outcome,
         probe.cached_payload.as_deref(),
@@ -1825,17 +1834,16 @@ async fn platforms_lite_from_github(
                 }
             }
             if stale == Some(true) {
-                let reason = probe.diag.err_reason.as_deref().unwrap_or("stale");
-                warn_platforms_lite_stale(clean_id, reason, "cache:stale", Some(&probe), start);
+                warn_platforms_lite_stale("stale", "cache:stale", Some(&probe), start);
             }
             Ok(lite_result(clean_id, platforms, from_cache, stale))
         }
         Err(ShallowError::Parse(e)) => {
-            fail(&crate::log_support::short_reason(&e));
+            fail("parse_error");
             Err(e.into())
         }
         Err(ShallowError::PayloadCorrupt(e)) => {
-            fail(&crate::log_support::short_reason(&e));
+            fail("invalid_payload");
             Err(e.into())
         }
         Err(ShallowError::Miss(ShallowMiss::NotModifiedWithoutCache)) => {
@@ -1870,8 +1878,7 @@ async fn platforms_lite_from_github(
                     }
                 }
             }
-            let reason = probe.diag.err_reason.as_deref().unwrap_or("offline");
-            warn_platforms_lite_stale(clean_id, reason, "empty:stale", Some(&probe), start);
+            warn_platforms_lite_stale("offline", "empty:stale", Some(&probe), start);
             Ok(lite_result(clean_id, Vec::new(), false, Some(true)))
         }
     }
@@ -1992,8 +1999,8 @@ async fn github_latest_release_lightweight(
     clean_id: &str,
 ) -> Result<LightweightRelease, String> {
     let version = state.catalog().projection_version();
-    let ctx = format!("op=check_updates app={}", clean_id);
-    let mut probe = match probe_github_release(state, sources, clean_id, &ctx).await {
+    let ctx = "op=check_updates";
+    let mut probe = match probe_github_release(state, sources, clean_id, ctx, None).await {
         Ok(p) => p,
         Err(_) => {
             let row = state
@@ -2036,7 +2043,15 @@ async fn github_latest_release_lightweight(
             .auth
             .scope(
                 state.signals(),
-                get_release(&probe.auth, state, sources, &probe.endpoint, None, &ctx),
+                get_release(
+                    &probe.auth,
+                    state,
+                    sources,
+                    &probe.endpoint,
+                    None,
+                    ctx,
+                    None,
+                ),
             )
             .await;
         resolution = decide_shallow_release(

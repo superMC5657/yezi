@@ -109,26 +109,14 @@ impl AppStore {
         spawn_core(
             cx,
             async move {
-                let mut patched: HashMap<String, Vec<String>> = HashMap::new();
-                let mut confirmed_empty: Vec<String> = Vec::new();
                 let ids = targets.into_iter().map(|target| target.lite_id).collect();
-                for item in core
+                let items = core
                     .detail()
                     .get_platforms_lite_batch(ids, force_refresh)
-                    .await
-                {
-                    if let Some(result) = item.result.filter(|result| result.is_stale != Some(true))
-                    {
-                        if result.platforms.is_empty() {
-                            confirmed_empty.push(item.id);
-                        } else {
-                            patched.insert(item.id, result.platforms);
-                        }
-                    }
-                }
-                (claimed_keys, patched, confirmed_empty)
+                    .await;
+                (claimed_keys, PlatformBackfillOutcome::from_batch(items))
             },
-            move |this, (claimed, patched, confirmed_empty), cx| {
+            move |this, (claimed, outcome), cx| {
                 for key in claimed {
                     this.platform_filter.inflight_backfill.remove(&key);
                 }
@@ -141,9 +129,9 @@ impl AppStore {
                     return;
                 }
                 let mut changed = false;
-                if !patched.is_empty() {
-                    this.catalog.patch_platforms(&patched);
-                    for (key, platforms) in &patched {
+                if !outcome.patched.is_empty() {
+                    this.catalog.patch_platforms(&outcome.patched);
+                    for (key, platforms) in &outcome.patched {
                         this.set_platform_other(key, false);
                         if let Some(entry) = this.library.installed_hydrated_by_id.get_mut(key) {
                             entry.core.platforms = platforms.clone();
@@ -152,7 +140,9 @@ impl AppStore {
                     }
                     changed = true;
                 }
-                if !confirmed_empty.is_empty() && this.mark_platform_other_ids(&confirmed_empty) {
+                if !outcome.confirmed_other.is_empty()
+                    && this.mark_platform_other_ids(&outcome.confirmed_other)
+                {
                     changed = true;
                 }
                 if changed {
@@ -160,11 +150,6 @@ impl AppStore {
                         this.platform_backfill_generation.wrapping_add(1);
                     cx.notify();
                 }
-                let outcome = PlatformBackfillOutcome {
-                    patched,
-                    confirmed_other: confirmed_empty,
-                    stale: false,
-                };
                 on_done(this, &outcome, cx);
             },
         )
@@ -183,9 +168,55 @@ pub struct PlatformBackfillOutcome {
     pub stale: bool,
 }
 
+impl PlatformBackfillOutcome {
+    fn from_batch(items: Vec<yezi_core::services::PlatformLiteBatchItem>) -> Self {
+        let mut outcome = Self::default();
+        for item in items {
+            let Some(result) = item.result.filter(|r| r.is_stale != Some(true)) else {
+                continue;
+            };
+            if result.platforms.is_empty() {
+                outcome.confirmed_other.push(item.id);
+            } else {
+                outcome.patched.insert(item.id, result.platforms);
+            }
+        }
+        outcome
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_batch_only_confirms_successful_rows() {
+        let items = ["app", "empty", "limited", "stale"]
+            .into_iter()
+            .map(|name| {
+                let id = format!("org/{name}");
+                yezi_core::services::PlatformLiteBatchItem {
+                    input_ids: vec![id.clone()],
+                    result: (name != "limited").then(|| yezi_core::models::PlatformsLiteResult {
+                        id: id.clone(),
+                        platforms: if name == "app" {
+                            vec!["linux".into()]
+                        } else {
+                            vec![]
+                        },
+                        is_stale: (name == "stale").then_some(true),
+                        from_cache: false,
+                    }),
+                    error: (name == "limited").then(|| "rate limited".into()),
+                    id,
+                }
+            })
+            .collect();
+        let outcome = PlatformBackfillOutcome::from_batch(items);
+        assert_eq!(outcome.patched.len(), 1);
+        assert_eq!(outcome.patched["org/app"], ["linux"]);
+        assert_eq!(outcome.confirmed_other, ["org/empty"]);
+    }
 
     #[gpui::test]
     fn old_public_platform_batch_cannot_apply_after_same_account_recovery(

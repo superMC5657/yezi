@@ -59,6 +59,30 @@ async fn fresh_200_persists_snapshot_and_etag() {
 }
 
 #[tokio::test]
+async fn invalid_feed_snapshot_skips_validator_and_recovers() {
+    let server = serve(|req| {
+        if req.to_ascii_lowercase().contains("if-none-match") {
+            Reply::status("304 Not Modified")
+        } else {
+            Reply::ok(MANIFEST)
+        }
+    })
+    .await;
+    let url = format!("{}{}", server.base, URL_PATH);
+    let db = mem_db();
+    {
+        let d = db.lock().unwrap();
+        d.save_launchpad_feed_cache(&url, "{broken").unwrap();
+        d.save_etag(&url, "old", "", 1).unwrap();
+    }
+    let load = load_launchpad_manifest(&db, &client(), &url, None, false)
+        .await
+        .unwrap();
+    assert!(!load.is_stale);
+    assert_eq!(server.hits(), 1);
+}
+
+#[tokio::test]
 async fn not_modified_reuses_snapshot_without_rewriting_payload() {
     let server = serve(|req| {
         if req.to_ascii_lowercase().contains("if-none-match") {

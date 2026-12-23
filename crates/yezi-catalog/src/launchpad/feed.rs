@@ -71,7 +71,6 @@ pub(crate) async fn load_launchpad_manifest(
         let etag = if !crate::github::refresh::Resource::Launchpad
             .mode(force_refresh)
             .allow_etag()
-            || snap.is_none()
         {
             None
         } else {
@@ -80,12 +79,11 @@ pub(crate) async fn load_launchpad_manifest(
         (snap, etag)
     })?;
 
+    let snapshot = snapshot.and_then(|(payload, at)| parse_snapshot(&payload).map(|m| (m, at)));
+    let cached_etag = cached_etag.filter(|_| snapshot.is_some());
     let fallback = |reason: String| -> Result<LaunchpadManifestLoad, String> {
         log::warn!(target: "launchpad", "feed degraded: {}", crate::log_support::short_reason(&reason));
-        match snapshot
-            .as_ref()
-            .and_then(|(payload, at)| parse_snapshot(payload).map(|m| (m, *at)))
-        {
+        match snapshot.clone() {
             Some((manifest, at)) => Ok(LaunchpadManifestLoad {
                 manifest,
                 cached_at: Some(at),
@@ -113,12 +111,7 @@ pub(crate) async fn load_launchpad_manifest(
     };
 
     let Some(raw_manifest) = fetched.payload else {
-        let Some(manifest) = snapshot
-            .as_ref()
-            .and_then(|(payload, _)| parse_snapshot(payload))
-        else {
-            return fallback("304 但本地无可用广场快照".to_string());
-        };
+        let (manifest, _) = snapshot.ok_or_else(|| "304 但本地无可用广场快照".to_string())?;
         let now = crate::now_secs();
         let _ = with_db(db, |db| {
             let _ = db.touch_etag(url, now);

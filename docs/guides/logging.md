@@ -40,6 +40,9 @@
   - `launchpad`：广场清单同步、快照降级、条目规范校验与讨论区通道
   - `search`：在线搜索与直查。查询内容仅记录字符数。
   - `github_metrics` 在 Debug 级别按固定场景每 32 个样本输出一次汇总，实例释放时输出剩余汇总。计数含核心本地命中、200、304、其他 HTTP 结果、旧数据与平台补查，`p95_ms` 取最近 128 个逻辑 HTTP 请求的第 95 百分位。样本量为零时不解读耗时。
+  - 登录态 GraphQL 列表按业务场景统计请求总量。搜索和 Star 另按首页 `ListFirst`、游标探路 `ListSkip`、续页 `ListNext` 分组。新仓榜只记入 `NewBoard`。分阶段数据和业务总量不能相加。`p95_ms` 只覆盖网络请求，不含界面渲染。
+  - `jumps` 表示需要探路的跳页次数，其中 `cold_jumps` 表示从头开始。搜索和 Star 的 `rows` 是新鲜 GraphQL 列表的组卡数，`missing` 是合并本地信息后仍需平台补查的未收录公开行数。
+  - `gql_body_bytes` 统计成功解析的 GraphQL 响应正文大小。`gql_points` 只累计服务端返回的 `rateLimit.cost`，`cost_samples` 是含该字段的响应数。缺失点数不能按零成本解读。
   - `detail`：应用详情、Multi-Forge、`platforms-lite` 失败降级、Star 列表分页（`starred page ok/stale`）
   - `trends`：抓榜失败 / 429 限流 / 截断 / enrich 部分缺席汇总；doforce 经系统代理回退的抓取带 `via=proxy`（成功记一行 `fetch ok`）
   - `download`：安装包下载起止、镜像自动兜底、SHA-256 校验失败、本地命中跳过

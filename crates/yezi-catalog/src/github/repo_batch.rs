@@ -4,7 +4,9 @@
 //!   REST `/repos/{owner}/{repo}`。拿不到结论的仓库回退旧载荷，不换通道重试。
 //! - 已有元数据、只缺平台的列表只查最新正式版的安装包清单。
 
-use super::graphql::{graphql_post_raw_with_timeout, repository_query, GraphqlClient};
+use super::graphql::{
+    graphql_post_raw_with_timeout, rate_limited, repository_query, GqlError, GraphqlClient,
+};
 use super::http::BatchStop;
 use super::search::{repo_payload_is_public, RepoCacheWrite, RepoEtagFetchOutcome};
 use super::CatalogService;
@@ -21,6 +23,9 @@ pub const REPO_CONCURRENCY: usize = 5;
 /// 每个 GraphQL 请求的仓库数。GitHub 的处理时间随仓库数增长，分组同时查询比整榜一次更快，
 /// 单组失败也只影响本组。
 const REPO_GRAPHQL_BATCH: usize = 10;
+
+/// 一次平台回填中，所有失败组共用的逐仓探测预算。已知资产分页不完整的仓库单独补查。
+const PLATFORM_FAILURE_PROBES: usize = 2;
 
 pub(super) const REPO_FIELDS: &str = "\
     name description stargazerCount forkCount homepageUrl isPrivate visibility \
@@ -113,6 +118,7 @@ enum LatestRelease {
     Absent(()),
 }
 
+#[derive(Clone, Debug)]
 pub(crate) struct LatestPlatforms {
     pub tag: Option<String>,
     pub platforms: Vec<String>,
@@ -259,54 +265,127 @@ fn read_repo_replies<T: DeserializeOwned>(body: &Value, count: usize) -> Vec<Rep
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum Batch {
+    Platforms,
+    Trends,
+}
+
+impl Batch {
+    fn ranges(self, len: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+        const WAVE: usize = REPO_GRAPHQL_BATCH * REPO_CONCURRENCY;
+        (0..len).step_by(WAVE).flat_map(move |start| {
+            let n = (len - start).min(WAVE);
+            let groups = n.div_ceil(REPO_GRAPHQL_BATCH);
+            // 平台补查均分尾轮，保持总请求数和顺序。趋势榜沿用固定分组隔离失败范围。
+            let boundary = move |i: usize| {
+                start
+                    + match self {
+                        Self::Platforms => i * n / groups,
+                        Self::Trends => (i * REPO_GRAPHQL_BATCH).min(n),
+                    }
+            };
+            (0..groups).map(move |i| boundary(i)..boundary(i + 1))
+        })
+    }
+}
+
 /// 分组同时查询，每组一次请求、不重试；结果与入参逐位对齐。
 async fn query_repos<T: DeserializeOwned>(
     slots: &tokio::sync::Semaphore,
     ctx: GraphqlClient<'_>,
     timeout: Duration,
-    op: &str,
+    batch: Batch,
     fields: &str,
     repos: &[(&str, &str)],
-) -> Vec<RepoReply<T>> {
-    let groups = (0..repos.len())
-        .step_by(REPO_GRAPHQL_BATCH)
-        .map(|start| async move {
-            let group = &repos[start..repos.len().min(start + REPO_GRAPHQL_BATCH)];
-            let Ok(_permit) = slots.acquire().await else {
-                return read_repo_replies(&Value::Null, group.len());
-            };
-            let aliased = group
-                .iter()
-                .enumerate()
-                .map(|(i, (owner, repo))| (i, *owner, *repo));
-            let (query, variables) = repository_query(aliased, fields);
-            // 整组失败等同于每个仓库都没有结论。
-            let body = graphql_post_raw_with_timeout(ctx, &query, variables, op, timeout)
-                .await
-                .map_or(Value::Null, |(body, _)| body);
-            read_repo_replies(&body, group.len())
-        });
-    futures_util::stream::iter(groups)
+) -> (Vec<RepoReply<T>>, Option<GqlError>) {
+    let stop = std::sync::OnceLock::new();
+    let stopped = &stop;
+    let auth = &crate::request_scope::CredentialKey::current(Some(ctx.token));
+    let op = match batch {
+        Batch::Platforms => "platforms-lite",
+        Batch::Trends => "trend-enrich",
+    };
+    let groups = batch.ranges(repos.len()).map(|range| async move {
+        let group = &repos[range];
+        let unavailable = || (0..group.len()).map(|_| RepoReply::Unavailable).collect();
+        if stopped.get().is_some() {
+            return unavailable();
+        }
+        let Ok(_permit) = slots.acquire().await else {
+            return unavailable();
+        };
+        // 等待共享并发槽期间，其他组可能已遇到限流，或用户已切换账号。
+        if !auth.is_current() {
+            let _ = stopped.set(GqlError::Unauthorized);
+        }
+        if stopped.get().is_some() {
+            return unavailable();
+        }
+        let aliased = group
+            .iter()
+            .enumerate()
+            .map(|(i, (owner, repo))| (i, *owner, *repo));
+        let (query, variables) = repository_query(aliased, fields);
+        match graphql_post_raw_with_timeout(ctx, &query, variables, op, timeout).await {
+            Ok((body, can_continue)) => {
+                if !can_continue || rate_limited(&body) {
+                    let _ = stopped.set(GqlError::RateLimited);
+                } else if let Some(error) = body["errors"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| e["path"][0].is_null())
+                    .find_map(super::graphql::permission_error)
+                {
+                    let _ = stopped.set(error);
+                }
+                read_repo_replies(&body, group.len())
+            }
+            Err(error) => {
+                if matches!(
+                    error,
+                    GqlError::Unauthorized | GqlError::RateLimited | GqlError::Forbidden(_)
+                ) {
+                    let _ = stopped.set(error);
+                }
+                unavailable()
+            }
+        }
+    });
+    let replies = futures_util::stream::iter(groups)
         .buffered(REPO_CONCURRENCY)
         .collect::<Vec<_>>()
         .await
         .into_iter()
         .flatten()
-        .collect()
+        .collect();
+    (replies, stop.into_inner())
 }
 
-pub(crate) struct PlatformReply {
-    pub latest: Option<LatestPlatforms>,
-    pub public: bool,
+#[derive(Clone, Copy)]
+pub(crate) enum ProbeVisibility {
+    Public,
+    PrivateOrUnknown,
 }
 
-/// 批量查询仓库最新正式版支持的平台（需登录），结果与入参逐位对齐，`None` 为没有结论。
+pub(crate) enum PlatformReply {
+    Complete {
+        latest: LatestPlatforms,
+        public: bool,
+    },
+    Probe(ProbeVisibility),
+    Failed(String),
+}
+
+/// 按输入顺序分配补查预算，确保并发完成顺序不会改变获准补查的仓库。
 pub(crate) async fn fetch_latest_platforms(
     catalog: &CatalogService,
     token: &str,
     api_base: Option<&str>,
     repos: &[(&str, &str)],
-) -> Vec<Option<PlatformReply>> {
+    stop: &BatchStop,
+) -> Vec<PlatformReply> {
     let ctx = GraphqlClient {
         client: &crate::shared_http_client(),
         api_base: api_base.unwrap_or(super::GITHUB_API_BASE),
@@ -314,29 +393,51 @@ pub(crate) async fn fetch_latest_platforms(
     };
     let timeout = super::http::api_timeout();
     let fields = format!("isPrivate visibility {RELEASE_FIELDS}");
-    query_repos::<RepoReleaseNode>(
+    let (replies, stopped) = query_repos::<RepoReleaseNode>(
         &catalog.context.repo_slots,
         ctx,
         timeout,
-        "platforms-lite",
+        Batch::Platforms,
         &fields,
         repos,
     )
-    .await
-    .into_iter()
-    .map(|reply| {
-        let RepoReply::Found(node) = reply else {
-            return None;
-        };
-        Some(PlatformReply {
-            latest: match read_release(node.latest_release) {
-                ReleaseFacts::Complete(latest) => Some(latest),
-                ReleaseFacts::Incomplete(_) => None,
-            },
-            public: node.is_private == Some(false) && node.visibility.as_deref() == Some("PUBLIC"),
+    .await;
+    let mut remaining = PLATFORM_FAILURE_PROBES;
+    if stopped.is_some() {
+        stop.stop();
+    }
+    let reason = stopped.map(GqlError::into_message);
+    replies
+        .into_iter()
+        .map(|reply| {
+            let incomplete = match reply {
+                RepoReply::Found(node) => {
+                    let public = node.is_private == Some(false)
+                        && node.visibility.as_deref() == Some("PUBLIC");
+                    if let ReleaseFacts::Complete(latest) = read_release(node.latest_release) {
+                        return PlatformReply::Complete { latest, public };
+                    }
+                    Some(public)
+                }
+                RepoReply::NotFound | RepoReply::Unavailable => None,
+            };
+            if let Some(message) = &reason {
+                return PlatformReply::Failed(message.clone());
+            }
+            if let Some(public) = incomplete {
+                return PlatformReply::Probe(if public {
+                    ProbeVisibility::Public
+                } else {
+                    ProbeVisibility::PrivateOrUnknown
+                });
+            }
+            if remaining == 0 {
+                return PlatformReply::Failed("GitHub 批量查询失败，请稍后重试".into());
+            }
+            remaining -= 1;
+            PlatformReply::Probe(ProbeVisibility::PrivateOrUnknown)
         })
-    })
-    .collect()
+        .collect()
 }
 
 impl CatalogService {
@@ -431,11 +532,11 @@ impl CatalogService {
             .map(|request| (request.owner.as_str(), request.repo.as_str()))
             .collect();
         let fields = format!("{REPO_FIELDS} {RELEASE_FIELDS}");
-        let replies = query_repos::<RepoNode>(
+        let (replies, _) = query_repos::<RepoNode>(
             &self.context.repo_slots,
             ctx,
             timeout_each,
-            "trend-enrich",
+            Batch::Trends,
             &fields,
             &repos,
         )

@@ -85,21 +85,21 @@ pub(crate) async fn get_with_etag_diag(
     (outcome, diag)
 }
 
-/// 匿名逐仓请求共用的限流停止信号：已启动的请求可正常收尾，尚未出队的仓库仅回退旧载荷。
+/// 逐仓 GET 共用的停止信号。已启动的请求可正常收尾，尚未出队的仓库不再联网。
 #[derive(Default)]
-pub(super) struct BatchStop(std::sync::atomic::AtomicBool);
+pub(crate) struct BatchStop(std::sync::atomic::AtomicBool);
 
 impl BatchStop {
     pub(super) fn stop(&self) {
         self.0.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    pub(super) fn stopped(&self) -> bool {
+    pub(crate) fn stopped(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
-pub(super) async fn get_with_etag_diag_inner(
+pub(crate) async fn get_with_etag_diag_inner(
     client: &reqwest::Client,
     canonical_url: &str,
     api_base: Option<&str>,
@@ -130,7 +130,7 @@ pub(super) async fn get_with_etag_diag_inner(
     let got = HttpExecutor::get_with_client(spec, client, &url, &headers, |r| {
         seen_status = Some(r.status().as_u16());
         if let Some(stop) = batch {
-            if r.status().as_u16() == 429
+            if matches!(r.status().as_u16(), 401 | 429)
                 || (r.status().as_u16() == 403
                     && (r.headers().contains_key(reqwest::header::RETRY_AFTER)
                         || r.headers()

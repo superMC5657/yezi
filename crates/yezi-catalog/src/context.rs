@@ -2,7 +2,7 @@
 use crate::github::{asset_fetch::AssetCacheState, readme_fetch::ReadmeMemo};
 use crate::icons::{LaneGenerations, QuotaThrottle};
 use crate::request_scope::CredentialKey;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use yezi_net::singleflight::FlightRegistry;
 
@@ -12,6 +12,9 @@ pub struct CatalogContext {
     /// 同一客户端的趋势分组、平台分组与逐仓回退共用网络上限。
     pub repo_slots: tokio::sync::Semaphore,
     pub(crate) metrics: crate::github::metrics::RequestMetrics,
+    pub(crate) graphql_retry: Mutex<Option<(CredentialKey, tokio::time::Instant)>>,
+    /// 仅抑制当前凭据会话中失败仓库的自动补查，不作为平台事实。
+    pub(crate) platform_failures: Mutex<(Option<CredentialKey>, HashSet<String>)>,
     pub(crate) list_cursors: crate::github::list_page::ListCursors,
     pub icon_lanes: Arc<LaneGenerations>,
     pub(crate) flights: FlightRegistry,
@@ -28,6 +31,8 @@ impl Default for CatalogContext {
         Self {
             repo_slots: tokio::sync::Semaphore::new(crate::github::repo_batch::REPO_CONCURRENCY),
             metrics: Default::default(),
+            graphql_retry: Mutex::default(),
+            platform_failures: Mutex::default(),
             list_cursors: Default::default(),
             icon_lanes: Arc::default(),
             flights: FlightRegistry::default(),

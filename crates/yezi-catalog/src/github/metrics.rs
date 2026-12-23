@@ -11,6 +11,9 @@ pub enum Scene {
     Starred,
     Repo,
     Platforms,
+    ListFirst,
+    ListNext,
+    ListSkip,
     Detail,
     Updates,
     Trends,
@@ -19,11 +22,15 @@ pub enum Scene {
     OtherGraphql,
 }
 
+#[derive(Clone, Copy)]
 pub enum Sample {
     Local,
     Stale,
     Probe,
     Http(Option<u16>, Duration),
+    Graphql { bytes: usize, cost: Option<u64> },
+    Jump { cold: bool },
+    ListRows { total: usize, missing: usize },
 }
 
 #[derive(Clone, Default)]
@@ -35,11 +42,35 @@ struct Series {
     not_modified: u64,
     other: u64,
     latencies: VecDeque<u64>,
+    events: u64,
+    bytes: usize,
+    points: u64,
+    cost_samples: u64,
+    jumps: u64,
+    cold: u64,
+    rows: usize,
+    missing: usize,
 }
 
 impl Series {
     fn record(&mut self, sample: Sample) {
+        self.events += 1;
         match sample {
+            Sample::Graphql { bytes, cost } => {
+                self.bytes += bytes;
+                if let Some(cost) = cost {
+                    self.points += cost;
+                    self.cost_samples += 1;
+                }
+            }
+            Sample::Jump { cold } => {
+                self.jumps += 1;
+                self.cold += u64::from(cold);
+            }
+            Sample::ListRows { total, missing } => {
+                self.rows += total;
+                self.missing += missing;
+            }
             Sample::Local => self.local += 1,
             Sample::Stale => self.stale += 1,
             Sample::Probe => self.probes += 1,
@@ -58,14 +89,16 @@ impl Series {
     }
 
     fn count(&self) -> u64 {
-        self.local + self.stale + self.probes + self.ok + self.not_modified + self.other
+        self.events
     }
 
     fn report(&self, scene: Scene) {
         log::debug!(target: "github_metrics",
-            "scene={scene:?} local={} http_200={} http_304={} other={} stale={} probes={} samples={} p95_ms={}",
+            "scene={scene:?} local={} http_200={} http_304={} other={} stale={} probes={} samples={} p95_ms={} gql_body_bytes={} gql_points={} cost_samples={} jumps={} cold_jumps={} rows={} missing={}",
             self.local, self.ok, self.not_modified, self.other, self.stale,
-            self.probes, self.latencies.len(), self.p95_ms().unwrap_or(0));
+            self.probes, self.latencies.len(), self.p95_ms().unwrap_or(0),
+            self.bytes, self.points, self.cost_samples, self.jumps, self.cold,
+            self.rows, self.missing);
     }
 
     fn p95_ms(&self) -> Option<u64> {
@@ -111,11 +144,17 @@ impl Scene {
     }
 }
 
+fn record_request(default: Scene, sample: Sample) {
+    let scene = SCENE.try_with(|scene| *scene).unwrap_or(default);
+    scene.record(sample);
+}
+
+pub(super) fn graphql(bytes: usize, cost: Option<u64>) {
+    record_request(Scene::OtherGraphql, Sample::Graphql { bytes, cost });
+}
+
 pub(super) fn http(default: Scene, status: Option<u16>, elapsed: Duration) {
-    SCENE
-        .try_with(|scene| *scene)
-        .unwrap_or(default)
-        .record(Sample::Http(status, elapsed));
+    record_request(default, Sample::Http(status, elapsed));
 }
 
 #[cfg(test)]

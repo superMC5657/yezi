@@ -302,6 +302,25 @@ async fn aliases_without_a_verdict_show_old_data_and_leave_the_rest_alone() {
 }
 
 #[tokio::test]
+async fn late_rate_limit_does_not_block_same_token_relogin() {
+    let signals = RuntimeSignals::with_hub(std::sync::Arc::new(EventHub::default()));
+    signals.replace_oauth_session(Some(TOKEN));
+    let switch = signals.clone();
+    let srv = mock(move || {
+        switch.replace_oauth_session(Some(TOKEN));
+        Reply::status("429 Too Many Requests").header("Retry-After", "60")
+    })
+    .await;
+    let svc = CatalogService::new_empty();
+    for _ in 0..2 {
+        let request =
+            svc.fetch_online_repos(Some(TOKEN), BUDGET, vec![cold("one")], Some(&srv.base));
+        signals.scope(svc.context.scope(request)).await;
+    }
+    assert_eq!(srv.hits(), 2);
+}
+
+#[tokio::test]
 async fn graphql_headers_do_not_replace_the_rest_quota() {
     let srv = mock(|| {
         Reply::ok(json!({"data": {"r0": node("one")}}).to_string())
@@ -764,6 +783,26 @@ async fn optional_node_error_keeps_repository_but_connection_error_rejects_page(
             assert_eq!(result.unwrap().page.repos[0].coord.id, "acme/valid");
         } else {
             assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
+fn balanced_platform_tail_reduces_peak_aliases_without_more_groups() {
+    for n in 1..=REPO_CONCURRENCY * REPO_GRAPHQL_BATCH * 2 {
+        let balanced: Vec<_> = Batch::Platforms.ranges(n).collect();
+        let fixed: Vec<_> = Batch::Trends.ranges(n).collect();
+        assert_eq!(balanced.len(), fixed.len());
+        assert!(balanced.iter().cloned().flatten().eq(0..n));
+        let peak = |ranges: &[std::ops::Range<usize>]| {
+            ranges
+                .chunks(REPO_CONCURRENCY)
+                .map(|wave| wave.iter().map(|r| r.len()).max().unwrap())
+                .sum::<usize>()
+        };
+        assert!(peak(&balanced) <= peak(&fixed));
+        if n == 11 {
+            assert_eq!((peak(&balanced), peak(&fixed)), (6, 10));
         }
     }
 }

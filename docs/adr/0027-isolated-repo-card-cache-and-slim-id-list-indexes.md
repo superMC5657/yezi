@@ -47,11 +47,13 @@
 
 ### 2.3 统一批量水合
 
+- 平台批量回填保留 GraphQL 中成功的仓库。鉴权失败、限流或剩余点数进入保留区时，停止发送本批排队的分组请求，并阻止未确认项转入 REST。GraphQL 正文限流（包括 HTTP 200）和 HTTP 403 限流、429 均按请求发出时的会话暂停批量读取。使用 `Retry-After` 和主配额耗尽时的 `X-RateLimit-Reset` 中较晚的期限，缺少时间提示时等待 60 秒。
+- 正常情况下，资产页不完整的仓库可单独补查。对于整组失败或未获得仓库数据的项，一次 `get_platforms_lite_batch` 按输入顺序最多补查两个仓库。批量回填中的 REST 探测每仓只发一次，401 或明确限流会停止本批排队探测。未获准补查的行返回错误。两个客户端保留已有平台。查询失败或仅有陈旧结果时，缺少平台的仓库临时显示 Other，本次会话内不自动重试，手动刷新可重新查询。失败和展示超时都不写入已确认的 Other。
 - `get_repo_cards_batch(ids)`（DB-only、零网络、与入参一一对齐）：收录项投影目录元数据并叠加确认图标，优先于本表；未收录项读本表完整卡片（`updated_at > 0`，刷新访问时间），缺失时回退 `app_details`（`updated_at = 0`）；叠加确认图标并盖收录章。
 - 前端 `hydrateCardsByIds(ids, opts)`（`services/repoEnrichCache.ts`）：当前合并目录 → M1 共享池（12h 内三态卡片）→ 单次 `get_repo_cards_batch` 取缺失项；返回有序 `rows`、`byId`、`confirmedOtherIds` 与 `freshCardIds`（`updated_at` 在 12h 内）。`data:` 图标只进 iconStore 缓冲与返回对象，池内永不存放。
 - M1 共享池即 `repo_card_cache` 的前端镜像：三态卡片均可入池，写入同样非破坏合并；私有仓库 id 单独记录，登出（`forgetPrivateStarredQueries`）清除私有卡片、`@me:` 分页与含私有仓的搜索分页。
 - 趋势榜：`TrendBoardSession` 对池内未命中的榜单仓库批量水合；enrich 决策等本榜水合落定后再判定，只对缺失或超 12h 的仓库请求 `enrich_trend_repos`；已具平台或已确认 Other 的卡片不走 lite。
-- 在线搜索：L1 分页桶只存 `{ at, ids, hasMore, hasPrivate }`，卡片在模块级单一卡片表（同 id 一份）；L1 未命中读 L2 并水合：5 分钟内且全部水合即零网络返回，否则先首绘再后台 `searchAppsOnline(forceRefresh = false)` 走 ETag 静默重验；翻页 L1 → 30 分钟内且全部水合的 L2 → 网络。回包的 `confirmed_other_ids` / `private_ids` 记入共享池。
+- 在线搜索：L1 分页桶只存 `{ at, ids, hasMore, hasPrivate }`，卡片在模块级单一卡片表（同 id 一份）；L1 未命中读 L2 并水合：5 分钟内且全部水合即零网络返回，否则先首绘再后台 `searchAppsOnline(forceRefresh = false)` 按登录态用 GraphQL 或匿名 REST 条件请求重验；翻页 L1 → 30 分钟内且全部水合的 L2 → 网络。回包的 `confirmed_other_ids` / `private_ids` 记入共享池。
 - Star 列表：冷启动或切换目标时按快照页 id 一次水合（无需另调 `get_confirmed_icons_batch`），已确认 Other 直接上报平台落定。
 
 ## 3. 取舍
