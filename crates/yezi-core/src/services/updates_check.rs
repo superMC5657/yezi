@@ -1,8 +1,12 @@
 use crate::events::{CoreEvent, UpdateCheckFinished, UpdateCheckProgress};
-use crate::installer::managed::{is_version_newer, should_include_update};
+use crate::installer::managed::{
+    has_available_update, is_version_newer, should_include_update, update_allowed as allowed,
+};
 use crate::installer::{engine::ExternalEvidenceReader, rpm_deployment::RpmReleaseProof};
 use crate::models::{UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp};
-use crate::repositories::detail_service::{self, LightweightRelease};
+use crate::repositories::detail_service::{
+    self, LightweightRelease, UpdateBatch, UpdateKind, UpdateTarget, BATCH_SIZE,
+};
 use crate::repositories::DetailSources;
 use crate::AppState;
 use futures_util::stream::{self, StreamExt};
@@ -17,44 +21,32 @@ pub const DAILY_NOTIFY_INTERVAL_SECONDS: i64 = 24 * 60 * 60;
 /// 发布不足 7 天即作为一条动态提醒一次，而非静默记为基线。
 pub const WATCH_RECENT_RELEASE_SECONDS: i64 = 7 * 24 * 60 * 60;
 
-/// 轻量获取应用最新 Release（入参 id 归一后交由详情决议模块）。
-async fn latest_release(
-    state: &AppState,
-    sources: DetailSources<'_>,
-    app_id: &str,
-    force_refresh: bool,
-) -> Result<LightweightRelease, String> {
-    let clean_id = crate::services::require_app_id(app_id)?;
-    detail_service::resolve_latest_release_lightweight(state, sources, &clean_id, force_refresh)
-        .await
+#[derive(Debug, serde::Serialize)]
+pub struct CheckReport<T> {
+    pub items: Vec<T>,
+    pub unconfirmed: usize,
+    pub rate_limited: bool,
 }
 
-/// 统一获取已安装应用的目标最新版本与更新日志：
-/// Node 全局包管理器纳管条目优先查询公开 npm registry，失败静默回退 GitHub Release。
-async fn latest_version_for_app(
-    state: &AppState,
-    sources: DetailSources<'_>,
-    app: &crate::models::InstalledApp,
-    rule_opt: Option<&UpdateRule>,
-    force_refresh: bool,
-    reader: ExternalEvidenceReader,
-) -> Result<(String, String, Option<bool>), String> {
+struct VersionCheck {
+    latest_version: String,
+    changelog: String,
+    build_changed: Option<bool>,
+    published_at: Option<i64>,
+}
+
+fn checks_build(method: &str) -> bool {
+    matches!(method, "deb" | "rpm")
+}
+
+/// npm 版本以 registry 为准。只有发现更新需要日志或 registry 失败时才加入发布查询。
+async fn npm_version(app: &crate::models::InstalledApp, force_refresh: bool) -> Option<String> {
     if force_refresh
         && crate::scanner::NodePm::from_method(&app.install_method).is_some()
         && crate::installer::node_pm::validate_npm_package_name(&app.asset_name).is_ok()
     {
         match crate::installer::node_pm::fetch_latest_npm_version(&app.asset_name).await {
-            Ok(npm_ver) => {
-                let changelog = if should_include_update(&app.version, &npm_ver, rule_opt) {
-                    latest_release(state, sources, &app.app_id, force_refresh)
-                        .await
-                        .map(|r| r.body)
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                return Ok((npm_ver, changelog, None));
-            }
+            Ok(version) => return Some(version),
             Err(e) => {
                 let mut ev = crate::z_log::WideEvent::new("updater", "npm registry fallback");
                 ev.field("id", &app.app_id)
@@ -63,7 +55,30 @@ async fn latest_version_for_app(
             }
         }
     }
-    let rel = latest_release(state, sources, &app.app_id, force_refresh).await?;
+    None
+}
+
+async fn latest_version_for_app(
+    state: &AppState,
+    app: &crate::models::InstalledApp,
+    force_refresh: bool,
+    reader: ExternalEvidenceReader,
+    release: Option<Result<LightweightRelease, String>>,
+    npm: Option<String>,
+) -> Result<VersionCheck, String> {
+    if let Some(version) = npm {
+        let changelog = release
+            .and_then(Result::ok)
+            .map(|r| r.body)
+            .unwrap_or_default();
+        return Ok(VersionCheck {
+            latest_version: version,
+            changelog,
+            build_changed: None,
+            published_at: None,
+        });
+    }
+    let rel = release.ok_or("未查询发布版本")??;
     if force_refresh && (!rel.remote_confirmed || rel.tag.trim().is_empty()) {
         return Err("本轮未能确认远端版本".into());
     }
@@ -82,7 +97,7 @@ async fn latest_version_for_app(
     let same_rpm = rpm_release.as_deref() == Some(rel.tag.as_str());
     let mut changed = rpm_release
         .as_deref()
-        .map(|installed_release| should_include_update(installed_release, &rel.tag, rule_opt));
+        .map(|installed_release| is_version_newer(installed_release, &rel.tag));
     if same_rpm
         || app.install_method == "deb"
             && state
@@ -92,35 +107,64 @@ async fn latest_version_for_app(
                 .as_deref()
                 == Some(&rel.tag)
     {
-        let digests = if force_refresh {
-            rel.asset_digests
+        let from_digest = rel
+            .asset_digests
+            .get(&app.asset_name)
+            .map(|sha| !sha.eq_ignore_ascii_case(&app.asset_sha256));
+        changed = if rel.missing_asset.as_ref() == Some(&app.asset_name) {
+            Some(false)
+        } else if let Some(verdict) = from_digest {
+            Some(verdict)
         } else {
-            let raw = app.app_id.split_once('/').and_then(|(o, r)| {
-                state
-                    .db()
-                    .ok()?
-                    .get_etag_and_payload(&crate::github::github_latest_release_endpoint(o, r))
-                    .ok()
-                    .flatten()
-            });
-            detail_service::release_digests(raw.as_ref().map(|(_, v)| v.as_str()), &rel.tag)
+            state
+                .db()?
+                .cached_build_change(&app.app_id, &app.version, &rel.tag)
+                .map_err(|e| e.to_string())?
+                .or(changed)
         };
-        if let Some(sha) = digests.get(&app.asset_name) {
-            changed = Some(!sha.eq_ignore_ascii_case(&app.asset_sha256));
-        }
     }
-    Ok((rel.tag, rel.body, changed))
+    Ok(VersionCheck {
+        latest_version: rel.tag,
+        changelog: rel.body,
+        build_changed: changed,
+        published_at: rel.published_at,
+    })
+}
+
+/// 两个检查入口共用分批、按仓库匹配响应和有界并发。无需发布日志的 npm 包不触发额外请求。
+async fn release_checks<'a, T: Send + 'a>(
+    state: &'a AppState,
+    sources: DetailSources<'a>,
+    batch: &'a mut UpdateBatch,
+    items: Vec<T>,
+    target: for<'b> fn(&'b T) -> Option<UpdateTarget<'b>>,
+) -> crate::AppResult<(
+    &'a UpdateBatch,
+    impl futures_util::Stream<Item = (T, Option<Result<LightweightRelease, String>>)> + 'a,
+)> {
+    let targets: Vec<_> = items.iter().filter_map(target).collect();
+    let mut replies = batch
+        .fetch(state, sources.github_api_base, &targets)
+        .await?;
+    let batch = &*batch;
+    Ok((
+        batch,
+        stream::iter(items)
+            .map(move |item| {
+                let requested = target(&item).map(|t| (t.id.to_owned(), replies.remove(t.id)));
+                async move {
+                    let result = match requested {
+                        Some((id, reply)) => Some(batch.resolve(state, sources, &id, reply).await),
+                        None => None,
+                    };
+                    (item, result)
+                }
+            })
+            .buffer_unordered(6),
+    ))
 }
 
 /// 读取全量更新规则并按 `app_id` 建表；读取失败必须中止，避免已冻结/已隐藏/已跳过应用误报或误发提醒。
-fn allowed(tag: &str, rule: Option<&UpdateRule>) -> bool {
-    !rule.is_some_and(|r| {
-        r.is_frozen
-            || r.skipped_version.as_deref().is_some_and(|s| {
-                s.trim().trim_start_matches('v') == tag.trim().trim_start_matches('v')
-            })
-    })
-}
 fn load_rules_map(state: &AppState) -> crate::AppResult<HashMap<String, UpdateRule>> {
     let db = state.db()?;
     Ok(db
@@ -133,7 +177,7 @@ fn load_rules_map(state: &AppState) -> crate::AppResult<HashMap<String, UpdateRu
 pub async fn check_for_updates(
     state: &std::sync::Arc<AppState>,
     force_refresh: bool,
-) -> crate::AppResult<Vec<UpdateItem>> {
+) -> crate::AppResult<CheckReport<UpdateItem>> {
     super::installer_query::get_installed_apps(state).await?;
     check_inventory_updates(state, force_refresh).await
 }
@@ -142,7 +186,7 @@ pub async fn check_for_updates(
 pub async fn check_inventory_updates(
     state: &AppState,
     force_refresh: bool,
-) -> crate::AppResult<Vec<UpdateItem>> {
+) -> crate::AppResult<CheckReport<UpdateItem>> {
     state
         .scope(check_for_updates_inner(
             state,
@@ -156,7 +200,7 @@ pub(crate) async fn check_for_updates_inner(
     state: &AppState,
     force_refresh: bool,
     sources: DetailSources<'_>,
-) -> crate::AppResult<Vec<UpdateItem>> {
+) -> crate::AppResult<CheckReport<UpdateItem>> {
     check_inventory_with_evidence(
         state,
         force_refresh,
@@ -171,7 +215,7 @@ pub(crate) async fn check_inventory_with_evidence(
     force_refresh: bool,
     sources: DetailSources<'_>,
     reader: ExternalEvidenceReader,
-) -> crate::AppResult<Vec<UpdateItem>> {
+) -> crate::AppResult<CheckReport<UpdateItem>> {
     let hub = state.events.as_ref();
     // 仅显式手动刷新（force_refresh == true）回写 update_results，默认只读。
     let is_force = force_refresh;
@@ -200,137 +244,182 @@ pub(crate) async fn check_inventory_with_evidence(
         })
         .collect();
 
+    let mut batch = UpdateBatch::new(state, is_force, UpdateKind::Installed)?;
     let total = eligible_apps.len();
     let checked_count = Arc::new(AtomicUsize::new(0));
     let failed_count = Arc::new(AtomicUsize::new(0));
-    // 写包时间戳单点：同轮同 `checked_at`，读侧按行比对过期 decisions 一致。
-    let checked_at = crate::now_secs();
-
-    hub.emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
-        checked: 0,
-        total,
-        app_id: String::new(),
-        app_name: String::new(),
-    }));
+    if is_force {
+        hub.emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
+            checked: 0,
+            total,
+            app_id: String::new(),
+            app_name: String::new(),
+        }));
+    }
 
     // 并发检查并逐项流式推送新版本事件（无序发射），全部完成后发射结束事件。
-    let check_stream = stream::iter(eligible_apps)
-        .map(|app| {
-            let hub = hub.clone();
-            let state_ref = state;
-            let checked_count = Arc::clone(&checked_count);
-            let failed_count = Arc::clone(&failed_count);
-            let rule_opt = rules_map.get(&app.app_id).cloned();
-            let revision = observed[&app.app_id].1;
-            async move {
-                let mut found_item: Option<UpdateItem> = None;
-                let mut write_row: Option<crate::db::UpdateCheckRow> = None;
+    let mut results = Vec::with_capacity(total);
+    let mut fetch_error = None;
+    let rules = &rules_map;
+    let mut chunks = stream::iter(eligible_apps)
+        .map(|app| async move {
+            let npm = npm_version(&app, is_force).await;
+            let needs_release = npm
+                .as_ref()
+                .is_none_or(|v| should_include_update(&app.version, v, rules.get(&app.app_id)));
+            (app, npm, needs_release)
+        })
+        .buffer_unordered(6)
+        .chunks(BATCH_SIZE);
+    while let Some(items) = chunks.next().await {
+        let (batch, checks) =
+            match release_checks(state, sources, &mut batch, items, |(app, _, needed)| {
+                needed.then(|| UpdateTarget {
+                    id: &app.app_id,
+                    asset: checks_build(&app.install_method)
+                        .then_some(app.asset_name.as_str())
+                        .filter(|name| !name.is_empty()),
+                })
+            })
+            .await
+            {
+                Ok(checks) => checks,
+                Err(e) => {
+                    fetch_error = Some(e);
+                    break;
+                }
+            };
+        let check_stream = checks
+            .map(|((app, npm, _), reply)| {
+                let hub = hub.clone();
+                let state_ref = state;
+                let checked_count = Arc::clone(&checked_count);
+                let failed_count = Arc::clone(&failed_count);
+                let revision = observed[&app.app_id].1;
+                async move {
+                    let mut write_row: Option<crate::db::UpdateCheckRow> = None;
 
-                match latest_version_for_app(
-                    state_ref,
-                    sources,
-                    &app,
-                    rule_opt.as_ref(),
-                    force_refresh,
-                    reader,
-                )
-                .await
-                {
-                    Ok((latest_version, changelog, build_changed)) => {
-                        let has_update = allowed(&latest_version, rule_opt.as_ref())
-                            && build_changed.unwrap_or_else(|| {
-                                should_include_update(
-                                    &app.version,
-                                    &latest_version,
-                                    rule_opt.as_ref(),
-                                )
-                            });
-                        let (icon, icon_bg) =
-                            if let Some(item) = state_ref.catalog.get_catalog_item(&app.app_id) {
+                    match latest_version_for_app(state_ref, &app, force_refresh, reader, reply, npm)
+                        .await
+                    {
+                        Ok(VersionCheck {
+                            latest_version,
+                            changelog,
+                            build_changed,
+                            published_at,
+                        }) => {
+                            let (icon, icon_bg) = if let Some(item) =
+                                state_ref.catalog.get_catalog_item(&app.app_id)
+                            {
                                 (Some(item.icon), Some(item.icon_bg))
                             } else {
                                 (app.icon.clone(), app.icon_bg.clone())
                             };
-                        write_row = Some(crate::db::UpdateCheckRow {
-                            build_changed: None,
-                            published_at: None,
-                            app_id: app.app_id.clone(),
-                            app_name: app.app_name.clone(),
-                            installed_version: app.version.clone(),
-                            latest_version: latest_version.clone(),
-                            has_update,
-                            changelog: changelog.clone(),
-                            icon: icon.clone(),
-                            icon_bg: icon_bg.clone(),
-                            checked_at,
-                        });
-                        if has_update {
-                            let update_item = UpdateItem {
+                            let row = crate::db::UpdateCheckRow {
+                                build_changed,
+                                published_at,
                                 app_id: app.app_id.clone(),
                                 app_name: app.app_name.clone(),
-                                current_version: app.version.clone(),
+                                installed_version: app.version.clone(),
                                 latest_version,
+                                has_update: false,
                                 changelog,
                                 icon,
                                 icon_bg,
+                                checked_at: crate::now_secs(),
                             };
-                            // 发现更新立即单项流式推送
-                            let current = state_ref.db().ok().and_then(|db| {
-                                (db.installation_revision(&app.app_id).ok() == Some(revision))
-                                    .then(|| db.get_installed_app(&app.app_id).ok().flatten())
-                                    .flatten()
-                            });
-                            if current.as_ref() == Some(&app) {
-                                hub.emit(CoreEvent::UpdateItemFound(update_item.clone()));
-                                found_item = Some(update_item);
+                            // 推送前和最终提交时分别核对当前规则，离线重算只返回快照。
+                            if is_force {
+                                let publish = state_ref.db().ok().is_some_and(|db| {
+                                    let Ok(rule) = db.get_rule(&app.app_id) else {
+                                        return false;
+                                    };
+                                    has_available_update(
+                                        &app.version,
+                                        &row.latest_version,
+                                        rule.as_ref(),
+                                        build_changed,
+                                    ) && batch.check(state_ref, &db).is_ok()
+                                        && batch.still_current(&db, &app.app_id).unwrap_or(false)
+                                        && db.installation_revision(&app.app_id).ok()
+                                            == Some(revision)
+                                        && db.get_installed_app(&app.app_id).ok().flatten().as_ref()
+                                            == Some(&app)
+                                });
+                                if publish {
+                                    hub.emit(CoreEvent::UpdateItemFound(row.item()));
+                                }
                             }
+                            write_row = Some(row);
+                        }
+                        Err(_) if batch.withdrawn(&app.app_id) => {}
+                        Err(e) => {
+                            failed_count.fetch_add(1, Ordering::SeqCst);
+                            let mut ev = crate::z_log::WideEvent::new("updater", "item failed");
+                            ev.field("id", &app.app_id)
+                                .field("host", "github.com")
+                                .field("reason", crate::log_support::short_reason(&e));
+                            ev.warn();
                         }
                     }
-                    Err(e) => {
-                        failed_count.fetch_add(1, Ordering::SeqCst);
-                        let mut ev = crate::z_log::WideEvent::new("updater", "item failed");
-                        ev.field("id", &app.app_id)
-                            .field("host", "github.com")
-                            .field("reason", crate::log_support::short_reason(&e));
-                        ev.warn();
+
+                    if is_force {
+                        let curr_checked = checked_count.fetch_add(1, Ordering::SeqCst) + 1;
+                        hub.emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
+                            checked: curr_checked,
+                            total,
+                            app_id: app.app_id,
+                            app_name: app.app_name,
+                        }));
                     }
+
+                    write_row
                 }
+            })
+            .buffer_unordered(6);
 
-                let curr_checked = checked_count.fetch_add(1, Ordering::SeqCst) + 1;
-                hub.emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
-                    checked: curr_checked,
-                    total,
-                    app_id: app.app_id,
-                    app_name: app.app_name,
-                }));
-
-                (found_item, write_row)
-            }
-        })
-        .buffer_unordered(6);
-
-    let results: Vec<(Option<UpdateItem>, Option<crate::db::UpdateCheckRow>)> =
-        check_stream.collect().await;
-    let mut updates: Vec<UpdateItem> = Vec::new();
-    let mut write_rows: Vec<crate::db::UpdateCheckRow> = Vec::new();
-    for (item, row) in results {
-        if let Some(u) = item {
-            updates.push(u);
-        }
-        if let Some(r) = row {
-            write_rows.push(r);
-        }
+        results.extend(check_stream.collect::<Vec<_>>().await);
     }
+    let mut updates: Vec<UpdateItem> = Vec::new();
+    let mut write_rows: Vec<_> = results.into_iter().flatten().collect();
 
     // 网络等待期间可能已卸载或重新安装；提交与复核共用同一短锁。
     let committed = state.db().map_err(crate::AppError::from).and_then(|db| {
-        reconcile_update_results(&db, &observed, &mut updates, &mut write_rows, is_force)
+        if let Some(error) = fetch_error {
+            return Err(error);
+        }
+        batch.check(state, &db)?;
+        let mut commit = || {
+            let mut stale = std::collections::HashSet::new();
+            for row in &write_rows {
+                if !batch.still_current(&db, &row.app_id)? {
+                    stale.insert(row.app_id.clone());
+                }
+            }
+            failed_count.fetch_add(stale.len(), Ordering::SeqCst);
+            write_rows.retain(|row| !stale.contains(&row.app_id));
+            reconcile_update_results(
+                &db,
+                &observed,
+                &mut updates,
+                &mut write_rows,
+                is_force,
+                failed_count.load(Ordering::SeqCst) > 0,
+            )
+        };
+        if is_force {
+            db.with_immediate_app_transaction(commit)
+        } else {
+            commit()
+        }
     });
 
-    hub.emit(CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
-        total_checked: total,
-        total_found: if committed.is_ok() { updates.len() } else { 0 },
-    }));
+    if is_force {
+        hub.emit(CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
+            total_checked: total,
+            total_found: if committed.is_ok() { updates.len() } else { 0 },
+        }));
+    }
     committed?;
 
     let mut ev = crate::z_log::WideEvent::new("updater", "check done").with_started(check_start);
@@ -343,7 +432,11 @@ pub(crate) async fn check_inventory_with_evidence(
     if is_force && total > 0 && failed_count.load(Ordering::SeqCst) == total {
         return Err("未能取得任何远端版本，已保留本地更新记录".into());
     }
-    Ok(updates)
+    Ok(CheckReport {
+        items: updates,
+        unconfirmed: failed_count.load(Ordering::SeqCst),
+        rate_limited: batch.rate_limited(),
+    })
 }
 
 fn reconcile_update_results(
@@ -352,6 +445,7 @@ fn reconcile_update_results(
     updates: &mut Vec<UpdateItem>,
     rows: &mut Vec<crate::db::UpdateCheckRow>,
     persist: bool,
+    partial: bool,
 ) -> crate::AppResult<()> {
     let current = db.get_installed_apps()?;
     let unchanged: std::collections::HashSet<_> = current
@@ -363,19 +457,22 @@ fn reconcile_update_results(
         })
         .map(|app| &app.app_id)
         .collect();
-    let rules: HashMap<_, _> = db
-        .get_all_rules()?
-        .into_iter()
-        .map(|r| (r.app_id.clone(), r))
-        .collect();
-    updates.retain(|item| {
-        unchanged.contains(&item.app_id) && allowed(&item.latest_version, rules.get(&item.app_id))
-    });
-    if persist {
-        rows.retain(|row| unchanged.contains(&row.app_id));
-        for row in rows.iter_mut() {
-            row.has_update &= allowed(&row.latest_version, rules.get(&row.app_id));
+    let rules = db.get_all_rules()?;
+    let by_id: HashMap<_, _> = rules.iter().map(|r| (r.app_id.as_str(), r)).collect();
+    rows.retain(|row| unchanged.contains(&row.app_id));
+    updates.clear();
+    for row in rows.iter_mut() {
+        row.has_update = has_available_update(
+            &row.installed_version,
+            &row.latest_version,
+            by_id.get(row.app_id.as_str()).copied(),
+            row.build_changed,
+        );
+        if row.has_update {
+            updates.push(row.item());
         }
+    }
+    if persist {
         db.save_update_checks_batch(rows)?;
         // 外部卸载仅从本地视图隐藏；恢复后仍应能离线使用原快照。
         let managed: Vec<_> = db
@@ -384,28 +481,38 @@ fn reconcile_update_results(
             .map(|app| app.app_id)
             .collect();
         db.prune_update_results_not_in(&managed)?;
+        if partial {
+            *updates = filter_cached_updates(current, &rules, db.get_cached_updates()?);
+        }
     }
     Ok(())
 }
 
 /// 检查关注应用的新版本并推送更新提醒（独立于已安装列表，返回待处理提醒）。
-/// 缺省或 `forceRefresh=true` 走 ETag 条件请求联网；`forceRefresh=false` 只读本地缓存。
+/// 手动检查按凭据选择 GraphQL 批次或 REST 条件请求，自动检查只读本地版本。
 pub async fn check_watched_updates(
     state: &AppState,
     force_refresh: bool,
-) -> crate::AppResult<Vec<WatchUpdatedPayload>> {
+) -> crate::AppResult<CheckReport<WatchUpdatedPayload>> {
     state
-        .scope(check_watched_updates_inner(state, force_refresh))
+        .scope(check_watched_updates_inner(
+            state,
+            force_refresh,
+            DetailSources::default(),
+        ))
         .await
 }
 
 async fn check_watched_updates_inner(
     state: &AppState,
     force_refresh: bool,
-) -> crate::AppResult<Vec<WatchUpdatedPayload>> {
+    sources: DetailSources<'_>,
+) -> crate::AppResult<CheckReport<WatchUpdatedPayload>> {
     let check_start = std::time::Instant::now();
     let rules_map = load_rules_map(state)?;
-    let watch = notify_watched_updates(state, &rules_map, force_refresh).await;
+    let mut batch = UpdateBatch::new(state, force_refresh, UpdateKind::Watched)?;
+    let watch =
+        notify_watched_updates(state, &rules_map, force_refresh, sources, &mut batch).await?;
 
     let mut ev =
         crate::z_log::WideEvent::new("updater", "watch check done").with_started(check_start);
@@ -416,7 +523,16 @@ async fn check_watched_updates_inner(
         .dev("deferred_throttle", watch.deferred_throttle);
     ev.info();
 
-    Ok(state.db()?.get_pending_watch_notifications()?)
+    let db = state.db()?;
+    batch.check(state, &db)?;
+    if force_refresh && watch.deferred_err > 0 && watch.deferred_err == watch.checked {
+        return Err("未能取得任何远端版本，已保留关注提醒".into());
+    }
+    Ok(CheckReport {
+        items: db.get_pending_watch_notifications()?,
+        unconfirmed: watch.deferred_err,
+        rate_limited: batch.rate_limited(),
+    })
 }
 
 /// 读取本地缓存的待更新列表（纯 DB 只读，校验当前已安装版本与冻结/跳过规则）。
@@ -455,7 +571,7 @@ pub(super) fn filter_cached_updates(
         }
         let rule_opt = rules_map.get(item.app_id.as_str()).copied();
         if !allowed(&item.latest_version, rule_opt)
-            || (method != "deb" && !is_version_newer(current, &item.latest_version))
+            || (!checks_build(&method) && !is_version_newer(current, &item.latest_version))
         {
             continue;
         }
@@ -468,6 +584,7 @@ pub(super) fn filter_cached_updates(
 
 #[derive(Default)]
 struct WatchCheckSummary {
+    checked: usize,
     notified: usize,
     deferred_err: usize,
     deferred_baseline: usize,
@@ -505,132 +622,129 @@ async fn notify_watched_updates(
     state: &AppState,
     rules_map: &HashMap<String, UpdateRule>,
     force_refresh: bool,
-) -> WatchCheckSummary {
-    // 关注列表与提醒频率单次短锁合并读取。
-    let (watched, frequency): (Vec<WatchedApp>, String) = match state.db() {
-        Ok(db) => (
-            db.get_watched_apps().unwrap_or_default(),
-            db.get_watch_notify_frequency(),
-        ),
-        Err(_) => return WatchCheckSummary::default(),
+    sources: DetailSources<'_>,
+    batch: &mut UpdateBatch,
+) -> crate::AppResult<WatchCheckSummary> {
+    let (watched, frequency) = {
+        let db = state.db()?;
+        (db.get_watched_apps()?, db.get_watch_notify_frequency())
     };
-    if watched.is_empty() {
-        return WatchCheckSummary::default();
-    }
     let now = crate::now_secs();
-    let is_daily = frequency.as_str() == "daily";
-    let is_force = force_refresh;
-    let notified = Arc::new(AtomicUsize::new(0));
-    let deferred_err = Arc::new(AtomicUsize::new(0));
-    let deferred_baseline = Arc::new(AtomicUsize::new(0));
-    let deferred_throttle = Arc::new(AtomicUsize::new(0));
-
-    stream::iter(watched)
-        .map(|w| {
-            let skip_by_rule = matches!(
-                rules_map.get(&w.app_id),
-                Some(rule) if rule.is_frozen || rule.is_hidden
-            );
-            let notified = Arc::clone(&notified);
-            let deferred_err = Arc::clone(&deferred_err);
-            let deferred_baseline = Arc::clone(&deferred_baseline);
-            let deferred_throttle = Arc::clone(&deferred_throttle);
-            async move {
-                if skip_by_rule {
-                    return;
-                }
-                let rel =
-                    match latest_release(state, DetailSources::default(), &w.app_id, force_refresh)
-                        .await
-                    {
-                        Ok(res) => res,
-                        Err(_) => {
-                            deferred_err.fetch_add(1, Ordering::Relaxed);
-                            return;
-                        }
-                    };
-                let latest = rel.tag.trim().to_string();
-                if latest.is_empty() {
-                    return;
-                }
-                // 上次提醒时间单次读取，供「从未提醒」判定与 daily 节流共用；
-                // 读取失败保守跳过本轮（不当作从未提醒、也不绕过节流）。
-                let last_notified_at = match state.db().and_then(|db| {
-                    db.get_watch_last_notified_at(&w.app_id)
-                        .map_err(|e| e.to_string())
-                }) {
-                    Ok(t) => t,
-                    Err(_) => {
-                        deferred_err.fetch_add(1, Ordering::Relaxed);
-                        return;
-                    }
-                };
-                // 从未提醒过：新关注（无基线），或基线即当前最新版本且从未发出过提醒
-                let never_notified_at_latest = match w.last_notified_version.as_deref() {
-                    None => true,
-                    Some(base) if base.trim() == latest => last_notified_at.is_none(),
-                    Some(_) => false,
-                };
-                if never_notified_at_latest {
-                    // 仅尚无基线的新关注计入 deferred_baseline；已有静默基线的应用本轮无事可做，不计数
-                    let is_new_watch = w.last_notified_version.is_none();
-                    let published_at = rel.published_at.or_else(|| {
-                        detail_service::cached_release_published_at(state, &w.app_id, &latest)
-                    });
-                    match decide_first_seen(published_at, now, is_force) {
-                        FirstSeenAction::Notify => {}
-                        FirstSeenAction::Baseline => {
-                            if is_new_watch {
-                                if let Ok(db) = state.db() {
-                                    let _ = db.init_watch_baseline(&w.app_id, &latest);
-                                }
-                                deferred_baseline.fetch_add(1, Ordering::Relaxed);
-                            }
-                            return;
-                        }
-                        FirstSeenAction::Defer => {
-                            if is_new_watch {
-                                deferred_baseline.fetch_add(1, Ordering::Relaxed);
-                            }
-                            return;
-                        }
-                    }
-                } else {
-                    let base = w.last_notified_version.clone().unwrap_or_default();
-                    if !is_version_newer(&base, &latest) {
-                        return;
-                    }
-                }
-                if is_daily {
-                    if let Some(t) = last_notified_at {
-                        if now.saturating_sub(t) < DAILY_NOTIFY_INTERVAL_SECONDS {
-                            deferred_throttle.fetch_add(1, Ordering::Relaxed);
-                            return;
-                        }
-                    }
-                }
-                if let Ok(db) = state.db() {
-                    let _ = db.set_watch_notified(&w.app_id, &latest, now);
-                }
-                notified.fetch_add(1, Ordering::Relaxed);
-                state
-                    .events
-                    .emit(CoreEvent::WatchUpdated(WatchUpdatedPayload {
-                        app_id: w.app_id.clone(),
-                        version: latest,
-                    }));
-            }
+    let is_daily = frequency == "daily";
+    let watched: Vec<_> = watched
+        .into_iter()
+        .filter(|w| {
+            !rules_map
+                .get(&w.app_id)
+                .is_some_and(|rule| rule.is_frozen || rule.is_hidden)
         })
-        .buffer_unordered(6)
-        .for_each(|_| async {})
-        .await;
-
-    WatchCheckSummary {
-        notified: notified.load(Ordering::Relaxed),
-        deferred_err: deferred_err.load(Ordering::Relaxed),
-        deferred_baseline: deferred_baseline.load(Ordering::Relaxed),
-        deferred_throttle: deferred_throttle.load(Ordering::Relaxed),
+        .collect();
+    let mut summary = WatchCheckSummary {
+        checked: watched.len(),
+        ..Default::default()
+    };
+    let mut chunks = stream::iter(watched).chunks(BATCH_SIZE);
+    while let Some(items) = chunks.next().await {
+        let (batch, mut checks) = release_checks(state, sources, batch, items, |w| {
+            Some(UpdateTarget {
+                id: &w.app_id,
+                asset: None,
+            })
+        })
+        .await?;
+        while let Some((watch, result)) = checks.next().await {
+            let rel = match result {
+                Some(Ok(rel))
+                    if (!force_refresh || rel.remote_confirmed) && !rel.tag.trim().is_empty() =>
+                {
+                    rel
+                }
+                _ if !force_refresh || batch.withdrawn(&watch.app_id) => continue,
+                _ => {
+                    summary.deferred_err += 1;
+                    continue;
+                }
+            };
+            let latest = rel.tag.trim();
+            let published_at = rel.published_at.or_else(|| {
+                if watch
+                    .last_notified_version
+                    .as_deref()
+                    .is_some_and(|base| base.trim() != latest)
+                {
+                    return None;
+                }
+                detail_service::cached_release_published_at(state, &watch.app_id, latest)
+            });
+            let db = state.db()?;
+            batch.check(state, &db)?;
+            if !batch.still_current(&db, &watch.app_id)? {
+                summary.deferred_err += 1;
+                continue;
+            }
+            if db
+                .get_rule(&watch.app_id)?
+                .is_some_and(|r| r.is_hidden || r.is_frozen)
+            {
+                continue;
+            }
+            let Some(last_notified_at) = db.current_watch_notification_time(&watch)? else {
+                continue;
+            };
+            if !should_notify_watch(
+                &watch,
+                last_notified_at,
+                latest,
+                decide_first_seen(published_at, now, force_refresh),
+                &db,
+                &mut summary,
+            )? {
+                continue;
+            }
+            if is_daily
+                && last_notified_at
+                    .is_some_and(|t| now.saturating_sub(t) < DAILY_NOTIFY_INTERVAL_SECONDS)
+            {
+                summary.deferred_throttle += 1;
+                continue;
+            }
+            db.set_watch_notified(&watch.app_id, latest, now)?;
+            drop(db);
+            summary.notified += 1;
+            state
+                .events
+                .emit(CoreEvent::WatchUpdated(WatchUpdatedPayload {
+                    app_id: watch.app_id.clone(),
+                    version: latest.to_owned(),
+                }));
+        }
     }
+    Ok(summary)
+}
+
+fn should_notify_watch(
+    watch: &WatchedApp,
+    last_notified_at: Option<i64>,
+    latest: &str,
+    first_seen: FirstSeenAction,
+    db: &crate::db::Database,
+    summary: &mut WatchCheckSummary,
+) -> crate::AppResult<bool> {
+    if let Some(base) = watch.last_notified_version.as_deref() {
+        if base.trim() != latest || last_notified_at.is_some() {
+            return Ok(is_version_newer(base, latest));
+        }
+    }
+    if first_seen == FirstSeenAction::Notify {
+        return Ok(true);
+    }
+    if watch.last_notified_version.is_none() {
+        if first_seen == FirstSeenAction::Baseline {
+            db.init_watch_baseline(&watch.app_id, latest)?;
+        }
+        summary.deferred_baseline += 1;
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -672,10 +786,13 @@ mod watch_first_seen_tests {
 }
 
 #[cfg(test)]
+mod batch_tests;
+
+#[cfg(test)]
 mod inventory_tests {
     use super::*;
 
-    fn inventory_fixture(
+    pub(super) fn inventory_fixture(
         dir: &std::path::Path,
         install_path: &std::path::Path,
         method: &str,
@@ -749,7 +866,9 @@ mod inventory_tests {
                     .save_etag(&endpoint, "old", r#"{"tag_name":"1.5.0","assets":[]}"#, 1)
                     .unwrap();
             }
-            let display = latest_release(state, sources, &app.app_id, true)
+            let display = UpdateBatch::new(state, true, UpdateKind::Installed)
+                .unwrap()
+                .resolve(state, sources, &app.app_id, None)
                 .await
                 .unwrap();
             assert_eq!(display.tag, fallback);
@@ -776,7 +895,7 @@ mod inventory_tests {
         assert_eq!(observed.len(), 1);
         // 有效 npm 包的非强制检查只读本地版本，不进入 registry 查询。
         let cached = rt.updates().check_for_updates(false).await.unwrap();
-        assert_eq!(cached[0].latest_version, "2.0.0");
+        assert_eq!(cached.items[0].latest_version, "2.0.0");
         let mut late = rt.updates().get_cached_updates().unwrap();
         assert_eq!(late.len(), 1);
         std::fs::remove_file(&path).unwrap();
@@ -853,6 +972,7 @@ mod inventory_tests {
             &mut late,
             &mut rows,
             true,
+            false,
         )
         .unwrap();
         assert!(late.is_empty() && rows.is_empty());
@@ -870,6 +990,7 @@ mod inventory_tests {
             .check_inventory_updates(true)
             .await
             .unwrap()
+            .items
             .is_empty());
         assert_eq!(rt.installer().get_installed_apps().await.unwrap().len(), 1);
         assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);

@@ -262,7 +262,10 @@ impl AppStore {
             cx,
             async move {
                 let updates = core.updates();
-                let check_res = updates.check_inventory_updates(true).await;
+                let check_res = updates
+                    .check_inventory_updates(true)
+                    .await
+                    .map(|report| report.items);
                 let cached = updates.get_cached_updates().ok();
                 let rules = updates.get_update_rules().ok();
                 (check_res, cached, rules)

@@ -876,7 +876,7 @@ impl AppStore {
         spawn_core(
             cx,
             async move {
-                let pending = core.social().check_watched_updates(true).await?;
+                let pending = core.social().check_watched_updates(true).await?.items;
                 let dismissed = core.social().get_dismissed_watch_notifications().ok();
                 Ok::<_, yezi_core::AppError>((pending, dismissed))
             },

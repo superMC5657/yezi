@@ -2067,7 +2067,8 @@ impl LightweightRelease {
     }
 }
 
-pub async fn resolve_latest_release_lightweight(
+#[cfg(test)]
+async fn resolve_latest_release_lightweight(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     clean_id: &str,
@@ -2127,38 +2128,6 @@ async fn resolve_release(
     Ok(release)
 }
 
-/// Only exact, unique asset names and validated SHA-256 digests can suppress a
-/// rebuild notification. Do not infer an unchanged artifact from its filename.
-pub fn release_digests(
-    payload: Option<&str>,
-    tag: &str,
-) -> std::collections::BTreeMap<String, String> {
-    let mut values = std::collections::BTreeMap::new();
-    let mut seen = std::collections::BTreeSet::new();
-    let Some(data) = payload.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) else {
-        return values;
-    };
-    if data["tag_name"].as_str() != Some(tag) {
-        return values;
-    }
-    for asset in data["assets"].as_array().into_iter().flatten() {
-        let Some(name) = asset["name"].as_str() else {
-            continue;
-        };
-        if !seen.insert(name) {
-            values.remove(name);
-            continue;
-        }
-        if let Some(d) = asset["digest"]
-            .as_str()
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            values.insert(name.to_owned(), d.to_ascii_lowercase());
-        }
-    }
-    values
-}
 fn local_latest_release(
     state: &dyn CatalogHost,
     clean_id: &str,

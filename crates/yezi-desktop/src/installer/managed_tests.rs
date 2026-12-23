@@ -74,6 +74,33 @@ fn remove_managed_drops_record_and_update_row_only_on_hit() {
 }
 
 #[test]
+fn same_release_rebuild_survives_skip_freeze_and_hidden_rule_changes() {
+    let db = Database::open_in_memory().unwrap();
+    let id = "o/rebuilt";
+    let mut installed = sample_app(id, "1.0.0");
+    installed.install_method = "deb".into();
+    db.save_installed_app(&installed).unwrap();
+    seed_update_row(&db, id, "1.0.0", "v1.0.0", true);
+    db.exec_write(
+        "UPDATE update_results SET build_changed=1 WHERE app_id=?1",
+        [id],
+    )
+    .unwrap();
+    set_app_skip_version(&db, id, Some("1.0.0")).unwrap();
+    assert_eq!(has_update(&db, id), Some(false));
+    set_app_skip_version(&db, id, None).unwrap();
+    assert_eq!(has_update(&db, id), Some(true));
+    set_app_frozen(&db, id, true).unwrap();
+    assert_eq!(has_update(&db, id), Some(false));
+    set_app_frozen(&db, id, false).unwrap();
+    set_app_hidden(&db, id, true).unwrap();
+    set_app_hidden(&db, id, false).unwrap();
+    assert_eq!(has_update(&db, id), Some(true));
+    db.rebase_update_result(id, "2.0.0", false).unwrap();
+    assert_eq!(db.cached_build_change(id, "2.0.0", "v1.0.0").unwrap(), None);
+}
+
+#[test]
 fn rule_changes_realign_cached_update_snapshot() {
     let db = Database::open_in_memory().unwrap();
     record_installed(&db, &sample_app("o/a", "1.0.0")).unwrap();
@@ -662,4 +689,34 @@ fn macos_managed_open_reports_refused_launch_services_handoffs() {
         );
         assert_eq!(std::fs::read(&neighbor).unwrap(), b"unchanged");
     }
+}
+
+#[test]
+fn rpm_rollback_with_same_filename_cannot_become_a_rebuild_on_rule_change() {
+    let db = Database::open_in_memory().unwrap();
+    let id = "o/rollback";
+    let mut app = sample_app(id, "3.0.0");
+    app.install_method = "rpm".into();
+    app.asset_name = "tool.rpm".into();
+    app.asset_sha256 = "a".repeat(64);
+    db.save_installed_app(&app).unwrap();
+    seed_update_row(&db, id, "3.0.0", "v2.0.0", false);
+    db.exec_write(
+        "UPDATE update_results SET build_changed=0 WHERE app_id=?1",
+        [id],
+    )
+    .unwrap();
+    let raw = serde_json::json!({"tag_name":"v2.0.0","assets":[{"name":"tool.rpm","digest":format!("sha256:{}","b".repeat(64))}]});
+    let known = db.rest_release(id, &raw.to_string()).unwrap().unwrap();
+    db.confirm_release(id, &known, 3).unwrap();
+    set_app_hidden(&db, id, true).unwrap();
+    set_app_hidden(&db, id, false).unwrap();
+    set_app_frozen(&db, id, true).unwrap();
+    set_app_frozen(&db, id, false).unwrap();
+    assert_eq!(
+        db.cached_build_change(id, "3.0.0", "v2.0.0").unwrap(),
+        Some(false)
+    );
+    assert_eq!(has_update(&db, id), Some(false));
+    assert!(db.get_cached_updates().unwrap().is_empty());
 }

@@ -17,19 +17,27 @@ pub fn should_include_update(
     latest_version: &str,
     rule: Option<&UpdateRule>,
 ) -> bool {
-    if let Some(r) = rule {
-        if r.is_frozen {
-            return false;
-        }
-        if let Some(ref skipped) = r.skipped_version {
-            let clean_skipped = skipped.trim_start_matches('v').trim();
-            let clean_latest = latest_version.trim_start_matches('v').trim();
-            if clean_skipped == clean_latest {
-                return false;
-            }
-        }
-    }
-    is_version_newer(current_version, latest_version)
+    has_available_update(current_version, latest_version, rule, None)
+}
+
+/// 部署证据优先于展示版本，跳过和冻结始终使用当前规则。
+pub fn has_available_update(
+    current: &str,
+    latest: &str,
+    rule: Option<&UpdateRule>,
+    build_changed: Option<bool>,
+) -> bool {
+    update_allowed(latest, rule)
+        && build_changed.unwrap_or_else(|| is_version_newer(current, latest))
+}
+
+pub fn update_allowed(tag: &str, rule: Option<&UpdateRule>) -> bool {
+    !rule.is_some_and(|r| {
+        r.is_frozen
+            || r.skipped_version.as_deref().is_some_and(|s| {
+                s.trim().trim_start_matches('v') == tag.trim().trim_start_matches('v')
+            })
+    })
 }
 
 /// 用上次查到的远端版本按给定本地版本与当前规则重算判定行；无判定行或版本未知时删行，等下次检查。
@@ -42,7 +50,11 @@ pub(super) fn rebase_cached_update(db: &Database, app_id: &str, version: &str) {
     match latest {
         Some(latest) if !version.trim().is_empty() => {
             let rule = db.get_rule(app_id).ok().flatten();
-            let has_update = should_include_update(version, &latest, rule.as_ref());
+            let changed = db
+                .cached_build_change(app_id, version, &latest)
+                .ok()
+                .flatten();
+            let has_update = has_available_update(version, &latest, rule.as_ref(), changed);
             let _ = db.rebase_update_result(app_id, version, has_update);
         }
         _ => {

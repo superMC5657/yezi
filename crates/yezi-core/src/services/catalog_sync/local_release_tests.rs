@@ -79,6 +79,21 @@ async fn daily_local_batch_skips_drafts_retries_only_failed_rows_and_respects_wi
         .await
         .unwrap());
     assert_eq!(item().released_at, None);
+    {
+        let db = state.db().unwrap();
+        db.watch_app("org/a", false).unwrap();
+        db.init_watch_baseline("org/a", "v1").unwrap();
+    }
+    let report = crate::services::updates_check::check_watched_updates(&state, false)
+        .await
+        .unwrap();
+    assert!(report.items.is_empty());
+    assert_eq!(
+        state.db().unwrap().get_watched_apps().unwrap()[0]
+            .last_notified_version
+            .as_deref(),
+        Some("v1")
+    );
     assert!(state
         .catalog
         .get_catalog_item("org/b")

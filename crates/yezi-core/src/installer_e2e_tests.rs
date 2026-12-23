@@ -6163,6 +6163,7 @@ mod isolated_deb_facade {
             crate::services::updates_check::check_for_updates_inner(&rt.state, true, newer)
                 .await
                 .unwrap()
+                .items
                 .len(),
             1
         );
@@ -6473,6 +6474,7 @@ mod isolated_deb_facade {
         )
         .await
         .unwrap()
+        .items
         .is_empty());
         assert!(matches!(
             f.uninstall_reviewed(id, None, false).await.unwrap(),
@@ -6561,7 +6563,8 @@ mod isolated_deb_facade {
         let updates =
             crate::services::updates_check::check_for_updates_inner(&rt.state, true, source)
                 .await
-                .unwrap();
+                .unwrap()
+                .items;
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].latest_version, "2.0");
         assert_eq!(rt.updates().get_cached_updates().unwrap().len(), 1);
@@ -6606,7 +6609,7 @@ mod isolated_deb_facade {
                 )
             };
             if i != 0 {
-                let updates = check().await.unwrap();
+                let updates = check().await.unwrap().items;
                 assert_eq!(updates.len(), 1, "new signed archive for {raw}");
             }
             let app = DEB_API
@@ -6636,8 +6639,8 @@ mod isolated_deb_facade {
                 .unwrap()
                 .unwrap();
             assert!(proof.starts_with(&format!("review-ide|all|{raw}|")));
-            assert!(check().await.unwrap().is_empty());
-            assert!(check().await.unwrap().is_empty());
+            assert!(check().await.unwrap().items.is_empty());
+            assert!(check().await.unwrap().items.is_empty());
             assert!(log.lock().unwrap().iter().any(|x| x == "→304"));
             assert!(rt.updates().get_cached_updates().unwrap().is_empty());
         }
@@ -6694,6 +6697,7 @@ mod isolated_deb_facade {
             )
             .await
             .unwrap()
+            .items
             .is_empty());
         }
         assert!(reqlog.lock().unwrap().iter().any(|t| t == "→304"));
@@ -6719,6 +6723,7 @@ mod isolated_deb_facade {
             crate::services::updates_check::check_for_updates_inner(&rt.state, false, offline)
                 .await
                 .unwrap()
+                .items
                 .is_empty()
         );
         // Same tag, same filename but a different verified build: do not suppress it.
@@ -6743,7 +6748,8 @@ mod isolated_deb_facade {
         let mut events = rt.state.events.subscribe();
         let rows = crate::services::updates_check::check_for_updates_inner(&rt.state, true, src)
             .await
-            .unwrap();
+            .unwrap()
+            .items;
         assert_eq!(rows.len(), 1);
         let wire: serde_json::Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/deb_rebuild_update.json"
@@ -7410,6 +7416,7 @@ Exec=/usr/bin/picked-editor --{argv}
             crate::services::updates_check::check_for_updates_inner(&rt.state, true, current)
                 .await
                 .unwrap()
+                .items
                 .is_empty()
         );
         let row = || {
@@ -7430,6 +7437,7 @@ Exec=/usr/bin/picked-editor --{argv}
                 .unwrap()
                 .unwrap()
                 .unwrap()
+                .items
                 .is_empty()
         );
         while let Ok(event) = stream.try_recv() {
@@ -8101,6 +8109,7 @@ async fn isolated_rpm_writes() {
                     )
                     .await
                     .unwrap()
+                    .items
                     .is_empty()
                 );
             }
@@ -8123,7 +8132,8 @@ async fn isolated_rpm_writes() {
                 env.external_evidence,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .items;
             assert_eq!(rebuilt.len(), 1);
             assert_eq!(rebuilt[0].latest_version, "3.0.0");
         }
@@ -8150,7 +8160,8 @@ async fn isolated_rpm_writes() {
         env.external_evidence,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .items;
     assert_eq!(newer.len(), 1);
     assert_eq!(newer[0].latest_version, "4.0.0");
     let error = install_or_update_with_sources(
@@ -8258,7 +8269,8 @@ async fn isolated_rpm_writes() {
         env.external_evidence,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .items;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].latest_version, "3.0.0");
     let installed = crate::services::installer_query::get_installed_apps_with_external_evidence(

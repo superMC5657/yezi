@@ -672,7 +672,10 @@ pub struct UpdatesFacade {
 }
 
 impl UpdatesFacade {
-    pub async fn check_for_updates(&self, force_refresh: bool) -> AppResult<Vec<UpdateItem>> {
+    pub async fn check_for_updates(
+        &self,
+        force_refresh: bool,
+    ) -> AppResult<super::CheckReport<UpdateItem>> {
         self.state
             .scope(super::updates_check::check_for_updates(
                 &self.state,
@@ -681,7 +684,10 @@ impl UpdatesFacade {
             .await
     }
 
-    pub async fn check_inventory_updates(&self, force_refresh: bool) -> AppResult<Vec<UpdateItem>> {
+    pub async fn check_inventory_updates(
+        &self,
+        force_refresh: bool,
+    ) -> AppResult<super::CheckReport<UpdateItem>> {
         self.state
             .scope(super::updates_check::check_inventory_updates(
                 &self.state,
@@ -819,7 +825,7 @@ impl SocialFacade {
     pub async fn check_watched_updates(
         &self,
         force_refresh: bool,
-    ) -> AppResult<Vec<WatchUpdatedPayload>> {
+    ) -> AppResult<super::CheckReport<WatchUpdatedPayload>> {
         self.state
             .scope(super::updates_check::check_watched_updates(
                 &self.state,

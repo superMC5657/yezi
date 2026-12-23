@@ -1730,7 +1730,7 @@ pub async fn check_for_updates<R: tauri::Runtime>(
     force_refresh: Option<bool>,
     from_inventory: Option<bool>,
 ) -> AppResult<Vec<UpdateItem>> {
-    let items = if from_inventory.unwrap_or(false) {
+    let report = if from_inventory.unwrap_or(false) {
         rt.updates()
             .check_inventory_updates(force_refresh.unwrap_or(false))
             .await?
@@ -1739,7 +1739,7 @@ pub async fn check_for_updates<R: tauri::Runtime>(
             .check_for_updates(force_refresh.unwrap_or(false))
             .await?
     };
-    with_icons(AssetPresenter::for_app(&app, &rt), items, |items, dir| {
+    with_icons(AssetPresenter::for_app(&app, &rt), report.items, |items, dir| {
         icon_codec::adapt_update_items(items, dir)
     })
     .await
@@ -1753,6 +1753,7 @@ pub async fn check_watched_updates(
     rt.social()
         .check_watched_updates(force_refresh.unwrap_or(true))
         .await
+        .map(|report| report.items)
 }
 
 // Only the release compatibility switch lives here; network, verified
