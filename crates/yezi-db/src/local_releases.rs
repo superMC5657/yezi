@@ -13,6 +13,14 @@ pub struct LocalRelease {
     pub released_at: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocalReleaseSnapshot {
+    pub day: String,
+    pub tag: Option<String>,
+    pub stars: u64,
+    pub forks: u64,
+}
+
 impl Database {
     pub fn pending_local_releases(&self, cycle: &str) -> Result<Vec<String>> {
         self.query_vec(
@@ -25,11 +33,18 @@ impl Database {
     }
 
     /// 同一仓库每个同步日只写一次，日期用于识别详情请求期间提交的发布快照。
-    pub fn local_release_snapshot(&self, id: &str) -> Result<Option<(String, Option<String>)>> {
+    pub fn local_release_snapshot(&self, id: &str) -> Result<Option<LocalReleaseSnapshot>> {
         self.query_row_opt_cached(
-            "SELECT cycle_day,tag FROM local_release_cache WHERE app_id=?1",
+            "SELECT cycle_day,tag,stars,forks FROM local_release_cache WHERE app_id=?1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| {
+                Ok(LocalReleaseSnapshot {
+                    day: row.get(0)?,
+                    tag: row.get(1)?,
+                    stars: row.get(2)?,
+                    forks: row.get(3)?,
+                })
+            },
         )
     }
 

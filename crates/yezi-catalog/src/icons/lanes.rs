@@ -7,6 +7,7 @@
 use super::{IconFetchCtx, IconFetchJob, IconReadyPayload, RepoCoord};
 use crate::db::Database;
 use crate::events::EventHub;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use yezi_net::lifecycle::CancellationToken;
@@ -233,7 +234,60 @@ struct LaneSink {
     lanes: Arc<LaneGenerations>,
 }
 
-async fn emit_stream_hit(sink: LaneSink, job: IconFetchJob, url: String, level: i32, via: String) {
+/// 仅完整探测使用此版本键，旧版无法区分文件树超限与确实无图。随仓库端点一起清理。
+pub(crate) fn iconless_key(owner: &str, repo: &str) -> String {
+    let (owner, repo) = (owner.to_lowercase(), repo.to_lowercase());
+    format!(
+        "{}/git/trees?icon-probe=complete-v2",
+        crate::github::github_repo_endpoint(&owner, &repo)
+    )
+}
+
+pub(crate) fn is_known_iconless(db: &Database, owner: &str, repo: &str) -> bool {
+    let key = iconless_key(owner, repo);
+    db.get_etag_entries_batch(std::slice::from_ref(&key))
+        .is_ok_and(|rows| {
+            rows.get(&key)
+                .is_some_and(|row| super::is_icon_fresh(row.last_checked_at, crate::now_secs()))
+        })
+}
+
+/// 有效期内已确定文件树里没有图标的任务 id。
+fn known_iconless(db: &Mutex<Database>, jobs: &[IconFetchJob], now: i64) -> HashSet<String> {
+    let keys: Vec<String> = jobs
+        .iter()
+        .map(|job| iconless_key(&job.owner, &job.repo))
+        .collect();
+    let Ok(rows) = db.lock().map(|db| db.get_etag_entries_batch(&keys)) else {
+        return HashSet::new();
+    };
+    let rows = rows.unwrap_or_default();
+    jobs.iter()
+        .zip(&keys)
+        .filter(|(_, key)| {
+            rows.get(*key)
+                .is_some_and(|row| super::is_icon_fresh(row.last_checked_at, now))
+        })
+        .map(|(job, _)| job.id.clone())
+        .collect()
+}
+
+fn remember_iconless(db: &Mutex<Database>, job: &IconFetchJob, now: i64) {
+    if let Ok(db) = db.lock() {
+        if request_is_current() {
+            let _ = db.save_etag(&iconless_key(&job.owner, &job.repo), "", "", now);
+        }
+    }
+}
+
+async fn settle_probe(sink: LaneSink, job: IconFetchJob, found: Option<(String, i32)>) {
+    match found {
+        Some((url, level)) => emit_stream_hit(sink, job, url, level).await,
+        None => remember_iconless(&sink.db, &job, crate::now_secs()),
+    }
+}
+
+async fn emit_stream_hit(sink: LaneSink, job: IconFetchJob, url: String, level: i32) {
     let (lane, expected_gen) = IconLane::of(&job.ctx);
     let current = || sink.lanes.current(lane);
     let Some((selected_url, selected_level)) =
@@ -258,7 +312,7 @@ async fn emit_stream_hit(sink: LaneSink, job: IconFetchJob, url: String, level: 
         local_path.unwrap_or_default(),
         selected_url,
         selected_level,
-        &via,
+        "live",
     ));
 }
 
@@ -294,14 +348,19 @@ pub fn spawn_icon_fetch_lane(
 ) {
     spawn_icon_fetch_lane_with(host, hub, ctx, coords, |sink, jobs| {
         let should_stop: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| !request_is_current());
-        super::fetch_icons_stream(
-            sink,
-            jobs,
-            token,
-            crate::config::get_project_config().limits.icon_fetch,
-            emit_stream_hit,
-            Some(should_stop),
-        )
+        async move {
+            let iconless = known_iconless(&sink.db, &jobs, crate::now_secs());
+            super::fetch_icons_stream(
+                sink,
+                jobs,
+                token,
+                crate::config::get_project_config().limits.icon_fetch,
+                iconless,
+                settle_probe,
+                Some(should_stop),
+            )
+            .await
+        }
     });
 }
 
@@ -354,6 +413,100 @@ pub fn spawn_starred_icon_stream(
         lanes.current(IconLane::Starred)
     };
     spawn_icon_fetch_lane(host, hub, IconFetchCtx::Starred { gen }, coords, token);
+}
+
+#[cfg(test)]
+mod iconless_tests {
+    use super::*;
+
+    const DAY: i64 = 24 * 60 * 60;
+
+    fn job(owner: &str, repo: &str) -> IconFetchJob {
+        RepoCoord {
+            id: super::super::icon_key(owner, repo),
+            owner: owner.into(),
+            repo: repo.into(),
+        }
+        .into_job(IconFetchCtx::Starred { gen: 1 })
+    }
+
+    fn known(db: &Mutex<Database>, now: i64) -> Vec<String> {
+        // 搜索与 Star 列表给出的大小写可能不同，指向同一条记录。
+        let jobs = [job("acme", "PLAIN"), job("acme", "other")];
+        let mut ids: Vec<_> = known_iconless(db, &jobs, now).into_iter().collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn legacy_unverified_tree_misses_do_not_skip_new_probes() {
+        let db = Mutex::new(Database::open_in_memory().unwrap());
+        let now = crate::now_secs();
+        db.lock()
+            .unwrap()
+            .save_etag(
+                "https://api.github.com/repos/acme/plain/git/trees",
+                "",
+                "",
+                now,
+            )
+            .unwrap();
+        assert!(known(&db, now).is_empty());
+        assert!(!is_known_iconless(&db.lock().unwrap(), "acme", "plain"));
+    }
+
+    #[test]
+    fn missing_icon_is_remembered_for_seven_days() {
+        let db = Mutex::new(Database::open_in_memory().unwrap());
+        assert!(known(&db, DAY).is_empty());
+        remember_iconless(&db, &job("Acme", "Plain"), DAY);
+        assert_eq!(known(&db, DAY), ["acme/plain"]);
+        assert_eq!(known(&db, 8 * DAY - 1), ["acme/plain"]);
+        assert!(known(&db, 8 * DAY).is_empty());
+    }
+
+    #[tokio::test]
+    async fn fresh_negative_entry_skips_the_entire_list_probe() {
+        let jobs = vec![job("acme", "plain")];
+        let id = jobs[0].id.clone();
+        super::super::fetch_icons_stream(
+            (),
+            jobs,
+            Some("fixture".into()),
+            crate::config::get_project_config().limits.icon_fetch,
+            HashSet::from([id]),
+            |_, _, _| async { panic!("must not refresh a negative entry") },
+            Some(Arc::new(|| panic!("cached work must not start"))),
+        )
+        .await;
+    }
+
+    /// 登出时私有仓库的缓存按仓库 id 清理，这条记录不能留下仓库名。
+    #[test]
+    fn record_is_cleared_together_with_the_repository_cache() {
+        let db = Mutex::new(Database::open_in_memory().unwrap());
+        remember_iconless(&db, &job("Acme", "Plain"), DAY);
+        remember_iconless(&db, &job("Acme", "Other"), DAY);
+        db.lock()
+            .unwrap()
+            .delete_repo_etags_for_ids(&["acme/plain".into()])
+            .unwrap();
+        assert_eq!(known(&db, DAY), ["acme/other"]);
+    }
+
+    #[tokio::test]
+    async fn result_from_a_previous_account_is_not_recorded() {
+        let db = Mutex::new(Database::open_in_memory().unwrap());
+        let signals = crate::RuntimeSignals::with_hub(Arc::new(EventHub::default()));
+        let stamp = signals.auth_generation();
+        signals
+            .scope_request(stamp, async {
+                signals.replace_oauth_session(Some("synthetic-only"));
+                remember_iconless(&db, &job("Acme", "Plain"), DAY);
+            })
+            .await;
+        assert!(known(&db, DAY).is_empty());
+    }
 }
 
 #[cfg(test)]

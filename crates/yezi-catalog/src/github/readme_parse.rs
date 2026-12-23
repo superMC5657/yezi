@@ -22,6 +22,8 @@ pub(crate) struct ContentsEntry {
     pub(crate) name: Option<String>,
     #[serde(default)]
     pub(crate) path: Option<String>,
+    #[serde(default)]
+    pub(crate) sha: Option<String>,
     #[serde(default, rename = "type")]
     pub(crate) entry_type: Option<String>,
 }
@@ -36,6 +38,8 @@ pub(crate) struct GitTreeResponse {
 pub(crate) struct GitTreeNode {
     #[serde(default)]
     pub(crate) path: Option<String>,
+    #[serde(default)]
+    pub(crate) sha: Option<String>,
     #[serde(default, rename = "type")]
     pub(crate) node_type: Option<String>,
 }

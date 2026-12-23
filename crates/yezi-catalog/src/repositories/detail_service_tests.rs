@@ -4,6 +4,7 @@ use crate::forge::{ForgeReleaseInfo, ForgeRepoInfo};
 use crate::models::{AppSummary, ReleaseAsset};
 use crate::test_support::{serve, Reply};
 use futures_util::future::BoxFuture;
+use std::sync::{Arc, Mutex};
 
 fn test_state() -> crate::TestCatalogHost {
     crate::TestCatalogHost::test_with(
@@ -1658,11 +1659,9 @@ async fn resolve_readme_variants_respects_force_refresh_and_db_ttl_zero() {
     .await;
 
     let srv = serve(|req| {
-        if req.contains("GET /repos/acme/rv ") {
-            Reply::ok(r#"{"default_branch":"main"}"#)
-        } else if req.contains("/contents?ref=main") {
+        if req.contains("/contents?ref=HEAD") {
             Reply::ok(r#"[{"name":"README.md","path":"README.md","type":"file"}]"#)
-        } else if req.contains("/contents/README.md?ref=main") {
+        } else if req.contains("/contents/README.md?ref=HEAD") {
             Reply::ok("# Fresh Variant")
         } else {
             Reply::status("404 Not Found")
@@ -1752,17 +1751,15 @@ async fn resolve_readme_variants_discards_writeback_when_invalidated_inflight() 
         let key = key.clone();
         let memo = memo.clone();
         async move {
-            if req.contains("GET /repos/acme/race ") {
+            if req.contains("/contents?ref=HEAD") {
                 // The simultaneous force refresh invalidates this same instance.
                 crate::request_scope::memo_scope(key, async {
                     memo.readme
                         .invalidate_readme_cache("acme", "race", "acme/race");
                 })
                 .await;
-                Reply::ok(r#"{"default_branch":"main"}"#)
-            } else if req.contains("/contents?ref=main") {
                 Reply::ok(r#"[{"name":"README.md","path":"README.md","type":"file"}]"#)
-            } else if req.contains("/contents/README.md?ref=main") {
+            } else if req.contains("/contents/README.md?ref=HEAD") {
                 Reply::ok("# Pre-Refresh Stale")
             } else {
                 Reply::status("404 Not Found")
@@ -1795,12 +1792,10 @@ async fn resolve_readme_variants_discards_writeback_when_invalidated_inflight() 
     // 模拟在途期间发生 OAuth 吊销（clear_readme_memo_caches）：同样禁止写回 DB 或内存备忘。
     let memo = state.catalog_ctx().clone();
     let srv_oauth = serve(move |req| {
-        if req.contains("GET /repos/acme/race ") {
+        if req.contains("/contents?ref=HEAD") {
             memo.readme.clear_readme_memo_caches();
-            Reply::ok(r#"{"default_branch":"main"}"#)
-        } else if req.contains("/contents?ref=main") {
             Reply::ok(r#"[{"name":"README.md","path":"README.md","type":"file"}]"#)
-        } else if req.contains("/contents/README.md?ref=main") {
+        } else if req.contains("/contents/README.md?ref=HEAD") {
             Reply::ok("# Pre-Logout Secret")
         } else {
             Reply::status("404 Not Found")
@@ -1827,6 +1822,157 @@ async fn resolve_readme_variants_discards_writeback_when_invalidated_inflight() 
         .unwrap()
         .unwrap();
     assert!(db_row_after.readme_variants.is_none());
+}
+
+/// 一个中英双语仓库：README 的 ETag 与目录列表的 `sha` 都是文件内容的标识，与 GitHub 一致。
+async fn serve_bilingual_repo(
+    english: Arc<Mutex<&'static str>>,
+) -> crate::test_support::TestServer {
+    serve(move |req| {
+        let english = *english.lock().unwrap();
+        let sha = |text: &str| format!("{:040x}", text.len());
+        if req.contains("/releases/latest") {
+            return Reply::ok(release_json("v1.0.0", "app-setup.exe")).header("ETag", "\"rel\"");
+        }
+        match request_path(req) {
+            "/repos/acme/tool" => Reply::ok(r#"{"stargazers_count":9,"forks_count":1}"#),
+            "/repos/acme/tool/readme" | "/repos/acme/tool/contents/README.md?ref=HEAD" => {
+                Reply::ok(english).header("ETag", format!("\"{}\"", sha(english)))
+            }
+            "/repos/acme/tool/contents?ref=HEAD" => Reply::ok(
+                serde_json::json!([
+                    {"name": "README.md", "path": "README.md", "type": "file", "sha": sha(english)},
+                    {"name": "README.zh-CN.md", "path": "README.zh-CN.md", "type": "file", "sha": sha("# 中文")},
+                ])
+                .to_string(),
+            ),
+            "/repos/acme/tool/contents/README.zh-CN.md?ref=HEAD" => Reply::ok("# 中文"),
+            _ => Reply::status("404 Not Found"),
+        }
+    })
+    .await
+}
+
+fn request_path(req: &str) -> &str {
+    req.split_whitespace().nth(1).unwrap_or_default()
+}
+
+/// `skip` 之后收到的请求路径（排序后）。
+fn sent_since(srv: &crate::test_support::TestServer, skip: usize) -> Vec<String> {
+    let mut paths: Vec<String> = srv.requests()[skip..]
+        .iter()
+        .map(|req| {
+            request_path(req)
+                .trim_start_matches("/repos/acme/tool")
+                .to_owned()
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn texts(variants: &[crate::models::ReadmeVariant]) -> Vec<&str> {
+    variants.iter().map(|v| v.markdown.as_str()).collect()
+}
+
+/// 两个客户端打开详情时同时请求详情和 README 变体，先后不定。
+#[tokio::test]
+async fn opening_an_app_requests_every_part_once() {
+    for readme_first in [true, false] {
+        let state = test_state();
+        let mut official = catalog_item("acme/tool", &["windows"]);
+        official.icon = "https://example.test/tool.png".into();
+        state.catalog().update_items(vec![official]);
+        let srv = serve_bilingual_repo(Arc::new(Mutex::new("# English"))).await;
+        let detail = resolve_app_detail(&state, github(&srv.base), "acme/tool", false);
+        let readme = resolve_readme_variants(&state, github(&srv.base), "acme/tool", false);
+        let (detail, variants) = if readme_first {
+            let (readme, detail) = tokio::join!(biased; readme, detail);
+            (detail.unwrap(), readme.unwrap())
+        } else {
+            let (detail, readme) = tokio::join!(biased; detail, readme);
+            (detail.unwrap(), readme.unwrap())
+        };
+
+        assert_eq!(detail.core.icon, "https://example.test/tool.png");
+        assert_eq!(detail.readme_markdown, "# English");
+        assert_eq!(texts(&variants), ["# 中文", "# English"]);
+        assert_eq!(
+            sent_since(&srv, 0),
+            [
+                "",
+                "/contents/README.zh-CN.md?ref=HEAD",
+                "/contents?ref=HEAD",
+                "/readme",
+                "/releases/latest",
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn default_readme_is_downloaded_again_only_when_its_content_changed() {
+    let state = test_state();
+    let english = Arc::new(Mutex::new("# English"));
+    let srv = serve_bilingual_repo(english.clone()).await;
+    resolve_app_detail(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+
+    // 内容没变：只列目录并取详情没有的中文版。
+    let before = srv.hits();
+    let same = resolve_readme_variants(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+    assert_eq!(texts(&same), ["# 中文", "# English"]);
+    assert_eq!(
+        sent_since(&srv, before),
+        ["/contents/README.zh-CN.md?ref=HEAD", "/contents?ref=HEAD"]
+    );
+
+    // 详情之后上游改了 README：不能拿旧原文充数。
+    *english.lock().unwrap() = "# English, revised";
+    let before = srv.hits();
+    let revised = resolve_readme_variants(&state, github(&srv.base), "acme/tool", true)
+        .await
+        .unwrap();
+    assert_eq!(texts(&revised), ["# 中文", "# English, revised"]);
+    assert!(sent_since(&srv, before).contains(&"/contents/README.md?ref=HEAD".to_owned()));
+}
+
+/// 收录库已给出图标时，探测结果不会被采用，所以不探测；README 里的 Logo 仍作备选。
+#[tokio::test]
+async fn official_icon_skips_the_repository_icon_lookup() {
+    let state = test_state();
+    let mut official = catalog_item("acme/tool", &["windows"]);
+    official.icon = "https://example.test/tool.png".into();
+    state.catalog().update_items(vec![official]);
+    let srv = serve_bilingual_repo(Arc::new(Mutex::new("![logo](assets/logo.png)"))).await;
+    let out = state
+        .catalog()
+        .fetch_app_detail(
+            "acme/tool",
+            Default::default(),
+            None,
+            Some("synthetic-only"),
+            Some(&srv.base),
+            state.asset_target_host(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.diag.steps.contains(&"icon:official".to_owned()),
+        "{:?}",
+        out.diag.steps
+    );
+    let icon = out.icon_resolution.unwrap();
+    assert_eq!(
+        (icon.icon.as_str(), icon.level),
+        ("https://example.test/tool.png", Some(1))
+    );
+    assert!(icon
+        .extra_l4_url
+        .is_some_and(|url| url.ends_with("assets/logo.png")));
 }
 
 #[tokio::test]
@@ -2364,4 +2510,91 @@ async fn confirmed_rest_release_updates_local_feed_and_notifies_only_on_change()
             item.released_at
         );
     }
+}
+
+#[tokio::test]
+async fn review_probe_readme_after_detail_does_not_restart_it_with_zero_ttl() {
+    let state = test_state();
+    let mut official = catalog_item("acme/tool", &["windows"]);
+    official.icon = "https://example.test/tool.png".into();
+    state.catalog().update_items(vec![official]);
+    state
+        .db()
+        .unwrap()
+        .set_setting("detail_cache_ttl_minutes", "0")
+        .unwrap();
+    let srv = serve_bilingual_repo(Arc::new(Mutex::new("# English"))).await;
+    resolve_app_detail(&state, github(&srv.base), "acme/tool", false)
+        .await
+        .unwrap();
+    let n = srv.hits();
+    resolve_readme_variants(&state, github(&srv.base), "acme/tool", false)
+        .await
+        .unwrap();
+    let extra = sent_since(&srv, n);
+    assert_eq!(
+        extra,
+        ["/contents/README.zh-CN.md?ref=HEAD", "/contents?ref=HEAD"]
+    );
+}
+
+#[tokio::test]
+async fn variants_without_a_detail_request_only_load_the_directory_and_files() {
+    let state = test_state();
+    let srv = serve_bilingual_repo(Arc::new(Mutex::new("# English"))).await;
+    let variants = resolve_readme_variants(&state, github(&srv.base), "acme/tool", false)
+        .await
+        .unwrap();
+    assert_eq!(texts(&variants), ["# 中文", "# English"]);
+    assert_eq!(
+        sent_since(&srv, 0),
+        [
+            "/contents/README.md?ref=HEAD",
+            "/contents/README.zh-CN.md?ref=HEAD",
+            "/contents?ref=HEAD"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn detail_respects_a_list_icon_miss_even_on_refresh() {
+    let state = test_state();
+    let key = crate::icons::iconless_key("Acme", "Tool");
+    let now = crate::now_secs();
+    state.db().unwrap().save_etag(&key, "", "", now).unwrap();
+    let srv = serve_bilingual_repo(Arc::new(Mutex::new("# English"))).await;
+    let pre = prefetch_detail_etags(&state.db().unwrap(), "acme", "tool").unwrap();
+    assert!(pre.iconless);
+    let out = state
+        .catalog()
+        .fetch_app_detail(
+            "acme/tool",
+            pre,
+            None,
+            Some("synthetic-only"),
+            Some(&srv.base),
+            state.asset_target_host(),
+        )
+        .await
+        .unwrap();
+    assert!(out.diag.steps.contains(&"icon:cached_miss".to_owned()));
+    assert!(!out.etag_writes.iter().any(|w| w.url == key));
+}
+
+#[tokio::test]
+async fn revoked_readme_never_launches_file_requests() {
+    let state = test_state();
+    *state.github_token.lock().unwrap() = Some("synthetic".into());
+    let signals = state.signals.clone();
+    let srv = serve(move |_| {
+        signals.replace_oauth_session(None);
+        Reply::ok(r#"[{"name":"README.md","type":"file","path":"README.md","sha":"123"}]"#)
+    })
+    .await;
+    assert!(
+        resolve_readme_variants(&state, github(&srv.base), "acme/tool", false)
+            .await
+            .is_err()
+    );
+    assert_eq!(sent_since(&srv, 0), ["/contents?ref=HEAD"]);
 }

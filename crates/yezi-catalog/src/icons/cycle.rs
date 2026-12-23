@@ -253,6 +253,12 @@ pub struct DetailIconResolution {
     pub extra_l4_url: Option<String>,
 }
 
+/// 收录库给出的官方图标（L1）：始终优先于探测结果。
+pub(crate) fn is_official_icon(icon: &str) -> bool {
+    let icon = icon.trim();
+    icon.starts_with("http://") || icon.starts_with("https://")
+}
+
 /// 详情页图标带级别决策（官方 L1 → SimpleIcons L2 → Trees L3 → README L4 → 空）。
 pub fn pick_detail_icon_with_level(
     official_icon: &str,
@@ -263,7 +269,7 @@ pub fn pick_detail_icon_with_level(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let official_trimmed = official_icon.trim();
-    if official_trimmed.starts_with("http://") || official_trimmed.starts_with("https://") {
+    if is_official_icon(official_trimmed) {
         return DetailIconResolution {
             icon: official_trimmed.to_string(),
             level: Some(1),

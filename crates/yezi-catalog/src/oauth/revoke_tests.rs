@@ -345,12 +345,13 @@ fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
         context
             .readme
             .store_readme_variants_memo("org/secret", &variants, 3600);
+        let root = [crate::github::readme_fetch::RootFile {
+            path: "README.md".to_string(),
+            sha: String::new(),
+        }];
         context
             .readme
-            .store_default_branch("org", "secret", "main", 3600);
-        context
-            .readme
-            .store_root_paths("org", "secret", "main", &["README.md".into()], 3600);
+            .store_root_files("org", "secret", &root, 3600);
         let epoch_before = context.readme.current_readme_epoch("org/secret");
         assert!(context
             .readme
@@ -358,11 +359,7 @@ fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
             .is_some());
         assert!(context
             .readme
-            .cached_default_branch("org", "secret", 3600)
-            .is_some());
-        assert!(context
-            .readme
-            .cached_root_paths("org", "secret", "main", 3600)
+            .cached_root_files("org", "secret", 3600)
             .is_some());
 
         revoke_oauth_session(&context, &db, &cache, reason).unwrap();
@@ -377,17 +374,9 @@ fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
         assert!(
             context
                 .readme
-                .cached_default_branch("org", "secret", 3600)
+                .cached_root_files("org", "secret", 3600)
                 .is_none(),
-            "DEFAULT_BRANCH_CACHE must be purged on {:?}",
-            reason
-        );
-        assert!(
-            context
-                .readme
-                .cached_root_paths("org", "secret", "main", 3600)
-                .is_none(),
-            "ROOT_PATHS_CACHE must be purged on {:?}",
+            "ROOT_FILES_CACHE must be purged on {:?}",
             reason
         );
         assert!(

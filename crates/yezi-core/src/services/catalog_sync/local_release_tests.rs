@@ -323,6 +323,20 @@ async fn rate_limited_local_batch_keeps_successes_and_stops_before_next_page() {
 
 #[tokio::test]
 async fn review_probe_late_detail_cannot_undo_newer_local_release() {
+    delayed_detail("v1", false).await;
+}
+
+#[tokio::test]
+async fn same_tag_refresh_retains_new_stats() {
+    delayed_detail("v2", false).await;
+}
+
+#[tokio::test]
+async fn release_conflict_still_reuses_readme() {
+    delayed_detail("v1", true).await;
+}
+
+async fn delayed_detail(tag: &'static str, variants: bool) {
     let state = local_state();
     *state.github_token.lock().unwrap() = Some("fixture".into());
     {
@@ -346,11 +360,17 @@ async fn review_probe_late_detail_cannot_undo_newer_local_release() {
         async move {
             if raw.contains("/readme ") {
                 let _ = released.wait_for(|open| *open).await;
+                return Reply::ok("# Test").header("ETag", r#""0123456789012345678901234567890123456789""#);
+            }
+            if raw.contains("/contents?ref=HEAD") {
+                return Reply::ok(r#"[{"path":"README.md","name":"README.md","type":"file","sha":"0123456789012345678901234567890123456789"}]"#);
+            }
+            if raw.contains("/contents/README.md") {
                 return Reply::ok("# Test");
             }
             if raw.contains("/releases/latest ") {
                 let release = json!({
-                    "tag_name": "v1", "body": "notes", "published_at": "2026-11-13T00:00:00Z",
+                    "tag_name": tag, "body": "notes", "published_at": "2026-11-13T00:00:00Z",
                     "assets": [{
                         "name": "app-setup.exe", "size": 20000000,
                         "browser_download_url": "https://github.com/org/a/releases/download/v1/app-setup.exe"
@@ -371,7 +391,7 @@ async fn review_probe_late_detail_cannot_undo_newer_local_release() {
         github_api_base: Some(&rest.base),
         forge: None,
     };
-    let (detail, _) = tokio::join!(
+    let (detail, _, files) = tokio::join!(
         crate::repositories::detail_service::resolve_app_detail(&state, sources, "org/a", false),
         async {
             tokio::time::timeout(std::time::Duration::from_secs(5), detail_started)
@@ -390,8 +410,41 @@ async fn review_probe_late_detail_cannot_undo_newer_local_release() {
                 "v2"
             );
             release.send(true).unwrap();
+        },
+        async {
+            if variants {
+                crate::repositories::detail_service::resolve_readme_variants(
+                    &state, sources, "org/a", false,
+                )
+                .await
+                .unwrap()
+            } else {
+                Vec::new()
+            }
         }
     );
+    if variants {
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].markdown, "# Test");
+        assert!(state
+            .db()
+            .unwrap()
+            .get_cached_payload("https://api.github.com/repos/org/a/readme")
+            .unwrap()
+            .is_none());
+        assert!(!rest
+            .requests()
+            .iter()
+            .any(|r| r.contains("/contents/README.md")));
+    }
+    if tag == "v2" {
+        let item = state.catalog.get_catalog_item("org/a").unwrap();
+        assert_eq!((item.stars, item.forks), (45, 3));
+        let detail = detail.unwrap();
+        assert_eq!((detail.core.stars, detail.core.forks), (45, 3));
+        assert_ne!(detail.is_stale, Some(true));
+        return;
+    }
     assert_eq!(detail.unwrap().is_stale, Some(true));
     assert!(state
         .db()

@@ -163,6 +163,8 @@ async fn ensure_cycle_levels(
             if need_l3 {
                 probe_l3_trees(&api_client, slow_headers.as_ref(), owner, repo)
                     .await
+                    .ok()
+                    .flatten()
                     .unwrap_or_default()
             } else {
                 String::new()
@@ -385,7 +387,10 @@ pub(crate) async fn get_or_fetch_icon_in(
             let raw_id = app_id.as_deref().unwrap_or("");
             let mut probed: Option<(String, CachedIconFlight)> = None;
             if let Some(c) = crate::forge::RepositoryUrlParser::parse(raw_id) {
-                if !c.owner.is_empty() && !c.repo.is_empty() {
+                let iconless = state
+                    .db()
+                    .is_ok_and(|db| super::is_known_iconless(&db, &c.owner, &c.repo));
+                if !iconless && !c.owner.is_empty() && !c.repo.is_empty() {
                     if let Some(probed_url) = probe_anon_simple(client, &c.owner, &c.repo).await {
                         if let Some(h) = cache_icon_url_shared_hit(
                             state.catalog_ctx(),

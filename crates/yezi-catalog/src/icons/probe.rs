@@ -1,5 +1,6 @@
 //! 图标探测原语：SimpleIcons 品牌库与 Git Trees 全库评分，负责查找 URL 并校验字节。
 
+use crate::github::GITHUB_API_BASE;
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use yezi_net::executor::{send, success_body, BodyMode};
@@ -230,14 +231,16 @@ async fn verify_image(
     client: &reqwest::Client,
     url: &str,
     timeout: std::time::Duration,
-) -> Option<(usize, String)> {
+) -> Result<Option<(usize, String)>, ProbeUnchecked> {
     tokio::time::timeout(timeout, verify_image_inner(client, url))
         .await
-        .ok()
-        .flatten()
+        .map_err(|_| ProbeUnchecked)?
 }
 
-async fn verify_image_inner(client: &reqwest::Client, url: &str) -> Option<(usize, String)> {
+async fn verify_image_inner(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<Option<(usize, String)>, ProbeUnchecked> {
     if let Ok(head_res) = client
         .head(url)
         .header("User-Agent", crate::forge::http::BROWSER_UA_VALUE)
@@ -245,7 +248,7 @@ async fn verify_image_inner(client: &reqwest::Client, url: &str) -> Option<(usiz
         .await
     {
         if is_terminal_http_miss(head_res.status()) {
-            return None;
+            return Ok(None);
         }
         if head_res.status().is_success() {
             let ctype = head_res
@@ -260,27 +263,27 @@ async fn verify_image_inner(client: &reqwest::Client, url: &str) -> Option<(usiz
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.parse::<usize>().ok());
             if !headers_hit(&ctype, len) {
-                return None;
+                return Ok(None);
             }
             if let Some(len) = len {
                 match fetch_range_head(client, url).await {
-                    RangeProbeOutcome::Verified(hit) => return hit,
+                    RangeProbeOutcome::Verified(hit) => return Ok(hit),
                     RangeProbeOutcome::NeedFallback => {
-                        return Some((len, ctype));
+                        return Ok(Some((len, ctype)));
                     }
                 }
             }
             if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url).await {
-                return hit;
+                return Ok(hit);
             }
         } else {
             if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url).await {
-                return hit;
+                return Ok(hit);
             }
         }
     } else {
         if let RangeProbeOutcome::Verified(hit) = fetch_range_head(client, url).await {
-            return hit;
+            return Ok(hit);
         }
     }
     let resp = send(
@@ -292,9 +295,13 @@ async fn verify_image_inner(client: &reqwest::Client, url: &str) -> Option<(usiz
         success_body,
     )
     .await
-    .ok()?;
+    .map_err(|_| ProbeUnchecked)?;
     if !resp.status().is_success() {
-        return None;
+        return if is_terminal_http_miss(resp.status()) {
+            Ok(None)
+        } else {
+            Err(ProbeUnchecked)
+        };
     }
     let ctype = resp
         .headers()
@@ -303,16 +310,16 @@ async fn verify_image_inner(client: &reqwest::Client, url: &str) -> Option<(usiz
         .unwrap_or("")
         .to_string();
     if !headers_hit(&ctype, None) {
-        return None;
+        return Ok(None);
     }
     let bytes = &resp.body;
     if bytes.len() < MIN_IMAGE_BYTES {
-        return None;
+        return Ok(None);
     }
     if !magic_is_image(&bytes[..bytes.len().min(1024)], &ctype) {
-        return None;
+        return Ok(None);
     }
-    Some((bytes.len(), ctype))
+    Ok(Some((bytes.len(), ctype)))
 }
 
 /// 投稿预检自定义图标 Range 拉取上限（64 KiB）。
@@ -476,6 +483,8 @@ pub(crate) async fn verify_custom_icon_d8(client: &reqwest::Client, url: &str) -
 
 #[derive(Debug, Deserialize)]
 struct GitTree {
+    #[serde(default)]
+    truncated: bool,
     tree: Vec<GitTreeNode>,
 }
 
@@ -645,14 +654,14 @@ pub(crate) async fn probe_simple_icons(
     client: &reqwest::Client,
     owner: &str,
     repo: &str,
-) -> Option<ProbedIcon> {
+) -> Result<Option<ProbedIcon>, ProbeUnchecked> {
     struct PublicProbe;
     let Some(signals) = crate::RuntimeSignals::scoped() else {
         return probe_simple_icons_once(client, owner, repo).await;
     };
     let scope = crate::request_scope::CredentialKey::current(None);
     if !scope.is_current() {
-        return None;
+        return Err(ProbeUnchecked);
     }
     let key = (
         crate::forge::canonical_app_id_from_parts(owner, repo),
@@ -660,12 +669,12 @@ pub(crate) async fn probe_simple_icons(
     );
     let table = signals
         .request_flights()
-        .get::<PublicProbe, _, Option<ProbedIcon>>();
+        .get::<PublicProbe, _, Result<Option<ProbedIcon>, ProbeUnchecked>>();
     let result = table
         .run(key, || probe_simple_icons_once(client, owner, repo))
         .await;
     if !scope.is_current() {
-        return None;
+        return Err(ProbeUnchecked);
     }
     result.as_ref().clone()
 }
@@ -674,52 +683,61 @@ async fn probe_simple_icons_once(
     client: &reqwest::Client,
     owner: &str,
     repo: &str,
-) -> Option<ProbedIcon> {
+) -> Result<Option<ProbedIcon>, ProbeUnchecked> {
     use futures_util::StreamExt as _;
     let slugs = dedup_slugs(owner, repo);
     if slugs.is_empty() {
-        return None;
+        return Ok(None);
     }
     let timeout = simple_icon_timeout();
-    let checks: Vec<(String, Option<(usize, String)>)> =
-        futures_util::stream::iter(slugs.into_iter().map(|slug| {
-            let cdn = format!("https://cdn.simpleicons.org/{slug}");
-            async move {
-                let hit = verify_image(client, &cdn, timeout).await;
-                (cdn, hit)
-            }
-        }))
-        .buffered(3)
-        .collect()
-        .await;
+    let checks: Vec<_> = futures_util::stream::iter(slugs.into_iter().map(|slug| {
+        let cdn = format!("https://cdn.simpleicons.org/{slug}");
+        async move {
+            let hit = verify_image(client, &cdn, timeout).await;
+            (cdn, hit)
+        }
+    }))
+    .buffered(3)
+    .collect()
+    .await;
+    let mut verdict = Ok(None);
     for (cdn, hit) in checks {
+        let Ok(hit) = hit else {
+            verdict = Err(ProbeUnchecked);
+            continue;
+        };
         if let Some((_, ctype)) = hit {
             if ctype.contains("svg") || ctype.starts_with("image/") {
-                return Some(ProbedIcon {
+                return Ok(Some(ProbedIcon {
                     url: cdn,
                     source: "simple-icons",
-                });
+                }));
             }
         }
     }
-    None
+    verdict
 }
 
+/// 未能完成图标探测（未登录、超时、限流、仓库不可见等），不能断定没有图标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProbeUnchecked;
+
 /// 慢路径：Git Trees 全库评分（需鉴权头），通过响应体大小与节点数上限熔断超大仓库。
+/// `Ok(None)` 表示已有定论：文件树里没有可用图标。
 pub(crate) async fn probe_trees(
     client: &reqwest::Client,
     headers: &HeaderMap,
     owner: &str,
     repo: &str,
     branch: &str,
-) -> Option<ProbedIcon> {
+) -> Result<Option<ProbedIcon>, ProbeUnchecked> {
     struct IconTree;
     let Some(signals) = crate::RuntimeSignals::scoped() else {
-        return probe_trees_once(client, headers, owner, repo, branch).await;
+        return probe_trees_once(client, headers, GITHUB_API_BASE, owner, repo, branch).await;
     };
     let scope = crate::request_scope::CredentialKey::current(probe_token(Some(headers)));
     if !scope.is_current() {
-        return None;
+        return Err(ProbeUnchecked);
     }
     let key = (
         crate::forge::canonical_app_id_from_parts(owner, repo),
@@ -728,14 +746,14 @@ pub(crate) async fn probe_trees(
     );
     let table = signals
         .request_flights()
-        .get::<IconTree, _, Option<ProbedIcon>>();
+        .get::<IconTree, _, Result<Option<ProbedIcon>, ProbeUnchecked>>();
     let result = table
         .run(key, || {
-            probe_trees_once(client, headers, owner, repo, branch)
+            probe_trees_once(client, headers, GITHUB_API_BASE, owner, repo, branch)
         })
         .await;
     if !scope.is_current() {
-        return None;
+        return Err(ProbeUnchecked);
     }
     result.as_ref().clone()
 }
@@ -743,50 +761,49 @@ pub(crate) async fn probe_trees(
 async fn probe_trees_once(
     client: &reqwest::Client,
     headers: &HeaderMap,
+    api_base: &str,
     owner: &str,
     repo: &str,
     branch: &str,
-) -> Option<ProbedIcon> {
+) -> Result<Option<ProbedIcon>, ProbeUnchecked> {
     let tree_url = format!(
-        "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
+        "{api_base}/repos/{}/{}/git/trees/{}?recursive=1",
         urlencoding::encode(owner),
         urlencoding::encode(repo),
         urlencoding::encode(branch)
     );
     let req = client.get(&tree_url).headers(headers.clone());
-    if let Ok(resp) = send(req, trees_timeout(), MAX_TREE_BYTES, success_body).await {
-        if resp.status().is_success() {
-            let tree: GitTree = resp.json().ok()?;
-            if tree.tree.len() > MAX_TREE_NODES {
-                return None;
-            }
-            let mut best: Option<(i32, u64, String)> = None;
-            for node in tree
-                .tree
-                .iter()
-                .filter(|n| n.node_type.as_deref() == Some("blob") && n.path.is_some())
-            {
-                let p = node.path.as_deref().unwrap_or("");
-                let s = score_candidate(p, node.size, repo);
-                if s > 0 && node.size.is_none_or(|z| z >= MIN_IMAGE_BYTES as u64) {
-                    let cand = (s, node.size.unwrap_or(0), p.to_string());
-                    if best
-                        .as_ref()
-                        .is_none_or(|b| cand.0 > b.0 || (cand.0 == b.0 && cand.1 > b.1))
-                    {
-                        best = Some(cand);
-                    }
-                }
-            }
-            if let Some((_, _size, path)) = best {
-                return Some(ProbedIcon {
-                    url: raw_url(owner, repo, branch, &path),
-                    source: "trees",
-                });
-            }
+    let resp = match send(req, trees_timeout(), MAX_TREE_BYTES, success_body).await {
+        Ok(resp) if resp.status().is_success() => resp,
+        _ => return Err(ProbeUnchecked),
+    };
+    let tree: GitTree = resp.json().map_err(|_| ProbeUnchecked)?;
+    if tree.truncated || tree.tree.len() > MAX_TREE_NODES {
+        return Err(ProbeUnchecked);
+    }
+    Ok(best_tree_icon(&tree, repo).map(|path| ProbedIcon {
+        url: raw_url(owner, repo, branch, path),
+        source: "trees",
+    }))
+}
+
+/// 评分最高的图标路径，同分取较大的文件；节点数超过上限的仓库不评分。
+fn best_tree_icon<'a>(tree: &'a GitTree, repo: &str) -> Option<&'a str> {
+    let mut best: Option<(i32, u64, &str)> = None;
+    for node in &tree.tree {
+        let (Some("blob"), Some(path)) = (node.node_type.as_deref(), node.path.as_deref()) else {
+            continue;
+        };
+        let score = score_candidate(path, node.size, repo);
+        if score <= 0 || node.size.is_some_and(|size| size < MIN_IMAGE_BYTES as u64) {
+            continue;
+        }
+        let size = node.size.unwrap_or(0);
+        if best.is_none_or(|(top, top_size, _)| (score, size) > (top, top_size)) {
+            best = Some((score, size, path));
         }
     }
-    None
+    best.map(|(_, _, path)| path)
 }
 
 fn probe_token(headers: Option<&HeaderMap>) -> Option<&str> {
@@ -796,31 +813,6 @@ fn probe_token(headers: Option<&HeaderMap>) -> Option<&str> {
         .ok()?
         .split_once(' ')
         .map(|(_, value)| value)
-}
-
-/// 图标探测主入口（Simple Icons 品牌库 → Git Trees 全库评分）。
-/// `icon_client` 专用于 Simple Icons CDN 通道，`api_client` 专用于带鉴权头的 GitHub API Trees 通道；
-/// `headers` 传 `Some` 带 token 鉴权头则含 Trees 级；传 `None` 只做免鉴权级。
-pub(crate) async fn probe_repo_logo(
-    icon_client: &reqwest::Client,
-    api_client: &reqwest::Client,
-    headers: Option<&HeaderMap>,
-    owner: &str,
-    repo: &str,
-    branch: &str,
-) -> Option<ProbedIcon> {
-    // 先快后慢：快命中即返，不阻塞慢路径；无 token 只走快路径。
-    if let Some(hit) = probe_simple_icons(icon_client, owner, repo).await {
-        return Some(hit);
-    }
-    // 2. Git Trees 全库评分（需鉴权头；无 token 时跳过以保护匿名配额）。
-    if let Some(hdrs) = headers {
-        if let Some(hit) = probe_trees(api_client, hdrs, owner, repo, branch).await {
-            return Some(hit);
-        }
-    }
-
-    None
 }
 
 #[cfg(test)]

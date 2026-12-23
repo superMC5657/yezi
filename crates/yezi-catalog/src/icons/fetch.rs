@@ -1,6 +1,8 @@
 //! 统一图标补探与流式调度（只做探测与调度，不触 DB/fs）。
 
+use super::probe::ProbeUnchecked;
 use futures_util::StreamExt;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// 单个图标补探任务（`id` 为小写 `owner/repo`）。
@@ -91,44 +93,75 @@ pub(crate) async fn probe_l2_simple(
     owner: &str,
     repo: &str,
 ) -> Option<String> {
+    check_simple_icons(client, owner, repo).await.ok().flatten()
+}
+
+async fn check_simple_icons(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+) -> Result<Option<String>, ProbeUnchecked> {
     let signals = crate::RuntimeSignals::scoped();
     let _network = match &signals {
-        Some(sig) => Some(sig.tasks().icon_network().acquire().await.ok()?),
+        Some(sig) => Some(
+            sig.tasks()
+                .icon_network()
+                .acquire()
+                .await
+                .map_err(|_| ProbeUnchecked)?,
+        ),
         None => None,
     };
-    tokio::time::timeout(
+    let hit = tokio::time::timeout(
         crate::config::api_timeout_capped(std::time::Duration::from_secs(8)),
         super::probe::probe_simple_icons(client, owner, repo),
     )
     .await
-    .ok()
-    .flatten()
-    .map(|h| h.url)
-    .filter(|u| !u.trim().is_empty())
+    .map_err(|_| ProbeUnchecked)??;
+    Ok(hit.map(|h| h.url).filter(|u| !u.trim().is_empty()))
 }
 
-/// L3 探测：Git Trees 全库评分（需鉴权头，无 headers 直接返回 `None` 以保护匿名配额）。
+/// L3 探测：Git Trees 全库评分（需鉴权头，无 headers 时不查以保护匿名配额）。
+/// `Ok(None)` 表示文件树里确定没有可用图标。
 pub(crate) async fn probe_l3_trees(
     client: &reqwest::Client,
     slow_headers: Option<&reqwest::header::HeaderMap>,
     owner: &str,
     repo: &str,
-) -> Option<String> {
-    let hdrs = slow_headers?;
+) -> Result<Option<String>, ProbeUnchecked> {
+    check_trees(client, slow_headers, owner, repo, None).await
+}
+
+async fn check_trees(
+    client: &reqwest::Client,
+    slow_headers: Option<&reqwest::header::HeaderMap>,
+    owner: &str,
+    repo: &str,
+    branch: Option<&str>,
+) -> Result<Option<String>, ProbeUnchecked> {
+    let hdrs = slow_headers.ok_or(ProbeUnchecked)?;
     let signals = crate::RuntimeSignals::scoped();
     let _network = match &signals {
-        Some(sig) => Some(sig.tasks().icon_network().acquire().await.ok()?),
+        Some(sig) => {
+            let network = sig.tasks().icon_network();
+            Some(network.acquire().await.map_err(|_| ProbeUnchecked)?)
+        }
         None => None,
     };
+    if let Some(branch) = branch.filter(|b| !b.is_empty()) {
+        return super::probe::probe_trees(client, hdrs, owner, repo, branch)
+            .await
+            .map(|hit| hit.map(|i| i.url));
+    }
     let branches = super::probe::resolve_probe_branches(client, hdrs, owner, repo).await;
+    let mut verdict = Err(ProbeUnchecked);
     for branch in &branches {
-        if let Some(h) = super::probe::probe_trees(client, hdrs, owner, repo, branch).await {
-            if !h.url.trim().is_empty() {
-                return Some(h.url);
-            }
+        verdict = super::probe::probe_trees(client, hdrs, owner, repo, branch).await;
+        if matches!(verdict, Ok(Some(_))) {
+            break;
         }
     }
-    None
+    verdict.map(|icon| icon.map(|icon| icon.url))
 }
 
 /// 匿名探测（仅走免鉴权 L2，不触碰 Trees API）。
@@ -141,20 +174,33 @@ pub(crate) async fn probe_anon_simple(
 }
 
 /// 单仓 live 探测（L2 → L3，快路径命中即返回），`slow_headers` 为 `None` 时仅探 L2。
+/// `Ok(None)` 表示 L2 未命中且文件树里确定没有可用图标。
 pub(crate) async fn probe_single_live(
     icon_client: &reqwest::Client,
     api_client: &reqwest::Client,
     slow_headers: Option<&reqwest::header::HeaderMap>,
     owner: &str,
     repo: &str,
-) -> Option<(String, i32)> {
-    if let Some(url) = probe_l2_simple(icon_client, owner, repo).await {
-        return Some((url, 2));
+) -> Result<Option<(String, i32)>, ProbeUnchecked> {
+    probe_live_branch(icon_client, api_client, slow_headers, owner, repo, None).await
+}
+
+pub(crate) async fn probe_live_branch(
+    icon_client: &reqwest::Client,
+    api_client: &reqwest::Client,
+    slow_headers: Option<&reqwest::header::HeaderMap>,
+    owner: &str,
+    repo: &str,
+    branch: Option<&str>,
+) -> Result<Option<(String, i32)>, ProbeUnchecked> {
+    let simple = check_simple_icons(icon_client, owner, repo).await;
+    if let Ok(Some(url)) = simple {
+        return Ok(Some((url, 2)));
     }
-    if let Some(url) = probe_l3_trees(api_client, slow_headers, owner, repo).await {
-        return Some((url, 3));
+    if let Some(url) = check_trees(api_client, slow_headers, owner, repo, branch).await? {
+        return Ok(Some((url, 3)));
     }
-    None
+    simple.map(|_| None)
 }
 
 /// 计算整批补探的总超时上限（按批次数伸缩，下界为 `cfg_total_secs`）。
@@ -170,20 +216,26 @@ pub(crate) fn scaled_total_timeout(
     std::time::Duration::from_secs(cfg_total_secs.max(1).max(scaled_secs))
 }
 
-/// 并发流式补探任务图标，命中后交由 `emit` 回调持久化并推送事件；
+/// 并发流式补探任务图标。命中 `Some((url, level))` 与确定没有图标 `None` 都交由 `settle` 回调落库，
+/// 命中时另推送事件；没有定论的任务不回调。跳过 `iconless` 中的任务。
 /// 开探前检查 `should_stop` 实现世代协作取消。
 pub async fn fetch_icons_stream<C, F, Fut>(
     ctx: C,
     jobs: Vec<IconFetchJob>,
     token: Option<String>,
     cfg: crate::config::IconFetchConfig,
-    emit: F,
+    iconless: HashSet<String>,
+    settle: F,
     should_stop: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
 ) where
     C: Clone + Send + 'static,
-    F: Fn(C, IconFetchJob, String, i32, String) -> Fut + Clone + Send + 'static,
+    F: Fn(C, IconFetchJob, Option<(String, i32)>) -> Fut + Clone + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
+    let jobs: Vec<_> = jobs
+        .into_iter()
+        .filter(|job| !iconless.contains(&job.id))
+        .collect();
     if jobs.is_empty() {
         return;
     }
@@ -205,14 +257,14 @@ pub async fn fetch_icons_stream<C, F, Fut>(
         let icon_client = icon_client.clone();
         let api_client = api_client.clone();
         let slow_headers = slow_headers.clone();
-        let emit = emit.clone();
+        let settle = settle.clone();
         let should_stop = should_stop.clone();
         async move {
-            // 过期世代在开探前跳过；在飞任务仍交由 emit 按 gen 决定是否推送。
+            // 过期世代在开探前跳过；在飞任务仍交由 settle 按 gen 决定是否推送。
             if should_stop.as_ref().is_some_and(|stop| stop()) {
                 return;
             }
-            if let Some((url, level)) = probe_single_live(
+            if let Ok(found) = probe_single_live(
                 &icon_client,
                 &api_client,
                 slow_headers.as_ref(),
@@ -221,7 +273,7 @@ pub async fn fetch_icons_stream<C, F, Fut>(
             )
             .await
             {
-                emit(ctx, job, url, level, "live".to_string()).await;
+                settle(ctx, job, found).await;
             }
         }
     }))

@@ -31,6 +31,7 @@ pub use confirmed::{
     IconCacheHeal, IconCoord, PendingIcon, ResolvedIcons,
 };
 pub(crate) use confirmed::{IconCycleIndex, IconPlanBatch};
+pub(crate) use cycle::is_official_icon;
 pub use cycle::{
     adopt_probe_cache_file, apply_detail_icon_resolution, fill_probe_slot, first_available_level,
     hash_icon_filename, is_cycle_restore_fresh, is_fallback_for_level, is_icon_fresh,
@@ -43,7 +44,7 @@ pub use fetch::{
     IconReadyPayload, RepoCoord,
 };
 pub(crate) use fetch::{
-    is_body_image_url, level_for_detail_icon, probe_l2_simple, probe_single_live,
+    is_body_image_url, level_for_detail_icon, probe_l2_simple, probe_live_branch, probe_single_live,
 };
 pub use image_sniff::{
     detect_image_mime, infer_ext_from_url, is_valid_image, mime_to_ext, resolve_ext,
@@ -51,12 +52,11 @@ pub use image_sniff::{
 };
 #[cfg(test)]
 pub(crate) use lanes::record_stream_hit_with;
+pub(crate) use lanes::{iconless_key, is_known_iconless};
 pub use lanes::{
     spawn_icon_fetch_lane, spawn_starred_icon_stream, IconEventSink, IconLane, LaneGenerations,
 };
-pub(crate) use probe::{
-    probe_repo_logo, remember_repo_default_branch, verify_custom_icon_d8, ProbedIcon,
-};
+pub(crate) use probe::{remember_repo_default_branch, verify_custom_icon_d8, ProbedIcon};
 pub(crate) use quota_throttle::QuotaThrottle;
 #[cfg(test)]
 pub(crate) use service::get_or_fetch_icon_in;

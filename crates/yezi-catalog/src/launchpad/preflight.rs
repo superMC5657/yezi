@@ -368,6 +368,8 @@ pub(crate) async fn resolve_preflight_icon(
                 &coord.repo,
             )
             .await
+            .ok()
+            .flatten()
             .map(|(url, _)| url)
         } else {
             crate::icons::probe_l2_simple(icon_client, &coord.owner, &coord.repo).await

@@ -14,5 +14,9 @@
 2. **ETag 条件请求缓存机制**：
    - 建立 `api_etag_cache` 表，存储 GitHub 各 Release 接口返回的 ETag 标识与 Payload 快照。
    - 发起更新轮询时携带 `If-None-Match: <etag>` 请求头。若内容无更新，GitHub 返回 `304 Not Modified`，完全不扣减每小时 API 限额，实现无限制零配额更新检测。
+   - 打开应用详情时，各部分只请求一次（`detail_service.rs`、`github/readme_fetch.rs`）：
+     - 详情请求 `releases/latest`、`/repos/{owner}/{repo}` 和默认 README，都带 ETag。收录库已给出官方图标时，不再查找仓库里的图标。
+     - 两个客户端会同时请求详情和 README 语言变体。变体先列根目录，非强制刷新时只等待同一应用正在进行的详情，不启动新的详情请求。默认分支直接用 `HEAD` 表示，不另外查询分支名。
+     - GitHub 返回的 README 原文以文件的 git blob 哈希作 ETag。它与目录列表里的 `sha` 相同时，直接用详情已下载的原文，只下载其余语言；不同则重新下载。
 3. 建立 `installed_apps` 表维护已安装应用的安装途径（MSI/便携版）、路径、安装哈希与快捷方式信息。
 4. 建立 `user_settings` 表与 `user_favorites` 表维护外观主题、当前镜像节点、OAuth 登录凭据与本地收藏夹。

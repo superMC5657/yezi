@@ -215,7 +215,7 @@ async fn slug_deadline_includes_stalled_range_body() {
     })
     .await
     .expect("the single-slug deadline must include body reads");
-    assert!(hit.is_none());
+    assert!(hit.is_err());
 }
 
 #[tokio::test]
@@ -247,7 +247,7 @@ async fn test_verify_image_short_circuits_on_404_and_falls_back_on_405() {
     let client = reqwest::Client::new();
     let url_404 = format!("http://{}/missing.svg", addr_404);
     let res_404 = verify_image(&client, &url_404, std::time::Duration::from_secs(2)).await;
-    assert!(res_404.is_none());
+    assert_eq!(res_404, Ok(None));
     assert_eq!(
         hits_404.load(Ordering::SeqCst),
         1,
@@ -283,10 +283,67 @@ async fn test_verify_image_short_circuits_on_404_and_falls_back_on_405() {
 
     let url_405 = format!("http://{}/icon.png", addr_405);
     let res_405 = verify_image(&client, &url_405, std::time::Duration::from_secs(2)).await;
-    assert!(res_405.is_some(), "405 on HEAD must fall back to Range GET");
+    assert!(
+        matches!(res_405, Ok(Some(_))),
+        "405 on HEAD must fall back to Range GET"
+    );
     assert_eq!(
         hits_405.load(Ordering::SeqCst),
         2,
         "HEAD (405) + Range GET (206) = 2 requests, no 3rd full GET"
     );
+}
+
+/// 只有看完文件树才能断定没有图标；请求失败不算，下次还要再查。
+#[tokio::test]
+async fn tree_lookup_tells_no_icon_apart_from_a_failed_request() {
+    use crate::test_support::{serve_concurrent, Reply};
+    let srv = serve_concurrent(|raw| async move {
+        let tree = |files: Vec<serde_json::Value>| {
+            Reply::ok(serde_json::json!({ "tree": files }).to_string())
+        };
+        let file = |path: &str| serde_json::json!({"path": path, "type": "blob", "size": 9_000});
+        match raw.split('/').nth(3).unwrap() {
+            "found" => tree(vec![file("src/main.rs"), file("assets/icon.png")]),
+            "none" => tree(vec![file("src/main.rs")]),
+            "crowded" => tree(vec![file("assets/icon.png"); MAX_TREE_NODES + 1]),
+            "heavy" => Reply::ok("x".repeat(MAX_TREE_BYTES + 1)),
+            "truncated" => Reply::ok(r#"{"tree":[],"truncated":true}"#),
+            "broken" => Reply::ok("not json"),
+            "missing" => Reply::status("404 Not Found"),
+            "expired" => Reply::status("401 Unauthorized"),
+            "limited" => Reply::status("403 Forbidden"),
+            _ => Reply::status("502 Bad Gateway"),
+        }
+    })
+    .await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let headers = HeaderMap::new();
+    let lookup = |repo: &'static str| {
+        let (client, headers, base) = (&client, &headers, &srv.base);
+        async move {
+            probe_trees_once(client, headers, base, "acme", repo, "main")
+                .await
+                .map(|icon| icon.map(|icon| icon.url))
+        }
+    };
+    assert_eq!(
+        lookup("found").await,
+        Ok(Some(
+            "https://raw.githubusercontent.com/acme/found/main/assets/icon.png".into()
+        ))
+    );
+    assert_eq!(lookup("none").await, Ok(None));
+    for repo in [
+        "crowded",
+        "heavy",
+        "truncated",
+        "broken",
+        "missing",
+        "expired",
+        "limited",
+        "down",
+    ] {
+        assert_eq!(lookup(repo).await, Err(ProbeUnchecked), "{repo}");
+    }
 }

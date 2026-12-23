@@ -119,4 +119,4 @@
 10. **D10 统一图标与列表富卡管道 (Unified Icon & Rich-Card Pipeline)**:
     - 后端统一图标补探核心 `fetch_icons_stream` 服务于搜索、趋势与 Star 列表，三路通道由 `crates/yezi-catalog/src/icons/lanes.rs` 的 `IconLane` 持有独立世代计数器互不干扰，命中落库与发射前各做一次世代检查，经 `CoreEvent::IconReady` 广播（Tauri 壳桥接为 `yezi://icon-ready`，level 1–5 与 `via: live | m2` 正交，详见 ADR-0015）。
     - 前端图标写入收口于 `apps/tauri/src/services/iconStore.ts`（`useAppSubscriptions` 单一订阅 `yezi://icon-ready` 后按通道门控并扇出列表与镜像）；真实 Tauri 运行时下未缓存图标、头像与正文/讨论插图均仅经后端落盘缓存后以 `data:` 渲染，失败直接回退首字母徽章或透明占位，不回落 WebView 直连（ADR-0025）。
-    - `Search List Cache` 与 `Repo Enrich Cache` 协同维护有序分页 id 索引与共享富卡池（`data:` 图标进 M1 缓冲，持久化层只存远端 URL 并在读出时叠加确认图标；详情落定经 `upsertRepoCardFromDetail` 单点合入并向订阅方扇出）；详情页走全层级（L1–L4）图标探测；广场只用清单给出的平台与图标，不补查（ADR-0029）。
+    - `Search List Cache` 与 `Repo Enrich Cache` 协同维护有序分页 id 索引与共享富卡池（`data:` 图标进 M1 缓冲，持久化层只存远端 URL 并在读出时叠加确认图标；详情落定经 `upsertRepoCardFromDetail` 单点合入并向订阅方扇出）；详情页没有官方图标（L1）且未命中七天无图缓存时才探测 L2、L3，README 中的 L4 仍可作为备选；广场只用清单给出的平台与图标，不补查（ADR-0029）。

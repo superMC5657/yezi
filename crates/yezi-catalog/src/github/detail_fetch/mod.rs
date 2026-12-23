@@ -33,6 +33,7 @@ pub struct DetailEtagPrefetch {
     pub repo_payload: Option<String>,
     pub readme_etag: Option<String>,
     pub readme_payload: Option<String>,
+    pub(crate) iconless: bool,
 }
 
 /// 详情抓取输出：组装后的 `AppDetail` + 待落盘 ETag 列表 + 图标解析 + 诊断信息。
@@ -372,34 +373,53 @@ async fn fetch_readme_markdown(req: ReadmeFetch<'_>) -> (String, Option<EtagWrit
     (text, etag_write, step)
 }
 
-/// icon 探测 seam：无 token 时仍跑免鉴权 L2 SimpleIcons（零 GitHub API 配额消耗）；
-/// 有 token 时进完整 SimpleIcons+Trees（命中原样回传，source 日志由调用方记）。
+/// 已有官方图标或七天内确认缺图时，跳过全部网络探测。
 async fn probe_repo_icon(
     api_client: &reqwest::Client,
-    base_headers: &HeaderMap,
+    headers: Option<&HeaderMap>,
     owner: &str,
     repo: &str,
     branch: &str,
-    has_token: bool,
-) -> Option<crate::icons::ProbedIcon> {
-    let icon_client = crate::forge::http::icon_client();
-    if !has_token {
-        return crate::icons::probe_l2_simple(&icon_client, owner, repo)
-            .await
-            .map(|url| crate::icons::ProbedIcon {
-                url,
-                source: "simple-icons",
-            });
+    official_icon: &str,
+    iconless: bool,
+) -> (Option<crate::icons::ProbedIcon>, String, Option<EtagWrite>) {
+    if crate::icons::is_official_icon(official_icon) {
+        return (None, "icon:official".into(), None);
     }
-    crate::icons::probe_repo_logo(
+    if iconless {
+        return (None, "icon:cached_miss".into(), None);
+    }
+    let icon_client = crate::forge::http::icon_client();
+    let hit = match crate::icons::probe_live_branch(
         &icon_client,
         api_client,
-        Some(base_headers),
+        headers,
         owner,
         repo,
-        branch,
+        Some(branch),
     )
     .await
+    {
+        Ok(Some((url, level))) => crate::icons::ProbedIcon {
+            url,
+            source: crate::icons::source_for_level(level),
+        },
+        Ok(None) => {
+            return (
+                None,
+                "icon:miss".into(),
+                Some(EtagWrite {
+                    url: crate::icons::iconless_key(owner, repo),
+                    etag: String::new(),
+                    payload: String::new(),
+                    timestamp: crate::now_secs(),
+                }),
+            )
+        }
+        Err(_) => return (None, "icon:unchecked".into(), None),
+    };
+    let step = format!("icon:{}", hit.source);
+    (Some(hit), step, None)
 }
 
 /// Compare the *visible* release (not metadata/signature attachments) against
@@ -793,7 +813,7 @@ impl CatalogService {
             .collect();
         let (
             (raw_readme, readme_etag_write, readme_step),
-            probed_hit,
+            (probed_hit, icon_step, icon_miss),
             (mut checksums, chk_step, chk_why),
         ) = tokio::join!(
             fetch_readme_markdown(ReadmeFetch {
@@ -811,11 +831,12 @@ impl CatalogService {
             }),
             probe_repo_icon(
                 client,
-                &base_headers,
+                has_token.then_some(&base_headers),
                 &owner,
                 &repo,
                 &probe_branch,
-                has_token
+                &icon,
+                prefetch.iconless,
             ),
             fetch_checksum_table(&checksum_candidates, client, skip_checksum, host)
         );
@@ -823,14 +844,9 @@ impl CatalogService {
             etag_writes.push(w);
         }
         diag.steps.push(readme_step);
-        if let Some(ref p) = probed_hit {
-            diag.icon_source = Some(p.source.to_string());
-            diag.steps.push(format!("icon:{}", p.source));
-        } else if !has_token {
-            diag.steps.push("icon:anon_miss".to_string());
-        } else {
-            diag.steps.push("icon:miss".to_string());
-        }
+        etag_writes.extend(icon_miss);
+        diag.steps.push(icon_step);
+        diag.icon_source = probed_hit.as_ref().map(|p| p.source.to_string());
         diag.steps.push(chk_step);
         diag.checksum_why = chk_why;
         let probed_with_level =
@@ -957,4 +973,25 @@ impl CatalogService {
             diag,
         })
     }
+}
+
+#[tokio::test]
+async fn detail_icon_probe_respects_closed_network_budget() {
+    let signals =
+        crate::RuntimeSignals::with_hub(std::sync::Arc::new(yezi_net::events::EventHub::default()));
+    signals.tasks().icon_network().close();
+    let client = crate::forge::http::api_client();
+    let (_, step, miss) = signals
+        .scope(probe_repo_icon(
+            &client,
+            None,
+            "acme",
+            "unavailable-test-icon",
+            "main",
+            "",
+            false,
+        ))
+        .await;
+    assert_eq!(step, "icon:unchecked");
+    assert!(miss.is_none());
 }

@@ -65,6 +65,23 @@ impl<K: Eq + Hash + Clone, V> Flights<K, V> {
         }
     }
 
+    /// Observe an existing request without claiming its loader. Cancellation of the
+    /// last producer closes the channel, so observers never keep a flight alive.
+    pub async fn wait_if_running(&self, key: &K) {
+        let Some(mut rx) = self
+            .map
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(key)
+            .map(|entry| entry.result.subscribe())
+        else {
+            return;
+        };
+        if rx.borrow().is_none() {
+            let _ = rx.changed().await;
+        }
+    }
+
     /// Whichever caller holds the lease polls the loader. Dropping it releases the lease
     /// so a surviving caller can execute its own loader. Once published, even a business
     /// error is shared. No detached task can outlive the last caller.

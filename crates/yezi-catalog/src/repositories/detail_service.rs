@@ -11,6 +11,7 @@ use crate::forge::{
 };
 use crate::github::catalog_service::{CatalogProjection, CatalogVersion};
 use crate::github::http::EtagGetOutcome;
+use crate::github::readme_fetch::DownloadedReadme;
 use crate::github::release_fetch::{
     apply_release_cache_effects, decide_shallow_release, extract_release_tag, ShallowError,
     ShallowMiss, ShallowRelease, ShallowSource,
@@ -129,6 +130,26 @@ enum DetailMode {
 }
 struct DetailFlight;
 
+fn detail_key(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    id: &str,
+    mode: DetailMode,
+    auth: &RequestCredential,
+) -> impl Eq + std::hash::Hash + Clone + Send + Sync + 'static {
+    (
+        id.to_owned(),
+        mode,
+        auth.key(),
+        sources.github_api_base.map(str::to_owned),
+        sources
+            .forge
+            .map(|provider| provider as *const dyn ForgeProvider as *const () as usize),
+        state.catalog().projection_version(),
+        crate::github::detail_fetch::checksum_host_stamp(state.asset_target_host()),
+    )
+}
+
 async fn resolve_app_detail_shared(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
@@ -142,17 +163,7 @@ async fn resolve_app_detail_shared(
         None => RequestCredential::github(state)?,
     };
     let auth_key = auth.key();
-    let key = (
-        canonical.clone(),
-        mode,
-        auth_key.clone(),
-        sources.github_api_base.map(str::to_owned),
-        sources
-            .forge
-            .map(|provider| provider as *const dyn ForgeProvider as *const () as usize),
-        state.catalog().projection_version(),
-        crate::github::detail_fetch::checksum_host_stamp(state.asset_target_host()),
-    );
+    let key = detail_key(state, sources, &canonical, mode, &auth);
     let table = state
         .signals()
         .request_flights()
@@ -644,6 +655,7 @@ fn prefetch_detail_etags(
         repo_payload,
         readme_etag,
         readme_payload,
+        iconless: crate::icons::is_known_iconless(db, owner, repo),
     })
 }
 
@@ -698,7 +710,14 @@ async fn resolve_github_detail(
                 initial: ReleaseCacheSnapshot::new(&prefetch, cached.as_ref()),
             };
             Ok(if is_force {
-                (Default::default(), None, watch)
+                (
+                    crate::github::detail_fetch::DetailEtagPrefetch {
+                        iconless: prefetch.iconless,
+                        ..Default::default()
+                    },
+                    None,
+                    watch,
+                )
             } else {
                 (prefetch, cached, watch)
             })
@@ -777,6 +796,19 @@ async fn resolve_github_detail(
             auth,
         },
     )?;
+    if !persisted && out.detail.is_stale == Some(true) {
+        let url = crate::github::github_readme_endpoint(&coords.owner, &coords.repo);
+        if let Some(write) = out.etag_writes.iter().find(|w| w.url == url) {
+            state.catalog_ctx().readme.offer_download(
+                clean_id,
+                start_epoch,
+                DownloadedReadme {
+                    etag: write.etag.clone(),
+                    text: write.payload.clone(),
+                },
+            );
+        }
+    }
     out.diag.steps.push(if persisted {
         format!("db:{}ms", db_ms)
     } else {
@@ -1030,7 +1062,7 @@ impl ReleaseCacheSnapshot {
 struct ReleaseCacheWatch {
     owner: String,
     repo: String,
-    local_release: Option<(String, Option<String>)>,
+    local_release: Option<crate::db::local_releases::LocalReleaseSnapshot>,
     initial: ReleaseCacheSnapshot,
 }
 struct GithubPersist<'a> {
@@ -1086,13 +1118,14 @@ fn persist_github_detail(
             if let Some(watch) = watch {
                 // 日同步不改变目录成员。仅同仓新快照与在途版本冲突时保留展示，禁止旧详情回写。
                 let snapshot = db.local_release_snapshot(clean_id)?;
-                if snapshot != watch.local_release
-                    && snapshot.as_ref().is_some_and(|(_, tag)| {
-                        tag.as_deref() != Some(detail.core.latest_version.as_str())
-                    })
-                {
-                    detail.is_stale = Some(true);
-                    return Ok(PersistGithub::Stale);
+                if let Some(latest) = snapshot.filter(|s| Some(s) != watch.local_release.as_ref()) {
+                    if latest.tag.as_deref() != Some(detail.core.latest_version.as_str()) {
+                        detail.is_stale = Some(true);
+                        return Ok(PersistGithub::Stale);
+                    }
+                    // 发布相同也可能有更新的统计值。详情的其他字段仍可正常提交。
+                    detail.core.stars = latest.stars;
+                    detail.core.forks = latest.forks;
                 }
                 let current = prefetch_detail_etags(&db, &watch.owner, &watch.repo)?;
                 let persisted = db.get_app_detail(clean_id, None)?;
@@ -1986,6 +2019,15 @@ pub async fn resolve_readme_variants(
     .await
 }
 
+/// 详情请求存下的默认 README 原文。
+fn downloaded_readme(state: &dyn CatalogHost, clean_id: &str) -> Option<DownloadedReadme> {
+    let coords = state.catalog().get_repo_coordinates(clean_id).ok()?;
+    let endpoint = crate::github::github_readme_endpoint(&coords.owner, &coords.repo);
+    let mut rows = state.db().ok()?.get_detail_etag_rows(&[&endpoint]).ok()?;
+    let (etag, text) = rows.remove(&endpoint)?;
+    Some(DownloadedReadme { etag, text })
+}
+
 async fn resolve_readme_once(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
@@ -2035,7 +2077,30 @@ async fn resolve_readme_once(
     let fetch_ttl = if force_refresh { 0 } else { ttl_secs };
     let variants = state
         .catalog()
-        .fetch_readme_variants(clean_id, token, sources.github_api_base, Some(fetch_ttl))
+        .fetch_readme_variants(
+            clean_id,
+            token,
+            sources.github_api_base,
+            Some(fetch_ttl),
+            async {
+                // 列目录期间主详情可能刚开始，或已经结束。只旁听现有任务，不能触发新的详情请求。
+                if !force_refresh {
+                    let key = detail_key(state, sources, clean_id, DetailMode::Cached, auth);
+                    state
+                        .signals()
+                        .request_flights()
+                        .get::<DetailFlight, _, crate::AppResult<AppDetail>>()
+                        .wait_if_running(&key)
+                        .await;
+                }
+                auth.check_current(state)?;
+                Ok(state
+                    .catalog_ctx()
+                    .readme
+                    .take_download(clean_id)
+                    .or_else(|| downloaded_readme(state, clean_id)))
+            },
+        )
         .await?;
 
     if state.catalog_ctx().readme.current_readme_epoch(clean_id) == start_epoch

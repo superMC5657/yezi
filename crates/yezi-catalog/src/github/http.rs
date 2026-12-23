@@ -434,6 +434,8 @@ pub(crate) async fn fallback_summary(
         let icon_client = crate::forge::http::icon_client();
         crate::icons::probe_single_live(&icon_client, client, hdrs_opt.as_ref(), &owner, &repo)
             .await
+            .ok()
+            .flatten()
             .map(|(url, _level)| url)
             .unwrap_or_default()
     } else {
