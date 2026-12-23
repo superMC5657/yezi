@@ -28,6 +28,8 @@ interface AppCardProps {
   trendGain?: number;
   /** 已按当前语言格式化好的涨星文案，如“本周 +1.2k”。 */
   trendGainText?: string;
+  /** 已格式化的发版时间文案，如“3 天前更新”；空值不渲染。 */
+  releasedText?: string;
   className?: string;
   /** 首屏卡片传入 true（图标 eager），其余默认 lazy，避免全网格抢加载。 */
   eager?: boolean;
@@ -101,6 +103,7 @@ function areAppCardPropsEqual(prev: AppCardProps, next: AppCardProps): boolean {
     (prev.isMovingIn ?? false) === (next.isMovingIn ?? false) &&
     (prev.isCustomExisting ?? false) === (next.isCustomExisting ?? false) &&
     prev.alternativeHint === next.alternativeHint &&
+    prev.releasedText === next.releasedText &&
     prev.onOpenDetail === next.onOpenDetail &&
     prev.onQuickInstall === next.onQuickInstall &&
     prev.onToggleFavorite === next.onToggleFavorite &&
@@ -119,6 +122,7 @@ export const AppCard: React.FC<AppCardProps> = memo(({
   platformLoading,
   trendGain,
   trendGainText,
+  releasedText,
   className,
   eager = false,
   iconOverride,
@@ -239,6 +243,7 @@ export const AppCard: React.FC<AppCardProps> = memo(({
               {trendGainText}
             </span>
           )}
+          {releasedText && <span className="app-tag">{releasedText}</span>}
           {alternativeHint && (
             <span
               className="status-tag"

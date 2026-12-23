@@ -50,12 +50,12 @@ describe('usePaginatedFeed', () => {
     act(result.current.loadMore);
     await waitFor(() => expect(result.current.error).toBe(true));
     act(result.current.loadMore);
-    expect(load.mock.calls).toEqual([[1], [2]]);
+    expect(load.mock.calls.map(([page]) => page)).toEqual([1, 2]);
     act(result.current.retry);
     await waitFor(() => expect(result.current.loading).toBe(false));
     act(result.current.loadMore);
     await waitFor(() => expect(result.current.items).toEqual([{ id: 'a' }, { id: 'b' }, { id: 'c' }]));
-    expect(load.mock.calls).toEqual([[1], [2], [2], [3]]);
+    expect(load.mock.calls.map(([page]) => page)).toEqual([1, 2, 2, 3]);
     expect(result.current.hasMore).toBe(false);
   });
 
@@ -96,6 +96,6 @@ describe('usePaginatedFeed', () => {
     await waitFor(() => expect(result.current.items).toEqual([{ id: 'new' }]));
     await act(async () => prior.resolve(reply(['late'])));
     expect(result.current.items).toEqual([{ id: 'new' }]);
-    expect(load.mock.calls).toEqual([[1], [1]]);
+    expect(load.mock.calls.map(([page]) => page)).toEqual([1, 1]);
   });
 });

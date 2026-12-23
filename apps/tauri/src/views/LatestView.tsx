@@ -3,6 +3,7 @@ import { VirtualFeed } from './shared/VirtualFeed';
 import { useCatalogFeedFilter } from './shared/useCatalogFeedFilter';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import '../i18n';
 import { Clock, Calendar } from 'lucide-react';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
@@ -26,6 +27,7 @@ import {
 } from '../services/api/catalog';
 import type { AppSummary } from '../types';
 import type { PlatformId } from '../lib/platformFilter';
+import { daysSince } from '../lib/daysSince';
 import {
   isInstalled as selectIsInstalled,
   selectManagedState,
@@ -34,7 +36,7 @@ import {
 import { queueAssembledRowIcons } from '../services/iconStore';
 import { normalizeId } from '../services/normalizeId';
 
-type LatestTimeWindow = '7d' | '30d' | '90d';
+type LatestTimeWindow = '7d' | '30d' | '90d' | 'released';
 
 const EMPTY_APPS: readonly AppSummary[] = [];
 const feedRowKey = (app: AppSummary) => app.id.toLowerCase();
@@ -44,6 +46,7 @@ function windowRange(win: LatestTimeWindow): LatestAppsWindow {
     case '7d': return { minDays: 0, maxDays: 7 };
     case '30d': return { minDays: 7, maxDays: 30 };
     case '90d': return { minDays: 30, maxDays: 90 };
+    case 'released': return { recentReleases: true };
   }
 }
 
@@ -53,6 +56,12 @@ interface LatestViewProps extends ViewAppActions {
   allApps?: readonly AppSummary[];
   /** 向侧栏上报当前时间窗的平台分布。 */
   onDisplayPlatformCounts?: (counts: Record<PlatformId, number> | null) => void;
+}
+
+function releasedText(releasedAt: string | undefined, t: TFunction): string | undefined {
+  const days = daysSince(releasedAt);
+  if (days === null) return undefined;
+  return days === 0 ? t('latest.released_today') : t('latest.released_days_ago', { count: days });
 }
 
 const appRowKey = (app: AppSummary) => app.id;
@@ -83,12 +92,21 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
 
   // 平台过滤后的可见目录 ID（小写、排序），交给后端在分页前过滤。
   const { allowedIds, key: allowedKey } = useCatalogFeedFilter(apps, selectedPlatforms);
-  const scope = useMemo(() => JSON.stringify([activeWindow, allowedKey]), [activeWindow, allowedKey]);
+  // 清单同步可只改变日期。全平台参与 matched_ids，图标与 Star 补丁不应重置分页。
+  const rankingRows = allApps ?? apps;
+  const scope = useMemo(() => JSON.stringify([
+    activeWindow, allowedKey,
+    rankingRows.map(row => [row.id, activeWindow === 'released' ? row.released_at : row.added_at]),
+  ]), [activeWindow, allowedKey, rankingRows]);
   const {
     items: fetchedApps = EMPTY_APPS, lastPage, hasMore, loading, error, loadMore, retry, sentinelRef,
-  } = usePaginatedFeed({
+  } = usePaginatedFeed<AppSummary, Awaited<ReturnType<typeof getLatestCatalogApps>>>({
     scope,
-    load: (page) => getLatestCatalogApps(windowRange(activeWindow), page, LATEST_APPS_PER_PAGE, allowedIds),
+    load: (page, previous) => {
+      const range = windowRange(activeWindow);
+      if (previous?.matched_ids) range.rankedIds = previous.matched_ids;
+      return getLatestCatalogApps(range, page, LATEST_APPS_PER_PAGE, allowedIds);
+    },
     itemKey: feedRowKey,
   });
   // 回包 matched_ids 是该时间窗平台过滤前的全部 ID；旧接口可能不回传。
@@ -140,7 +158,11 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
     { value: '7d' as const, label: t('latest.filter_7d') },
     { value: '30d' as const, label: t('latest.filter_30d') },
     { value: '90d' as const, label: t('latest.filter_90d') },
+    { value: 'released' as const, label: t('latest.filter_released') },
   ];
+  const isReleased = activeWindow === 'released';
+  // 90 天是收录窗口的上限，最近更新没有更宽的档位：两者的空态都引导去分类浏览。
+  const isWidest = activeWindow === '90d' || isReleased;
 
   return (
     <ViewShell viewClass="latest-view">
@@ -188,9 +210,11 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
           }}
         >
           <Calendar size={32} style={{ color: 'var(--text-tertiary)', marginBottom: '4px' }} />
-          <h4 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>{t('latest.empty_title')}</h4>
+          <h4 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>{t(isReleased ? 'latest.empty_title_released' : 'latest.empty_title')}</h4>
           <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '420px', lineHeight: 1.5 }}>
-            {activeWindow === '90d' ? t('latest.empty_desc_90d') : t('latest.empty_desc')}
+            {isReleased
+              ? t('latest.empty_desc_released')
+              : t(isWidest ? 'latest.empty_desc_90d' : 'latest.empty_desc')}
           </p>
           <div style={{ display: 'flex', gap: '8px', marginTop: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
             {activeWindow === '7d' && (
@@ -202,7 +226,7 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
                 {t('latest.switch_to_30d')}
               </button>
             )}
-            {activeWindow !== '90d' && (
+            {!isWidest && (
               <button
                 type="button"
                 className="btn-fluent btn-compact btn-primary"
@@ -211,7 +235,7 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
                 {t('latest.switch_to_90d')}
               </button>
             )}
-            {activeWindow === '90d' && onNavigateCategories && (
+            {isWidest && onNavigateCategories && (
               <button
                 type="button"
                 className="btn-fluent btn-compact btn-secondary"
@@ -242,6 +266,7 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
                     isInstalling={installingIds?.has(appKey)}
                     isFavorite={favoriteIds.has(appKey)}
                     isWatched={watchedIds?.has(appKey)}
+                    releasedText={isReleased ? releasedText(app.released_at, t) : undefined}
                     onOpenDetail={onOpenDetail}
                     onQuickInstall={onQuickInstall}
                     onToggleFavorite={onToggleFavorite}

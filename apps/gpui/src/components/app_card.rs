@@ -504,6 +504,7 @@ pub struct AppCard {
     is_moving_in: bool,
     is_custom_existing: bool,
     trend_gain_text: Option<SharedString>,
+    released_text: Option<SharedString>,
     alternative_hint: Option<SharedString>,
     local_icon_path: Option<PathBuf>,
     on_open_detail: Option<AppIdCallback>,
@@ -530,6 +531,7 @@ impl AppCard {
             is_moving_in: false,
             is_custom_existing: false,
             trend_gain_text: None,
+            released_text: None,
             alternative_hint: None,
             local_icon_path: None,
             on_open_detail: None,
@@ -580,6 +582,12 @@ impl AppCard {
 
     pub fn trend_gain_text(mut self, text: impl Into<SharedString>) -> Self {
         self.trend_gain_text = Some(text.into());
+        self
+    }
+
+    /// 已格式化的发版时间文案，如“3 天前更新”。
+    pub fn released_text(mut self, text: Option<SharedString>) -> Self {
+        self.released_text = text;
         self
     }
 
@@ -1096,7 +1104,7 @@ impl RenderOnce for AppCard {
                 .whitespace_nowrap()
                 .child(t(locale, "app.custom_badge").to_string())
         });
-        let trend_tag = self.trend_gain_text.map(|text| {
+        let text_tag = |text: SharedString, color, weight| {
             h_flex()
                 .flex_shrink_0()
                 .items_center()
@@ -1106,14 +1114,20 @@ impl RenderOnce for AppCard {
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .bg(palette.bg_fill_control)
-                .text_color(palette.text_primary)
+                .text_color(color)
                 .text_size(theme.typography.xs)
-                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                .font_weight(weight)
                 .font_features(crate::components::count_badge::tabular_nums())
                 .line_height(relative(1.2))
                 .whitespace_nowrap()
                 .child(text)
-        });
+        };
+        let trend_tag = self
+            .trend_gain_text
+            .map(|text| text_tag(text, palette.text_primary, FONT_WEIGHT_SEMIBOLD));
+        let released_tag = self
+            .released_text
+            .map(|text| text_tag(text, palette.text_secondary, FONT_WEIGHT_MEDIUM));
         let alt_tag = self.alternative_hint.map(|target| {
             let text = t_args(
                 locale,
@@ -1272,6 +1286,7 @@ impl RenderOnce for AppCard {
                                 .child(StarTag::new(self.app.core.stars))
                                 .when_some(custom_tag, |this, tag| this.child(tag))
                                 .when_some(trend_tag, |this, tag| this.child(tag))
+                                .when_some(released_tag, |this, tag| this.child(tag))
                                 .when_some(alt_tag, |this, tag| this.child(tag))
                                 .child(platform_badge)
                                 .when_some(forge_tag, |this, tag| this.child(tag)),
@@ -1382,6 +1397,7 @@ impl RenderOnce for AppCard {
                                 .child(StarTag::new(self.app.core.stars))
                                 .when_some(custom_tag, |this, tag| this.child(tag))
                                 .when_some(trend_tag, |this, tag| this.child(tag))
+                                .when_some(released_tag, |this, tag| this.child(tag))
                                 .when_some(alt_tag, |this, tag| this.child(tag))
                                 .child(platform_badge)
                                 .when_some(forge_tag, |this, tag| this.child(tag)),

@@ -417,9 +417,12 @@ export async function getCategoryApps(
 export const LATEST_APPS_PER_PAGE = 20;
 
 export interface LatestAppsWindow {
+  rankedIds?: readonly string[];
   minDays?: number;
   maxDays?: number;
   sinceDays?: number;
+  /** 按最新 Release 发布日期取近期更新的应用；为 `true` 时忽略收录日期窗口。 */
+  recentReleases?: boolean;
 }
 
 /** 最新入库分页；`allowedIds` 语义同 `getCategoryApps`，`matched_ids` 为过滤前该时间窗全部 ID。 */
@@ -443,6 +446,8 @@ export async function getLatestCatalogApps(
     if (windowOrSince.sinceDays !== undefined && windowOrSince.sinceDays !== null) {
       args.sinceDays = windowOrSince.sinceDays;
     }
+    if (windowOrSince.rankedIds) args.rankedIds = [...windowOrSince.rankedIds];
+    if (windowOrSince.recentReleases) args.recentReleases = true;
   }
   if (page !== undefined && page !== null) args.page = page;
   if (perPage !== undefined && perPage !== null) args.perPage = perPage;

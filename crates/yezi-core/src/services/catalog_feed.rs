@@ -16,7 +16,10 @@ pub struct FeedPage {
     pub matched_ids: Option<Vec<String>>,
 }
 
-/// 最新入库列表时间窗枚举。
+/// 「最近更新」的窗口天数：最新 Release 发布于此天数内的应用入列。
+pub const RECENT_RELEASE_DAYS: u32 = 7;
+
+/// 最新页的列表范围：前四种按收录日期 `added_at`，`RecentReleases` 按 Release 发布日期 `released_at`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LatestWindow {
     #[default]
@@ -27,6 +30,7 @@ pub enum LatestWindow {
         min_days: Option<u32>,
         max_days: Option<u32>,
     },
+    RecentReleases,
 }
 
 impl LatestWindow {
@@ -36,7 +40,24 @@ impl LatestWindow {
             Self::Days7 => (Some(0), Some(7)),
             Self::Days30 => (Some(7), Some(30)),
             Self::Range { min_days, max_days } => (min_days, max_days),
+            Self::RecentReleases => (Some(0), Some(RECENT_RELEASE_DAYS)),
         }
+    }
+
+    /// 该范围用于筛选与排序的日期。
+    fn date_of<'a>(
+        self,
+        added_at: &'a Option<String>,
+        released_at: &'a Option<String>,
+    ) -> Option<&'a str> {
+        match self {
+            Self::RecentReleases => released_at.as_deref(),
+            _ => added_at.as_deref(),
+        }
+    }
+
+    fn summary_date(self, app: &AppSummary) -> Option<&str> {
+        self.date_of(&app.core.added_at, &app.core.released_at)
     }
 }
 
@@ -66,21 +87,40 @@ pub fn get_category_apps(
     ))
 }
 
-/// 最新入库应用分页（按 `added_at DESC → stars DESC → id ASC` 排序，支持时间窗枚举与 `allowed_ids` 预过滤）。
+/// 最新页应用分页（按范围对应的日期 `DESC → stars DESC → id ASC` 排序，支持 `allowed_ids` 预过滤）。
 pub fn get_latest_catalog_apps(
     state: &AppState,
     window: LatestWindow,
     page: Option<u32>,
     per_page: Option<u32>,
     allowed_ids: Option<Vec<String>>,
+    ranked_ids: Option<Vec<String>>,
 ) -> crate::AppResult<FeedPage> {
     let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
     let (min_days, effective_max) = window.into_bounds();
     let in_window: Vec<AppSummary> = state.catalog.merged_summaries_filtered(|item| {
         !hidden_ids.contains(&item.id)
-            && in_latest_window(item.added_at.as_deref(), min_days, effective_max)
+            && in_latest_window(
+                window.date_of(&item.added_at, &item.released_at),
+                min_days,
+                effective_max,
+            )
     });
-    let ranked = sort_latest_apps(in_window);
+    let mut ranked = sort_latest_apps(in_window, window);
+    // 续页沿用首屏的排序快照，展示字段仍取当前目录。客户端传回的 ID 不参与成员选择。
+    if let Some(ids) = ranked_ids.filter(|_| page.unwrap_or(1) > 1) {
+        let order: std::collections::HashMap<_, _> = ids
+            .iter()
+            .enumerate()
+            .map(|(pos, id)| (id.as_str(), pos))
+            .collect();
+        ranked.sort_by_key(|row| {
+            order
+                .get(row.core.id.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+    }
     let (offset, limit) =
         category_page_window(&crate::config::get_project_config().limits, page, per_page);
     Ok(paginate_with_allowed_ids(
@@ -141,22 +181,21 @@ fn filter_by_allowed_ids(
         .collect()
 }
 
-/// 最新入库时间窗判定：`max_days=None` 不限窗口；否则须有 `added_at` 且落在
+/// 时间窗判定：`max_days=None` 不限窗口；否则须有日期且落在
 /// `[min_days(缺省 0), max_days]` 天前区间内。
-fn in_latest_window(added_at: Option<&str>, min_days: Option<u32>, max_days: Option<u32>) -> bool {
+fn in_latest_window(date: Option<&str>, min_days: Option<u32>, max_days: Option<u32>) -> bool {
     let Some(max_d) = max_days else {
         return true;
     };
     let min_d = min_days.unwrap_or(0);
-    added_at
-        .map(|d| crate::date_utils::is_within_day_range(d, min_d, max_d))
+    date.map(|d| crate::date_utils::is_within_day_range(d, min_d, max_d))
         .unwrap_or(false)
 }
 
-/// 最新入库排序：`added_at DESC`（无日期垫底）→ `stars DESC` → `id ASC`。
-fn sort_latest_apps(mut apps: Vec<AppSummary>) -> Vec<AppSummary> {
+/// 最新页排序：范围对应的日期 `DESC`（无日期垫底）→ `stars DESC` → `id ASC`。
+fn sort_latest_apps(mut apps: Vec<AppSummary>, window: LatestWindow) -> Vec<AppSummary> {
     apps.sort_by(|a, b| {
-        match (&a.core.added_at, &b.core.added_at) {
+        match (window.summary_date(a), window.summary_date(b)) {
             (Some(ad), Some(bd)) => {
                 let ord = bd.cmp(ad);
                 if ord != std::cmp::Ordering::Equal {
@@ -196,14 +235,14 @@ mod tests {
     use super::*;
     use crate::github::models::CatalogItem;
 
-    /// 与 `get_latest_catalog_apps` 相同的窗口过滤 + 最新入库排序。
+    /// 与 `get_latest_catalog_apps` 相同的窗口过滤 + 排序（按收录日期）。
     fn rank_and_filter_latest_apps(
         mut apps: Vec<AppSummary>,
         min_days: Option<u32>,
         max_days: Option<u32>,
     ) -> Vec<AppSummary> {
         apps.retain(|a| in_latest_window(a.core.added_at.as_deref(), min_days, max_days));
-        sort_latest_apps(apps)
+        sort_latest_apps(apps, LatestWindow::All)
     }
 
     fn windowed(
@@ -316,6 +355,31 @@ mod tests {
     }
 
     #[test]
+    fn latest_continuation_keeps_the_first_pages_order_when_stars_cross_the_boundary() {
+        let mut items: Vec<_> = (0..21)
+            .map(|i| {
+                let mut item = feed_item(&format!("o/r{i}"), "o", &format!("r{i}"));
+                item.stars = 100 - i;
+                item
+            })
+            .collect();
+        let catalog = crate::github::CatalogService::with_items(items.clone());
+        let state =
+            crate::AppState::test_with(crate::db::Database::open_in_memory().unwrap(), catalog);
+        let page = |p, order| {
+            get_latest_catalog_apps(&state, LatestWindow::All, Some(p), Some(20), None, order)
+                .unwrap()
+        };
+        let first = page(1, None);
+        items[19].stars = 0;
+        state.catalog.update_items(items);
+        let next = page(2, first.matched_ids);
+        assert_eq!(next.items[0].core.id, "o/r20");
+        assert!(!next.has_more);
+        assert_eq!(page(2, None).items[0].core.id, "o/r19");
+    }
+
+    #[test]
     fn test_rank_and_filter_latest_apps_ordering() {
         let mut app1 = feed_item("o/app1", "o", "app1").to_summary();
         app1.core.added_at = Some("2026-09-10".to_string());
@@ -420,5 +484,37 @@ mod tests {
         assert_eq!(page.total, 0);
         assert!(!page.has_more);
         assert_eq!(page.matched_ids.map(|m| m.len()), Some(30));
+    }
+
+    #[test]
+    fn recent_releases_rank_by_release_date_and_ignore_added_at() {
+        let day = |ago: i64| {
+            Some(crate::date_utils::format_epoch_secs_ymd(
+                (crate::date_utils::today_days() - ago) * 86_400,
+            ))
+        };
+        let app = |id: &str, added: i64, released: Option<i64>, stars: u64| {
+            let mut app = feed_item(id, "a", "app").to_summary();
+            app.core.added_at = day(added);
+            app.core.released_at = released.and_then(day);
+            app.core.stars = stars;
+            app
+        };
+        let window = LatestWindow::RecentReleases;
+        let (min, max) = window.into_bounds();
+        let mut apps = vec![
+            app("a/old-listing", 300, Some(0), 1),
+            app("a/edge", 1, Some(RECENT_RELEASE_DAYS as i64), 9),
+            app("a/popular", 200, Some(2), 50),
+            app("a/niche", 200, Some(2), 5),
+            app("a/stale", 0, Some(RECENT_RELEASE_DAYS as i64 + 1), 99),
+            app("a/undated", 0, None, 99),
+        ];
+        apps.retain(|a| in_latest_window(window.summary_date(a), min, max));
+        let ids: Vec<String> = sort_latest_apps(apps, window)
+            .into_iter()
+            .map(|a| a.core.id)
+            .collect();
+        assert_eq!(ids, ["a/old-listing", "a/popular", "a/niche", "a/edge"]);
     }
 }

@@ -7,7 +7,7 @@ interface Page<T> {
 
 interface RemoteFeed<T, P extends Page<T>> {
   scope: string | null;
-  load: (page: number) => Promise<P>;
+  load: (page: number, previous?: NoInfer<P>) => Promise<P>;
   itemKey: (item: T) => string;
 }
 
@@ -57,7 +57,7 @@ export function usePaginatedFeed<T, P extends Page<T>>(source: RemoteFeed<T, P> 
     setResult({ ...session });
 
     const page = session.next;
-    request.load(page).then((response) => {
+    request.load(page, session.lastPage).then((response) => {
       if (sessionRef.current !== session) return;
       const appended = response.items.filter((item) => {
         const key = request.itemKey(item);

@@ -54,6 +54,8 @@ fn latest_catalog_page_preserves_flat_args_assets_and_read_error_over_ipc() {
             "icon": icon, "icon_bg": "", "description": "", "category": "developer",
             "category_name": "Developer", "aliases": [], "default_version": "1",
             "added_at": (now - Duration::days(age)).date().to_string(),
+            // Release dates run opposite to added dates, so the two orders cannot be confused.
+            "released_at": (now - Duration::days(16 - age)).date().to_string(),
             "license": "MIT", "stars": 1, "forks": 0, "is_verified": true,
             "platforms": ["linux"], "identifiers": {}
         }))
@@ -98,6 +100,18 @@ fn latest_catalog_page_preserves_flat_args_assets_and_read_error_over_ipc() {
     assert_eq!(legacy.items[1].core.id, "fixture/newest");
     // Catalog summary projection admits remote icon hints, not filesystem paths.
     assert_eq!(legacy.items[1].core.icon, icon);
+
+    let released = invoke_latest(
+        &window,
+        json!({"recentReleases": true, "minDays": 1, "maxDays": 2}),
+    )
+    .unwrap();
+    assert_eq!(released.total, 1);
+    assert_eq!(released.items[0].core.id, "fixture/too-old");
+    assert_eq!(
+        released.items[0].core.released_at.as_deref(),
+        Some(now.date().to_string().as_str())
+    );
 
     core.state
         .db()

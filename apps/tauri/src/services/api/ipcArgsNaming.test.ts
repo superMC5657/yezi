@@ -427,6 +427,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(catalog.getCategoryApps('dev', 1, 20));
     await swallow(catalog.getLatestCatalogApps(30, 1, 20));
     await swallow(catalog.getLatestCatalogApps({ minDays: 7, maxDays: 30 }, 1, 20));
+    await swallow(catalog.getLatestCatalogApps({ recentReleases: true }, 1, 20));
     await swallow(catalog.getCategoryApps('dev', 1, 20, ['o/r']));
     await swallow(catalog.getLatestCatalogApps(30, 1, 20, []));
     await swallow(catalog.importMatchedApps([]));

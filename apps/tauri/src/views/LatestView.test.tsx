@@ -63,7 +63,7 @@ describe('LatestView component', () => {
     cleanup();
   });
 
-  it('renders title and 3 time window options with 30d default', async () => {
+  it('renders title, 3 added-date windows and the recent-update tab with 30d default', async () => {
     mockGetLatestCatalogApps.mockResolvedValueOnce({
       items: [makeSummary('demo/app1', 'App One', '2026-10-16')],
       total: 1,
@@ -87,11 +87,11 @@ describe('LatestView component', () => {
     // Initial call should be 30 days (default: 7~30d)
     expect(mockGetLatestCatalogApps).toHaveBeenCalledWith({ minDays: 7, maxDays: 30 }, 1, 20, ['demo/app1']);
 
-    expect(screen.getByText('最新入库')).toBeDefined();
+    expect(screen.getByText('最新')).toBeDefined();
 
-    // Time window options exist in 7 -> 30 -> 90 order, with no all-time tab
+    // Added-date windows in 7 -> 30 -> 90 order, then recent updates; no all-time tab
     const tabs = screen.getAllByRole('tab').map((el) => el.textContent?.trim());
-    expect(tabs).toEqual(['7 天', '30 天', '90 天']);
+    expect(tabs).toEqual(['7 天', '30 天', '90 天', '最近更新']);
 
     // Default active is 30d
     const activeTab = screen.getByRole('tab', { selected: true });
@@ -262,6 +262,55 @@ describe('LatestView component', () => {
       expect(screen.getAllByText('App One').length).toBeGreaterThan(0);
     });
     expect(screen.queryByText(/2026-10-16/)).toBeNull();
+  });
+
+  it('requests recent releases and shows the release date only on that tab', async () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const app = { ...makeSummary('demo/app1', 'App One', '2026-10-16'), released_at: yesterday };
+    mockGetLatestCatalogApps.mockResolvedValue({ items: [app], total: 1, has_more: false });
+
+    render(<LatestView apps={[app]} />);
+    await waitFor(() => expect(screen.getByText('App One')).toBeDefined());
+    expect(screen.queryByText('1 天前更新')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('最近更新'));
+    });
+    expect(mockGetLatestCatalogApps).toHaveBeenLastCalledWith({ recentReleases: true }, 1, 20, ['demo/app1']);
+    await waitFor(() => expect(screen.getByText('1 天前更新')).toBeDefined());
+  });
+
+  it('reloads same IDs after release sync and ignores a late failure from the prior snapshot', async () => {
+    const a = makeSummary('demo/a', 'Demo', '2025-01-01');
+    const b = { ...a, released_at: new Date().toISOString().slice(0, 10) };
+    const view = render(<LatestView apps={[a]} />);
+    await act(async () => fireEvent.click(screen.getByText('最近更新')));
+    await screen.findByText('近 7 天暂无应用更新');
+    let fail!: () => void;
+    mockGetLatestCatalogApps.mockImplementationOnce(() => new Promise((_, reject) => {
+      fail = () => reject(new Error('obsolete'));
+    }));
+    view.rerender(<LatestView apps={[{ ...b, released_at: '2020-01-01' }]} />);
+    mockGetLatestCatalogApps.mockResolvedValueOnce({
+      items: [b], matched_ids: [b.id], total: 1, has_more: false,
+    });
+    view.rerender(<LatestView apps={[b]} />);
+    await screen.findByText('今天更新');
+    await act(async () => fail());
+    expect(titleCount()).toBe('1');
+    expect(screen.getByText('Demo')).toBeDefined();
+  });
+
+  it('explains an empty recent-update tab and links to categories instead of wider windows', async () => {
+    const onNavigateCategories = vi.fn();
+    render(<LatestView apps={[makeSummary('demo/app1', 'App One')]} onNavigateCategories={onNavigateCategories} />);
+    await act(async () => {
+      fireEvent.click(screen.getByText('最近更新'));
+    });
+    await waitFor(() => expect(screen.getByText('近 7 天暂无应用更新')).toBeDefined());
+    expect(screen.queryByText('查看 90 天')).toBeNull();
+    fireEvent.click(screen.getByText('浏览分类'));
+    expect(onNavigateCategories).toHaveBeenCalledTimes(1);
   });
 
   it('displays total available count from backend total rather than first page item count', async () => {
@@ -443,13 +492,33 @@ describe('LatestView component', () => {
       fireEvent.click(loadMore);
     });
     expect(mockGetLatestCatalogApps).toHaveBeenLastCalledWith(
-      { minDays: 7, maxDays: 30 },
+      { minDays: 7, maxDays: 30, rankedIds: apps.map(a => a.id) },
       2,
       20,
       expect.any(Array),
     );
     await screen.findByText('Page 20');
     expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
+  });
+
+  it('keeps the loaded pages when opening a detail patches the live star count', async () => {
+    const rows = Array.from({ length: 21 }, (_, i) => makeSummary(`demo/p${i}`, `Page ${i}`, '2026-10-16'));
+    const reply = { total: 21, matched_ids: rows.map((a) => a.id) };
+    mockGetLatestCatalogApps
+      .mockResolvedValueOnce({ ...reply, items: rows.slice(0, 20), has_more: true })
+      .mockResolvedValueOnce({ ...reply, items: rows.slice(20), has_more: false });
+    const view = render(<LatestView apps={rows} />);
+    await screen.findByRole('button', { name: '加载更多' });
+    view.rerender(<LatestView apps={rows.map((row, i) => i === 19 ? { ...row, stars: 0 } : row)} />);
+    const loadMore = await screen.findByRole('button', { name: '加载更多' });
+    await act(async () => { fireEvent.click(loadMore); });
+    await screen.findByText('Page 20');
+    expect(mockGetLatestCatalogApps.mock.calls[1]?.[0].rankedIds).toEqual(reply.matched_ids);
+
+    view.rerender(<LatestView apps={[{ ...rows[0]!, stars: 101 }, ...rows.slice(1)]} />);
+    await act(async () => {});
+    expect(mockGetLatestCatalogApps.mock.calls.map((call) => call[1])).toEqual([1, 2]);
+    expect(screen.getByText('Page 20')).toBeDefined();
   });
 });
 

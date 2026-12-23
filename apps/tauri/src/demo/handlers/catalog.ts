@@ -344,14 +344,19 @@ export function handleGetCategoryApps(a: InvokeArgs): FilteredFeedPage {
   return paginateWithAllowedIds(matched, a);
 }
 
+/** 与 yezi-core 的 `RECENT_RELEASE_DAYS` 一致。 */
+const RECENT_RELEASE_DAYS = 7;
+
 export function handleGetLatestCatalogApps(a: InvokeArgs): FilteredFeedPage {
   warnUnknownArgs(
-    ['sinceDays', 'minDays', 'maxDays', 'page', 'perPage', 'allowedIds'],
+    ['sinceDays', 'minDays', 'maxDays', 'recentReleases', 'rankedIds', 'page', 'perPage', 'allowedIds'],
     a,
     'handleGetLatestCatalogApps',
   );
-  const rawMin = argNum(a, 'minDays');
-  const rawMax = argNum(a, 'maxDays');
+  const recentReleases = a.recentReleases === true;
+  const dateOf = (s: AppSummary) => (recentReleases ? s.released_at : s.added_at);
+  const rawMin = recentReleases ? 0 : argNum(a, 'minDays');
+  const rawMax = recentReleases ? RECENT_RELEASE_DAYS : argNum(a, 'maxDays');
   const rawSince = argNum(a, 'sinceDays');
   const minDays =
     rawMin !== undefined && Number.isFinite(rawMin) && rawMin >= 0
@@ -379,7 +384,7 @@ export function handleGetLatestCatalogApps(a: InvokeArgs): FilteredFeedPage {
 
     let baseDays = currentDays;
     const maxItemDays = catalog.reduce<number | null>((acc, s) => {
-      const d = parseItemDays(s.added_at);
+      const d = parseItemDays(dateOf(s));
       if (d === null) return acc;
       return acc === null || d > acc ? d : acc;
     }, null);
@@ -389,7 +394,7 @@ export function handleGetLatestCatalogApps(a: InvokeArgs): FilteredFeedPage {
     }
 
     matched = matched.filter((s) => {
-      const itemDays = parseItemDays(s.added_at);
+      const itemDays = parseItemDays(dateOf(s));
       if (itemDays === null) return false;
       const diff = baseDays - itemDays;
       const lowerOk = minDays > 0 ? diff > minDays : diff >= -1;
@@ -399,18 +404,24 @@ export function handleGetLatestCatalogApps(a: InvokeArgs): FilteredFeedPage {
   }
 
   matched.sort((x, y) => {
-    if (x.added_at && y.added_at) {
-      const cmp = y.added_at.localeCompare(x.added_at);
+    const xDate = dateOf(x);
+    const yDate = dateOf(y);
+    if (xDate && yDate) {
+      const cmp = yDate.localeCompare(xDate);
       if (cmp !== 0) return cmp;
-    } else if (x.added_at && !y.added_at) {
+    } else if (xDate && !yDate) {
       return -1;
-    } else if (!x.added_at && y.added_at) {
+    } else if (!xDate && yDate) {
       return 1;
     }
     const starDiff = (y.stars ?? 0) - (x.stars ?? 0);
     if (starDiff !== 0) return starDiff;
     return x.id.localeCompare(y.id);
   });
+  if ((argNum(a, 'page') ?? 1) > 1 && Array.isArray(a.rankedIds)) {
+    const order = new Map(a.rankedIds.map((id, index) => [id, index]));
+    matched.sort((x, y) => (order.get(x.id) ?? Infinity) - (order.get(y.id) ?? Infinity));
+  }
 
   return paginateWithAllowedIds(matched, a);
 }

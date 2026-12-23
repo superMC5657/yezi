@@ -179,6 +179,14 @@ describe('handleGetLatestCatalogApps (demo mock)', () => {
     expect(res90).toBeDefined();
   });
 
+  it('recentReleases sorts by released_at and ignores the added_at window', () => {
+    const res = handleGetLatestCatalogApps({ recentReleases: true, minDays: 30, maxDays: 90, perPage: 50 });
+    const dates = res.items.map((s) => s.released_at ?? '');
+    expect(dates.length).toBeGreaterThan(0);
+    expect(dates.every(Boolean)).toBe(true);
+    expect(dates).toEqual([...dates].sort((x, y) => y.localeCompare(x)));
+  });
+
   it('anchors to dataset max date when current system date exceeds window (7d non-empty in demo)', () => {
     const res = handleGetLatestCatalogApps({ sinceDays: 7 });
     expect(res.total).toBeGreaterThan(0);

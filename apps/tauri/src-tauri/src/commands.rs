@@ -411,29 +411,40 @@ pub async fn get_category_apps<R: tauri::Runtime>(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+#[allow(clippy::too_many_arguments)]
 pub async fn get_latest_catalog_apps<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     since_days: Option<u32>,
     min_days: Option<u32>,
     max_days: Option<u32>,
+    recent_releases: Option<bool>,
     page: Option<u32>,
     per_page: Option<u32>,
     allowed_ids: Option<Vec<String>>,
+    ranked_ids: Option<Vec<String>>,
 ) -> AppResult<FeedPage> {
     use tauri::Manager as _;
     let rt = app
         .try_state::<Arc<CoreRuntime>>()
         .map(|state| Arc::clone(state.inner()))
         .ok_or_else(|| AppError::new("核心运行时尚未初始化"))?;
-    let window = LatestWindow::Range {
-        min_days,
-        max_days: max_days.or(since_days),
+    let window = if recent_releases == Some(true) {
+        LatestWindow::RecentReleases
+    } else {
+        LatestWindow::Range {
+            min_days,
+            max_days: max_days.or(since_days),
+        }
     };
     let presenter = AssetPresenter::for_app(&app, &rt);
     blocking(move || {
-        let mut page_res =
-            rt.catalog()
-                .get_latest_catalog_apps(window, page, per_page, allowed_ids)?;
+        let mut page_res = rt.catalog().get_latest_catalog_apps(
+            window,
+            page,
+            per_page,
+            allowed_ids,
+            ranked_ids,
+        )?;
         icon_codec::adapt_feed_page(&mut page_res, &presenter);
         Ok(page_res)
     })

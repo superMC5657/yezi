@@ -141,6 +141,7 @@ impl CatalogFacade {
         page: Option<u32>,
         per_page: Option<u32>,
         allowed_ids: Option<Vec<String>>,
+        ranked_ids: Option<Vec<String>>,
     ) -> AppResult<FeedPage> {
         super::catalog_feed::get_latest_catalog_apps(
             &self.state,
@@ -148,6 +149,7 @@ impl CatalogFacade {
             page,
             per_page,
             allowed_ids,
+            ranked_ids,
         )
     }
 

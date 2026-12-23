@@ -10,6 +10,7 @@ import { installButtonClassName } from '../../components/InstallActionButton';
 import { CachedAvatar } from '../../components/CachedAvatar';
 import { VerifiedBadge, resolveVerifiedBadgeVariant } from '../../components/VerifiedBadge';
 import { ForgeIcon, PlatformIcon } from '../../components/icons/PlatformIcons';
+import { daysSince } from '../../lib/daysSince';
 import { PLATFORM_META, type PlatformId } from '../../lib/platformFilter';
 import { getAppDescription, getCategoryLabel } from '../../utils/appHelper';
 import { resolveMoveInState } from '../../components/moveInState';
@@ -42,17 +43,9 @@ interface LaunchpadCardProps {
   onShareBadge?: (entry: LaunchpadEntry) => void;
 }
 
-const DAY_MS = 86_400_000;
-
 /** 广场上架相对时间（今天 / N 天前）。 */
-function launchedDaysAgo(launchedAt: string, nowMs: number = Date.now()): number | null {
-  const t = Date.parse(launchedAt);
-  if (!Number.isFinite(t)) return null;
-  return Math.max(0, Math.floor((nowMs - t) / DAY_MS));
-}
-
 export function formatLaunchedLabel(launchedAt: string, t: TFunction): string {
-  const days = launchedDaysAgo(launchedAt);
+  const days = daysSince(launchedAt);
   if (days === null) return '';
   return days === 0 ? t('launchpad.launched_today') : t('launchpad.launched_days_ago', { count: days });
 }

@@ -1,4 +1,4 @@
-//! 最新入库视图（`LatestView`）：7d / 30d / 90d 时间窗、后端 `allowed_ids` 预过滤分页、
+//! 最新视图（`LatestView`）：7d / 30d / 90d 收录时间窗与「最近更新」、后端 `allowed_ids` 预过滤分页、
 //! `matched_ids` 侧栏平台分布上报、精确 `CountBadge` 与空态分流。
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
@@ -6,7 +6,7 @@ use crate::assets::YeziIcon;
 use crate::components::{
     AppCard, AppRowList, CountBadge, FilterEmptyState, SegmentedControl, SegmentedOption,
 };
-use crate::i18n::{t_static, Locale};
+use crate::i18n::{t_args, t_static, Locale};
 use crate::stores::selectors::count_platform_rows;
 use crate::stores::{AppEvent, AppStore, PlatformCounts, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
@@ -33,6 +33,7 @@ pub enum LatestTimeWindow {
     #[default]
     Days30,
     Days90,
+    Released,
 }
 
 impl LatestTimeWindow {
@@ -44,8 +45,32 @@ impl LatestTimeWindow {
                 min_days: Some(30),
                 max_days: Some(90),
             },
+            Self::Released => LatestWindow::RecentReleases,
         }
     }
+
+    /// 90 天是收录窗口的上限，最近更新没有更宽的档位：两者的空态都引导去分类浏览。
+    const fn is_widest(self) -> bool {
+        matches!(self, Self::Days90 | Self::Released)
+    }
+}
+
+/// 发版时间文案（今天 / N 天前更新）；日期缺失或无法解析时为 `None`。
+fn released_text(
+    released_at: Option<&str>,
+    today_days: i64,
+    locale: Locale,
+) -> Option<SharedString> {
+    let released = yezi_core::date_utils::parse_ymd_to_days(released_at?)?;
+    Some(match (today_days - released).max(0) {
+        0 => t_static(locale, "latest.released_today"),
+        days => t_args(
+            locale,
+            "latest.released_days_ago",
+            &[("count", &days.to_string())],
+        )
+        .into(),
+    })
 }
 
 /// 根据 `matched_ids` 对照全量合并目录零网络计算当前时间窗全平台分布。
@@ -203,6 +228,7 @@ impl LatestView {
         cx.notify();
 
         let core_win = win.to_core();
+        let ranked_ids = self.matched_ids.clone();
         let task = spawn_core(
             cx,
             async move {
@@ -211,53 +237,61 @@ impl LatestView {
                     Some(page),
                     Some(LATEST_APPS_PER_PAGE),
                     Some(allowed_ids),
+                    ranked_ids,
                 )
             },
-            move |this, res, cx| {
-                if this.gen_seq != gen
-                    || ViewRoute::from_store(this.app_store.read(cx)) != ViewRoute::Latest
-                {
-                    return;
-                }
-                this.loading = false;
-                match res {
-                    Ok(feed) => {
-                        if page == 1 {
-                            this.fetched_apps =
-                                Rc::new(feed.items.into_iter().map(Rc::new).collect());
-                        } else {
-                            let mut seen: HashSet<String> = this
-                                .fetched_apps
-                                .iter()
-                                .map(|a| canonical_lookup_id(&a.core.id))
-                                .collect();
-                            for item in feed.items {
-                                let k = canonical_lookup_id(&item.core.id);
-                                if seen.insert(k) {
-                                    Rc::make_mut(&mut this.fetched_apps).push(Rc::new(item));
-                                }
-                            }
-                        }
-                        this.total_count = Some(feed.total);
-                        if let Some(m) = feed.matched_ids {
-                            this.matched_ids = Some(m);
-                        }
-                        if page >= this.next_page {
-                            this.next_page = page + 1;
-                        }
-                        this.has_more = feed.has_more;
-                        this.error = false;
-                        this.sync_sidebar_counts(cx);
-                        this.queue_visible_icons(cx);
-                    }
-                    Err(_) => {
-                        this.error = true;
-                    }
-                }
-                cx.notify();
-            },
+            move |this, res, cx| this.finish_page(page, gen, res, cx),
         );
         self.page_read.replace(task);
+    }
+
+    fn finish_page(
+        &mut self,
+        page: u32,
+        gen: u64,
+        res: yezi_core::AppResult<yezi_core::services::FeedPage>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.gen_seq != gen
+            || ViewRoute::from_store(self.app_store.read(cx)) != ViewRoute::Latest
+        {
+            return;
+        }
+        self.loading = false;
+        match res {
+            Ok(feed) => {
+                if page == 1 {
+                    self.fetched_apps = Rc::new(feed.items.into_iter().map(Rc::new).collect());
+                } else {
+                    let mut seen: HashSet<String> = self
+                        .fetched_apps
+                        .iter()
+                        .map(|a| canonical_lookup_id(&a.core.id))
+                        .collect();
+                    for item in feed.items {
+                        let k = canonical_lookup_id(&item.core.id);
+                        if seen.insert(k) {
+                            Rc::make_mut(&mut self.fetched_apps).push(Rc::new(item));
+                        }
+                    }
+                }
+                self.total_count = Some(feed.total);
+                if let Some(m) = feed.matched_ids {
+                    self.matched_ids = Some(m);
+                }
+                if page >= self.next_page {
+                    self.next_page = page + 1;
+                }
+                self.has_more = feed.has_more;
+                self.error = false;
+                self.sync_sidebar_counts(cx);
+                self.queue_visible_icons(cx);
+            }
+            Err(_) => {
+                self.error = true;
+            }
+        }
+        cx.notify();
     }
 
     fn sync_sidebar_counts(&mut self, cx: &mut Context<Self>) {
@@ -357,7 +391,13 @@ impl Render for LatestView {
                 LatestTimeWindow::Days90,
                 t_static(locale, "latest.filter_90d"),
             ),
+            SegmentedOption::new(
+                LatestTimeWindow::Released,
+                t_static(locale, "latest.filter_released"),
+            ),
         ];
+        let active_window = self.active_window;
+        let is_released = active_window == LatestTimeWindow::Released;
 
         let view_win = cx.entity().downgrade();
         let store_reset = self.app_store.clone();
@@ -432,11 +472,14 @@ impl Render for LatestView {
                 )
             })
             .when(window_empty, |this| {
-                let desc = if self.active_window == LatestTimeWindow::Days90 {
-                    t_static(locale, "latest.empty_desc_90d")
-                } else {
-                    t_static(locale, "latest.empty_desc")
+                let (title, desc) = match active_window {
+                    LatestTimeWindow::Released => {
+                        ("latest.empty_title_released", "latest.empty_desc_released")
+                    }
+                    LatestTimeWindow::Days90 => ("latest.empty_title", "latest.empty_desc_90d"),
+                    _ => ("latest.empty_title", "latest.empty_desc"),
                 };
+                let (title, desc) = (t_static(locale, title), t_static(locale, desc));
                 this.child(
                     v_flex()
                         .w_full()
@@ -464,7 +507,7 @@ impl Render for LatestView {
                                     * theme.font_scale.factor()))
                                 .font_weight(FONT_WEIGHT_SEMIBOLD)
                                 .text_color(palette.text_primary)
-                                .child(t_static(locale, "latest.empty_title")),
+                                .child(title),
                         )
                         .child(
                             div()
@@ -494,7 +537,7 @@ impl Render for LatestView {
                                             }),
                                     )
                                 })
-                                .when(self.active_window != LatestTimeWindow::Days90, |b| {
+                                .when(!active_window.is_widest(), |b| {
                                     let v90 = view_90.clone();
                                     b.child(
                                         Button::new("latest-switch-90d")
@@ -510,7 +553,7 @@ impl Render for LatestView {
                                             }),
                                     )
                                 })
-                                .when(self.active_window == LatestTimeWindow::Days90, |b| {
+                                .when(active_window.is_widest(), |b| {
                                     b.child(
                                         Button::new("latest-explore-categories")
                                             .secondary()
@@ -533,6 +576,7 @@ impl Render for LatestView {
                 let store_clone = self.app_store.clone();
                 let keys = visible_rc.clone();
                 let fetched = self.fetched_apps.clone();
+                let today_days = yezi_core::date_utils::today_days();
                 this.child(
                     AppRowList::new("latest-app-row-list", row_count, move |ix, _, cx| {
                         let (key, index, use_live) = &apps_clone[ix];
@@ -541,10 +585,16 @@ impl Render for LatestView {
                             .flatten()
                             .unwrap_or_else(|| fetched[*index].as_ref())
                             .clone();
+                        let released = is_released
+                            .then(|| {
+                                released_text(app.core.released_at.as_deref(), today_days, locale)
+                            })
+                            .flatten();
                         AppCard::new(
                             SharedString::from(format!("latest-row-{ix}-{}", app.core.id)),
                             app,
                         )
+                        .released_text(released)
                         .bind_app_store(store_clone.clone(), cx)
                     })
                     .row_key(move |ix| keys[ix].0.clone())
@@ -661,6 +711,17 @@ mod tests {
     }
 
     #[test]
+    fn released_text_counts_utc_days_and_skips_missing_dates() {
+        let today = yezi_core::date_utils::parse_ymd_to_days("2026-12-22").unwrap();
+        let text = |date| released_text(date, today, Locale::ZhCn).map(|s| s.to_string());
+        assert_eq!(text(Some("2026-12-22")).as_deref(), Some("今天更新"));
+        assert_eq!(text(Some("2026-12-23")).as_deref(), Some("今天更新"));
+        assert_eq!(text(Some("2026-12-19")).as_deref(), Some("3 天前更新"));
+        assert_eq!(text(Some("bad")), None);
+        assert_eq!(text(None), None);
+    }
+
+    #[test]
     fn allowed_ids_passes_empty_vec_when_no_platform_selected() {
         let mut cx_dummy_items = vec![
             sample_summary("acme/win", vec!["windows"], Some("2026-12-06")),
@@ -766,7 +827,7 @@ mod tests {
                 identifiers: Default::default(),
             })
             .collect();
-        core.state.catalog.set_collected_items(items);
+        core.state.catalog.set_collected_items(items.clone());
 
         let ((store, view), handle) =
             crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
@@ -811,7 +872,13 @@ mod tests {
             let allowed = s.allowed_catalog_ids().as_ref().clone();
             let core_res = core
                 .catalog()
-                .get_latest_catalog_apps(LatestWindow::Days7, Some(1), Some(20), Some(allowed))
+                .get_latest_catalog_apps(
+                    LatestWindow::Days7,
+                    Some(1),
+                    Some(20),
+                    Some(allowed),
+                    None,
+                )
                 .unwrap();
             assert_eq!(view.read(cx).total_count(), Some(core_res.total));
             // Sidebar platform counts reflect the window's matched_ids
@@ -820,6 +887,74 @@ mod tests {
             assert_eq!(sb_counts.linux, 3);
         });
 
+        // 最近更新只取有近期发布日期的条目，计数与 core 回包一致（内置清单也带发布日期，不写死数量）
+        view.update(&mut vcx, |v, cx| {
+            v.set_window(LatestTimeWindow::Released, cx);
+        });
+        wait_until(cx, |cx| !view.read(cx).loading);
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.read(|cx| {
+            let allowed = store.read(cx).allowed_catalog_ids().as_ref().clone();
+            let core_res = core
+                .catalog()
+                .get_latest_catalog_apps(
+                    LatestWindow::RecentReleases,
+                    Some(1),
+                    Some(20),
+                    Some(allowed),
+                    None,
+                )
+                .unwrap();
+            let view = view.read(cx);
+            assert_eq!(view.total_count(), Some(core_res.total));
+            assert_eq!(view.matched_ids, core_res.matched_ids);
+            let matched = view.matched_ids.as_deref().unwrap();
+            assert!(matched.iter().any(|id| id == "acme/app-4"));
+            assert!(!matched.iter().any(|id| id == "acme/app-0"));
+        });
+        // 同 ID 的目录替换也要重新分页，并撤下已无正式版的应用。
+        let prior = view.read_with(&vcx, |v, _| v.gen_seq);
+        let delayed = core
+            .catalog()
+            .get_latest_catalog_apps(LatestWindow::RecentReleases, Some(1), Some(20), None, None)
+            .unwrap();
+        let mut replaced = items;
+        replaced[0].released_at = replaced[4].released_at.take();
+        core.state.catalog.set_collected_items(replaced);
+        store.update(&mut vcx, |s, cx| {
+            s.catalog
+                .set_full_catalog_apps(core.state.catalog.merged_summaries());
+            cx.notify();
+        });
+        wait_until(cx, |cx| !view.read(cx).loading);
+        view.update(&mut vcx, |v, cx| {
+            assert_ne!(v.gen_seq, prior);
+            let current = v.matched_ids.clone();
+            let count = v.total_count();
+            v.finish_page(1, prior, Ok(delayed), cx);
+            v.finish_page(2, prior, Err("obsolete".into()), cx);
+            assert_eq!(v.matched_ids, current);
+            assert_eq!(v.total_count(), count);
+            assert!(!v.error && !v.loading);
+            v.finish_page(1, v.gen_seq, Err("current".into()), cx);
+            assert!(v.error && !v.loading);
+            v.retry(cx);
+        });
+        wait_until(cx, |cx| !view.read(cx).loading);
+        assert!(!view.read_with(&vcx, |v, _| v.error));
+        cx.read(|cx| {
+            let matched = view.read(cx).matched_ids.as_deref().unwrap();
+            assert!(matched.iter().any(|id| id == "acme/app-0"));
+            assert!(!matched.iter().any(|id| id == "acme/app-4"));
+        });
+        view.update(&mut vcx, |v, cx| {
+            v.set_window(LatestTimeWindow::Days7, cx);
+        });
+        wait_until(cx, |cx| !view.read(cx).loading);
+
         crate::frame_trace::enable_for_test();
         store.update(&mut vcx, |s, cx| {
             s.confirm_platform_other_ids(&["outside/repo".to_owned()], cx);
@@ -827,6 +962,31 @@ mod tests {
         assert_eq!(crate::frame_trace::value("filter.latest"), 0);
         assert_eq!(crate::frame_trace::value("request.latest"), 0);
         assert_eq!(view.read_with(&vcx, |v, _| v.total_count()), Some(5));
+
+        // 第一页加载后，末项的 Star 变化使它跨页，新一页仍应返回尚未显示的应用。
+        let mut crossing: Vec<_> = (0..21)
+            .map(|i| {
+                let mut app = core.state.catalog.get_catalog_item("acme/app-0").unwrap();
+                app.repo = format!("cross-{i}");
+                app.id = format!("acme/cross-{i}");
+                app.stars = 100 - i;
+                app
+            })
+            .collect();
+        core.state.catalog.set_collected_items(crossing.clone());
+        store.update(&mut vcx, |s, cx| {
+            s.catalog
+                .set_full_catalog_apps(core.state.catalog.merged_summaries());
+            cx.notify();
+        });
+        wait_until(cx, |cx| {
+            !view.read(cx).loading && view.read(cx).total_count() == Some(21)
+        });
+        crossing[19].stars = 0;
+        core.state.catalog.set_collected_items(crossing);
+        view.update(&mut vcx, |v, cx| v.load_more(cx));
+        wait_until(cx, |cx| !view.read(cx).loading);
+        assert_eq!(view.read_with(&vcx, |v, _| v.fetched_apps.len()), 21);
 
         // Empty platform filter passes Some(vec![]) -> total == 0 & FilterEmptyState
         store.update(&mut vcx, |s, cx| {
