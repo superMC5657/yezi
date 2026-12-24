@@ -79,7 +79,7 @@ function renderCategories(
 function openCategory(container: HTMLElement, name: string) {
   const card = within(container as HTMLElement)
     .getAllByText(name)
-    .map((el) => el.closest('.app-card'))
+    .map((el) => el.closest('.category-card'))
     .find((el): el is HTMLElement => el !== null);
   expect(card).toBeTruthy();
   fireEvent.click(card as HTMLElement);
@@ -119,14 +119,15 @@ describe('CategoriesView: converged to global filter (no local platform state)',
   it('hall card counts come from the incoming pre-filtered prop only', () => {
     // 调用方在全局预过滤为 ios：dev=1 (DEV_IOS), media=1。
     const { container } = renderCategories([DEV_IOS, MEDIA_IOS]);
-    const cards = Array.from(container.querySelectorAll('.app-card'));
+    const cards = Array.from(container.querySelectorAll('.category-card'));
     const devCard = cards.find((c) => c.textContent?.includes('开发工具'));
     const mediaCard = cards.find((c) => c.textContent?.includes('影音视听'));
     const graphicsCard = cards.find((c) => c.textContent?.includes('图形设计'));
-    expect(devCard?.textContent).toContain('1 款可用');
-    expect(mediaCard?.textContent).toContain('1 款可用');
-    // 属性中缺失的分类展示无可用项（绝不自行二次过滤）。
+    expect(devCard?.querySelector('.count-badge')?.textContent).toBe('1');
+    expect(mediaCard?.querySelector('.count-badge')?.textContent).toBe('1');
+    // 属性中缺失的分类展示无可用项（绝不自行二次过滤），文字已说明，不再挂 0。
     expect(graphicsCard?.textContent).toContain('暂无此端应用');
+    expect(graphicsCard?.querySelector('.count-badge')).toBeNull();
   });
 
   it('lists whatever the prop contains without second-pass platform filtering', async () => {
@@ -266,10 +267,10 @@ describe('CategoriesView: paginated detail via get_category_apps', () => {
       () => new Promise((resolve) => { resolvePage = resolve; }),
     );
     const { container } = renderCategories(all);
-    const devCard = Array.from(container.querySelectorAll('.app-card')).find((c) =>
+    const devCard = Array.from(container.querySelectorAll('.category-card')).find((c) =>
       c.textContent?.includes('开发工具'),
     );
-    expect(devCard?.textContent).toContain('25 款可用');
+    expect(devCard?.querySelector('.count-badge')?.textContent).toBe('25');
     openCategory(container, '开发工具');
     const badge = () => container.querySelector('.page-title .count-badge')?.textContent;
     expect(badge()).toBe('25');
@@ -319,7 +320,7 @@ describe('CategoriesView: paginated detail via get_category_apps', () => {
     expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull();
   });
 
-  it('Bento 大厅渲染代表作图标坞（无图时铺中性底板）且标题总数只统计分类内应用', () => {
+  it('大厅 10 张卡片同规格，代表应用无图时显示首字母，标题总数只统计分类内应用', () => {
     const externalApp = makeApp('ext-1', 'external', ['windows']);
     const devWithBg: AppSummary = {
       ...DEV_WIN,
@@ -328,16 +329,20 @@ describe('CategoriesView: paginated detail via get_category_apps', () => {
     };
 
     const { container } = renderCategories([devWithBg, DEV_IOS, MEDIA_IOS, externalApp]);
-    expect(container.querySelector('.categories-bento-grid')).toBeTruthy();
-    expect(container.querySelectorAll('.category-bento-card.is-featured')).toHaveLength(2);
+    const cards = Array.from(container.querySelectorAll('.category-grid > .category-card'));
+    expect(cards).toHaveLength(10);
+    expect(cards.every((card) => card.tagName === 'BUTTON')).toBe(true);
+    // 有应用的分类用同一个类名，不存在加宽或加大的变体。
+    expect(cards.slice(0, 2).map((card) => card.className)).toEqual(['category-card', 'category-card']);
 
     // 标题角标总数仅计入 10 个预设分类（3，不含 external）。
     expect(container.querySelector('.page-title .count-badge')?.textContent).toBe('3');
 
-    // 代表作图标坞：无图时铺中性底板，不使用数据里的 icon_bg 配色。
-    const iconContainer = container.querySelector('.category-dock-item .app-icon-container') as HTMLElement | null;
-    expect(iconContainer).toBeTruthy();
-    expect(iconContainer?.style.background).toBe('var(--bg-fill-control)');
+    // 无图时由统一的图标外框显示首字母，不使用数据里的 icon_bg 配色。
+    const iconContainer = container.querySelector('.category-card-apps .app-icon-frame .app-icon-container') as HTMLElement | null;
+    expect(iconContainer?.textContent).toBeTruthy();
+    expect(iconContainer?.style.background).toBe('transparent');
+    expect(iconContainer?.innerHTML).not.toContain('12, 34, 56');
   });
 });
 

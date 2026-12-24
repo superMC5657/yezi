@@ -593,8 +593,8 @@ async function expectLatest(expected: string[]): Promise<void> {
 async function expectDevCategory(expected: string[]): Promise<void> {
   await navigate('categories');
   const devCard = await waitFor(() => {
-    const card = [...document.querySelectorAll('.category-bento-card')].find((el) =>
-      el.textContent?.includes('/dev'),
+    const card = [...document.querySelectorAll('.category-card')].find((el) =>
+      el.textContent?.includes('开发工具'),
     );
     if (!card) throw new Error('dev category card missing');
     return card as HTMLElement;

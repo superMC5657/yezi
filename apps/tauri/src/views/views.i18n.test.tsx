@@ -72,7 +72,7 @@ describe('Content Views Internationalization (zh-CN <-> en-US)', () => {
 
       expect(screen.getByText('分类浏览')).toBeTruthy();
       expect(screen.getByText('开发工具')).toBeTruthy();
-      expect(screen.getByText('IDE, 编辑器, 调试台, 版本控制')).toBeTruthy();
+      expect(screen.getByText('IDE、编辑器、调试台、版本控制')).toBeTruthy();
       unmount();
 
       await i18n.changeLanguage('en-US');

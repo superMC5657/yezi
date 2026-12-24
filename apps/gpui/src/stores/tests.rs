@@ -2631,7 +2631,7 @@ fn category19_preview_projection_matches_the_old_stable_sort_and_count() {
         .collect();
     use crate::views::categories::{compute_category_stats, CATEGORY_DEFINITIONS};
     let category_keys = CATEGORY_DEFINITIONS.map(|meta| meta.id);
-    let (reference, max, total) = compute_category_stats(&rows);
+    let (reference, total) = compute_category_stats(&rows);
     let mut catalog = crate::stores::CatalogStore::new();
     catalog.set_full_catalog_apps(rows);
     let stats = catalog.category_stats(
@@ -2639,7 +2639,7 @@ fn category19_preview_projection_matches_the_old_stable_sort_and_count() {
         &std::collections::BTreeSet::from([crate::stores::PlatformId::Windows]),
         &HashSet::new(),
     );
-    assert_eq!((stats.max_count, stats.total_count), (max, total));
+    assert_eq!(stats.total_count, total);
     for (idx, expected) in reference.iter().enumerate() {
         assert_eq!(category_keys[idx], expected.meta.id);
         assert_eq!(stats.count(idx), expected.count);

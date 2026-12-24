@@ -82,7 +82,7 @@
 .virtual-feed .virtual-feed-row > .app-card {
   width: 100%;
 }
-.virtual-feed[data-windowed] .virtual-feed-row > .app-card:not(.launchpad-card):not(.category-bento-card),
+.virtual-feed[data-windowed] .virtual-feed-row > .app-card:not(.launchpad-card),
 .manage-view .virtual-feed[data-windowed] .virtual-feed-row > .manage-row {
   content-visibility: visible;
   contain: none;

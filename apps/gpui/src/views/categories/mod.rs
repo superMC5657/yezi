@@ -3,15 +3,15 @@
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    featured_grid_columns, AppCard, AppRowList, FeaturedGridVariant, FilterEmptyState, PageHeader,
+    AppCard, AppIconFrame, AppIconFrameSize, AppRowList, CountBadge, FilterEmptyState, PageHeader,
 };
-use crate::i18n::{t, t_args, Locale};
+use crate::i18n::{t, Locale};
 use crate::stores::selectors::count_platform_rows;
 use crate::stores::{AppEvent, AppStore, PlatformCounts, ViewType};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::{RouteCandidates, RouteChange, ViewRoute};
 use gpui::{
-    canvas, div, prelude::FluentBuilder as _, px, relative, AnyElement, App, Context, Entity,
+    div, prelude::FluentBuilder as _, px, relative, AnyElement, App, Context, Entity,
     InteractiveElement as _, IntoElement, ListSizingBehavior, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -337,7 +337,7 @@ impl CategoriesView {
         }
     }
 
-    /// 计算当前分类在当前平台筛选下的精确总数（与大厅「N 款可用」与后端 `res.total` 同源）。
+    /// 计算当前分类在当前平台筛选下的精确总数（与大厅卡片角标和后端 `res.total` 同源）。
     pub fn current_category_count(&self, cx: &App) -> usize {
         let Some(cat) = &self.selected_category else {
             return 0;

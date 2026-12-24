@@ -4,14 +4,12 @@ use super::*;
 use crate::components::app_card::CardFocus as _;
 use crate::i18n::t_static;
 
+/// 大厅卡片的最小宽度：内容区放得下两张就排双栏，放不下时换行成单列。
+/// 三张以上不会同行，因为每张的基准宽度是内容区的 45%。
+const HALL_CARD_MIN_WIDTH: f32 = 392.0;
+
 impl Render for CategoriesView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let initial_cols = featured_grid_columns(
-            f32::from(window.viewport_size().width),
-            FeaturedGridVariant::Standard,
-        );
-        let cols_state = window.use_keyed_state("categories-bento-cols", cx, |_, _| initial_cols);
-        let cols = *cols_state.read(cx);
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
@@ -44,27 +42,6 @@ impl Render for CategoriesView {
             (filter.is_empty(), selected_count, hall)
         };
         let total_count = hall.as_ref().map_or(0, |stats| stats.total_count);
-        let cols_for_probe = cols_state.clone();
-        let width_probe = canvas(
-            move |bounds, _, cx| {
-                let w = f32::from(bounds.size.width);
-                let next_cols = featured_grid_columns(w, FeaturedGridVariant::Standard);
-                if *cols_for_probe.read(cx) != next_cols {
-                    let st = cols_for_probe.clone();
-                    cx.defer(move |cx| {
-                        st.update(cx, |c, cx| {
-                            if *c != next_cols {
-                                *c = next_cols;
-                                cx.notify();
-                            }
-                        });
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .w_full()
-        .h(px(0.0));
 
         let view_back = cx.entity().downgrade();
         let view_reset = cx.entity().downgrade();
@@ -101,76 +78,49 @@ impl Render for CategoriesView {
         }
 
         if let Some(stats) = hall {
-            // 分类大厅态：Bento 预览只查最高的几行，不复制目录。
-            let stats_len = CATEGORY_DEFINITIONS.len();
-            let max_count = stats.max_count;
+            // 分类大厅态：代表应用只查各分类最高的几行，不复制目录。
             let store = self.app_store.read(cx);
-            let card_elements: Vec<AnyElement> = CATEGORY_DEFINITIONS
+            let cards: Vec<AnyElement> = CATEGORY_DEFINITIONS
                 .iter()
                 .enumerate()
                 .map(|(idx, meta)| {
                     let cat_id = meta.id;
                     let count = stats.count(idx);
-                    let previews = || {
-                        stats
-                            .preview(idx)
-                            .iter()
-                            .filter_map(|&i| store.catalog.full_merged_catalog_apps.get(i))
-                    };
-                    let is_featured = idx < 2;
-                    let is_featured_wide = is_featured && cols == 4;
                     let view_pick = cx.entity().downgrade();
-                    let count_text: SharedString = if count > 0 {
-                        t_args(
-                            locale,
-                            "categories.apps_available",
-                            &[("count", &count.to_string())],
-                        )
-                        .into()
-                    } else {
-                        t(locale, "categories.no_apps_for_platform").into()
-                    };
-                    let share_pct = if max_count > 0 && count > 0 {
-                        (count as f32 / max_count as f32).clamp(0.14, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let name_limit = if is_featured { 3 } else { 2 };
-                    let preview_names: SharedString = previews()
-                        .take(name_limit)
-                        .map(|a| a.core.name.clone())
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                        .into();
                     let card_group: SharedString = format!("cat-card-{cat_id}").into();
-                    let card_pad = if is_featured_wide { 20.0 } else { 16.0 };
-                    let card_min_h = if is_featured { 156.0 } else { 148.0 };
-                    let top_gap = if is_featured_wide { 12.0 } else { 8.0 };
-                    let tile_size = if is_featured { 48.0 } else { 40.0 };
-                    let tile_icon_size = if is_featured { 20.0 } else { 18.0 };
-                    let title_size = if is_featured {
-                        theme.typography.lg
+                    let (name_color, desc_color) = if count > 0 {
+                        (palette.text_primary, palette.text_secondary)
                     } else {
-                        theme.typography.md
+                        (palette.text_tertiary, palette.text_tertiary)
                     };
-                    let meta_right_gap = if is_featured_wide { 6.0 } else { 4.0 };
-                    let track_w = if is_featured { 64.0 } else { 44.0 };
+                    let icons: Vec<AppIconFrame> = stats
+                        .preview(idx)
+                        .iter()
+                        .filter_map(|&i| store.catalog.full_merged_catalog_apps.get(i))
+                        .map(|app| {
+                            AppIconFrame::new(app.core.name.clone())
+                                .app_id(app.core.id.clone())
+                                .size(AppIconFrameSize::Lg)
+                                .icon_source(&app.core.icon)
+                        })
+                        .collect();
 
-                    v_flex()
+                    h_flex()
                         .id(SharedString::from(format!("category-card-{cat_id}")))
+                        .debug_selector(|| format!("category-card-{cat_id}"))
                         .group(card_group.clone())
                         .card_focus(palette.brand_primary, t(locale, meta.name_key))
-                        .w_full()
-                        .h_full()
-                        .min_h(px(card_min_h))
-                        .min_w_0()
-                        .p(px(card_pad))
-                        .gap(px(12.0))
+                        .flex_grow_1()
+                        .flex_basis(relative(0.45))
+                        .min_w(theme.space(HALL_CARD_MIN_WIDTH))
+                        .min_h(theme.space(96.0))
+                        .px(theme.space(20.0))
+                        .py(theme.space(16.0))
+                        .gap(theme.space(16.0))
                         .rounded(theme.radii.xl)
                         .border_1()
                         .border_color(palette.border_subtle)
                         .bg(palette.bg_card)
-                        .when(count == 0, |this| this.opacity(0.58))
                         .cursor_pointer()
                         .hover(|s| {
                             s.bg(palette.bg_card_hover)
@@ -182,195 +132,61 @@ impl Render for CategoriesView {
                             });
                         })
                         .child(
-                            h_flex()
-                                .items_start()
-                                .justify_between()
-                                .gap(px(top_gap))
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(top_gap))
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .size(px(tile_size))
-                                                .rounded(theme.radii.lg)
-                                                .bg(palette.bg_fill_control)
-                                                .text_color(palette.text_secondary)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .flex_shrink_0()
-                                                .group_hover(card_group.clone(), |s| {
-                                                    s.bg(palette.bg_fill_control_hover)
-                                                        .text_color(palette.text_primary)
-                                                })
-                                                .child(
-                                                    Icon::new(meta.icon).size(px(tile_icon_size)),
-                                                ),
-                                        )
-                                        .child(
-                                            v_flex()
-                                                .min_w_0()
-                                                .gap(px(2.0))
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_color(palette.text_primary)
-                                                        .text_size(title_size)
-                                                        .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                                        .child(t_static(locale, meta.name_key)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .font_family(theme.mono_font_family.clone())
-                                                        .text_color(palette.text_tertiary)
-                                                        .text_size(px(10.0
-                                                            * theme.ui_scale.factor()
-                                                            * theme.font_scale.factor()))
-                                                        .child(format!("/{cat_id}")),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(meta_right_gap))
-                                        .flex_shrink_0()
-                                        .child(
-                                            div()
-                                                .text_color(palette.text_tertiary)
-                                                .text_size(theme.typography.xs)
-                                                .font_features(
-                                                    crate::components::count_badge::tabular_nums(),
-                                                )
-                                                .group_hover(card_group.clone(), |s| {
-                                                    s.text_color(palette.text_secondary)
-                                                })
-                                                .child(count_text),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .text_color(palette.text_tertiary)
-                                                .opacity(0.55)
-                                                .group_hover(card_group.clone(), |s| {
-                                                    s.opacity(1.0).text_color(palette.text_primary)
-                                                })
-                                                .child(
-                                                    Icon::new(YeziIcon::ArrowUpRight)
-                                                        .size(px(14.0)),
-                                                ),
-                                        ),
-                                ),
-                        )
-                        .child(
                             div()
-                                .text_color(palette.text_secondary)
-                                .text_size(theme.typography.sm)
-                                .line_height(relative(1.5))
-                                .line_clamp(2)
-                                .text_ellipsis()
-                                .child(t_static(locale, meta.desc_key)),
+                                .flex_shrink_0()
+                                .text_color(palette.text_tertiary)
+                                .group_hover(card_group, |s| s.text_color(palette.text_primary))
+                                .child(Icon::new(meta.icon).size(theme.space(20.0))),
                         )
                         .child(
-                            h_flex()
-                                .mt_auto()
-                                .pt(px(12.0))
-                                .border_t_1()
-                                .border_color(palette.border_subtle)
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(theme.space(4.0))
                                 .child(
                                     h_flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .flex_1()
                                         .min_w_0()
-                                        .when(!stats.preview(idx).is_empty(), |this| {
-                                            this.child(h_flex().items_center().children(
-                                                previews().enumerate().map(|(i, app)| {
-                                                    let src = app.core.icon.trim();
-                                                    let mut icon = crate::components::AppIcon::new(
-                                                        app.core.name.clone(),
-                                                    )
-                                                    .app_id(app.core.id.clone())
-                                                    .size(px(22.0))
-                                                    .radius(theme.radii.sm);
-                                                    if crate::stores::is_remote_http_url(src) {
-                                                        icon =
-                                                            icon.remote_url_hint(src.to_string());
-                                                    } else if !src.is_empty() {
-                                                        icon = icon.local_path(
-                                                            std::path::PathBuf::from(src),
-                                                        );
-                                                    }
-                                                    div()
-                                                        .when(i > 0, |d| d.ml(px(-6.0)))
-                                                        .rounded(theme.radii.sm)
-                                                        .border_1()
-                                                        .border_color(palette.bg_card)
-                                                        .overflow_hidden()
-                                                        .child(icon)
-                                                }),
-                                            ))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_color(palette.text_tertiary)
-                                                    .text_size(theme.typography.xs)
-                                                    .child(preview_names),
-                                            )
-                                        })
-                                        .when(count == 0, |this| {
-                                            this.child(
-                                                div()
-                                                    .size(px(6.0))
-                                                    .rounded_full()
-                                                    .bg(palette.border_default),
-                                            )
-                                        }),
+                                        .gap(theme.space(8.0))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(name_color)
+                                                .text_size(theme.typography.lg)
+                                                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                                .child(t_static(locale, meta.name_key)),
+                                        )
+                                        .child(CountBadge::new(count).hide_zero(true)),
                                 )
                                 .child(
                                     div()
-                                        .w(px(track_w))
-                                        .h(px(4.0))
-                                        .rounded(theme.radii.pill)
-                                        .bg(palette.border_subtle)
-                                        .overflow_hidden()
-                                        .when(share_pct > 0.0, |this| {
-                                            this.child(
-                                                div()
-                                                    .h_full()
-                                                    .w(relative(share_pct))
-                                                    .rounded(theme.radii.pill)
-                                                    .bg(palette.brand_primary)
-                                                    .opacity(0.7)
-                                                    .group_hover(card_group.clone(), |s| {
-                                                        s.opacity(1.0)
-                                                    }),
-                                            )
-                                        }),
+                                        .text_color(desc_color)
+                                        .text_size(theme.typography.sm)
+                                        .line_height(relative(1.5))
+                                        .line_clamp(2)
+                                        .text_ellipsis()
+                                        .child(t_static(locale, meta.desc_key)),
                                 ),
                         )
+                        .child(if count > 0 {
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(theme.space(8.0))
+                                .children(icons)
+                        } else {
+                            div()
+                                .flex_shrink_0()
+                                .text_color(palette.text_tertiary)
+                                .text_size(theme.typography.sm)
+                                .child(t_static(locale, "categories.no_apps_for_platform"))
+                        })
                         .into_any_element()
                 })
-                .collect();
-
-            let mut cards_iter = card_elements.into_iter();
-            let rows: Vec<Vec<AnyElement>> = bento_row_sizes(stats_len, cols)
-                .into_iter()
-                .map(|n| cards_iter.by_ref().take(n).collect())
                 .collect();
 
             return v_flex()
                 .id("categories-hall-view")
                 .w_full()
-                .child(width_probe)
                 .child(header)
                 .when(platform_empty || stats.visible_count == 0, |this| {
                     this.child(
@@ -389,15 +205,13 @@ impl Render for CategoriesView {
                     )
                 })
                 .child(
-                    v_flex()
+                    h_flex()
                         .w_full()
-                        .mb(px(24.0))
+                        .flex_wrap()
+                        .items_stretch()
                         .gap(px(16.0))
-                        .children(rows.into_iter().map(|row| {
-                            h_flex().w_full().items_stretch().gap(px(16.0)).children(
-                                row.into_iter().map(|el| div().flex_1().min_w_0().child(el)),
-                            )
-                        })),
+                        .mb(px(24.0))
+                        .children(cards),
                 )
                 .into_any_element();
         }

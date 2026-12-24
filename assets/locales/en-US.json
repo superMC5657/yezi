@@ -295,7 +295,6 @@
     "no_apps_device_filter": "No Matching Apps",
     "no_apps_device_filter_desc": "No apps match current platform.",
     "reset_device_filter": "Reset Filter",
-    "apps_available": "{{count}} Available",
     "no_apps_for_platform": "Unavailable for Platform",
     "category_empty_for_platform": "No apps match current platform.",
     "list_loading": "Loading…",
@@ -317,11 +316,11 @@
     "cat_system_name": "System Utilities",
     "cat_system_desc": "Remote desktop, quick launchers, and previewers",
     "cat_reading_name": "Reading",
-    "cat_reading_desc": "EPUB readers, ebook management, and documents",
+    "cat_reading_desc": "EPUB readers, ebook libraries, and documents",
     "cat_ops_name": "DevOps",
     "cat_ops_desc": "GPU terminals, CLI editors, and container engines",
     "cat_games_name": "Games",
-    "cat_games_desc": "Retro emulators, management sims, and sandbox games",
+    "cat_games_desc": "Emulators, management sims, and sandbox games",
     "cat_external_name": "Cross-platform"
   },
   "pending": {

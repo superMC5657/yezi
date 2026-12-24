@@ -1,5 +1,5 @@
 /* components-app-card.css · 应用行与图标框 */
-/* 应用行平铺在页面底色上，只在悬停时填充；带卡面的派生类（广场卡、分类卡、编辑卡）自行声明底色与边框。 */
+/* 应用行平铺在页面底色上，只在悬停时填充；带卡面的派生类（广场卡、编辑卡）自行声明底色与边框。 */
 .app-card {
   background: transparent;
   border: 1px solid transparent;
@@ -21,7 +21,7 @@
 }
 
 /* Skip offscreen contents; never contain active controls or their flyouts. */
-.app-card:not(.launchpad-card):not(.category-bento-card):not(:hover):not(:focus-within) {
+.app-card:not(.launchpad-card):not(:hover):not(:focus-within) {
   content-visibility: auto;
   contain: layout style;
   contain-intrinsic-block-size: auto 36px;

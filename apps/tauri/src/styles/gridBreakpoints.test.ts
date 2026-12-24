@@ -1,4 +1,4 @@
-/** 静态契约测试：精选与分类的卡片网格按同一个内容区容器、同一组宽度断点切换 4 / 2 / 1 列。 */
+/** 静态契约测试：精选（4 / 2 / 1 列）与分类（2 / 1 列）的卡片网格按同一个内容区容器的宽度切换列数。 */
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,10 +16,18 @@ describe('featured / categories grid breakpoints', () => {
     expect(read('layout-content.css')).toMatch(/\.content-area\s*\{[^}]*container:\s*content\s*\/\s*inline-size;/);
   });
 
-  it.each(['components-featured.css', 'components-categories.css'])('%s switches columns on the shared breakpoints', (file) => {
-    const css = read(file);
+  it('featured grid switches to two columns, then one', () => {
+    const css = read('components-featured.css');
     expect(css).toContain(TWO_COLUMNS);
     expect(css).toContain(ONE_COLUMN);
+  });
+
+  it('categories grid is two equal columns that collapse to one below the wide breakpoint', () => {
+    const css = read('components-categories.css');
+    expect(css).toMatch(/\.category-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);/);
+    expect(css.slice(css.indexOf(TWO_COLUMNS))).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\);/);
+    expect(css).toContain(TWO_COLUMNS);
+    expect(css).not.toContain('span ');
   });
 
   it('categories grid switches columns on content width, not viewport width', () => {

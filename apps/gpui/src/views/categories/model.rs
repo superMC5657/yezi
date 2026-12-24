@@ -103,8 +103,7 @@ pub struct CategoryStat {
 }
 
 #[cfg(test)]
-pub fn compute_category_stats(filtered_apps: &[AppSummary]) -> (Vec<CategoryStat>, usize, usize) {
-    let mut max_count = 0usize;
+pub fn compute_category_stats(filtered_apps: &[AppSummary]) -> (Vec<CategoryStat>, usize) {
     let mut total_count = 0usize;
     let entries = CATEGORY_DEFINITIONS
         .iter()
@@ -116,9 +115,6 @@ pub fn compute_category_stats(filtered_apps: &[AppSummary]) -> (Vec<CategoryStat
                 .collect();
             let count = matched.len();
             total_count += count;
-            if count > max_count {
-                max_count = count;
-            }
             matched.sort_by(|a, b| {
                 b.core
                     .stars
@@ -133,21 +129,5 @@ pub fn compute_category_stats(filtered_apps: &[AppSummary]) -> (Vec<CategoryStat
             }
         })
         .collect();
-    (entries, max_count, total_count)
-}
-
-/// 大厅 Bento 行切分：每行 `cols` 张，余数（`n % cols`）放在首行加宽展示，避免末行留空槽。
-/// 4 列 × 10 张 → `[2, 4, 4]`（对应 12 栅格中 6+6 / 3+3+3+3 跨度）。
-pub fn bento_row_sizes(n: usize, cols: usize) -> Vec<usize> {
-    if n == 0 {
-        return Vec::new();
-    }
-    let cols = cols.max(1);
-    let rem = n % cols;
-    let mut rows = Vec::with_capacity(n.div_ceil(cols));
-    if rem > 0 {
-        rows.push(rem);
-    }
-    rows.extend(std::iter::repeat_n(cols, n / cols));
-    rows
+    (entries, total_count)
 }

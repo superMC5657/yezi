@@ -20,10 +20,10 @@ import {
   Terminal,
   Gamepad2,
   ArrowLeft,
-  ArrowUpRight,
 } from 'lucide-react';
 import { AppCard } from '../components/AppCard';
-import { AppIcon } from '../components/AppIcon';
+import { AppIconFrame } from '../components/AppIconFrame';
+import { CountBadge } from '../components/CountBadge';
 import {
   FilterEmptyState,
   EMPTY_IDS,
@@ -60,7 +60,7 @@ function matchCategory(app: AppSummary, category: string): boolean {
   return app.category.toLowerCase() === c || (app.category_name ?? '').toLowerCase() === c;
 }
 
-/** 每分类预览代表作上限 3 款：10 个分类合计 ≤ 30，严格对齐 `ASSEMBLED_ROW_ICON_QUEUE_CAP = 30`。 */
+/** 每个分类展示的代表应用数：10 个分类合计不超过 `ASSEMBLED_ROW_ICON_QUEUE_CAP`（30）。 */
 const PREVIEW_APPS_PER_CATEGORY = 3;
 
 const CATEGORY_DEFINITIONS = [
@@ -136,25 +136,16 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
 
   // 大厅各分类统计与代表作预览：计数仅来源于传入的预过滤 `apps` 属性（绝不二次平台过滤）。
   const categoryStats = useMemo(() => {
-    let maxCount = 0;
     let totalCount = 0;
-    const entries = CATEGORY_DEFINITIONS.map((cat, index) => {
-      const isFeatured = index < 2;
+    const entries = CATEGORY_DEFINITIONS.map((cat) => {
       const matched = apps.filter((a) => matchCategory(a, cat.id));
-      const count = matched.length;
-      totalCount += count;
-      if (count > maxCount) maxCount = count;
+      totalCount += matched.length;
       const previewApps = [...matched]
         .sort((a, b) => (b.stars ?? 0) - (a.stars ?? 0))
         .slice(0, PREVIEW_APPS_PER_CATEGORY);
-      return {
-        cat,
-        isFeatured,
-        count,
-        previewApps,
-      };
+      return { cat, count: matched.length, previewApps };
     });
-    return { entries, maxCount, totalCount };
+    return { entries, totalCount };
   }, [apps]);
 
   // 组装落盘补齐：详情列表或大厅代表作预览图标（≤ 30）入队进盘。
@@ -169,7 +160,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
 
   const currentCategoryMeta = CATEGORY_DEFINITIONS.find((c) => c.id === selectedCategory);
 
-  // 子页标题总数与大厅卡片「N 款可用」同源（均来自平台预过滤 `apps`），首帧即稳定，不随翻页跳变。
+  // 子页标题总数与大厅卡片角标同源（均来自平台预过滤 `apps`），首帧即稳定，不随翻页跳变。
   const selectedCategoryCount = useMemo(
     () =>
       categoryStats.entries.find((e) => e.cat.id === selectedCategory)?.count ?? visibleApps.length,
@@ -229,99 +220,40 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
             />
           )}
 
-          <div className="categories-bento-grid">
-            {categoryStats.entries.map(({ cat, isFeatured, count, previewApps }) => {
-              const sharePercent =
-                categoryStats.maxCount > 0
-                  ? Math.round((count / categoryStats.maxCount) * 100)
-                  : 0;
-              const featuredNames = previewApps
-                .slice(0, isFeatured ? 3 : 2)
-                .map((a) => a.name)
-                .join(' · ');
-
-              return (
-                <div
-                  key={cat.id}
-                  className={`app-card category-bento-card${isFeatured ? ' is-featured' : ''}${count === 0 ? ' is-empty' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setSelectedCategory(cat.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setSelectedCategory(cat.id);
-                    }
-                  }}
-                >
-                  <div className="category-card-top">
-                    <div className="category-card-identity">
-                      <div className="category-icon-tile">
-                        <cat.Icon size={isFeatured ? 20 : 18} strokeWidth={1.5} />
-                      </div>
-                      <div className="category-title-wrap">
-                        <div className="category-card-title">{t(cat.nameKey)}</div>
-                        <span className="category-card-code" aria-hidden="true">
-                          /{cat.id}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="category-card-meta-right">
-                      <span className="category-card-count">
-                        {count > 0
-                          ? t('categories.apps_available', { count })
-                          : t('categories.no_apps_for_platform')}
-                      </span>
-                      <ArrowUpRight
-                        size={14}
-                        strokeWidth={1.5}
-                        className="category-arrow-icon"
-                        aria-hidden="true"
+          <div className="category-grid">
+            {categoryStats.entries.map(({ cat, count, previewApps }) => (
+              <button
+                key={cat.id}
+                type="button"
+                className={count === 0 ? 'category-card is-empty' : 'category-card'}
+                onClick={() => setSelectedCategory(cat.id)}
+              >
+                <cat.Icon size={20} strokeWidth={1.5} className="category-card-glyph" aria-hidden="true" />
+                <span className="category-card-text">
+                  <span className="category-card-title">
+                    <span className="category-card-name">{t(cat.nameKey)}</span>
+                    <CountBadge value={count} hideZero />
+                  </span>
+                  <span className="category-card-desc">{t(cat.descKey)}</span>
+                </span>
+                {previewApps.length > 0 ? (
+                  <span className="category-card-apps" aria-hidden="true">
+                    {previewApps.map((app) => (
+                      <AppIconFrame
+                        key={app.id}
+                        icon={app.icon}
+                        name={app.name}
+                        appId={app.id}
+                        size="lg"
+                        loading="lazy"
                       />
-                    </div>
-                  </div>
-
-                  <p className="category-card-desc">{t(cat.descKey)}</p>
-
-                  <div className="category-card-footer" aria-hidden="true">
-                    <div className="category-app-dock">
-                      {previewApps.length > 0 ? (
-                        <>
-                          <div className="category-dock-avatars">
-                            {previewApps.map((app) => (
-                              <div key={app.id} className="category-dock-item">
-                                <AppIcon
-                                  icon={app.icon}
-                                  name={app.name}
-                                  appId={app.id}
-                                  loading="lazy"
-                                  className="category-dock-item-icon"
-                                />
-                              </div>
-                            ))}
-                          </div>
-                          {featuredNames && (
-                            <span className="category-dock-names">{featuredNames}</span>
-                          )}
-                        </>
-                      ) : (
-                        <span className="category-dock-empty-dot" />
-                      )}
-                    </div>
-                    <div className="category-density-meter">
-                      <div className="category-density-track">
-                        <div
-                          className="category-density-fill"
-                          style={{
-                            inlineSize: `${count > 0 ? Math.max(14, sharePercent) : 0}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+                    ))}
+                  </span>
+                ) : (
+                  <span className="category-card-none">{t('categories.no_apps_for_platform')}</span>
+                )}
+              </button>
+            ))}
           </div>
         </>
       ) : (

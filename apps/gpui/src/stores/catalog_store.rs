@@ -111,7 +111,6 @@ struct RecentViewsMaskWire {
 pub(crate) struct CategoryStats {
     positions: Vec<Vec<usize>>,
     previews: OnceCell<Vec<Vec<usize>>>,
-    pub(crate) max_count: usize,
     pub(crate) total_count: usize,
     pub(crate) visible_count: usize,
 }
@@ -478,7 +477,6 @@ impl CatalogStore {
             }
         }
         let value = Rc::new(CategoryStats {
-            max_count: positions.iter().map(Vec::len).max().unwrap_or(0),
             total_count: positions.iter().map(Vec::len).sum(),
             visible_count,
             positions,

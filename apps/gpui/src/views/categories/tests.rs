@@ -7,15 +7,6 @@ use gpui_component::Root;
 use yezi_core::github::models::CatalogItem;
 use yezi_core::runtime::BootstrapOptions;
 
-#[test]
-fn bento_rows_fill_twelve_column_grid_without_empty_slots() {
-    assert_eq!(bento_row_sizes(10, 4), vec![2, 4, 4]);
-    assert_eq!(bento_row_sizes(10, 2), vec![2, 2, 2, 2, 2]);
-    assert_eq!(bento_row_sizes(10, 1), vec![1; 10]);
-    assert_eq!(bento_row_sizes(8, 4), vec![4, 4]);
-    assert!(bento_row_sizes(0, 4).is_empty());
-}
-
 #[gpui::test]
 fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
     cx: &mut TestAppContext,
@@ -117,6 +108,32 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
         window.refresh();
         window.draw(cx).clear(cx);
     });
+
+    // 大厅：宽窗口双栏等大，窄窗口单列，卡片都不会越出内容区。
+    let card = |vcx: &mut VisualTestContext, id: &str| {
+        let selector: &'static str = format!("category-card-{id}").leak();
+        vcx.debug_bounds(selector).unwrap()
+    };
+    let first = card(&mut vcx, "dev");
+    for (row, pair) in CATEGORY_KEYS.chunks(2).enumerate() {
+        let (left, right) = (card(&mut vcx, pair[0]), card(&mut vcx, pair[1]));
+        assert_eq!(left.left(), first.left(), "row {row}");
+        assert_eq!(left.top(), right.top(), "row {row}");
+        assert_eq!(left.size, first.size, "row {row}");
+        assert_eq!(right.size, first.size, "row {row}");
+        assert_eq!(right.right(), px(1000.0), "row {row}");
+    }
+    vcx.simulate_resize(size(px(700.0), px(1400.0)));
+    vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    for pair in CATEGORY_KEYS.windows(2) {
+        let (above, below) = (card(&mut vcx, pair[0]), card(&mut vcx, pair[1]));
+        assert!(above.bottom() < below.top());
+        assert_eq!((below.left(), below.right()), (px(0.0), px(700.0)));
+    }
+    vcx.simulate_resize(size(px(1000.0), px(720.0)));
 
     // Hall state reports None -> full catalog counts
     let all_summaries = core.state.catalog.merged_summaries();
