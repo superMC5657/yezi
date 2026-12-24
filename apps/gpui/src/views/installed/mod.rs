@@ -1316,6 +1316,70 @@ mod tests {
     }
 
     #[gpui::test]
+    fn self_managed_rows_say_so_and_offer_no_update_or_uninstall(cx: &mut TestAppContext) {
+        let handle = crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.navigate(ViewType::Installed, cx);
+                let mut linked = sample_installed("acme/linked", "linked");
+                linked.version_source = VersionSource::Auto;
+                linked.install_scope = Some(yezi_core::models::InstallScope::SelfManaged);
+                let mut plain = sample_installed("acme/plain", "plain");
+                plain.version_source = VersionSource::Auto;
+                s.library.set_installed_apps(vec![linked, plain]);
+                cx.notify();
+            });
+            let view = cx.new(|cx| InstalledView::new(store, window, cx));
+            ((), Root::new(view, window, cx))
+        })
+        .1;
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1100.), px(800.)));
+        let draw = |vcx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("row-self-managed-acme/linked").is_some());
+        assert!(vcx.debug_bounds("installed-method-acme/linked").is_none());
+        assert!(vcx.debug_bounds("row-self-managed-acme/plain").is_none());
+        assert!(vcx.debug_bounds("installed-method-acme/plain").is_some());
+
+        // Details, copy path, hide, stop managing; an ordinary row adds tools, lock and uninstall.
+        for (row, actions) in [("installed-acme/linked", 4), ("installed-acme/plain", 7)] {
+            let bounds = vcx.debug_bounds(row).unwrap();
+            let more = gpui::point(bounds.right() - px(20.), bounds.center().y);
+            vcx.simulate_click(more, gpui::Modifiers::none());
+            draw(&mut vcx);
+            let shown = [
+                "flyout-item-0",
+                "flyout-item-1",
+                "flyout-item-2",
+                "flyout-item-3",
+                "flyout-item-4",
+                "flyout-item-5",
+                "flyout-item-6",
+                "flyout-item-7",
+                "flyout-item-8",
+                "flyout-item-9",
+            ]
+            .into_iter()
+            .filter(|item| vcx.debug_bounds(item).is_some())
+            .count();
+            assert_eq!(shown, actions, "{row}");
+            vcx.simulate_keystrokes("escape");
+            draw(&mut vcx);
+        }
+    }
+
+    #[gpui::test]
     fn hidden_apps_only_show_in_their_tab_and_locked_rows_carry_a_mark(cx: &mut TestAppContext) {
         let (view, handle) =
             crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {

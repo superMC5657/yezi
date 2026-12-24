@@ -653,6 +653,7 @@ fn real_catalog_node_pm_and_portable_dir_high_confidence_recall() {
             repository_url: None,
             package_name: None,
             cli_command: None,
+            link_target: None,
         },
     ];
 
@@ -702,6 +703,7 @@ fn real_catalog_dual_install_collapses_into_primary_with_alternative_source() {
             repository_url: None,
             package_name: None,
             cli_command: None,
+            link_target: None,
         },
         eval_node_raw(
             "opencode-ai",

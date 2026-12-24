@@ -141,6 +141,18 @@ describe('AppImportModal', () => {
     expect(rowOf('OBS Studio').textContent).not.toContain(obsDetected);
   });
 
+  it('tells before importing that a linked program updates itself', async () => {
+    await renderModal([
+      match('openai/codex', 'Codex', 'codex', 1, 'high', ['executable'], {
+        source_kind: 'shared_dir',
+        link_target: 'C:\\Users\\me\\.codex\\releases\\0.180.0\\codex.exe',
+      }),
+      RESULTS[1],
+    ]);
+    expect(rowOf('Codex').textContent).toContain('自行更新');
+    expect(rowOf('OBS Studio').textContent).not.toContain('自行更新');
+  });
+
   it('renders known match reasons, caps them, and warns on low confidence', async () => {
     await renderModal();
     const vscodeReasons = [...rowOf('VS Code').querySelectorAll('[data-reason]')].map(

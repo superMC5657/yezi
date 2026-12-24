@@ -28,7 +28,7 @@ YeZi 支持两类生命周期来源迥异的应用：一类是用户在 YeZi 内
 
 ### 2. 安装归属域模型（`InstallScope`）与 SQLite Schema v10
 
-在 `InstalledApp` 模型与 SQLite `installed_apps` 表引入 `install_scope` 字段（Schema 升至 `v10`，旧库迁移保留空值，运行期由 `infer_legacy_scope` 无损推断兼容），显式区分五类所有权边界：
+在 `InstalledApp` 模型与 SQLite `installed_apps` 表引入 `install_scope` 字段（Schema 升至 `v10`，旧库迁移保留空值，运行期由 `infer_legacy_scope` 无损推断兼容），显式区分六类所有权边界：
 
 | `InstallScope` 值 | 所有权含义 | 更新落点 | 卸载行为 |
 | --- | --- | --- | --- |
@@ -37,6 +37,7 @@ YeZi 支持两类生命周期来源迥异的应用：一类是用户在 YeZi 内
 | `system_installer` | 系统级安装包（MSI / Setup EXE / MSIX / PKG / DEB / RPM） | 通过系统安装器原位升级，成功后核验路径与版本变化 | 调起官方卸载程序或系统卸载命令 |
 | `macos_app` | YeZi 落盘管理的 `/Applications` 或 `~/Applications` `.app` 包 | 同父目录 `.app` 备份回滚替换 | 移除 `.app` 束，保留用户偏好数据 |
 | `node_pm` | 由 npm / pnpm / yarn / bun 全局托管的 CLI 包 | 零 GitHub 下载，直接委托原包管理器原地升级 | 委托原包管理器执行卸载 |
+| `self_managed` | 共享目录里的链接，本体由它自己的更新程序换版本（见 ADR-0033） | 不检查也不更新，只读取版本 | 拒绝卸载，只能取消管理 |
 
 ### 3. Windows `.exe` 双阶段分类与 PE 静态嗅探
 

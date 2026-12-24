@@ -29,6 +29,7 @@ import {
   DownloadTaskItem,
   InstalledApp,
   isInstalledVersionEditable,
+  isSelfManaged,
   UpdateCheckProgressPayload,
   UpdateItem,
   UpdateRule,
@@ -786,7 +787,8 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                 : undefined;
             const iconInfo = resolveAppIconInfo(app.app_id, catalogById, app.icon);
             const appDisplayName = resolveInstalledAppName(app, catalogById);
-            const methodLabel = formatInstallMethodLabel(app.install_method);
+            const selfManaged = isSelfManaged(app);
+            const methodLabel = selfManaged ? '' : formatInstallMethodLabel(app.install_method);
             const isProbing = probingIds.has(app.app_id);
             const isEditingVersion = editingVersionId === app.app_id;
             const canEditVersion = Boolean(onSetVersion) && isInstalledVersionEditable(app);
@@ -879,6 +881,11 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                           </span>
                         ) : (
                           currentVersionNode
+                        )}
+                        {selfManaged && (
+                          <span className="manage-extra-text" title={t('installed.self_managed_tooltip')}>
+                            {t('installed.self_managed')}
+                          </span>
                         )}
                         <span className={`manage-row-extra ${isCopied ? 'is-visible' : ''}`.trim()}>
                           {methodLabel && <span className="manage-extra-text">{methodLabel}</span>}

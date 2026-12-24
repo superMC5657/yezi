@@ -561,6 +561,8 @@
     "filter_empty_desc": "本机已安装的应用都不在所选设备平台内，可重置筛选查看全部。",
     "reset_device_filter": "重置筛选",
     "version_unknown": "版本未知",
+    "self_managed": "自行更新",
+    "self_managed_tooltip": "由它自己更新，YeZi 只读取版本",
     "update_available": "有更新",
     "copy_path_tooltip": "点击复制安装路径",
     "copy_path_menu": "复制安装路径",

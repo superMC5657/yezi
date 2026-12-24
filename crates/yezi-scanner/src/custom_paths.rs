@@ -72,6 +72,11 @@ fn is_non_exec_library_or_doc(path: &Path) -> bool {
         .is_some_and(|e| IGNORED_EXTS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// 独立运行的程序文件：不含脚本与 AppImage。
+pub(crate) fn is_program_file(path: &Path) -> bool {
+    is_direct_cli_candidate(path) && !is_windows_cli_shim(path)
+}
+
 fn is_direct_cli_candidate(path: &Path) -> bool {
     if !path.is_file() || AppScanner::is_installer_or_cache_path(path) {
         return false;
@@ -375,17 +380,21 @@ fn appimage_candidate(path: &Path, source_kind: SourceKind) -> ScannedRawApp {
     }
 }
 
+fn is_usable_shared_dir(dir: &Path) -> bool {
+    let raw = dir.to_string_lossy();
+    !yezi_model::path_utils::is_windows_network_path(&raw)
+        && !crate::scan_dirs::is_drive_or_root_path(&raw)
+        && !crate::scan_dirs::is_protected_system_scan_dir(&raw)
+        && dir.is_absolute()
+        && crate::scan_io::plain_dir(dir)
+        && !AppScanner::is_cache_or_temp_directory(dir)
+}
+
 /// 扫描 `shared_dir`：与其他程序共用的目录，每个程序文件各自是一个应用。
 /// 不进入子目录，也不收 `.cmd` / `.ps1`：它们只是启动装在别处的程序。
+/// 链接由 [`scan_shared_links`] 单独识别。
 pub fn scan_shared_dir(dir: &Path) -> Vec<ScannedRawApp> {
-    let raw = dir.to_string_lossy();
-    if yezi_model::path_utils::is_windows_network_path(&raw)
-        || crate::scan_dirs::is_drive_or_root_path(&raw)
-        || crate::scan_dirs::is_protected_system_scan_dir(&raw)
-        || !dir.is_absolute()
-        || !crate::scan_io::plain_dir(dir)
-        || AppScanner::is_cache_or_temp_directory(dir)
-    {
+    if !is_usable_shared_dir(dir) {
         return Vec::new();
     }
     let (appimages, programs): (Vec<_>, Vec<_>) = sorted_dir_entries(dir)
@@ -394,7 +403,7 @@ pub fn scan_shared_dir(dir: &Path) -> Vec<ScannedRawApp> {
         .partition(|path| has_extension_ci(path, "appimage"));
     let programs: Vec<_> = programs
         .into_iter()
-        .filter(|path| is_direct_cli_candidate(path) && !is_windows_cli_shim(path))
+        .filter(|path| is_program_file(path))
         .collect();
     let mut out = emit_bare_cli_candidates(&programs, SourceKind::SharedDir);
     out.extend(
@@ -403,6 +412,47 @@ pub fn scan_shared_dir(dir: &Path) -> Vec<ScannedRawApp> {
             .map(|path| appimage_candidate(path, SourceKind::SharedDir)),
     );
     out
+}
+
+/// 直接放在 `shared_dir` 里的程序链接。安装路径是链接本身：本体的路径随自更新改变。
+/// 多个链接指向同一程序时只取名字最短的那个（`uv` 而不是 `uvx`）。
+pub fn scan_shared_links(dir: &Path) -> Vec<ScannedRawApp> {
+    if !is_usable_shared_dir(dir) {
+        return Vec::new();
+    }
+    let Ok(entries) = crate::scan_io::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut links: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| crate::linked::is_link(path))
+        .collect();
+    links.sort_by_key(|path| (path.as_os_str().len(), path.clone()));
+    let mut seen = HashSet::new();
+    links
+        .into_iter()
+        .filter_map(|link| {
+            let program = crate::linked::resolve(&link)?;
+            let target = program.target.to_string_lossy().into_owned();
+            let name = link.file_stem()?.to_string_lossy().trim().to_string();
+            if name.is_empty() || !seen.insert(super::version::normalize_path(&target)) {
+                return None;
+            }
+            let path = link.to_string_lossy().into_owned();
+            Some(ScannedRawApp {
+                display_name: name.clone(),
+                display_version: program.version,
+                install_location: Some(path.clone()),
+                display_icon: Some(path),
+                installed_at: AppScanner::detect_path_installed_at(&target),
+                source_kind: Some(SourceKind::SharedDir),
+                cli_command: Some(name),
+                link_target: Some(target),
+                ..Default::default()
+            })
+        })
+        .collect()
 }
 
 fn emit_bare_cli_candidates(

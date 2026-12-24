@@ -26,6 +26,8 @@ pub mod updates_rules;
 pub(crate) mod window_writes;
 
 #[cfg(test)]
+mod self_managed_tests;
+#[cfg(test)]
 mod tests;
 
 pub use catalog_custom::*;

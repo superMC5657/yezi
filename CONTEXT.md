@@ -21,7 +21,7 @@
 | **托管源提供者** | `ForgeProvider` | 统一源代码托管抽象层，原生支持 GitHub、Codeberg、Gitea、GitLab 等开源代码源。详见 ADR-0006。 | 仓库源、平台接口 |
 | **校验清单** | `Checksum Manifest` | Release 附带的 `checksums.txt` / `SHA256SUMS`，记录官方预期 SHA-256 哈希值。 | 哈希表、签名文件 |
 | **加速镜像节点** | `MirrorNode` | 代理文件下载的反代节点（如 `gh-proxy.com`），支持设置页切换、测速与透明重写安装包下载 URL；镜像节点自身直连，不消耗系统代理流量。 | 代理源、加速线路、CDN |
-| **已安装应用** | `InstalledApp` | 由 YeZi 管理且持久化存储在本地 SQLite 中的应用实体，包含本地路径、安装作用域（`InstallScope`：`yezi_portable` / `external_inplace` / `system_installer` / `macos_app` / `node_pm`）与卸载入口。外部纳管默认不能删除，授权例外仅限逐文件核实的独立程序。详见 ADR-0035、ADR-0039。 | 本地应用、已装软件 |
+| **已安装应用** | `InstalledApp` | 由 YeZi 管理且持久化存储在本地 SQLite 中的应用实体，包含本地路径、安装作用域（`InstallScope`：`yezi_portable` / `external_inplace` / `system_installer` / `macos_app` / `node_pm` / `self_managed`）与卸载入口。外部纳管默认不能删除，授权例外仅限逐文件核实的独立程序。详见 ADR-0035、ADR-0039。 | 本地应用、已装软件 |
 | **我的应用** | `My Apps` (`installed`) | 侧栏管理组（`assets`）的一级视图，合并展示已安装应用与可用更新（含全部 / 更新 / 锁定筛选签，受全局平台筛选与页内搜索框作用）；深链 `yezi://view/updates` 定位至此视图的「更新」筛选签。详见 ADR-0022。 | 已安装页、更新中心、更新页 |
 | **条件请求缓存** | `ETag Cache` | HTTP GET 可通过 `If-None-Match` 校验 SQLite 中的旧正文。收到 304 时复用原文。GitHub 对正确授权的 REST 304 免扣主配额。匿名请求仍需预留配额。GraphQL 只复用业务缓存。 | 本地缓存、HTTP缓存 |
 | **清单同步** | `Manifest Catalog Sync` | 客户端从独立开源收录仓库增量拉取精选元数据的机制，跟随系统代理；官方默认源首跳失败时经加速镜像节点重试并严格校验，详见 ADR-0007、ADR-0009 与 ADR-0025。 | 清单下载、列表更新 |

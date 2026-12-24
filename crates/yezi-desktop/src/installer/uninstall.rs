@@ -577,6 +577,9 @@ pub(super) async fn uninstall_app_by_scope(
         if super::appx_receipt::is_installed(&app) {
             return Err(APP_PACKAGE.into());
         }
+        if app.is_self_managed() {
+            return Err(super::SELF_MANAGED_UNINSTALL.into());
+        }
         let instance = db.installation(app_id)?;
         (app, instance, db.get_setting("portable_dir")?)
     };
@@ -774,6 +777,9 @@ pub(super) async fn uninstall_app_by_scope(
             InstallScope::NodePm => {
                 super::node_pm::uninstall_managed(&app).await?;
                 return Ok(true);
+            }
+            InstallScope::SelfManaged => {
+                return Err(super::SELF_MANAGED_UNINSTALL.into());
             }
             InstallScope::YeziPortable => {
                 let files = directory.ok_or("没有独占安装凭据，请手动移除或选择「从列表移除」")?;

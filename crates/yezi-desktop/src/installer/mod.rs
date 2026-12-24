@@ -67,6 +67,11 @@ pub use uninstall::parse_uninstaller_command;
 pub type UninstallerSource = fn(&str, &str, &str, Option<&str>) -> Option<String>;
 pub use yezi_model::models::DownloadTask;
 
+const SELF_MANAGED_INSTALL: &str =
+    "此程序由它自己更新。要改由 YeZi 安装，请先在「我的应用」中取消管理";
+const SELF_MANAGED_UNINSTALL: &str =
+    "此程序不由 YeZi 安装，请按它自己的方式卸载；只想从列表移除时，请选择「取消管理」";
+
 /// 安装/下载/卸载/版本探测引擎所需的宿主状态契约（由 `yezi-core::AppState` 实现，测试可用内存桩实现）。
 pub trait InstallerHost: Sync {
     #[cfg(test)]

@@ -19,7 +19,7 @@ import {
   Trash2,
   Unlock,
 } from 'lucide-react';
-import { isInstalledVersionEditable, type InstalledApp, type UpdateItem } from '../../types';
+import { isInstalledVersionEditable, isSelfManaged, type InstalledApp, type UpdateItem } from '../../types';
 import { ToolOptions } from '../../components/ToolOptions';
 import { FlyoutMenu } from '../../components/FlyoutMenu';
 import { ManageMenuItem } from '../manage/ManageMenuItem';
@@ -161,7 +161,10 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
   // 仅无静态版本源且不由包管理器托管的应用，开放手动设置/修改与探测（含重探）入口。
   const canEditVersion = Boolean(onEditVersion) && versionEditable;
   const canProbeVersion = Boolean(onTriggerProbeVersion) && versionEditable;
-  const hasRuleItems = Boolean(onToggleRuleFrozen) || Boolean(onToggleRuleHidden) || Boolean(u?.onSkip);
+  // 由它自己更新的程序不提供工具选项、锁定版本与卸载：这些都要改动或接管程序本体。
+  const selfManaged = isSelfManaged(app);
+  const canToggleFrozen = Boolean(onToggleRuleFrozen) && (isFrozen || !selfManaged);
+  const hasRuleItems = canToggleFrozen || Boolean(onToggleRuleHidden) || Boolean(u?.onSkip);
 
   return (
     <div className="installed-actions-group">
@@ -227,16 +230,18 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
             />
           )}
 
-          <ManageMenuItem
-            icon={<Terminal size={13} strokeWidth={1.5} />}
-            label={t('uninstall_review.tools')}
-            disabled={busy}
-            onClick={() => {
-              menuTrigger.current?.focus();
-              onCloseMenu();
-              setTools(true);
-            }}
-          />
+          {!selfManaged && (
+            <ManageMenuItem
+              icon={<Terminal size={13} strokeWidth={1.5} />}
+              label={t('uninstall_review.tools')}
+              disabled={busy}
+              onClick={() => {
+                menuTrigger.current?.focus();
+                onCloseMenu();
+                setTools(true);
+              }}
+            />
+          )}
 
           {onOpenDetail && (
             <ManageMenuItem
@@ -306,7 +311,7 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
             />
           )}
 
-          {onToggleRuleFrozen && (
+          {onToggleRuleFrozen && canToggleFrozen && (
             <ManageMenuItem
               icon={isFrozen ? <Unlock size={13} strokeWidth={1.5} /> : <Lock size={13} strokeWidth={1.5} />}
               label={isFrozen ? t('installed.unlock_version') : t('installed.lock_version')}
@@ -332,18 +337,20 @@ export const InstalledItemActions: React.FC<InstalledItemActionsProps> = ({
 
           <div className="flyout-divider" />
 
-          <ManageMenuItem
-            icon={<Trash2 size={13} strokeWidth={1.5} />}
-            label={t('installed.uninstall')}
-            disabled={busy}
-            danger
-            title={t('installed.uninstall_tooltip')}
-            onClick={() => {
-              onCloseMenu();
-              menuTrigger.current?.focus();
-              onTriggerUninstall(app.app_id);
-            }}
-          />
+          {!selfManaged && (
+            <ManageMenuItem
+              icon={<Trash2 size={13} strokeWidth={1.5} />}
+              label={t('installed.uninstall')}
+              disabled={busy}
+              danger
+              title={t('installed.uninstall_tooltip')}
+              onClick={() => {
+                onCloseMenu();
+                menuTrigger.current?.focus();
+                onTriggerUninstall(app.app_id);
+              }}
+            />
+          )}
 
           <ManageMenuItem
             icon={<MinusCircle size={13} strokeWidth={1.5} />}

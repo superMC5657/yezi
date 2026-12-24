@@ -561,6 +561,8 @@
     "filter_empty_desc": "None of your installed apps match the selected device platforms. Reset the filter to see them all.",
     "reset_device_filter": "Reset Filter",
     "version_unknown": "Unknown version",
+    "self_managed": "Updates itself",
+    "self_managed_tooltip": "Updates itself; YeZi only reads its version",
     "update_available": "Update available",
     "copy_path_tooltip": "Click to copy install path",
     "copy_path_menu": "Copy Install Path",

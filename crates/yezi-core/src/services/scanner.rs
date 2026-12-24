@@ -309,6 +309,28 @@ fn prepare_import_records(
     Ok(records)
 }
 
+/// 共享目录里的链接改记为由它自己更新的程序：安装路径保留链接，版本取自本体。
+/// 是否为链接由这里看磁盘判定，不采信导入请求。
+fn mark_self_managed(records: &mut [InstalledApp], shared_dir: &std::path::Path) {
+    for app in records {
+        let link = std::path::Path::new(crate::scanner::version::unquote_path(&app.install_path));
+        if app.install_method != "system_import" || link.parent() != Some(shared_dir) {
+            continue;
+        }
+        let Some(program) = crate::scanner::linked::resolve(link) else {
+            continue;
+        };
+        if !program.version.is_empty() {
+            app.version = program.version;
+            app.version_source = crate::models::VersionSource::Auto;
+        }
+        app.install_method = InstallScope::SelfManaged.as_str().to_string();
+        app.install_scope = Some(InstallScope::SelfManaged);
+        app.asset_sha256 = String::new();
+        app.uninstall_command = None;
+    }
+}
+
 /// 在单一 `IMMEDIATE` 事务内原子提交全部导入记录。
 #[cfg(test)]
 fn commit_imported_apps(
@@ -445,6 +467,8 @@ pub(crate) async fn import_matched_apps_impl(
         };
         let before = acquire()?.revision()?;
         let portable_dir = configured_portable_dir(&state);
+        let shared_dir =
+            crate::installer::paths::shared_dir(configured_dir(&state, "shared_dir").as_deref());
         #[cfg(target_os = "linux")]
         let selections = apps
             .iter()
@@ -469,6 +493,7 @@ pub(crate) async fn import_matched_apps_impl(
             },
             crate::scanner::AppScanner::resolve_app_installed_at,
         )?;
+        mark_self_managed(&mut records, &shared_dir);
 
         let guard = acquire()?;
         let stale = "准备导入时安装状态已变更，请重新扫描";

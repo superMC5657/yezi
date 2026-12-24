@@ -31,6 +31,11 @@
   - 不进入子目录：其中的内容属于别的应用，Linux 的默认便携目录就在 `~/.local/bin` 下。
   - 不收 `.cmd` / `.ps1`：它们只是启动装在别处的程序，按程序更新会覆盖掉启动脚本。
   - 相对路径、网络路径、磁盘根目录与系统关键目录不扫描。
+  - 直接放在这里的链接在所有来源之后单独识别（`scanner::linked`），例如 Codex CLI 的 `codex.exe`。
+    - 只有最终指向本机程序的链接才算。已失效的、指向网络位置、系统目录或包管理器目录（Scoop、Homebrew、Chocolatey、Nix、Snap、`node_modules`）的跳过。
+    - 本体已由其他来源识别时不重复列出；多个链接指向同一本体时只取名字最短的。
+    - 安装路径记链接本身：本体的路径常含版本号，自更新后就不存在了。
+    - 本体没有版本资源时，版本取路径里离程序最近的版本号，如 `releases/0.180.0-x86_64-pc-windows-msvc`。
   - 更新时，共享目录里的程序始终按单个文件对待，不论目录叫什么，也不论里面还有什么。压缩包的其他内容不会解到这里。
 - **自定义扫描路径（`SourceKind::CustomDir`）**：每个目录按以下顺序判定摆放形态，总深度不超过 2 层：
   1. **形态 4 — Node 全局目录**：目录本身名为 `node_modules` 或直接包含 `node_modules/`，按包管理器布局标记（`.pnpm` / 锁文件）、路径特征与 bin 目录中仅出现的某一包管理器 shim 推断所属包管理器，走全局包解析。
@@ -38,7 +43,7 @@
   3. **形态 1 — 多应用父目录**：逐个探测一级子目录（`*.app`、`package.json`、Linux `.desktop`、主程序）与平铺的 AppImage。
   4. **形态 3 — 裸 CLI 目录**：平铺多个可执行文件或含 `.cmd` / `.ps1` shim 时，每个文件生成独立候选；与形态 1 同处一个父目录时两者结果一并保留。
   
-  **扫描、导入与刷新阶段严禁对任何可执行文件执行 `--version` 或其他探测子进程**，版本只取 PE VERSIONINFO、`Info.plist`、`.desktop`、`package.json` 或文件名；读不到时记为版本未知，唯一的例外是 §4 的用户手动探测版本。
+  **扫描、导入与刷新阶段严禁对任何可执行文件执行 `--version` 或其他探测子进程**，版本只取 PE VERSIONINFO、`Info.plist`、`.desktop`、`package.json`、文件名或链接本体的路径；读不到时记为版本未知，唯一的例外是 §4 的用户手动探测版本。
 - **零子进程 Node 全局包发现（`SourceKind::Npm` / `Pnpm` / `Yarn` / `Bun`）**：不调用任何包管理器 CLI，只读取环境变量（`npm_config_prefix` / `NPM_CONFIG_PREFIX`、`NVM_HOME` / `NVM_SYMLINK`、`FNM_MULTISHELL_PATH`、`VOLTA_HOME`、`NODIST_PREFIX`、`PNPM_HOME`、`XDG_DATA_HOME`、`YARN_GLOBAL_FOLDER`、`BUN_INSTALL`）、npmrc（只取 `prefix=`，凭据键从不读取）、pnpm rc（只取 `global-dir=` / `pnpm-home=`）、`PATH` 中包管理器所在目录及各平台默认路径；枚举全局 `node_modules` 顶层 `<pkg>` 与 `@scope/<pkg>` 的 `package.json`（不递归包内 `node_modules`，跳过包管理器自身），提取名称、版本、作者、归一化仓库坐标与首选 `bin` 命令。`homepage` 只在指向 GitHub / GitLab / Codeberg 时才作为仓库坐标。
 
 ### 3. 高置信信号与多源归并（ADR-0028 扩展）
@@ -49,6 +54,10 @@
 ### 4. 纳管落库与生命周期
 
 - **落库**：Node 全局包记为 `install_method = "npm" | "pnpm" | "yarn" | "bun"`、`install_path` 为包目录、`asset_name` 为校验后的包名、`uninstall_command` 为可复制的包管理器卸载命令。`portable_zip` 只在路径确实位于 YeZi 自有便携隔离目录内时保留，否则降为 `system_import`。
+- **由它自己更新的程序**：共享目录里的链接记为 `install_method` 与 `install_scope` 均为 `self_managed`，由 Core 在导入时看磁盘判定，不采信导入请求。
+  - 每次刷新重新解析链接并同步版本；链接失效时隐藏该行，不按名字另找程序。
+  - 不参与更新检查，也不显示已缓存的更新。安装、更新与卸载请求一律拒绝，因为写入会改到程序本体，并让它自己的更新程序失效。
+  - 用户只能启动它、隐藏它或取消管理。取消管理只删记录，链接与本体都不动。
 - **版本比较**：剥离 `<字母前缀>-v<semver>` 形态的组件 tag 前缀（如 `rust-v0.167.0` → `0.167.0`），复合非 SemVer tag（如 `v26.02-v1.5.7-R2`）保持原有判定。
 - **更新检查**：`check_for_updates` 对 Node 全局包优先查询公开 npm registry（读取 npmrc 时仅取无 userinfo 的 `http(s)` `registry=`；scoped 包 `/latest` 返回 404/405 时改读 packument `dist-tags.latest`），失败记一行 `[updater] npm registry fallback` 并回退 GitHub Release。
 - **升级与卸载**：包名通过 `validate_npm_package_name` 后，由包目录推导其全局安装位置并绑定到同一份安装（npm `--prefix`、pnpm `--global-dir` / `--global-bin-dir`、yarn `--global-folder`、bun `BUN_INSTALL`），以参数数组调用包管理器（Windows `CREATE_NO_WINDOW`、120s 超时、持续读取输出）。无法识别的布局与 Volta 托管的包拒绝自动执行并给出可复制命令。升级后以包目录内 `package.json` 的真实版本回写记录；卸载后确认包目录已移除才删除纳管记录。两者与资产安装同口径记录 `installer` 起止日志。原有针对 GitHub 二进制资产的 SHA-256 校验边界（ADR-0004）不受影响。

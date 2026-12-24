@@ -171,6 +171,38 @@ describe('InstalledView redesigned workbench', () => {
     expect(screen.getByText('Neovim')).toBeTruthy();
   });
 
+  it('marks self-managed apps and leaves out tools, lock and uninstall', () => {
+    render(
+      <InstalledView
+        installedApps={[
+          { ...INSTALLED_LIST[0], install_method: 'self_managed', install_scope: 'self_managed' },
+          INSTALLED_LIST[2],
+        ]}
+        updateRules={[]}
+        onLaunch={() => {}}
+        onPreviewUninstall={() => {}}
+        onOpenDetail={() => {}}
+        onToggleRuleFrozen={async () => {}}
+        onToggleRuleHidden={async () => {}}
+        onUnmanage={async () => {}}
+      />,
+    );
+    const menuOf = (index: number) => {
+      const trigger = screen.getAllByRole('button', { name: '更多操作' })[index];
+      fireEvent.click(trigger);
+      const labels = [...document.querySelectorAll('.manage-row.is-menu-open .flyout-item')].map((el) => el.textContent);
+      fireEvent.click(trigger);
+      return labels;
+    };
+    const mark = screen.getAllByText('自行更新');
+    expect(mark).toHaveLength(1);
+    // 状态一直可见，不藏在悬停才出现的区域里
+    expect(mark[0].closest('.manage-row-extra')).toBeNull();
+    expect(screen.queryByText('self_managed')).toBeNull();
+    expect(menuOf(0)).toEqual(['查看应用详情', '复制安装路径', '隐藏应用', '取消管理']);
+    expect(menuOf(1)).toEqual(['终端与工具选项', '查看应用详情', '复制安装路径', '锁定版本', '隐藏应用', '卸载', '取消管理']);
+  });
+
   it('copies install path via integrated path chip without throwing and opens detail from menu', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {

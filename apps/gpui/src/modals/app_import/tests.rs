@@ -25,6 +25,7 @@ fn sample_candidate(
             repository_url: None,
             package_name: pkg.map(str::to_string),
             cli_command: None,
+            link_target: None,
         },
         local_version: "1.2.3".to_string(),
         confidence,

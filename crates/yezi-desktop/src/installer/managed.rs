@@ -932,6 +932,26 @@ fn refresh_installed_apps_with(
             continue;
         }
 
+        if app.is_self_managed() {
+            let Ok(present) = installed_path_present(app) else {
+                uncertain.push(app.app_id.clone());
+                continue;
+            };
+            // 链接失效后不按名字另找程序：找到的可能是另一份安装。
+            if !present {
+                ghost_app_ids.push(app.app_id.clone());
+                continue;
+            }
+            let link = Path::new(yezi_scanner::version::unquote_path(&app.install_path));
+            let version = yezi_scanner::linked::resolve(link)
+                .map(|program| program.version)
+                .filter(|version| !version.is_empty());
+            if apply_static_version(app, version, &mut corrected_versions) {
+                updated.push(app.clone());
+            }
+            continue;
+        }
+
         if super::appx_receipt::is_installed(app) {
             // A package disappearing from the current user's registration does not
             // authorize a name-based Win32 rescan or removal of another user's files.
@@ -1095,10 +1115,18 @@ fn reconcile_scanned_import_version(
     read_exe: impl Fn(&str) -> Option<String>,
     corrected_versions: &mut Vec<(String, String)>,
 ) -> bool {
+    let detected =
+        detect_static_version_for_import(entries, &app.app_name, &app.install_path, read_exe);
+    apply_static_version(app, detected, corrected_versions)
+}
+
+fn apply_static_version(
+    app: &mut InstalledApp,
+    detected: Option<String>,
+    corrected_versions: &mut Vec<(String, String)>,
+) -> bool {
     let mut changed = false;
-    if let Some(detected) =
-        detect_static_version_for_import(entries, &app.app_name, &app.install_path, read_exe)
-    {
+    if let Some(detected) = detected {
         if should_apply_detected_version(&detected, &app.version) {
             corrected_versions.push((app.app_id.clone(), detected.clone()));
             app.version = detected;
@@ -1284,6 +1312,14 @@ fn launch_installed_app_with(
     };
     if let Some(app) = &installed_app_opt {
         guard.lock_installed(app)?;
+    }
+    if let Some(app) = installed_app_opt.as_ref().filter(|a| a.is_self_managed()) {
+        let link = Path::new(yezi_scanner::version::unquote_path(&app.install_path));
+        if !link.is_file() {
+            return Err("程序链接已失效，请刷新已安装列表".into());
+        }
+        launch(link, "启动应用程序失败")?;
+        return Ok(true);
     }
 
     let (app_name, target_path, catalog_repo) = if let Some(ref app) = installed_app_opt {

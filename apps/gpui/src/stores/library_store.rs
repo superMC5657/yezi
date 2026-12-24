@@ -425,6 +425,12 @@ impl LibraryStore {
         !key.is_empty() && self.installed_by_id.contains_key(&key)
     }
 
+    /// 已安装，且由它自己更新（见 [`InstalledApp::is_self_managed`]）。
+    pub fn is_self_managed(&self, app_id: &str) -> bool {
+        self.installed_by_key(&canonical_lookup_id(app_id))
+            .is_some_and(InstalledApp::is_self_managed)
+    }
+
     pub fn is_custom_or_moved_in(&self, app_id: &str) -> bool {
         let key = canonical_lookup_id(app_id);
         !key.is_empty() && (self.moved_in_ids.contains(&key) || self.unarchived_ids.contains(&key))

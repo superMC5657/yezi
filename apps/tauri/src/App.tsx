@@ -13,7 +13,7 @@ import { FeaturedView } from './views/FeaturedView';
 import { EmptyState } from './components/EmptyState';
 import { FilterEmptyState } from './views/ViewShell';
 import { Search } from 'lucide-react';
-import { AppDetailViewModel, CollectionModalData, OAuthUser, ViewType, createNavigate } from './types';
+import { AppDetailViewModel, CollectionModalData, OAuthUser, ViewType, createNavigate, isSelfManaged } from './types';
 import { maskRecentViews } from './services/recentViewsMask';
 import type { StartupSnapshot } from './services/api/settings';
 import { tauriApi } from './services/api';
@@ -762,6 +762,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
             app={selectedApp}
             isInstalled={selectIsInstalled(selectedApp.id, installedIds)}
             isManaged={managedLoaded ? selectIsManaged(selectedApp.id, managedIds) : null}
+            isSelfManaged={isSelfManaged(installedApps.find((a) => normalizeId(a.app_id) === normalizeId(selectedApp.id)))}
             isExploreMode={currentView === 'home' || currentView === 'trends' || currentView === 'categories'}
             isFavorite={favoriteIds.has(normalizeId(selectedApp.id))}
             isWatched={watchedIds.has(normalizeId(selectedApp.id))}

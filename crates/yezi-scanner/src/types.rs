@@ -185,6 +185,9 @@ pub struct ScannedRawApp {
     /// CLI 主命令名（如 `codex`、`opencode`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_command: Option<String>,
+    /// 来源是链接时程序本体的位置；这类程序由它自己更新，见 [`crate::linked`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_target: Option<String>,
 }
 
 /// 同一收录项下可切换的次优来源候选。

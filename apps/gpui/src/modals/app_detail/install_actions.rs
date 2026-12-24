@@ -352,10 +352,12 @@ pub fn render_install_actions(
     let key = canonical_lookup_id(&snap.id);
     let store = snap.app_store.read(cx);
     let is_installed = store.library.is_installed(&snap.id);
+    let is_self_managed = store.library.is_self_managed(&snap.id);
+    let can_update_here = is_installed && !is_self_managed;
     let observed = observed_package
         .map(|(name, choice)| (name.to_owned(), choice))
-        .filter(|_| is_installed);
-    let explicit_update: Option<String> = if is_installed && !is_loading && observed.is_none() {
+        .filter(|_| can_update_here);
+    let explicit_update: Option<String> = if can_update_here && !is_loading && observed.is_none() {
         selected_asset_name.and_then(|sel| {
             let asset = primary_asset.filter(|a| a.name == sel)?;
             let can_update = match asset.actions {
@@ -447,6 +449,8 @@ pub fn render_install_actions(
         t(locale, "detail.install.choose_asset").to_string()
     } else if primary_asset.is_none() && !is_installed {
         t(locale, "detail.install.no_matching_asset").to_string()
+    } else if is_self_managed {
+        t(locale, "installed.self_managed_tooltip").to_string()
     } else if is_installed {
         t(locale, "detail.install.ready").to_string()
     } else if let Some(asset) = primary_asset {
@@ -681,33 +685,35 @@ pub fn render_install_actions(
                 .when(is_installed, |row| {
                     let app_cancel = app_id_cancel.clone();
                     let st_cancel = store_cancel.clone();
-                    row.child(
-                        Button::new("detail-uninstall-btn")
-                            .debug_selector(|| "detail-uninstall-btn".into())
-                            .danger()
-                            .small()
-                            .label(t(
-                                locale,
-                                if is_uninstalling {
-                                    "detail.install.uninstalling"
-                                } else {
-                                    "detail.install.uninstall_btn"
-                                },
-                            ))
-                            .disabled(is_uninstalling || is_busy)
-                            .on_click(move |_, _, cx| {
-                                store_uninstall
-                                    .update(cx, |s, cx| s.uninstall_app(&app_id_uninstall, cx))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w(px(1.0))
-                            .h(px(18.0))
-                            .mx(px(6.0))
-                            .bg(palette.border_highlight)
-                            .flex_shrink_0(),
-                    )
+                    row.when(!is_self_managed, |row| {
+                        row.child(
+                            Button::new("detail-uninstall-btn")
+                                .debug_selector(|| "detail-uninstall-btn".into())
+                                .danger()
+                                .small()
+                                .label(t(
+                                    locale,
+                                    if is_uninstalling {
+                                        "detail.install.uninstalling"
+                                    } else {
+                                        "detail.install.uninstall_btn"
+                                    },
+                                ))
+                                .disabled(is_uninstalling || is_busy)
+                                .on_click(move |_, _, cx| {
+                                    store_uninstall
+                                        .update(cx, |s, cx| s.uninstall_app(&app_id_uninstall, cx))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w(px(1.0))
+                                .h(px(18.0))
+                                .mx(px(6.0))
+                                .bg(palette.border_highlight)
+                                .flex_shrink_0(),
+                        )
+                    })
                     .when(can_cancel, |r| {
                         r.child(render_cancel_download_button(
                             theme,

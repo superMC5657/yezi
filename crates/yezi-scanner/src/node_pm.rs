@@ -395,6 +395,7 @@ pub fn parse_package_json_value(
         repository_url,
         package_name: Some(full_name),
         cli_command,
+        link_target: None,
     })
 }
 

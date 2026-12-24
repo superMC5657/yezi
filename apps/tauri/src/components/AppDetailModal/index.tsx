@@ -30,6 +30,8 @@ interface AppDetailModalProps {
   isInstalled: boolean;
   /** 已纳管。显式 `null` = managed 未加载（未知），透传 InstallActions 渲染中性占位。 */
   isManaged?: boolean | null;
+  /** 由它自己更新的程序：不提供更新与卸载。 */
+  isSelfManaged?: boolean;
   isExploreMode?: boolean;
   isFavorite?: boolean;
   isWatched?: boolean;
@@ -68,6 +70,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   app,
   isInstalled,
   isManaged = true,
+  isSelfManaged = false,
   isExploreMode = false,
   isFavorite = false,
   isWatched = false,
@@ -373,11 +376,12 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     }
   };
 
-  const selectedPackageChoice = isInstalled && isManaged && primaryAsset &&
+  const canUpdateHere = isInstalled && isManaged && !isSelfManaged;
+  const selectedPackageChoice = canUpdateHere && primaryAsset &&
     selectedPackage?.app === app.id && selectedPackage.name === primaryAsset.name &&
     selectedPackage.choice === packageChoice(primaryAsset) && !app.isLoading
     ? selectedPackage.choice : undefined;
-  const explicitUpdateAsset = isInstalled && isManaged && !app.isLoading &&
+  const explicitUpdateAsset = canUpdateHere && !app.isLoading &&
     selectedAssetName && primaryAsset && primaryAsset.name === selectedAssetName &&
     !primaryAsset.actions?.observed_package_choice &&
     (primaryAsset.actions
@@ -501,6 +505,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onToggleShowAllAssets={() => setShowAllAssets((prev) => !prev)}
           isInstalled={isInstalled}
           isManaged={isManaged}
+          isSelfManaged={isSelfManaged}
           isExploreMode={isExploreMode}
           isUninstallingGlobal={isUninstallingGlobal}
           downloadedFile={effectiveDownloadedFile}
@@ -513,7 +518,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onCancelDownload={onCancelDownload ? () => void onCancelDownload(app.id) : undefined}
           onLaunch={onLaunch}
           onSelectedPackageUpdate={requestSelectedPackageUpdate}
-          onPreviewUninstall={onPreviewUninstall}
+          onPreviewUninstall={isSelfManaged ? undefined : onPreviewUninstall}
           onOpenAccountSettings={onOpenAccountSettings}
           onClose={onClose}
           onRevealDownload={handleRevealDownload}

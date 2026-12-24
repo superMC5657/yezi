@@ -399,6 +399,8 @@ pub enum InstallScope {
     SystemInstaller,
     MacosApp,
     NodePm,
+    /// 共享目录里的链接，本体由它自己的更新程序换版本；YeZi 只读取版本与启动
+    SelfManaged,
 }
 
 impl InstallScope {
@@ -409,6 +411,7 @@ impl InstallScope {
             Self::SystemInstaller => "system_installer",
             Self::MacosApp => "macos_app",
             Self::NodePm => "node_pm",
+            Self::SelfManaged => "self_managed",
         }
     }
 
@@ -428,6 +431,7 @@ impl InstallScope {
             "system_installer" => Some(Self::SystemInstaller),
             "macos_app" => Some(Self::MacosApp),
             "node_pm" => Some(Self::NodePm),
+            "self_managed" => Some(Self::SelfManaged),
             _ => None,
         }
     }
@@ -446,6 +450,13 @@ fn deserialize_install_scope_opt<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<InstallScope>, D::Error> {
     let opt = Option::<String>::deserialize(deserializer)?;
     Ok(opt.as_deref().and_then(InstallScope::from_db))
+}
+
+impl InstalledApp {
+    /// 由它自己更新的程序：不检查更新，也不由 YeZi 安装、更新或卸载。
+    pub fn is_self_managed(&self) -> bool {
+        self.install_scope == Some(InstallScope::SelfManaged)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

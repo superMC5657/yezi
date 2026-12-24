@@ -394,6 +394,10 @@ impl InstallEngine {
             if req.mode == InstallMode::Update && existing.is_none() {
                 return Err("应用已不在已安装列表，请刷新后重试".into());
             }
+            // 覆盖链接会改到程序本体，并让它自己的更新程序失效。
+            if existing.as_ref().is_some_and(InstalledApp::is_self_managed) {
+                return Err(super::SELF_MANAGED_INSTALL.into());
+            }
             if existing
                 .as_ref()
                 .is_some_and(|a| a.install_method == super::appx_receipt::IMPORTED)

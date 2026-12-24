@@ -2270,6 +2270,18 @@ mod tests {
             vcx.debug_bounds("detail-play-glyph").is_none(),
             "selecting an ordinary compatible asset should switch primary button to update"
         );
+        assert!(vcx.debug_bounds("detail-uninstall-btn").is_some());
+
+        // A program that updates itself can only be started from here.
+        store.update(&mut vcx, |s, cx| {
+            let mut app = s.library.installed_apps[0].clone();
+            app.install_scope = Some(yezi_core::models::InstallScope::SelfManaged);
+            s.library.set_installed_apps(vec![app]);
+            cx.notify();
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-play-glyph").is_some());
+        assert!(vcx.debug_bounds("detail-uninstall-btn").is_none());
     }
 
     #[cfg(debug_assertions)]

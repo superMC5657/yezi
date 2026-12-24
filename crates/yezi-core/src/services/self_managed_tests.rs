@@ -1,0 +1,155 @@
+//! 共享目录里的链接：能纳管、能读版本，但 YeZi 不更新、不覆盖、不卸载它。
+
+use crate::installer::InstallRequest;
+use crate::models::{InstallMode, InstallScope};
+use crate::scanner::ImportAppRequest;
+use std::path::Path;
+
+const ID: &str = "acme/demo";
+
+/// 没有创建符号链接的权限时返回 `false`（Windows 未开启开发者模式的普通用户）。
+fn link_file(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    match made {
+        Ok(()) => true,
+        Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: this user may not create symbolic links");
+            false
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn request(id: &str, path: &Path) -> ImportAppRequest {
+    ImportAppRequest {
+        deb_entry_choice: None,
+        app_id: id.into(),
+        app_name: "Demo".into(),
+        version: String::new(),
+        install_path: Some(path.to_string_lossy().into_owned()),
+        uninstall_command: None,
+        installed_at: Some(1_700_000_000),
+        install_method: None,
+        package_name: None,
+    }
+}
+
+#[tokio::test]
+async fn a_linked_program_is_read_and_forgotten_but_never_changed() {
+    let temp = tempfile::Builder::new()
+        .prefix(".test_self_managed_")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let bin = temp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let release = |version: &str| {
+        let dir = temp.path().join("releases").join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("demo.exe");
+        std::fs::write(&program, version).unwrap();
+        program
+    };
+    let link = bin.join("demo.exe");
+    let old = release("1.2.0");
+    if !link_file(&old, &link) {
+        return;
+    }
+    let plain = bin.join("plain.exe");
+    std::fs::write(&plain, b"plain").unwrap();
+
+    let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
+    opts.data_dir = Some(temp.path().join("data"));
+    opts.background_tasks = false;
+    opts.init_logger = false;
+    let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
+    rt.state
+        .db()
+        .unwrap()
+        .set_setting("shared_dir", &bin.to_string_lossy())
+        .unwrap();
+
+    // Only the link is self-managed; its ordinary neighbour stays updatable.
+    rt.scanner()
+        .import_matched_apps(vec![request(ID, &link), request("acme/plain", &plain)])
+        .await
+        .unwrap();
+    let installed = rt.installer().get_installed_apps().await.unwrap();
+    let find = |id: &str| installed.iter().find(|app| app.app_id == id).unwrap();
+    assert_eq!(
+        find("acme/plain").install_scope,
+        Some(InstallScope::ExternalInplace)
+    );
+    let app = find(ID);
+    assert!(app.is_self_managed());
+    assert_eq!(app.version, "1.2.0");
+    assert_eq!(Path::new(&app.install_path), link);
+    rt.installer().unmanage_app("acme/plain").unwrap();
+
+    // A remembered newer release is not offered, and nothing is looked up online.
+    rt.state
+        .db()
+        .unwrap()
+        .save_update_check(&crate::db::UpdateCheckRow {
+            build_changed: None,
+            published_at: None,
+            app_id: ID.into(),
+            app_name: "Demo".into(),
+            installed_version: "1.2.0".into(),
+            latest_version: "9.9.9".into(),
+            has_update: true,
+            changelog: String::new(),
+            icon: None,
+            icon_bg: None,
+            checked_at: 1,
+        })
+        .unwrap();
+    assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+    let report = rt.updates().check_inventory_updates(true).await.unwrap();
+    assert!(report.items.is_empty());
+    assert_eq!(report.unconfirmed, 0);
+
+    for mode in [InstallMode::Update, InstallMode::Install, InstallMode::Auto] {
+        let refused = rt
+            .installer()
+            .install_app(InstallRequest {
+                app_id: ID.into(),
+                mode,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("由它自己更新"), "{refused}");
+    }
+    let refused = rt.installer().uninstall_app(ID).await.unwrap_err();
+    assert!(refused.to_string().contains("取消管理"), "{refused}");
+    let tools = rt.installer().tool_options(ID).await.unwrap();
+    assert!(!tools.terminal && tools.actions.is_empty());
+
+    // Its own updater replaces the link; the next refresh reads the new version.
+    let new = release("1.3.0");
+    std::fs::remove_file(&link).unwrap();
+    assert!(rt
+        .installer()
+        .get_installed_apps()
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(link_file(&new, &link));
+    let refreshed = rt.installer().get_installed_apps().await.unwrap();
+    assert_eq!(refreshed.len(), 1);
+    assert_eq!(refreshed[0].version, "1.3.0");
+    assert_eq!(Path::new(&refreshed[0].install_path), link);
+
+    assert!(rt.installer().unmanage_app(ID).unwrap());
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(&old).unwrap(), b"1.2.0");
+    assert_eq!(std::fs::read(&new).unwrap(), b"1.3.0");
+
+    // Windows cannot delete the folder while the database is still open.
+    assert!(rt.shutdown().await);
+    drop(rt);
+    temp.close().unwrap();
+}

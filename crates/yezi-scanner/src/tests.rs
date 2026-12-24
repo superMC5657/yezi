@@ -1710,3 +1710,148 @@ fn crowded_custom_directory_stops_at_the_entry_budget() {
         super::scan_io::DIR_LIMIT
     );
 }
+
+/// 没有创建符号链接的权限时返回 `false`（Windows 未开启开发者模式的普通用户）。
+fn link_file(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    match made {
+        Ok(()) => true,
+        Err(e) if cfg!(windows) && e.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: this user may not create symbolic links");
+            false
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// 目录链接，Windows 上是不需要权限的 junction。
+fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([link, target])
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
+
+#[test]
+fn a_link_in_the_shared_directory_is_listed_with_its_own_path_and_real_version() {
+    let temp = temp_test_dir(".test_shared_links_");
+    let root = temp.path();
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let release = |version: &str| {
+        let dir = root
+            .join("releases")
+            .join(format!("{version}-x86_64-pc-windows-msvc"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("demo.exe"), b"fake").unwrap();
+        dir
+    };
+    // bin/demo.exe -> current/demo.exe, current -> releases/<version>
+    let current = root.join("current");
+    link_dir(&release("0.180.0"), &current);
+    let link = bin.join("demo.exe");
+    if !link_file(&current.join("demo.exe"), &link) {
+        return;
+    }
+
+    let links = super::custom_paths::scan_shared_links(&bin);
+    assert_eq!(links.len(), 1);
+    let app = &links[0];
+    assert_eq!(app.display_name, "demo");
+    assert_eq!(app.display_version, "0.180.0");
+    assert_eq!(app.source_kind, Some(SourceKind::SharedDir));
+    // The program path names one version and disappears with it.
+    assert_eq!(app.install_location.as_deref(), link.to_str());
+    assert_eq!(app.display_icon.as_deref(), link.to_str());
+    assert!(app.link_target.as_deref().unwrap().contains("0.180.0"));
+    assert!(super::custom_paths::scan_shared_dir(&bin).is_empty());
+
+    // The program's own updater switches `current` to a new release.
+    #[cfg(windows)]
+    std::fs::remove_dir(&current).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(&current).unwrap();
+    assert_eq!(super::linked::resolve(&link), None, "broken link");
+    assert!(super::custom_paths::scan_shared_links(&bin).is_empty());
+    link_dir(&release("0.181.0"), &current);
+    assert_eq!(super::linked::resolve(&link).unwrap().version, "0.181.0");
+
+    // A second name for the same program is not another app.
+    assert!(link_file(
+        &current.join("demo.exe"),
+        &bin.join("demo-next.exe")
+    ));
+    let names: Vec<_> = super::custom_paths::scan_shared_links(&bin)
+        .into_iter()
+        .map(|app| app.display_name)
+        .collect();
+    assert_eq!(names, ["demo"]);
+
+    // Listed once when another source already holds the program itself.
+    let sources = |dirs: &[std::path::PathBuf]| {
+        AppScanner::scan_all_sources(None, Some(&bin), dirs)
+            .into_iter()
+            .filter(|app| {
+                app.display_icon
+                    .as_deref()
+                    .is_some_and(|icon| icon.starts_with(root.to_str().unwrap()))
+            })
+            .map(|app| app.source_kind.unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sources(&[]), [SourceKind::SharedDir]);
+    let folder = std::fs::canonicalize(&current).unwrap();
+    let folder = yezi_model::path_utils::strip_verbatim_drive(folder);
+    assert_eq!(sources(&[folder]), [SourceKind::CustomDir]);
+}
+
+#[test]
+fn links_to_anything_but_an_independent_program_are_ignored() {
+    let temp = temp_test_dir(".test_shared_link_targets_");
+    let root = temp.path();
+    let bin = root.join("bin");
+    let package = root.join("node_modules").join("tool").join("bin");
+    for dir in [&bin, &package] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for file in [
+        root.join("notes.txt"),
+        root.join("run.cmd"),
+        package.join("tool.exe"),
+        bin.join("local.exe"),
+    ] {
+        std::fs::write(file, b"fake").unwrap();
+    }
+    for (name, target) in [
+        ("notes.exe", root.join("notes.txt")),
+        ("run.exe", root.join("run.cmd")),
+        ("tool.exe", package.join("tool.exe")),
+        ("gone.exe", root.join("gone.exe")),
+        ("nas.exe", r"\\nas\tools\nas.exe".into()),
+    ] {
+        if !link_file(&target, &bin.join(name)) {
+            return;
+        }
+    }
+    let links = super::custom_paths::scan_shared_links(&bin);
+    assert!(links.is_empty(), "{links:?}");
+
+    // A link to a neighbour is the neighbour.
+    assert!(link_file(&bin.join("local.exe"), &bin.join("loc.exe")));
+    let all = AppScanner::scan_all_sources(None, Some(&bin), &[]);
+    let found: Vec<_> = all
+        .iter()
+        .filter(|app| ["local", "loc"].contains(&app.display_name.as_str()))
+        .map(|app| (app.display_name.as_str(), app.link_target.is_some()))
+        .collect();
+    assert_eq!(found, [("local", false)]);
+}

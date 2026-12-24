@@ -423,6 +423,11 @@ impl Render for AppImportModal {
                             StatusTag::new(t(locale, source_kind_i18n_key(sk))).into_any_element()
                         })
                     };
+                    let self_managed = active
+                        .scanned
+                        .link_target
+                        .is_some()
+                        .then(|| StatusTag::new(t(locale, "installed.self_managed")));
 
                     h_flex()
                         .id(("import-match-row", row_ix))
@@ -486,6 +491,7 @@ impl Render for AppImportModal {
                                         )
                                         .child(tier_tag)
                                         .when_some(source_widget, |row, sw| row.child(sw))
+                                        .children(self_managed)
                                         .when(
                                             active.confidence_tier == ConfidenceTier::Low,
                                             |row| {

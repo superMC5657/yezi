@@ -234,9 +234,10 @@ pub(crate) async fn check_inventory_with_evidence(
     };
     let rules_map = load_rules_map(state)?;
 
-    // 过滤掉已锁定版本的应用；隐藏应用照常检查，以便跳过其新版本
+    // 过滤掉由自己更新的程序与已锁定版本的应用；隐藏应用照常检查，以便跳过其新版本
     let eligible_apps: Vec<_> = installed
         .into_iter()
+        .filter(|app| !app.is_self_managed())
         .filter(|app| {
             !rules_map
                 .get(&app.app_id)
@@ -563,6 +564,7 @@ pub(super) fn filter_cached_updates(
 ) -> Vec<UpdateItem> {
     let installed_map: HashMap<_, _> = installed
         .into_iter()
+        .filter(|a| !a.is_self_managed())
         .map(|a| (a.app_id, (a.version, a.install_method)))
         .collect();
     let rules_map: HashMap<&str, &UpdateRule> =

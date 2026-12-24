@@ -104,6 +104,37 @@ function selectText(node: Node) {
   return selection.toString();
 }
 
+describe('AppDetailModal self-managed program', () => {
+  it('can only be started: no uninstall, and picking a file does not turn into an update', () => {
+    const onUpdateAsset = vi.fn(async () => {});
+    const view = (isSelfManaged: boolean) => (
+      <AppDetailModal
+        app={FIXTURE_APP}
+        isInstalled
+        isManaged
+        isSelfManaged={isSelfManaged}
+        platformLoading={false}
+        onClose={() => {}}
+        onInstall={async () => {}}
+        onUpdateAsset={onUpdateAsset}
+        onPreviewUninstall={() => {}}
+        onLaunch={() => {}}
+      />
+    );
+    const { rerender, container } = render(view(false));
+    fireEvent.click(container.querySelector('.install-action-buttons button')!);
+    fireEvent.click(container.querySelector('.asset-list-scroll .settings-row button')!);
+    expect(screen.getByRole('button', { name: '更新所选包' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '卸载' })).toBeTruthy();
+
+    rerender(view(true));
+    expect(screen.queryByRole('button', { name: '更新所选包' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '卸载' })).toBeNull();
+    expect(screen.getByRole('button', { name: '启动' })).toBeTruthy();
+    expect(screen.getByText('由它自己更新，YeZi 只读取版本')).toBeTruthy();
+  });
+});
+
 afterEach(() => {
   window.getSelection()?.removeAllRanges();
   cleanup();

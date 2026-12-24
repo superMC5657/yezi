@@ -259,6 +259,20 @@ pub fn render_installed_row(
                 )
             })
     });
+    let self_managed = app.is_self_managed().then(|| {
+        let tip: SharedString = t(locale, "installed.self_managed_tooltip").into();
+        div()
+            .id(SharedString::from(format!(
+                "row-self-managed-{}",
+                app.app_id
+            )))
+            .debug_selector(|| format!("row-self-managed-{}", app.app_id))
+            .flex_shrink_0()
+            .text_size(theme.typography.xs)
+            .text_color(palette.text_tertiary)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(t(locale, "installed.self_managed").to_string())
+    });
     // 占位始终存在，出现与消失都不推动布局；刚复制过路径时保持可见，好让结果看得到。
     let extra = h_flex()
         .debug_selector(|| format!("installed-extra-{}", app.app_id))
@@ -273,7 +287,7 @@ pub fn render_installed_row(
                 .group_hover(row_group.clone(), |s| s.opacity(1.0))
         })
         .when(!props.compact_meta, |line| {
-            line.when(!method_label.is_empty(), |line| {
+            line.when(!method_label.is_empty() && self_managed.is_none(), |line| {
                 line.child(
                     div()
                         .debug_selector(|| format!("installed-method-{}", app.app_id))
@@ -355,6 +369,7 @@ pub fn render_installed_row(
                                         .min_h(theme.control(18.0))
                                         .overflow_hidden()
                                         .child(version)
+                                        .children(self_managed)
                                         .child(extra),
                                 ),
                         ),
@@ -547,7 +562,9 @@ fn build_row_menu_items(
             .icon(YeziIcon::Play),
         );
     }
-    {
+    // 由它自己更新的程序不提供工具选项、锁定版本与卸载：这些都要改动或接管程序本体。
+    let self_managed = app.is_self_managed();
+    if !self_managed {
         let app_id = app.app_id.clone();
         let name = app.app_name.clone();
         let store = app_store.clone();
@@ -645,7 +662,7 @@ fn build_row_menu_items(
             .icon(YeziIcon::SkipForward),
         );
     }
-    {
+    if is_frozen || !self_managed {
         let id = app.app_id.clone();
         let next_frozen = !is_frozen;
         let store = app_store.clone();
@@ -695,7 +712,7 @@ fn build_row_menu_items(
     }
 
     menu_items.push(FlyoutMenuItem::separator());
-    {
+    if !self_managed {
         let id = app.app_id.clone();
         let on_confirm = Rc::clone(&callbacks.on_trigger_confirm);
         menu_items.push(

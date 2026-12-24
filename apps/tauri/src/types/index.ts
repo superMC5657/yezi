@@ -127,6 +127,7 @@ export type InstallScope =
   | 'system_installer'
   | 'macos_app'
   | 'node_pm'
+  | 'self_managed'
   | '';
 
 export interface InstalledApp {
@@ -455,6 +456,11 @@ const NODE_PM_SOURCE_KINDS: ReadonlySet<string> = new Set<NodePmSourceKind>([
   'bun',
 ]);
 
+/** 由它自己更新的程序：不检查更新，也不由 YeZi 安装、更新或卸载。 */
+export function isSelfManaged(app: Pick<InstalledApp, 'install_scope'> | undefined): boolean {
+  return app?.install_scope === 'self_managed';
+}
+
 /** 来源（或 `install_method`）是否为 Node 全局包管理器。 */
 export function isNodePmSource(kind: string | null | undefined): kind is NodePmSourceKind {
   return typeof kind === 'string' && NODE_PM_SOURCE_KINDS.has(kind);
@@ -512,6 +518,8 @@ export interface ScannedRawApp {
   repository_url?: string;
   package_name?: string;
   cli_command?: string;
+  /** 来源是链接时程序本体的位置；这类程序由它自己更新。 */
+  link_target?: string;
 }
 
 export interface MatchedSourceCandidate {

@@ -38,6 +38,8 @@ interface InstallActionsProps {
   isExploreMode: boolean;
   /** 已纳管。显式 `null` = managed 列表尚未加载（未知）：中性占位。 */
   isManaged: boolean | null;
+  /** 由它自己更新的程序。 */
+  isSelfManaged?: boolean;
   isUninstallingGlobal: boolean;
   downloadedFile: DownloadAssetResult | null;
   isRevealingFolder: boolean;
@@ -135,6 +137,7 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   isInstalled,
   isExploreMode,
   isManaged,
+  isSelfManaged = false,
   isUninstallingGlobal,
   downloadedFile,
   isRevealingFolder,
@@ -186,6 +189,8 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
       ? t('detail.install.choose_asset')
       : hasNoReleases
       ? t('detail.install.no_matching_asset')
+      : isInstalled && isSelfManaged
+      ? t('installed.self_managed_tooltip')
       : isInstalled
       ? isExploreMode
         ? t('detail.install.status_installed')

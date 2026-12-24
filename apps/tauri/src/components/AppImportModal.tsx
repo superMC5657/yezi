@@ -425,6 +425,11 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
                           {t(`import_modal.sources.${sourceKind}`)}
                         </span>
                       )}
+                      {active.scanned.link_target && (
+                        <span className="status-tag" title={t('installed.self_managed_tooltip')}>
+                          {t('installed.self_managed')}
+                        </span>
+                      )}
                       {(candidates.length > 1 || explicitChoice) && (
                         <select
                           aria-label={`${item.name} ${t('import_modal.source_switch_label')}`}

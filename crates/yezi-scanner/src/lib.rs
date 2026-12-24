@@ -1,6 +1,7 @@
 pub mod custom_paths;
 pub mod display_icon;
 pub mod executable;
+pub mod linked;
 #[cfg(any(target_os = "linux", test))]
 pub mod linux;
 pub mod lnk_target;
@@ -25,6 +26,8 @@ pub use types::{
     AppMatchResult, ConfidenceTier, ImportAppRequest, MatchReason, MatchedSourceCandidate, NodePm,
     ScanConfig, ScanOutcome, ScannedRawApp, SourceKind,
 };
+
+use yezi_model::path_utils;
 
 pub struct AppScanner;
 
@@ -57,6 +60,7 @@ impl AppScanner {
     /// 联合发现：系统原生源 + 内置 `portable_dir` 与 `shared_dir` + Node 全局包管理器 + 用户自定义扫描路径。
     /// 非 Node 来源之间按 `CoveredPaths` 去重；Node 包管理器条目只在彼此之间按包目录去重，
     /// 以便桌面版与 npm 版并存时都进入多源合并、供用户切换。
+    /// `shared_dir` 里的链接最后处理：本体已由其他来源识别时不重复列出。
     pub fn scan_all_sources(
         portable_dir: Option<&std::path::Path>,
         shared_dir: Option<&std::path::Path>,
@@ -85,6 +89,9 @@ impl AppScanner {
         sources.extend(node_pm::scan_global_node_packages());
         for dir in custom_scan_dirs {
             sources.extend(custom_paths::scan_custom_dir(dir));
+        }
+        if let Some(dir) = shared_dir {
+            sources.extend_links(custom_paths::scan_shared_links(dir));
         }
         sources.out
     }
@@ -187,6 +194,34 @@ impl SourceAccumulator {
         for app in apps {
             self.push(app);
         }
+    }
+
+    /// 按本体的真实位置去重：其他来源登记的目录自己也可能是链接（如 Scoop 的 `current`）。
+    fn extend_links(&mut self, links: Vec<ScannedRawApp>) {
+        if links.is_empty() {
+            return;
+        }
+        let real = |path: &Option<String>| {
+            let path = std::fs::canonicalize(version::unquote_path(path.as_deref()?)).ok()?;
+            Some(path_utils::strip_verbatim_drive(path).display().to_string())
+        };
+        let mut covered = registry::CoveredPaths::default();
+        for app in &self.out {
+            covered.insert(&ScannedRawApp {
+                install_location: real(&app.install_location),
+                display_icon: app
+                    .display_icon
+                    .as_deref()
+                    .and_then(AppScanner::clean_display_icon)
+                    .and_then(|icon| real(&Some(icon.display().to_string()))),
+                ..Default::default()
+            });
+        }
+        self.out.extend(links.into_iter().filter(|app| {
+            !app.link_target
+                .as_deref()
+                .is_some_and(|target| covered.covers(target))
+        }));
     }
 
     fn push(&mut self, app: ScannedRawApp) {
