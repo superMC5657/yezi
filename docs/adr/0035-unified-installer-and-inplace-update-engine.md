@@ -32,7 +32,7 @@ YeZi 支持两类生命周期来源迥异的应用：一类是用户在 YeZi 内
 
 | `InstallScope` 值 | 所有权含义 | 更新落点 | 卸载行为 |
 | --- | --- | --- | --- |
-| `yezi_portable` | YeZi 自管便携隔离目录（`portable_dir/<app>/`） | 依据 `.yezi-manifest.json` 原位升级并清陈旧托管文件，保留用户配置与数据 | 整目录删除 + 清理自建快捷方式 |
+| `yezi_portable` | YeZi 自管便携隔离目录（`portable_dir/<owner>-<repo>/`） | 依据 `.yezi-manifest.json` 原位升级并清陈旧托管文件，保留用户配置与数据 | 整目录删除 + 清理自建快捷方式 |
 | `external_inplace` | 本机既有外部单文件、外部独立便携目录、外部 `.app` / `.AppImage` | 同路径/同目录原位原子替换或安全覆盖，保留原路径与原文件名 | 拒绝自动删文件，提示用户自行移除 |
 | `system_installer` | 系统级安装包（MSI / Setup EXE / MSIX / PKG / DEB / RPM） | 通过系统安装器原位升级，成功后核验路径与版本变化 | 调起官方卸载程序或系统卸载命令 |
 | `macos_app` | YeZi 落盘管理的 `/Applications` 或 `~/Applications` `.app` 包 | 同父目录 `.app` 备份回滚替换 | 移除 `.app` 束，保留用户偏好数据 |
@@ -59,7 +59,7 @@ YeZi 支持两类生命周期来源迥异的应用：一类是用户在 YeZi 内
 本 ADR 对 [ADR-0004](0004-streaming-installer-and-checksum-verification.md) 的多平台执行条款作如下修订，其余 SHA-256 流式零信任校验与仅下载规范保持不变：
 1. **Windows `portable_binary` 支持**：不再限制 `portable_binary` 仅在 Linux/macOS 可装；独立 Windows CUI/便携 `.exe` 支持在共用目录原位原子替换、自管便携目录放置及保留原始文件扩展名。
 2. **Linux RPM 原位升级命令**：将 `pkexec rpm -i` 修订为 `pkexec rpm -U`（同时覆盖全新安装与已存在包的原位升级），并通过 `rpm -q --queryformat %{VERSION}` 与 `dpkg-query -W -f=${Version}` 辅助安装后版本核验。
-3. **Linux `.AppImage` 受管放置与原位更新**：`AppImage` 不再直接拉起运行作为安装手段；全新安装原子放置到 `portable_dir/<app>/<name>.AppImage` 并置可执行位（保留既有文件扩展与路径特征，升级时原位原子替换 `~/Applications` 或自定义目录中的原 `.AppImage` 文件）。
+3. **Linux `.AppImage` 受管放置与原位更新**：`AppImage` 不再直接拉起运行作为安装手段；全新安装原子放置到 `portable_dir/<owner>-<repo>/<name>.AppImage` 并置可执行位（保留既有文件扩展与路径特征，升级时原位原子替换 `~/Applications` 或自定义目录中的原 `.AppImage` 文件）。
 4. **macOS `.dmg` 与 `.app` 归档回退及原位替换**：`.dmg` 与 `.app.tar.gz`/`.app.zip` 共享统一 `.app` 束原子替换流程；全新安装优先写入 `/Applications`，无写入权限时自动回退至 `~/Applications`；更新外部或自管 `.app` 时严格在其既有父目录原位替换并留存旧束备份以便失败回滚。
 
 ### 6. 原位原子放置、目录安全边界与清单保护

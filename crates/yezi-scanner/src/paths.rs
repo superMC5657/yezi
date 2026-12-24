@@ -1,10 +1,9 @@
 //! 桌面端环境变量展开与用户/便携目录解析（`yezi-scanner` 桌面层）。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-pub use yezi_model::path_utils::{
-    clean_portable_binary_name, is_windows_network_path, sanitize_dir_name,
-};
+pub use yezi_model::path_utils::{clean_portable_binary_name, is_windows_network_path};
+use yezi_model::path_utils::{hashed_dir_name, placement_dir_names, portable_dir_name};
 
 /// 获取当前系统用户的主目录（跨平台：Windows: USERPROFILE / HOMEDRIVE+HOMEPATH；Unix: HOME）。
 pub fn user_home_dir() -> Option<PathBuf> {
@@ -121,31 +120,33 @@ pub fn default_portable_base_dir() -> PathBuf {
     }
 }
 
-pub fn dirs_or_fallback(app_id: &str) -> PathBuf {
-    default_portable_base_dir().join(sanitize_dir_name(app_id))
+/// 便携版根目录：`custom_base` 为空时取平台默认目录。
+pub fn portable_base_dir(custom_base: Option<&str>) -> PathBuf {
+    match custom_base.map(str::trim).filter(|base| !base.is_empty()) {
+        Some(base) => expand_env_path(base),
+        None => default_portable_base_dir(),
+    }
 }
 
-/// Every directory a YeZi placement of `app_id` may use under the base,
-/// preferred first (see [`yezi_model::path_utils::placement_dir_names`]).
+/// `app_id` 新装时首选的便携文件夹。
+pub fn portable_app_dir(app_id: &str, custom_base: Option<&str>) -> PathBuf {
+    portable_base_dir(custom_base).join(portable_dir_name(app_id))
+}
+
+/// 名字取自完整 ID 的便携文件夹。没有安装凭据时只认这些，不认可能与其他作者重名的仓库名。
+pub fn id_bound_dirs(app_id: &str, custom_base: Option<&str>) -> [PathBuf; 2] {
+    let base = portable_base_dir(custom_base);
+    [
+        base.join(portable_dir_name(app_id)),
+        base.join(hashed_dir_name(app_id)),
+    ]
+}
+
+/// `app_id` 的便携安装可能在用的全部文件夹（见 [`placement_dir_names`]）。
 pub fn placement_dirs(app_id: &str, custom_base: Option<&str>) -> Vec<PathBuf> {
-    let unique = dirs_or_fallback_with_base(app_id, custom_base);
-    let base = unique.parent().map(Path::to_path_buf).unwrap_or_default();
-    yezi_model::path_utils::placement_dir_names(app_id)
+    let base = portable_base_dir(custom_base);
+    placement_dir_names(app_id)
         .into_iter()
         .map(|name| base.join(name))
         .collect()
-}
-
-pub fn dirs_or_fallback_with_base(app_id: &str, custom_base: Option<&str>) -> PathBuf {
-    let clean_id = sanitize_dir_name(app_id);
-
-    if let Some(base) = custom_base {
-        let trimmed = base.trim();
-        if !trimmed.is_empty() {
-            let expanded_base = expand_env_path(trimmed);
-            return expanded_base.join(&clean_id);
-        }
-    }
-
-    dirs_or_fallback(app_id)
 }

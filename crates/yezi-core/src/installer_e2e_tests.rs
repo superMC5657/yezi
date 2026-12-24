@@ -1949,7 +1949,7 @@ async fn e2e_yezi_portable_dir_updates_and_uninstalls_after_the_app_rewrites_its
     install_portable(&state, &srv, app_id, InstallMode::Install)
         .await
         .unwrap();
-    let dir = portable_dir.join("selfmod");
+    let dir = portable_dir.join("e2eowner-selfmod");
 
     // The application updates itself, rewrites its settings, patches a
     // bundled file, drops its docs and creates its own data.
@@ -1998,6 +1998,94 @@ async fn e2e_yezi_portable_dir_updates_and_uninstalls_after_the_app_rewrites_its
         .get_installed_app(app_id)
         .unwrap()
         .is_none());
+}
+
+#[tokio::test]
+async fn e2e_portable_apps_in_other_folder_names_keep_updating_and_uninstall_cleanly() {
+    if cfg!(target_os = "macos") {
+        return; // user content migration needs an ACL check there
+    }
+    const ID: &str = "e2eowner/moved";
+    let hashed = yezi_model::path_utils::hashed_dir_name(ID);
+    let release = |tag: &'static str| async move {
+        let program = synthetic_pe(3, tag.as_bytes());
+        portable_release(
+            ID,
+            tag,
+            &[("moved.exe", program.as_slice()), ("lib.dll", b"library")],
+        )
+        .await
+    };
+    for name in ["moved", hashed.as_str()] {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let (state, _dl, portable_dir) = setup_state(tmp.path());
+        install_portable(&state, &release("1.0.0").await, ID, InstallMode::Install)
+            .await
+            .unwrap();
+        // The same installation as recorded under a repository or hash name.
+        let dir = portable_dir.join(name);
+        std::fs::rename(portable_dir.join("e2eowner-moved"), &dir).unwrap();
+        for (table, column) in [
+            ("installed_apps", "install_path"),
+            ("installation_instances", "file_proof"),
+        ] {
+            state
+                .db()
+                .unwrap()
+                .exec_write(
+                    &format!(
+                        "UPDATE {table} SET {column}=replace({column},'e2eowner-moved',?1) WHERE app_id=?2"
+                    ),
+                    [name, ID],
+                )
+                .unwrap();
+        }
+        let updated = install_portable(&state, &release("2.0.0").await, ID, InstallMode::Update)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(updated.version, "2.0.0");
+        assert_eq!(Path::new(&updated.install_path), dir.join("moved.exe"));
+        assert!(!portable_dir.join("e2eowner-moved").exists());
+
+        std::fs::write(dir.join("settings.ini"), b"mine").unwrap();
+        remove_reviewed(&state, ID).await;
+        assert!(!dir.join("moved.exe").exists());
+        assert_eq!(std::fs::read(dir.join("settings.ini")).unwrap(), b"mine");
+    }
+}
+
+#[tokio::test]
+async fn e2e_reinstalling_next_to_leftover_settings_takes_the_next_number() {
+    if cfg!(target_os = "macos") {
+        return; // user content migration needs an ACL check there
+    }
+    const ID: &str = "e2eowner/again";
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _dl, portable_dir) = setup_state(tmp.path());
+    let program = synthetic_pe(3, b"again");
+    let files: &[(&str, &[u8])] = &[("again.exe", &program), ("lib.dll", b"library")];
+    let srv = portable_release(ID, "1.0.0", files).await;
+    install_portable(&state, &srv, ID, InstallMode::Install)
+        .await
+        .unwrap();
+    let first = portable_dir.join("e2eowner-again");
+    std::fs::write(first.join("settings.ini"), b"mine").unwrap();
+    remove_reviewed(&state, ID).await;
+
+    let again = install_portable(&state, &srv, ID, InstallMode::Install)
+        .await
+        .unwrap();
+    let second = portable_dir.join("e2eowner-again-2");
+    assert_eq!(Path::new(&again.install_path), second.join("again.exe"));
+    assert_eq!(std::fs::read(first.join("settings.ini")).unwrap(), b"mine");
+
+    let srv = portable_release(ID, "2.0.0", files).await;
+    let updated = install_portable(&state, &srv, ID, InstallMode::Update)
+        .await
+        .unwrap();
+    assert_eq!(updated.install_path, again.install_path);
+    remove_reviewed(&state, ID).await;
+    assert!(!second.join("again.exe").exists());
 }
 
 #[tokio::test]
@@ -2163,15 +2251,10 @@ async fn e2e_receiptless_yezi_portable_dir_is_removed_from_its_own_manifest() {
         ],
     )
     .await;
-    // Installations from before file receipts sit in the ID-bound directory,
-    // where a fresh install also goes when the repository name is taken.
-    let taken = portable_dir.join("legacy");
-    std::fs::create_dir_all(&taken).unwrap();
-    std::fs::write(taken.join("other.txt"), b"someone else").unwrap();
     install_portable(&state, &srv, app_id, InstallMode::Install)
         .await
         .unwrap();
-    let dir = portable_dir.join(crate::installer::sanitize_dir_name(app_id));
+    let dir = portable_dir.join("e2eowner-legacy");
     assert!(dir.join("legacy.exe").is_file());
     std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
     // An installation recorded before file receipts existed.
@@ -2186,14 +2269,10 @@ async fn e2e_receiptless_yezi_portable_dir_is_removed_from_its_own_manifest() {
     remove_reviewed(&state, app_id).await;
     assert!(!dir.join("legacy.exe").exists() && !dir.join("lib.dll").exists());
     assert_eq!(std::fs::read(dir.join("notes.txt")).unwrap(), b"mine");
-    assert_eq!(
-        std::fs::read(taken.join("other.txt")).unwrap(),
-        b"someone else"
-    );
 
     // Without a YeZi manifest the same receipt-less record stays manual.
     let other = "e2eowner/foreign";
-    let foreign = portable_dir.join(crate::installer::sanitize_dir_name(other));
+    let foreign = portable_dir.join(crate::installer::portable_dir_name(other));
     std::fs::create_dir_all(&foreign).unwrap();
     let exe = foreign.join("foreign.exe");
     std::fs::write(&exe, synthetic_pe(3, b"foreign")).unwrap();
@@ -2277,7 +2356,7 @@ async fn e2e_portable_docs_cannot_claim_an_unrelated_system_binary() {
         .is_none());
     assert_eq!(registry_state(&state, app_id), Some(DownloadState::Error));
     assert!(!portable
-        .join(crate::installer::sanitize_dir_name(app_id))
+        .join(crate::installer::portable_dir_name(app_id))
         .exists());
 }
 
@@ -2317,7 +2396,7 @@ async fn e2e_appimage_scanner_import_in_plain_and_portable_looking_paths_stays_e
             .set_setting("portable_dir", base.to_str().unwrap())
             .unwrap();
         let dir = if misleading_path {
-            base.join(crate::installer::sanitize_dir_name(ID))
+            base.join(crate::installer::portable_dir_name(ID))
         } else {
             root.join("ordinary-applications")
         };
@@ -2701,8 +2780,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
     .await
     .expect("fresh portable install must succeed");
 
-    // The directory carries the repository name.
-    let app_dir = portable_dir.join("e2eportabletool");
+    let app_dir = portable_dir.join("e2eowner-e2eportabletool");
     assert_eq!(installed_v1.install_scope, Some(InstallScope::YeziPortable));
     assert_eq!(
         Path::new(&installed_v1.install_path),

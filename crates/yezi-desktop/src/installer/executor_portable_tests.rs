@@ -263,7 +263,7 @@ fn zip_install_extracts_entries_and_tracks_quota() {
     let res =
         super::install_portable_zip(&zip_path, "owner/repo", Some(base.path().to_str().unwrap()));
     assert!(res.is_ok(), "normal zip must extract: {:?}", res.err());
-    let app_dir = crate::installer::paths::dirs_or_fallback_with_base(
+    let app_dir = crate::installer::paths::portable_app_dir(
         "owner/repo",
         Some(base.path().to_str().unwrap()),
     );
@@ -408,10 +408,8 @@ fn tar_install_extracts_entries_within_quota() {
         Some(base.path().to_str().unwrap()),
     );
     assert!(res.is_ok(), "normal tar must extract: {:?}", res.err());
-    let app_dir = crate::installer::paths::dirs_or_fallback_with_base(
-        "owner/run",
-        Some(base.path().to_str().unwrap()),
-    );
+    let app_dir =
+        crate::installer::paths::portable_app_dir("owner/run", Some(base.path().to_str().unwrap()));
     // tar 通道剥顶层目录（与 zip 归一）：myapp/* 落在 app_dir 根。
     assert!(app_dir.join("data.txt").is_file());
     assert!(app_dir.join("bin").join("run").is_file());

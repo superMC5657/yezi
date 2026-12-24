@@ -647,11 +647,12 @@ impl AppScanner {
 
         // 4. 便携版默认解压目录回退探测（优先于系统级 PATH，避免通用词 token
         // 如 "test" 误命中 /usr/bin/test；系统 deb 包无便携目录，不受影响）。
-        // 无回执时仅检查与完整 ID 绑定的目录，避免不同作者同名仓库互相串台。
-        let portable_dir = crate::paths::dirs_or_fallback(app_id);
-        if portable_dir.is_dir() {
-            if let Some(exe) = Self::find_exe_in_directory(&portable_dir, &config) {
-                return Some(exe);
+        // 无回执时仅检查名字取自完整 ID 的目录，避免不同作者同名仓库互相串台。
+        for portable_dir in crate::paths::id_bound_dirs(app_id, None) {
+            if portable_dir.is_dir() {
+                if let Some(exe) = Self::find_exe_in_directory(&portable_dir, &config) {
+                    return Some(exe);
+                }
             }
         }
 

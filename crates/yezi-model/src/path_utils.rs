@@ -2,52 +2,77 @@
 
 use std::path::Path;
 
-/// The directory name bound to the whole canonical ID, used when the
-/// repository-named directory is already taken. Legacy names are discovery hints only.
-pub fn sanitize_dir_name(app_id: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let id = crate::canonical_lookup_id(app_id);
-    let label = legacy_dir_name(&id);
-    if !id.contains('/') {
-        return label;
+/// 便携安装的文件夹名：小写的完整 ID，`/` 换成 `-`（`Godotengine/Godot` -> `godotengine-godot`）。
+pub fn portable_dir_name(app_id: &str) -> String {
+    let safe_id: String = crate::canonical_lookup_id(app_id)
+        .chars()
+        .map(|c| if matches!(c, '/' | ':') { '-' } else { c })
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    let name = safe_id.trim_end_matches('.');
+    if name.is_empty() || name.starts_with('.') {
+        "app".to_string()
+    } else {
+        name.to_string()
     }
-    let short: String = label.chars().take(42).collect();
-    format!("{}-{}", short, hex::encode(Sha256::digest(id.as_bytes())))
 }
 
-/// The repository name as a directory name (`herdrdev/herdr` -> `herdr`), or
-/// `None` when it cannot name a directory safely on every platform.
-pub fn repo_dir_name(app_id: &str) -> Option<String> {
+/// 新装时依次尝试的文件夹名：[`portable_dir_name`]，已有别的内容时换成 `-2` 到 `-9`。
+/// 不同应用的名字可能相同（`foo/bar-baz` 与 `foo-bar/baz`），归属以安装凭据为准。
+pub fn fresh_dir_names(app_id: &str) -> Vec<String> {
+    let name = portable_dir_name(app_id);
+    let numbered: Vec<String> = (2..=9).map(|n| format!("{name}-{n}")).collect();
+    std::iter::once(name).chain(numbered).collect()
+}
+
+/// 带完整 ID 哈希的文件夹名，只用来识别以这个名字装好的应用。
+pub fn hashed_dir_name(app_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let id = crate::canonical_lookup_id(app_id);
+    if !id.contains('/') {
+        return portable_dir_name(&id);
+    }
+    let label: String = id
+        .chars()
+        .map(|c| if c == '/' { '-' } else { c })
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(42)
+        .collect();
+    let label = if label.starts_with('.') {
+        "app"
+    } else {
+        &label
+    };
+    format!("{label}-{}", hex::encode(Sha256::digest(id.as_bytes())))
+}
+
+/// 仓库名作为文件夹名（`herdrdev/herdr` -> `herdr`），只用来识别以这个名字装好的应用；
+/// 不能安全用作文件夹名时为 `None`。
+fn repo_dir_name(app_id: &str) -> Option<String> {
     let repo = app_id.trim().rsplit('/').next().unwrap_or_default();
     let name: String = repo
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
         .collect();
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    (!name.is_empty() && !name.starts_with('.') && !name.ends_with('.') && !reserved)
-        .then_some(name)
+    (!name.is_empty() && !name.starts_with('.') && !name.ends_with('.')).then_some(name)
 }
 
-/// Directory names a YeZi placement of `app_id` may use, preferred first: the
-/// repository name, then the ID-bound name for when the first is taken.
+/// 这个应用的便携安装可能在用的全部文件夹名：新装用的在前，其余只供识别已装好的应用。
 pub fn placement_dir_names(app_id: &str) -> Vec<String> {
-    let unique = sanitize_dir_name(app_id);
-    match repo_dir_name(app_id) {
-        Some(short) if !short.eq_ignore_ascii_case(&unique) => vec![short, unique],
-        _ => vec![unique],
+    let mut names = fresh_dir_names(app_id);
+    for name in repo_dir_name(app_id)
+        .into_iter()
+        .chain([hashed_dir_name(app_id)])
+    {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
     }
+    names
 }
 
-/// Whether `name` is one of [`placement_dir_names`]. The repository name is
-/// shared across owners, so callers must also hold a receipt binding the directory.
+/// `name` 是否属于 [`placement_dir_names`]。名字可能与其他应用相同，
+/// 调用方还须持有绑定该文件夹的安装凭据。
 pub fn is_placement_dir_name(app_id: &str, name: Option<&std::ffi::OsStr>) -> bool {
     let Some(name) = name.and_then(|n| n.to_str()) else {
         return false;
@@ -55,19 +80,6 @@ pub fn is_placement_dir_name(app_id: &str, name: Option<&std::ffi::OsStr>) -> bo
     placement_dir_names(app_id)
         .iter()
         .any(|n| n.eq_ignore_ascii_case(name))
-}
-
-pub fn legacy_dir_name(app_id: &str) -> String {
-    let safe_id: String = app_id
-        .chars()
-        .map(|c| if c == '/' { '-' } else { c })
-        .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
-        .collect();
-    if safe_id.is_empty() || safe_id.starts_with('.') {
-        "app".to_string()
-    } else {
-        safe_id
-    }
 }
 
 /// `\\?\C:\...` -> `C:\...` on a borrowed string slice. Other `\\` forms
@@ -250,12 +262,21 @@ pub fn clean_portable_binary_name(raw_filename: &str) -> String {
 }
 
 #[test]
-fn portable_ids_do_not_collapse_distinct_owners() {
-    assert_ne!(
-        sanitize_dir_name("foo/bar-baz"),
-        sanitize_dir_name("foo-bar/baz")
-    );
-    assert_eq!(sanitize_dir_name("FOO/CLI"), sanitize_dir_name("foo/cli"));
+fn portable_folders_are_the_lower_case_id_without_a_hash() {
+    for (id, name) in [
+        ("Godotengine/Godot", "godotengine-godot"),
+        ("foo/bar-baz", "foo-bar-baz"),
+        ("https://github.com/Foo/PowerToys", "foo-powertoys"),
+        ("gitlab:Group/Tool", "gitlab-group-tool"),
+        ("owner/con", "owner-con"),
+        ("", "app"),
+    ] {
+        assert_eq!(portable_dir_name(id), name, "{id}");
+    }
+    let names = fresh_dir_names("Foo/CLI");
+    assert_eq!(names[..2], ["foo-cli", "foo-cli-2"]);
+    assert_eq!(names.last().unwrap(), "foo-cli-9");
+    assert!(names.iter().all(|name| name.len() < 12));
 }
 
 #[test]
@@ -277,24 +298,29 @@ fn only_local_drive_paths_lose_the_extended_length_prefix() {
 }
 
 #[test]
-fn placements_prefer_the_repository_name() {
-    let unique = sanitize_dir_name("herdrdev/herdr");
-    assert_eq!(
-        placement_dir_names("herdrdev/herdr"),
-        ["herdr".to_string(), unique]
-    );
-    assert_eq!(placement_dir_names("Foo/PowerToys")[0], "PowerToys");
-    assert!(is_placement_dir_name(
-        "herdrdev/herdr",
-        Some("HERDR".as_ref())
-    ));
-    assert!(!is_placement_dir_name(
-        "herdrdev/herdr",
-        Some("herdr-cli".as_ref())
-    ));
-    for repo in ["con", "Nul.txt", "com1", ".hidden", "trailing.", ""] {
-        assert_eq!(repo_dir_name(&format!("owner/{repo}")), None, "{repo}");
-        assert_eq!(placement_dir_names(&format!("owner/{repo}")).len(), 1);
+fn folders_named_by_repository_or_hash_are_still_recognised() {
+    let hashed = hashed_dir_name("herdrdev/herdr");
+    let names = placement_dir_names("herdrdev/herdr");
+    assert_eq!(names[0], "herdrdev-herdr");
+    assert_eq!(names[names.len() - 2..], ["herdr".to_string(), hashed]);
+    for (name, own) in [
+        ("herdrdev-herdr", true),
+        ("HerdrDev-Herdr-2", true),
+        ("HERDR", true),
+        ("herdr-cli", false),
+        ("herdrdev-herdr-10", false),
+    ] {
+        assert_eq!(
+            is_placement_dir_name("herdrdev/herdr", Some(name.as_ref())),
+            own,
+            "{name}"
+        );
     }
-    assert_eq!(repo_dir_name("owner/com"), Some("com".into()));
+    for repo in [".hidden", ""] {
+        assert_eq!(repo_dir_name(&format!("owner/{repo}")), None, "{repo}");
+    }
+    assert_ne!(
+        hashed_dir_name("foo/bar-baz"),
+        hashed_dir_name("foo-bar/baz")
+    );
 }

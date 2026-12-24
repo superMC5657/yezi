@@ -60,8 +60,8 @@ pub use downloader_http::{
 };
 pub use engine::{InstallEngine, InstallLockRegistry, InstallRequest};
 pub use paths::{
-    default_download_dir, default_portable_base_dir, dirs_or_fallback, dirs_or_fallback_with_base,
-    expand_env_path, resolve_uninstaller_command, sanitize_dir_name, sanitize_shortcut_name,
+    default_download_dir, default_portable_base_dir, expand_env_path, portable_dir_name,
+    resolve_uninstaller_command, sanitize_shortcut_name,
 };
 pub use uninstall::parse_uninstaller_command;
 pub type UninstallerSource = fn(&str, &str, &str, Option<&str>) -> Option<String>;

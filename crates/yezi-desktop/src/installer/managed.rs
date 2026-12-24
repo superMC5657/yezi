@@ -1438,10 +1438,11 @@ fn launch_installed_app_with(
         }
     }
 
-    // 便携应用目录回退：仅查与完整 ID 绑定的目录（仓库名目录已有 install_path 记录，
-    // 不回退扫裸仓库名以免跨作者误启动）。
-    let portable_dir = super::paths::dirs_or_fallback(app_id);
-    if portable_dir.is_dir() {
+    // 便携应用目录回退：仅查名字取自完整 ID 的目录，不查裸仓库名，以免跨作者误启动。
+    for portable_dir in yezi_scanner::paths::id_bound_dirs(app_id, None) {
+        if !portable_dir.is_dir() {
+            continue;
+        }
         if let Some(exe_str) = yezi_scanner::AppScanner::resolve_executable_path(
             Some(&portable_dir.to_string_lossy()),
             None,

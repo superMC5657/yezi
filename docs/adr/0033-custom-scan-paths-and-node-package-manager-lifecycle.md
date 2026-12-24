@@ -37,7 +37,7 @@
 
 ### 3. 高置信信号与多源归并（ADR-0028 扩展）
 
-- 新增两条高置信匹配依据：`MatchReason::RepositoryCoord`（`0.78`，`package.json` 仓库坐标与收录项 canonical id 或 `canonical_app_id_from_parts(owner, repo)` 精确一致）与 `MatchReason::PortableDirId`（`0.80`，便携目录子目录名等于收录项 `sanitize_dir_name(id)`）。两者都直达 high，且跳过衍生版缺变体词的惩罚。
+- 新增两条高置信匹配依据：`MatchReason::RepositoryCoord`（`0.78`，`package.json` 仓库坐标与收录项 canonical id 或 `canonical_app_id_from_parts(owner, repo)` 精确一致）与 `MatchReason::PortableDirId`（`0.80`，便携目录子目录名等于收录项的 `portable_dir_name(id)` 或 `hashed_dir_name(id)`）。两者都直达 high，且跳过衍生版缺变体词的惩罚。
 - `CatalogMatchIndex::assign_grouped` 让每个本机条目至多指派给一个收录项，同一收录项的多个来源按 `Registry / MacosApp / Desktop / Appimage > PortableDir / Scoop > Npm / Pnpm / Yarn / Bun > CustomDir > Shortcut`（同级取更高置信度）选出主来源，其余进入 `alternative_sources`。导入前逐个来源校验导入路径，主来源失效时由下一个有效来源顶上。导入弹窗支持行内切换来源，并按所选来源提交 `install_method` / `package_name`。
 
 ### 4. 纳管落库与生命周期

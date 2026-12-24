@@ -375,7 +375,8 @@ struct IndexedEntry<'a> {
     canonical_id: String,
     /// `(owner, repo)` 生成的规范坐标（与 `canonical_id` 不同时同样参与仓库坐标召回）
     owner_repo_id: String,
-    portable_dir_key: String,
+    /// 便携文件夹名：新装用的，与带哈希的
+    portable_dir_keys: [String; 2],
     /// 名称、repo、简短英文标题的比较键与紧凑键
     exact_keys: Vec<String>,
     exact_compacts: Vec<String>,
@@ -630,13 +631,16 @@ impl<'a> IndexedEntry<'a> {
 
         let canonical_id = yezi_model::canonical_lookup_id(&cat.id);
         let owner_repo_id = yezi_model::canonical_app_id_from_parts(&cat.owner, &cat.repo);
-        let portable_dir_key = yezi_model::path_utils::sanitize_dir_name(&cat.id).to_lowercase();
+        let portable_dir_keys = [
+            yezi_model::path_utils::portable_dir_name(&cat.id),
+            yezi_model::path_utils::hashed_dir_name(&cat.id).to_lowercase(),
+        ];
 
         Self {
             cat,
             canonical_id,
             owner_repo_id,
-            portable_dir_key,
+            portable_dir_keys,
             exact_keys,
             exact_compacts,
             name_token_seqs,
@@ -824,10 +828,10 @@ impl<'a> IndexedEntry<'a> {
             .repo_coord
             .as_deref()
             .is_some_and(|c| c == self.canonical_id || c == self.owner_repo_id);
-        let portable_dir_hit = view.portable_dir_key.as_deref().is_some_and(|k| {
-            k == self.portable_dir_key
-                || k == yezi_model::path_utils::legacy_dir_name(&self.canonical_id)
-        });
+        let portable_dir_hit = view
+            .portable_dir_key
+            .as_ref()
+            .is_some_and(|key| self.portable_dir_keys.contains(key));
         let mut publisher = self.publisher_hit(view);
 
         let mut exe_score = exe_score;
@@ -935,12 +939,9 @@ impl<'a> CatalogMatchIndex<'a> {
             if entry.owner_repo_id != entry.canonical_id {
                 push_bucket(&mut by_canonical_id, entry.owner_repo_id.clone(), idx);
             }
-            push_bucket(&mut by_portable_dir, entry.portable_dir_key.clone(), idx);
-            push_bucket(
-                &mut by_portable_dir,
-                yezi_model::path_utils::legacy_dir_name(&entry.canonical_id),
-                idx,
-            );
+            for key in &entry.portable_dir_keys {
+                push_bucket(&mut by_portable_dir, key.clone(), idx);
+            }
 
             for seq in &entry.name_token_seqs {
                 for t in seq {

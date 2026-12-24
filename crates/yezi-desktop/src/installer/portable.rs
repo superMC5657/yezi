@@ -877,7 +877,7 @@ pub fn install_portable_zip(
     app_id: &str,
     custom_portable_dir: Option<&str>,
 ) -> Result<InstallOutcome, String> {
-    let app_dir = crate::installer::paths::dirs_or_fallback_with_base(app_id, custom_portable_dir);
+    let app_dir = crate::installer::paths::portable_app_dir(app_id, custom_portable_dir);
     install_portable_zip_into(installer_path, app_id, &app_dir, DEFAULT_EXTRACT_LIMITS)
 }
 
@@ -888,7 +888,7 @@ pub fn install_portable_zip_with_name(
     app_name: Option<&str>,
     custom_portable_dir: Option<&str>,
 ) -> Result<InstallOutcome, String> {
-    let app_dir = crate::installer::paths::dirs_or_fallback_with_base(app_id, custom_portable_dir);
+    let app_dir = crate::installer::paths::portable_app_dir(app_id, custom_portable_dir);
     let policy = if app_dir.exists() {
         ShortcutPolicy::RefreshExistingOnly
     } else {
@@ -1525,7 +1525,7 @@ pub fn install_portable_tarball(
     app_id: &str,
     custom_portable_dir: Option<&str>,
 ) -> Result<InstallOutcome, String> {
-    let app_dir = crate::installer::paths::dirs_or_fallback_with_base(app_id, custom_portable_dir);
+    let app_dir = crate::installer::paths::portable_app_dir(app_id, custom_portable_dir);
     install_portable_tarball_into(installer_path, app_id, &app_dir, DEFAULT_EXTRACT_LIMITS)
 }
 
@@ -1535,7 +1535,7 @@ pub fn install_portable_tarball_with_name(
     app_name: Option<&str>,
     custom_portable_dir: Option<&str>,
 ) -> Result<InstallOutcome, String> {
-    let app_dir = crate::installer::paths::dirs_or_fallback_with_base(app_id, custom_portable_dir);
+    let app_dir = crate::installer::paths::portable_app_dir(app_id, custom_portable_dir);
     let policy = if app_dir.exists() {
         ShortcutPolicy::RefreshExistingOnly
     } else {
@@ -1684,7 +1684,7 @@ pub fn install_portable_binary_with_name(
     app_name: Option<&str>,
     custom_portable_dir: Option<&str>,
 ) -> Result<InstallOutcome, String> {
-    let app_dir = crate::installer::paths::dirs_or_fallback_with_base(app_id, custom_portable_dir);
+    let app_dir = crate::installer::paths::portable_app_dir(app_id, custom_portable_dir);
     install_portable_binary_into_with_policy(
         installer_path,
         portable_shortcut_label(app_name, app_id),
@@ -1815,7 +1815,7 @@ mod destination_tests {
             let root = workspace.path();
             #[cfg(unix)]
             let root = root.canonicalize().unwrap();
-            let app = root.join(super::super::sanitize_dir_name(id));
+            let app = root.join(super::super::portable_dir_name(id));
             let entry = commit_portable_staging(&app, "fixture", id, policy(), |dir| {
                 fs::create_dir(dir.join("lib")).unwrap();
                 fs::write(dir.join("lib/plugin.dll"), b"plugin").unwrap();

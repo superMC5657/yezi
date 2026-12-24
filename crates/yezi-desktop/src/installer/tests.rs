@@ -307,25 +307,45 @@ fn test_unix_real_impl_argv_locked() {
 }
 
 #[test]
-fn a_fresh_install_takes_the_repository_name_unless_it_is_occupied() {
+fn a_fresh_install_takes_the_lower_case_id_or_the_next_free_number() {
     let base = tempfile::tempdir().unwrap();
     let root = base.path().to_str().unwrap();
-    let id = "herdrdev/herdr";
-    let short = base.path().join("herdr");
-    let unique = base.path().join(sanitize_dir_name(id));
-    assert_eq!(paths::fresh_app_dir(id, Some(root)), short);
+    let id = "Godotengine/Godot";
+    let name = |suffix: &str| base.path().join(format!("godotengine-godot{suffix}"));
+    assert_eq!(paths::fresh_app_dir(id, Some(root)), name(""));
 
     // A directory a deleted program left empty is reused.
-    std::fs::create_dir(&short).unwrap();
-    assert_eq!(paths::fresh_app_dir(id, Some(root)), short);
+    std::fs::create_dir(name("")).unwrap();
+    assert_eq!(paths::fresh_app_dir(id, Some(root)), name(""));
 
-    // Another owner's `herdr` keeps its directory.
-    std::fs::write(short.join("herdr.exe"), b"other").unwrap();
-    assert_eq!(paths::fresh_app_dir(id, Some(root)), unique);
-    assert!(paths::resolve_owned_portable_dirs(id, Some(root)).contains(&short));
-    // Receiptless ID-bound discovery excludes the shared bare repository name.
-    assert!(!paths::resolve_id_bound_portable_dirs(id, Some(root)).contains(&short));
-    assert!(paths::resolve_id_bound_portable_dirs(id, Some(root)).contains(&unique));
+    // Settings an uninstalled program left behind stay where they are.
+    std::fs::write(name("").join("settings.ini"), b"mine").unwrap();
+    assert_eq!(paths::fresh_app_dir(id, Some(root)), name("-2"));
+    std::fs::write(name("-2"), b"a file, not a folder").unwrap();
+    assert_eq!(paths::fresh_app_dir(id, Some(root)), name("-3"));
+
+    // Every name taken: the install fails on the first one instead of inventing another.
+    for n in 3..=9 {
+        std::fs::write(name(&format!("-{n}")), b"taken").unwrap();
+    }
+    assert_eq!(paths::fresh_app_dir(id, Some(root)), name(""));
+}
+
+#[test]
+fn programs_installed_under_earlier_folder_names_keep_their_owner() {
+    let base = tempfile::tempdir().unwrap();
+    let root = Some(base.path().to_str().unwrap());
+    let id = "herdrdev/herdr";
+    let hashed = yezi_model::path_utils::hashed_dir_name(id);
+    let owned = paths::resolve_owned_portable_dirs(id, root);
+    for name in ["herdrdev-herdr", "herdrdev-herdr-2", "herdr", &hashed] {
+        assert!(owned.contains(&base.path().join(name)), "{name}");
+    }
+    // Without a receipt only names carrying the whole ID count.
+    let bound = paths::resolve_id_bound_portable_dirs(id, root);
+    assert!(bound.contains(&base.path().join("herdrdev-herdr")));
+    assert!(bound.contains(&base.path().join(&hashed)));
+    assert!(!bound.contains(&base.path().join("herdr")));
 }
 
 #[test]
@@ -348,7 +368,7 @@ fn remove_dir_tree_deletes_directories_with_readonly_files() {
 fn files_listed_and_remove_never_traverse_a_linked_subdirectory() {
     let base = tempfile::tempdir().unwrap();
     let app_id = "acme/linked";
-    let root = base.path().join(sanitize_dir_name(app_id));
+    let root = base.path().join(portable_dir_name(app_id));
     let outside = base.path().join("outside-docs");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
@@ -416,7 +436,7 @@ fn files_listed_and_remove_never_traverse_a_linked_subdirectory() {
 fn receiptless_manifest_must_list_main_executable_and_external_remove_checks_identity() {
     let tmp = yezi_net::test_support::private_tempdir();
     let app_id = "owner/incomplete";
-    let dir = tmp.path().join(super::sanitize_dir_name(app_id));
+    let dir = tmp.path().join(super::portable_dir_name(app_id));
     std::fs::create_dir_all(&dir).unwrap();
     let main = dir.join("app.exe");
     std::fs::write(&main, b"main-v1").unwrap();
@@ -457,10 +477,10 @@ fn test_expand_env_path_and_portable_dir() {
     let expanded = expand_env_path("C:\\Custom\\Path");
     assert_eq!(expanded, PathBuf::from("C:\\Custom\\Path"));
 
-    let base = dirs_or_fallback_with_base("test-app", Some("D:\\PortableApps"));
+    let base = paths::portable_app_dir("test-app", Some("D:\\PortableApps"));
     assert_eq!(base, PathBuf::from("D:\\PortableApps").join("test-app"));
 
-    let base_default = dirs_or_fallback_with_base("test-app", None);
+    let base_default = paths::portable_app_dir("test-app", None);
     assert!(base_default.to_string_lossy().contains("test-app"));
 
     // 测试跨平台 ~/Downloads 与默认下载目录

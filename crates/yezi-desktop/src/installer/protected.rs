@@ -381,14 +381,18 @@ pub(super) fn safe_subdirectories(
     Ok(true)
 }
 
-/// `<portable parent>/<sanitized id>` above the program, if it carries a YeZi manifest.
+/// The folder above the program that is named after the whole ID and carries a
+/// YeZi manifest.
 pub(super) fn receiptless_root(app: &InstalledApp) -> Option<PathBuf> {
-    let name = super::sanitize_dir_name(&app.app_id);
+    use yezi_model::path_utils::{hashed_dir_name, portable_dir_name};
+    let names = [portable_dir_name(&app.app_id), hashed_dir_name(&app.app_id)];
     Path::new(app.install_path.trim_matches('"'))
         .ancestors()
         .skip(1)
         .find(|dir| {
-            dir.file_name() == Some(std::ffi::OsStr::new(&name))
+            names
+                .iter()
+                .any(|name| dir.file_name() == Some(std::ffi::OsStr::new(name)))
                 && fs::symlink_metadata(dir.join(YEZI_MANIFEST_FILE)).is_ok_and(|m| m.is_file())
         })
         .map(Path::to_path_buf)

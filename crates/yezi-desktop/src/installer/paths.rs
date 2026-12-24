@@ -1,10 +1,10 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-pub use yezi_model::path_utils::{is_windows_network_path, sanitize_dir_name};
+pub use yezi_model::path_utils::{is_windows_network_path, portable_dir_name};
 pub use yezi_scanner::paths::{
-    default_download_dir, default_portable_base_dir, dirs_or_fallback, dirs_or_fallback_with_base,
-    expand_env_path, placement_dirs, user_home_dir,
+    default_download_dir, default_portable_base_dir, expand_env_path, placement_dirs,
+    portable_app_dir, portable_base_dir, user_home_dir,
 };
 
 /// `fs::canonicalize` in the plain form Windows registrations and scanners use
@@ -13,14 +13,20 @@ pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(path).map(yezi_model::path_utils::strip_verbatim_drive)
 }
 
-/// Where a fresh install of `app_id` goes: the repository-named directory
-/// unless something already occupies it, then the ID-bound one. Publication
-/// never replaces a non-empty directory, so a race only fails the install.
+/// Where a fresh install of `app_id` goes: `<base>/<owner>-<repo>`, or the
+/// first numbered name that is free when other files already sit there.
+/// Publication never replaces a non-empty directory, so a race only fails
+/// the install.
 pub fn fresh_app_dir(app_id: &str, custom_base: Option<&str>) -> PathBuf {
-    let mut dirs = placement_dirs(app_id, custom_base);
-    let last = dirs.len() - 1;
-    let free = dirs.iter().position(|dir| vacant(dir));
-    dirs.swap_remove(free.unwrap_or(last))
+    let base = portable_base_dir(custom_base);
+    let mut dirs = yezi_model::path_utils::fresh_dir_names(app_id)
+        .into_iter()
+        .map(|name| base.join(name));
+    let first = dirs.next().unwrap_or_else(|| base.clone());
+    if vacant(&first) {
+        return first;
+    }
+    dirs.find(|dir| vacant(dir)).unwrap_or(first)
 }
 
 /// Missing, or a real empty directory (never a symlink or junction), such as
@@ -39,34 +45,15 @@ pub(crate) fn vacant(dir: &Path) -> bool {
     }
 }
 
-/// 枚举仅绑定完整 ID（含旧版无哈希名）的自有便携目录，不含可能与其他作者重名的仓库名目录。
-/// 用于无安装回执时的归属判断（如扫描纳管）。
+/// 名字取自完整 ID 的便携文件夹（自定义根目录在前，其次默认根目录），
+/// 用于无安装凭据时的归属判断（如扫描纳管）。
 pub fn resolve_id_bound_portable_dirs(
     app_id: &str,
     custom_portable_dir: Option<&str>,
 ) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let custom = custom_portable_dir
-        .map(str::trim)
-        .filter(|base| !base.is_empty());
-    if let Some(base) = custom {
-        dirs.push(dirs_or_fallback_with_base(app_id, Some(base)));
-    }
-    let default_dir = dirs_or_fallback(app_id);
-    if !dirs.contains(&default_dir) {
-        dirs.push(default_dir);
-    }
-    let legacy = yezi_model::path_utils::legacy_dir_name(app_id);
-    let old = dirs
-        .iter()
-        .map(|d| d.with_file_name(&legacy))
-        .collect::<Vec<_>>();
-    for dir in old {
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
-        }
-    }
-    dirs
+    both_bases(custom_portable_dir, |base| {
+        yezi_scanner::paths::id_bound_dirs(app_id, base).to_vec()
+    })
 }
 
 /// 枚举当前应用可能拥有的便携隔离目录（自定义 `portable_dir` 优先，兼顾默认目录）。
@@ -74,31 +61,23 @@ pub fn resolve_owned_portable_dirs(
     app_id: &str,
     custom_portable_dir: Option<&str>,
 ) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let custom = custom_portable_dir
-        .map(str::trim)
-        .filter(|base| !base.is_empty());
+    both_bases(custom_portable_dir, |base| placement_dirs(app_id, base))
+}
+
+fn both_bases(custom: Option<&str>, dirs: impl Fn(Option<&str>) -> Vec<PathBuf>) -> Vec<PathBuf> {
+    let custom = custom.map(str::trim).filter(|base| !base.is_empty());
+    let mut out: Vec<PathBuf> = Vec::new();
     for dir in custom
-        .map(|base| placement_dirs(app_id, Some(base)))
+        .map(|base| dirs(Some(base)))
         .into_iter()
         .flatten()
-        .chain(placement_dirs(app_id, None))
+        .chain(dirs(None))
     {
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
+        if !out.contains(&dir) {
+            out.push(dir);
         }
     }
-    let legacy = yezi_model::path_utils::legacy_dir_name(app_id);
-    let old = dirs
-        .iter()
-        .map(|d| d.with_file_name(&legacy))
-        .collect::<Vec<_>>();
-    for dir in old {
-        if !dirs.contains(&dir) {
-            dirs.push(dir)
-        }
-    }
-    dirs
+    out
 }
 
 /// 校验候选目录是否位于 YeZi 自建的隔离便携目录内（规范化后逐级路径比较）。
