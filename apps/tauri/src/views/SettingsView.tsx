@@ -43,7 +43,6 @@ interface SettingsViewProps {
   onSetTheme: (theme: 'light' | 'dark' | 'system') => void;
   settings: AppSettings;
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
-  installedCount: number;
   updateRulesCount: number;
   onOpenRules: () => void;
 }
@@ -57,7 +56,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSetTheme,
   settings,
   onUpdateSetting,
-  installedCount,
   updateRulesCount,
   onOpenRules,
 }) => {
@@ -206,14 +204,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const showData = matchGroup([
     t('settings.data_management'),
     t('settings.user_data'),
-    t('settings.app_list'),
     t('settings.logs'),
-    t('settings.export_apps'),
     t('settings.export_user_data'),
     t('settings.import_user_data'),
     t('zlog.export'),
-    '数据', '管理', '备份', '恢复', '导出', '导入', '日志', '清单',
-    'data', 'export', 'backup', 'logs', 'restore',
+    '数据', '管理', '备份', '恢复', '导出', '导入', '日志', '清单', '应用列表',
+    'data', 'app list', 'export', 'backup', 'logs', 'restore',
   ]);
 
   return (
@@ -319,7 +315,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {showData && (
         <SettingsSection title={t('settings.data_management')}>
-          <DataManagementSection installedCount={installedCount} />
+          <DataManagementSection />
         </SettingsSection>
       )}
 

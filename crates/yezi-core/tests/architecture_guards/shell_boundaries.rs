@@ -395,8 +395,6 @@ const BLOCKING_METHODS: &[&str] = &[
     "get_dismissed_watch_notifications",
     "restore_watch_notification",
     "import_user_data",
-    "export_raw_backup_to",
-    "export_backup_with_report",
     "migrate_ui_pref",
     "show_file_in_folder",
     "open_folder",

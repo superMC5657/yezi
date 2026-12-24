@@ -7553,7 +7553,7 @@ Exec=/usr/bin/picked-editor --{argv}
             assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), logs);
             drop(db);
             let backup_path = data.path().join("backup.json");
-            rt.social().export_backup_to(&backup_path).unwrap();
+            rt.social().export_backup_to(&backup_path).await.unwrap();
             let raw = fs::read_to_string(backup_path).unwrap();
             assert!(
                 !raw.contains("lifecycle_operations")

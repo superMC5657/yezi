@@ -696,32 +696,6 @@ pub async fn restore_watch_notification(rt: Rt<'_>, app_id: String) -> AppResult
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn export_backup_file(
-    rt: Rt<'_>,
-    file_name: String,
-    content: String,
-) -> AppResult<Option<String>> {
-    let safe_name = rt.social().validate_export_file_name(&file_name)?;
-    let default_dir = rt.paths.log_dir.clone();
-    let social = rt.social();
-
-    blocking(move || {
-        std::fs::create_dir_all(&default_dir)?;
-        let picked = rfd::FileDialog::new()
-            .set_directory(&default_dir)
-            .set_file_name(&safe_name)
-            .add_filter("JSON", &["json"])
-            .save_file();
-        let Some(out_path) = picked else {
-            return Ok(None);
-        };
-        let saved = social.export_raw_backup_to(&out_path, content)?;
-        Ok(Some(saved))
-    })
-    .await
-}
-
-#[tauri::command(rename_all = "camelCase")]
 pub async fn export_backup_to(
     rt: Rt<'_>,
     file_name: String,
@@ -729,7 +703,7 @@ pub async fn export_backup_to(
     let social = rt.social();
     let safe_name = social.validate_export_file_name(&file_name)?;
     let dir = rt.paths.log_dir.clone();
-    export_after_pick(social, move || {
+    let picked = blocking(move || {
         std::fs::create_dir_all(&dir)?;
         Ok(rfd::FileDialog::new()
             .set_directory(&dir)
@@ -737,20 +711,18 @@ pub async fn export_backup_to(
             .add_filter("JSON", &["json"])
             .save_file())
     })
-    .await
+    .await?;
+    export_picked(&social, picked).await
 }
 
-async fn export_after_pick(
-    social: services::SocialFacade,
-    pick: impl FnOnce() -> AppResult<Option<std::path::PathBuf>> + Send + 'static,
+async fn export_picked(
+    social: &services::SocialFacade,
+    picked: Option<std::path::PathBuf>,
 ) -> AppResult<Option<services::BackupExport>> {
-    tokio::task::spawn_blocking(move || {
-        pick()?
-            .map(|path| social.export_backup_with_report(&path))
-            .transpose()
-    })
-    .await
-    .map_err(|e| AppError::new(e.to_string()))?
+    match picked {
+        Some(path) => social.export_backup_to(&path).await.map(Some),
+        None => Ok(None),
+    }
 }
 
 #[tauri::command]
@@ -1078,11 +1050,6 @@ fn installer_failure_ipc_preserves_cancellation_stage_and_real_failures() {
             message
         );
     }
-}
-
-#[tauri::command]
-pub async fn installed_inventory_json(rt: Rt<'_>) -> AppResult<Option<String>> {
-    rt.installer().installed_inventory_json().await
 }
 
 #[tauri::command]
@@ -1988,16 +1955,21 @@ mod shared_data_tests {
             .ui_prefs_set("ui.filter.platforms", r#"["fixture-never-backup-pref"]"#)
             .unwrap();
         let tauri_path = from.path().join("tauri.json");
-        let picked = tauri_path.clone();
         let result = runtime
-            .block_on(export_after_pick(social.clone(), move || Ok(Some(picked))))
+            .block_on(export_picked(&social, Some(tauri_path.clone())))
             .unwrap()
             .unwrap();
         assert_eq!(result.path, tauri_path);
-        assert_eq!((result.favorites, result.watched), (1, 1));
+        assert_eq!(
+            (result.installed, result.favorites, result.watched),
+            (0, 1, 1)
+        );
 
         let gpui_path = from.path().join("gpui.json");
-        social.export_backup_to(&gpui_path).unwrap(); // Production GPUI's facade entry.
+        // Production GPUI's facade entry.
+        runtime
+            .block_on(social.export_backup_to(&gpui_path))
+            .unwrap();
         let from_tauri = std::fs::read_to_string(tauri_path).unwrap();
         let from_gpui = std::fs::read_to_string(gpui_path).unwrap();
         assert_eq!(from_tauri, from_gpui);
@@ -2053,15 +2025,13 @@ mod shared_data_tests {
         }
 
         assert!(runtime
-            .block_on(export_after_pick(social.clone(), || Ok(None)))
+            .block_on(export_picked(&social, None))
             .unwrap()
             .is_none());
         let blocked = from.path().join("regular-file");
         std::fs::write(&blocked, b"untouched").unwrap();
         let bad = blocked.join("backup.json");
-        assert!(runtime
-            .block_on(export_after_pick(social, move || Ok(Some(bad))))
-            .is_err());
+        assert!(runtime.block_on(export_picked(&social, Some(bad))).is_err());
         assert_eq!(std::fs::read(&blocked).unwrap(), b"untouched");
     }
 

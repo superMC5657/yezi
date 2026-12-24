@@ -4,21 +4,19 @@ import fixture from '../../../../tests/fixtures/backup-v1.json';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DataBackupRow,
-  exportInstalledAppsBackup,
   exportUserDataBackup,
   exportDiagnosticLogs,
 } from './DataBackupRow';
-import type { InstalledApp } from '../types';
 import { tauriApi } from '../services/api';
 import i18n from '../i18n';
 
 describe('DataBackupRow shared export', () => {
   it('uses the path and counts returned with the Core export', async () => {
     const exportFile = vi.spyOn(tauriApi, 'exportBackupTo')
-      .mockResolvedValue({ path: '/tmp/yezi-backup.json', favorites: 3, watched: 2 });
+      .mockResolvedValue({ path: '/tmp/yezi-backup.json', installed: 5, favorites: 3, watched: 2 });
     try {
       expect(await exportUserDataBackup(i18n.t.bind(i18n))).toBe(
-        i18n.t('backup.export_success', { path: '/tmp/yezi-backup.json', fav: 3, watch: 2 }),
+        i18n.t('backup.export_success', { path: '/tmp/yezi-backup.json', apps: 5, fav: 3, watch: 2 }),
       );
       expect(exportFile).toHaveBeenCalledTimes(1);
     } finally {
@@ -44,46 +42,16 @@ describe('DataBackupRow shared export', () => {
     }
   });
 
-  it('does not save an empty or failed inventory query', async () => {
-    const query = vi.spyOn(tauriApi, 'installedInventoryJson')
-      .mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('DB locked'));
-    const save = vi.spyOn(tauriApi, 'exportBackupFile');
-    try {
-      const t = i18n.t.bind(i18n);
-      await expect(exportInstalledAppsBackup(t)).rejects.toThrow(t('backup.apps_empty'));
-      await expect(exportInstalledAppsBackup(t)).rejects.toThrow('DB locked');
-      expect(save).not.toHaveBeenCalled();
-    } finally {
-      query.mockRestore();
-      save.mockRestore();
-    }
-  });
-
   it('export helpers return null quietly when user cancels save dialog', async () => {
-    const sampleApp: InstalledApp = {
-      app_id: 'owner/repo',
-      app_name: 'Repo',
-      version: '1.0.0',
-      installed_at: 1700000000,
-      install_path: 'C:\\Apps\\Repo',
-      install_method: 'direct_zip',
-      asset_name: 'repo.zip',
-      asset_sha256: 'abc',
-    };
-    const getInstalledSpy = vi.spyOn(tauriApi, 'installedInventoryJson').mockResolvedValue(JSON.stringify({ apps: [sampleApp] }));
     const exportUserSpy = vi.spyOn(tauriApi, 'exportBackupTo').mockResolvedValue(null);
-    const exportFileSpy = vi.spyOn(tauriApi, 'exportBackupFile').mockResolvedValue(null);
     const exportLogSpy = vi.spyOn(tauriApi, 'exportLogBundle').mockResolvedValue(null);
 
     try {
       const t = i18n.t.bind(i18n);
-      expect(await exportInstalledAppsBackup(t)).toBeNull();
       expect(await exportUserDataBackup(t)).toBeNull();
       expect(await exportDiagnosticLogs(t)).toBeNull();
     } finally {
-      getInstalledSpy.mockRestore();
       exportUserSpy.mockRestore();
-      exportFileSpy.mockRestore();
       exportLogSpy.mockRestore();
     }
   });

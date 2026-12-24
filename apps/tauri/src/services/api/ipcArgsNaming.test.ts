@@ -45,8 +45,6 @@ function stubFor(cmd: string): unknown {
       return 'https://example.com/pr';
     case 'get_custom_app_pr_payload':
       return '{}';
-    case 'export_backup_file':
-      return '/tmp/logs/backup.json';
     case 'collect_local_app':
     case 'revert_collected_to_draft':
     case 'withdraw_submitted':
@@ -542,7 +540,6 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(settings.saveCustomScanDirs(['D:\\Tools']));
     await swallow(settings.handleDeepLink('yezi://x'));
     await swallow(settings.importUserData('{}'));
-    await swallow(settings.exportBackupFile('backup.json', '{}'));
     await swallow(settings.exportBackupTo('backup.json'));
     await swallow(settings.uiPrefsGet('ui.filter.platforms'));
     await swallow(settings.uiPrefsSet('ui.filter.platforms', '[]', true));

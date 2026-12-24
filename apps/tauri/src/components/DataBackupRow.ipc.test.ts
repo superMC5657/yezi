@@ -12,12 +12,11 @@ import { exportUserDataBackup } from './DataBackupRow';
 describe('user backup IPC', () => {
   beforeEach(() => {
     transport.mockReset().mockImplementation(async (cmd: string) => {
-      if (cmd === 'export_backup_to') return { path: '/tmp/fixture.json', favorites: 1, watched: 1 };
+      if (cmd === 'export_backup_to') return { path: '/tmp/fixture.json', installed: 1, favorites: 1, watched: 1 };
       if (cmd === 'get_favorites') return ['fixture/a'];
       if (cmd === 'get_watched_apps') return [{ app_id: 'fixture/a' }];
       if (cmd === 'get_settings') return { theme: 'dark' };
       if (cmd === 'list_custom_apps') return [];
-      if (cmd === 'export_backup_file') return '/tmp/fixture.json';
       throw Error(cmd);
     });
   });

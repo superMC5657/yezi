@@ -13,6 +13,7 @@ import { demoTrendBoard } from '../fixtures';
 import { demoStore, persistDemo } from '../demoState';
 import { parseCollectionDeepLink } from '../../utils/collectionShare';
 import { argStr, warnUnknownArgs, type InvokeArgs } from './common';
+import { handleGetInstalledApps } from './installer';
 
 export function handleGetRuntimeConfig(): RuntimeConfigPayload {
   return {
@@ -199,11 +200,6 @@ export function handleImportUserData(): ImportUserDataCounts {
 
 const DEMO_EXPORT_DIR = 'C:\\Users\\Demo\\AppData\\Roaming\\com.yezi.app\\logs';
 
-export function handleExportBackupFile(a: InvokeArgs): string | null {
-  const fileName = argStr(a, 'fileName') || 'export.json';
-  return `${DEMO_EXPORT_DIR}\\${fileName}`;
-}
-
 export function handleZlogGetDir(): string {
   return DEMO_EXPORT_DIR;
 }
@@ -215,7 +211,12 @@ export function handleZlogExportBundle(): string | null {
 export function handleExportBackupTo(a: InvokeArgs) {
   warnUnknownArgs(['fileName'], a, 'handleExportBackupTo');
   const store = demoStore();
-  return { path: handleExportBackupFile(a), favorites: store.favorites.size, watched: store.watched.size };
+  return {
+    path: `${DEMO_EXPORT_DIR}\\${argStr(a, 'fileName') || 'export.json'}`,
+    installed: handleGetInstalledApps().length,
+    favorites: store.favorites.size,
+    watched: store.watched.size,
+  };
 }
 
 function uiPrefKey(a: InvokeArgs): string {

@@ -689,7 +689,6 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
                 onSetTheme={handleSetTheme}
                 settings={settings}
                 onUpdateSetting={handleUpdateSetting}
-                installedCount={installedApps.length}
                 updateRulesCount={updateRules.length + activeDismissedWatches.length}
                 onOpenRules={openRules}
               />

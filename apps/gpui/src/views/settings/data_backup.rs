@@ -1,5 +1,5 @@
 //! 设置第 6 节：数据与备份（`DataBackupSection`）：
-//! 导出应用列表、导出用户数据备份（明确不含 `github_token` / `github_oauth_token`）、
+//! 导出用户数据备份（含已装应用列表，明确不含 `github_token` / `github_oauth_token`）、
 //! 导入用户数据并触发 `AppEvent::DataImported`、诊断日志目录打开与脱敏诊断日志包导出。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
@@ -25,15 +25,14 @@ pub fn matches_data_backup_search(query: &str, locale: Locale) -> bool {
         return true;
     }
     let hay = format!(
-        "{} {} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {}",
         t(locale, "settings.data_management"),
-        t(locale, "settings.export_apps"),
         t(locale, "settings.export_user_data"),
         t(locale, "settings.import_user_data"),
         t(locale, "settings.log_dir_label"),
         t(locale, "zlog.export"),
-        "backup export import json log bundle token",
-        "数据 管理 备份 导出 导入 日志",
+        "backup export import json log bundle token app list",
+        "数据 管理 备份 导出 导入 日志 应用列表",
     )
     .to_lowercase();
     hay.contains(&q)
@@ -41,7 +40,6 @@ pub fn matches_data_backup_search(query: &str, locale: Locale) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BusyAction {
-    ExportApps,
     ExportBackup,
     ImportBackup,
     ExportLogs,
@@ -140,33 +138,31 @@ impl DataBackupSection {
             return;
         };
         let core = Arc::clone(&global.core);
-        let (fav_count, watch_count) = {
-            let s = self.app_store.read(cx);
-            (s.library.favorite_ids.len(), s.library.watched_ids.len())
-        };
         self.busy = Some(BusyAction::ExportBackup);
         cx.notify();
 
         spawn_core(
             cx,
-            async move { core.social().export_backup_to(&dest) },
-            move |this, res, cx| {
+            async move { core.social().export_backup_to(&dest).await },
+            |this, res, cx| {
                 this.busy = None;
                 let locale = Locale::current(cx);
                 match res {
                     Ok(saved) => {
-                        let p = saved.display().to_string();
-                        let fav_s = fav_count.to_string();
-                        let watch_s = watch_count.to_string();
+                        let path = saved.path.display().to_string();
+                        let installed = saved.installed.to_string();
+                        let favorites = saved.favorites.to_string();
+                        let watched = saved.watched.to_string();
                         this.notice.update(cx, |n, cx| {
                             n.show(
                                 t_args(
                                     locale,
                                     "backup.export_success",
                                     &[
-                                        ("fav", fav_s.as_str()),
-                                        ("watch", watch_s.as_str()),
-                                        ("path", p.as_str()),
+                                        ("apps", installed.as_str()),
+                                        ("fav", favorites.as_str()),
+                                        ("watch", watched.as_str()),
+                                        ("path", path.as_str()),
                                     ],
                                 ),
                                 NoticeTone::Success,
@@ -188,78 +184,6 @@ impl DataBackupSection {
                 cx.notify();
             },
         )
-        .detach();
-    }
-
-    fn export_apps_list(&mut self, cx: &mut Context<Self>) {
-        if self.is_busy() {
-            return;
-        }
-        let Some(global) = YeziGlobal::try_global(cx) else {
-            return;
-        };
-        let default_dir = global.core.paths.data_dir.clone();
-        let rx = cx.prompt_for_new_path(&default_dir, Some("yezi-apps.json"));
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            if let Ok(Ok(Some(dest))) = rx.await {
-                let _ = this.update(cx, |this, cx| {
-                    let Some(global) = YeziGlobal::try_global(cx) else {
-                        return;
-                    };
-                    let core = Arc::clone(&global.core);
-                    this.busy = Some(BusyAction::ExportApps);
-                    cx.notify();
-                    spawn_core(
-                        cx,
-                        async move {
-                            let Some(raw) = core.installer().installed_inventory_json().await?
-                            else {
-                                return Ok(None);
-                            };
-                            core.social().export_raw_backup_to(&dest, raw).map(Some)
-                        },
-                        |this, res, cx| {
-                            this.busy = None;
-                            let locale = Locale::current(cx);
-                            match res {
-                                Ok(None) => this.notice.update(cx, |n, cx| {
-                                    n.show(t(locale, "backup.apps_empty"), NoticeTone::Warning, cx)
-                                }),
-                                Ok(Some(path)) => {
-                                    this.notice.update(cx, |n, cx| {
-                                        n.show(
-                                            t_args(
-                                                locale,
-                                                "backup.apps_export_success",
-                                                &[("path", path.as_str())],
-                                            ),
-                                            NoticeTone::Success,
-                                            cx,
-                                        )
-                                    });
-                                }
-                                Err(err) => {
-                                    let msg = err.to_string();
-                                    this.notice.update(cx, |n, cx| {
-                                        n.show(
-                                            t_args(
-                                                locale,
-                                                "backup.export_failed",
-                                                &[("error", msg.as_str())],
-                                            ),
-                                            NoticeTone::Error,
-                                            cx,
-                                        )
-                                    });
-                                }
-                            }
-                            cx.notify();
-                        },
-                    )
-                    .detach();
-                });
-            }
-        })
         .detach();
     }
 
@@ -429,7 +353,6 @@ impl Render for DataBackupSection {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let any_busy = self.is_busy();
-        let installed_empty = self.app_store.read(cx).library.installed_apps.is_empty();
 
         // 按钮只写动作，完整名称留给读屏软件；执行中改为进行时文案。
         let action = |id: &'static str,
@@ -468,19 +391,6 @@ impl Render for DataBackupSection {
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))),
                     ),
-            )
-            .child(
-                SettingsRow::new(t(locale, "settings.app_list")).control(
-                    action(
-                        "settings-export-apps",
-                        BusyAction::ExportApps,
-                        "settings.export_btn",
-                        "settings.export_apps",
-                        "backup.exporting",
-                    )
-                    .disabled(installed_empty || any_busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.export_apps_list(cx))),
-                ),
             )
             .child(
                 SettingsRow::new(t(locale, "settings.logs"))
@@ -604,8 +514,8 @@ mod tests {
         core.settings().save_setting("theme", "dark").unwrap();
 
         let dest = dir.path().join("backup.json");
-        let saved = core.social().export_backup_to(&dest).unwrap();
-        let raw = std::fs::read_to_string(saved).unwrap();
+        let saved = core.social().export_backup_to(&dest).await.unwrap();
+        let raw = std::fs::read_to_string(saved.path).unwrap();
         assert!(!raw.contains("gho_secret_should_never_export"));
         assert!(!raw.contains("ghp_secret_should_never_export"));
         assert!(raw.contains("\"theme\""));

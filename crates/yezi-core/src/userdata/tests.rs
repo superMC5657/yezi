@@ -273,10 +273,34 @@ mod draft_restore {
         .unwrap()
     }
 
-    #[test]
-    fn v1_file_round_trip_replays_drafts_without_reviving_or_resetting_existing_entries() {
+    fn installed_app(path: &std::path::Path) -> crate::models::InstalledApp {
+        serde_json::from_value(json!({
+            "app_id": "acme/widget", "app_name": "Widget", "version": "1.0.0",
+            "installed_at": 1, "install_method": "portable", "install_path": path,
+            "asset_name": "widget.zip", "asset_sha256": "", "uninstall_command": "remove-widget"
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn unreadable_inventory_fails_the_export_and_keeps_the_existing_file() {
         let dir = tempfile::tempdir().unwrap();
-        let source = state(&dir, "source.db");
+        let source = std::sync::Arc::new(state(&dir, "source.db"));
+        source
+            .db()
+            .unwrap()
+            .exec_write("DROP TABLE installed_apps", [])
+            .unwrap();
+        let path = dir.path().join("backup.json");
+        std::fs::write(&path, "previous").unwrap();
+        assert!(export_backup_to(&source, &path).await.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous");
+    }
+
+    #[tokio::test]
+    async fn v1_file_round_trip_replays_drafts_without_reviving_or_resetting_existing_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = std::sync::Arc::new(state(&dir, "source.db"));
         let target = state(&dir, "target.db");
         for repo in ["new", "active", "retired", "excluded"] {
             save_custom_app(&source, item(repo, "backup")).unwrap();
@@ -293,13 +317,24 @@ mod draft_restore {
                 .unwrap();
             db.set_ui_pref("test", "secret-pref").unwrap();
         }
-        let path = export_backup_to(&source, &dir.path().join("backup.json")).unwrap();
-        let raw = std::fs::read_to_string(path).unwrap();
+        let widget = dir.path().join("widget");
+        std::fs::write(&widget, b"widget").unwrap();
+        let app = installed_app(&widget);
+        source.db().unwrap().save_installed_app(&app).unwrap();
+        let report = export_backup_to(&source, &dir.path().join("backup.json"))
+            .await
+            .unwrap();
+        assert_eq!(
+            (report.installed, report.favorites, report.watched),
+            (1, 1, 1)
+        );
+        let raw = std::fs::read_to_string(report.path).unwrap();
         assert!(!raw.contains("secret-"));
         assert!(!raw.contains("owner/excluded"));
         let backup: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(backup["version"], 1);
         assert_eq!(backup["custom_apps"].as_array().unwrap().len(), 3);
+        assert_eq!(backup["installed_apps"], json!([app]));
 
         for repo in ["active", "retired"] {
             save_custom_app(&target, item(repo, "local")).unwrap();
@@ -328,6 +363,8 @@ mod draft_restore {
             );
             let db = target.db().unwrap();
             assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("dark"));
+            // 安装记录只对原设备有效，导入不写入本机安装列表。
+            assert!(db.get_installed_apps().unwrap().is_empty());
             assert_eq!(db.list_custom_apps(false).unwrap().len(), 2);
             assert_eq!(db.list_custom_apps(true).unwrap().len(), 3);
             let new = db.get_custom_app("owner/new").unwrap().unwrap();

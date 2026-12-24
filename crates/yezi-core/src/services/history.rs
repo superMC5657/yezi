@@ -3,6 +3,7 @@ use crate::models::{
     WatchedApp,
 };
 use crate::AppState;
+use std::sync::Arc;
 
 pub fn get_favorites(state: &AppState) -> crate::AppResult<Vec<String>> {
     let db = state.db()?;
@@ -173,24 +174,11 @@ fn write_export_json(out_path: &std::path::Path, content: &str) -> Result<String
     Ok(out_path.to_string_lossy().to_string())
 }
 
-/// 将导出的 JSON（已安装应用列表 / 用户数据备份）写入调用方提供的目标路径，返回落盘路径字符串。
-pub fn export_backup_file(out_path: &std::path::Path, content: String) -> crate::AppResult<String> {
-    write_export_json(out_path, &content).map_err(crate::AppError::new)
-}
-
-/// 组装并导出用户数据备份 JSON 至 `out_path`（仅含收藏、关注、白名单设置与未归档自维护条目；
-/// 显式排除 `github_token` 等凭据与独立 `ui_prefs` 键空间）。
-pub fn export_backup_to(
-    state: &AppState,
-    out_path: &std::path::Path,
-) -> crate::AppResult<std::path::PathBuf> {
-    Ok(export_backup_with_report(state, out_path)?.path)
-}
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BackupExport {
     #[serde(serialize_with = "serialize_display_path")]
     pub path: std::path::PathBuf,
+    pub installed: usize,
     pub favorites: usize,
     pub watched: usize,
 }
@@ -202,23 +190,33 @@ fn serialize_display_path<S: serde::Serializer>(
     serializer.serialize_str(&path.to_string_lossy())
 }
 
-pub fn export_backup_with_report(
-    state: &AppState,
+/// 组装并导出用户数据备份 JSON 至 `out_path`（含已装应用、收藏、关注、白名单设置与未归档自维护条目；
+/// 显式排除 `github_token` 等凭据与独立 `ui_prefs` 键空间）。
+/// 任一部分读取失败都不写文件，避免留下缺项的备份。
+pub async fn export_backup_to(
+    state: &Arc<AppState>,
     out_path: &std::path::Path,
 ) -> crate::AppResult<BackupExport> {
     if out_path.as_os_str().is_empty() || out_path.to_string_lossy().trim().is_empty() {
         return Err(crate::AppError::invalid_input("导出文件路径为空"));
     }
-    let backup = {
-        let db = state.db()?;
-        crate::userdata::build_backup(&db)?
-    };
-    write_export_json(out_path, &backup.json).map_err(crate::AppError::new)?;
-    Ok(BackupExport {
-        path: out_path.to_path_buf(),
-        favorites: backup.favorites,
-        watched: backup.watched,
+    let installed = super::get_installed_apps(state).await?;
+    let state = Arc::clone(state);
+    let path = out_path.to_path_buf();
+    crate::installer::run_blocking(move || {
+        let backup = {
+            let db = state.db()?;
+            crate::userdata::build_backup(&db, installed)?
+        };
+        write_export_json(&path, &backup.json).map_err(crate::AppError::new)?;
+        Ok(BackupExport {
+            path,
+            installed: backup.installed,
+            favorites: backup.favorites,
+            watched: backup.watched,
+        })
     })
+    .await?
 }
 
 // 手动跨设备同步：导入侧（导出见 `export_backup_to`）
@@ -289,10 +287,6 @@ mod export_file_tests {
         assert_eq!(
             validate_export_file_name("yezi-backup-20261113-120000.json").unwrap(),
             "yezi-backup-20261113-120000.json"
-        );
-        assert_eq!(
-            validate_export_file_name("yezi-installed-backup-20261113-120000.json").unwrap(),
-            "yezi-installed-backup-20261113-120000.json"
         );
     }
 

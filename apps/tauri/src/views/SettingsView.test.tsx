@@ -12,7 +12,6 @@ vi.mock('../services/api', () => {
     listCustomScanDirs: async () => [],
     saveCustomScanDirs: async (dirs: string[]) => dirs.map((path) => ({ path, exists: true })),
     testProxy: async () => ({ success: true, latency_ms: 10, message: 'ok' }),
-    installedInventoryJson: async () => JSON.stringify({ installed_count: 1 }),
     getInstalledApps: async () => [
       {
         app_id: 'owner/repo',
@@ -29,9 +28,9 @@ vi.mock('../services/api', () => {
     getWatchedApps: async () => [],
     getSettings: async () => ({ theme: 'dark' }),
     listCustomApps: async () => [],
-    exportBackupFile: async (fileName: string) => `C:\\Users\\Demo\\logs\\${fileName}`,
     exportBackupTo: async (fileName: string) => ({
       path: `C:\\Users\\Demo\\logs\\${fileName}`,
+      installed: 1,
       favorites: 1,
       watched: 0,
     }),
@@ -81,7 +80,6 @@ interface SavedCall {
 function renderSettings(
   settings: AppSettings,
   onSelectMirror: (id: string) => Promise<void> = async () => undefined,
-  installedCount = 0,
 ) {
   const calls: SavedCall[] = [];
   const onUpdateSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]): void => {
@@ -102,7 +100,6 @@ function renderSettings(
         onSetTheme={() => undefined}
         settings={{ ...settings, theme, active_mirror: mirror, catalog_source_urls: raw }}
         onUpdateSetting={onUpdateSetting}
-        installedCount={installedCount}
         updateRulesCount={0}
         onOpenRules={() => undefined}
       />
@@ -340,7 +337,6 @@ describe('SettingsView additional catalog sources', () => {
     // 数据与备份设置行：按钮只显示动作，完整名称供读屏使用
     for (const [title, buttons] of [
       ['User Data', ['Import User Data', 'Export User Data']],
-      ['App List', ['Export Apps']],
       ['Diagnostic Logs', ['Open Folder', 'Export Logs']],
     ] as const) {
       expect(within(rowOf(title)).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(buttons);
@@ -378,11 +374,12 @@ describe('SettingsView additional catalog sources', () => {
     expect(document.getElementById('settings-affinity')).toBeTruthy();
     for (const [title, buttons] of [
       ['用户数据', ['导入用户数据', '导出用户数据']],
-      ['应用列表', ['导出应用列表']],
       ['诊断日志', ['打开目录', '导出日志']],
     ] as const) {
       expect(within(rowOf(title)).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(buttons);
     }
+    // 应用列表并入用户数据，不再单独成行
+    expect(screen.queryByText('应用列表')).toBeNull();
 
     // 不展示图标缓存与通用图片缓存项
     expect(screen.queryByText('图标缓存')).toBeNull();
@@ -559,7 +556,7 @@ describe('SettingsView unified export feedback', () => {
       renderSettings(baseSettings());
       click('导出用户数据');
       await waitFor(() => {
-        expect(screen.getByText(/C:\\Users\\Demo\\logs\\yezi-backup-\d{8}-\d{6}\.json/)).toBeTruthy();
+        expect(screen.getByText(/已装 1 个 · 收藏 1 个 · 关注 0 个）: C:\\Users\\Demo\\logs\\yezi-backup-\d{8}-\d{6}\.json/)).toBeTruthy();
       });
       expect(toasts).toEqual([]);
     } finally {
@@ -578,26 +575,6 @@ describe('SettingsView unified export feedback', () => {
       click('导出日志');
       await waitFor(() => {
         expect(screen.getByText(/C:\\Users\\Demo\\logs\\yezi-logs-123\.zip/)).toBeTruthy();
-      });
-      expect(toasts).toEqual([]);
-    } finally {
-      window.removeEventListener('yezi:toast', onToast);
-    }
-  });
-
-  it('导出应用列表展示导出路径行内反馈，且不弹出 Toast', async () => {
-    const toasts: unknown[] = [];
-    const onToast = (e: Event): void => {
-      toasts.push((e as CustomEvent).detail);
-    };
-    window.addEventListener('yezi:toast', onToast);
-    try {
-      renderSettings(baseSettings(), undefined, 1);
-      click('导出应用列表');
-      await waitFor(() => {
-        expect(
-          screen.getByText(/应用列表已导出: C:\\Users\\Demo\\logs\\yezi-installed-backup-\d{8}-\d{6}\.json/),
-        ).toBeTruthy();
       });
       expect(toasts).toEqual([]);
     } finally {

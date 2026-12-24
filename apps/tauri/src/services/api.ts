@@ -78,7 +78,6 @@ export const CMD = {
   getStartupSnapshot: 'get_startup_snapshot',
   getStartupCatalogSyncToken: 'get_startup_catalog_sync_token',
   acknowledgeStartupCatalogSync: 'acknowledge_startup_catalog_sync',
-  installedInventoryJson: 'installed_inventory_json',
   getInstalledApps: 'get_installed_apps',
   installApp: 'install_app',
   downloadAsset: 'download_asset',
@@ -189,7 +188,6 @@ export const CMD = {
   followGithubUser: 'follow_github_user',
   unfollowGithubUser: 'unfollow_github_user',
   importUserData: 'import_user_data',
-  exportBackupFile: 'export_backup_file',
   exportBackupTo: 'export_backup_to',
   validateCustomDraft: 'validate_custom_draft',
   listHostQuotas: 'list_host_quotas',
@@ -286,7 +284,6 @@ export const tauriApi = {
   restoreOrFetchIconCycle: catalogApi.restoreOrFetchIconCycle,
 
   // Installer / Apps / Updates
-  installedInventoryJson: installerApi.installedInventoryJson,
   getInstalledApps: installerApi.getInstalledApps,
   reconciledInstallAttempts: installerApi.reconciledInstallAttempts,
   installApp: installerApi.installApp,
@@ -338,7 +335,6 @@ export const tauriApi = {
   handleDeepLink: settingsApi.handleDeepLink,
   getCliDeepLink: settingsApi.getCliDeepLink,
   importUserData: settingsApi.importUserData,
-  exportBackupFile: settingsApi.exportBackupFile,
   exportBackupTo: settingsApi.exportBackupTo,
   listHostQuotas: settingsApi.listHostQuotas,
   onQuotaUpdated: settingsApi.onQuotaUpdated,

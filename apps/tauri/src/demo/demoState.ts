@@ -466,7 +466,6 @@ export const LIST_FALLBACK = new Set([
   'search_apps',
   'search_apps_online',
   'enrich_trend_repos',
-  'installed_inventory_json',
   'get_installed_apps',
   'check_for_updates',
   'get_favorites',

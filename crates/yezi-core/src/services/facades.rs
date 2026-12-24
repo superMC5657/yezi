@@ -416,14 +416,6 @@ impl InstallerFacade {
             .await
     }
 
-    pub async fn installed_inventory_json(&self) -> AppResult<Option<String>> {
-        self.state
-            .scope(super::installer_query::installed_inventory_json(
-                &self.state,
-            ))
-            .await
-    }
-
     pub async fn get_installed_apps(&self) -> AppResult<Vec<InstalledApp>> {
         self.state
             .scope(super::installer_query::get_installed_apps(&self.state))
@@ -896,16 +888,10 @@ impl SocialFacade {
         super::history::import_user_data(&self.state, json.to_string())
     }
 
-    pub fn export_backup_to(&self, path: &Path) -> AppResult<PathBuf> {
-        super::history::export_backup_to(&self.state, path)
-    }
-
-    pub fn export_backup_with_report(&self, path: &Path) -> AppResult<super::BackupExport> {
-        super::history::export_backup_with_report(&self.state, path)
-    }
-
-    pub fn export_raw_backup_to(&self, path: &Path, content: String) -> AppResult<String> {
-        super::history::export_backup_file(path, content)
+    pub async fn export_backup_to(&self, path: &Path) -> AppResult<super::BackupExport> {
+        self.state
+            .scope(super::history::export_backup_to(&self.state, path))
+            .await
     }
 }
 
@@ -1621,8 +1607,8 @@ mod facade_tests {
         settings.save_setting("theme", "dark").unwrap();
         rt.social().toggle_favorite("acme/tool").unwrap();
         let backup_path = dir.path().join("backup.json");
-        let written = rt.social().export_backup_to(&backup_path).unwrap();
-        assert_eq!(written, backup_path);
+        let written = rt.social().export_backup_to(&backup_path).await.unwrap();
+        assert_eq!(written.path, backup_path);
         let raw = std::fs::read_to_string(&backup_path).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed["version"], 1);

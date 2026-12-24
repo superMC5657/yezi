@@ -19,10 +19,6 @@ export async function cachedCardActions(ids: string[]): Promise<Record<string, s
   return isTauri ? tauriInvoke(CMD.cachedCardActions, {ids}) : {};
 }
 
-export async function installedInventoryJson(): Promise<string | null> {
-  return tauriInvoke<string | null>(CMD.installedInventoryJson);
-}
-
 export async function getInstalledApps(): Promise<InstalledApp[]> {
   return tauriInvoke<InstalledApp[]>(CMD.getInstalledApps);
 }

@@ -100,7 +100,6 @@ pub fn run() {
             commands::get_confirmed_icons_batch,
             commands::get_readme_variants,
             commands::fetch_or_cache_asset_url,
-            commands::installed_inventory_json,
             commands::get_installed_apps,
             commands::install_app,
             commands::download_asset,
@@ -209,7 +208,6 @@ pub fn run() {
             commands::follow_github_user,
             commands::unfollow_github_user,
             commands::import_user_data,
-            commands::export_backup_file,
             commands::export_backup_to,
             z_log::zlog_get_dir,
             z_log::zlog_export_bundle

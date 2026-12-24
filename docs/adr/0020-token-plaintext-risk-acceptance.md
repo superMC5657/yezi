@@ -3,7 +3,7 @@
 - 状态：Accepted
 - 日期：2026-10-21
 - 关联：D2、ADR-0018、`get_settings` / `save_setting` 白名单
-- 范围：后端存储与 IPC 暴露面（`user_settings.github_oauth_token`、`host_tokens` 表）+ 前端备份导出（`DataBackupRow`）
+- 范围：后端存储与 IPC 暴露面（`user_settings.github_oauth_token`、`host_tokens` 表）+ 用户数据备份导出（`userdata/mod.rs::build_backup`）
 
 ## 1. 背景
 
@@ -13,10 +13,10 @@
 
 1. **令牌采用 SQLite 明文存储，不引入 keystore**：明确接受本地磁盘及同用户进程读取风险，聚焦 IPC 与备份通道隔离。
 2. **IPC 暴露面严格收口**：凭据不经通用设置 IPC 进出——`get_settings` 只回传 UI 设置键白名单、`save_setting` 只接受同源白名单；OAuth 模块命令仅回传登录状态与用户信息（不回传 access_token 明文）；`host_tokens` 表仅由后端内部读取或更新配额快照，无前端 PAT 读写与测试命令。
-3. **备份文件不携带凭据**：导出侧（`DataBackupRow` 的 `buildBackupSettings`）按枚举字段组装，`BACKUP_EXCLUDED_KEYS` 排除凭据键；导入侧（`userdata/mod.rs::IMPORT_SETTINGS_ALLOWLIST`）拒绝所有非白名单凭据键。恢复备份后需要重新授权登录。
+3. **备份文件不携带凭据**：导出侧（`userdata/mod.rs::build_backup`）只写入 `IMPORT_SETTINGS_ALLOWLIST` 中的设置项，凭据键不在其中；导入侧按同一白名单拒绝所有凭据键。恢复备份后需要重新授权登录。
 
 ## 3. 后果
 
 - 同用户恶意进程可读取本地库中的令牌，此风险已被明确接受；缓解依赖 IPC 收口（决策 2）缩小暴露面。
-- 备份 JSON 不含凭据键由前端单测锁定（`DataBackupRow.backup.test.ts`）。
+- 备份 JSON 不含凭据键由核心与两端的后端单测锁定（`userdata/tests.rs`、`commands.rs`、`data_backup.rs`）。
 - 重审触发条件：引入云同步、多用户共享设备支持，或令牌权限升级到可写仓库内容时，需重新评估 keystore 方案并重开本决策。

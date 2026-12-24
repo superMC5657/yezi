@@ -16,19 +16,12 @@ function formatLocalStamp(date: Date = new Date()): string {
   );
 }
 
-export async function exportInstalledAppsBackup(t: TFunction): Promise<string | null> {
-  const raw = await tauriApi.installedInventoryJson();
-  if (!raw) throw new Error(t('backup.apps_empty'));
-  const fileName = `yezi-installed-backup-${formatLocalStamp()}.json`;
-  const path = await tauriApi.exportBackupFile(fileName, raw);
-  if (!path) return null;
-  return t('backup.apps_export_success', { path });
-}
-
 export async function exportUserDataBackup(t: TFunction): Promise<string | null> {
   const result = await tauriApi.exportBackupTo(`yezi-backup-${formatLocalStamp()}.json`);
   if (!result) return null;
-  return t('backup.export_success', { fav: result.favorites, watch: result.watched, path: result.path });
+  return t('backup.export_success', {
+    apps: result.installed, fav: result.favorites, watch: result.watched, path: result.path,
+  });
 }
 
 async function importUserDataBackup(file: File, t: TFunction): Promise<FeedbackEntry> {
@@ -71,15 +64,11 @@ async function openDiagnosticLogFolder(): Promise<void> {
   await tauriApi.openFolder(dir);
 }
 
-type BusyAction = 'apps_export' | 'backup_export' | 'backup_import' | 'log_export';
+type BusyAction = 'backup_export' | 'backup_import' | 'log_export';
 type FailI18nKey = 'backup.export_failed' | 'backup.import_failed' | 'zlog.export_failed';
 
-interface DataBackupRowProps {
-  installedCount?: number;
-}
-
-/** 数据与备份：用户数据、应用列表和诊断日志各占一行。 */
-export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0 }) => {
+/** 数据与备份：用户数据（含已装应用列表）和诊断日志各占一行。 */
+export const DataBackupRow: React.FC = () => {
   const { t } = useTranslation();
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const { feedback, show, showSuccess, showError } = useFeedbackState({ successDurationMs: 5000 });
@@ -118,14 +107,14 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
     }
   };
 
-  const actionButton = (key: BusyAction, label: string, name: string, busyLabel: string, onClick: () => void, disabled = false) => (
+  const actionButton = (key: BusyAction, label: string, name: string, busyLabel: string, onClick: () => void) => (
     <button
       type="button"
       className="btn-fluent btn-fill btn-compact"
       aria-label={name}
       aria-busy={busyAction === key}
       onClick={onClick}
-      disabled={disabled || busyAction !== null}
+      disabled={busyAction !== null}
     >
       {busyAction === key ? busyLabel : label}
     </button>
@@ -157,12 +146,6 @@ export const DataBackupRow: React.FC<DataBackupRowProps> = ({ installedCount = 0
             }
           }}
         />
-      </SettingsRow>
-
-      <SettingsRow title={t('settings.app_list')}>
-        {actionButton('apps_export', t('settings.export_btn'), t('settings.export_apps'), t('backup.exporting'),
-          () => void runAction('apps_export', () => exportInstalledAppsBackup(t), 'backup.export_failed'),
-          installedCount === 0)}
       </SettingsRow>
 
       <SettingsRow title={t('settings.logs')}>

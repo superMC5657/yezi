@@ -52,16 +52,16 @@ describe('Settings subcomponents i18n verification', () => {
   it('renders DataBackupRow in zh-CN and en-US', async () => {
     await i18n.changeLanguage('zh-CN');
     const { unmount } = render(<DataBackupRow />);
-    for (const title of ['用户数据', '应用列表', '诊断日志']) expect(screen.getByText(title)).toBeTruthy();
-    for (const name of ['导入用户数据', '导出用户数据', '导出应用列表', '打开目录', '导出日志']) {
+    for (const title of ['用户数据', '诊断日志']) expect(screen.getByText(title)).toBeTruthy();
+    for (const name of ['导入用户数据', '导出用户数据', '打开目录', '导出日志']) {
       expect(screen.getByRole('button', { name })).toBeTruthy();
     }
     unmount();
 
     await i18n.changeLanguage('en-US');
     render(<DataBackupRow />);
-    for (const title of ['User Data', 'App List', 'Diagnostic Logs']) expect(screen.getByText(title)).toBeTruthy();
-    for (const name of ['Import User Data', 'Export User Data', 'Export Apps', 'Open Folder', 'Export Logs']) {
+    for (const title of ['User Data', 'Diagnostic Logs']) expect(screen.getByText(title)).toBeTruthy();
+    for (const name of ['Import User Data', 'Export User Data', 'Open Folder', 'Export Logs']) {
       expect(screen.getByRole('button', { name })).toBeTruthy();
     }
   });

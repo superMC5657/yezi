@@ -1,8 +1,10 @@
 //! 用户数据备份：收藏、关注与白名单设置原子合入，草稿在主事务提交后逐条恢复。
+//! 已装应用只随备份导出，导入时忽略。
 
 #[cfg(test)]
 mod tests;
 
+use crate::models::InstalledApp;
 use crate::services::settings::{
     legacy_catalog_sources, parse_catalog_sources, save_catalog_sources_in_tx,
     stored_catalog_extras, CATALOG_SOURCES, LEGACY_CATALOG_SOURCE,
@@ -43,11 +45,17 @@ struct ExportBackupPayload {
     settings: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     custom_apps: Vec<BackupCustomAppItem>,
+    /// 本机安装记录，保留安装路径、卸载命令等原始字段。路径只对本机有效，导入时忽略。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    installed_apps: Vec<InstalledApp>,
 }
 
-/// 组装用户数据备份 JSON（`version: 1`）：仅包含收藏、关注、白名单设置项与未归档自维护条目；
-/// `github_token` / OAuth 凭据与独立 `ui_prefs` 键空间绝不写入备份。
-pub(crate) fn build_backup(db: &crate::db::Database) -> Result<BuiltBackup, String> {
+/// 组装用户数据备份 JSON（`version: 1`）：仅包含收藏、关注、白名单设置项、未归档自维护条目
+/// 与调用方查得的已装应用；`github_token` / OAuth 凭据与独立 `ui_prefs` 键空间绝不写入备份。
+pub(crate) fn build_backup(
+    db: &crate::db::Database,
+    installed_apps: Vec<InstalledApp>,
+) -> Result<BuiltBackup, String> {
     let favorites = db.get_favorites().map_err(|e| e.to_string())?;
     let watched: Vec<String> = db
         .get_watched_apps()
@@ -85,8 +93,10 @@ pub(crate) fn build_backup(db: &crate::db::Database) -> Result<BuiltBackup, Stri
         watched,
         settings,
         custom_apps,
+        installed_apps,
     };
     Ok(BuiltBackup {
+        installed: payload.installed_apps.len(),
         favorites: payload.favorites.len(),
         watched: payload.watched.len(),
         json: serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?,
@@ -95,12 +105,14 @@ pub(crate) fn build_backup(db: &crate::db::Database) -> Result<BuiltBackup, Stri
 
 pub(crate) struct BuiltBackup {
     pub json: String,
+    pub installed: usize,
     pub favorites: usize,
     pub watched: usize,
 }
 
-pub fn build_user_data_backup(db: &crate::db::Database) -> Result<String, String> {
-    build_backup(db).map(|backup| backup.json)
+#[cfg(test)]
+pub(crate) fn build_user_data_backup(db: &crate::db::Database) -> Result<String, String> {
+    build_backup(db, Vec::new()).map(|backup| backup.json)
 }
 
 /// 校验应用 ID 形态（纯函数）：非空、仅含常规仓库坐标字符。

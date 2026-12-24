@@ -49,12 +49,9 @@ export async function importUserData(json: string): Promise<ImportUserDataCounts
   return tauriInvoke<ImportUserDataCounts>(CMD.importUserData, { json });
 }
 
-export async function exportBackupFile(fileName: string, content: string): Promise<string | null> {
-  return tauriInvoke<string | null>(CMD.exportBackupFile, { fileName, content });
-}
-
 export interface BackupExport {
   path: string;
+  installed: number;
   favorites: number;
   watched: number;
 }

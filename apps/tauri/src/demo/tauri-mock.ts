@@ -111,7 +111,6 @@ import {
   handleGetSettings,
   handleHandleDeepLink,
   handleImportUserData,
-  handleExportBackupFile,
   handleExportBackupTo,
   handleUiPrefsGet,
   handleUiPrefsSet,
@@ -377,12 +376,6 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetReadmeVariants(a);
 
     // 安装生命周期 / 本地应用 / 更新
-    case 'installed_inventory_json': {
-      const apps = handleGetInstalledApps();
-      return apps.length ? JSON.stringify({
-        app: 'YeZi', exported_at: new Date().toISOString(), installed_count: apps.length, apps,
-      }, null, 2) : null;
-    }
     case 'cached_card_actions':
       // The browser demo has no desktop package manager or cached host capabilities.
       return {};
@@ -497,8 +490,6 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetCliDeepLink();
     case 'import_user_data':
       return handleImportUserData();
-    case 'export_backup_file':
-      return handleExportBackupFile(a);
     case 'export_backup_to':
       return handleExportBackupTo(a);
     case 'ui_prefs_get':
