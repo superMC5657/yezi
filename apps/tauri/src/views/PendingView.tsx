@@ -212,7 +212,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     if (target && target !== activeGroup) setActiveGroupState(target);
   }, [entries.length, counts, rawCounts, activeGroup, isCreating]);
 
-  // 侧栏平台芯片：只统计当前 Tab 的条目（各 Tab 独立分布，不随平台勾选变化）。
+  // 侧栏平台面板：只统计当前 Tab 的条目（各 Tab 独立分布，不随平台勾选变化）。
   const displayPlatformCounts = useMemo<Record<PlatformId, number>>(() => {
     const out = {} as Record<PlatformId, number>;
     const groupEntries = entries.filter((e) => entryGroup(e) === activeGroup);

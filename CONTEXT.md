@@ -14,7 +14,7 @@
 | **独立生态清单仓库** | `Decoupled Catalog Repository` | 独立维护于 `superMC5657/yezi-catalog` 的开源清单数据仓库，独立运作保鲜 CI 与准入校验，详见 ADR-0009。 | 中心数据库、后台仓库 |
 | **种子清单兜底** | `Catalog Seed Fallback` | 客户端本地打包内置的 `assets/data/catalog.json` 静态种子，仅在数据库首次初始化且 `catalog_apps` 为空时一次性播种写入，亦作离线显式降级源。 | 默认缓存、离线数据包 |
 | **多端应用标识符** | `Platform Identifiers` | 按操作系统（Windows、Linux、macOS、Android、iOS）区分的原生进程/包名标识符映射字典，用于精准匹配管理与启动。 | 执行文件名、进程表 |
-| **双维目录筛选** | `Bi-dimensional Filter` | 设备平台（全部 + Windows/Android/macOS/Linux/iOS）与功能分类（10 类）交叉过滤机制；其中设备平台轴作用于全站视图（空选择 `[]` 渲染空筛选状态，侧栏平台芯片计数统计当前视图数据集的平台分布）。 | 标签过滤、分类切换 |
+| **双维目录筛选** | `Bi-dimensional Filter` | 设备平台（全部 + Windows/Android/macOS/Linux/iOS）与功能分类（10 类）交叉过滤机制；其中设备平台轴作用于全站视图（空选择 `[]` 渲染空筛选状态，侧栏平台面板的计数统计当前视图数据集的平台分布）。 | 标签过滤、分类切换 |
 | **应用概要** | `AppSummary` | 列表页展示的轻量级实体，包含 Star 数、协议、分类、图标、多端平台支持与最新版本信息。 | 应用简报、AppInfo |
 | **应用详情** | `AppDetail` | 弹窗呈现的完整元数据，包含对应 Release 的构建资产列表 (`releases`)、官方 README Markdown、分类与多端标识符等字段（以 `crates/yezi-model/src/models.rs` 为准）。 | 详细信息、FullApp |
 | **构建资产** | `ReleaseAsset` | Release 附带的编译产物二进制包（安装包、便携包及 `.apk`/`.7z` 等仅下载格式），带有平台架构分类。 | 附件、下载包、安装文件 |
@@ -22,7 +22,7 @@
 | **校验清单** | `Checksum Manifest` | Release 附带的 `checksums.txt` / `SHA256SUMS`，记录官方预期 SHA-256 哈希值。 | 哈希表、签名文件 |
 | **加速镜像节点** | `MirrorNode` | 代理文件下载的反代节点（如 `gh-proxy.com`），支持设置页切换、测速与透明重写安装包下载 URL；镜像节点自身直连，不消耗系统代理流量。 | 代理源、加速线路、CDN |
 | **已安装应用** | `InstalledApp` | 由 YeZi 管理且持久化存储在本地 SQLite 中的应用实体，包含本地路径、安装作用域（`InstallScope`：`yezi_portable` / `external_inplace` / `system_installer` / `macos_app` / `node_pm`）与卸载入口。外部纳管默认不能删除，授权例外仅限逐文件核实的独立程序。详见 ADR-0035、ADR-0039。 | 本地应用、已装软件 |
-| **我的应用** | `My Apps` (`installed`) | 侧栏「管理」组下的一级视图，合并展示已安装应用与可用更新（含全部 / 更新 / 锁定筛选签，受全局平台筛选与页内搜索框作用）；深链 `yezi://view/updates` 定位至此视图的「更新」筛选签。详见 ADR-0022。 | 已安装页、更新中心、更新页 |
+| **我的应用** | `My Apps` (`installed`) | 侧栏管理组（`assets`）的一级视图，合并展示已安装应用与可用更新（含全部 / 更新 / 锁定筛选签，受全局平台筛选与页内搜索框作用）；深链 `yezi://view/updates` 定位至此视图的「更新」筛选签。详见 ADR-0022。 | 已安装页、更新中心、更新页 |
 | **条件请求缓存** | `ETag Cache` | HTTP GET 可通过 `If-None-Match` 校验 SQLite 中的旧正文。收到 304 时复用原文。GitHub 对正确授权的 REST 304 免扣主配额。匿名请求仍需预留配额。GraphQL 只复用业务缓存。 | 本地缓存、HTTP缓存 |
 | **清单同步** | `Manifest Catalog Sync` | 客户端从独立开源收录仓库增量拉取精选元数据的机制，跟随系统代理；官方默认源首跳失败时经加速镜像节点重试并严格校验，详见 ADR-0007、ADR-0009 与 ADR-0025。 | 清单下载、列表更新 |
 | **缓存生存时效** | `Cache TTL` | 客户端本地持久化详情的有效周期（过期后触发带 ETag 的条件重新验证，挡位以后端归一化为准）。仅约束详情浏览：非资产面（搜索/趋势/平台推导/图标/首页）默认自动拉取，资产面（我的应用、收藏）仅手动触发网络。 | 缓存过期时间、过期策略 |
@@ -38,7 +38,7 @@
 | **Fluent 2 矢量图标体系** | `Fluent Vector Icon System` | 全站采用单色矢量图标并遵循 D4 中性平铺单色规范：React 壳为 `lucide-react` 与单色 SVG 配合 `currentColor` 自适应及标准 CSS 微动效，GPUI 壳为内嵌单色 SVG 资产 `YeziAssets`。 | 功能Emoji、彩色贴图、图标库 |
 | **主机配额指示器** | `Host Quota Indicator` | 后端解析限流头并广播 `yezi://quota-updated`。GitHub 配额按当前凭据会话分别显示 REST Core、REST Search 和 GraphQL。 | 配额胶囊、限流状态 |
 | **下载加速代理** | `Mirror Download Proxy` | 用于大文件下载提速的加速镜像重写：仅改写 GitHub 资产下载 URL 前缀并豁免该镜像 host，`direct` 档与非 GitHub 资产继承系统代理；API 与登录直接走系统代理（官方默认收录清单是唯一非安装包例外，见 ADR-0025）。 | 出站代理、镜像节点 |
-| **GitHub登录胶囊** | `Account Capsule` | 侧栏底部常驻账号入口：未登录显示快捷登录入口，已登录显示头像与用户名，点击直达设置中心账号卡片（`#settings-account`）。 | 侧边栏按钮、用户面板 |
+| **GitHub登录胶囊** | `Account Capsule` | 侧栏底部常驻账号入口，与设置图标共用一行：未登录显示快捷登录入口，已登录显示头像与用户名，点击直达设置中心账号卡片（`#settings-account`）。 | 侧边栏按钮、用户面板 |
 | **设置中心分组** | `Settings Groups` | `SettingsView` 规范 6 组结构：外观 / 更新与规则 / 存储与安装 / 网络（含 `#settings-account`）/ 用户画像（含 `#settings-affinity`）/ 数据与备份。 | 设置页、选项卡 |
 | **OAuth Device Flow** | `OAuth Device Flow` | GitHub 登录设备码流程，Client ID 默认值来自 `config/yezi.toml` 的 `[oauth].default_client_id`（支持设置覆盖）；含连续失败熔断与过期/拒绝独立状态。 | 网页登录、PAT 登录 |
 | **流式更新检查** | `Streaming Update Check` | 「我的应用」并发流式检查更新，实时发射 `yezi://update-check-progress` 驱动进度条；检查期间保留上一份更新快照并在完成后整体替换。 | 批量更新、后台检测 |
@@ -49,7 +49,7 @@
 | **单仓富卡派生缓存** | `Repo Enrich Cache` | 趋势、在线搜索、Star 列表、广场与应用详情共享的未收录应用轻量富卡池（SQLite `repo_card_cache` + 前端内存镜像 `apps/tauri/src/services/repoEnrichCache.ts`），与 `catalog_apps` / `custom_apps` 物理隔离；统一存储三态平台与非 `data:` 图标，供列表批量水合。见 ADR-0027。 | 平台缓存、富卡缓存 |
 | **Star 列表快照缓存** | `Starred Feed Cache` | 星标页「Star 同步」的 SQLite 瘦索引快照（`starred_feed_cache`），按页有序保存 id 并配合 `repo_card_cache` 批量水合；`@me:` 私有快照随登出清除。见 ADR-0027。 | Star 缓存、收藏快照 |
 | **收录草稿** | `Draft` | 暂存于本地 `custom_apps` 表、尚未提交至独立生态清单仓库的收录候选条目（`status=draft`）；收录页分草稿 / 本地收录 / 提交 / 归档四个平级 Tab，侧栏角标为未归档三组之和。 | 草稿箱、未提交应用 |
-| **收录页** | `Pending` (`pending`) | 侧栏「发现」组下的独立视图（侧栏与页头显示「收录」），整理收录草稿、本地收录并提交 Issue。「收录」一词另有两处用法须区分：卡片上的「收录」按钮即**移入收录**（把未收录应用存为收录草稿，`moveInToDraft`），「已收录/未收录」是卡片收录态；文档与注释中视图写作「收录页」、操作写作「移入收录」。 | 待收录、草稿箱页 |
+| **收录页** | `Pending` (`pending`) | 侧栏管理组（`assets`）的独立视图（侧栏与页头显示「收录」），整理收录草稿、本地收录并提交 Issue。「收录」一词另有两处用法须区分：卡片上的「收录」按钮即**移入收录**（把未收录应用存为收录草稿，`moveInToDraft`），「已收录/未收录」是卡片收录态；文档与注释中视图写作「收录页」、操作写作「移入收录」。 | 待收录、草稿箱页 |
 | **自维护** | `Maintained` | 用户在本地自维护的收录条目（`custom_apps` 未归档行），经 overlay 合并进入目录视图并以 `source=local` 标识，远端命中后自动转正归档。 | 本地条目、自定义应用 |
 | **转正** | `Graduated` | 自维护草稿被远端精选收录库正式收录（`sync_catalog` 命中 canonical id），本地行自动归档并退出合并视图。 | 毕业、上岸、合并完成 |
 | **已收录/未收录** | `Cataloged/Uncataloged` | 卡片收录态徽标：id 命中精选收录库或本地库为已收录，否则为未收录（走详情或富卡缓存读卡）；与自维护/转正正交。 | 收录状态、有无收录 |
@@ -62,7 +62,7 @@
 | **确认图标** | `Confirmed Icon` | `app_icon_cycles` 表与本地 `icons/` 磁盘缓存已落定的可直显图标；列表挂起或重挂时经批量查询本地零网络回填（M2），失效时按 SWR 回退旧盘文件。 | 落定图标、本地回填 |
 | **收录时间** | `added_at` | 精选收录库与本地库条目正式收录的入库日期（ISO `YYYY-MM-DD`），本地库条目以创建时间投影回填。 | 入库时间、收录日期 |
 | **发布时间** | `released_at` | 最新正式 Release 的 UTC 发布日期（`YYYY-MM-DD`）。远端应用随清单同步，本地收录应用取 GitHub 发布缓存。没有正式版或日期未知时省略。 | 发版日期、更新时间 |
-| **最新** | `Latest` (`latest`) | 侧栏「发现」组下的独立一级视图：`7 天` / `30 天` / `90 天` 按 `added_at` 倒序展示精选与本地库应用，`最近更新` 按 `released_at` 倒序展示近 7 天发版的应用（同日均按 `stars` 降序）；后端按当前平台筛选预过滤并分页。详见 ADR-0021。 | 最新入库、最新收录、新增应用、新货上架 |
+| **最新** | `Latest` (`latest`) | 侧栏发现组（`discovery`）的独立一级视图：`7 天` / `30 天` / `90 天` 按 `added_at` 倒序展示精选与本地库应用，`最近更新` 按 `released_at` 倒序展示近 7 天发版的应用（同日均按 `stars` 降序）；后端按当前平台筛选预过滤并分页。详见 ADR-0021。 | 最新入库、最新收录、新增应用、新货上架 |
 | **本地亲和度画像** | `User Affinity Profile` | 纯客户端聚合的开源偏好画像（`crates/yezi-recommend/` + `crates/yezi-catalog/src/recommend/`），综合本地互动、安装/浏览/搜索历史、兴趣种子、推荐负反馈与 GitHub 仓库信号，输出分类/作者/词袋权重及推荐种子以驱动精选页货架与 Feed 重排（见 ADR-0024）。 | 云端画像、用户推荐模型 |
 | **推荐货架** | `Featured Shelf` | 精选页由后端一次组装的推荐区块（今日为你 / 因为你 X 了 Y / 分类为你挑选 / 探索新领域 / 本月新入库），整页不重复且排除已安装/已收藏/已关注应用，按访问种子宽幅抖动并在分类内抽样轮换（见 ADR-0023、ADR-0024、ADR-0031）。 | 推荐位、推荐栏 |
 | **推荐理由** | `Recommendation Reason` | 推荐条目附带的可解释来源（种子、分类、作者、关键词、新入库、探索），与推荐打分同源计算得出。 | 推荐原因、推荐标签 |
@@ -74,7 +74,7 @@
 | **关键词相关度** | `Keyword Relevance` | 两个应用在目录别名、开源平替元数据与简介词元上的 IDF 加权重合度，是相似推荐的主信号：不达标时同分类、同作者不能单独构成相似（见 ADR-0031）。 | 标签相似度、分类相似度 |
 | **仓库特征信号** | `Repo Affinity Signal` | 持久化于本地 `user_repo_signals` 表的用户 GitHub Star、Fork 与自有仓库元数据，在登录与跨周期启动时通过 ETag 条件请求静默同步。 | 仓库历史、远端画像 |
 | **本地隐私数据看板** | `Affinity Privacy Audit Panel` | 设置页「用户画像」分组中的审计与控制组件（`AffinityPrivacyRow`，锚点 `#settings-affinity`），展示本地信号计数与偏好摘要，提供本地行为/GitHub 信号双开关、立即同步与清空反馈。 | 推荐设置面板、隐私开关 |
-| **广场** | `Launchpad` (`launchpad`) | 侧栏「发现」组下的独立视图，展示独立开发者新锐开源作品的置顶推荐与最新上架流，支持 Star、GitHub Discussions 评论/顶帖与安装；数据来自 `superMC5657/yezi-launchpad`，与精选目录物理隔离。详见 ADR-0029。 | 新品市场、推广页、广告位 |
+| **广场** | `Launchpad` (`launchpad`) | 侧栏发现组（`discovery`）的独立视图，展示独立开发者新锐开源作品的置顶推荐与最新上架流，支持 Star、GitHub Discussions 评论/顶帖与安装；数据来自 `superMC5657/yezi-launchpad`，与精选目录物理隔离。详见 ADR-0029。 | 新品市场、推广页、广告位 |
 | **置顶推荐** | `Spotlight` | 广场顶部的置顶赞助坑位，可展示精选开源新品或经人工审核的开发者向商业赞助；到期自动撤出且卡片恒带单色 `.status-tag`，绝不进入精选目录与推荐打分。 | 竞价排名、推荐权重位 |
 | **作者自荐语** | `Maker Note` | 作者投稿时填写的一句话介绍（`maker_note` / 可选 `maker_note_en`），在广场卡片上以引用块呈现。 | 广告语、Slogan |
 | **开源平替元数据** | `Commercial Alternatives Metadata` | 附着在已通过 D1 门禁的开源应用上的商业/闭源软件替代关键词与标签（`alternatives` + 内置映射），仅用于检索召回与可解释标识，绝不入库为独立条目。详见 ADR-0030。 | 商业软件条目、闭源列表 |

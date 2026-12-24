@@ -31,7 +31,7 @@ pub const LOADING_SETTLE_MS: u64 = 15_000;
 /// 单次 `lazy_backfill_platforms` 目标上限。
 pub const LITE_TARGET_CAP: usize = 20;
 
-/// 6 个设备平台标识（按侧栏 3+3 宫格渲染顺序定义）。
+/// 6 个设备平台标识（按侧栏面板的排列顺序定义）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PlatformId {
     Windows,
@@ -127,7 +127,7 @@ pub fn format_platform_labels(platforms: &[String]) -> String {
         .join(", ")
 }
 
-/// 各平台应用分布计数（侧栏 6 枚平台芯片第二行数字）。
+/// 各平台应用分布计数（侧栏平台面板里各平台的数量）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PlatformCounts {
     pub windows: usize,

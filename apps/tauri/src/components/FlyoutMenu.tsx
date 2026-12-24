@@ -4,7 +4,8 @@ interface FlyoutMenuProps {
   isOpen: boolean;
   onClose: () => void;
   children: React.ReactNode;
-  width?: number;
+  /** 数字按 px 计；`100%` 与父元素同宽。 */
+  width?: number | '100%';
   align?: 'right' | 'left' | 'center';
 }
 
@@ -80,7 +81,7 @@ export const FlyoutMenu: React.FC<FlyoutMenuProps> = ({
         ...(placement === 'bottom'
           ? { top: 'calc(100% + 6px)' }
           : { bottom: 'calc(100% + 6px)' }),
-        width: `${width}px`,
+        width,
         zIndex: 1000,
       }}
     >

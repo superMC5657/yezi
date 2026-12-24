@@ -37,7 +37,8 @@
       "assets": "Manage",
       "platforms": "Platforms"
     },
-    "platforms_show_all": "All",
+    "platforms_show_all": "All platforms",
+    "platforms_none": "No platforms",
     "platforms_other": "Other",
     "platforms_counts_hint": "Counted from current page",
     "items": {

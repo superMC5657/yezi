@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { memo, type NamedExoticComponent } from 'react';
 import type { AppSummary, DownloadAssetResult, DownloadProgressPayload, UpdateCheckProgressPayload, UpdateItem } from './types';
 import type { MyAppsState } from './app/hooks/useMyAppsState';
+import { openPlatformFilter } from './test-utils/platformFilter';
 import {
   PLATFORM_FILTER_STORAGE_KEY,
   PLATFORM_IDS,
@@ -726,10 +727,11 @@ describe('App cross-view counts match visible content', () => {
 
   it('switching to view-scoped pages never flashes full-catalog platform counts', async () => {
     render(<App />);
+    openPlatformFilter();
 
     // Wait for home catalog + local apps to settle (windows: win-tool, cross-kit, ready-win = 3)
-    const winChip = () => document.querySelector('[data-platform-id="windows"]')!;
-    const winCount = () => winChip().querySelector('.platform-chip-count')?.textContent ?? null;
+    const winRow = () => document.querySelector('[data-platform-id="windows"]')!;
+    const winCount = () => winRow().querySelector('.count-badge')?.textContent ?? null;
     await waitFor(() => {
       expect(winCount()).toBe('3');
     });
@@ -743,7 +745,7 @@ describe('App cross-view counts match visible content', () => {
     const observer = new MutationObserver(() => {
       seenCounts.push(winCount());
     });
-    observer.observe(winChip(), { childList: true, subtree: true, characterData: true });
+    observer.observe(winRow(), { childList: true, subtree: true, characterData: true });
 
     await navigate('pending');
     await waitFor(() => expect(winCount()).toBe('1'));
@@ -923,6 +925,7 @@ it('omits the platform ID filter for all selected and sends the exact visible se
   expect(activity.categoryFeed).toHaveBeenLastCalledWith(undefined);
 
   // Only Windows is deselected. Rows supporting a second selected OS still match.
+  openPlatformFilter();
   const button = document.querySelector<HTMLElement>('[data-platform-id="windows"]');
   if (!button) throw new Error('Windows platform toggle missing');
   fireEvent.click(button);

@@ -243,9 +243,9 @@ export const VIEW_TYPES = [
   'categories',
   'trends',
   'launchpad',
-  'pending',
-  'favorites',
   'installed',
+  'favorites',
+  'pending',
   'settings',
 ] as const;
 

@@ -7,7 +7,7 @@ import type { PlatformLiteBatchItem } from '../services/api';
 
 export type PlatformId = 'windows' | 'macos' | 'linux' | 'ios' | 'android' | 'other';
 
-/** 渲染顺序即侧栏宫格顺序：5 端 + 其他（3+3 两排）。 */
+/** 侧栏平台面板的排列顺序：5 端 + 其他。 */
 export const PLATFORM_IDS: readonly PlatformId[] = [
   'windows',
   'macos',

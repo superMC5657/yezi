@@ -1,17 +1,19 @@
-//! 可折叠的全高侧边栏：
-//! 品牌与折叠按钮头部、发现 / 管理 / 平台三分组（严格遍历 `VIEW_TYPES`）、`hide_zero` `CountBadge`、3×2 平台筛选芯片与底部账号胶囊。
+//! 可折叠的全高侧边栏：品牌与折叠按钮、两组导航（严格遍历 `VIEW_TYPES`）、
+//! 底部的平台筛选，以及共用一行的账号入口与设置。
 
 use crate::assets::YeziIcon;
 use crate::components::{CachedAvatar, CountBadge};
 use crate::i18n::{t, t_args, t_static, Locale};
+use crate::shell::platform_filter::PlatformFilter;
 use crate::shell::titlebar::TITLEBAR_HEIGHT;
 use crate::shell::window_controls::NativeControls;
-use crate::stores::{AppStore, PlatformId, ViewFocus, ViewType, PLATFORM_IDS, VIEW_TYPES};
-use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_REGULAR, FONT_WEIGHT_SEMIBOLD};
+use crate::stores::{AppStore, ViewFocus, ViewType, VIEW_TYPES};
+use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, img, prelude::FluentBuilder as _, px, relative, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Toggled, Window,
+    div, img, prelude::FluentBuilder as _, px, AnyElement, Context, Div, ElementId, Entity,
+    FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Toggled,
+    Window,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon};
@@ -31,7 +33,48 @@ const MACOS_TRAFFIC_LIGHT_SPACER_WIDTH: f32 = 72.0;
 enum NavSlot {
     Discovery,
     Assets,
+    /// 底部账号入口右侧，只显示图标。
     Footer,
+}
+
+fn views_in(slot: NavSlot) -> impl Iterator<Item = ViewType> {
+    VIEW_TYPES
+        .into_iter()
+        .filter(move |view| nav_slot_and_icon(*view).0 == slot)
+}
+
+/// 侧栏一行的外框，导航项、平台筛选与账号入口共用；底色与文字颜色由各行决定。
+pub(super) fn sidebar_row(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    height: f32,
+    collapsed: bool,
+    theme: &YeziTheme,
+) -> Stateful<Div> {
+    let focus = theme.palette.brand_primary;
+    h_flex()
+        .id(id)
+        .tab_index(0)
+        .role(Role::Button)
+        .aria_label(label)
+        .focus_visible(move |s| s.border_color(focus))
+        .h(theme.space(height))
+        .flex_shrink_0()
+        .map(|row| {
+            if collapsed {
+                row.w(theme.space(44.0)).mx_auto().justify_center()
+            } else {
+                row.w_full().px(px(7.0)).gap(px(8.0))
+            }
+        })
+        .items_center()
+        .rounded(theme.radii.sm)
+        // 透明边框只供键盘焦点着色
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .text_size(theme.typography.base)
+        .font_weight(FONT_WEIGHT_MEDIUM)
+        .cursor_pointer()
 }
 
 fn nav_slot_and_icon(view: ViewType) -> (NavSlot, YeziIcon, &'static str) {
@@ -49,7 +92,7 @@ fn nav_slot_and_icon(view: ViewType) -> (NavSlot, YeziIcon, &'static str) {
             YeziIcon::Megaphone,
             "nav.items.launchpad",
         ),
-        ViewType::Pending => (NavSlot::Discovery, YeziIcon::Inbox, "nav.items.pending"),
+        ViewType::Pending => (NavSlot::Assets, YeziIcon::Inbox, "nav.items.pending"),
         ViewType::Installed => (NavSlot::Assets, YeziIcon::Package, "nav.items.installed"),
         ViewType::Favorites => (NavSlot::Assets, YeziIcon::Star, "nav.items.favorites"),
         ViewType::Settings => (NavSlot::Footer, YeziIcon::Settings, "nav.items.settings"),
@@ -71,7 +114,6 @@ pub struct Sidebar {
     app_store: Entity<AppStore>,
     is_collapsed: bool,
     toggle_focus: FocusHandle,
-    first_platform_focus: FocusHandle,
     controls: NativeControls,
     _subscription: Subscription,
 }
@@ -86,7 +128,6 @@ impl Sidebar {
             app_store,
             is_collapsed: false,
             toggle_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            first_platform_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             controls: NativeControls::default(),
             _subscription: subscription,
         }
@@ -226,36 +267,23 @@ impl Sidebar {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
-        let (_, icon, i18n_key) = nav_slot_and_icon(view);
+        let (slot, icon, i18n_key) = nav_slot_and_icon(view);
         let label: SharedString = t_static(locale, i18n_key);
         let is_selected = current_view == view;
         let collapsed = self.is_collapsed;
+        let icon_only = collapsed || slot == NavSlot::Footer;
+        let id = SharedString::from(format!("sidebar-nav-{}", view.as_str()));
 
-        h_flex()
-            .id(SharedString::from(format!("sidebar-nav-{}", view.as_str())))
-            .tab_index(0)
-            .role(Role::Button)
-            .aria_label(label.clone())
+        sidebar_row(id, label.clone(), item_height, collapsed, theme)
             .aria_toggled(if is_selected {
                 Toggled::True
             } else {
                 Toggled::False
             })
-            .focus_visible(|s| s.border_color(palette.brand_primary))
-            .h(theme.space(item_height))
-            .flex_shrink_0()
-            .when(collapsed, |this| {
-                this.w(theme.space(44.0))
-                    .my(px(1.0))
-                    .mx_auto()
-                    .justify_center()
+            .when(collapsed, |this| this.my(px(1.0)))
+            .when(icon_only && !collapsed, |this| {
+                this.w(theme.space(30.0)).px(px(0.0)).justify_center()
             })
-            .when(!collapsed, |this| this.w_full().px(px(7.0)).gap(px(8.0)))
-            .items_center()
-            .rounded(theme.radii.sm)
-            // 透明边框只供键盘焦点着色
-            .border_1()
-            .border_color(gpui::transparent_black())
             .bg(if is_selected {
                 palette.bg_nav_active
             } else {
@@ -266,9 +294,6 @@ impl Sidebar {
             } else {
                 palette.text_secondary
             })
-            .text_size(theme.typography.base)
-            .font_weight(FONT_WEIGHT_MEDIUM)
-            .cursor_pointer()
             .hover(|s| {
                 s.bg(if is_selected {
                     palette.bg_nav_active
@@ -277,7 +302,7 @@ impl Sidebar {
                 })
                 .text_color(palette.text_primary)
             })
-            .when(collapsed, |this| {
+            .when(icon_only, |this| {
                 let tip = label.clone();
                 this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
@@ -295,104 +320,11 @@ impl Sidebar {
                     .justify_center()
                     .child(Icon::new(icon).size(theme.space(16.0))),
             )
-            .when(!collapsed, |this| {
+            .when(!icon_only, |this| {
                 this.child(div().flex_1().min_w_0().truncate().child(label))
                     .when_some(badge, |this, count| {
                         this.child(CountBadge::new(count).active(is_selected).hide_zero(true))
                     })
-            })
-    }
-
-    fn render_platform_chip(
-        &self,
-        pid: PlatformId,
-        is_checked: bool,
-        count: usize,
-        chip_height: f32,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let locale = Locale::current(cx);
-        let theme = YeziTheme::global(cx);
-        let palette = &theme.palette;
-        let collapsed = self.is_collapsed;
-
-        let label = if pid == PlatformId::Other {
-            t_static(locale, "nav.platforms_other")
-        } else {
-            SharedString::new_static(pid.default_label())
-        };
-        let tip: SharedString = if collapsed {
-            label.clone()
-        } else {
-            format!("{label} · {count}").into()
-        };
-
-        let (bg, fg) = if is_checked {
-            (palette.bg_fill_control, palette.color_nav_active)
-        } else {
-            (gpui::transparent_black(), palette.text_tertiary)
-        };
-
-        v_flex()
-            .id(SharedString::from(format!("sidebar-plat-{}", pid.as_str())))
-            .when_else(
-                pid == PLATFORM_IDS[0],
-                |this| this.track_focus(&self.first_platform_focus),
-                |this| this.tab_index(0),
-            )
-            .role(Role::CheckBox)
-            .aria_label(tip.clone())
-            .aria_toggled(if is_checked {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-            .focus_visible(|s| s.opacity(1.0).border_color(palette.brand_primary))
-            .flex_1()
-            .min_w_0()
-            .h(theme.space(chip_height))
-            .gap(px(1.0))
-            .items_center()
-            .justify_center()
-            .rounded(theme.radii.sm)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .bg(bg)
-            .text_color(fg)
-            .when(!is_checked, |this| this.opacity(0.45))
-            .cursor_pointer()
-            .hover(|s| {
-                s.opacity(1.0)
-                    .bg(if is_checked {
-                        palette.bg_fill_control_hover
-                    } else {
-                        palette.bg_hover
-                    })
-                    .text_color(palette.text_primary)
-            })
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.app_store.update(cx, |store, cx| {
-                    store.toggle_platform(pid, cx);
-                });
-            }))
-            .child(
-                div()
-                    .h(theme.space(16.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(YeziIcon::for_platform(pid.as_str())).size(theme.space(16.0))),
-            )
-            .when(!collapsed, |this| {
-                this.child(
-                    div()
-                        .text_size(px(10.0 * theme.ui_scale.factor()))
-                        .font_weight(FONT_WEIGHT_MEDIUM)
-                        .font_features(crate::components::count_badge::tabular_nums())
-                        .line_height(relative(1.2))
-                        .child(count.to_string()),
-                )
             })
     }
 
@@ -423,118 +355,109 @@ impl Sidebar {
 
         let is_expired = oauth_user.as_ref().is_some_and(|u| u.is_expired);
 
-        h_flex()
-            .id("sidebar-account-capsule")
-            .tab_index(0)
-            .role(Role::Button)
-            .aria_label(tooltip_text.clone())
-            .focus_visible(|s| s.border_color(palette.brand_primary))
-            .h(theme.space(item_height))
-            .flex_shrink_0()
-            .when(collapsed, |this| {
-                this.w(theme.space(44.0)).mx_auto().justify_center()
-            })
-            .when(!collapsed, |this| this.w_full().px(px(7.0)).gap(px(8.0)))
-            .items_center()
-            .rounded(theme.radii.sm)
-            .border_1()
-            .border_color(if is_expired {
-                palette.status_warning.alpha(0.40)
-            } else {
-                gpui::transparent_black()
-            })
-            .bg(if is_expired {
-                palette.status_warning_bg
-            } else {
-                gpui::transparent_black()
-            })
-            .text_color(if is_expired {
-                palette.status_warning
-            } else {
-                palette.text_secondary
-            })
-            .text_size(theme.typography.base)
-            .font_weight(FONT_WEIGHT_MEDIUM)
-            .cursor_pointer()
-            .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
-            .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.app_store.update(cx, |store, cx| {
-                    store.navigation.view_focus = Some(ViewFocus::SettingsAccount);
-                    if !store.navigate(ViewType::Settings, cx) {
-                        cx.notify();
-                    }
-                });
-            }))
-            .map(|this| match oauth_user {
-                Some(user) => {
-                    let display = if user.is_expired {
-                        t_static(locale, "sidebar.account_expired_tag")
-                    } else {
-                        truncate_login(&user.login).into()
-                    };
-                    let has_avatar = !user.avatar_url.trim().is_empty();
-                    this.child(
-                        div()
-                            .relative()
-                            .size(theme.space(20.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(has_avatar, |d| {
-                                d.child(
-                                    CachedAvatar::new(user.login.clone(), px(18.0))
-                                        .src_url(user.avatar_url.clone())
-                                        .dimmed(user.is_expired),
-                                )
-                            })
-                            .when(!has_avatar, |d| {
-                                d.child(
-                                    div()
-                                        .size(px(6.0))
-                                        .rounded_full()
-                                        .bg(palette.status_success),
-                                )
-                            })
-                            .when(user.is_expired, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .right(px(-2.0))
-                                        .bottom(px(-2.0))
-                                        .size(px(7.0))
-                                        .rounded_full()
-                                        .bg(palette.status_warning)
-                                        .border_1()
-                                        .border_color(palette.bg_panel),
-                                )
-                            }),
-                    )
-                    .when(!collapsed, |d| {
-                        d.child(div().flex_1().min_w_0().truncate().child(display))
-                    })
+        sidebar_row(
+            "sidebar-account-capsule",
+            tooltip_text.clone(),
+            item_height,
+            collapsed,
+            theme,
+        )
+        // 与设置共用一行，占满剩余宽度
+        .when(!collapsed, |this| this.flex_1().min_w_0())
+        .border_color(if is_expired {
+            palette.status_warning.alpha(0.40)
+        } else {
+            gpui::transparent_black()
+        })
+        .bg(if is_expired {
+            palette.status_warning_bg
+        } else {
+            gpui::transparent_black()
+        })
+        .text_color(if is_expired {
+            palette.status_warning
+        } else {
+            palette.text_secondary
+        })
+        .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
+        .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.app_store.update(cx, |store, cx| {
+                store.navigation.view_focus = Some(ViewFocus::SettingsAccount);
+                if !store.navigate(ViewType::Settings, cx) {
+                    cx.notify();
                 }
-                None => this
-                    .child(
+            });
+        }))
+        .map(|this| match oauth_user {
+            Some(user) => {
+                let display = if user.is_expired {
+                    t_static(locale, "sidebar.account_expired_tag")
+                } else {
+                    truncate_login(&user.login).into()
+                };
+                let has_avatar = !user.avatar_url.trim().is_empty();
+                this.child(
+                    div()
+                        .relative()
+                        .size(theme.space(20.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(has_avatar, |d| {
+                            d.child(
+                                CachedAvatar::new(user.login.clone(), px(18.0))
+                                    .src_url(user.avatar_url.clone())
+                                    .dimmed(user.is_expired),
+                            )
+                        })
+                        .when(!has_avatar, |d| {
+                            d.child(
+                                div()
+                                    .size(px(6.0))
+                                    .rounded_full()
+                                    .bg(palette.status_success),
+                            )
+                        })
+                        .when(user.is_expired, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .right(px(-2.0))
+                                    .bottom(px(-2.0))
+                                    .size(px(7.0))
+                                    .rounded_full()
+                                    .bg(palette.status_warning)
+                                    .border_1()
+                                    .border_color(palette.bg_panel),
+                            )
+                        }),
+                )
+                .when(!collapsed, |d| {
+                    d.child(div().flex_1().min_w_0().truncate().child(display))
+                })
+            }
+            None => this
+                .child(
+                    div()
+                        .size(theme.space(20.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(YeziIcon::ForgeGithub).size(theme.space(16.0))),
+                )
+                .when(!collapsed, |d| {
+                    d.child(
                         div()
-                            .size(theme.space(20.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(YeziIcon::ForgeGithub).size(theme.space(16.0))),
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(t_static(locale, "sidebar.account_login_btn")),
                     )
-                    .when(!collapsed, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(t_static(locale, "sidebar.account_login_btn")),
-                        )
-                    }),
-            })
+                }),
+        })
     }
 }
 
@@ -546,22 +469,13 @@ impl Render for Sidebar {
         crate::frame_trace::count("render.sidebar");
         let collapsed = self.is_collapsed;
 
-        let (
-            current_view,
-            updates_count,
-            favorites_count,
-            pending_count,
-            selected_platforms,
-            platform_counts,
-        ) = {
+        let (current_view, updates_count, favorites_count, pending_count) = {
             let store = self.app_store.read(cx);
             (
                 store.current_view(),
                 store.sidebar_updates_count(),
                 store.sidebar_favorites_count(),
                 store.sidebar_pending_count(),
-                store.platform_filter.selected_platforms.clone(),
-                store.sidebar_platform_counts(),
             )
         };
 
@@ -574,87 +488,29 @@ impl Render for Sidebar {
             }
         };
 
-        let discovery_views: Vec<ViewType> = VIEW_TYPES
-            .iter()
-            .copied()
-            .filter(|v| nav_slot_and_icon(*v).0 == NavSlot::Discovery)
-            .collect();
-        let asset_views: Vec<ViewType> = VIEW_TYPES
-            .iter()
-            .copied()
-            .filter(|v| nav_slot_and_icon(*v).0 == NavSlot::Assets)
-            .collect();
-        let footer_views: Vec<ViewType> = VIEW_TYPES
-            .iter()
-            .copied()
-            .filter(|v| nav_slot_and_icon(*v).0 == NavSlot::Footer)
-            .collect();
-
-        let selected_count = PLATFORM_IDS
-            .iter()
-            .filter(|id| selected_platforms.contains(id))
-            .count();
-        let is_all_platforms = selected_count == PLATFORM_IDS.len();
         let scale = YeziTheme::global(cx).ui_scale.factor();
         let width = self.width() * scale;
         // 视口紧凑挡位（对齐 `layout-sidebar.css` @container max-height: 570px / 500px）
         let window_h = f32::from(window.viewport_size().height) / scale;
-        let (nav_h, chip_h, pad_bottom, item_gap, group_gap) = if window_h <= 500.0 {
-            (26.0, 26.0, 4.0, 0.0, 2.0)
+        let (nav_h, pad_bottom, item_gap, group_gap) = if window_h <= 500.0 {
+            (if collapsed { 29.0 } else { 26.0 }, 4.0, 0.0, 6.0)
         } else if window_h <= 570.0 {
-            (
-                if collapsed { 29.0 } else { 28.0 },
-                if collapsed { 26.0 } else { 31.0 },
-                6.0,
-                1.0,
-                6.0,
-            )
+            (if collapsed { 29.0 } else { 28.0 }, 6.0, 1.0, 10.0)
         } else {
-            (
-                if collapsed { 32.0 } else { 30.0 },
-                if collapsed { 28.0 } else { 34.0 },
-                8.0,
-                2.0,
-                10.0,
-            )
+            (if collapsed { 32.0 } else { 30.0 }, 8.0, 2.0, 16.0)
         };
 
-        let row_chunks: Vec<&[PlatformId]> = if collapsed {
-            PLATFORM_IDS.chunks(2).collect()
-        } else {
-            PLATFORM_IDS.chunks(3).collect()
+        let mut nav_items = |slot| -> Vec<_> {
+            views_in(slot)
+                .map(|v| {
+                    self.render_nav_item(v, current_view, badge_of(v), nav_h, cx)
+                        .into_any_element()
+                })
+                .collect()
         };
-
-        let discovery_items: Vec<_> = discovery_views
-            .into_iter()
-            .map(|v| self.render_nav_item(v, current_view, badge_of(v), nav_h, cx))
-            .collect();
-        let asset_items: Vec<_> = asset_views
-            .into_iter()
-            .map(|v| self.render_nav_item(v, current_view, badge_of(v), nav_h, cx))
-            .collect();
-        let footer_items: Vec<_> = footer_views
-            .into_iter()
-            .map(|v| self.render_nav_item(v, current_view, badge_of(v), nav_h, cx))
-            .collect();
-        let platform_rows: Vec<_> = row_chunks
-            .into_iter()
-            .map(|chunk| {
-                let chips: Vec<_> = chunk
-                    .iter()
-                    .map(|&pid| {
-                        self.render_platform_chip(
-                            pid,
-                            selected_platforms.contains(&pid),
-                            platform_counts.get(pid),
-                            chip_h,
-                            cx,
-                        )
-                    })
-                    .collect();
-                h_flex().w_full().gap(px(4.0)).children(chips)
-            })
-            .collect();
+        let discovery_items = nav_items(NavSlot::Discovery);
+        let asset_items = nav_items(NavSlot::Assets);
+        let footer_items = nav_items(NavSlot::Footer);
         let account_capsule = self.render_account_capsule(nav_h, cx);
         self.controls.clear();
         let header = self.render_header(cx);
@@ -663,18 +519,26 @@ impl Render for Sidebar {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
 
-        // 分组间隔：展开态由分组标题区分，只留白；折叠态没有标题，画一条短线
-        let group_divider = || {
-            if collapsed {
-                div()
-                    .h(px(1.0))
-                    .w(px(32.0))
-                    .my(px(6.0))
-                    .mx_auto()
-                    .bg(palette.border_default)
-            } else {
-                div().h(px(group_gap)).flex_shrink_0()
-            }
+        // 组名只给读屏软件，组间用留白区分；折叠态图标密集，改画一条短线
+        let nav_group = |key: &'static str, items: Vec<AnyElement>| {
+            v_flex()
+                .id(key)
+                .role(Role::Group)
+                .aria_label(t_static(locale, key))
+                .w_full()
+                .flex_shrink_0()
+                .gap(px(item_gap))
+                .children(items)
+        };
+        let group_divider = if collapsed {
+            div()
+                .h(px(1.0))
+                .w(px(32.0))
+                .my(px(6.0))
+                .mx_auto()
+                .bg(palette.border_default)
+        } else {
+            div().h(px(group_gap))
         };
 
         let nav = v_flex()
@@ -684,136 +548,29 @@ impl Render for Sidebar {
             .min_h_0()
             .w_full()
             .px(px(if collapsed { 0.0 } else { 8.0 }))
+            .pt(px(4.0))
             .pb(px(pad_bottom))
-            .gap(px(item_gap))
-            .when(collapsed, |this| this.items_center())
-            // 发现
-            .when(!collapsed, |this| {
-                this.child(
-                    div()
-                        .px(px(8.0))
-                        .pt(px(4.0))
-                        .pb(px(2.0))
-                        .line_height(relative(1.3))
-                        .text_color(palette.text_tertiary)
-                        .text_size(theme.typography.xs)
-                        .font_weight(FONT_WEIGHT_MEDIUM)
-                        .child(t_static(locale, "nav.groups.discovery")),
-                )
-            })
-            .children(discovery_items)
-            .child(group_divider())
-            // 管理
-            .when(!collapsed, |this| {
-                this.child(
-                    div()
-                        .px(px(8.0))
-                        .pt(px(4.0))
-                        .pb(px(2.0))
-                        .line_height(relative(1.3))
-                        .text_color(palette.text_tertiary)
-                        .text_size(theme.typography.xs)
-                        .font_weight(FONT_WEIGHT_MEDIUM)
-                        .child(t_static(locale, "nav.groups.assets")),
-                )
-            })
-            .children(asset_items)
-            .child(group_divider())
-            // 平台
-            .when(!collapsed, |this| {
-                let all_tip: SharedString = t(locale, "nav.platforms_show_all").into();
-                let counts_hint: SharedString = t(locale, "nav.platforms_counts_hint").into();
-                this.child(
-                    h_flex()
-                        .id("sidebar-platform-head")
-                        .items_center()
-                        .gap(px(6.0))
-                        .pl(px(8.0))
-                        .pr(px(8.0))
-                        .pt(px(4.0))
-                        .pb(px(2.0))
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(counts_hint.clone()).build(window, cx)
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .line_height(relative(1.3))
-                                .text_color(palette.text_tertiary)
-                                .text_size(theme.typography.xs)
-                                .font_weight(FONT_WEIGHT_MEDIUM)
-                                .child(t_static(locale, "nav.groups.platforms")),
-                        )
-                        .child(
-                            div()
-                                .text_color(palette.text_tertiary)
-                                .text_size(theme.typography.xs)
-                                .font_features(crate::components::count_badge::tabular_nums())
-                                .child(format!("{selected_count}/{}", PLATFORM_IDS.len())),
-                        )
-                        .when(!is_all_platforms, |d| {
-                            d.child(
-                                div()
-                                    .id("sidebar-platform-reset")
-                                    .tab_index(0)
-                                    .role(Role::Button)
-                                    .aria_label(all_tip.clone())
-                                    .focus_visible(|s| s.border_color(palette.brand_primary))
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(theme.radii.xs)
-                                    .border_1()
-                                    .border_color(palette.border_subtle)
-                                    .bg(gpui::transparent_black())
-                                    .text_color(palette.text_tertiary)
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_REGULAR)
-                                    .line_height(relative(1.4))
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        s.bg(palette.bg_hover)
-                                            .text_color(palette.text_primary)
-                                            .border_color(palette.border_highlight)
-                                    })
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(all_tip.clone()).build(window, cx)
-                                    })
-                                    .on_click(cx.listener(
-                                        |this, event: &gpui::ClickEvent, window, cx| {
-                                            this.app_store.update(cx, |store, cx| {
-                                                store.reset_platform_filter(cx);
-                                            });
-                                            // The reset button disappears; keep keyboard focus in the filters.
-                                            if event.is_keyboard() {
-                                                this.first_platform_focus.focus(window, cx);
-                                            }
-                                        },
-                                    ))
-                                    .child(t_static(locale, "nav.platforms_show_all")),
-                            )
-                        }),
-                )
-            })
-            .child(
-                v_flex()
-                    .when(collapsed, |d| {
-                        d.w(theme.space(44.0)).mx_auto().pt(px(2.0)).pb(px(4.0))
-                    })
-                    .when(!collapsed, |d| d.w_full().px(px(8.0)).py(px(2.0)))
-                    .gap(px(4.0))
-                    .children(platform_rows),
-            )
-            // Fixed Footer: Settings + AccountCapsule
+            .child(nav_group("nav.groups.discovery", discovery_items))
+            .child(group_divider.flex_shrink_0())
+            .child(nav_group("nav.groups.assets", asset_items))
+            // 底部：平台筛选一行，账号与设置共用一行
             .child(
                 v_flex()
                     .w_full()
                     .mt_auto()
                     .pt(px(8.0))
                     .gap(px(2.0))
-                    .when(collapsed, |d| d.items_center())
-                    .children(footer_items)
-                    .child(account_capsule),
+                    .child(PlatformFilter::new(&self.app_store, collapsed, nav_h))
+                    .child(
+                        div()
+                            .flex()
+                            .when(collapsed, |row| row.flex_col())
+                            .w_full()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(account_capsule)
+                            .children(footer_items),
+                    ),
             );
 
         v_flex()
@@ -835,6 +592,7 @@ impl Render for Sidebar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stores::{PlatformId, PLATFORM_IDS};
     use crate::theme;
     use gpui::{size, AppContext as _, TestAppContext, VisualTestContext};
     use gpui_component::Root;
@@ -930,38 +688,43 @@ mod tests {
                 press_card_key(&mut vcx, if index % 2 == 0 { "enter" } else { "space" });
                 assert_eq!(store.read_with(&vcx, |s, _| s.current_view()), view);
             }
-            for (index, platform) in PLATFORM_IDS.iter().enumerate() {
+
+            // The platforms stay folded until the row is opened from the keyboard.
+            let selected = |vcx: &VisualTestContext| {
+                store.read_with(vcx, |s, _| s.platform_filter.selected_platforms.clone())
+            };
+            press_card_key(&mut vcx, "tab");
+            assert!(vcx.debug_bounds("sidebar-platform-panel").is_none());
+            press_card_key(&mut vcx, "enter");
+            assert!(vcx.debug_bounds("sidebar-platform-panel").is_some());
+            press_card_key(&mut vcx, "tab");
+            for platform in &PLATFORM_IDS {
                 press_card_key(&mut vcx, "tab");
                 press_card_key(&mut vcx, "space");
-                assert!(!store.read_with(&vcx, |s, _| {
-                    s.platform_filter.selected_platforms.contains(platform)
-                }));
-                if index == 0 && !collapsed {
-                    press_card_key(&mut vcx, "shift-tab");
-                    press_card_key(&mut vcx, "enter");
-                    assert_eq!(
-                        store.read_with(&vcx, |s, _| s.platform_filter.selected_platforms.len()),
-                        PLATFORM_IDS.len(),
-                    );
-                    // Once it hides, the reset action returns focus to the first platform.
-                    press_card_key(&mut vcx, "space");
-                    assert!(!store.read_with(&vcx, |s, _| {
-                        s.platform_filter.selected_platforms.contains(platform)
-                    }));
-                }
+                assert!(!selected(&vcx).contains(platform));
             }
-
-            press_card_key(&mut vcx, "tab");
+            assert!(selected(&vcx).is_empty());
+            for _ in PLATFORM_IDS {
+                press_card_key(&mut vcx, "shift-tab");
+            }
             press_card_key(&mut vcx, "enter");
-            assert_eq!(
-                store.read_with(&vcx, |s, _| s.current_view()),
-                ViewType::Settings
-            );
+            assert_eq!(selected(&vcx), PlatformId::all_set());
+
+            // Escape folds it again and returns to the row, before the account and settings.
+            press_card_key(&mut vcx, "escape");
+            assert!(vcx.debug_bounds("sidebar-platform-panel").is_none());
             press_card_key(&mut vcx, "tab");
             press_card_key(&mut vcx, "space");
             assert_eq!(
                 store.read_with(&vcx, |s, _| s.navigation.view_focus),
                 Some(ViewFocus::SettingsAccount),
+            );
+            store.update(&mut vcx, |s, cx| s.navigate(ViewType::Home, cx));
+            press_card_key(&mut vcx, "tab");
+            press_card_key(&mut vcx, "enter");
+            assert_eq!(
+                store.read_with(&vcx, |s, _| s.current_view()),
+                ViewType::Settings
             );
         }
     }

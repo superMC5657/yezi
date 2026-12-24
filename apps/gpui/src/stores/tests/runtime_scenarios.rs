@@ -349,7 +349,7 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
             );
             assert_eq!(frame_trace::value("scan.readme"), 0);
             assert_eq!(frame_trace::value("build.installed_row"), 0);
-            assert_eq!(frame_trace::value("derive.sidebar"), 0);
+            assert_eq!(frame_trace::value("render.sidebar"), 0);
         }
     }
     if frame_trace::enabled() {
@@ -426,7 +426,7 @@ fn avatar_only_repaints_sidebar_for_its_own_url(cx: &mut TestAppContext) {
             c.publish_cached(url, image.clone(), cx)
         });
         window.run_until_parked();
-        assert_eq!(frame_trace::value("derive.sidebar") > 0, url == AVATAR);
+        assert_eq!(frame_trace::value("render.sidebar") > 0, url == AVATAR);
         assert_eq!(frame_trace::value("build.installed_row"), 0);
     }
 }
@@ -562,7 +562,7 @@ fn main_shell_toast_close_and_blocking_modal_preserve_search(cx: &mut TestAppCon
     draw(&mut window);
     assert!(toasts.read_with(&window, |s, _| s.current().is_none()));
     assert_eq!(frame_trace::value("build.installed_row"), 0);
-    assert_eq!(frame_trace::value("derive.sidebar"), 0);
+    assert_eq!(frame_trace::value("render.sidebar"), 0);
     toasts.update(&mut window, |s, cx| s.show_info("Timed", cx));
     draw(&mut window);
     frame_trace::reset();
@@ -571,7 +571,7 @@ fn main_shell_toast_close_and_blocking_modal_preserve_search(cx: &mut TestAppCon
     draw(&mut window);
     assert!(toasts.read_with(&window, |s, _| s.current().is_none()));
     assert_eq!(frame_trace::value("build.installed_row"), 0);
-    assert_eq!(frame_trace::value("derive.sidebar"), 0);
+    assert_eq!(frame_trace::value("render.sidebar"), 0);
     window.simulate_keystrokes(SEARCH);
     let title = shell.read_with(&window, |s, _| s.titlebar().clone());
     title.update(&mut window, |t, cx| {

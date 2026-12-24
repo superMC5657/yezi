@@ -1,6 +1,7 @@
 //! 应用主窗口壳层模块：`MainShellView`、`TitleBar`、`Sidebar`。
 
 pub mod main_shell;
+mod platform_filter;
 pub mod sidebar;
 pub mod titlebar;
 mod uninstall_review;

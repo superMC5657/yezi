@@ -4,8 +4,9 @@ import { PanelLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
 import { OAuthUser, VIEW_TYPES, ViewType } from '../types';
-import { GitHubIcon, PlatformIcon } from './icons/PlatformIcons';
-import { PLATFORM_IDS, PLATFORM_META, type PlatformId } from '../lib/platformFilter';
+import { GitHubIcon } from './icons/PlatformIcons';
+import { PLATFORM_IDS, type PlatformId } from '../lib/platformFilter';
+import { PlatformFilter } from './PlatformFilter';
 import { CachedAvatar } from './CachedAvatar';
 import { BrandLogo } from './BrandLogo';
 
@@ -26,7 +27,7 @@ interface SidebarProps {
   selectedPlatforms?: Set<PlatformId>;
   /** 仅负责触发切换回调——切换运算逻辑统筹于 lib/platformFilter。 */
   onTogglePlatform?: (id: PlatformId) => void;
-  /** 一键恢复全选（ sidebar 头部「全部」按钮用；未传入时回退为逐个补选）。 */
+  /** 恢复全选；未传入时回退为逐个补选。 */
   onResetPlatforms?: () => void;
   /** 可选的各平台应用数量统计；由上层作为属性传入，本组件不自行计算。 */
   platformCounts?: Record<PlatformId, number>;
@@ -35,14 +36,15 @@ interface SidebarProps {
 }
 
 interface NavGroupConfig {
-  id: 'discovery' | 'assets' | 'platforms';
-  i18nKey: 'nav.groups.discovery' | 'nav.groups.assets' | 'nav.groups.platforms';
+  id: 'discovery' | 'assets';
+  /** 组名只给读屏软件，界面上用间距区分。 */
+  i18nKey: 'nav.groups.discovery' | 'nav.groups.assets';
 }
 
 interface NavItemConfig {
   id: ViewType;
   label: string;
-  /** 侧栏中的位置：所属导航分组，或 `footer`（固定在侧栏底部、账号胶囊之上，不带分组标题）。 */
+  /** 侧栏中的位置：所属导航分组，或 `footer`（底部账号入口右侧，只显示图标）。 */
   slot: 'discovery' | 'assets' | 'footer';
   icon: React.ReactNode;
   badge?: number;
@@ -52,7 +54,6 @@ interface NavItemConfig {
 const NAV_GROUPS: ReadonlyArray<NavGroupConfig> = [
   { id: 'discovery', i18nKey: 'nav.groups.discovery' },
   { id: 'assets', i18nKey: 'nav.groups.assets' },
-  { id: 'platforms', i18nKey: 'nav.groups.platforms' },
 ];
 
 /** 每个视图的导航元数据（键集即 VIEW_TYPES，缺项由类型检查兜住）。 */
@@ -110,7 +111,7 @@ const NAV_ITEM_META = {
     ),
   },
   pending: {
-    slot: 'discovery',
+    slot: 'assets',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
@@ -165,8 +166,6 @@ export const Sidebar = React.memo(function Sidebar({
   oauthUser = null,
 }: SidebarProps) {
   const { t } = useTranslation();
-  const selectedCount = PLATFORM_IDS.filter((id) => selectedPlatforms.has(id)).length;
-  const isAllPlatforms = selectedCount === PLATFORM_IDS.length;
   const handleResetPlatforms = () => {
     if (onResetPlatforms) {
       onResetPlatforms();
@@ -196,21 +195,22 @@ export const Sidebar = React.memo(function Sidebar({
 
   const renderNavItem = (item: NavItemConfig) => {
     const isSelected = currentView === item.id;
+    const iconOnly = item.slot === 'footer';
     return (
       <button
         key={item.id}
-        className={`nav-item ${isSelected ? 'active' : ''}`}
+        className={`nav-item ${iconOnly ? 'nav-item-icon' : ''} ${isSelected ? 'active' : ''}`}
         data-view-id={item.id}
         onClick={() => onSelectView(item.id)}
         onPointerEnter={() => onPreloadView?.(item.id)}
         onFocus={() => onPreloadView?.(item.id)}
-        title={isCollapsed ? item.label : undefined}
+        title={isCollapsed || iconOnly ? item.label : undefined}
         aria-label={item.label}
       >
         <span className="nav-icon">
           {item.icon}
         </span>
-        <span className="nav-label">{item.label}</span>
+        {!iconOnly && <span className="nav-label">{item.label}</span>}
 
         {typeof item.badge === 'number' && (
           <CountBadge value={item.badge} active={isSelected} hideZero />
@@ -249,143 +249,101 @@ export const Sidebar = React.memo(function Sidebar({
       {NAV_GROUPS.map((group, groupIndex) => (
         <React.Fragment key={group.id}>
           {groupIndex > 0 && <div className="sidebar-divider" />}
-
-          {group.id === 'platforms' ? (
-            <>
-              <div className="platform-head" title={t('nav.platforms_counts_hint')}>
-                <div className="nav-group-title">{t(group.i18nKey)}</div>
-                <span className="platform-summary" aria-hidden="true">
-                  {selectedCount}/{PLATFORM_IDS.length}
-                </span>
-                {!isAllPlatforms && (
-                  <button
-                    type="button"
-                    className="platform-reset"
-                    onClick={handleResetPlatforms}
-                    title={t('nav.platforms_show_all')}
-                  >
-                    {t('nav.platforms_show_all')}
-                  </button>
-                )}
-              </div>
-              <div className="platform-grid" role="group" aria-label={t(group.i18nKey)}>
-                {PLATFORM_IDS.map((platformId) => {
-                  const isChecked = selectedPlatforms.has(platformId);
-                  const count = platformCounts?.[platformId];
-                  // OS 名是专有名词无需翻译；虚拟 other 经 i18n 取“其他 / Other”。
-                  const label = platformId === 'other' ? t('nav.platforms_other') : PLATFORM_META[platformId].label;
-                  return (
-                    <button
-                      key={platformId}
-                      type="button"
-                      role="checkbox"
-                      aria-checked={isChecked}
-                      aria-label={typeof count === 'number' ? `${label} ${count}` : label}
-                      data-platform-id={platformId}
-                      className={`platform-chip ${isChecked ? 'active' : ''}`}
-                      onClick={() => onTogglePlatform(platformId)}
-                      title={isCollapsed ? label : typeof count === 'number' ? `${label} · ${count}` : label}
-                    >
-                      <span className="platform-chip-icon">
-                        <PlatformIcon platform={platformId} />
-                      </span>
-                      {typeof count === 'number' && (
-                        <span className="platform-chip-count">{count}</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="nav-group-title">{t(group.i18nKey)}</div>
-              {navItems.filter((item) => item.slot === group.id).map(renderNavItem)}
-            </>
-          )}
+          <div className="nav-group" role="group" aria-label={t(group.i18nKey)}>
+            {navItems.filter((item) => item.slot === group.id).map(renderNavItem)}
+          </div>
         </React.Fragment>
       ))}
 
-      {/* 底部：设置入口 + GitHub 账号快捷入口胶囊 */}
+      {/* 底部：平台筛选一行，GitHub 账号与设置共用一行 */}
       <div className="sidebar-footer">
-        {navItems.filter((item) => item.slot === 'footer').map(renderNavItem)}
-        <button
-          className="network-pill"
-          onClick={onOpenAccount}
-          title={
-            oauthUser
-              ? oauthUser.is_expired
-                ? t('sidebar.account_expired_tooltip', { user: oauthUser.login })
-                : t('sidebar.account_logged_tooltip', { user: oauthUser.login })
-              : t('sidebar.account_login_tooltip')
-          }
-          aria-label={
-            oauthUser
-              ? oauthUser.is_expired
-                ? t('sidebar.account_expired_label', { user: oauthUser.login })
-                : t('sidebar.account_logged_label', { user: oauthUser.login })
-              : t('sidebar.account_login_label')
-          }
-          style={
-            oauthUser?.is_expired
-              ? {
-                  borderColor: 'color-mix(in srgb, var(--status-warning) 40%, transparent)',
-                  background: 'var(--status-warning-bg)',
-                }
-              : undefined
-          }
-        >
-          {oauthUser ? (
-            <>
-              <span className="nav-icon">
-                {oauthUser.avatar_url ? (
-                  <CachedAvatar
-                    src={oauthUser.avatar_url}
-                    login={oauthUser.login}
-                    size={18}
-                    dimmed={oauthUser.is_expired}
-                  />
-                ) : (
-                  <span className="status-dot" />
-                )}
-                {oauthUser.is_expired && (
-                  <span
-                    style={{
-                      position: 'absolute',
-                      right: '-2px',
-                      bottom: '-2px',
-                      width: '7px',
-                      height: '7px',
-                      borderRadius: '50%',
-                      backgroundColor: 'var(--status-warning)',
-                      border: '1.5px solid var(--bg-acrylic-thin)',
-                    }}
-                    title={t('sidebar.account_expired_tag')}
-                  />
-                )}
-              </span>
-              {!isCollapsed && (
-                <span
-                  className="network-pill-text"
-                  style={{ color: oauthUser.is_expired ? 'var(--status-warning)' : undefined }}
-                >
-                  {oauthUser.is_expired
-                    ? t('sidebar.account_expired_tag')
-                    : oauthUser.login.length > 14
-                    ? `${oauthUser.login.slice(0, 13)}…`
-                    : oauthUser.login}
+        <PlatformFilter
+          selected={selectedPlatforms}
+          onToggle={onTogglePlatform}
+          onReset={handleResetPlatforms}
+          counts={platformCounts}
+          isCollapsed={isCollapsed}
+        />
+        <div className="sidebar-footer-row">
+          <button
+            className="network-pill"
+            onClick={onOpenAccount}
+            title={
+              oauthUser
+                ? oauthUser.is_expired
+                  ? t('sidebar.account_expired_tooltip', { user: oauthUser.login })
+                  : t('sidebar.account_logged_tooltip', { user: oauthUser.login })
+                : t('sidebar.account_login_tooltip')
+            }
+            aria-label={
+              oauthUser
+                ? oauthUser.is_expired
+                  ? t('sidebar.account_expired_label', { user: oauthUser.login })
+                  : t('sidebar.account_logged_label', { user: oauthUser.login })
+                : t('sidebar.account_login_label')
+            }
+            style={
+              oauthUser?.is_expired
+                ? {
+                    borderColor: 'color-mix(in srgb, var(--status-warning) 40%, transparent)',
+                    background: 'var(--status-warning-bg)',
+                  }
+                : undefined
+            }
+          >
+            {oauthUser ? (
+              <>
+                <span className="nav-icon">
+                  {oauthUser.avatar_url ? (
+                    <CachedAvatar
+                      src={oauthUser.avatar_url}
+                      login={oauthUser.login}
+                      size={18}
+                      dimmed={oauthUser.is_expired}
+                    />
+                  ) : (
+                    <span className="status-dot" />
+                  )}
+                  {oauthUser.is_expired && (
+                    <span
+                      style={{
+                        position: 'absolute',
+                        right: '-2px',
+                        bottom: '-2px',
+                        width: '7px',
+                        height: '7px',
+                        borderRadius: '50%',
+                        backgroundColor: 'var(--status-warning)',
+                        border: '1.5px solid var(--bg-acrylic-thin)',
+                      }}
+                      title={t('sidebar.account_expired_tag')}
+                    />
+                  )}
                 </span>
-              )}
-            </>
-          ) : (
-            <>
-              <span className="nav-icon">
-                <GitHubIcon size={16} />
-              </span>
-              {!isCollapsed && <span className="network-pill-text">{t('sidebar.account_login_btn')}</span>}
-            </>
-          )}
-        </button>
+                {!isCollapsed && (
+                  <span
+                    className="network-pill-text"
+                    style={{ color: oauthUser.is_expired ? 'var(--status-warning)' : undefined }}
+                  >
+                    {oauthUser.is_expired
+                      ? t('sidebar.account_expired_tag')
+                      : oauthUser.login.length > 14
+                      ? `${oauthUser.login.slice(0, 13)}…`
+                      : oauthUser.login}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="nav-icon">
+                  <GitHubIcon size={16} />
+                </span>
+                {!isCollapsed && <span className="network-pill-text">{t('sidebar.account_login_btn')}</span>}
+              </>
+            )}
+          </button>
+          {navItems.filter((item) => item.slot === 'footer').map(renderNavItem)}
+        </div>
       </div>
     </aside>
   );

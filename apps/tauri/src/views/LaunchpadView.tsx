@@ -94,7 +94,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
     [allEntries, discussionAppId],
   );
 
-  // 侧栏平台芯片：广场全量条目分布（不随平台勾选变化），离开视图恢复全库分布。
+  // 侧栏平台面板：广场全量条目分布（不随平台勾选变化），离开视图恢复全库分布。
   // 清单缺省的平台已经落定为 Other，不依赖其他列表的网络回填状态。
   const platformResolvedOtherIds = useMemo(
     () => new Set(allEntries.filter(e => !e.summary.platforms.length).map(e => e.summary.id.toLowerCase())),

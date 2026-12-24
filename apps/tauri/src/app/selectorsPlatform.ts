@@ -21,7 +21,7 @@ export interface PendingCountEntry {
   archived: boolean;
 }
 
-/** 平台分布计数：侧栏 6 枚平台芯片下方的数字。 */
+/** 平台分布计数：侧栏平台面板里各平台的数量。 */
 export type PlatformCounts = Record<PlatformId, number>;
 
 /** 统计未归档且匹配当前平台筛选的收录页条目数。 */

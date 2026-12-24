@@ -10,9 +10,9 @@ pub const VIEW_TYPES: [ViewType; 9] = [
     ViewType::Categories,
     ViewType::Trends,
     ViewType::Launchpad,
-    ViewType::Pending,
-    ViewType::Favorites,
     ViewType::Installed,
+    ViewType::Favorites,
+    ViewType::Pending,
     ViewType::Settings,
 ];
 

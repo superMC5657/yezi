@@ -46,6 +46,7 @@ vi.mock('./services/api', () => {
 });
 
 import { App } from './App';
+import { openPlatformFilter } from './test-utils/platformFilter';
 import { PLATFORM_FILTER_STORAGE_KEY } from './lib/platformFilter';
 
 // 下方的同一 tick 派发直接使用 React.act（而非通过 fireEvent），
@@ -68,6 +69,7 @@ function checkedIds(): string[] {
 describe('platform allow-empty (real App + Sidebar path)', () => {
   it('sequential deselect of all 6 reaches the empty set and persists []', async () => {
     render(<App />);
+    openPlatformFilter();
     expect(await screen.findAllByRole('checkbox')).toHaveLength(6);
     for (let i = 0; i < 6; i += 1) {
       const current = screen.getAllByRole('checkbox');
@@ -81,6 +83,7 @@ describe('platform allow-empty (real App + Sidebar path)', () => {
   it('rechecking from empty re-adds the platform', async () => {
     window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify([]));
     render(<App />);
+    openPlatformFilter();
     expect(await screen.findAllByRole('checkbox')).toHaveLength(6);
     expect(checkedIds()).toEqual([]);
     fireEvent.click(screen.getByRole('checkbox', { name: /Linux/ }));
@@ -91,6 +94,7 @@ describe('platform allow-empty (real App + Sidebar path)', () => {
   it('reload with stored [] restores [] (no full-set fallback)', async () => {
     window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify([]));
     render(<App />);
+    openPlatformFilter();
     expect(await screen.findAllByRole('checkbox')).toHaveLength(6);
     expect(checkedIds()).toEqual([]);
   });
@@ -98,6 +102,7 @@ describe('platform allow-empty (real App + Sidebar path)', () => {
   it('same-tick double toggle applies sequentially against fresh state', async () => {
     window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify(['windows', 'linux']));
     render(<App />);
+    openPlatformFilter();
     expect(await screen.findAllByRole('checkbox')).toHaveLength(6);
     expect(checkedIds()).toEqual(['linux', 'windows']);
     // 两次点击之间无中间渲染刷新：两次派发都必须链接在最新状态上，
@@ -114,6 +119,7 @@ describe('platform allow-empty (real App + Sidebar path)', () => {
   it('toggling off the last platform commits the empty set and the view shows the empty-filter state, not the full list', async () => {
     window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify(['linux']));
     render(<App />);
+    openPlatformFilter();
     expect(await screen.findAllByRole('checkbox')).toHaveLength(6);
     expect(checkedIds()).toEqual(['linux']);
     fireEvent.click(screen.getByRole('checkbox', { name: /Linux/ }));

@@ -37,7 +37,8 @@
       "assets": "管理",
       "platforms": "平台"
     },
-    "platforms_show_all": "全部",
+    "platforms_show_all": "全部平台",
+    "platforms_none": "未选平台",
     "platforms_other": "其他",
     "platforms_counts_hint": "按当前页统计",
     "items": {

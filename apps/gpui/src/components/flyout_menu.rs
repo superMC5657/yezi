@@ -7,12 +7,12 @@ use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
     div, prelude::FluentBuilder as _, px, Anchor, AnyElement, App, ClickEvent, Context,
     DismissEvent, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
+    ParentElement, Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::{ContextMenu, ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::popover::{Popover, PopoverState};
-use gpui_component::{h_flex, Icon, Selectable};
+use gpui_component::{h_flex, Icon, Selectable, ThemeStyled as _};
 use std::rc::Rc;
 
 type ClickCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -179,6 +179,14 @@ pub fn apply_flyout_items(mut menu: PopupMenu, items: &[FlyoutMenuItem]) -> Popu
     menu
 }
 
+/// 进场的起始偏移：从触发元素一侧滑出。
+fn enter_offset(anchor: Anchor) -> Pixels {
+    match anchor {
+        Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => px(4.0),
+        _ => px(-4.0),
+    }
+}
+
 /// 浮出式菜单（由 `Button` 触发，ESC/点外自动关闭），打开时淡入并滑出。
 ///
 /// 与 `gpui-component` 的 `DropdownMenu` 行为一致；它不提供进场动画，也不能从外部包裹菜单面板，
@@ -251,11 +259,7 @@ impl RenderOnce for FlyoutMenu {
         let custom_builder = self.custom_builder;
         let open_menu: Entity<Option<Entity<PopupMenu>>> =
             window.use_keyed_state(id.clone(), cx, |_, _| None);
-        // 从触发按钮一侧滑出
-        let from = match self.anchor {
-            Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => px(4.0),
-            _ => px(-4.0),
-        };
+        let from = enter_offset(self.anchor);
 
         Popover::new(SharedString::from(format!("{id}:popover")))
             .appearance(false)
@@ -300,13 +304,14 @@ impl RenderOnce for FlyoutMenu {
     }
 }
 
-/// 封装 `gpui-component` `Popover` 的自定义内容浮层气泡（遵循 D4 表面与圆角令牌）。
+/// 内容自定的浮层，外观与动效同 [`FlyoutMenu`]。选中其中的项不会关闭它，适合多选。
 #[derive(IntoElement)]
 pub struct FlyoutPopover<T: Selectable + IntoElement + 'static> {
     id: ElementId,
     trigger: T,
     anchor: Anchor,
     offset: Pixels,
+    full_width: bool,
     content: PopoverContentFn,
     on_open_change: Option<OpenChangeCallback>,
 }
@@ -325,6 +330,7 @@ impl<T: Selectable + IntoElement + 'static> FlyoutPopover<T> {
             trigger,
             anchor: Anchor::TopLeft,
             offset: px(6.0),
+            full_width: false,
             content: Rc::new(move |state, window, cx| {
                 content(state, window, cx).into_any_element()
             }),
@@ -342,6 +348,12 @@ impl<T: Selectable + IntoElement + 'static> FlyoutPopover<T> {
         self
     }
 
+    /// 触发元素占满父容器的宽度。
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+
     pub fn on_open_change(
         mut self,
         callback: impl Fn(&bool, &mut Window, &mut App) + 'static,
@@ -353,16 +365,26 @@ impl<T: Selectable + IntoElement + 'static> FlyoutPopover<T> {
 
 impl<T: Selectable + IntoElement + 'static> RenderOnce for FlyoutPopover<T> {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = YeziTheme::global(cx);
+        let radius = YeziTheme::global(cx).radii.lg;
+        let from = enter_offset(self.anchor);
         let content = self.content;
         let mut popover = Popover::new(self.id)
+            .appearance(false)
             .trigger(self.trigger)
             .anchor(self.anchor)
             .offset(self.offset)
-            .rounded(theme.radii.lg)
-            .bg(theme.palette.bg_card)
-            .border_color(theme.palette.border_default)
-            .content(move |state, window, cx| (content)(state, window, cx));
+            .when(self.full_width, |popover| {
+                popover.trigger_style(StyleRefinement::default().w_full())
+            })
+            .content(move |state, window, cx| {
+                let content = (content)(state, window, cx);
+                div()
+                    .popover_style(cx)
+                    .rounded(radius)
+                    .p(px(4.0))
+                    .child(content)
+                    .slide_in("flyout-popover-enter", ENTER_MENU, from)
+            });
 
         if let Some(cb) = self.on_open_change {
             popover = popover.on_open_change(move |open, window, cx| cb(open, window, cx));

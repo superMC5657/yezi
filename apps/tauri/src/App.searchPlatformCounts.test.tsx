@@ -103,6 +103,7 @@ vi.mock('./services/api', () => {
 });
 
 import { App } from './App';
+import { openPlatformFilter } from './test-utils/platformFilter';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
@@ -111,20 +112,21 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-function sidebarChipCount(platformId: string): string | null {
-  const chip = document.querySelector(`[data-platform-id="${platformId}"]`);
-  return chip?.querySelector('.platform-chip-count')?.textContent ?? null;
+function sidebarPlatformCount(platformId: string): string | null {
+  const row = document.querySelector(`[data-platform-id="${platformId}"]`);
+  return row?.querySelector('.count-badge')?.textContent ?? null;
 }
 
 describe('App sidebar platform counts include online search results', () => {
   it('updates sidebar platform counts with deduplicated local + online search results and restores on clear', async () => {
     render(<App />);
+    openPlatformFilter();
 
     // 初始加载：仅本地目录（zai-org/ZCode: win+mac, other/tool: linux）
     await waitFor(() => {
-      expect(sidebarChipCount('windows')).toBe('1');
-      expect(sidebarChipCount('macos')).toBe('1');
-      expect(sidebarChipCount('linux')).toBe('1');
+      expect(sidebarPlatformCount('windows')).toBe('1');
+      expect(sidebarPlatformCount('macos')).toBe('1');
+      expect(sidebarPlatformCount('linux')).toBe('1');
     });
 
     const input = screen.getByRole('textbox') as HTMLInputElement;
@@ -133,9 +135,9 @@ describe('App sidebar platform counts include online search results', () => {
 
     // 本地搜索阶段：只有 1 个本地匹配（win+mac），linux 为 0
     await waitFor(() => {
-      expect(sidebarChipCount('windows')).toBe('1');
-      expect(sidebarChipCount('macos')).toBe('1');
-      expect(sidebarChipCount('linux')).toBe('0');
+      expect(sidebarPlatformCount('windows')).toBe('1');
+      expect(sidebarPlatformCount('macos')).toBe('1');
+      expect(sidebarPlatformCount('linux')).toBe('0');
     });
 
     // 触发在线搜索：合并在线结果（zai-org/zcode 去重，agent-purge/zcode-api/zcode-switch 计入，system_prompts 落定为 other）
@@ -143,25 +145,25 @@ describe('App sidebar platform counts include online search results', () => {
     fireEvent.click(onlineBtn);
 
     await waitFor(() => {
-      expect(sidebarChipCount('windows')).toBe('4');
-      expect(sidebarChipCount('macos')).toBe('2');
-      expect(sidebarChipCount('linux')).toBe('2');
-      expect(sidebarChipCount('other')).toBe('1');
+      expect(sidebarPlatformCount('windows')).toBe('4');
+      expect(sidebarPlatformCount('macos')).toBe('2');
+      expect(sidebarPlatformCount('linux')).toBe('2');
+      expect(sidebarPlatformCount('other')).toBe('1');
     });
 
     // 取消勾选某个平台过滤后，侧栏统计保持全量搜索分布不变
-    const winChip = document.querySelector('[data-platform-id="windows"]') as HTMLElement;
-    fireEvent.click(winChip);
-    expect(sidebarChipCount('windows')).toBe('4');
-    expect(sidebarChipCount('linux')).toBe('2');
+    const winRow = document.querySelector('[data-platform-id="windows"]') as HTMLElement;
+    fireEvent.click(winRow);
+    expect(sidebarPlatformCount('windows')).toBe('4');
+    expect(sidebarPlatformCount('linux')).toBe('2');
 
     // 清空搜索后恢复为全量目录分布
     fireEvent.change(input, { target: { value: '' } });
     await waitFor(() => {
-      expect(sidebarChipCount('windows')).toBe('1');
-      expect(sidebarChipCount('macos')).toBe('1');
-      expect(sidebarChipCount('linux')).toBe('1');
-      expect(sidebarChipCount('other')).toBe('0');
+      expect(sidebarPlatformCount('windows')).toBe('1');
+      expect(sidebarPlatformCount('macos')).toBe('1');
+      expect(sidebarPlatformCount('linux')).toBe('1');
+      expect(sidebarPlatformCount('other')).toBe('0');
     });
   });
 });
