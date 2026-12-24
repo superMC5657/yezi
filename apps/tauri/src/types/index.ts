@@ -439,6 +439,7 @@ export type ScanSourceKind =
   | 'appimage'
   | 'macos_app'
   | 'portable_dir'
+  | 'shared_dir'
   | 'custom_dir'
   | 'npm'
   | 'pnpm'

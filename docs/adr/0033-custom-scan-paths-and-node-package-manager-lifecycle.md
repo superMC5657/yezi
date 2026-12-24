@@ -21,11 +21,17 @@
 - 校验与归一化集中在 `scanner::scan_dirs`：拒绝空路径、控制字符、UNC 网络路径、盘符/文件系统根目录、系统关键目录（Windows `%WINDIR%`、`<盘符>:\Windows`、`<盘符>:\ProgramData\Microsoft` 及其子目录；Unix `/`、`/bin`、`/sbin`、`/usr`、`/etc`、`/var`、`/System`、`/Library`）与超过 20 项的列表，并做大小写/分隔符归一化去重。设置保存、配置导入与 `save_custom_scan_dirs` 共用这一入口。
 - 前后端通过 `list_custom_scan_dirs` / `save_custom_scan_dirs`（camelCase 参数 `{ dirs }`）管理；条目返回 `{ path, exists }`，不存在的目录扫描时静默跳过。「导入本地应用」弹窗的折叠目录栏与「设置 → 存储与安装」共用同一前端 hook。
 
-### 2. 四源扫描与零子进程 Node 全局包发现
+### 2. 多源扫描与零子进程 Node 全局包发现
 
-`AppScanner::scan_all_sources` 依次整合系统源、内置便携目录、Node 全局包与自定义扫描路径。非 Node 来源之间按 `CoveredPaths` 去重；Node 全局包只在彼此之间按包目录去重，以便与桌面安装并存进入多源归并。
+`AppScanner::scan_all_sources` 依次整合系统源、内置便携目录、共享目录、Node 全局包与自定义扫描路径。非 Node 来源之间按 `CoveredPaths` 去重；Node 全局包只在彼此之间按包目录去重，以便与桌面安装并存进入多源归并。
 
 - **内置便携目录（`SourceKind::PortableDir`）**：扫描 `portable_dir` 设置（未设置时为 `default_portable_base_dir()`）的一级子目录；它是独立扫描源，不写入 `custom_scan_dirs`。
+- **共享目录（`SourceKind::SharedDir`）**：扫描 `shared_dir` 设置（未设置时为 `~/.local/bin`）里直接放着的程序，同样不写入 `custom_scan_dirs`。
+  - 每个程序文件各自生成候选，名称取文件名；只有一个程序时也不当作单应用目录。
+  - 不进入子目录：其中的内容属于别的应用，Linux 的默认便携目录就在 `~/.local/bin` 下。
+  - 不收 `.cmd` / `.ps1`：它们只是启动装在别处的程序，按程序更新会覆盖掉启动脚本。
+  - 相对路径、网络路径、磁盘根目录与系统关键目录不扫描。
+  - 更新时，共享目录里的程序始终按单个文件对待，不论目录叫什么，也不论里面还有什么。压缩包的其他内容不会解到这里。
 - **自定义扫描路径（`SourceKind::CustomDir`）**：每个目录按以下顺序判定摆放形态，总深度不超过 2 层：
   1. **形态 4 — Node 全局目录**：目录本身名为 `node_modules` 或直接包含 `node_modules/`，按包管理器布局标记（`.pnpm` / 锁文件）、路径特征与 bin 目录中仅出现的某一包管理器 shim 推断所属包管理器，走全局包解析。
   2. **形态 2 — 单应用目录**：目录本身是 `*.app`、根部含 `package.json`、含与目录同名的主程序，或只有唯一可执行文件且无 CLI shim / 子应用 / AppImage。
@@ -38,7 +44,7 @@
 ### 3. 高置信信号与多源归并（ADR-0028 扩展）
 
 - 新增两条高置信匹配依据：`MatchReason::RepositoryCoord`（`0.78`，`package.json` 仓库坐标与收录项 canonical id 或 `canonical_app_id_from_parts(owner, repo)` 精确一致）与 `MatchReason::PortableDirId`（`0.80`，便携目录子目录名等于收录项的 `portable_dir_name(id)` 或 `hashed_dir_name(id)`）。两者都直达 high，且跳过衍生版缺变体词的惩罚。
-- `CatalogMatchIndex::assign_grouped` 让每个本机条目至多指派给一个收录项，同一收录项的多个来源按 `Registry / MacosApp / Desktop / Appimage > PortableDir / Scoop > Npm / Pnpm / Yarn / Bun > CustomDir > Shortcut`（同级取更高置信度）选出主来源，其余进入 `alternative_sources`。导入前逐个来源校验导入路径，主来源失效时由下一个有效来源顶上。导入弹窗支持行内切换来源，并按所选来源提交 `install_method` / `package_name`。
+- `CatalogMatchIndex::assign_grouped` 让每个本机条目至多指派给一个收录项，同一收录项的多个来源按 `Registry / MacosApp / Desktop / Appimage > PortableDir / Scoop > Npm / Pnpm / Yarn / Bun > SharedDir / CustomDir > Shortcut`（同级取更高置信度）选出主来源，其余进入 `alternative_sources`。导入前逐个来源校验导入路径，主来源失效时由下一个有效来源顶上。导入弹窗支持行内切换来源，并按所选来源提交 `install_method` / `package_name`。
 
 ### 4. 纳管落库与生命周期
 
@@ -58,6 +64,6 @@
 
 ## 权衡与后果
 
-- **收益**：重装或迁移后可找回便携目录、自定义扫描路径与 Node 全局包中的应用；扫描阶段零子进程执行消除了恶意或卡死二进制带来的安全与阻塞风险；多源重复安装归并为单条可切换记录。
+- **收益**：重装或迁移后可找回便携目录、共享目录、自定义扫描路径与 Node 全局包中的应用；扫描阶段零子进程执行消除了恶意或卡死二进制带来的安全与阻塞风险；多源重复安装归并为单条可切换记录。
 - **约束**：手动探测会运行用户纳管的程序本身，因此只由用户对单个应用逐个手动触发，不提供批量入口；不支持 `--version` 或输出误导文本的程序可通过行内手动设置/清空版本兜底，静态自动识别或包管理器托管的版本仍锁定为只读以免与自动同步冲突。不在环境变量、npmrc、`PATH` 或默认路径覆盖范围内的 Node 版本管理器安装不会被自动发现，用户可把其全局目录加入自定义扫描路径（形态 4）。Volta 托管的包与无法识别布局的包需按提示手动升级或卸载。
 - **测试保障**：真实 `catalog.json` 评测（原始 `repository` 写法经真实解析器归一化后：未收录包零误匹配、真实包与便携目录高置信召回、双源归并）；四种摆放形态、多源主来源失效顶替、包管理器全局位置绑定、子进程大输出与超时、npmrc 凭据隔离与 `system_import` 非破坏卸载的单元测试；版本输出解析、探测目标校验、输出上限与超时终止、空版本不触发更新与刷新不覆盖已有版本的单元测试；前端 `countDisplay` / `cmdAlignment` / `ipcArgsNaming` 护栏持续验证。

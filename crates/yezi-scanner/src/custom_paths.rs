@@ -1,4 +1,4 @@
-//! 内置 `portable_dir` 与用户自定义本地扫描路径（`custom_scan_dirs`）发现器。
+//! 内置 `portable_dir`、`shared_dir` 与用户自定义本地扫描路径（`custom_scan_dirs`）发现器。
 //! 严格只读文件系统与元数据（PE VERSIONINFO / Info.plist / .desktop / package.json），
 //! 绝不启动子进程运行未知二进制的 `--version`。
 
@@ -360,7 +360,55 @@ fn probe_single_app_subdir(sub: &Path) -> Option<ScannedRawApp> {
     Some(single_app_candidate(dir_name, sub, &exe_path))
 }
 
-fn emit_bare_cli_candidates(direct_clis: &[PathBuf]) -> Vec<ScannedRawApp> {
+/// 平铺的单个 AppImage：名称与版本取自文件名。
+fn appimage_candidate(path: &Path, source_kind: SourceKind) -> ScannedRawApp {
+    let path_str = path.to_string_lossy().to_string();
+    let (display_name, display_version) = extract_appimage_name_version(path);
+    ScannedRawApp {
+        display_name,
+        display_version,
+        install_location: Some(path_str.clone()),
+        installed_at: AppScanner::detect_path_installed_at(&path_str),
+        display_icon: Some(path_str),
+        source_kind: Some(source_kind),
+        ..Default::default()
+    }
+}
+
+/// 扫描 `shared_dir`：与其他程序共用的目录，每个程序文件各自是一个应用。
+/// 不进入子目录，也不收 `.cmd` / `.ps1`：它们只是启动装在别处的程序。
+pub fn scan_shared_dir(dir: &Path) -> Vec<ScannedRawApp> {
+    let raw = dir.to_string_lossy();
+    if yezi_model::path_utils::is_windows_network_path(&raw)
+        || crate::scan_dirs::is_drive_or_root_path(&raw)
+        || crate::scan_dirs::is_protected_system_scan_dir(&raw)
+        || !dir.is_absolute()
+        || !crate::scan_io::plain_dir(dir)
+        || AppScanner::is_cache_or_temp_directory(dir)
+    {
+        return Vec::new();
+    }
+    let (appimages, programs): (Vec<_>, Vec<_>) = sorted_dir_entries(dir)
+        .into_iter()
+        .filter(|path| path.is_file())
+        .partition(|path| has_extension_ci(path, "appimage"));
+    let programs: Vec<_> = programs
+        .into_iter()
+        .filter(|path| is_direct_cli_candidate(path) && !is_windows_cli_shim(path))
+        .collect();
+    let mut out = emit_bare_cli_candidates(&programs, SourceKind::SharedDir);
+    out.extend(
+        appimages
+            .iter()
+            .map(|path| appimage_candidate(path, SourceKind::SharedDir)),
+    );
+    out
+}
+
+fn emit_bare_cli_candidates(
+    direct_clis: &[PathBuf],
+    source_kind: SourceKind,
+) -> Vec<ScannedRawApp> {
     let mut best_by_stem: Vec<(String, PathBuf, u8)> = Vec::new();
     for path in direct_clis {
         let stem = path
@@ -395,7 +443,7 @@ fn emit_bare_cli_candidates(direct_clis: &[PathBuf]) -> Vec<ScannedRawApp> {
             install_location: Some(path_str.clone()),
             display_icon: Some(path_str.clone()),
             installed_at: AppScanner::detect_path_installed_at(&path_str),
-            source_kind: Some(SourceKind::CustomDir),
+            source_kind: Some(source_kind),
             cli_command: Some(stem),
             ..Default::default()
         });
@@ -488,18 +536,8 @@ pub fn scan_custom_dir(dir: &Path) -> Vec<ScannedRawApp> {
         }
     };
     for appimage in &direct_appimages {
-        let p_str = appimage.to_string_lossy().to_string();
-        let (name, version) = extract_appimage_name_version(appimage);
         push_unique(
-            ScannedRawApp {
-                display_name: name,
-                display_version: version,
-                install_location: Some(p_str.clone()),
-                display_icon: Some(p_str.clone()),
-                installed_at: AppScanner::detect_path_installed_at(&p_str),
-                source_kind: Some(SourceKind::CustomDir),
-                ..Default::default()
-            },
+            appimage_candidate(appimage, SourceKind::CustomDir),
             &mut out,
         );
     }
@@ -511,7 +549,7 @@ pub fn scan_custom_dir(dir: &Path) -> Vec<ScannedRawApp> {
 
     // 形态 3：裸 CLI 可执行目录（平铺多个可执行文件，或包含 .cmd/.ps1 CLI shim）
     if direct_clis.len() >= 2 || (has_shim && !direct_clis.is_empty()) {
-        for app in emit_bare_cli_candidates(&direct_clis) {
+        for app in emit_bare_cli_candidates(&direct_clis, SourceKind::CustomDir) {
             push_unique(app, &mut out);
         }
     }

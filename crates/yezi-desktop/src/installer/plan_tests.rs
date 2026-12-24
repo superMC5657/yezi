@@ -43,6 +43,7 @@ fn win_ctx(app_id: &str, repo: &str) -> LayoutProbeContext {
         owned_portable_dirs: vec![PathBuf::from(
             r"C:\Users\u\AppData\Local\Programs\yezi-apps\owner-repo",
         )],
+        shared_dir: PathBuf::new(),
         custom_scan_dirs: Vec::new(),
         app_tokens: vec![
             repo.to_ascii_lowercase(),
@@ -56,6 +57,7 @@ fn mac_ctx(app_id: &str, repo: &str) -> LayoutProbeContext {
     LayoutProbeContext {
         host: TargetHost::new(DetectedOs::MacOS, DetectedArch::Aarch64),
         owned_portable_dirs: vec![PathBuf::from("/Users/u/Applications/yezi-apps/owner-repo")],
+        shared_dir: PathBuf::new(),
         custom_scan_dirs: Vec::new(),
         app_tokens: vec![
             repo.to_ascii_lowercase(),
@@ -69,6 +71,7 @@ fn linux_ctx(app_id: &str, repo: &str) -> LayoutProbeContext {
     LayoutProbeContext {
         host: TargetHost::new(DetectedOs::Linux, DetectedArch::X86_64),
         owned_portable_dirs: vec![PathBuf::from("/home/u/.local/bin/yezi-apps/owner-repo")],
+        shared_dir: PathBuf::new(),
         custom_scan_dirs: Vec::new(),
         app_tokens: vec![
             repo.to_ascii_lowercase(),
@@ -76,6 +79,27 @@ fn linux_ctx(app_id: &str, repo: &str) -> LayoutProbeContext {
         ],
         system_import_owner: None,
     }
+}
+
+#[test]
+fn the_configured_shared_directory_is_shared_whatever_its_name() {
+    let existing = mk_installed("owner/tool", "system_import", r"D:\mine\tool.exe");
+    let mut ctx = win_ctx("owner/tool", "tool");
+    assert_eq!(
+        inspect_existing_layout(&existing, &ctx),
+        InstalledLayout::ExternalDedicatedDir {
+            app_dir: PathBuf::from(r"D:\mine"),
+            entry_path: PathBuf::from(r"D:\mine\tool.exe"),
+        }
+    );
+    ctx.shared_dir = PathBuf::from(r"d:\Mine\");
+    assert_eq!(
+        inspect_existing_layout(&existing, &ctx),
+        InstalledLayout::ExternalSingleBinary {
+            binary_path: PathBuf::from(r"D:\mine\tool.exe"),
+            parent_is_shared: true,
+        }
+    );
 }
 
 #[test]

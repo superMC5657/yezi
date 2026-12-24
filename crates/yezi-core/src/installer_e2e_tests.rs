@@ -1534,6 +1534,73 @@ mod consent_regressions {
         assert!(row.file_proof.is_some() && row.removal_grant.is_none());
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[tokio::test]
+    async fn an_imported_program_in_the_shared_directory_updates_only_its_own_file() {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let (state, path) = external(tmp.path(), "mine");
+        let dir = path.parent().unwrap();
+        let config = dir.join("settings.json");
+        std::fs::write(&config, b"another program's settings").unwrap();
+        // An ordinary folder with other files is not a standalone program.
+        assert!(preview_file_consent(&state, ID.into(), BindFile)
+            .await
+            .unwrap()
+            .is_none());
+        state
+            .db()
+            .unwrap()
+            .set_setting("shared_dir", &dir.to_string_lossy())
+            .unwrap();
+        let plan = preview_file_consent(&state, ID.into(), BindFile)
+            .await
+            .unwrap()
+            .unwrap();
+        let (name, member, image) = if cfg!(windows) {
+            (
+                "tool-windows-amd64.zip",
+                "tool.exe",
+                synthetic_pe(3, b"tool-v2"),
+            )
+        } else {
+            ("tool-linux-amd64.zip", "tool", synthetic_elf())
+        };
+        let server = start_mock_github(MockReleaseSpec {
+            tag_name: "2.0.0",
+            assets: vec![(
+                name,
+                2_000_000,
+                make_zip_bytes(&[(member, &image), ("README.md", b"readme")]),
+                true,
+            )],
+        })
+        .await;
+        let app = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&server.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: ID.into(),
+                mode: InstallMode::Update,
+                binding_token: Some(plan.token),
+                ..Default::default()
+            },
+            TargetHost::current(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(Path::new(&app.install_path), path);
+        assert_eq!(std::fs::read(&path).unwrap(), image);
+        assert_eq!(
+            std::fs::read(&config).unwrap(),
+            b"another program's settings"
+        );
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
+    }
+
     #[tokio::test]
     async fn update_binding_rejects_replaced_instances_even_without_a_new_preview() {
         let tmp = yezi_net::test_support::private_tempdir();
@@ -4319,6 +4386,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     let mac_ctx = LayoutProbeContext {
         host: mac_host,
         owned_portable_dirs: Vec::new(),
+        shared_dir: PathBuf::new(),
         custom_scan_dirs: Vec::new(),
         app_tokens: vec!["foo".to_string()],
         system_import_owner: None,
@@ -4402,6 +4470,7 @@ fn e2e_cross_platform_macos_app_and_linux_appimage_layouts_and_placement() {
     let linux_ctx = LayoutProbeContext {
         host: linux_host,
         owned_portable_dirs: vec![tmp.path().join("yezi-apps").join("obsidian")],
+        shared_dir: PathBuf::new(),
         custom_scan_dirs: Vec::new(),
         app_tokens: vec!["obsidian".to_string()],
         system_import_owner: None,

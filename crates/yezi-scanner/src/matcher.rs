@@ -1082,7 +1082,7 @@ fn source_priority(kind: Option<SourceKind>) -> u8 {
         ) => 5,
         Some(SourceKind::PortableDir | SourceKind::Scoop) => 4,
         Some(k) if k.is_node_pm() => 3,
-        Some(SourceKind::CustomDir) => 2,
+        Some(SourceKind::SharedDir | SourceKind::CustomDir) => 2,
         _ => 1,
     }
 }
@@ -1282,7 +1282,7 @@ impl AppScanner {
                 .map(str::to_owned)
         } else if matches!(
             scanned.source_kind,
-            Some(SourceKind::PortableDir | SourceKind::CustomDir)
+            Some(SourceKind::PortableDir | SourceKind::SharedDir | SourceKind::CustomDir)
         ) {
             scanned
                 .display_icon

@@ -1359,7 +1359,7 @@
     "confidence_medium": "Medium confidence",
     "confidence_low": "Low confidence",
     "scan_scope_title": "Scan Scope & Custom Paths",
-    "scan_scope_builtin": "Built-in coverage: System installs · Portable dir · Node globals (npm / pnpm / yarn / bun)",
+    "scan_scope_builtin": "Built-in coverage: System installs · Portable dir · Shared dir · Node globals (npm / pnpm / yarn / bun)",
     "source_switch_label": "Source",
     "package_name": "Package: {{pkg}}",
     "sources": {
@@ -1370,6 +1370,7 @@
       "appimage": "AppImage",
       "macos_app": "macOS App",
       "portable_dir": "Portable Dir",
+      "shared_dir": "Shared Dir",
       "custom_dir": "Custom Dir",
       "npm": "npm",
       "pnpm": "pnpm",

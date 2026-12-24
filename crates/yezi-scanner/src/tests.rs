@@ -1291,11 +1291,87 @@ fn scan_portable_dir_detects_owner_repo_subdirs_as_independent_source() {
     assert!(super::custom_paths::scan_portable_dir(&temp.path().join("missing")).is_empty());
 
     let custom_dirs: Vec<std::path::PathBuf> = Vec::new();
-    let all = AppScanner::scan_all_sources(Some(temp.path()), &custom_dirs);
+    let all = AppScanner::scan_all_sources(Some(temp.path()), None, &custom_dirs);
     assert!(all
         .iter()
         .any(|a| a.source_kind == Some(SourceKind::PortableDir)
             && a.registry_key.as_deref() == Some("anomalyco-opencode")));
+}
+
+#[test]
+fn each_program_in_the_shared_directory_is_its_own_app() {
+    let temp = temp_test_dir(".test_shared_scan_");
+    let dir = temp.path().join("bin");
+    std::fs::create_dir_all(dir.join("yezi-apps").join("owner-tool")).unwrap();
+    std::fs::write(
+        dir.join("yezi-apps").join("owner-tool").join("tool.exe"),
+        b"fake",
+    )
+    .unwrap();
+    let scan = || {
+        super::custom_paths::scan_shared_dir(&dir)
+            .into_iter()
+            .map(|app| {
+                assert_eq!(app.source_kind, Some(SourceKind::SharedDir));
+                assert_eq!(app.install_location, app.display_icon);
+                (app.display_name, app.display_icon.unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(scan().is_empty(), "subdirectories belong to other apps");
+
+    // The only program is still named after itself, not after the directory.
+    let lazygit = dir.join("lazygit.exe");
+    std::fs::write(&lazygit, b"fake").unwrap();
+    let only = [(
+        "lazygit".to_string(),
+        lazygit.to_string_lossy().into_owned(),
+    )];
+    assert_eq!(scan(), only);
+
+    // Launchers point at programs that live elsewhere.
+    for other in ["scrcpy.cmd", "scrcpy.ps1", "notes.txt", "helper.dll"] {
+        std::fs::write(dir.join(other), b"fake").unwrap();
+    }
+    assert_eq!(scan(), only);
+
+    std::fs::write(dir.join("pixi.exe"), b"fake").unwrap();
+    std::fs::write(dir.join("Viewer-1.2.3-x86_64.AppImage"), b"fake").unwrap();
+    let names: Vec<_> = scan().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["lazygit", "pixi", "Viewer"]);
+
+    // Listing the same directory by hand does not repeat its programs.
+    let all = AppScanner::scan_all_sources(None, Some(&dir), std::slice::from_ref(&dir));
+    for name in ["lazygit", "pixi"] {
+        let found: Vec<_> = all.iter().filter(|a| a.display_name == name).collect();
+        assert_eq!(found.len(), 1, "{name}");
+        assert_eq!(found[0].source_kind, Some(SourceKind::SharedDir));
+    }
+}
+
+#[test]
+fn unusable_shared_directories_are_not_scanned() {
+    let temp = temp_test_dir(".test_shared_refused_");
+    let missing = temp.path().join("missing");
+    let root = temp.path().ancestors().last().unwrap();
+    let system = if cfg!(windows) {
+        std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("System32")
+    } else {
+        "/bin".into()
+    };
+    for dir in [
+        missing.as_path(),
+        root,
+        &system,
+        "src".as_ref(),
+        r"\\nas\tools".as_ref(),
+    ] {
+        assert!(
+            super::custom_paths::scan_shared_dir(dir).is_empty(),
+            "{}",
+            dir.display()
+        );
+    }
 }
 
 #[test]

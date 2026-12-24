@@ -64,7 +64,7 @@ YeZi 支持两类生命周期来源迥异的应用：一类是用户在 YeZi 内
 
 ### 6. 原位原子放置、目录安全边界与清单保护
 
-- **共享/受保护目录防污染**：`is_shared_or_protected_dir` 识别盘符根、系统目录、用户主目录、`Desktop` / `Downloads` / `Applications`、`bin` / `sbin` / `shims` / `scripts` / `tools` 与含其他无关可执行文件的混合目录。处于共享目录的单文件工具仅允许替换目标文件本身（从 ZIP/Tarball 提取时通过 `extract_single_binary_for_inplace` 仅取出单一匹配二进制到同目录临时文件后原子换入，绝不把归档内附带说明文件或其它二进制散落到共享目录）。
+- **共享/受保护目录防污染**：`is_shared_or_protected_dir` 识别盘符根、系统目录、用户主目录、`Desktop` / `Downloads` / `Applications`、`bin` / `sbin` / `shims` / `scripts` / `tools` 与含其他无关可执行文件的混合目录。设置里的共享目录（`shared_dir`）不论叫什么都按共享目录处理。处于共享目录的单文件工具仅允许替换目标文件本身（从 ZIP/Tarball 提取时通过 `extract_single_binary_for_inplace` 仅取出单一匹配二进制到同目录临时文件后原子换入，绝不把归档内附带说明文件或其它二进制散落到共享目录）。
 - **外部独立目录安全覆盖**：非共享的外部独立目录通过 `overlay_external_dedicated_dir` 在同盘 `.yezi-overlay-*` 暂存，仅覆写归档中出现的文件，永不删除目录内已有的用户配置文件（如 `config.yaml`）或数据子目录（如 `data/`）；文件被占用时执行有限重试，失败按备份回滚。
 - **自管便携清单（`.yezi-manifest.json`）**：YeZi 自管目录内落盘 `.yezi-manifest.json` 记录本次部署的文件相对路径集合；后续便携目录升级仅移除旧清单有而新包已移除陈旧的托管文件，未登记的用户新增配置与数据文件完整保留；桌面快捷方式按 `CreateIfMissing` / `RefreshExistingOnly` / `Never` 三态策略受控维护。
 

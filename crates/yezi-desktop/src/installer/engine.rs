@@ -371,7 +371,16 @@ impl InstallEngine {
         attempt: &mut Attempt,
     ) -> AppResult<InstalledApp> {
         let host = env.host;
-        let (existing, instance, custom_portable_dir, scan_raw, revision, bound_rpm, stale) = {
+        let (
+            existing,
+            instance,
+            custom_portable_dir,
+            configured_shared_dir,
+            scan_raw,
+            revision,
+            bound_rpm,
+            stale,
+        ) = {
             let db = state.db()?;
             let existing = db
                 .get_installed_app(&req.app_id)
@@ -410,6 +419,7 @@ impl InstallEngine {
                 existing,
                 instance,
                 portable_dir,
+                db.get_setting("shared_dir")?,
                 scan_raw,
                 db.installation_revision(&req.app_id)?,
                 bound_rpm,
@@ -428,9 +438,10 @@ impl InstallEngine {
             if existing.is_some() || req.mode == InstallMode::Update {
                 return Err("更新会沿用现有位置，不能改放到共享目录".into());
             }
-            let configured = state.db()?.get_setting("shared_dir")?;
             let dir = super::paths::shared_dir(
-                req.custom_install_dir.as_deref().or(configured.as_deref()),
+                req.custom_install_dir
+                    .as_deref()
+                    .or(configured_shared_dir.as_deref()),
             );
             let checked = dir.clone();
             super::run_blocking(move || single_file::check_shared_dir(&checked)).await??;
@@ -485,6 +496,7 @@ impl InstallEngine {
             let ex_cloned = ex.clone();
             let app_id = req.app_id.clone();
             let portable = custom_portable_dir.clone();
+            let shared = configured_shared_dir.clone();
             let package_probe = state.package_probe();
             super::run_blocking(move || {
                 let scan_dirs = yezi_scanner::scan_dirs::parse_stored(Some(&scan_raw))
@@ -500,6 +512,7 @@ impl InstallEngine {
                         .next()
                         .unwrap_or(&ex_cloned.app_id),
                     portable.as_deref(),
+                    shared.as_deref(),
                     scan_dirs,
                 );
                 ctx.host = host;

@@ -1359,7 +1359,7 @@
     "confidence_medium": "中等置信度",
     "confidence_low": "低置信度",
     "scan_scope_title": "扫描范围与自定义路径",
-    "scan_scope_builtin": "默认覆盖：系统安装 · 内置便携目录 · Node 全局工具（npm / pnpm / yarn / bun）",
+    "scan_scope_builtin": "默认覆盖：系统安装 · 便携版目录 · 共享目录 · Node 全局工具（npm / pnpm / yarn / bun）",
     "source_switch_label": "切换来源",
     "package_name": "包名: {{pkg}}",
     "sources": {
@@ -1370,6 +1370,7 @@
       "appimage": "AppImage",
       "macos_app": "macOS 应用",
       "portable_dir": "便携目录",
+      "shared_dir": "共享目录",
       "custom_dir": "自定义目录",
       "npm": "npm",
       "pnpm": "pnpm",

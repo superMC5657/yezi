@@ -235,10 +235,11 @@ pub(super) fn standalone_candidate(
     if !path.is_absolute() || !path.is_file() {
         return Ok(false);
     }
-    let (portable, scan) = {
+    let (portable, shared_dir, scan) = {
         let db = state.file_db()?;
         (
             db.get_setting("portable_dir")?,
+            db.get_setting("shared_dir")?,
             db.get_setting("custom_scan_dirs")?,
         )
     };
@@ -251,6 +252,7 @@ pub(super) fn standalone_candidate(
         &app.app_name,
         app.app_id.rsplit('/').next().unwrap_or_default(),
         portable.as_deref(),
+        shared_dir.as_deref(),
         dirs,
     );
     let layout = plan::inspect_existing_layout(app, &ctx);
@@ -274,7 +276,8 @@ pub(super) fn standalone_candidate(
                 .any(|n| name.eq_ignore_ascii_case(n))
         })
         || (matches!(layout, plan::InstalledLayout::ExternalSingleBinary { .. })
-            && ctx.custom_scan_dirs.iter().any(|root| root == parent));
+            && (ctx.is_shared_dir(parent)
+                || ctx.custom_scan_dirs.iter().any(|root| root == parent)));
     Ok(shared
         || std::fs::read_dir(parent).is_ok_and(|mut entries| {
             matches!(entries.next(), Some(Ok(entry)) if entry.path() == path)

@@ -12,6 +12,7 @@ pub enum SourceKind {
     Appimage,
     MacosApp,
     PortableDir,
+    SharedDir,
     CustomDir,
     Npm,
     Pnpm,

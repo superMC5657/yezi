@@ -79,6 +79,8 @@ pub enum InstalledLayout {
 pub struct LayoutProbeContext {
     pub host: TargetHost,
     pub owned_portable_dirs: Vec<PathBuf>,
+    /// 设置里的共享目录：里面的程序始终按单个文件对待，不论目录叫什么、还有没有别的程序
+    pub shared_dir: PathBuf,
     pub custom_scan_dirs: Vec<PathBuf>,
     pub app_tokens: Vec<String>,
     /// `system_import` 无卸载命令时的只读系统归属探测结果（Windows 注册表路径锚定 / Linux `dpkg -S` 或 `rpm -qf`）。
@@ -91,6 +93,7 @@ impl LayoutProbeContext {
         app_name: &str,
         repo: &str,
         custom_portable_dir: Option<&str>,
+        custom_shared_dir: Option<&str>,
         custom_scan_dirs: Vec<PathBuf>,
     ) -> Self {
         let mut app_tokens = Vec::new();
@@ -106,10 +109,26 @@ impl LayoutProbeContext {
                 app_id,
                 custom_portable_dir,
             ),
+            shared_dir: super::paths::shared_dir(custom_shared_dir),
             custom_scan_dirs,
             app_tokens,
             system_import_owner: None,
         }
+    }
+
+    /// `dir` 是否就是设置里的共享目录。
+    pub(super) fn is_shared_dir(&self, dir: &Path) -> bool {
+        path_to_slash(dir).eq_ignore_ascii_case(&path_to_slash(&self.shared_dir))
+    }
+
+    fn is_shared_or_protected(&self, dir: &Path) -> bool {
+        self.is_shared_dir(dir)
+            || is_shared_or_protected_dir(
+                dir,
+                self.host.os,
+                &self.custom_scan_dirs,
+                &self.app_tokens,
+            )
     }
 }
 
@@ -770,13 +789,7 @@ pub fn inspect_existing_layout(
 
     if looks_like_file_path(&path) {
         if let Some(parent) = cross_parent(&path) {
-            let parent_is_shared = is_shared_or_protected_dir(
-                &parent,
-                ctx.host.os,
-                &ctx.custom_scan_dirs,
-                &ctx.app_tokens,
-            );
-            if parent_is_shared {
+            if ctx.is_shared_or_protected(&parent) {
                 return InstalledLayout::ExternalSingleBinary {
                     binary_path: path,
                     parent_is_shared: true,
@@ -793,7 +806,7 @@ pub fn inspect_existing_layout(
         };
     }
 
-    if !is_shared_or_protected_dir(&path, ctx.host.os, &ctx.custom_scan_dirs, &ctx.app_tokens) {
+    if !ctx.is_shared_or_protected(&path) {
         return InstalledLayout::ExternalDedicatedDir {
             app_dir: path.clone(),
             entry_path: path,

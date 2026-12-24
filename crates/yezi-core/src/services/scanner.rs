@@ -57,23 +57,38 @@ pub fn save_custom_scan_dirs_paths(
 
 /// 用户设置的便携根目录（未设置时为空）。
 fn configured_portable_dir(state: &AppState) -> Option<String> {
+    configured_dir(state, "portable_dir")
+}
+
+fn configured_dir(state: &AppState, key: &str) -> Option<String> {
     let db = state.db().ok()?;
-    db.get_setting("portable_dir")
+    db.get_setting(key)
         .ok()
         .flatten()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
 
-/// 本轮扫描输入：便携根目录（未设置时取平台默认）与当前存在的自定义扫描路径。
-fn resolve_scan_inputs(state: &AppState) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
-    let portable_dir = configured_portable_dir(state)
-        .map(|s| crate::installer::paths::expand_env_path(&s))
-        .unwrap_or_else(crate::installer::paths::default_portable_base_dir);
-    let custom_dirs = stored_custom_scan_dirs(state)
+/// 本轮扫描读取的目录。
+struct ScanInputs {
+    /// 便携版目录与共享目录跟随设置，未设置时取默认位置
+    portable: std::path::PathBuf,
+    shared: std::path::PathBuf,
+    /// 当前存在的自定义扫描路径
+    custom: Vec<std::path::PathBuf>,
+}
+
+fn resolve_scan_inputs(state: &AppState) -> ScanInputs {
+    let portable = configured_portable_dir(state);
+    let shared = configured_dir(state, "shared_dir");
+    let custom = stored_custom_scan_dirs(state)
         .map(|dirs| scan_dirs::existing_scan_roots(&dirs))
         .unwrap_or_default();
-    (portable_dir, custom_dirs)
+    ScanInputs {
+        portable: crate::installer::paths::portable_base_dir(portable.as_deref()),
+        shared: crate::installer::paths::shared_dir(shared.as_deref()),
+        custom,
+    }
 }
 
 pub async fn scan_and_match_local_apps(
@@ -92,13 +107,14 @@ pub async fn scan_and_match_local_apps(
                     .map(|a| a.app_id)
                     .collect()
             };
-            let (portable_dir, custom_dirs) = resolve_scan_inputs(&state);
+            let dirs = resolve_scan_inputs(&state);
 
             let outcome = crate::scanner::AppScanner::scan_unmanaged(
                 &catalog_items,
                 installed_ids,
-                Some(&portable_dir),
-                &custom_dirs,
+                Some(&dirs.portable),
+                Some(&dirs.shared),
+                &dirs.custom,
             );
 
             #[allow(unused_mut)]
@@ -657,6 +673,33 @@ mod import_matched_apps_tests {
         assert_eq!(stored.len(), 2);
         assert!(stored.iter().any(|a| a.app_id == "owner/appone"));
         assert!(stored.iter().any(|a| a.app_id == "owner/apptwo"));
+    }
+
+    #[test]
+    fn scans_read_the_portable_and_shared_directories_from_the_settings() {
+        let state = crate::AppState::test_with(
+            Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::with_items(vec![]),
+        );
+        let defaults = super::resolve_scan_inputs(&state);
+        assert_eq!(
+            defaults.portable,
+            crate::installer::paths::default_portable_base_dir()
+        );
+        assert_eq!(defaults.shared, crate::installer::paths::shared_dir(None));
+
+        let temp = tempfile::tempdir().unwrap();
+        for (key, name) in [("portable_dir", "apps"), ("shared_dir", "tools")] {
+            state
+                .db()
+                .unwrap()
+                .set_setting(key, &temp.path().join(name).to_string_lossy())
+                .unwrap();
+        }
+        let dirs = super::resolve_scan_inputs(&state);
+        assert_eq!(dirs.portable, temp.path().join("apps"));
+        assert_eq!(dirs.shared, temp.path().join("tools"));
+        assert!(dirs.custom.is_empty());
     }
 
     #[test]

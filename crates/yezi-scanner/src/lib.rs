@@ -54,27 +54,33 @@ impl AppScanner {
         }
     }
 
-    /// 四源联合发现：系统原生源 + 内置 portable_dir + Node 全局包管理器 + 用户自定义扫描路径。
+    /// 联合发现：系统原生源 + 内置 `portable_dir` 与 `shared_dir` + Node 全局包管理器 + 用户自定义扫描路径。
     /// 非 Node 来源之间按 `CoveredPaths` 去重；Node 包管理器条目只在彼此之间按包目录去重，
     /// 以便桌面版与 npm 版并存时都进入多源合并、供用户切换。
     pub fn scan_all_sources(
         portable_dir: Option<&std::path::Path>,
+        shared_dir: Option<&std::path::Path>,
         custom_scan_dirs: &[std::path::PathBuf],
     ) -> Vec<ScannedRawApp> {
         Self::sources_with(
             portable_dir,
+            shared_dir,
             custom_scan_dirs,
             &executable::ScanContext::default(),
         )
     }
     fn sources_with(
         portable_dir: Option<&std::path::Path>,
+        shared_dir: Option<&std::path::Path>,
         custom_scan_dirs: &[std::path::PathBuf],
         ctx: &executable::ScanContext,
     ) -> Vec<ScannedRawApp> {
         let mut sources = SourceAccumulator::new(Self::system_with(ctx));
         if let Some(p_dir) = portable_dir {
             sources.extend(custom_paths::scan_portable_dir(p_dir));
+        }
+        if let Some(dir) = shared_dir {
+            sources.extend(custom_paths::scan_shared_dir(dir));
         }
         sources.extend(node_pm::scan_global_node_packages());
         for dir in custom_scan_dirs {
@@ -83,15 +89,16 @@ impl AppScanner {
         sources.out
     }
 
-    /// 扫描全部四源已安装应用并过滤已纳管条目，剔除导入路径在磁盘上不存在的来源。
+    /// 扫描全部来源的已安装应用并过滤已纳管条目，剔除导入路径在磁盘上不存在的来源。
     pub fn scan_unmanaged(
         catalog: &[yezi_model::CatalogItem],
         installed_ids: impl IntoIterator<Item = String>,
         portable_dir: Option<&std::path::Path>,
+        shared_dir: Option<&std::path::Path>,
         custom_scan_dirs: &[std::path::PathBuf],
     ) -> ScanOutcome {
         let ctx = executable::ScanContext::default();
-        let scanned = Self::sources_with(portable_dir, custom_scan_dirs, &ctx);
+        let scanned = Self::sources_with(portable_dir, shared_dir, custom_scan_dirs, &ctx);
         let scanned_count = scanned.len();
         let unmanaged = Self::match_unmanaged_with(&scanned, catalog, installed_ids, &ctx)
             .into_iter()
