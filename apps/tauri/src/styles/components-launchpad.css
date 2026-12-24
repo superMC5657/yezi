@@ -656,7 +656,7 @@ button.launchpad-comment-author:hover {
   height: 28px;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
   background: transparent;
   font-size: 14px;
   line-height: 1;
@@ -666,7 +666,7 @@ button.launchpad-comment-author:hover {
 }
 
 .launchpad-reaction-opt:hover {
-  background: var(--bg-acrylic-hover);
+  background: var(--bg-fill-control-hover);
   transform: scale(1.08);
 }
 
@@ -861,7 +861,7 @@ button.launchpad-comment-author:hover {
 }
 
 .launchpad-emoji-btn:hover {
-  background: var(--bg-acrylic-hover);
+  background: var(--bg-fill-control-hover);
   transform: scale(1.12);
 }
 

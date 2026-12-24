@@ -11,10 +11,10 @@
 
 .toast {
   background: var(--bg-surface-flyout);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
+  border: none;
+  border-radius: var(--radius-xl);
   padding: 8px 12px;
-  box-shadow: var(--shadow-modal);
+  box-shadow: var(--shadow-popover);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -27,10 +27,6 @@
   position: relative;
   overflow: hidden;
   animation: toastIn 0.15s var(--ease-smooth);
-}
-
-[data-theme="dark"] .toast {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--shadow-modal);
 }
 
 .toast-close-btn {

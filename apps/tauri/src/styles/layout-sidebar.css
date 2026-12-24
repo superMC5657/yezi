@@ -361,12 +361,6 @@
   gap: 2px;
 }
 
-.platform-panel-check {
-  display: flex;
-  width: 13px;
-  flex-shrink: 0;
-}
-
 /* 矮视口紧凑档：基于 .app-body 实际高度触发（即整窗高度；兼顾 520px 演示视口与 --app-zoom 缩放），确保不滚动也不裁切底部账号入口 */
 @container app-body (max-height: 570px) {
   .sidebar {

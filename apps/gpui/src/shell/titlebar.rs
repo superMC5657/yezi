@@ -3,6 +3,7 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
+use crate::components::FloatingSurface as _;
 use crate::i18n::{t, Locale};
 use crate::shell::window_controls::NativeControls;
 use crate::stores::AppStore;
@@ -470,11 +471,7 @@ impl TitleBar {
             .max_w(theme.space(SEARCH_BOX_WIDTH))
             .p(px(8.0))
             .gap(px(8.0))
-            .rounded(theme.radii.lg)
-            .border_1()
-            .border_color(palette.shadow_modal_ring)
-            .bg(palette.bg_card)
-            .shadow_lg()
+            .floating_surface(theme)
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 // Keep focus on the input without interrupting GPUI's click sequence.

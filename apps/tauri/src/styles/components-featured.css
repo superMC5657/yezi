@@ -8,7 +8,7 @@
 
 .card-feedback-menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   right: 0;
   z-index: 20;
   display: flex;
@@ -26,7 +26,7 @@
   align-items: center;
   height: 28px;
   padding: 0 8px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
   font-size: var(--font-base);
   font-weight: var(--font-weight-regular);
   letter-spacing: var(--letter-spacing-tight);
@@ -37,7 +37,7 @@
 
 .card-feedback-menu button:hover,
 .card-feedback-menu button:focus-visible {
-  background: var(--bg-acrylic-hover);
+  background: var(--bg-fill-control-hover);
 }
 
 /* 个性化关闭提示条 */

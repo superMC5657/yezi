@@ -3,7 +3,7 @@
 //! 筛选会改变每一页的内容，生效时这一行写出选中的平台并加底色。
 
 use crate::assets::YeziIcon;
-use crate::components::{CountBadge, FlyoutPopover};
+use crate::components::{flyout_check, flyout_divider, flyout_row, CountBadge, FlyoutPopover};
 use crate::i18n::{t, t_static, Locale};
 use crate::shell::sidebar::{sidebar_row, SIDEBAR_EXPANDED_WIDTH};
 use crate::stores::{AppStore, PlatformId, PLATFORM_IDS};
@@ -14,7 +14,7 @@ use gpui::{
     Stateful, StatefulInteractiveElement as _, Styled as _, Toggled, Window,
 };
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex, Icon, Selectable};
+use gpui_component::{v_flex, Icon, Selectable};
 
 /// 平台筛选行，连同它的面板。
 #[derive(IntoElement)]
@@ -178,7 +178,7 @@ fn platform_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElement {
         .role(Role::Button)
         .aria_toggled(toggled(is_all))
         .on_click(move |_, _, cx| reset.update(cx, |store, cx| store.reset_platform_filter(cx)))
-        .child(check_slot(is_all, theme));
+        .child(flyout_check(is_all, theme));
 
     let rows = PLATFORM_IDS.map(|id| {
         let checked = selected.contains(&id);
@@ -197,7 +197,7 @@ fn platform_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElement {
         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         .on_click(move |_, _, cx| store.update(cx, |store, cx| store.toggle_platform(id, cx)))
         .child(CountBadge::new(count))
-        .child(check_slot(checked, theme))
+        .child(flyout_check(checked, theme))
     });
 
     v_flex()
@@ -209,7 +209,7 @@ fn platform_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElement {
         .w(theme.space(SIDEBAR_EXPANDED_WIDTH) - px(25.0))
         .gap(px(2.0))
         .child(all)
-        .child(div().h(px(1.0)).m(px(4.0)).bg(theme.palette.border_subtle))
+        .child(flyout_divider(theme))
         .children(rows)
 }
 
@@ -228,20 +228,15 @@ fn panel_row(
     theme: &YeziTheme,
 ) -> Stateful<Div> {
     let palette = &theme.palette;
-    let (hover, focus) = (palette.bg_hover, palette.brand_primary);
-    h_flex()
+    let (hover, focus) = (palette.bg_fill_control_hover, palette.brand_primary);
+    flyout_row(theme)
         .id(SharedString::from(format!("sidebar-plat-{key}")))
         .tab_index(0)
         .aria_label(label.clone())
-        .h(theme.control(28.0))
-        .px(px(7.0))
-        .gap(px(8.0))
-        .items_center()
-        .rounded(theme.radii.sm)
         // 透明边框只供键盘焦点着色
+        .px(px(7.0))
         .border_1()
         .border_color(transparent_black())
-        .text_size(theme.typography.base)
         .text_color(palette.text_primary)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
@@ -249,15 +244,7 @@ fn panel_row(
         .child(
             Icon::new(icon)
                 .size(theme.space(14.0))
-                .text_color(palette.text_tertiary),
+                .text_color(palette.text_secondary),
         )
         .child(div().flex_1().min_w_0().truncate().child(label))
-}
-
-/// 勾选标记。未选中时保留位置，数量角标才能对齐成一列。
-fn check_slot(visible: bool, theme: &YeziTheme) -> Div {
-    let size = theme.space(13.0);
-    div().size(size).flex_shrink_0().when(visible, |slot| {
-        slot.child(Icon::new(YeziIcon::Check).size(size))
-    })
 }

@@ -1,12 +1,24 @@
 /* components-flyout.css · 浮层（菜单 / 下拉 / 气泡）
-   所有点击弹出的非模态浮层挂 .popover-surface 共用一个表面：浮层底色 + 8px 圆角 + --shadow-popover（自带 1px 环线，不叠 border），
-   各浮层自身的类只管定位与内边距；菜单项统一 28px 高、13px 常规字重、14px 线性图标。 */
+   所有点击弹出的非模态浮层挂 .popover-surface 共用一个表面：底色在深色下比卡片亮一档，轮廓靠 --shadow-popover 自带的 1px 环线，不叠 border。
+   外框 12px 圆角，内边距 4px，菜单项 8px 圆角，三者同心。各浮层自身的类只管定位与内边距；菜单项统一 28px 高、13px 常规字重、14px 线性图标。 */
 .popover-surface {
+  /* 从触发元素一侧滑出；向上展开的浮层在下面改写这两个值 */
+  --popover-enter-y: -4px;
+  --popover-origin: top;
   background: var(--bg-surface-flyout);
   border: none;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   box-shadow: var(--shadow-popover);
-  animation: flyoutIn 0.14s var(--ease-smooth);
+  transform-origin: var(--popover-origin);
+  animation: flyoutIn 0.12s var(--ease-smooth);
+}
+
+[data-placement="top"] > .popover-surface,
+.popover-surface.launchpad-reaction-popover,
+.popover-surface.launchpad-composer-popover,
+.popover-surface.settings-hint-bubble {
+  --popover-enter-y: 4px;
+  --popover-origin: bottom;
 }
 
 .flyout-menu {
@@ -18,15 +30,14 @@
   min-width: 160px;
 }
 
-/* 只做淡入 + 轻微缩放：浮层可能向上或向下展开，不带方向位移 */
 @keyframes flyoutIn {
   from {
     opacity: 0;
-    transform: scale(0.98);
+    transform: translateY(var(--popover-enter-y)) scale(0.98);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: none;
   }
 }
 
@@ -38,8 +49,8 @@
 
 .flyout-divider {
   height: 1px;
-  background: var(--border-subtle);
-  margin: 4px 4px;
+  background: var(--border-color);
+  margin: 4px 8px;
   border: none;
   flex-shrink: 0;
 }
@@ -54,7 +65,7 @@
   height: 28px;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
   color: var(--text-primary);
   font-size: var(--font-base);
   font-weight: 400;
@@ -66,17 +77,12 @@
 }
 
 .flyout-item:hover:not(:disabled) {
-  background: var(--bg-acrylic-hover);
-  border-color: transparent;
-}
-
-.flyout-item:active:not(:disabled) {
-  background: var(--border-subtle);
+  background: var(--bg-fill-control-hover);
 }
 
 .flyout-item:focus-visible {
   outline: none;
-  background: var(--bg-acrylic-hover);
+  background: var(--bg-fill-control-hover);
   box-shadow: var(--shadow-focus);
 }
 
@@ -133,4 +139,12 @@
   align-items: center;
   justify-content: space-between;
   line-height: 1.2;
+}
+
+/* 行尾的勾选标记 */
+.flyout-item-check {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--brand-primary);
 }

@@ -164,7 +164,7 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         ("--bg-acrylic-card", p.bg_card),
         ("--bg-card", p.bg_card),
         ("--bg-card-hover", p.bg_card_hover),
-        ("--bg-surface-flyout", p.bg_card),
+        ("--bg-surface-flyout", p.bg_popover),
         ("--bg-acrylic-dialog", p.bg_card),
         ("--bg-acrylic-hover", p.bg_hover),
         ("--bg-input", p.bg_input),
@@ -246,23 +246,26 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         focus_color,
     )?;
 
-    checked.insert("--shadow-modal");
-    let mut modal = shadow_colors(resolve(css, "--shadow-modal")?)?.into_iter();
-    assert_color(
-        &format!("{name}.--shadow-modal"),
-        p.shadow_modal,
-        modal.next().ok_or("missing modal shadow")?,
-    )?;
-    let rings: Vec<_> = modal.collect();
-    if rings.is_empty() {
-        return Err(format!("{name}.--shadow-modal: missing ring"));
-    }
-    for ring in rings {
+    for (token, tint) in [
+        ("--shadow-modal", p.shadow_modal),
+        ("--shadow-popover", p.shadow_popover),
+    ] {
+        checked.insert(token);
+        let mut colors = shadow_colors(resolve(css, token)?)?.into_iter();
         assert_color(
-            &format!("{name}.--shadow-modal:ring"),
-            p.shadow_modal_ring,
-            ring,
+            &format!("{name}.{token}"),
+            tint,
+            colors
+                .next()
+                .ok_or_else(|| format!("{name}.{token}: missing shadow"))?,
         )?;
+        let rings: Vec<_> = colors.collect();
+        if rings.is_empty() {
+            return Err(format!("{name}.{token}: missing ring"));
+        }
+        for ring in rings {
+            assert_color(&format!("{name}.{token}:ring"), p.shadow_modal_ring, ring)?;
+        }
     }
 
     let radii = YeziRadii::default();
@@ -331,7 +334,6 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         "--list-row-header-width-md",
         "--list-row-min-height",
         "--list-row-padding",
-        "--shadow-popover",
     ];
     for token in css.keys() {
         if !checked.contains(token.as_str()) && !web_only.contains(&token.as_str()) {

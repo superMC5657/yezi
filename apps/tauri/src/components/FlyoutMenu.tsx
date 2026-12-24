@@ -71,6 +71,7 @@ export const FlyoutMenu: React.FC<FlyoutMenuProps> = ({
     <div
       ref={menuRef}
       data-align={align}
+      data-placement={placement}
       style={{
         position: 'absolute',
         ...(align === 'right'

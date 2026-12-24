@@ -3,8 +3,7 @@
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    apply_flyout_items, bare_input, ActionButton, CountBadge, FlyoutMenu, FlyoutMenuItem,
-    InlineNotice,
+    bare_input, ActionButton, CountBadge, FlyoutMenu, FlyoutMenuItem, InlineNotice,
 };
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
@@ -16,7 +15,7 @@ use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::InputState;
 use gpui_component::switch::Switch;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Side, Sizable as _};
+use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::rc::Rc;
 
 /// 卡片左右内边距，标题、行文字与分隔线都以此对齐。
@@ -361,7 +360,7 @@ impl RenderOnce for SettingsSelect {
             .collect();
         FlyoutMenu::new(trigger)
             .anchor(Anchor::TopRight)
-            .builder(move |menu, _, _| apply_flyout_items(menu.check_side(Side::Right), &items))
+            .items(items)
     }
 }
 
@@ -510,8 +509,8 @@ mod tests {
         }
         let events = Log::default();
         let mut vcx = open(cx, Select(events.clone()));
-        // The menu opens on no item: the first Down lands on 甲, the second on the active 乙.
-        for (downs, expected) in [(2, &[][..]), (1, &["a"][..])] {
+        // The menu opens on the active 乙; one Down wraps around to 甲.
+        for (downs, expected) in [(0, &[][..]), (1, &["a"][..])] {
             let trigger = vcx.debug_bounds("select").unwrap().center();
             vcx.simulate_click(trigger, Modifiers::none());
             draw(&mut vcx);

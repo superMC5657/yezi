@@ -110,6 +110,8 @@ pub struct YeziPalette {
     pub bg_panel: Hsla,
     pub bg_card: Hsla,
     pub bg_card_hover: Hsla,
+    /// 菜单、下拉与提示等浮层，深色下比卡片亮一档
+    pub bg_popover: Hsla,
     pub bg_hover: Hsla,
     pub bg_input: Hsla,
     pub bg_fill_control: Hsla,
@@ -167,6 +169,7 @@ pub struct YeziPalette {
     pub shadow_rest: Hsla,
     pub shadow_modal: Hsla,
     pub shadow_modal_ring: Hsla,
+    pub shadow_popover: Hsla,
     pub default_icon_bg_start: Hsla,
     pub default_icon_bg_end: Hsla,
 
@@ -207,6 +210,7 @@ impl YeziPalette {
             bg_panel: hex(0xF1F1F1),
             bg_card,
             bg_card_hover: hex(0xF5F5F5),
+            bg_popover: hex(0xFFFFFF),
             bg_hover: rgba_bytes(0, 0, 0, 0.04),
             bg_input: rgba_bytes(0, 0, 0, 0.02),
             bg_fill_control: rgba_bytes(0, 0, 0, 0.045),
@@ -259,6 +263,7 @@ impl YeziPalette {
             shadow_rest: rgba_bytes(0, 0, 0, 0.04),
             shadow_modal: rgba_bytes(0, 0, 0, 0.15),
             shadow_modal_ring: rgba_bytes(0, 0, 0, 0.08),
+            shadow_popover: rgba_bytes(0, 0, 0, 0.18),
             default_icon_bg_start: hex(0x475569),
             default_icon_bg_end: hex(0x334155),
 
@@ -285,6 +290,7 @@ impl YeziPalette {
             bg_panel: hex(0x181818),
             bg_card,
             bg_card_hover: hex(0x262626),
+            bg_popover: hex(0x2A2A2A),
             bg_hover: rgba_bytes(255, 255, 255, 0.05),
             bg_input: rgba_bytes(255, 255, 255, 0.04),
             bg_fill_control: rgba_bytes(255, 255, 255, 0.06),
@@ -337,6 +343,7 @@ impl YeziPalette {
             shadow_rest: transparent_black(),
             shadow_modal: rgba_bytes(0, 0, 0, 0.70),
             shadow_modal_ring: rgba_bytes(255, 255, 255, 0.08),
+            shadow_popover: rgba_bytes(0, 0, 0, 0.60),
             default_icon_bg_start: hex(0x475569),
             default_icon_bg_end: hex(0x334155),
 
@@ -448,7 +455,7 @@ impl YeziPalette {
 
         c.muted = self.bg_fill_control;
         c.muted_foreground = self.text_tertiary;
-        c.popover = self.bg_card;
+        c.popover = self.bg_popover;
         c.popover_foreground = self.text_primary;
 
         c.primary = self.btn_primary_bg;

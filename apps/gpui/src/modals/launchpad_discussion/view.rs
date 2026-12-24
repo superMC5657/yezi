@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::components::app_card::CardFocus as _;
-use crate::components::format_stars;
+use crate::components::{format_stars, FloatingSurface as _};
+use crate::theme::motion::{EnterExt as _, ENTER_MENU};
 use crate::views::launchpad::launchpad_card::format_launched_label;
 use gpui_component::scroll::ScrollableElement as _;
 
@@ -90,6 +91,8 @@ impl LaunchpadDiscussionModal {
                 let picker = gpui_component::popover::Popover::new(SharedString::from(format!(
                     "lp-react-popup-{subject_id}"
                 )))
+                .appearance(false)
+                .offset(px(6.0))
                 .trigger(trigger)
                 .open(picker_open)
                 .on_open_change(cx.listener(move |this, &open, _, cx| {
@@ -122,10 +125,10 @@ impl LaunchpadDiscussionModal {
                             .size(px(26.0))
                             .items_center()
                             .justify_center()
-                            .rounded(theme.radii.sm)
+                            .rounded(theme.radii.lg)
                             .when(reacted, |d| d.bg(palette.brand_subtle))
                             .cursor_pointer()
-                            .hover(|h| h.bg(palette.bg_hover))
+                            .hover(|h| h.bg(palette.bg_fill_control_hover))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(label.clone()).build(window, cx)
                             })
@@ -136,7 +139,14 @@ impl LaunchpadDiscussionModal {
                             }))
                             .child(*emoji)
                     });
-                    popover.child(h_flex().gap(px(2.0)).children(opts))
+                    popover.child(
+                        h_flex()
+                            .floating_surface(theme)
+                            .p(px(4.0))
+                            .gap(px(2.0))
+                            .children(opts)
+                            .slide_in("lp-react-enter", ENTER_MENU, px(-4.0)),
+                    )
                 }))
             })
             .children(groups.iter().filter(|g| g.count > 0).map(|g| {

@@ -308,7 +308,7 @@ describe('PendingView 表单窄宽布局回归（只锁布局，不碰字段/校
     const css = readFileSync(join(process.cwd(), 'src', 'styles', 'components-inputs.css'), 'utf8');
     const optionRule = css.match(/\.select-fluent option\s*\{([^}]*)\}/);
     expect(optionRule).not.toBeNull();
-    expect(optionRule![1]).toContain('background: var(--bg-acrylic-card)');
+    expect(optionRule![1]).toContain('background: var(--bg-surface-flyout)');
     expect(optionRule![1]).toContain('color: var(--text-primary)');
     expect(readPendingCss()).not.toContain('.select-fluent option');
   });

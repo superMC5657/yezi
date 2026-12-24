@@ -1,25 +1,88 @@
-//! 浮出菜单与右键菜单原语（封装 `gpui-component` `PopupMenu` / `Popover` / `ContextMenuExt`）。
+//! 浮层：下拉菜单、内容自定的面板，以及它们共用的外观。
 
 use crate::assets::YeziIcon;
 use crate::components::CountBadge;
 use crate::theme::motion::{EnterExt as _, ENTER_MENU};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, Anchor, AnyElement, App, ClickEvent, Context,
-    DismissEvent, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window,
+    div, prelude::FluentBuilder as _, px, Anchor, AnyElement, App, AppContext as _, BoxShadow,
+    ClickEvent, Context, DismissEvent, Div, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled, Toggled, Window,
 };
+use gpui_base::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use gpui_component::button::Button;
-use gpui_component::menu::{ContextMenu, ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_component::popover::{Popover, PopoverState};
-use gpui_component::{h_flex, Icon, Selectable, ThemeStyled as _};
+use gpui_component::{h_flex, v_flex, Icon, Selectable};
 use std::rc::Rc;
 
 type ClickCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type OpenChangeCallback = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
-type MenuBuilderFn = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 type PopoverContentFn =
     Rc<dyn Fn(&mut PopoverState, &mut Window, &mut Context<PopoverState>) -> AnyElement>;
+
+/// 沿用组件库给菜单绑定的按键：上下、回车、Esc。
+const MENU_KEY_CONTEXT: &str = "PopupMenu";
+/// 浮层与触发元素的间距。
+const FLYOUT_OFFSET: Pixels = px(6.0);
+/// 菜单的内边距。加上菜单项的圆角即外框的圆角，两者同心。
+const MENU_PADDING: Pixels = px(4.0);
+const MENU_MAX_HEIGHT: f32 = 400.0;
+const MENU_MAX_WIDTH: f32 = 480.0;
+
+/// 浮层外观：底色比卡片亮一档，轮廓靠 1px 环线与投影，不加描边。
+pub(crate) trait FloatingSurface: Styled + Sized {
+    fn floating_surface(self, theme: &YeziTheme) -> Self {
+        let palette = &theme.palette;
+        // 与 `--shadow-popover` 同形；GPUI 的模糊值是标准差，取 CSS 的一半。
+        let ring =
+            BoxShadow::new(px(0.0), px(0.0), palette.shadow_modal_ring).spread_radius(px(1.0));
+        let drop = BoxShadow::new(px(0.0), px(12.0), palette.shadow_popover)
+            .blur_radius(px(16.0))
+            .spread_radius(px(-8.0));
+        self.bg(palette.bg_popover)
+            .text_color(palette.text_primary)
+            .rounded(theme.radii.xl)
+            .shadow(vec![ring, drop])
+    }
+}
+
+impl<E: Styled> FloatingSurface for E {}
+
+/// 浮层里可点选的一行：28px 高，圆角与浮层外框同心。
+pub(crate) fn flyout_row(theme: &YeziTheme) -> Div {
+    h_flex()
+        .h(theme.control(28.0))
+        .flex_shrink_0()
+        .px(px(8.0))
+        .gap(px(8.0))
+        .items_center()
+        .rounded(theme.radii.lg)
+        .text_size(theme.typography.base)
+}
+
+/// 浮层内的分隔线，两端与行文字对齐。
+pub(crate) fn flyout_divider(theme: &YeziTheme) -> Div {
+    div()
+        .h(px(1.0))
+        .flex_shrink_0()
+        .mx(px(8.0))
+        .my(px(4.0))
+        .bg(theme.palette.border_default)
+}
+
+/// 行尾的勾选标记。未选中时保留位置，前面的内容才能对齐成一列。
+pub(crate) fn flyout_check(checked: bool, theme: &YeziTheme) -> Div {
+    let size = theme.space(14.0);
+    div().size(size).flex_shrink_0().when(checked, |slot| {
+        slot.child(
+            Icon::new(YeziIcon::Check)
+                .size(size)
+                .text_color(theme.palette.brand_primary),
+        )
+    })
+}
 
 /// `FlyoutMenu` 菜单项描述。
 #[derive(Clone)]
@@ -61,6 +124,20 @@ impl FlyoutMenuItem {
 
     pub fn label(label: impl Into<SharedString>) -> Self {
         Self::Label(label.into())
+    }
+
+    fn is_enabled(&self) -> bool {
+        matches!(
+            self,
+            Self::Action {
+                disabled: false,
+                ..
+            }
+        )
+    }
+
+    fn is_checked(&self) -> bool {
+        matches!(self, Self::Action { checked: true, .. })
     }
 
     pub fn icon(mut self, icon: YeziIcon) -> Self {
@@ -108,75 +185,230 @@ impl FlyoutMenuItem {
     }
 }
 
-/// 将 `FlyoutMenuItem` 列表写入 `gpui_component::menu::PopupMenu`。
-pub fn apply_flyout_items(mut menu: PopupMenu, items: &[FlyoutMenuItem]) -> PopupMenu {
-    for item in items {
-        menu = match item {
-            FlyoutMenuItem::Separator => menu.separator(),
-            FlyoutMenuItem::Label(text) => menu.label(text.clone()),
-            FlyoutMenuItem::Action {
-                label,
-                icon,
-                disabled,
-                danger,
-                checked,
-                badge,
-                count,
-                on_click,
-            } => {
-                let cb = Rc::clone(on_click);
-                let mut pm = if badge.is_some() || count.is_some() {
-                    let label_clone = label.clone();
-                    let badge_clone = badge.clone();
-                    let count_val = *count;
-                    PopupMenuItem::element(move |_, cx| {
-                        let theme = YeziTheme::global(cx);
-                        let palette = &theme.palette;
-                        let mut row = h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(div().truncate().child(label_clone.clone()));
-                        if let Some(n) = count_val {
-                            row = row.child(CountBadge::new(n).hide_zero(true));
-                        } else if let Some(b) = badge_clone.as_ref() {
-                            row = row.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(theme.radii.xs)
-                                    .bg(palette.bg_fill_control)
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .text_color(palette.text_tertiary)
-                                    .child(b.clone()),
-                            );
-                        }
-                        row
-                    })
-                    .accessibility_label(label.clone())
-                    .disabled(*disabled)
-                    .checked(*checked)
-                    .on_click(move |ev, window, cx| (cb)(ev, window, cx))
-                } else {
-                    PopupMenuItem::new(label.clone())
-                        .disabled(*disabled)
-                        .checked(*checked)
-                        .on_click(move |ev, window, cx| (cb)(ev, window, cx))
-                };
-                if let Some(icon) = *icon {
-                    pm = pm.icon(Icon::new(icon));
-                }
-                if *danger {
-                    pm = pm.danger();
-                }
-                menu.item(pm)
-            }
-        };
+/// 菜单面板。指针与键盘共用一个高亮项。
+struct MenuPanel {
+    focus_handle: FocusHandle,
+    items: Vec<FlyoutMenuItem>,
+    min_width: Pixels,
+    highlighted: Option<usize>,
+    scroll: ScrollHandle,
+}
+
+impl EventEmitter<DismissEvent> for MenuPanel {}
+
+impl Focusable for MenuPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
     }
-    menu
+}
+
+impl MenuPanel {
+    /// 有已选项时从它开始移动，并滚动到可见。
+    fn new(items: Vec<FlyoutMenuItem>, min_width: Pixels, cx: &mut Context<Self>) -> Self {
+        let highlighted = items.iter().position(FlyoutMenuItem::is_checked);
+        let scroll = ScrollHandle::new();
+        if let Some(ix) = highlighted {
+            scroll.scroll_to_item(ix);
+        }
+        Self {
+            focus_handle: cx.focus_handle(),
+            items,
+            min_width,
+            highlighted,
+            scroll,
+        }
+    }
+
+    /// 高亮移到下一个可选项，到头后从另一端继续。
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let len = self.items.len();
+        if len == 0 {
+            return;
+        }
+        let from = self
+            .highlighted
+            .unwrap_or(if forward { len - 1 } else { 0 });
+        let next = (1..=len)
+            .map(|n| (from + if forward { n } else { len - n }) % len)
+            .find(|&ix| self.items[ix].is_enabled());
+        if let Some(ix) = next {
+            self.highlighted = Some(ix);
+            self.scroll.scroll_to_item(ix);
+            cx.notify();
+        }
+    }
+
+    fn activate(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(FlyoutMenuItem::Action {
+            on_click,
+            disabled: false,
+            ..
+        }) = self.highlighted.and_then(|ix| self.items.get(ix))
+        else {
+            return;
+        };
+        let on_click = Rc::clone(on_click);
+        on_click(event, window, cx);
+        cx.emit(DismissEvent);
+    }
+
+    fn render_action(&self, ix: usize, theme: &YeziTheme, cx: &Context<Self>) -> AnyElement {
+        let FlyoutMenuItem::Action {
+            label,
+            icon,
+            disabled,
+            danger,
+            checked,
+            badge,
+            count,
+            ..
+        } = &self.items[ix]
+        else {
+            unreachable!("only actions reach here");
+        };
+        let palette = &theme.palette;
+        let highlighted = self.highlighted == Some(ix) && !disabled;
+        let selectable = self.items.iter().any(FlyoutMenuItem::is_checked);
+        let (text, icon_color, highlight) = if *danger {
+            (
+                palette.status_danger,
+                palette.status_danger,
+                palette.status_danger_bg,
+            )
+        } else {
+            (
+                palette.text_primary,
+                if highlighted {
+                    palette.text_primary
+                } else {
+                    palette.text_secondary
+                },
+                palette.bg_fill_control_hover,
+            )
+        };
+
+        flyout_row(theme)
+            .id(ix)
+            .debug_selector(move || format!("flyout-item-{ix}"))
+            .role(Role::MenuItem)
+            .aria_label(label.clone())
+            .aria_selected(highlighted)
+            .when(selectable, |row| {
+                row.aria_toggled(if *checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+            })
+            .text_color(text)
+            .map(|row| {
+                if *disabled {
+                    row.opacity(0.5)
+                } else {
+                    row.cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, event, window, cx| {
+                            cx.stop_propagation();
+                            this.highlighted = Some(ix);
+                            this.activate(event, window, cx);
+                        }))
+                }
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                let next = if *hovered {
+                    this.items[ix].is_enabled().then_some(ix)
+                } else if this.highlighted == Some(ix) && !window.last_input_was_keyboard() {
+                    None
+                } else {
+                    // 键盘已把高亮移走，静止的指针不再影响它
+                    return;
+                };
+                this.highlighted = next;
+                cx.notify();
+            }))
+            .when(highlighted, |row| row.bg(highlight))
+            .when_some(*icon, |row, icon| {
+                row.child(
+                    Icon::new(icon)
+                        .size(theme.space(14.0))
+                        .flex_shrink_0()
+                        .text_color(icon_color),
+                )
+            })
+            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+            .when_some(*count, |row, count| {
+                row.child(CountBadge::new(count).hide_zero(true))
+            })
+            .when_some(badge.clone(), |row, badge| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(theme.radii.xs)
+                        .bg(palette.bg_fill_control)
+                        .text_size(theme.typography.xs)
+                        .font_weight(FONT_WEIGHT_MEDIUM)
+                        .text_color(palette.text_tertiary)
+                        .child(badge),
+                )
+            })
+            .when(selectable, |row| row.child(flyout_check(*checked, theme)))
+            .into_any_element()
+    }
+}
+
+impl Render for MenuPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = YeziTheme::global(cx);
+        let max_height = theme
+            .space(MENU_MAX_HEIGHT)
+            .min(window.viewport_size().height * 0.5);
+        let rows: Vec<AnyElement> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| match item {
+                FlyoutMenuItem::Action { .. } => self.render_action(ix, theme, cx),
+                FlyoutMenuItem::Separator => flyout_divider(theme).into_any_element(),
+                FlyoutMenuItem::Label(text) => div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .text_size(theme.typography.sm)
+                    .text_color(theme.palette.text_tertiary)
+                    .child(text.clone())
+                    .into_any_element(),
+            })
+            .collect();
+
+        div()
+            .id("flyout-menu")
+            .debug_selector(|| "flyout-menu".into())
+            .role(Role::Menu)
+            .key_context(MENU_KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.step(false, cx)))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.step(true, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                this.activate(&ClickEvent::default(), window, cx)
+            }))
+            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+            .occlude()
+            .floating_surface(theme)
+            .child(
+                v_flex()
+                    .id("flyout-menu-items")
+                    .p(MENU_PADDING)
+                    .gap(px(2.0))
+                    .min_w(self.min_width)
+                    .max_w(theme.space(MENU_MAX_WIDTH).max(self.min_width))
+                    .max_h(max_height)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(rows),
+            )
+    }
 }
 
 /// 进场的起始偏移：从触发元素一侧滑出。
@@ -187,17 +419,13 @@ fn enter_offset(anchor: Anchor) -> Pixels {
     }
 }
 
-/// 浮出式菜单（由 `Button` 触发，ESC/点外自动关闭），打开时淡入并滑出。
-///
-/// 与 `gpui-component` 的 `DropdownMenu` 行为一致；它不提供进场动画，也不能从外部包裹菜单面板，
-/// 因此这里直接组合 `Popover` 与 `PopupMenu`。
+/// 由 `Button` 触发的下拉菜单，选中一项、按 Esc 或点击别处后关闭。
 #[derive(IntoElement)]
 pub struct FlyoutMenu {
     trigger: Button,
     anchor: Anchor,
-    min_width: Option<Pixels>,
+    min_width: Pixels,
     items: Vec<FlyoutMenuItem>,
-    custom_builder: Option<MenuBuilderFn>,
     on_open_change: Option<OpenChangeCallback>,
 }
 
@@ -206,9 +434,8 @@ impl FlyoutMenu {
         Self {
             trigger,
             anchor: Anchor::TopLeft,
-            min_width: Some(px(160.0)),
+            min_width: px(160.0),
             items: Vec::new(),
-            custom_builder: None,
             on_open_change: None,
         }
     }
@@ -219,7 +446,7 @@ impl FlyoutMenu {
     }
 
     pub fn min_width(mut self, min_width: Pixels) -> Self {
-        self.min_width = Some(min_width);
+        self.min_width = min_width;
         self
     }
 
@@ -230,14 +457,6 @@ impl FlyoutMenu {
 
     pub fn item(mut self, item: FlyoutMenuItem) -> Self {
         self.items.push(item);
-        self
-    }
-
-    pub fn builder(
-        mut self,
-        f: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
-    ) -> Self {
-        self.custom_builder = Some(Rc::new(f));
         self
     }
 
@@ -256,33 +475,24 @@ impl RenderOnce for FlyoutMenu {
         let id = SharedString::from(format!("flyout-menu:{trigger_id:?}"));
         let items = self.items;
         let min_width = self.min_width;
-        let custom_builder = self.custom_builder;
-        let open_menu: Entity<Option<Entity<PopupMenu>>> =
+        let open_menu: Entity<Option<Entity<MenuPanel>>> =
             window.use_keyed_state(id.clone(), cx, |_, _| None);
         let from = enter_offset(self.anchor);
 
         Popover::new(SharedString::from(format!("{id}:popover")))
             .appearance(false)
-            // 点外关闭由 PopupMenu 处理，子菜单里的点击不算点外
+            // 点外关闭由菜单面板处理
             .overlay_closable(false)
             .trigger(self.trigger)
             .anchor(self.anchor)
+            .offset(FLYOUT_OFFSET)
             .when_some(self.on_open_change, |this, on_open_change| {
                 this.on_open_change(move |open, window, cx| on_open_change(open, window, cx))
             })
             .content(move |_, window, cx| {
                 // 打开期间每次渲染都会走到这里；菜单只在打开时构建一次。
                 let menu = open_menu.read(cx).clone().unwrap_or_else(|| {
-                    let menu = PopupMenu::build(window, cx, |mut menu, window, cx| {
-                        if let Some(w) = min_width {
-                            menu = menu.min_w(w);
-                        }
-                        if let Some(builder) = &custom_builder {
-                            builder(menu, window, cx)
-                        } else {
-                            apply_flyout_items(menu, &items)
-                        }
-                    });
+                    let menu = cx.new(|cx| MenuPanel::new(items.clone(), min_width, cx));
                     menu.focus_handle(cx).focus(window, cx);
                     // 订阅随菜单存活，两端都用弱引用，避免与 `open_menu` 成环。
                     let popover = cx.entity().downgrade();
@@ -329,7 +539,7 @@ impl<T: Selectable + IntoElement + 'static> FlyoutPopover<T> {
             id: id.into(),
             trigger,
             anchor: Anchor::TopLeft,
-            offset: px(6.0),
+            offset: FLYOUT_OFFSET,
             full_width: false,
             content: Rc::new(move |state, window, cx| {
                 content(state, window, cx).into_any_element()
@@ -364,8 +574,7 @@ impl<T: Selectable + IntoElement + 'static> FlyoutPopover<T> {
 }
 
 impl<T: Selectable + IntoElement + 'static> RenderOnce for FlyoutPopover<T> {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let radius = YeziTheme::global(cx).radii.lg;
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let from = enter_offset(self.anchor);
         let content = self.content;
         let mut popover = Popover::new(self.id)
@@ -379,9 +588,8 @@ impl<T: Selectable + IntoElement + 'static> RenderOnce for FlyoutPopover<T> {
             .content(move |state, window, cx| {
                 let content = (content)(state, window, cx);
                 div()
-                    .popover_style(cx)
-                    .rounded(radius)
-                    .p(px(4.0))
+                    .floating_surface(YeziTheme::global(cx))
+                    .p(MENU_PADDING)
                     .child(content)
                     .slide_in("flyout-popover-enter", ENTER_MENU, from)
             });
@@ -393,41 +601,26 @@ impl<T: Selectable + IntoElement + 'static> RenderOnce for FlyoutPopover<T> {
     }
 }
 
-/// 为任意交互元素挂载 YeZi 风格右键上下文菜单（委托 `gpui_component::menu::ContextMenuExt`）。
-pub trait FlyoutContextMenuExt: InteractiveElement + ParentElement + Styled + Sized {
-    #[track_caller]
-    fn flyout_context_menu(
-        self,
-        f: impl Fn(&mut Window, &mut Context<PopupMenu>) -> Vec<FlyoutMenuItem> + 'static,
-    ) -> ContextMenu<Self> {
-        self.context_menu(move |menu, window, cx| {
-            let items = f(window, cx);
-            apply_flyout_items(menu.min_w(px(160.0)), &items)
-        })
-    }
-}
-
-impl<E: InteractiveElement + ParentElement + Styled + Sized> FlyoutContextMenuExt for E {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{
-        point, AppContext as _, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
-    };
+    use gpui::{point, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext};
     use gpui_component::Root;
     use std::cell::RefCell;
 
-    struct Host(Rc<RefCell<Vec<String>>>);
+    type Events = Rc<RefCell<Vec<String>>>;
+
+    struct Host {
+        events: Events,
+        items: Vec<FlyoutMenuItem>,
+    }
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let (picked, opened) = (self.0.clone(), self.0.clone());
+            let opened = self.events.clone();
             div().size_full().child(
                 FlyoutMenu::new(Button::new("menu-trigger").label("Menu").w(px(80.0)))
-                    .item(FlyoutMenuItem::action("First", move |_, _, _| {
-                        picked.borrow_mut().push("first".into())
-                    }))
+                    .items(self.items.clone())
                     .on_open_change(move |open, _, _| {
                         opened.borrow_mut().push(format!("open={open}"))
                     }),
@@ -435,42 +628,113 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn the_menu_reopens_after_a_choice_and_closes_on_an_outside_click(cx: &mut TestAppContext) {
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let host_events = events.clone();
+    fn item(events: &Events, name: &'static str) -> FlyoutMenuItem {
+        let events = events.clone();
+        FlyoutMenuItem::action(name, move |_, _, _| events.borrow_mut().push(name.into()))
+    }
+
+    fn open_host(
+        cx: &mut TestAppContext,
+        items: impl FnOnce(&Events) -> Vec<FlyoutMenuItem>,
+    ) -> (VisualTestContext, Events) {
+        let events = Events::default();
+        let host = Host {
+            events: events.clone(),
+            items: items(&events),
+        };
         let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
             crate::theme::init(cx);
-            let host = cx.new(|_| Host(host_events));
+            let host = cx.new(|_| host);
             Root::new(host, window, cx)
         });
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
-        let draw = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-        };
-        let press = |cx: &mut VisualTestContext, x: f32, y: f32| {
-            cx.simulate_mouse_down(point(px(x), px(y)), MouseButton::Left, Modifiers::default());
-            cx.simulate_mouse_up(point(px(x), px(y)), MouseButton::Left, Modifiers::default());
-        };
         draw(&mut cx);
+        (cx, events)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn press(cx: &mut VisualTestContext, x: f32, y: f32) {
+        cx.simulate_mouse_down(point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn the_menu_reopens_after_a_choice_and_closes_on_an_outside_click(cx: &mut TestAppContext) {
+        let (mut cx, events) = open_host(cx, |events| vec![item(events, "first")]);
 
         // 打开后焦点进入菜单，方向键与回车可选
         press(&mut cx, 10.0, 10.0);
-        draw(&mut cx);
         cx.simulate_keystrokes("down enter");
         draw(&mut cx);
         assert_eq!(*events.borrow(), ["open=true", "first", "open=false"]);
 
         events.borrow_mut().clear();
         press(&mut cx, 10.0, 10.0);
-        draw(&mut cx);
         press(&mut cx, 600.0, 500.0);
-        draw(&mut cx);
         assert_eq!(*events.borrow(), ["open=true", "open=false"]);
+    }
+
+    #[gpui::test]
+    fn pressing_the_trigger_again_or_esc_closes_the_menu(cx: &mut TestAppContext) {
+        let (mut cx, events) = open_host(cx, |events| vec![item(events, "first")]);
+        press(&mut cx, 10.0, 10.0);
+        assert!(cx.debug_bounds("flyout-menu").is_some());
+        press(&mut cx, 10.0, 10.0);
+        assert!(cx.debug_bounds("flyout-menu").is_none());
+        assert_eq!(*events.borrow(), ["open=true", "open=false"]);
+
+        events.borrow_mut().clear();
+        press(&mut cx, 10.0, 10.0);
+        cx.simulate_keystrokes("escape");
+        draw(&mut cx);
+        assert!(cx.debug_bounds("flyout-menu").is_none());
+        assert_eq!(*events.borrow(), ["open=true", "open=false"]);
+    }
+
+    #[gpui::test]
+    fn keys_start_at_the_checked_item_skip_unusable_rows_and_wrap(cx: &mut TestAppContext) {
+        let (mut cx, events) = open_host(cx, |events| {
+            vec![
+                FlyoutMenuItem::label("Group"),
+                item(events, "first"),
+                item(events, "current").checked(true),
+                FlyoutMenuItem::separator(),
+                item(events, "blocked").disabled(true),
+                item(events, "last"),
+            ]
+        });
+        for (keys, expected) in [
+            ("enter", "current"),
+            ("down enter", "last"),
+            ("down down enter", "first"),
+            ("up up enter", "last"),
+        ] {
+            events.borrow_mut().clear();
+            press(&mut cx, 10.0, 10.0);
+            cx.simulate_keystrokes(keys);
+            draw(&mut cx);
+            assert_eq!(
+                *events.borrow(),
+                ["open=true", expected, "open=false"],
+                "{keys}"
+            );
+        }
+
+        // 停用的项点了没有反应，菜单也不关
+        events.borrow_mut().clear();
+        press(&mut cx, 10.0, 10.0);
+        let blocked = cx.debug_bounds("flyout-item-4").unwrap().center();
+        press(&mut cx, blocked.x.as_f32(), blocked.y.as_f32());
+        assert_eq!(*events.borrow(), ["open=true"]);
+        assert!(cx.debug_bounds("flyout-menu").is_some());
     }
 }

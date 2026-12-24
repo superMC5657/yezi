@@ -116,8 +116,8 @@ export function PlatformFilter({ selected, onToggle, onReset, counts, isCollapse
 /** 勾选标记。未选中时保留位置，数量角标才能对齐成一列。 */
 function PanelCheck({ visible }: { visible: boolean }): React.ReactElement {
   return (
-    <span className="platform-panel-check" aria-hidden="true">
-      {visible && <Check size={13} strokeWidth={1.5} />}
+    <span className="flyout-item-check" aria-hidden="true">
+      {visible && <Check size={14} strokeWidth={1.5} />}
     </span>
   );
 }

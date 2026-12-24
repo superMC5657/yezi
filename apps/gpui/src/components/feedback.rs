@@ -7,6 +7,7 @@
 //! - 控件自身态：`InlineConfirmButton`（原地二次确认，超时或失焦/外部点击自动复位）
 
 use crate::assets::YeziIcon;
+use crate::components::FloatingSurface as _;
 use crate::i18n::{t, Locale};
 use crate::theme::motion::{self, EnterExt as _, ENTER_LAYER};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
@@ -294,11 +295,7 @@ impl gpui::Render for ToastLayer {
                     .gap(px(8.0))
                     .px(px(12.0))
                     .py(px(8.0))
-                    .bg(palette.bg_card)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .rounded(theme.radii.lg)
-                    .shadow_lg()
+                    .floating_surface(theme)
                     .child(
                         div()
                             .size(px(20.0))

@@ -28,7 +28,7 @@
   --bg-acrylic-thin: var(--bg-acrylic);
   --bg-acrylic-card: #FFFFFF;
   --bg-surface-flyout: #FFFFFF;
-  --bg-acrylic-dialog: var(--bg-surface-flyout);
+  --bg-acrylic-dialog: var(--bg-acrylic-card);
   --bg-input: rgba(0, 0, 0, 0.02);
   /* 无描边浅填充控件（inset 分段轨道、设置页按钮与输入框） */
   --bg-fill-control: rgba(0, 0, 0, 0.045);
@@ -83,7 +83,7 @@
   --shadow-rest: 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-modal: 0 20px 40px -15px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.08);
   /* 菜单 / 下拉 / 气泡：比弹窗更近的投影；1px 中性环线即外轮廓，表面无 border */
-  --shadow-popover: 0 8px 24px -8px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.08);
   /* 聚焦环：与品牌色描边叠成 2px 实线，不加外发光 */
   --shadow-focus: 0 0 0 1px var(--brand-primary);
 
@@ -176,8 +176,8 @@
   --bg-acrylic-hover: rgba(255, 255, 255, 0.05);
   --bg-acrylic-thin: var(--bg-acrylic);
   --bg-acrylic-card: #1D1D1D;
-  --bg-surface-flyout: var(--bg-acrylic-card);
-  --bg-acrylic-dialog: var(--bg-surface-flyout);
+  --bg-surface-flyout: #2A2A2A;
+  --bg-acrylic-dialog: var(--bg-acrylic-card);
   --bg-input: rgba(255, 255, 255, 0.04);
   --bg-fill-control: rgba(255, 255, 255, 0.06);
   --bg-fill-control-hover: rgba(255, 255, 255, 0.10);
@@ -229,5 +229,5 @@
   /* 阴影（深色模式：只有弹窗与浮层带投影和顶部 hairline 高光） */
   --shadow-rest: none;
   --shadow-modal: 0 24px 48px -12px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.08);
-  --shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
 }

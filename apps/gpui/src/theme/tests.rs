@@ -125,7 +125,7 @@ fn theme_preference_switching_and_system_appearance_sync_gpui_component(cx: &mut
         assert_eq!(theme.mode, ThemeMode::Light);
         assert_eq!(theme.colors.background, yezi.palette.bg_canvas);
         assert_eq!(theme.colors.sidebar, yezi.palette.bg_panel);
-        assert_eq!(theme.colors.popover, yezi.palette.bg_card);
+        assert_eq!(theme.colors.popover, yezi.palette.bg_popover);
         assert_eq!(theme.colors.primary, yezi.palette.btn_primary_bg);
         assert_eq!(theme.colors.link, yezi.palette.brand_primary);
         assert_eq!(theme.colors.selection, yezi.palette.selection_bg);
@@ -145,7 +145,7 @@ fn theme_preference_switching_and_system_appearance_sync_gpui_component(cx: &mut
         assert_eq!(yezi.mode, ThemeMode::Dark);
         assert_eq!(theme.mode, ThemeMode::Dark);
         assert_eq!(theme.colors.background, yezi.palette.bg_canvas);
-        assert_eq!(theme.colors.popover, yezi.palette.bg_card);
+        assert_eq!(theme.colors.popover, yezi.palette.bg_popover);
         assert_eq!(theme.colors.primary, yezi.palette.btn_primary_bg);
         assert_eq!(
             theme.colors.primary_foreground,

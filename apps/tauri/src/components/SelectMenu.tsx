@@ -88,7 +88,7 @@ export function SelectMenu<T extends string>({ value, options, onChange, label }
               >
                 {option.icon && <span className="flyout-item-icon">{option.icon}</span>}
                 <span className="flyout-item-content">{option.label}</span>
-                {selected && <Check size={13} strokeWidth={1.5} aria-hidden="true" />}
+                {selected && <Check className="flyout-item-check" strokeWidth={1.5} aria-hidden="true" />}
               </button>
             );
           })}

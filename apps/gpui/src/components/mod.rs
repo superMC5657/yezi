@@ -39,9 +39,8 @@ pub use feedback::{
     INLINE_SUCCESS_DURATION_MS, TOAST_DURATION_ERROR_MS, TOAST_DURATION_INFO_MS,
     TOAST_DURATION_SUCCESS_MS, TOAST_DURATION_WARNING_MS, TOAST_MAX_QUEUE,
 };
-pub use flyout_menu::{
-    apply_flyout_items, FlyoutContextMenuExt, FlyoutMenu, FlyoutMenuItem, FlyoutPopover,
-};
+pub(crate) use flyout_menu::{flyout_check, flyout_divider, flyout_row, FloatingSurface};
+pub use flyout_menu::{FlyoutMenu, FlyoutMenuItem, FlyoutPopover};
 pub use interest_chips::{
     normalize_interest_seeds, ordered_categories, toggle_category, InterestChips,
 };

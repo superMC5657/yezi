@@ -68,7 +68,7 @@
 /* 历史记录下拉框：Linear 浮动面板规范 */
 .search-history-dropdown {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   left: 0;
   right: 0;
   padding: 8px;

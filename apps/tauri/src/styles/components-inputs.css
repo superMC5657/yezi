@@ -183,7 +183,7 @@ textarea.input-fluent {
 }
 
 .select-fluent option {
-  background: var(--bg-acrylic-card);
+  background: var(--bg-surface-flyout);
   color: var(--text-primary);
 }
 
