@@ -7,6 +7,7 @@ import type {
   DownloadAssetResult,
   DownloadTaskItem,
   InstalledApp,
+  InstallPlacement,
   ViewType,
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
@@ -49,7 +50,7 @@ interface InstallRunOptions {
   mode: 'install' | 'update';
   assetName?: string;
   customInstallDir?: string;
-  singleFileName?: string;
+  placement?: InstallPlacement;
   approval?: string;
   observedPackageChoice?: string;
   repairDetailsChoice?: string;
@@ -183,15 +184,15 @@ export function useInstallState({
             return { status: 'cancelled' };
           }
         }
-        beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName, opts.observedPackageChoice);
+        beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.placement, opts.observedPackageChoice);
         started = true;
         const args: Parameters<typeof tauriApi.installApp> = [
           id, opts.assetName, opts.customInstallDir, opts.approval ? true : opts.batch ? false : undefined, opts.mode,
         ];
         if (opts.repairDetailsChoice || opts.observedPackageChoice || bindingToken) args.push(opts.approval, undefined, opts.repairDetailsChoice ?? opts.observedPackageChoice ?? bindingToken);
         else {
-          if (opts.approval || opts.singleFileName != null) args.push(opts.approval);
-          if (opts.singleFileName != null) args.push(opts.singleFileName);
+          if (opts.approval || opts.placement != null) args.push(opts.approval);
+          if (opts.placement != null) args.push(opts.placement);
         }
         const installed = await tauriApi.installApp(...args);
         if (!mounted.current) return { status: 'installed', app: installed };
@@ -207,7 +208,7 @@ export function useInstallState({
         if (!started) {
           // The update preflight failed before any transfer. Retain its reason
           // on the same task surface as failures after dispatch, including a batch.
-          beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.singleFileName, opts.observedPackageChoice);
+          beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.placement, opts.observedPackageChoice);
           const message = installErrorMessage(err, t('install_confirm.unverified_source'));
           markTaskError(key, message);
           if (!hasInlineFeedback(key)) opts.onError?.(message);
@@ -277,7 +278,7 @@ export function useInstallState({
       if (res.status !== 'unverified') return;
       const prompt: UnverifiedInstallPrompt = opts.mode === 'update'
         ? { id, mode: 'update', assetFileName: res.assetFileName }
-        : { id, assetFileName: res.assetFileName, assetName: opts.assetName, customInstallDir: opts.customInstallDir, singleFileName: opts.singleFileName };
+        : { id, assetFileName: res.assetFileName, assetName: opts.assetName, customInstallDir: opts.customInstallDir, placement: opts.placement };
       void waitForUnverifiedConfirm(prompt).then((confirmed) => {
         if (confirmed) {
           void executeInstallOrUpdate(id, { ...opts, approval: res.approval, rethrowOnFailure: false });
@@ -288,12 +289,12 @@ export function useInstallState({
   );
 
   const handleInstallApp = useCallback(
-    (id: string, assetName?: string, customInstallDir?: string, singleFileName?: string) =>
+    (id: string, assetName?: string, customInstallDir?: string, placement?: InstallPlacement) =>
       runSingle(id, {
         mode: 'install',
         assetName,
         customInstallDir,
-        singleFileName,
+        placement,
         onSuccessToast: (installed) => showToast(t('toast.install_success', { name: installed.app_name }), 'success'),
         onError: (errStr) => showToast(t('toast.install_failed', { error: errStr }), 'error'),
         rethrowOnFailure: true,
@@ -663,7 +664,7 @@ export function useInstallState({
           task.rawAppId,
           task.requestedAsset,
           task.customInstallDir,
-          task.singleFileName,
+          task.placement,
         ).catch(() => undefined);
       }
     },

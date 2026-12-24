@@ -4,6 +4,7 @@ use crate::stores::tests::{make_installed, make_summary, make_test_core, make_up
 use crate::stores::DownloadTaskStatus;
 use gpui::{IntoElement, Render, TestAppContext, Window};
 use std::cell::RefCell;
+use yezi_core::models::InstallPlacement;
 use yezi_core::AppError;
 
 #[derive(Default)]
@@ -298,7 +299,7 @@ fn run_visibility_matrix(cx: &mut TestAppContext, receipt: MatrixReceipt) {
                 let job = match mode {
                     DownloadTaskMode::DownloadOnly => {
                         s.downloads
-                            .begin_command(id, mode, None, None, None, Default::default());
+                            .begin_command(id, mode, None, None, Default::default(), Default::default());
                         None
                     }
                     _ => {
@@ -485,7 +486,7 @@ fn authorization_and_background_download_use_the_visible_modal(cx: &mut TestAppC
                 crate::stores::DownloadTaskMode::DownloadOnly,
                 None,
                 None,
-                None,
+                Default::default(),
                 Default::default(),
             );
             s.receive_download(id, Err(AppError::new("connection lost")), cx);
@@ -522,7 +523,7 @@ fn header_timeout_feedback_in_both_command_paths_yields_to_a_fresh_download(
                     DownloadTaskMode::DownloadOnly,
                     None,
                     None,
-                    None,
+                    Default::default(),
                     Default::default(),
                 );
                 s.receive_download(id, Err(AppError::new(reason)), cx);
@@ -543,7 +544,7 @@ fn header_timeout_feedback_in_both_command_paths_yields_to_a_fresh_download(
                 DownloadTaskMode::DownloadOnly,
                 None,
                 None,
-                None,
+                Default::default(),
                 Default::default(),
             );
             s.receive_download(
@@ -584,7 +585,7 @@ fn integrity_failure_beats_late_cancel_and_ordinary_error_at_the_real_callback(
                     DownloadTaskMode::DownloadOnly,
                     None,
                     None,
-                    None,
+                    Default::default(),
                     Default::default(),
                 );
                 None
@@ -687,7 +688,7 @@ fn separate_review_layer_keeps_the_covered_detail_failure_visible(cx: &mut TestA
             crate::stores::DownloadTaskMode::DownloadOnly,
             None,
             None,
-            None,
+            Default::default(),
             Default::default(),
         );
         s.receive_download(id, Err(AppError::new("covered failure")), cx);
@@ -802,7 +803,7 @@ fn explicit_portable_asset_uses_managed_location_through_approval(cx: &mut TestA
         let retry = Recorder::take(cx, "acme/tool", InstallMode::Install, Some("managed"));
         assert_eq!(retry.request.asset_name.as_deref(), Some("tool.zip"));
         assert!(retry.request.custom_install_dir.is_none());
-        assert!(retry.request.single_file_name.is_none());
+        assert_eq!(retry.request.placement, InstallPlacement::Portable);
     });
 }
 
@@ -1024,15 +1025,15 @@ fn favorite_all_skips_concurrent_add_after_stale_snapshot(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn uninstall_review_single_file_keeps_exact_target_across_approval(cx: &mut TestAppContext) {
+fn a_shared_install_keeps_its_directory_across_approval(cx: &mut TestAppContext) {
     let store = setup(cx);
     cx.update(|cx| {
         store.update(cx, |s, cx| {
             s.install_with_destination(
                 "acme/tool",
                 Some("tool.zip".into()),
+                InstallPlacement::Shared,
                 Some("shared".into()),
-                Some("renamed".into()),
                 false,
                 cx,
             );
@@ -1040,15 +1041,11 @@ fn uninstall_review_single_file_keeps_exact_target_across_approval(cx: &mut Test
             let gate = deny(s, first, "ok", cx);
             s.confirm_install_from_gate(&gate, cx);
             let retry = Recorder::take(cx, "acme/tool", InstallMode::Install, Some("ok"));
-            assert_eq!(retry.request.single_file_name.as_deref(), Some("renamed"));
+            assert_eq!(retry.request.placement, InstallPlacement::Shared);
             assert_eq!(retry.request.custom_install_dir.as_deref(), Some("shared"));
             assert_eq!(
-                s.downloads
-                    .get("acme/tool")
-                    .unwrap()
-                    .single_file_name
-                    .as_deref(),
-                Some("renamed")
+                s.downloads.get("acme/tool").unwrap().placement,
+                InstallPlacement::Shared
             );
         })
     });
@@ -1552,7 +1549,7 @@ fn interleaved_command_order_through_real_gpui_receipts_and_event_pump(cx: &mut 
                     DownloadTaskMode::DownloadOnly,
                     None,
                     None,
-                    None,
+                    Default::default(),
                     Default::default(),
                 );
                 attempts.insert(step.attempt, at);
@@ -1829,8 +1826,12 @@ async fn linux_portable_queue_reopens_installs_updates_and_uninstalls(cx: &mut T
             s.install_with_destination(
                 portable::APP,
                 Some(portable::ASSET.into()),
+                if i == 0 {
+                    InstallPlacement::Shared
+                } else {
+                    InstallPlacement::Portable
+                },
                 (i == 0).then(|| path.clone()),
-                (i == 0).then(|| portable::INSTALLED.into()),
                 i > 0,
                 cx,
             );

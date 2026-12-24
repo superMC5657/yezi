@@ -5,7 +5,7 @@ use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
 use crate::components::{
     loading_button_icon, selectable_text, selectable_text_line, skeleton_box, status_icon,
-    CountBadge, FlyoutMenu, FlyoutMenuItem,
+    CountBadge,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
@@ -808,11 +808,9 @@ pub fn render_install_actions(
                         }
                     };
 
-                    // The flyout caches its callbacks while open. Scope them to the selected asset.
                     let mut primary_btn = Button::new(SharedString::from(format!(
-                        "detail-primary-action-{}:{}",
-                        snap.id,
-                        displayed_asset.as_deref().unwrap_or_default()
+                        "detail-primary-action-{}",
+                        snap.id
                     )))
                     .debug_selector(|| "detail-primary-action-btn".into())
                     .small()
@@ -829,26 +827,34 @@ pub fn render_install_actions(
                         primary_btn = primary_btn.primary();
                     }
 
-                    let primary_action = cx.listener(move |_, _, _, cx| match action_kind {
-                        AssetActionKind::DownloadOnly => {
-                            store_install.update(cx, |s, cx| {
-                                s.download_asset_only(&app_id_install, displayed_asset.clone(), cx);
-                            });
-                        }
-                        AssetActionKind::Install | AssetActionKind::Portable => {
-                            store_install.update(cx, |s, cx| {
-                                s.install_app_with_options(
-                                    &app_id_install,
-                                    selected_for_install.clone(),
-                                    None,
-                                    false,
-                                    cx,
-                                );
-                            });
-                        }
-                    });
+                    let primary_btn =
+                        primary_btn.on_click(cx.listener(
+                            move |this, _, _, cx| match action_kind {
+                                AssetActionKind::DownloadOnly => {
+                                    store_install.update(cx, |s, cx| {
+                                        s.download_asset_only(
+                                            &app_id_install,
+                                            displayed_asset.clone(),
+                                            cx,
+                                        );
+                                    });
+                                }
+                                AssetActionKind::Portable => this.open_install_location(cx),
+                                AssetActionKind::Install => {
+                                    store_install.update(cx, |s, cx| {
+                                        s.install_app_with_options(
+                                            &app_id_install,
+                                            selected_for_install.clone(),
+                                            None,
+                                            false,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        ));
 
-                    let row = row.when(can_cancel, |r| {
+                    row.when(can_cancel, |r| {
                         r.child(render_cancel_download_button(
                             theme,
                             locale,
@@ -856,44 +862,8 @@ pub fn render_install_actions(
                             app_cancel,
                             st_cancel,
                         ))
-                    });
-                    let Some(portable) = primary_asset
-                        .filter(|_| action_kind == AssetActionKind::Portable && !is_busy)
-                    else {
-                        return row.child(primary_btn.on_click(primary_action));
-                    };
-                    let id = snap.id.clone();
-                    let asset = portable.name.clone();
-                    let shared = crate::stores::OpenModal::SingleInstall {
-                        app_id: id.clone(),
-                        asset_name: asset.clone(),
-                    };
-                    row.child(
-                        FlyoutMenu::new(primary_btn)
-                            .anchor(gpui::Anchor::TopRight)
-                            .min_width(theme.space(240.0))
-                            .item(FlyoutMenuItem::action(
-                                t(locale, "uninstall_review.managed"),
-                                primary_action,
-                            ))
-                            .item(FlyoutMenuItem::action(
-                                t(locale, "uninstall_review.dedicated"),
-                                cx.listener(move |this, _, _, cx| {
-                                    this.install_portable_with_picker(
-                                        id.clone(),
-                                        Some(asset.clone()),
-                                        cx,
-                                    );
-                                }),
-                            ))
-                            .item(FlyoutMenuItem::action(
-                                t(locale, "uninstall_review.shared"),
-                                cx.listener(move |this, _, _, cx| {
-                                    this.app_store
-                                        .update(cx, |s, cx| s.open_modal(shared.clone(), cx));
-                                }),
-                            )),
-                    )
+                    })
+                    .child(primary_btn)
                 }),
         )
         .into_any_element()
@@ -940,7 +910,7 @@ mod diagnostic_tests {
             DownloadTaskMode::Install,
             None,
             None,
-            None,
+            Default::default(),
             Default::default(),
         );
         tasks.apply_progress(
@@ -1017,7 +987,7 @@ mod diagnostic_tests {
                     DownloadTaskMode::Install,
                     None,
                     None,
-                    None,
+                    Default::default(),
                     Default::default(),
                 );
                 ds.mark_error("acme/tool", &path);

@@ -942,6 +942,90 @@
   background: var(--text-tertiary);
 }
 
+/* 安装位置弹窗：两个选项各占一行，写出会装到哪个目录 */
+.install-location-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.install-location-option {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-lg);
+  transition: background 0.1s var(--ease-smooth);
+}
+
+.install-location-option:hover:has(input:enabled:not(:checked)) {
+  background: var(--bg-acrylic-hover);
+}
+
+.install-location-option:has(input:checked) {
+  background: var(--bg-nav-active);
+}
+
+.install-location-option:has(input:focus-visible) {
+  box-shadow: var(--shadow-focus);
+}
+
+.install-location-option label {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding-left: 12px;
+  cursor: pointer;
+}
+
+.install-location-option label:has(input:disabled),
+.install-location-option label:has(input:checked) {
+  cursor: default;
+}
+
+.install-location-option .btn-fluent {
+  flex-shrink: 0;
+  margin: 0 8px;
+}
+
+.install-location-option input {
+  appearance: none;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+  border: 1px solid var(--text-tertiary);
+  border-radius: 50%;
+  outline: none;
+  cursor: inherit;
+}
+
+/* 粗描边留出 6px 的白色圆点 */
+.install-location-option input:checked {
+  border: 5px solid var(--brand-primary);
+  background: #FFFFFF;
+}
+
+.install-location-title {
+  flex-shrink: 0;
+  font-size: var(--font-base);
+  color: var(--text-primary);
+}
+
+/* 放不下时省略开头，末尾的文件夹名始终可见 */
+.install-location-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  direction: rtl;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-sm);
+  color: var(--text-tertiary);
+}
+
 .install-action-bar {
   background: var(--bg-acrylic-card);
   border: 1px solid var(--border-subtle);

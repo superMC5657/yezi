@@ -1,13 +1,14 @@
 import { createContext, useCallback, useEffect, useRef, useState } from 'react';
 import { tauriApi } from '../../services/api';
 import type { ActionPreview, LifecycleAction, UninstallOutcome } from '../../services/api/installer';
+import type { InstallPlacement } from '../../types';
 
 export interface UnverifiedInstallPrompt {
   id: string;
   assetFileName: string;
   assetName?: string;
   customInstallDir?: string;
-  singleFileName?: string;
+  placement?: InstallPlacement;
   mode?: 'update';
 }
 

@@ -8,7 +8,7 @@ use yezi_core::{
 };
 
 pub const APP: &str = "fixture/tool";
-pub const INSTALLED: &str = "tool renamed";
+pub const INSTALLED: &str = "tool";
 pub const ASSET: &str = "tool-linux-x86_64.zip";
 
 pub fn publish(core: &CoreRuntime, root: &Path, version: &str) -> thread::JoinHandle<()> {

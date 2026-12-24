@@ -128,9 +128,11 @@ pub enum OpenModal {
         login: String,
     },
     AppImport,
-    SingleInstall {
+    InstallLocation {
         app_id: String,
         asset_name: String,
+        /// 用户手动点选的安装包，未点选时为 `None`
+        selected_asset: Option<String>,
     },
     ToolOptions {
         app_id: String,

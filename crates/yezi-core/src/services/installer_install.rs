@@ -1,5 +1,5 @@
 use crate::installer::{InstallEngine, InstallFailure, InstallRequest};
-use crate::models::InstalledApp;
+use crate::models::{InstallDirPreview, InstallPlacement, InstalledApp};
 use crate::{AppResult, AppState};
 
 #[cfg(test)]
@@ -143,6 +143,93 @@ pub async fn install_app_attempt(
     .await
 }
 
+/// 新装会落到哪个目录：便携版是即将新建的文件夹，共享目录是程序直接放入的目录。
+pub fn preview_install_dir(
+    state: &AppState,
+    app_id: &str,
+    placement: InstallPlacement,
+    dir: Option<String>,
+) -> AppResult<InstallDirPreview> {
+    let id = super::require_app_id(app_id)?;
+    let key = match placement {
+        InstallPlacement::Portable => "portable_dir",
+        InstallPlacement::Shared => "shared_dir",
+    };
+    let base = match dir {
+        Some(dir) => Some(dir),
+        None => state.db()?.get_setting(key)?,
+    };
+    let path = crate::installer::paths::preview_install_dir(&id, placement, base.as_deref())?;
+    let path = path.to_string_lossy().into_owned();
+    let home = crate::installer::paths::user_home_dir();
+    let home = home.as_ref().map(|home| home.to_string_lossy());
+    let short = yezi_model::path_utils::short_path(&path, home.as_deref());
+    Ok(InstallDirPreview { path, short })
+}
+
+#[cfg(test)]
+mod install_dir_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn previews_follow_the_settings_until_another_directory_is_chosen() {
+        let data = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let root = data.path().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        let root = data.path().to_owned();
+        let mut opts = crate::runtime::BootstrapOptions::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(root.clone());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
+        let preview = |placement, dir: Option<&std::path::Path>| {
+            rt.installer()
+                .preview_install_dir(
+                    "Godotengine/Godot",
+                    placement,
+                    dir.map(|dir| dir.to_string_lossy().into_owned()),
+                )
+                .map(|preview| preview.path)
+        };
+        let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
+
+        let home_bin = crate::installer::paths::shared_dir(None);
+        assert!(home_bin.ends_with(".local/bin"));
+        for (key, dir) in [("portable_dir", "apps"), ("shared_dir", "bin")] {
+            rt.settings()
+                .save_setting(key, &text(root.join(dir)))
+                .unwrap();
+        }
+        assert_eq!(
+            preview(InstallPlacement::Portable, None).unwrap(),
+            text(root.join("apps").join("godotengine-godot"))
+        );
+        assert_eq!(
+            preview(InstallPlacement::Shared, None).unwrap(),
+            text(root.join("bin"))
+        );
+        let other = root.join("other");
+        assert_eq!(
+            preview(InstallPlacement::Portable, Some(&other)).unwrap(),
+            text(other.join("godotengine-godot"))
+        );
+        assert_eq!(
+            preview(InstallPlacement::Shared, Some(&other)).unwrap(),
+            text(other.clone())
+        );
+        assert!(preview(InstallPlacement::Shared, Some("bin".as_ref())).is_err());
+        let at_home = crate::installer::paths::user_home_dir().unwrap().join("a");
+        let shown = rt
+            .installer()
+            .preview_install_dir("foo/cli", InstallPlacement::Portable, Some(text(at_home)))
+            .unwrap();
+        assert_eq!(shown.short.replace('\\', "/"), "~/a/foo-cli");
+        // Previewing never creates anything.
+        assert!(!other.exists() && !root.join("apps").exists() && !root.join("bin").exists());
+    }
+}
+
 #[cfg(test)]
 mod unverified_gate_tests {
     #[test]
@@ -250,7 +337,7 @@ mod unverified_gate_tests {
             app_id: "acme/unverified".to_string(),
             asset_name: Some(asset.clone()),
             custom_install_dir: None,
-            single_file_name: None,
+            placement: crate::models::InstallPlacement::Portable,
             binding_token: None,
             allow_unverified: false,
             mode: crate::models::InstallMode::Install,

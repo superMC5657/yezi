@@ -229,7 +229,9 @@ impl RenderOnce for ActionButton {
             .font_weight(FONT_WEIGHT_MEDIUM)
             .text_color(text)
             .whitespace_nowrap()
-            .when(self.disabled, |button| button.opacity(0.45))
+            // 点击后转为停用时焦点仍留在按钮上，否则 Esc 等按键送不到所在的弹窗
+            .focusable()
+            .when(self.disabled, |button| button.tab_stop(false).opacity(0.45))
             .when(!self.disabled, |button| {
                 button
                     .tab_index(0)

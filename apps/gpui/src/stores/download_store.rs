@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::models::{DownloadProgressPayload, DownloadState, DownloadTask};
+use yezi_core::models::{DownloadProgressPayload, DownloadState, DownloadTask, InstallPlacement};
 use yezi_core::services::DownloadAssetResult;
 
 /// 下载任务发起模式。
@@ -84,7 +84,7 @@ pub struct DownloadTaskItem {
     pub cancellation_stage: Option<yezi_core::services::CancellationStage>,
     pub is_cancelling: bool,
     pub custom_install_dir: Option<PathBuf>,
-    pub single_file_name: Option<String>,
+    pub placement: InstallPlacement,
     pub file_path: Option<PathBuf>,
     pub sha256: Option<String>,
     pub source_token: Option<String>,
@@ -300,14 +300,14 @@ impl DownloadStore {
         mode: DownloadTaskMode,
         asset_name: Option<&str>,
         custom_install_dir: Option<PathBuf>,
-        single_file_name: Option<String>,
+        placement: InstallPlacement,
         meta: DownloadTaskMeta,
     ) -> u64 {
         self.begin_task(raw_id, mode, asset_name, custom_install_dir, meta);
         self.next_attempt = self.next_attempt.wrapping_add(1);
         let index = self.index_by_id[&canonical_lookup_id(raw_id)];
         self.tasks[index].attempt_id = Some(self.next_attempt);
-        self.tasks[index].single_file_name = single_file_name;
+        self.tasks[index].placement = placement;
         self.next_attempt
     }
 
@@ -364,7 +364,7 @@ impl DownloadStore {
             cancellation_stage: None,
             is_cancelling: false,
             custom_install_dir,
-            single_file_name: None,
+            placement: InstallPlacement::Portable,
             file_path: None,
             sha256: None,
             source_token: None,
@@ -839,7 +839,7 @@ impl DownloadStore {
                 package_failure: existing.as_ref().and_then(|e| e.package_failure.clone()),
                 cancellation_stage: existing.as_ref().and_then(|e| e.cancellation_stage),
                 is_cancelling: false,
-                single_file_name: existing.as_ref().and_then(|e| e.single_file_name.clone()),
+                placement: existing.as_ref().map(|e| e.placement).unwrap_or_default(),
                 custom_install_dir: existing.as_ref().and_then(|e| e.custom_install_dir.clone()),
                 file_path: existing.as_ref().and_then(|e| e.file_path.clone()),
                 source_token: existing.as_ref().and_then(|e| e.source_token.clone()),
@@ -936,7 +936,7 @@ mod lifecycle_tests {
                 DownloadTaskMode::Install,
                 None,
                 None,
-                None,
+                Default::default(),
                 Default::default(),
             );
             let mut frame = progress(id, c.state);
@@ -983,7 +983,7 @@ mod lifecycle_tests {
             DownloadTaskMode::DownloadOnly,
         ] {
             let id = "acme/tool";
-            ds.begin_command(id, mode, None, None, None, Default::default());
+            ds.begin_command(id, mode, None, None, Default::default(), Default::default());
             assert!(ds.get(id).unwrap().visible_in_downloads());
             ds.mark_install_succeeded(id);
             assert_eq!(
@@ -1002,7 +1002,7 @@ mod lifecycle_tests {
             DownloadTaskMode::Install,
             None,
             None,
-            None,
+            Default::default(),
             DownloadTaskMeta::default(),
         );
         let mut p = progress(id, DownloadState::Verifying);
@@ -1035,7 +1035,7 @@ mod lifecycle_tests {
             DownloadTaskMode::Install,
             None,
             None,
-            None,
+            Default::default(),
             DownloadTaskMeta::default(),
         ));
         p.state = DownloadState::Tampered;
@@ -1056,7 +1056,7 @@ mod lifecycle_tests {
                 DownloadTaskMode::Install,
                 None,
                 None,
-                None,
+                Default::default(),
                 DownloadTaskMeta::default(),
             )
         };
@@ -1112,7 +1112,7 @@ mod lifecycle_tests {
                 DownloadTaskMode::Update,
                 None,
                 None,
-                None,
+                Default::default(),
                 Default::default(),
             );
             ds.mark_pending(id, reboot);
@@ -1136,8 +1136,14 @@ mod lifecycle_tests {
         for mode in [DownloadTaskMode::Install, DownloadTaskMode::DownloadOnly] {
             let mut store = DownloadStore::new();
             let id = "acme/tool";
-            let attempt =
-                store.begin_command(id, mode, None, None, None, DownloadTaskMeta::default());
+            let attempt = store.begin_command(
+                id,
+                mode,
+                None,
+                None,
+                Default::default(),
+                DownloadTaskMeta::default(),
+            );
             store.set_cancelling(id, true);
             let mismatch = yezi_core::AppError::IntegrityMismatch("digest differs".into());
             assert_eq!(
@@ -1159,7 +1165,14 @@ mod lifecycle_tests {
         let id = "acme/tool";
         let mut ds = DownloadStore::new();
         for mode in [DownloadTaskMode::Install, DownloadTaskMode::DownloadOnly] {
-            let attempt = ds.begin_command(id, mode, None, None, None, DownloadTaskMeta::default());
+            let attempt = ds.begin_command(
+                id,
+                mode,
+                None,
+                None,
+                Default::default(),
+                DownloadTaskMeta::default(),
+            );
             ds.set_cancelling(id, true);
             let mut p = progress(id, DownloadState::Tampered);
             p.attempt_id = Some(attempt);

@@ -146,11 +146,16 @@ fn linux_portable_ipc_reopens_installs_updates_and_uninstalls() {
                 .find(|a| a.app_id == portable::APP)
         };
         assert_eq!(read().map(|r| r.version), (i > 0).then(|| "1.0.0".into()));
-        let saved=invoke("install_app",serde_json::json!({"appId":portable::APP,"assetName":portable::ASSET,
-            "mode":if i==0{"install"}else{"update"},
-            "customInstallDir":(i==0).then_some(&path), "singleFileName":(i==0).then_some(portable::INSTALLED),
-            "attemptId":100+i
-        })).deserialize::<InstalledApp>().unwrap();
+        let saved = invoke(
+            "install_app",
+            serde_json::json!({"appId":portable::APP,"assetName":portable::ASSET,
+                "mode":if i==0{"install"}else{"update"},
+                "customInstallDir":(i==0).then_some(&path), "placement":(i==0).then_some("shared"),
+                "attemptId":100+i
+            }),
+        )
+        .deserialize::<InstalledApp>()
+        .unwrap();
         assert_eq!(saved.version, version);
         assert_eq!(
             read().unwrap().install_path,

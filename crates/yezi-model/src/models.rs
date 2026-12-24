@@ -362,6 +362,34 @@ impl InstallMode {
     }
 }
 
+/// 新装时程序放在哪里（缺省或未知值归一为 `Portable`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallPlacement {
+    /// 解压成这个应用单独的文件夹
+    #[default]
+    Portable,
+    /// 只把程序文件放进与其他程序共用的目录
+    Shared,
+}
+
+impl InstallPlacement {
+    pub fn from_opt(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some("shared") => Self::Shared,
+            _ => Self::Portable,
+        }
+    }
+}
+
+/// 新装会落到的目录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InstallDirPreview {
+    pub path: String,
+    /// 一行放得下的写法，只用来显示
+    pub short: String,
+}
+
 /// 已安装应用归属域（持久化于 `installed_apps.install_scope`），界定更新落盘与卸载清理边界。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

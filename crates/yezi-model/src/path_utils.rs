@@ -242,7 +242,12 @@ pub fn clean_portable_binary_name(raw_filename: &str) -> String {
         if stripped_len.is_none() {
             if let Some(sep_idx) = lower.rfind(['-', '_']) {
                 let tail = &lower[sep_idx + 1..];
-                if is_version_suffix_token(tail) {
+                // `v4.8-stable`：发布渠道跟在版本号后面时一并去掉。
+                let channel_of_version = matches!(tail, "stable" | "release" | "final")
+                    && lower[..sep_idx]
+                        .rfind(['-', '_'])
+                        .is_some_and(|idx| is_version_suffix_token(&lower[idx + 1..sep_idx]));
+                if is_version_suffix_token(tail) || channel_of_version {
                     stripped_len = Some(sep_idx);
                 }
             }
@@ -258,6 +263,70 @@ pub fn clean_portable_binary_name(raw_filename: &str) -> String {
         format!("{cur}.exe")
     } else {
         cur.to_string()
+    }
+}
+
+/// 一行放得下的路径：主目录写成 `~`，中间层级多时只留开头和最后两级。
+/// 只用来显示，不能再当路径使用。
+pub fn short_path(path: &str, home: Option<&str>) -> String {
+    let sep = if path.contains('\\') { '\\' } else { '/' };
+    let in_home = home
+        .map(|home| home.trim_end_matches(sep))
+        .filter(|home| !home.is_empty())
+        .and_then(|home| {
+            let head = path.get(..home.len())?;
+            let rest = &path[home.len()..];
+            let same = if sep == '\\' {
+                head.eq_ignore_ascii_case(home)
+            } else {
+                head == home
+            };
+            (same && (rest.is_empty() || rest.starts_with(sep))).then_some(rest)
+        });
+    let (root, rest) = in_home.map_or_else(
+        || {
+            let start = path.len() - path.trim_start_matches(sep).len();
+            let end = path[start..].find(sep).map_or(path.len(), |ix| start + ix);
+            path.split_at(end)
+        },
+        |rest| ("~", rest),
+    );
+    let parts: Vec<_> = rest.split(sep).filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        [_, .., parent, name] if parts.len() > 3 => {
+            format!("{root}{sep}…{sep}{parent}{sep}{name}")
+        }
+        _ => format!("{root}{rest}"),
+    }
+}
+
+#[test]
+fn short_paths_keep_the_start_and_the_last_two_levels() {
+    const WIN: Option<&str> = Some(r"C:\Users\me");
+    const UNIX: Option<&str> = Some("/home/me/");
+    for (path, home, shown) in [
+        (
+            r"c:\users\ME\AppData\Local\Programs\yezi-apps\foo-cli",
+            WIN,
+            r"~\…\yezi-apps\foo-cli",
+        ),
+        (r"C:\Users\me\.local\bin", WIN, r"~\.local\bin"),
+        (r"C:\Users\me", WIN, "~"),
+        (r"C:\Users\media\bin", WIN, r"C:\Users\media\bin"),
+        (r"D:\Apps\foo-cli", WIN, r"D:\Apps\foo-cli"),
+        (r"D:\a\b\工具\foo-cli", None, r"D:\…\工具\foo-cli"),
+        (r"D:\", WIN, r"D:\"),
+        (r"\\nas\share\a\b\foo-cli", WIN, r"\\nas\…\b\foo-cli"),
+        (
+            "/home/me/.local/bin/yezi-apps/foo-cli",
+            UNIX,
+            "~/…/yezi-apps/foo-cli",
+        ),
+        ("/home/me/bin", UNIX, "~/bin"),
+        ("/opt/a/b/c/foo-cli", UNIX, "/opt/…/c/foo-cli"),
+        ("", UNIX, ""),
+    ] {
+        assert_eq!(short_path(path, home), shown, "{path}");
     }
 }
 

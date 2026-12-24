@@ -342,7 +342,11 @@ async fn exercise_real_linked_windows_portable_forms(subsystem: PeSubsystem) {
                         asset_name: explicit.then(|| name.clone()),
                         custom_install_dir: (kind == "exe")
                             .then(|| dir.to_string_lossy().into_owned()),
-                        single_file_name: (kind == "exe").then_some("用户 tool.exe".into()),
+                        placement: if kind == "exe" {
+                            InstallPlacement::Shared
+                        } else {
+                            InstallPlacement::Portable
+                        },
                         ..Default::default()
                     },
                     recording_env(target, |_, _, _| {
@@ -361,7 +365,7 @@ async fn exercise_real_linked_windows_portable_forms(subsystem: PeSubsystem) {
                 assert_eq!(launch.get_args().count(), 0);
                 assert_eq!(fs::read(&adjacent).unwrap(), b"keep neighbor");
                 if kind == "exe" {
-                    assert_eq!(main, dir.join("用户 tool.exe"));
+                    assert_eq!(main, dir.join("tool.exe"));
                     assert_eq!(fs::read(main).unwrap(), data);
                 } else {
                     let parent = main.parent().unwrap();
@@ -522,7 +526,11 @@ async fn attested_guest_portable_release_preserves_architecture_of_the_entire_la
                         },
                         custom_install_dir: (!bundled && i == 1)
                             .then(|| custom.display().to_string()),
-                        single_file_name: (!bundled && i == 1).then(|| format!("我的 tool{ext}")),
+                        placement: if !bundled && i == 1 {
+                            InstallPlacement::Shared
+                        } else {
+                            InstallPlacement::Portable
+                        },
                         ..Default::default()
                     },
                     recording_env(host, |_, _, _| {
@@ -550,7 +558,7 @@ async fn attested_guest_portable_release_preserves_architecture_of_the_entire_la
                             assert_eq!(fs::read(path.parent().unwrap().join(name)).unwrap(), bytes);
                         }
                     } else {
-                        assert_eq!(path, custom.join(format!("我的 tool{ext}")));
+                        assert_eq!(path, custom.join(format!("tool{ext}")));
                         assert_eq!(fs::read(path).unwrap(), bare);
                     }
                 } else {
@@ -700,7 +708,11 @@ async fn linked_macos_bare_and_private_dylib_releases_keep_their_separate_layout
                     asset_name: explicit,
                     custom_install_dir: (!linked && i == 0)
                         .then(|| user_dir.to_string_lossy().into_owned()),
-                    single_file_name: (!linked && i == 0).then_some("我的 tool".into()),
+                    placement: if !linked && i == 0 {
+                        InstallPlacement::Shared
+                    } else {
+                        InstallPlacement::Portable
+                    },
                     ..Default::default()
                 },
                 recording_env(target, |_, _, _| {
@@ -731,7 +743,7 @@ async fn linked_macos_bare_and_private_dylib_releases_keep_their_separate_layout
                     b"private linked layout"
                 );
             } else {
-                assert_eq!(main, user_dir.join("我的 tool"));
+                assert_eq!(main, user_dir.join("tool"));
             }
             assert_eq!(fs::read(&neighbor).unwrap(), b"preserve");
         }

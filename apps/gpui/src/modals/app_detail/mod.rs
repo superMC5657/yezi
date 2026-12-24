@@ -21,20 +21,19 @@ use crate::modals::app_detail::readme_section::{
 };
 use crate::modals::app_detail::similar_apps::render_similar_apps;
 use crate::modals::{ModalShell, ModalSize};
-use crate::stores::{AppEvent, AppStore, AssetImageCache};
+use crate::stores::{AppEvent, AppStore, AssetImageCache, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme};
 use gpui::{
     div, point, prelude::FluentBuilder as _, px, App, AsyncApp, Context, Entity, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::v_flex;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::{ops::Deref, rc::Rc};
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::icons::IconCycleResult;
-use yezi_core::models::{AppCore, AppDetail, AppSummary, ReadmeVariant};
+use yezi_core::models::{AppCore, AppDetail, AppSummary, ReadmeVariant, ReleaseAsset};
 use yezi_core::services::{SimilarAppItem, SimilarAppsQuery};
 
 /// 从 `AppDetail` 或 `AppStore` 骨架投影出的详情视图快照。
@@ -133,7 +132,8 @@ pub struct AppDetailModal {
     selected_asset_name: Option<String>,
     selected_package_choice: Option<[u8; 32]>,
     show_all_assets: bool,
-    portable_dir: Option<PathBuf>,
+    /// 已打开的安装位置弹窗，以及它对应的安装选择
+    install_location: Option<(OpenModal, (String, ReleaseAsset))>,
     icon_cycle: Option<IconCycleResult>,
     is_cycling_icon: bool,
     readme: crate::components::markdown_view::MarkdownDocument,
@@ -171,6 +171,7 @@ impl AppDetailModal {
             if this.detail.is_none() {
                 this.snapshot = None;
             }
+            this.dismiss_stale_install_location(cx);
             cx.notify();
         });
         let sub_events = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| match event {
@@ -187,6 +188,7 @@ impl AppDetailModal {
                 if this.detail.as_ref().is_some_and(|d| d.is_private) {
                     this.detail = None;
                     this.invalidate_detail_projection();
+                    this.dismiss_stale_install_location(cx);
                 }
                 this.begin_load_for_current(false, cx);
             }
@@ -214,7 +216,7 @@ impl AppDetailModal {
             selected_asset_name: None,
             selected_package_choice: None,
             show_all_assets: false,
-            portable_dir: None,
+            install_location: None,
             icon_cycle: None,
             is_cycling_icon: false,
             readme: Default::default(),
@@ -335,7 +337,6 @@ impl AppDetailModal {
         self.selected_asset_name = None;
         self.selected_package_choice = None;
         self.show_all_assets = false;
-        self.portable_dir = None;
         self.icon_cycle = None;
         self.is_cycling_icon = false;
         self.readme_variants.clear();
@@ -350,6 +351,7 @@ impl AppDetailModal {
         self.target_alternatives.clear();
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.asset_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.dismiss_stale_install_location(cx);
         self.begin_load_for_current(force_refresh, cx);
         cx.notify();
     }
@@ -396,6 +398,7 @@ impl AppDetailModal {
         }
         self.detail = Some(detail.clone());
         self.invalidate_detail_projection();
+        self.dismiss_stale_install_location(cx);
         self.sync_readme();
         self.app_store.update(cx, |store, cx| {
             store.apply_detail_write_through(&detail, cx);
@@ -523,54 +526,46 @@ impl AppDetailModal {
     pub fn force_refresh(&mut self, cx: &mut Context<Self>) {
         self.begin_load_for_current(true, cx);
     }
-    pub fn install_portable_with_picker(
-        &mut self,
-        app_id: String,
-        asset_name: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let store = self.app_store.clone();
-        let seq = self.req_seq;
-        let selection = self.selected_asset_name.clone();
-        let Some((tag, reviewed)) = self.detail.as_ref().and_then(|detail| {
-            detail
-                .releases
-                .iter()
-                .find(|a| Some(a.name.as_str()) == asset_name.as_deref())
-                .map(|a| (detail.core.latest_version.clone(), a.clone()))
-        }) else {
+
+    /// 显示中的安装包与它所属的版本号。安装位置弹窗只对打开那一刻的这份选择有效。
+    fn install_choice(&mut self, cx: &App) -> Option<(String, ReleaseAsset)> {
+        let snap = self.snapshot(cx);
+        let asset = self.sorted_assets(&snap.repo).primary.clone()?;
+        Some((snap.latest_version.clone(), asset))
+    }
+
+    /// 便携程序先选安装位置，确认后才开始安装。
+    pub(super) fn open_install_location(&mut self, cx: &mut Context<Self>) {
+        let Some(choice) = self.install_choice(cx) else {
             return;
         };
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx: &mut AsyncApp| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                if let Some(dir) = paths.into_iter().next() {
-                    let _ = this.update(cx, |modal, cx| {
-                        if modal.reads_closed
-                            || modal.req_seq != seq
-                            || modal.app_id != app_id
-                            || modal.selected_asset_name != selection
-                            || !modal.detail.as_ref().is_some_and(|d| {
-                                d.core.latest_version == tag && d.releases.contains(&reviewed)
-                            })
-                        {
-                            return;
-                        }
-                        modal.portable_dir = Some(dir.clone());
-                        store.update(cx, |s, cx| {
-                            s.install_app_with_options(&app_id, asset_name, Some(dir), false, cx);
-                        });
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
+        let dialog = OpenModal::InstallLocation {
+            app_id: self.snapshot(cx).id.clone(),
+            asset_name: choice.1.name.clone(),
+            selected_asset: self.selected_asset_name.clone(),
+        };
+        self.install_location = Some((dialog.clone(), choice));
+        self.app_store
+            .update(cx, |store, cx| store.open_modal(dialog, cx));
+    }
+
+    /// 刷新换了版本或安装包、或应用已装好时，关掉还开着的安装位置弹窗，免得按旧选择安装。
+    fn dismiss_stale_install_location(&mut self, cx: &mut Context<Self>) {
+        let Some((dialog, reviewed)) = self.install_location.take() else {
+            return;
+        };
+        let store = self.app_store.read(cx);
+        if !store.navigation.modal_stack.contains(&dialog) {
+            return;
+        }
+        if !store.library.is_installed(&self.app_id)
+            && self.install_choice(cx).as_ref() == Some(&reviewed)
+        {
+            self.install_location = Some((dialog, reviewed));
+            return;
+        }
+        self.app_store
+            .update(cx, |store, cx| store.close_modal(&dialog, cx));
     }
 
     pub fn cycle_icon(&mut self, cx: &mut Context<Self>) {
@@ -1097,6 +1092,7 @@ mod tests {
     use crate::theme;
     use gpui::{AppContext as _, TestAppContext, VisualTestContext};
     use gpui_component::Root;
+    use yezi_core::models::InstallPlacement;
 
     fn cycle(level: i32) -> IconCycleResult {
         IconCycleResult {
@@ -1987,120 +1983,159 @@ mod tests {
         assert!((row.size.width - assets.size.width - install.size.width - px(6.)).abs() <= px(1.));
         click_detail(&mut vcx, "detail-primary-action-btn");
         assert!(!vcx.did_prompt_for_paths());
-        vcx.simulate_keystrokes("down down enter");
+
+        // 默认就是便携版；打开目录选择又取消，不影响安装，也不带目录
+        click_detail(&mut vcx, "install-location-portable-change");
         assert!(vcx.did_prompt_for_paths());
-        vcx.simulate_path_prompt_response(|_| None);
-        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "install-location-submit");
         store.read_with(&vcx, |s, _| {
             assert!(s.downloads.get("acme/scrollable").is_none())
         });
-        click_detail(&mut vcx, "detail-primary-action-btn");
-        vcx.simulate_keystrokes("down enter");
+        vcx.simulate_path_prompt_response(|_| None);
         draw_detail(&mut vcx);
+        click_detail(&mut vcx, "install-location-submit");
+        assert!(vcx.debug_bounds("install-location-submit").is_none());
         store.read_with(&vcx, |s, _| {
             let task = s.downloads.get("acme/scrollable").unwrap();
             // The managed default still displays the recommendation but does
             // not pin it across the live release fetch.
             assert_eq!(task.requested_asset, None);
-            assert!(task.custom_install_dir.is_none() && task.single_file_name.is_none());
+            assert!(task.custom_install_dir.is_none());
+            assert_eq!(task.placement, InstallPlacement::Portable);
         });
     }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn shared_install_requires_current_preview_and_submits_exact_target(cx: &mut TestAppContext) {
+    fn default_location_installs_the_package_the_user_picked(cx: &mut TestAppContext) {
         let (mut vcx, modal) = portable_detail(cx);
         let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
-        // 预览会拒绝路径中的链接，macOS 的临时目录通常经过 /var。
-        let root = std::env::temp_dir();
-        #[cfg(target_os = "macos")]
-        let root = root.canonicalize().unwrap();
-        let bin = tempfile::tempdir_in(&root).unwrap();
-        std::fs::write(bin.path().join("used.exe"), b"existing").unwrap();
+        let picked = modal.read_with(&vcx, |m, _| {
+            m.detail().unwrap().releases.last().unwrap().name.clone()
+        });
+        modal.update(&mut vcx, |m, cx| m.select_asset(picked.clone(), cx));
+        draw_detail(&mut vcx);
         click_detail(&mut vcx, "detail-primary-action-btn");
-        vcx.simulate_keystrokes("up enter");
-        draw_detail(&mut vcx);
-        click_detail(&mut vcx, "single-choose");
-        vcx.simulate_path_prompt_response(|_| Some(vec![bin.path().to_owned()]));
-        draw_detail(&mut vcx);
-        click_detail(&mut vcx, "single-name");
-        vcx.simulate_input("used.exe");
-        draw_detail(&mut vcx);
-        click_detail(&mut vcx, "single-preview");
-        assert!(vcx.debug_bounds("single-error").is_some());
-        click_detail(&mut vcx, "single-submit");
-        store.read_with(&vcx, |s, _| {
-            assert!(s.downloads.get("acme/scrollable").is_none())
-        });
-        click_detail(&mut vcx, "single-name");
-        vcx.simulate_keystrokes(crate::test_support::SELECT_ALL);
-        vcx.simulate_input("tool.exe");
-        draw_detail(&mut vcx);
-        click_detail(&mut vcx, "single-preview");
-        assert!(vcx.debug_bounds("single-target").is_some());
-        click_detail(&mut vcx, "single-name");
-        vcx.simulate_keystrokes(crate::test_support::SELECT_ALL);
-        vcx.simulate_input("renamed.exe");
-        draw_detail(&mut vcx);
-        assert!(vcx.debug_bounds("single-target").is_none());
-        click_detail(&mut vcx, "single-submit");
-        store.read_with(&vcx, |s, _| {
-            assert!(s.downloads.get("acme/scrollable").is_none())
-        });
-        click_detail(&mut vcx, "single-preview");
-        assert!(vcx.debug_bounds("single-target").is_some());
-        let other = tempfile::tempdir_in(&root).unwrap();
-        click_detail(&mut vcx, "single-choose");
-        vcx.simulate_path_prompt_response(|_| Some(vec![other.path().to_owned()]));
-        draw_detail(&mut vcx);
-        assert!(vcx.debug_bounds("single-target").is_none());
-        click_detail(&mut vcx, "single-preview");
-        click_detail(&mut vcx, "single-submit");
+        click_detail(&mut vcx, "install-location-submit");
         store.read_with(&vcx, |s, _| {
             let task = s.downloads.get("acme/scrollable").unwrap();
-            assert_eq!(
-                task.requested_asset.as_deref(),
-                Some("scrollable-v1.0.0-asset-0.zip")
-            );
-            assert_eq!(task.custom_install_dir.as_deref(), Some(other.path()));
-            assert_eq!(task.single_file_name.as_deref(), Some("renamed.exe"));
-            assert!(matches!(
-                s.navigation.top_modal(),
-                Some(crate::stores::OpenModal::AppDetail { .. })
-            ));
+            assert_eq!(task.requested_asset.as_deref(), Some(picked.as_str()));
+            assert!(task.custom_install_dir.is_none());
         });
     }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn shared_install_ignores_a_folder_returned_after_dismissal(cx: &mut TestAppContext) {
+    fn each_install_choice_submits_its_own_folder(cx: &mut TestAppContext) {
+        for (change, placement) in [
+            (
+                "install-location-portable-change",
+                InstallPlacement::Portable,
+            ),
+            ("install-location-shared-change", InstallPlacement::Shared),
+        ] {
+            let (mut vcx, modal) = portable_detail(cx);
+            let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
+            let folder = tempfile::tempdir().unwrap();
+            click_detail(&mut vcx, "detail-primary-action-btn");
+            // 点哪一项的「更改」就选中哪一项
+            click_detail(&mut vcx, change);
+            vcx.simulate_path_prompt_response(|_| Some(vec![folder.path().to_owned()]));
+            draw_detail(&mut vcx);
+            click_detail(&mut vcx, "install-location-submit");
+            store.read_with(&vcx, |s, _| {
+                let task = s.downloads.get("acme/scrollable").unwrap();
+                assert_eq!(
+                    task.requested_asset.as_deref(),
+                    Some("scrollable-v1.0.0-asset-0.zip")
+                );
+                assert_eq!(task.placement, placement);
+                assert_eq!(task.custom_install_dir.as_deref(), Some(folder.path()));
+                assert!(matches!(
+                    s.navigation.top_modal(),
+                    Some(OpenModal::AppDetail { .. })
+                ));
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn arrow_keys_move_between_install_choices(cx: &mut TestAppContext) {
         let (mut vcx, modal) = portable_detail(cx);
+        let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
+        click_detail(&mut vcx, "detail-primary-action-btn");
+        click_detail(&mut vcx, "install-location-shared");
+        vcx.simulate_keystrokes("up");
+        draw_detail(&mut vcx);
+        vcx.simulate_keystrokes("down");
+        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "install-location-submit");
+        store.read_with(&vcx, |s, _| {
+            let task = s.downloads.get("acme/scrollable").unwrap();
+            assert_eq!(task.placement, InstallPlacement::Shared);
+            // 没改目录时由核心取设置里的共享目录
+            assert!(task.custom_install_dir.is_none());
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_refresh_that_changes_the_package_closes_the_location_dialog(cx: &mut TestAppContext) {
+        let (mut vcx, modal) = portable_detail(cx);
+        let reload = |vcx: &mut VisualTestContext, change: fn(&mut AppDetail)| {
+            modal.update(vcx, |m, cx| {
+                let mut detail = m.detail().unwrap().clone();
+                change(&mut detail);
+                let seq = m.req_seq();
+                assert!(m.apply_loaded_detail(seq, detail, cx));
+            });
+            draw_detail(vcx);
+        };
+        let changes: [fn(&mut AppDetail); 2] = [
+            |detail| detail.core.latest_version = "9.9.9".into(),
+            |detail| {
+                for asset in &mut detail.releases {
+                    asset.download_url.push_str("?replaced");
+                }
+            },
+        ];
+        for change in changes {
+            click_detail(&mut vcx, "detail-primary-action-btn");
+            // 内容没变的刷新不打断用户
+            reload(&mut vcx, |detail| detail.core.stars += 1);
+            assert!(vcx.debug_bounds("install-location-submit").is_some());
+            reload(&mut vcx, change);
+            assert!(vcx.debug_bounds("install-location-submit").is_none());
+            modal.read_with(&vcx, |m, cx| {
+                assert!(matches!(
+                    m.app_store().read(cx).navigation.top_modal(),
+                    Some(OpenModal::AppDetail { .. })
+                ))
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_folder_returned_after_dismissal_does_not_reach_the_next_dialog(cx: &mut TestAppContext) {
+        let (mut vcx, modal) = portable_detail(cx);
+        let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
         let bin = tempfile::tempdir().unwrap();
         click_detail(&mut vcx, "detail-primary-action-btn");
-        vcx.simulate_keystrokes("up enter");
-        draw_detail(&mut vcx);
-        click_detail(&mut vcx, "single-choose");
+        click_detail(&mut vcx, "install-location-shared-change");
         assert!(vcx.did_prompt_for_paths());
         vcx.simulate_keystrokes("escape");
         draw_detail(&mut vcx);
-        assert!(vcx.debug_bounds("single-choose").is_none());
+        assert!(vcx.debug_bounds("install-location-submit").is_none());
         click_detail(&mut vcx, "detail-primary-action-btn");
-        vcx.simulate_keystrokes("up enter");
-        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "install-location-shared");
         vcx.simulate_path_prompt_response(|_| Some(vec![bin.path().to_owned()]));
         draw_detail(&mut vcx);
-        click_detail(&mut vcx, "single-name");
-        vcx.simulate_input("tool.exe");
-        draw_detail(&mut vcx);
-        click_detail(&mut vcx, "single-preview");
-        assert!(vcx.debug_bounds("single-target").is_none());
-        modal.read_with(&vcx, |m, cx| {
-            assert!(m
-                .app_store()
-                .read(cx)
-                .downloads
-                .get("acme/scrollable")
-                .is_none())
+        click_detail(&mut vcx, "install-location-submit");
+        store.read_with(&vcx, |s, _| {
+            let task = s.downloads.get("acme/scrollable").unwrap();
+            assert!(task.custom_install_dir.is_none());
         });
     }
 

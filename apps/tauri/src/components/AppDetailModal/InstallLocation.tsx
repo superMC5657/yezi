@@ -1,79 +1,101 @@
-import { useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { FolderOpen } from 'lucide-react';
 import { tauriApi } from '../../services/api';
+import type { InstallDirPreview, InstallPlacement } from '../../types';
 import { InlineNotice } from '../InlineNotice';
 import { ModalHeader } from '../ModalHeader';
 import { ModalShell } from '../ModalShell';
+import { SettingsIconButton } from '../SettingsRow';
 
 interface Props {
-  asset: string;
+  appId: string;
   close: () => void;
-  install: (dir?: string, fileName?: string) => void;
+  /** `dir` 只在这一次改过目录时给出，否则由后端取设置里的目录。 */
+  install: (dir?: string, placement?: InstallPlacement) => void;
 }
 
-export function InstallLocation({ asset, close, install }: Props) {
+/** 一种放法当前会落到哪里。 */
+interface Destination {
+  /** 这一次改选的目录 */
+  chosen?: string;
+  /** 后端算出的最终目录 */
+  target?: InstallDirPreview;
+  error?: string;
+}
+
+const PLACEMENTS: readonly InstallPlacement[] = ['portable', 'shared'];
+
+export function InstallLocation({ appId, close, install }: Props) {
   const titleId = useId();
   const { t } = useTranslation();
-  const [mode, setMode] = useState<'managed' | 'dedicated' | 'shared'>('managed');
-  const [dir, setDir] = useState('');
-  const [fileName, setFileName] = useState('');
-  const [target, setTarget] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const reset = () => {
-    setTarget('');
-    setError('');
-  };
-  const request = async (preview: boolean) => {
-    if (busy) return;
-    reset();
-    setBusy(true);
+  const [placement, setPlacement] = useState<InstallPlacement>('portable');
+  const [places, setPlaces] = useState<Record<InstallPlacement, Destination>>({ portable: {}, shared: {} });
+  const [choosing, setChoosing] = useState(false);
+  const revisions = useRef<Record<InstallPlacement, number>>({ portable: 0, shared: 0 });
+
+  const preview = useCallback(async (option: InstallPlacement, chosen?: string) => {
+    const revision = ++revisions.current[option];
+    // 只采纳最近一次预览的结果
+    const apply = (place: Destination) => {
+      if (revision === revisions.current[option]) setPlaces((prev) => ({ ...prev, [option]: place }));
+    };
+    apply({ chosen });
     try {
-      if (preview) setTarget(await tauriApi.previewSingleFile(dir, fileName));
-      else {
-        const folder = await tauriApi.selectFolder();
-        if (folder) setDir(folder);
-      }
+      apply({ chosen, target: await tauriApi.previewInstallDir(appId, option, chosen) });
     } catch (e) {
-      setError(String(e));
+      apply({ chosen, error: e instanceof Error ? e.message : String(e) });
+    }
+  }, [appId]);
+
+  useEffect(() => {
+    const current = revisions.current;
+    PLACEMENTS.forEach((option) => void preview(option));
+    return () => PLACEMENTS.forEach((option) => { current[option] += 1; });
+  }, [preview]);
+
+  const changeDir = async (option: InstallPlacement) => {
+    if (choosing) return;
+    setPlacement(option);
+    setChoosing(true);
+    try {
+      const dir = await tauriApi.selectFolder();
+      if (dir) void preview(option, dir);
+    } catch (e) {
+      setPlaces((prev) => ({ ...prev, [option]: { ...prev[option], error: String(e) } }));
     } finally {
-      setBusy(false);
+      setChoosing(false);
     }
   };
-  const canInstall = mode === 'managed' || (mode === 'dedicated' ? !!dir : !!target);
+
+  const { chosen, error } = places[placement];
   return <ModalShell size="sm" layer="confirm" onClose={close} ariaLabelledBy={titleId}>
-    <ModalHeader titleId={titleId} title={t('uninstall_review.options')} subtitle={asset}
+    <ModalHeader titleId={titleId} title={t('uninstall_review.options')}
       closeLabel={t('install_confirm.close')} onClose={close} />
-    <div className="modal-body" style={{ overflowWrap: 'anywhere' }}>
-      {(['managed', 'dedicated', 'shared'] as const).map(option => (
-        <label key={option}>
-          <input type="radio" name={titleId} disabled={busy} checked={mode === option}
-            onChange={() => { reset(); setMode(option); }} /> {t(`uninstall_review.${option}`)}
-        </label>
-      ))}
-      {mode !== 'managed' && <div>
-        <button className="btn-fluent btn-secondary btn-compact" disabled={busy} type="button"
-          onClick={() => void request(false)}>{t('uninstall_review.choose')}</button>
-        {' '}<bdi>{dir}</bdi>
-      </div>}
-      {mode === 'shared' && <>
-        <p>{t('uninstall_review.shared_hint')}</p>
-        <label>{t('uninstall_review.filename')}
-          <input className="settings-input" value={fileName} disabled={busy}
-            onChange={e => { reset(); setFileName(e.target.value); }} />
-        </label>
-        <div>
-          <button className="btn-fluent btn-secondary btn-compact" disabled={busy || !dir || !fileName}
-            type="button" onClick={() => void request(true)}>{t('uninstall_review.preview')}</button>
-        </div>
-        {target && <bdi className="text-mono" role="status">{target}</bdi>}
-      </>}
+    <div className="modal-body">
+      <div className="install-location-options" role="radiogroup" aria-labelledby={titleId}>
+        {PLACEMENTS.map((option) => {
+          const { chosen: dir, target } = places[option];
+          return <div key={option} className="install-location-option">
+            <label title={target?.path ?? dir}>
+              <input type="radio" name={titleId} disabled={choosing} checked={placement === option}
+                onChange={() => setPlacement(option)} />
+              <span className="install-location-title">{t(`uninstall_review.${option}`)}</span>
+              <span className="install-location-path"><bdi dir="ltr">{target?.short ?? dir}</bdi></span>
+            </label>
+            <SettingsIconButton label={t(`settings.select_${option}_dir`)} disabled={choosing}
+              onClick={() => void changeDir(option)}>
+              <FolderOpen strokeWidth={1.5} />
+            </SettingsIconButton>
+          </div>;
+        })}
+      </div>
       {error && <InlineNotice role="alert" tone="error">{error}</InlineNotice>}
     </div>
     <div className="modal-footer">
       <button type="button" className="btn-fluent btn-secondary" onClick={close}>{t('install_confirm.cancel')}</button>
-      <button type="button" className="btn-fluent btn-primary" disabled={busy || !canInstall}
-        onClick={() => install(mode === 'managed' ? undefined : dir, mode === 'shared' ? fileName : undefined)}>
+      <button type="button" className="btn-fluent btn-primary" disabled={choosing || !!error}
+        onClick={() => (placement === 'shared' ? install(chosen, placement) : install(chosen))}>
         {t('uninstall_review.confirm_install')}
       </button>
     </div>

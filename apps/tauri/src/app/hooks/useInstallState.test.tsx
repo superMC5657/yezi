@@ -414,10 +414,10 @@ describe('useInstallState：安装流', () => {
   it('共享目录重试校验确认时保留原目标文件名', async () => {
     const { rendered } = renderInstall();
     mocks.installApp.mockRejectedValueOnce(new Error(gateError)).mockResolvedValueOnce(makeInstalled('acme/tool'));
-    await act(async () => rendered.result.current.handleInstallApp('acme/tool', 'tool.zip', '/bin', 'jg'));
+    await act(async () => rendered.result.current.handleInstallApp('acme/tool', 'tool.zip', '/bin', 'shared'));
     act(() => rendered.result.current.confirmUnverifiedInstall());
     await waitFor(() => expect(mocks.installApp).toHaveBeenLastCalledWith(
-      'acme/tool', 'tool.zip', '/bin', true, 'install', token, 'jg',
+      'acme/tool', 'tool.zip', '/bin', true, 'install', token, 'shared',
     ));
   });
 

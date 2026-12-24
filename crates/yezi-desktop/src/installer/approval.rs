@@ -63,7 +63,7 @@ impl Approvals {
                 if token == item.token
                     && req.mode == item.request.mode
                     && req.asset_name == item.request.asset_name
-                    && req.single_file_name == item.request.single_file_name
+                    && req.placement == item.request.placement
                     && req.custom_install_dir == item.request.custom_install_dir =>
             {
                 Some(item)
@@ -85,7 +85,8 @@ pub(super) struct Selection<'a> {
     pub version: &'a str,
     pub asset: &'a ReleaseAsset,
     pub mode: InstallMode,
-    pub portable_dir: Option<&'a str>,
+    /// 便携版根目录或共享目录
+    pub install_base: Option<&'a str>,
     pub download_dir: Option<&'a Path>,
 }
 
@@ -112,7 +113,7 @@ impl Attempt {
             &asset.arch,
             &asset.os,
             selection.mode,
-            selection.portable_dir,
+            selection.install_base,
             selection.download_dir,
         ))?)
         .into();
@@ -169,7 +170,7 @@ mod tests {
             version: "1.0",
             asset,
             mode: InstallMode::Update,
-            portable_dir: Some("/portable"),
+            install_base: Some("/portable"),
             download_dir: None,
         }
     }
@@ -251,7 +252,7 @@ mod tests {
                 ..selected(&original)
             },
             Selection {
-                portable_dir: Some("/other"),
+                install_base: Some("/other"),
                 ..selected(&original)
             },
             Selection {
@@ -293,7 +294,7 @@ mod tests {
                 ..retry.clone()
             },
             InstallRequest {
-                single_file_name: Some("other.exe".into()),
+                placement: yezi_model::models::InstallPlacement::Shared,
                 ..retry.clone()
             },
             InstallRequest {

@@ -24,6 +24,10 @@
    - **Windows Setup EXE**: 交互式拉起——setup_exe 无 NSIS/Inno 引擎可调用（exe 本体即安装器），Nsis/Inno/Unknown 一律返回空参数、不带静默开关，由其自带向导控制流程（可见进度、可取消），调用方 `.wait()` 等待完成；退出码 1602/1223 映射为用户取消，NSIS 另识别 1，Inno Setup 另识别 2/5。未知引擎的 1/2 保留为错误。嗅探/分类逻辑与 App 层确认弹窗不受影响。
    - **便携版 ZIP / 二进制 Tarball**：ZIP 自动安全解包、Tarball（`.tar.gz`/`.tgz`/`.tar.xz`/`.tar`）剥顶层（strip首层）+ 防路径穿越 + Linux/macOS chmod兜底解包至 `%LOCALAPPDATA%\Programs\yezi-apps\<owner>-<repo>\`（tar权重+5垫底、仅本平台可装），利用 PowerShell COM 组件自动在桌面建立快捷方式，并写入数据库以便后续无残留清理；`.tar.bz2`/`.7z`/`.rar` 归 Other 仅下载不安装。
    - **单文件便携二进制（`portable_binary`）**：Linux/macOS 上无后缀的裸可执行资产（文件名含平台词，体积过 1MB 门槛），打分低于 tarball；经同一 SHA-256 校验后，复制至便携根目录下的 `<owner>-<repo>/`（macOS `~/Applications/yezi-apps`，Linux `~/.local/bin/yezi-apps`，可由 `portable_dir` 设置覆盖），文件名剥离平台/架构/版本后缀并设 `0o755`，升级时原子替换旧文件、失败回滚；不创建快捷方式，Windows 上跳过；卸载沿用便携隔离目录清理策略。
+   - **共享目录安装**：压缩包或单文件也可以只把程序放进共享目录（`shared_dir` 设置，默认 `~/.local/bin`）。程序由 `installer/single_file/program.rs` 识别，全程只读文件，不运行任何内容：
+     - 忽略说明、许可证、补全脚本与手册；剩下唯一一个适合本机的程序时采用，文件名去掉平台、架构与版本后缀。
+     - 有多个程序，或程序旁还有 DLL、数据等文件时拒绝，并提示改用便携版。共享目录通常在 PATH 里，放进去的 DLL 可能被其他程序加载，所以只放程序本身。
+     - 同名文件已存在时拒绝，不覆盖。更新沿用原来的文件，不能改放位置。
    - **macOS DMG**: 执行 `hdiutil attach -nobrowse -readonly` 挂载 -> 探测卷内 `.app` 目录 -> 拷贝至 `/Applications`（无写权限时降级为 `~/Applications`）-> 强制调用 `hdiutil detach -force` 卸载释放卷。
    - **macOS PKG**: 优先通过 `installer -pkg <path> -target CurrentUserHomeDirectory` 或唤起系统 `open` 安装向导。
    - **Linux AppImage**: 执行 `chmod +x` 赋予可执行权限后直接启动，无需提权。

@@ -11,7 +11,7 @@ use super::portable::{self, ShortcutPolicy, DEFAULT_EXTRACT_LIMITS};
 use super::single_file::{self, Deployment, Destination};
 use super::uninstall;
 use super::InstallerHost;
-use super::{AssetKind, InstallMode, InstallScope};
+use super::{AssetKind, InstallMode, InstallPlacement, InstallScope};
 use crate::{AppError, AppResult};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -32,15 +32,16 @@ pub use super::coordination::InstallLockGuard;
 
 /// 统一安装/更新请求（`InstallerFacade::install_app` 的唯一入参）。
 ///
-/// `asset_name` 为空时由规划器自动选包；`custom_install_dir` 仅作用于新装便携目录；
+/// `asset_name` 为空时由规划器自动选包；`custom_install_dir` 只作用于新装，为空时用设置里的
+/// 便携版目录或共享目录；
 /// `allow_unverified` 为 `true` 时必须通过 `install_app_with_approval` 提交本次确认。
 #[derive(Debug, Clone, Default)]
 pub struct InstallRequest {
     pub app_id: String,
     pub asset_name: Option<String>,
     pub custom_install_dir: Option<String>,
-    /// With custom_install_dir, request a single executable directly under that directory.
-    pub single_file_name: Option<String>,
+    /// 新装放进单独的文件夹，还是共享目录；更新沿用现有位置。
+    pub placement: InstallPlacement,
     /// One-shot confirmation for binding the current external file and updating it.
     pub binding_token: Option<String>,
     pub allow_unverified: bool,
@@ -48,12 +49,8 @@ pub struct InstallRequest {
 }
 
 impl InstallRequest {
-    fn preview_single_file(&self, os: DetectedOs) -> Result<Option<PathBuf>, String> {
-        let Some(name) = &self.single_file_name else {
-            return Ok(None);
-        };
-        let dir = self.custom_install_dir.as_deref().ok_or("请选择安装目录")?;
-        single_file::preview_for(dir, name, os).map(Some)
+    fn is_shared(&self) -> bool {
+        self.placement == InstallPlacement::Shared
     }
 }
 
@@ -290,7 +287,7 @@ impl InstallEngine {
                 || req.allow_unverified
                 || approval.is_some()
                 || req.custom_install_dir.is_some()
-                || req.single_file_name.is_some()
+                || req.is_shared()
             {
                 return Err(stale_approval().into());
             }
@@ -427,14 +424,20 @@ impl InstallEngine {
             return Err(super::capabilities::RPM_SYSTEM_UPDATE.into());
         }
 
-        if req.single_file_name.is_some() && (existing.is_some() || req.mode == InstallMode::Update)
-        {
-            return Err("升级必须保留现有程序名".into());
-        }
-        if req.single_file_name.is_some() {
-            let req = req.clone();
-            super::run_blocking(move || req.preview_single_file(host.os)).await??;
-        }
+        let shared_dir = if req.is_shared() {
+            if existing.is_some() || req.mode == InstallMode::Update {
+                return Err("更新会沿用现有位置，不能改放到共享目录".into());
+            }
+            let configured = state.db()?.get_setting("shared_dir")?;
+            let dir = super::paths::shared_dir(
+                req.custom_install_dir.as_deref().or(configured.as_deref()),
+            );
+            let checked = dir.clone();
+            super::run_blocking(move || single_file::check_shared_dir(&checked)).await??;
+            Some(dir)
+        } else {
+            None
+        };
         let deb_details = req
             .binding_token
             .as_deref()
@@ -443,7 +446,7 @@ impl InstallEngine {
             && (host.os != DetectedOs::Linux
                 || req.allow_unverified
                 || req.custom_install_dir.is_some()
-                || req.single_file_name.is_some())
+                || req.is_shared())
         {
             return Err("此操作只用于核对 Linux 软件包依赖；未启动软件中心".into());
         }
@@ -644,6 +647,7 @@ impl InstallEngine {
             .await?;
 
         let custom_download_dir = download::resolve_download_dir_async(state).await?;
+        let shared_dir_text = shared_dir.as_ref().map(|dir| dir.to_string_lossy());
         attempt.check(
             &state.install_locks().approvals,
             req,
@@ -652,7 +656,9 @@ impl InstallEngine {
                 version: &detail.core.latest_version,
                 asset: &asset,
                 mode: effective_mode,
-                portable_dir: custom_portable_dir.as_deref(),
+                install_base: shared_dir_text
+                    .as_deref()
+                    .or(custom_portable_dir.as_deref()),
                 download_dir: custom_download_dir.as_deref(),
             },
         )?;
@@ -700,6 +706,7 @@ impl InstallEngine {
                     existing: existing.as_ref(),
                     existing_layout: &existing_layout,
                     portable_dir: custom_portable_dir.as_deref(),
+                    shared_dir,
                 },
             )))
             .await;
@@ -732,6 +739,7 @@ impl InstallEngine {
             existing,
             existing_layout,
             portable_dir,
+            shared_dir,
         } = ctx;
 
         let mut effective_mode = effective_mode;
@@ -854,23 +862,16 @@ impl InstallEngine {
                 is_upgrade: false,
                 ..
             } if existing.is_none() => {
-                // A different file can appear during the download.
-                let selected = if req.single_file_name.is_some() {
-                    let req = req.clone();
-                    super::run_blocking(move || req.preview_single_file(host.os)).await??
-                } else {
-                    None
-                };
-                Some((
-                    asset_kind.clone(),
-                    Destination::Fresh {
+                let destination = match shared_dir {
+                    Some(dir) => Destination::Shared { dir },
+                    None => Destination::Fresh {
                         app_dir: app_dir.clone(),
-                        selected,
                     },
-                ))
+                };
+                Some((asset_kind.clone(), destination))
             }
-            _ if req.single_file_name.is_some() => {
-                return Err("不是可独立部署的单文件程序，请重新选择安装方式".into())
+            _ if shared_dir.is_some() => {
+                return Err("这个安装包不能放进共享目录，请选择便携版".into())
             }
             _ => None,
         };
@@ -1855,6 +1856,7 @@ struct PlanContext<'a> {
     existing: Option<&'a InstalledApp>,
     existing_layout: &'a InstalledLayout,
     portable_dir: Option<&'a str>,
+    shared_dir: Option<PathBuf>,
 }
 
 struct ExecutionOptions<'a> {
@@ -2171,28 +2173,6 @@ async fn run_external_installer(
 #[cfg(test)]
 mod tests {
     use super::InstallLockRegistry;
-
-    #[test]
-    fn single_file_request_rechecks_the_destination_each_time() {
-        use super::{DetectedOs, InstallRequest};
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        #[cfg(unix)]
-        let root = root.canonicalize().unwrap();
-        let mut req = InstallRequest::default();
-        assert_eq!(req.preview_single_file(DetectedOs::Windows).unwrap(), None);
-        req.single_file_name = Some("tool.exe".into());
-        assert!(req.preview_single_file(DetectedOs::Windows).is_err());
-        req.custom_install_dir = Some(root.to_str().unwrap().into());
-        let target = root.join("tool.exe");
-        assert_eq!(
-            req.preview_single_file(DetectedOs::Windows).unwrap(),
-            Some(target.clone())
-        );
-        std::fs::write(&target, b"user file").unwrap();
-        assert!(req.preview_single_file(DetectedOs::Windows).is_err());
-        assert_eq!(std::fs::read(target).unwrap(), b"user file");
-    }
 
     #[test]
     fn installer_evidence_uses_the_program_not_its_parent_directory() {

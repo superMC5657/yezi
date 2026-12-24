@@ -5,6 +5,7 @@ use tauri::{
     test::{mock_builder, mock_context, noop_assets},
     Manager,
 };
+use yezi_core::models::InstallPlacement;
 use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 use yezi_lib::{commands, z_log};
 
@@ -32,7 +33,7 @@ fn occupied_worker_pool_keeps_storage_and_file_commands_off_the_dispatcher() {
         let core = CoreRuntime::bootstrap(opts).unwrap();
         let expected_preview = core
             .installer()
-            .preview_single_file(String::new(), "../bad".into())
+            .preview_install_dir("acme/tool", InstallPlacement::Shared, Some("../bad".into()))
             .unwrap_err()
             .to_string();
         let app = mock_builder()
@@ -44,7 +45,12 @@ fn occupied_worker_pool_keeps_storage_and_file_commands_off_the_dispatcher() {
 
         let settings = commands::get_settings(state());
         let history = commands::uninstall_history_page(state(), 0, 20);
-        let preview = commands::preview_single_file(state(), String::new(), "../bad".into());
+        let preview = commands::preview_install_dir(
+            state(),
+            "acme/tool".into(),
+            Some("shared".into()),
+            Some("../bad".into()),
+        );
         let open = commands::open_folder(state(), String::new());
         let reveal = commands::show_file_in_folder(state(), String::new());
         tokio::pin!(settings, history, preview, open, reveal);

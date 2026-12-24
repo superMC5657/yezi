@@ -9,16 +9,17 @@ use tauri::State;
 use yezi_core::db::{CustomAppEntry, FeedbackScope};
 use yezi_core::deeplink::DeepLinkAction;
 use yezi_core::github::CatalogItem;
-use yezi_core::installer::{DownloadAssetResult, InstallMode, InstallRequest};
+use yezi_core::installer::{DownloadAssetResult, InstallMode, InstallPlacement, InstallRequest};
 use yezi_core::launchpad::{
     LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadFeedResponse,
     LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionResult, LaunchpadUpvoteResult,
 };
 use yezi_core::models::{
     AppDetail, AppSummary, DeveloperProfile, DevicePollResult, FavoriteEntry, HydratedRepoCard,
-    ImportUserDataResult, InstalledApp, PlatformsLiteResult, ReadmeVariantsResponse,
-    SearchListCacheEntry, StarredFeedCacheEntry, StarredPageResult, SyncCatalogResult, UpdateItem,
-    UpdateRule, WatchDismissedEntry, WatchUpdatedPayload, WatchedApp,
+    ImportUserDataResult, InstallDirPreview, InstalledApp, PlatformsLiteResult,
+    ReadmeVariantsResponse, SearchListCacheEntry, StarredFeedCacheEntry, StarredPageResult,
+    SyncCatalogResult, UpdateItem, UpdateRule, WatchDismissedEntry, WatchUpdatedPayload,
+    WatchedApp,
 };
 use yezi_core::oauth::{DeviceStartResult, OAuthUser, StarRepoOutcome};
 use yezi_core::recommend::FeaturedPage;
@@ -926,7 +927,7 @@ pub async fn install_app(
     app_id: String,
     asset_name: Option<String>,
     custom_install_dir: Option<String>,
-    single_file_name: Option<String>,
+    placement: Option<String>,
     allow_unverified: Option<bool>,
     mode: Option<String>,
     approval: Option<String>,
@@ -937,7 +938,7 @@ pub async fn install_app(
         app_id,
         asset_name,
         custom_install_dir,
-        single_file_name,
+        placement: InstallPlacement::from_opt(placement.as_deref()),
         binding_token,
         allow_unverified: allow_unverified.unwrap_or(false),
         mode: InstallMode::from_opt(mode.as_deref()),
@@ -1142,9 +1143,18 @@ pub async fn launch_terminal(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn preview_single_file(rt: Rt<'_>, dir: String, file_name: String) -> AppResult<String> {
+pub async fn preview_install_dir(
+    rt: Rt<'_>,
+    app_id: String,
+    placement: Option<String>,
+    dir: Option<String>,
+) -> AppResult<InstallDirPreview> {
     let rt = Arc::clone(rt.inner());
-    blocking(move || rt.installer().preview_single_file(dir, file_name)).await
+    blocking(move || {
+        let placement = InstallPlacement::from_opt(placement.as_deref());
+        rt.installer().preview_install_dir(&app_id, placement, dir)
+    })
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]

@@ -402,7 +402,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'revoke_review':
     case 'tool_options':
     case 'launch_terminal':
-    case 'preview_single_file':
+    case 'preview_install_dir':
     case 'rescan_leftovers':
     case 'clean_leftovers':
     case 'open_leftover_directory':

@@ -29,6 +29,23 @@ pub fn fresh_app_dir(app_id: &str, custom_base: Option<&str>) -> PathBuf {
     dirs.find(|dir| vacant(dir)).unwrap_or(first)
 }
 
+/// 新装会落到哪个目录：便携版是即将新建的文件夹，共享目录是程序直接放入的目录。
+/// `base` 为空时用平台默认位置；不写盘。
+pub fn preview_install_dir(
+    app_id: &str,
+    placement: super::InstallPlacement,
+    base: Option<&str>,
+) -> Result<PathBuf, String> {
+    match placement {
+        super::InstallPlacement::Portable => Ok(fresh_app_dir(app_id, base)),
+        super::InstallPlacement::Shared => {
+            let dir = shared_dir(base);
+            super::single_file::check_shared_dir(&dir)?;
+            Ok(dir)
+        }
+    }
+}
+
 /// Missing, or a real empty directory (never a symlink or junction), such as
 /// the one a deleted single-file program leaves behind.
 pub(crate) fn vacant(dir: &Path) -> bool {

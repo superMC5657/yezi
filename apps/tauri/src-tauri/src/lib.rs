@@ -118,7 +118,7 @@ pub fn run() {
             commands::apply_action,
             commands::tool_options,
             commands::launch_terminal,
-            commands::preview_single_file,
+            commands::preview_install_dir,
             commands::unmanage_app,
             commands::has_kept_backups,
             commands::clear_kept_backups,

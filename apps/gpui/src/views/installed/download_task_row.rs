@@ -542,7 +542,7 @@ mod tests {
             cancellation_stage: None,
             is_cancelling: false,
             custom_install_dir: None,
-            single_file_name: None,
+            placement: Default::default(),
             file_path: None,
             sha256: None,
             source_token: None,

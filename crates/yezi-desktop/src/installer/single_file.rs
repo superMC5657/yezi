@@ -1,6 +1,7 @@
 //! A single-file install owns a specific object, not its containing directory.
 mod elf_runtime;
 mod macos_slices;
+mod program;
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -130,16 +131,22 @@ fn check_name(name: &str, os: DetectedOs) -> Result<(), String> {
     }
 }
 
-/// Preview a direct placement into an existing user-selected directory. No writes.
-pub fn preview(dir: &str, file_name: &str) -> Result<String, String> {
-    preview_for(dir, file_name, TargetHost::current().os)
-        .map(|path| path.to_string_lossy().into_owned())
+/// Whether programs may be placed directly in `dir`. No writes; a missing
+/// directory is created when the program is placed.
+pub(super) fn check_shared_dir(dir: &Path) -> Result<(), String> {
+    trusted_location(dir)
+        .and_then(|()| match fs::symlink_metadata(dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            _ => checked_dir(dir),
+        })
+        .map_err(|e| format!("不能用 {} 作共享目录：{e}", dir.display()))
 }
 
-pub(super) fn preview_for(dir: &str, file_name: &str, os: DetectedOs) -> Result<PathBuf, String> {
+/// Where `file_name` goes in a shared directory. Nothing there is replaced.
+fn shared_target(dir: &Path, file_name: &str, os: DetectedOs) -> Result<PathBuf, String> {
     check_name(file_name, os)?;
-    checked_dir(Path::new(dir))?;
-    let target = Path::new(dir).join(file_name);
+    checked_dir(dir)?;
+    let target = dir.join(file_name);
     if plan::detect_external_pm(&target, None).is_some() {
         return Err("请使用原包管理器".into());
     }
@@ -147,7 +154,7 @@ pub(super) fn preview_for(dir: &str, file_name: &str, os: DetectedOs) -> Result<
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(target),
         Err(e) => Err(e.to_string()),
         Ok(_) => Err(format!(
-            "目标 {} 已存在，请更名、选择其他目录或单独纳管",
+            "共享目录里已经有 {file_name}，没有覆盖它。请先移走 {}，或换一个目录",
             target.display()
         )),
     }
@@ -616,10 +623,11 @@ pub(super) struct Deployment {
 }
 
 pub(super) enum Destination {
-    Fresh {
-        app_dir: PathBuf,
-        selected: Option<PathBuf>,
-    },
+    /// The app's own directory. An archive with more than one program file is
+    /// left to directory extraction.
+    Fresh { app_dir: PathBuf },
+    /// A directory used by other programs too: only the program goes in.
+    Shared { dir: PathBuf },
     Upgrade {
         target: PathBuf,
         instance: yezi_db::lifecycle::Installation,
@@ -656,21 +664,12 @@ impl Deployment {
             let root = portable::unpack_single(&source, &self.kind, &stage.path().join("unpack"))?;
             match archive_entry(&root, &mut docs)? {
                 Some(image) => image,
-                None if matches!(self.destination, Destination::Fresh { selected: None, .. }) => {
-                    return Ok(None)
-                }
-                None => {
-                    return Err("无法确认独立主程序或存在运行依赖文件，请选择完整目录安装".into())
-                }
+                None if matches!(self.destination, Destination::Fresh { .. }) => return Ok(None),
+                None => program::find(&root, self.host)?,
             }
         };
         let inspection = validate_binary(&image, self.host)?;
         let mut live = None;
-        if !image.file_name().is_some_and(|n| n.is_ascii())
-            && matches!(self.destination, Destination::Fresh { selected: None, .. })
-        {
-            return Err("请选择明确的程序文件名".into());
-        }
         let target = match &self.destination {
             Destination::Upgrade { target, instance } => {
                 if instance.layout != "single_file"
@@ -688,21 +687,13 @@ impl Deployment {
                 });
                 target.clone()
             }
-            Destination::Fresh {
-                selected: Some(path),
-                ..
-            } => path.clone(),
-            Destination::Fresh {
-                app_dir,
-                selected: None,
-            } => {
-                let name = portable::clean_portable_binary_name(
-                    image
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .ok_or("无效文件名")?,
-                );
-                check_name(&name, self.host.os)?;
+            Destination::Shared { dir } => {
+                let name = program::file_name(&image, &self.app.app_id, self.host.os)?;
+                ensure_dir(dir)?;
+                shared_target(dir, &name, self.host.os)?
+            }
+            Destination::Fresh { app_dir } => {
+                let name = program::file_name(&image, &self.app.app_id, self.host.os)?;
                 self.guard.lock_path(app_dir)?;
                 self.guard.invalidate()?;
                 super::inplace::executable_destination(app_dir, self.host)?;
@@ -739,8 +730,8 @@ impl Deployment {
         let stage = private_stage(parent)?;
         let new = stage.path().join("program");
         let prior = match &self.destination {
-            Destination::Fresh { .. } => None,
             Destination::Upgrade { instance, .. } => Some(instance),
+            Destination::Fresh { .. } | Destination::Shared { .. } => None,
         };
         let staged = copy_new(&image, &new)?;
         #[cfg(unix)]
@@ -909,17 +900,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_rejects_aliases_reserved_names_and_conflicts_without_writes() {
+    fn a_shared_directory_refuses_unsafe_names_and_never_replaces_a_file() {
         let root = tempfile::tempdir().unwrap();
         #[cfg(unix)]
-        let canonical = root.path().canonicalize().unwrap();
+        let dir = root.path().canonicalize().unwrap();
         #[cfg(not(unix))]
-        let canonical = root.path().to_owned();
-        let dir = canonical.to_str().unwrap();
-        let target = canonical.join("jg.exe");
-        assert!(preview_for(dir, "jg", DetectedOs::Windows).is_err());
-        assert!(preview_for(dir, "jg", DetectedOs::Linux).is_ok());
-        assert_eq!(preview(dir, "jg.exe").unwrap(), target.to_str().unwrap());
+        let dir = root.path().to_owned();
+        let target = dir.join("jg.exe");
+        assert!(shared_target(&dir, "jg", DetectedOs::Windows).is_err());
+        assert!(shared_target(&dir, "jg", DetectedOs::Linux).is_ok());
+        let free = shared_target(&dir, "jg.exe", DetectedOs::Windows).unwrap();
+        assert_eq!(free, target);
         for name in [
             "",
             "../jg.exe",
@@ -933,12 +924,23 @@ mod tests {
             "x.exe.",
             "x\n.exe",
         ] {
-            assert!(preview(dir, name).is_err(), "{name}");
+            assert!(
+                shared_target(&dir, name, DetectedOs::Windows).is_err(),
+                "{name}"
+            );
         }
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
         fs::write(&target, b"user").unwrap();
-        assert!(preview(dir, "jg.exe").is_err());
+        let err = shared_target(&dir, "jg.exe", DetectedOs::Windows).unwrap_err();
+        assert!(err.contains("已经有 jg.exe"), "{err}");
         assert_eq!(fs::read(&target).unwrap(), b"user");
+
+        // Checked before the download; a missing directory is not created yet.
+        let missing = dir.join("bin");
+        check_shared_dir(&missing).unwrap();
+        assert!(!missing.exists());
+        for refused in [&target, Path::new("bin"), &dir.join("scoop/shims")] {
+            assert!(check_shared_dir(refused).is_err(), "{}", refused.display());
+        }
     }
 
     #[cfg(unix)]

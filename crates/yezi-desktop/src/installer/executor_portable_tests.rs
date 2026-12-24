@@ -903,6 +903,11 @@ fn clean_portable_binary_name_strips_platform_arch_and_version_suffixes() {
     );
     assert_eq!(clean_portable_binary_name("yt-dlp_x86.exe"), "yt-dlp.exe");
     assert_eq!(
+        clean_portable_binary_name("Godot_v4.8-stable_win64.exe"),
+        "Godot.exe"
+    );
+    assert_eq!(clean_portable_binary_name("tool-stable"), "tool-stable");
+    assert_eq!(
         clean_portable_binary_name("tool-x86_64-pc-windows-msvc.exe"),
         "tool.exe"
     );

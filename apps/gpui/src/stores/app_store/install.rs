@@ -64,7 +64,7 @@ impl AppStore {
             crate::stores::DownloadTaskMode::DownloadOnly,
             asset_name.as_deref(),
             None,
-            None,
+            Default::default(),
             meta,
         );
         cx.notify();
@@ -420,8 +420,8 @@ impl AppStore {
                 self.install_with_destination(
                     &raw_id,
                     task.requested_asset,
+                    task.placement,
                     task.custom_install_dir,
-                    task.single_file_name,
                     is_update,
                     cx,
                 );

@@ -11,6 +11,7 @@ import type {
   DownloadTaskItem,
   DownloadTaskMode,
   InstalledApp,
+  InstallPlacement,
 } from '../../types';
 import { tauriApi } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
@@ -89,7 +90,7 @@ export function useDownloadTasks({
       mode: DownloadTaskMode,
       assetName?: string,
       customInstallDir?: string,
-      singleFileName?: string,
+      placement?: InstallPlacement,
       observedPackageChoice?: string,
     ) => {
       const meta = resolveTaskMeta(rawId, key);
@@ -107,7 +108,7 @@ export function useDownloadTasks({
         speedBytesPerSec: 0,
         isCancelling: false,
         customInstallDir,
-        singleFileName,
+        placement,
         startedAt: Date.now(),
         commandGeneration: ++nextCommandGeneration.current,
         ...(observedPackageChoice ? {observedPackageChoice} : {}),

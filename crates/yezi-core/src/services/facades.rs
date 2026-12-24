@@ -562,8 +562,14 @@ impl InstallerFacade {
             .scope(super::rescan_leftovers(&self.state, id))
             .await
     }
-    pub fn preview_single_file(&self, dir: String, file_name: String) -> AppResult<String> {
-        super::preview_single_file(dir, file_name)
+    /// 新装会落到哪个目录；`dir` 为空时用设置里的目录。不写盘。
+    pub fn preview_install_dir(
+        &self,
+        app_id: &str,
+        placement: crate::models::InstallPlacement,
+        dir: Option<String>,
+    ) -> AppResult<crate::models::InstallDirPreview> {
+        super::installer_install::preview_install_dir(&self.state, app_id, placement, dir)
     }
     pub async fn preview_file_consent(
         &self,

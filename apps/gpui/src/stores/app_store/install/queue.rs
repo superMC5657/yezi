@@ -4,7 +4,7 @@ use crate::modals::CollectionPreviewModal;
 use crate::stores::DownloadTaskMode;
 use gpui::WeakEntity;
 use yezi_core::installer::{InstallFailure, InstallRequest};
-use yezi_core::models::InstallMode;
+use yezi_core::models::{InstallMode, InstallPlacement};
 
 #[derive(Default)]
 pub(in crate::stores::app_store) struct InstallQueue {
@@ -106,15 +106,22 @@ impl AppStore {
         is_update: bool,
         cx: &mut Context<Self>,
     ) {
-        self.install_with_destination(app_id, asset_name, directory, None, is_update, cx);
+        self.install_with_destination(
+            app_id,
+            asset_name,
+            InstallPlacement::Portable,
+            directory,
+            is_update,
+            cx,
+        );
     }
 
     pub fn install_with_destination(
         &mut self,
         app_id: &str,
         asset_name: Option<String>,
+        placement: InstallPlacement,
         directory: Option<PathBuf>,
-        single_file_name: Option<String>,
         is_update: bool,
         cx: &mut Context<Self>,
     ) {
@@ -137,7 +144,7 @@ impl AppStore {
                 request: InstallRequest {
                     app_id: app_id.to_string(),
                     asset_name,
-                    single_file_name,
+                    placement,
                     custom_install_dir: directory
                         .as_deref()
                         .map(|p| p.to_string_lossy().into_owned()),
@@ -494,7 +501,7 @@ impl AppStore {
                         DownloadTaskMode::Update,
                         request.asset_name.as_deref(),
                         job.directory.clone(),
-                        request.single_file_name.clone(),
+                        request.placement,
                         meta,
                     );
                     self.downloads.mark_command_error(&key, &error);
@@ -607,7 +614,7 @@ impl AppStore {
             mode,
             request.asset_name.as_deref(),
             job.directory.clone(),
-            request.single_file_name.clone(),
+            request.placement,
             meta,
         );
         if let Some(choice) = request

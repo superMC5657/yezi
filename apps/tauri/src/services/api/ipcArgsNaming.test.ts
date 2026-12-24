@@ -164,9 +164,9 @@ describe('ipc args naming (camelCase)', () => {
     expect(captured).toEqual([{ cmd: 'open_leftover_directory', args: { token: 'scan-ticket', id: 7 } }]);
   });
 
-  it('sends the reviewed name for a shared file and never submits a target path to delete', async () => {
-    await installer.installApp('acme/tool', 'tool.zip', '/bin', false, 'install', undefined, 'jg');
-    expect(captured[0]).toMatchObject({ cmd: 'install_app', args: { singleFileName: 'jg', customInstallDir: '/bin' } });
+  it('sends the chosen placement and never submits a target path to delete', async () => {
+    await installer.installApp('acme/tool', 'tool.zip', '/bin', false, 'install', undefined, 'shared');
+    expect(captured[0]).toMatchObject({ cmd: 'install_app', args: { placement: 'shared', customInstallDir: '/bin' } });
     await installer.uninstallApp('acme/tool', 'bound', false);
     await installer.cleanLeftovers('scan', [3]);
     await installer.applyAction('backup');
@@ -499,7 +499,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(installer.revokeReview('ticket'));
     await swallow(installer.toolOptions('o/r'));
     await swallow(installer.launchTerminal('o/r', '/tmp'));
-    await swallow(installer.previewSingleFile('/tmp', 'foo'));
+    await swallow(installer.previewInstallDir('o/r', 'shared', '/tmp'));
     await swallow(installer.cleanLeftovers('token', [0]));
     await swallow(installer.openLeftoverDirectory('token', 0));
     await swallow(installer.unmanageApp('o/r'));

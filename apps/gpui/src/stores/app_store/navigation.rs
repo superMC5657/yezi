@@ -85,6 +85,15 @@ impl AppStore {
         closed
     }
 
+    /// 关闭指定弹窗，不论它是否在栈顶；其余弹窗不受影响。
+    pub fn close_modal(&mut self, modal: &OpenModal, cx: &mut Context<Self>) {
+        let stack = &mut self.navigation.modal_stack;
+        if let Some(ix) = stack.iter().rposition(|open| open == modal) {
+            stack.remove(ix);
+            cx.notify();
+        }
+    }
+
     pub fn replace_or_open_app_detail(
         &mut self,
         app_id: String,

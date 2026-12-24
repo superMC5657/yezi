@@ -400,7 +400,7 @@ const BLOCKING_METHODS: &[&str] = &[
     "open_folder",
     "open_leftover_directory",
     "uninstall_history_page",
-    "preview_single_file",
+    "preview_install_dir",
     "unmanage_app",
     "switch_mirror",
     "save_interest_seeds",

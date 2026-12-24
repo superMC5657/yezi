@@ -57,10 +57,6 @@ pub use crate::installer::leftovers::{
     Candidate as UninstallCandidate, CandidateKind, EvidenceState,
 };
 
-pub fn preview_single_file(dir: String, file_name: String) -> AppResult<String> {
-    Ok(crate::installer::single_file::preview(&dir, &file_name)?)
-}
-
 pub async fn preview_file_consent(
     state: &std::sync::Arc<AppState>,
     app_id: String,

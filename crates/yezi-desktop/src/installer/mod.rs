@@ -285,7 +285,7 @@ where
     .map_err(|e| crate::AppError::new(e.to_string()))
 }
 
-pub use yezi_model::models::{InstallMode, InstallScope};
+pub use yezi_model::models::{InstallMode, InstallPlacement, InstallScope};
 pub use yezi_model::AssetKind;
 
 /// 外部包管理器类型（识别后禁止 YeZi 盲目覆写其受管目录或软链）。

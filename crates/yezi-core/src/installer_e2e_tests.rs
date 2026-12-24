@@ -10,7 +10,7 @@ use crate::installer::plan::{
     build_install_plan, inspect_existing_layout, InstallStrategy, InstalledLayout,
     LayoutProbeContext, PlanInput,
 };
-use crate::installer::{AssetKind, InstallMode, InstallScope, InstallerHost};
+use crate::installer::{AssetKind, InstallMode, InstallPlacement, InstallScope, InstallerHost};
 use crate::repositories::DetailSources;
 use crate::{AppResult, AppState};
 use sha2::{Digest, Sha256};
@@ -1253,10 +1253,10 @@ async fn e2e_jbgit_single_exe_update_in_shared_bin_and_uninstall_guard() {
         app_id: "acme/jbgit".to_string(),
         asset_name: None,
         custom_install_dir: None,
-        single_file_name: None,
         binding_token: None,
         allow_unverified: false,
         mode: InstallMode::Update,
+        ..Default::default()
     };
 
     let updated = install_or_update_with_sources(None, &state, sources, req, win_host())
@@ -1757,10 +1757,10 @@ async fn e2e_jbgit_single_exe_update_from_zip_in_shared_bin() {
         app_id: "acme/jbgit".to_string(),
         asset_name: None,
         custom_install_dir: None,
-        single_file_name: None,
         binding_token: None,
         allow_unverified: false,
         mode: InstallMode::Update,
+        ..Default::default()
     };
 
     let original = state.db().unwrap().installation("acme/jbgit").unwrap();
@@ -1845,10 +1845,10 @@ async fn e2e_external_dedicated_dir_overlay_preserves_user_data() {
         app_id: "acme/jbgit".to_string(),
         asset_name: None,
         custom_install_dir: None,
-        single_file_name: None,
         binding_token: None,
         allow_unverified: false,
         mode: InstallMode::Update,
+        ..Default::default()
     };
 
     let updated = install_or_update_with_sources(None, &state, sources, req, win_host())
@@ -2338,10 +2338,10 @@ async fn e2e_portable_docs_cannot_claim_an_unrelated_system_binary() {
             app_id: app_id.into(),
             asset_name: None,
             custom_install_dir: None,
-            single_file_name: None,
             binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Install,
+            ..Default::default()
         },
         win_host(),
     )
@@ -2770,10 +2770,10 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             app_id: app_id.to_string(),
             asset_name: None,
             custom_install_dir: None,
-            single_file_name: None,
             binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Install,
+            ..Default::default()
         },
         win_host(),
     )
@@ -2820,10 +2820,10 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             app_id: app_id.into(),
             asset_name: None,
             custom_install_dir: None,
-            single_file_name: None,
             binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Update,
+            ..Default::default()
         },
         win_host(),
     )
@@ -2872,10 +2872,10 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             app_id: app_id.to_string(),
             asset_name: None,
             custom_install_dir: None,
-            single_file_name: None,
             binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Update,
+            ..Default::default()
         },
         win_host(),
     )
@@ -2967,10 +2967,10 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
             app_id: app_id.into(),
             asset_name: None,
             custom_install_dir: Some(alternate.to_string_lossy().into_owned()),
-            single_file_name: None,
             binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Install,
+            ..Default::default()
         },
         win_host(),
     )
@@ -3037,10 +3037,10 @@ async fn e2e_format_mismatch_external_single_binary_fails_closed() {
             app_id: "acme/jbgit".to_string(),
             asset_name: None,
             custom_install_dir: None,
-            single_file_name: None,
             binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Update,
+            ..Default::default()
         },
         win_host(),
     )
@@ -4274,10 +4274,10 @@ async fn e2e_external_pm_scoop_and_homebrew_blocked_with_zero_network() {
                 app_id: "acme/jbgit".to_string(),
                 asset_name: None,
                 custom_install_dir: None,
-                single_file_name: None,
                 binding_token: None,
                 allow_unverified: false,
                 mode: InstallMode::Update,
+                ..Default::default()
             },
             host,
         )
@@ -4621,10 +4621,10 @@ async fn e2e_concurrent_install_lock_rejects_second_operation() {
                 app_id: "acme/jbgit".to_string(),
                 asset_name: None,
                 custom_install_dir: None,
-                single_file_name: None,
                 binding_token: None,
                 allow_unverified: false,
                 mode: InstallMode::Update,
+                ..Default::default()
             },
             win_host(),
         )
@@ -4644,10 +4644,10 @@ async fn e2e_concurrent_install_lock_rejects_second_operation() {
             app_id: "ACME/JBGIT".to_string(),
             asset_name: None,
             custom_install_dir: None,
-            single_file_name: None,
             binding_token: None,
             allow_unverified: false,
             mode: InstallMode::Update,
+            ..Default::default()
         },
         win_host(),
     )
@@ -4843,9 +4843,12 @@ async fn e2e_single_file_fresh_zip_in_shared_bin() {
     std::fs::write(shared.join("rg.exe"), b"sibling").unwrap();
     let image = synthetic_cli_with_import("VCRUNTIME140.dll");
     let zip = make_zip_bytes(&[
-        ("tools/tool.exe", &image),
+        ("tools/tool-1.0.0-win64.exe", &image),
+        ("tools/tool-1.0.0-win64_console.exe", &image),
         ("tools/README.md", b"readme"),
-        ("tools/LICENSE", b"license"),
+        ("tools/LICENSE-MIT", b"license"),
+        ("tools/doc/tool.1", b"manual"),
+        ("tools/complete/_tool", b"completion"),
     ]);
     let sum = sha256_hex(&zip);
     let srv = start_mock_github(MockReleaseSpec {
@@ -4863,7 +4866,7 @@ async fn e2e_single_file_fresh_zip_in_shared_bin() {
         InstallRequest {
             app_id: "acme/tool".into(),
             custom_install_dir: Some(shared.to_string_lossy().into()),
-            single_file_name: Some("jg.exe".into()),
+            placement: InstallPlacement::Shared,
             mode: InstallMode::Install,
             ..Default::default()
         },
@@ -4871,7 +4874,7 @@ async fn e2e_single_file_fresh_zip_in_shared_bin() {
     )
     .await
     .unwrap();
-    let target = shared.join("jg.exe");
+    let target = shared.join("tool.exe");
     assert_eq!(Path::new(&installed.install_path), target);
     assert_eq!(std::fs::read(&target).unwrap(), image);
     assert_eq!(std::fs::read(shared.join("rg.exe")).unwrap(), b"sibling");
@@ -4885,6 +4888,129 @@ async fn e2e_single_file_fresh_zip_in_shared_bin() {
     assert_eq!(instance.layout, "single_file");
     assert_eq!(instance.ownership, "yezi");
     assert!(instance.file_proof.unwrap().contains(&sha256_hex(&image)));
+}
+
+async fn install_shared(
+    state: &AppState,
+    srv: &TestServer,
+    dir: Option<&Path>,
+) -> crate::AppResult<InstalledApp> {
+    install_or_update_with_sources(
+        None,
+        state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: "acme/tool".into(),
+            custom_install_dir: dir.map(|dir| dir.to_string_lossy().into_owned()),
+            placement: InstallPlacement::Shared,
+            mode: InstallMode::Install,
+            ..Default::default()
+        },
+        win_host(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn e2e_shared_install_uses_the_configured_directory_and_keeps_existing_files() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let shared = tmp.path().join("my-bin");
+    state
+        .db()
+        .unwrap()
+        .set_setting("shared_dir", &shared.to_string_lossy())
+        .unwrap();
+    let image = synthetic_pe(3, b"tool");
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: vec![(
+            "tool-windows-amd64.zip",
+            2_000_000,
+            make_zip_bytes(&[("tool.exe", &image)]),
+            true,
+        )],
+    })
+    .await;
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::write(shared.join("tool.exe"), b"someone else").unwrap();
+    let err = install_shared(&state, &srv, None).await.unwrap_err();
+    assert!(err.to_string().contains("已经有 tool.exe"), "{err}");
+    assert_eq!(
+        std::fs::read(shared.join("tool.exe")).unwrap(),
+        b"someone else"
+    );
+    assert!(state
+        .db()
+        .unwrap()
+        .get_installed_app("acme/tool")
+        .unwrap()
+        .is_none());
+
+    // Without the directory, installing creates it.
+    std::fs::remove_dir_all(&shared).unwrap();
+    let installed = install_shared(&state, &srv, None).await.unwrap();
+    assert_eq!(Path::new(&installed.install_path), shared.join("tool.exe"));
+    assert_eq!(std::fs::read(shared.join("tool.exe")).unwrap(), image);
+
+    // An installed app keeps its place.
+    let err = install_shared(&state, &srv, Some(tmp.path()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("沿用现有位置"), "{err}");
+}
+
+#[tokio::test]
+async fn e2e_shared_install_refuses_archives_whose_program_cannot_stand_alone() {
+    let program = synthetic_pe(3, b"tool");
+    let setup = synthetic_pe(2, b"NullsoftInst");
+    for (entries, reason) in [
+        (
+            vec![
+                ("tool.exe", program.as_slice()),
+                ("lib/conpty.dll", b"library"),
+            ],
+            "lib/conpty.dll",
+        ),
+        (
+            vec![("tool.exe", program.as_slice()), ("tool.pck", b"game data")],
+            "tool.pck",
+        ),
+        (
+            vec![("uv.exe", program.as_slice()), ("uvx.exe", &program)],
+            "多个程序（uv.exe、uvx.exe）",
+        ),
+        (vec![("setup.exe", setup.as_slice())], "安装器"),
+        (vec![("README.md", b"docs".as_slice())], "没有找到"),
+    ] {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let (state, _, portable) = setup_state(tmp.path());
+        let shared = tmp.path().join("bin");
+        std::fs::create_dir(&shared).unwrap();
+        let srv = start_mock_github(MockReleaseSpec {
+            tag_name: "1.0.0",
+            assets: vec![(
+                "tool-windows-amd64.zip",
+                2_000_000,
+                make_zip_bytes(&entries),
+                true,
+            )],
+        })
+        .await;
+        let err = install_shared(&state, &srv, Some(&shared))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(reason), "{reason}: {err}");
+        assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0, "{reason}");
+        assert!(!portable.exists());
+        assert_eq!(
+            registry_state(&state, "acme/tool"),
+            Some(DownloadState::Error)
+        );
+    }
 }
 
 #[tokio::test]
@@ -5093,13 +5219,13 @@ async fn e2e_single_file_linux_default_and_reject_wrong_arch() {
 }
 
 #[tokio::test]
-async fn e2e_single_file_renamed_upgrade_rollback_and_retry() {
+async fn e2e_single_file_shared_upgrade_rollback_and_retry() {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, portable) = setup_state(tmp.path());
     let bin = tmp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     std::fs::write(bin.join("rg.exe"), b"sibling").unwrap();
-    let target = bin.join("jg.exe");
+    let target = bin.join("tool.exe");
     let v1 = synthetic_pe(3, b"original");
     let v2 = synthetic_pe(3, b"new version");
     let srv = start_mock_github(MockReleaseSpec {
@@ -5110,7 +5236,7 @@ async fn e2e_single_file_renamed_upgrade_rollback_and_retry() {
     let install = InstallRequest {
         app_id: "acme/tool".into(),
         custom_install_dir: Some(bin.to_string_lossy().into()),
-        single_file_name: Some("jg.exe".into()),
+        placement: InstallPlacement::Shared,
         mode: InstallMode::Install,
         ..Default::default()
     };
@@ -8556,11 +8682,11 @@ async fn isolated_rpm_writes() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
 async fn portable_releases_survive_two_reopens_db_failure_and_stale_consent_on_elf_and_pe() {
-    for (target, platform, renamed, member) in [
-        (TargetHost::current(), "linux-x86_64", "改名 tool", "tool"),
-        (win_host(), "windows-x86_64", "改名 tool.exe", "tool.exe"),
+    for (target, platform, member) in [
+        (TargetHost::current(), "linux-x86_64", "tool"),
+        (win_host(), "windows-x86_64", "tool.exe"),
     ] {
-        exercise_reopened_portable_releases(target, platform, renamed, member, None).await;
+        exercise_reopened_portable_releases(target, platform, member, None).await;
     }
 }
 
@@ -8572,7 +8698,6 @@ async fn linked_macos_releases_reopen_update_recover_and_preserve_their_neighbor
     exercise_reopened_portable_releases(
         TargetHost::new(DetectedOs::MacOS, DetectedArch::X86_64),
         "macos-x86_64",
-        "改名 tool",
         "tool",
         Some(&dir),
     )
@@ -8583,7 +8708,6 @@ async fn linked_macos_releases_reopen_update_recover_and_preserve_their_neighbor
 async fn exercise_reopened_portable_releases(
     target: TargetHost,
     platform: &str,
-    renamed: &str,
     member: &str,
     linked: Option<&Path>,
 ) {
@@ -8593,7 +8717,7 @@ async fn exercise_reopened_portable_releases(
     let tmp = yezi_net::test_support::private_tempdir();
     let shared = tmp.path().join("工具 bin");
     fs::create_dir(&shared).unwrap();
-    let path = shared.join(renamed);
+    let path = shared.join(member);
     let neighbor = shared.join("settings.json");
     fs::write(&neighbor, b"user preferences").unwrap();
     let mut previous = Vec::new();
@@ -8641,7 +8765,11 @@ async fn exercise_reopened_portable_releases(
                 InstallMode::Update
             },
             custom_install_dir: fresh.then(|| shared.to_string_lossy().into_owned()),
-            single_file_name: fresh.then(|| renamed.to_owned()),
+            placement: if fresh {
+                InstallPlacement::Shared
+            } else {
+                InstallPlacement::Portable
+            },
             ..Default::default()
         };
         if version == "2.0.0" {

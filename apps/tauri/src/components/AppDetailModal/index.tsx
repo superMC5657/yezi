@@ -5,6 +5,7 @@ import {
   AppDetailViewModel,
   DownloadAssetResult,
   DownloadTaskItem,
+  InstallPlacement,
   OAuthUser,
   ReleaseAsset,
 } from '../../types';
@@ -44,7 +45,7 @@ interface AppDetailModalProps {
   onClose: () => void;
   onObservedPackageUpdate?: (id: string, asset: string, choice: string) => Promise<unknown>;
   onUpdateAsset?: (id: string, assetName: string) => Promise<unknown>;
-  onInstall: (id: string, assetName?: string, customInstallDir?: string, singleFileName?: string) => Promise<any>;
+  onInstall: (id: string, assetName?: string, customInstallDir?: string, placement?: InstallPlacement) => Promise<any>;
   onLaunch: (id: string) => void;
   onPreviewUninstall?: (id: string) => Promise<void> | void;
   onToggleFavorite?: (id: string) => void;
@@ -420,7 +421,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       : undefined;
 
   const portable = isPortableAssetKind(primaryAsset?.kind || '');
-  const handleLaunchOrInstall = async (dir?: string, fileName?: string) => {
+  const handleLaunchOrInstall = async (dir?: string, placement?: InstallPlacement) => {
     // 已纳管走启动；未纳管走安装通道。
     if (isInstalled && isManaged) {
       onLaunch(app.id);
@@ -433,11 +434,11 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     // A recommendation is not a user selection. Default install/retry must
     // re-resolve the live release, as the homepage and installed list do.
     // Reviewed destination/entry choices stay bound to the displayed artifact.
-    const assetName = selectedAssetName ?? (dir || fileName ? primaryAsset.name : undefined);
+    const assetName = selectedAssetName ?? (dir || placement ? primaryAsset.name : undefined);
     setInstallError(null);
     try {
       setIsInstalling(true);
-      if (fileName) await onInstall(rawAppId, assetName, dir, fileName);
+      if (placement) await onInstall(rawAppId, assetName, dir, placement);
       else await onInstall(rawAppId, assetName, dir);
     } catch (e) {
       if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
@@ -552,11 +553,11 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
         />
       </div>
       {portable && locationAsset && locationAsset.revision === choiceRevision && locationAsset.name === primaryAsset?.name && !isInstalled && canInstallPrimary && (
-        <InstallLocation key={locationAsset.revision} asset={locationAsset.name}
+        <InstallLocation key={locationAsset.revision} appId={app.id}
           close={() => setLocationAsset(undefined)}
-          install={(dir, fileName) => {
+          install={(dir, placement) => {
             setLocationAsset(undefined);
-            void handleLaunchOrInstall(dir, fileName);
+            void handleLaunchOrInstall(dir, placement);
           }} />
       )}
     </ModalShell>

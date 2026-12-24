@@ -12,10 +12,10 @@ it('demo keeps the file name on update and rejects revoked or replayed tokens', 
   try {
     const appId = 'sample/tool';
     const install = invoke<InstalledApp>('install_app', {
-      appId, assetName: 'tool.zip', customInstallDir: '/demo/bin', singleFileName: 'jg',
+      appId, assetName: 'tool.zip', customInstallDir: '/demo/bin', placement: 'shared',
     });
     await vi.runAllTimersAsync();
-    expect((await install).install_path).toBe('/demo/bin/jg');
+    expect((await install).install_path).toBe('/demo/bin/tool.exe');
     const plan = await invoke<ActionPreview>('preview_action', { id: appId, action: 'path_add' });
     await invoke('revoke_review', { token: plan.token });
     await expect(invoke('apply_action', { token: plan.token })).rejects.toBeTruthy();
@@ -26,7 +26,7 @@ it('demo keeps the file name on update and rejects revoked or replayed tokens', 
     const old = await invoke<ActionPreview>('uninstall_app', { appId });
     const upgrade = invoke<InstalledApp>('install_app', { appId, mode: 'update' });
     await vi.runAllTimersAsync();
-    expect((await upgrade).install_path).toBe('/demo/bin/jg');
+    expect((await upgrade).install_path).toBe('/demo/bin/tool.exe');
     expect(await invoke('tool_options', { appId })).toEqual({ terminal: true, actions: ['path_remove'] });
     const detach = await invoke<ActionPreview>('preview_action', { id: appId, action: 'path_remove' });
     await invoke('apply_action', { token: detach.token });
@@ -41,7 +41,7 @@ it('demo keeps the file name on update and rejects revoked or replayed tokens', 
     expect(await invoke('uninstall_app', confirmation)).toMatchObject({ kind: 'done', candidates: [] });
     await expect(invoke('uninstall_app', confirmation)).rejects.toBeTruthy();
     expect(await invoke('uninstall_history_page', { offset: 0, count: 20 })).toContainEqual(
-      expect.objectContaining({ app_id: appId, target: '/demo/bin/jg' }),
+      expect.objectContaining({ app_id: appId, target: '/demo/bin/tool.exe' }),
     );
   } finally {
     vi.useRealTimers();
@@ -55,7 +55,7 @@ it('requests separate file permissions and never uninstalls when applying a gran
   demoStore().installed = [{
     app_id: appId, app_name: 'Tool', version: '1', installed_at: 1,
     install_method: 'portable_binary', install_scope: 'external_inplace',
-    install_path: '/demo/bin/jg', asset_name: 'tool', asset_sha256: '',
+    install_path: '/demo/bin/tool.exe', asset_name: 'tool', asset_sha256: '',
   }];
   const preview = (action: string) => invoke<ActionPreview | null>('preview_file_consent', { appId, action });
   const onlyRemoval = await preview('allow_removal');
@@ -66,7 +66,7 @@ it('requests separate file permissions and never uninstalls when applying a gran
   const undo = await invoke<ActionPreview>('preview_action', { id: appId, action: 'revoke_removal' });
   await invoke('apply_action', { token: undo.token });
   const binding = await preview('bind_file');
-  expect(binding?.target).toBe('/demo/bin/jg');
+  expect(binding?.target).toBe('/demo/bin/tool.exe');
   await invoke('apply_action', { token: binding!.token });
   expect(await preview('bind_file')).toBeNull();
   await expect(invoke('uninstall_app', { appId })).rejects.toThrow('Permission required');
@@ -74,7 +74,7 @@ it('requests separate file permissions and never uninstalls when applying a gran
   await invoke('apply_action', { token: grant!.token });
   expect(await preview('allow_removal')).toBeNull();
   expect(await invoke('uninstall_app', { appId })).toMatchObject({
-    kind: 'confirm', external_single_file: true, target: '/demo/bin/jg',
+    kind: 'confirm', external_single_file: true, target: '/demo/bin/tool.exe',
   });
   expect(demoStore().installed).toHaveLength(1);
   const revoke = await invoke<ActionPreview>('preview_action', { id: appId, action: 'revoke_removal' });

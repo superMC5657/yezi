@@ -220,7 +220,7 @@ export interface DownloadTaskItem {
   message?: string;
   isCancelling?: boolean;
   customInstallDir?: string;
-  singleFileName?: string;
+  placement?: InstallPlacement;
   filePath?: string;
   downloadResult?: DownloadAssetResult;
   startedAt: number;
@@ -302,6 +302,15 @@ export interface ToastMessage {
 export type ShowToast = (message: string, type?: NoticeTone) => void;
 
 export type { RuntimeConfigPayload } from '../config/projectConfig';
+
+/** 新装时放进单独的文件夹，还是共享目录 */
+export type InstallPlacement = 'portable' | 'shared';
+
+/** 新装会落到的目录；`short` 是一行放得下的写法，只用来显示。 */
+export interface InstallDirPreview {
+  path: string;
+  short: string;
+}
 
 export interface AppSettings {
   theme: 'light' | 'dark' | 'system';

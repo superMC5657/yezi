@@ -5,6 +5,8 @@ import type {
   DownloadAssetResult,
   DownloadProgressPayload,
   InstallMode,
+  InstallDirPreview,
+  InstallPlacement,
   PackageCommandReport,
   InstalledApp,
   UpdateCheckProgressPayload,
@@ -48,7 +50,7 @@ export async function installApp(
   allowUnverified?: boolean,
   mode?: InstallMode,
   approval?: string,
-  singleFileName?: string,
+  placement?: InstallPlacement,
   bindingToken?: string,
 ): Promise<InstalledApp> {
   return withAttempt(appId, async (attemptId) => {
@@ -58,7 +60,7 @@ export async function installApp(
       appId,
       assetName: assetName || null,
       customInstallDir: customInstallDir || null,
-      ...(singleFileName !== undefined ? { singleFileName } : {}),
+      ...(placement !== undefined ? { placement } : {}),
       ...(bindingToken ? { bindingToken } : {}),
       allowUnverified: allowUnverified ?? null,
       mode: mode ?? null,
@@ -297,8 +299,11 @@ export async function applyAction(token: string): Promise<void> {
 export async function launchTerminal(appId: string, workDir?: string): Promise<void> {
   return tauriInvoke<void>(CMD.launchTerminal, { appId, workDir });
 }
-export async function previewSingleFile(dir: string, fileName: string): Promise<string> {
-  return tauriInvoke<string>(CMD.previewSingleFile, { dir, fileName });
+/** 新装会落到哪个目录；`dir` 缺省时用设置里的目录。 */
+export async function previewInstallDir(
+  appId: string, placement: InstallPlacement, dir?: string,
+): Promise<InstallDirPreview> {
+  return tauriInvoke<InstallDirPreview>(CMD.previewInstallDir, { appId, placement, dir: dir ?? null });
 }
 export async function revokeReview(token: string): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.revokeReview, { token });

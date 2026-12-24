@@ -116,7 +116,7 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
   const mode = argStr(a, 'mode');
   const assetArg = argStr(a, 'assetName');
   const customInstallDir = argStr(a, 'customInstallDir');
-  const single = argStr(a, 'singleFileName');
+  const shared = argStr(a, 'placement') === 'shared';
   const existing = demoStore().installed.find((i) => i.app_id.toLowerCase() === hit.id.toLowerCase());
   const isUpdate = Boolean(existing) && (mode === 'update' || (mode === '' && !assetArg && !customInstallDir));
   const bindingToken = argStr(a, 'bindingToken');
@@ -150,8 +150,10 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
       : {
           ...base,
           installed_at: now,
-          ...(customInstallDir ? {
-            install_path: single ? demoSingleFile(customInstallDir, single) : customInstallDir,
+          ...(customInstallDir || shared ? {
+            install_path: shared
+              ? demoSharedFile(demoInstallDir(hit.id, 'shared', customInstallDir), `${hit.repo.toLowerCase()}.exe`)
+              : demoInstallDir(hit.id, 'portable', customInstallDir),
           } : {}),
           asset_name: assetName,
         };
@@ -188,9 +190,29 @@ export async function handleDownloadAsset(a: InvokeArgs): Promise<DownloadAssetR
   };
 }
 
-function demoSingleFile(dir: string, name: string): string {
-  if (!dir || !name || /[\\/]/.test(name) || name === '.' || name === '..') throw new Error('Invalid target');
-  const target = dir.replace(/[\\/]$/, '') + (dir.includes('\\') ? '\\' : '/') + name;
+const DEMO_DIRS = {
+  portable: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\yezi-apps',
+  shared: 'C:\\Users\\Demo\\.local\\bin',
+};
+
+function demoJoin(dir: string, name: string): string {
+  return dir.replace(/[\\/]$/, '') + (dir.includes('\\') ? '\\' : '/') + name;
+}
+
+/** 与后端同口径：便携版是 `<目录>/<owner>-<repo>`，共享目录就是目录本身。 */
+function demoInstallDir(appId: string, placement: 'portable' | 'shared', dir: string): string {
+  const base = dir || DEMO_DIRS[placement];
+  return placement === 'shared' ? base : demoJoin(base, appId.toLowerCase().replace(/[/:]/g, '-'));
+}
+
+/** 与 Core 的 `short_path` 同口径：主目录写成 `~`，层级多时只留开头和最后两级。 */
+function demoShortPath(path: string): string {
+  const [root, ...rest] = path.replace('C:\\Users\\Demo', '~').split('\\');
+  return (rest.length > 3 ? [root, '…', ...rest.slice(-2)] : [root, ...rest]).join('\\');
+}
+
+function demoSharedFile(dir: string, name: string): string {
+  const target = demoJoin(dir, name);
   if (demoStore().installed.some(app => app.install_path === target)) throw new Error('Target already exists');
   return target;
 }
@@ -240,8 +262,10 @@ export function handleDemoLifecycle(cmd: string, a: InvokeArgs) {
   const { history, installed, backups, reviews } = demoStore();
   const id = argStr(a, 'id');
   switch (cmd) {
-    case 'preview_single_file':
-      return demoSingleFile(argStr(a, 'dir'), argStr(a, 'fileName'));
+    case 'preview_install_dir': {
+      const path = demoInstallDir(argStr(a, 'appId'), argStr(a, 'placement') === 'shared' ? 'shared' : 'portable', argStr(a, 'dir'));
+      return { path, short: demoShortPath(path) };
+    }
     case 'uninstall_history_page': {
       const offset = argNum(a, 'offset') ?? 0;
       return history.slice(offset, offset + (argNum(a, 'count') ?? 20));
