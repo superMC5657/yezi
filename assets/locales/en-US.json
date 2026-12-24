@@ -567,6 +567,8 @@
     "check_updates": "Check Updates",
     "checking": "Checking...",
     "update_all": "Update All",
+    "update_all_title": "Update these apps",
+    "update_all_start": "Update Now",
     "updating_all": "Updating...",
     "progress_title": "Checking for updates",
     "all_latest_title": "Up to Date",

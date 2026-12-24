@@ -14,6 +14,76 @@
   margin-bottom: 4px;
 }
 
+/* 「全部更新」的确认面板：清单过长时在面板内滚动，按钮始终可见 */
+.update-all {
+  --update-all-row: 36px;
+  position: relative;
+}
+
+.update-all-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.update-all-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--update-all-row);
+  padding: 0 8px;
+  font-size: var(--font-base);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-primary);
+}
+
+/* 最多露出 7 行，高度取整行，末行不会被切掉一半 */
+.update-all-list {
+  max-height: calc(var(--update-all-row) * 7);
+  margin: 0 -4px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-color) transparent;
+  list-style: none;
+}
+
+.update-all-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--update-all-row);
+  padding: 0 12px 0 8px;
+}
+
+.update-all-name,
+.update-all-version {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-all-name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-base);
+  color: var(--text-primary);
+}
+
+.update-all-version {
+  flex-shrink: 0;
+  max-width: 110px;
+  font-size: var(--font-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.update-all-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 4px;
+}
+
 /* 2. 筛选控制带（下划线筛选标签 + 排序 + 内联搜索框） */
 .manage-controls-bar {
   container-type: inline-size;

@@ -63,5 +63,7 @@ it('emits the shared Release intent at the real Tauri command from the card, lis
   await assertIntent('home',/^(安装|获取)( Studio)?$/);
   view.rerender(<Page home={false} />);
   await assertIntent('list',/^更新$/);
-  await assertIntent('batch',/^全部更新$/);
+  fireEvent.click(screen.getByRole('button',{name:'全部更新'}));
+  expect(wire.mock.calls.filter(([cmd])=>cmd==='install_app')).toHaveLength(1);
+  await assertIntent('batch',/^开始更新$/);
 });

@@ -1,9 +1,10 @@
 //! `AppDetailModal` 可折叠构建资产抽屉：默认收起，经操作栏「资产 N」展开；
 //! 按宿主 OS/Arch 相关度排序，独立滚动并支持切换选用、单资产直下与外链直达。
 
+use crate::components::controls::render_vertical_scrollbar;
 use crate::components::{selectable_text, selectable_text_line};
 use crate::i18n::{t, t_args, Locale};
-use crate::modals::app_detail::{render_vertical_scrollbar, AppDetailModal};
+use crate::modals::app_detail::AppDetailModal;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::{
     format_bytes, host_arch, host_os, is_product_asset_name, sort_assets_by_relevance,

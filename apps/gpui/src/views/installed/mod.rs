@@ -8,6 +8,7 @@ pub mod download_task_row;
 pub mod inline_version_editor;
 pub mod installed_row;
 pub mod manage_model;
+mod update_all;
 
 use crate::assets::YeziIcon;
 use crate::components::{
@@ -41,6 +42,7 @@ use manage_model::{
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
+use update_all::update_all_button;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::{InstalledApp, UpdateItem, UpdateRule};
 
@@ -409,13 +411,14 @@ impl InstalledView {
         let mut actions = h_flex().flex_shrink_0().items_center().gap(px(6.0));
         if has_updates {
             actions = actions
-                .child(self.render_check_updates_icon_button(is_checking, is_updating_all, locale))
-                .child(self.render_update_all_button(
+                .child(update_all_button(
+                    &self.app_store,
                     updatable_targets,
                     is_checking,
                     is_updating_all,
                     locale,
-                ));
+                ))
+                .child(self.render_check_updates_icon_button(is_checking, is_updating_all, locale));
         } else {
             actions = actions.child(self.render_check_updates_primary_button(
                 is_checking,
@@ -543,45 +546,6 @@ impl InstalledView {
             .on_click(move |_, _, cx| {
                 store.update(cx, |s, cx| {
                     s.check_for_updates_and_refresh(cx);
-                });
-            })
-            .into_any_element()
-    }
-
-    fn render_update_all_button(
-        &self,
-        updatable_targets: Rc<Vec<UpdateItem>>,
-        is_checking: bool,
-        is_updating_all: bool,
-        locale: Locale,
-    ) -> AnyElement {
-        let store = self.app_store.clone();
-        Button::new("installed-update-all-btn")
-            .debug_selector(|| "installed-update-all-btn".into())
-            .primary()
-            .xsmall()
-            .h_7()
-            .px(px(10.0))
-            .disabled(is_updating_all || is_checking)
-            .map(|button| {
-                if is_updating_all {
-                    button.icon(loading_button_icon(px(13.0)))
-                } else {
-                    button.icon(Icon::new(YeziIcon::DownloadCloud).size(px(13.0)))
-                }
-            })
-            .when(!self.layout.compact_header, |button| {
-                button.label(if is_updating_all {
-                    t(locale, "installed.updating_all")
-                } else {
-                    t(locale, "installed.update_all")
-                })
-            })
-            .tooltip(t(locale, "installed.update_all"))
-            .on_click(move |_, _, cx| {
-                let targets = updatable_targets.as_ref().clone();
-                store.update(cx, |s, cx| {
-                    s.batch_update_all(targets, cx);
                 });
             })
             .into_any_element()
@@ -1419,6 +1383,121 @@ mod tests {
                     "{selector} {name}"
                 );
             }
+        }
+    }
+
+    #[gpui::test]
+    fn update_all_panel_closes_on_cancel_escape_and_when_a_check_starts(cx: &mut TestAppContext) {
+        use crate::components::app_card::press_card_key;
+        const TRIGGER: &str = "installed-update-all-btn";
+        const PANEL: &str = "installed-update-all-panel";
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigate(ViewType::Installed, cx);
+                    let ids = ["acme/one", "acme/two"];
+                    s.library
+                        .set_installed_apps(ids.map(|id| sample_installed(id, id)).to_vec());
+                    s.library.replace_updates(
+                        ids.map(|id| UpdateItem {
+                            app_id: id.into(),
+                            app_name: id.into(),
+                            current_version: "1.0.0".into(),
+                            latest_version: "2.0.0".into(),
+                            changelog: String::new(),
+                            icon: None,
+                            icon_bg: None,
+                        })
+                        .to_vec(),
+                    );
+                    cx.notify();
+                });
+                let view = cx.new(|cx| InstalledView::new(store.clone(), window, cx));
+                (store, Root::new(view, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1100.), px(800.)));
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            for _ in 0..2 {
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+        let click = |vcx: &mut VisualTestContext, selector: &'static str| {
+            let center = vcx.debug_bounds(selector).expect(selector).center();
+            vcx.simulate_click(center, gpui::Modifiers::none());
+            draw(vcx);
+        };
+        draw(&mut vcx);
+
+        // 清单按内容增高，超过上限后停在整行处滚动
+        let list_height = |vcx: &mut VisualTestContext| {
+            vcx.debug_bounds("installed-update-all-list")
+                .unwrap()
+                .size
+                .height
+        };
+        click(&mut vcx, TRIGGER);
+        assert!(vcx.debug_bounds(PANEL).is_some());
+        let row = list_height(&mut vcx) / 2.0;
+        click(&mut vcx, "installed-update-all-cancel");
+        let updates = store.update(&mut vcx, |s, cx| {
+            let updates = s.library.updates.clone();
+            let many = (0..20).map(|ix| UpdateItem {
+                app_id: format!("acme/{ix}"),
+                ..updates[0].clone()
+            });
+            let many: Vec<_> = many.collect();
+            s.library.set_installed_apps(
+                many.iter()
+                    .map(|item| sample_installed(&item.app_id, &item.app_id))
+                    .collect(),
+            );
+            s.library.replace_updates(many);
+            cx.notify();
+            updates
+        });
+        draw(&mut vcx);
+        click(&mut vcx, TRIGGER);
+        assert_eq!(list_height(&mut vcx), row * 7.0);
+        click(&mut vcx, "installed-update-all-cancel");
+        store.update(&mut vcx, |s, cx| {
+            s.library.set_installed_apps(
+                ["acme/one", "acme/two"]
+                    .map(|id| sample_installed(id, id))
+                    .to_vec(),
+            );
+            s.library.replace_updates(updates.to_vec());
+            cx.notify();
+        });
+        draw(&mut vcx);
+
+        click(&mut vcx, TRIGGER);
+        assert!(vcx.debug_bounds(PANEL).is_some());
+        click(&mut vcx, "installed-update-all-cancel");
+        assert!(vcx.debug_bounds(PANEL).is_none());
+        click(&mut vcx, TRIGGER);
+        press_card_key(&mut vcx, "escape");
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds(PANEL).is_none());
+
+        // 检查更新会改动清单，已打开的面板随之收起，结束后也不会自己弹回来。
+        click(&mut vcx, TRIGGER);
+        assert!(vcx.debug_bounds(PANEL).is_some());
+        for checking in [true, false] {
+            store.update(&mut vcx, |s, cx| {
+                s.library.is_checking_updates = checking;
+                cx.notify();
+            });
+            draw(&mut vcx);
+            assert!(vcx.debug_bounds(PANEL).is_none(), "checking: {checking}");
         }
     }
 

@@ -53,6 +53,7 @@ import {
 } from './InstalledView/InstalledItemActions';
 import { rowClickHandler } from './manage/rowClick';
 import { PathText } from './InstalledView/PathText';
+import { UpdateAllButton, type UpdateAllTarget } from './InstalledView/UpdateAllButton';
 import { InlineVersionEditor } from './InstalledView/InlineVersionEditor';
 import { useDownloadTaskRows } from '../services/downloadTasksStore';
 import { CheckProgressBanner } from './InstalledView/CheckProgressBanner';
@@ -329,6 +330,16 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
     [installedApps, rulesByAppId, updatesById],
   );
   const hasUpdates = updatableItems.length > 0;
+  const updateAllTargets = useMemo<UpdateAllTarget[]>(
+    () =>
+      updatableItems.map((item) => ({
+        id: item.app_id,
+        name: catalogById.get(item.app_id.toLowerCase())?.name ?? item.app_name,
+        icon: resolveAppIconInfo(item.app_id, catalogById, item.icon).icon,
+        version: item.latest_version,
+      })),
+    [updatableItems, catalogById],
+  );
 
   const visibleDownloadTasks = useMemo(
     () => filterAndSortDownloadTasks(downloadTasks, searchQuery),
@@ -453,7 +464,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   ];
 
   const sortLabel = sortOrder === 'recent' ? t('installed.sort_recent') : t('installed.sort_name');
-  const hasBatchUpdatePrimary = Boolean(hasUpdates && onBatchUpdateAll);
+  const hasUpdateAll = Boolean(hasUpdates && onBatchUpdateAll);
   const effectiveRulesCount = updateRulesCount ?? updateRules.length;
   const hasHeaderMenuItems = Boolean(onScanSystemApps || onOpenRules || shareableApps.length > 0);
 
@@ -463,18 +474,27 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
         title={t('installed.title_label')}
         actions={
           <>
+            {hasUpdateAll && (
+              <UpdateAllButton
+                targets={updateAllTargets}
+                isUpdating={isUpdatingAll}
+                disabled={isUpdatingAll || isChecking}
+                onConfirm={() => void handleUpdateAll()}
+              />
+            )}
+
             {onCheckUpdates && (
               <button
                 type="button"
                 className={
-                  hasBatchUpdatePrimary
+                  hasUpdateAll
                     ? 'btn-fluent btn-compact btn-ghost btn-icon-only'
                     : 'btn-fluent btn-primary btn-compact'
                 }
                 onClick={() => void onCheckUpdates()}
                 disabled={isChecking || isUpdatingAll}
                 aria-label={
-                  hasBatchUpdatePrimary
+                  hasUpdateAll
                     ? isChecking
                       ? t('installed.checking')
                       : t('installed.check_updates')
@@ -483,27 +503,14 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                 title={isChecking ? t('installed.checking') : t('installed.check_tooltip')}
               >
                 <RotateCcw
-                  size={hasBatchUpdatePrimary ? 14 : 13}
+                  size={hasUpdateAll ? 14 : 13}
                   strokeWidth={1.5}
                   className={isChecking ? 'icon-spin' : ''}
                   aria-hidden="true"
                 />
-                {!hasBatchUpdatePrimary && (
+                {!hasUpdateAll && (
                   <span>{isChecking ? t('installed.checking') : t('installed.check_updates')}</span>
                 )}
-              </button>
-            )}
-
-            {hasBatchUpdatePrimary && (
-              <button
-                type="button"
-                className="btn-fluent btn-primary btn-compact"
-                onClick={() => void handleUpdateAll()}
-                disabled={isUpdatingAll || isChecking}
-                title={t('installed.update_all')}
-              >
-                <DownloadCloud size={13} strokeWidth={1.5} />
-                <span>{isUpdatingAll ? t('installed.updating_all') : t('installed.update_all')}</span>
               </button>
             )}
 

@@ -5,13 +5,14 @@ use crate::components::status_icon;
 use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    prelude::FluentBuilder as _, px, transparent_black, App, ClickEvent, ElementId, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, transparent_black, AnyElement, App, ClickEvent,
+    ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use gpui_component::h_flex;
 use gpui_component::input::{Input, InputState};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::tooltip::Tooltip;
+use gpui_component::{h_flex, Selectable};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonTone {
@@ -151,6 +152,17 @@ impl ActionButton {
     }
 }
 
+/// 作为浮层的触发按钮时，浮层打开期间保持按下外观。
+impl Selectable for ActionButton {
+    fn selected(self, selected: bool) -> Self {
+        self.toggled(selected)
+    }
+
+    fn is_selected(&self) -> bool {
+        self.held
+    }
+}
+
 impl RenderOnce for ActionButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = YeziTheme::global(cx);
@@ -237,6 +249,29 @@ impl RenderOnce for ActionButton {
                 button.child(status_icon(icon, px(13.0), None))
             })
     }
+}
+
+/// 常驻竖向滚动条浮层：内容放得下时不显示。放在滚动区域外、`relative` 的容器里。
+pub(crate) fn render_vertical_scrollbar(
+    id: impl Into<ElementId>,
+    scroll_handle: &ScrollHandle,
+) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            Scrollbar::vertical(scroll_handle)
+                .id(id)
+                .mode(ScrollbarMode::Always)
+                .viewport_from_layout()
+                .styles(|styles| {
+                    styles
+                        .thumb(|s| s.radius(px(3.0)))
+                        .thumb_hover(|s| s.radius(px(4.0)))
+                        .thumb_active(|s| s.radius(px(4.0)))
+                }),
+        )
+        .into_any_element()
 }
 
 /// 不带外框的输入区，内边距与底色由外层容器决定，字号与按钮一致。

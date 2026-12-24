@@ -363,7 +363,7 @@ describe('Component sibling button parity', () => {
         />
       </>,
     );
-    // 行内「更新」与关注「查看」为 fill（页面唯一 primary 是顶栏「全部更新」），
+    // 行内「更新」与关注「查看」为 fill，
     // 「知道了」与更新日志 / 更多图标钮为 ghost，全部 28px 档
     const rowBtns = [...container.querySelectorAll<HTMLButtonElement>('.manage-row-actions button')];
     expect(rowBtns.length).toBe(5);

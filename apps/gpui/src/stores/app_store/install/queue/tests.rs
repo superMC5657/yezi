@@ -1999,6 +1999,11 @@ fn featured_and_installed_actions_emit_common_release_intents(cx: &mut TestAppCo
         assert_request("list", s, cx);
         s.downloads.dismiss_task(id);
     });
-    click(&mut list, "installed-update-all-btn");
+    // 只点「全部更新」不会开始，连点两下也一样；在面板里确认后才开始。
+    for _ in 0..3 {
+        click(&mut list, "installed-update-all-btn");
+        assert!(!store.read_with(&list, |s, _| s.install_batch_busy()));
+    }
+    click(&mut list, "installed-update-all-start");
     store.update(&mut list, |s, cx| assert_request("batch", s, cx));
 }

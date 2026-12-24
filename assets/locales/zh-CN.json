@@ -567,6 +567,8 @@
     "check_updates": "检查更新",
     "checking": "正在检查...",
     "update_all": "全部更新",
+    "update_all_title": "更新以下应用",
+    "update_all_start": "开始更新",
     "updating_all": "正在更新中...",
     "progress_title": "正在检查更新",
     "all_latest_title": "已是最新版本",

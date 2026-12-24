@@ -9,6 +9,7 @@ pub mod readme_section;
 pub mod similar_apps;
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
+use crate::components::controls::render_vertical_scrollbar;
 use crate::i18n::{t_args, Locale};
 use crate::modals::app_detail::asset_list::{
     prepare_sorted_assets, render_asset_list, SortedAssetsResult,
@@ -23,12 +24,10 @@ use crate::modals::{ModalShell, ModalSize};
 use crate::stores::{AppEvent, AppStore, AssetImageCache};
 use crate::theme::{NoticeTone, YeziTheme};
 use gpui::{
-    div, point, prelude::FluentBuilder as _, px, AnyElement, App, AsyncApp, Context, ElementId,
-    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    div, point, prelude::FluentBuilder as _, px, App, AsyncApp, Context, Entity, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
-use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::v_flex;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1062,29 +1061,6 @@ impl Render for AppDetailModal {
             .custom_header(header)
             .body(body)
     }
-}
-
-/// 常驻竖向滚动条浮层，供详情主体与资产抽屉复用。
-pub(super) fn render_vertical_scrollbar(
-    id: impl Into<ElementId>,
-    scroll_handle: &ScrollHandle,
-) -> AnyElement {
-    div()
-        .absolute()
-        .inset_0()
-        .child(
-            Scrollbar::vertical(scroll_handle)
-                .id(id)
-                .mode(ScrollbarMode::Always)
-                .viewport_from_layout()
-                .styles(|styles| {
-                    styles
-                        .thumb(|s| s.radius(px(3.0)))
-                        .thumb_hover(|s| s.radius(px(4.0)))
-                        .thumb_active(|s| s.radius(px(4.0)))
-                }),
-        )
-        .into_any_element()
 }
 
 /// 应用详情弹窗尺寸规格（对齐 Tauri `ModalShell size="lg"`：`max-width: 800px; max-height: 88%`）。

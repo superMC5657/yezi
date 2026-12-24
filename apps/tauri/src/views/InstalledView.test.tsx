@@ -252,17 +252,16 @@ describe('InstalledView redesigned workbench', () => {
     expect(screen.getByRole('button', { name: '更新' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: '启动' }).length).toBe(2);
 
-    // 「全部更新」占主色，检查更新缩为纯刷新图标钮，末尾为「更多工具」
-    const primaryButtons = container.querySelectorAll('button.btn-primary');
-    expect(primaryButtons.length).toBe(1);
-    expect(primaryButtons[0].textContent).toBe('全部更新');
+    // 「全部更新」不占主色，与两个图标钮分开放在最前
+    expect(container.querySelectorAll('button.btn-primary').length).toBe(0);
     const headerButtons = container.querySelectorAll('.page-header-actions > button, .page-header-actions > div > button');
     expect(headerButtons.length).toBe(3);
+    expect(headerButtons[0].textContent).toBe('全部更新');
     expect(headerButtons[0].className).toContain('btn-ghost');
-    expect(headerButtons[0].className).toContain('btn-icon-only');
-    expect(headerButtons[0].getAttribute('aria-label')).toBe('检查更新');
-    expect(headerButtons[0].textContent).toBe('');
-    expect(headerButtons[1].textContent).toBe('全部更新');
+    expect(headerButtons[1].className).toContain('btn-ghost');
+    expect(headerButtons[1].className).toContain('btn-icon-only');
+    expect(headerButtons[1].getAttribute('aria-label')).toBe('检查更新');
+    expect(headerButtons[1].textContent).toBe('');
     expect(headerButtons[2].getAttribute('aria-label')).toBe('更多工具');
     expect(screen.queryByText('有新版本可用')).toBeNull();
 
@@ -270,12 +269,67 @@ describe('InstalledView redesigned workbench', () => {
     await waitFor(() => expect(onApplyUpdate).toHaveBeenCalledWith('neovim/neovim'));
 
     fireEvent.click(screen.getByRole('button', { name: '全部更新' }));
-    await waitFor(() => expect(onBatchUpdateAll).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: '开始更新' }));
+    await waitFor(() => expect(onBatchUpdateAll).toHaveBeenCalledExactlyOnceWith(UPDATES));
 
     // 「更新」筛选签仅留可更新行
     fireEvent.click(screen.getByRole('tab', { name: '更新 1' }));
     expect(screen.queryByText('scrcpy')).toBeNull();
     expect(screen.getByText('Neovim')).toBeTruthy();
+  });
+
+  it('lists the apps and waits for confirmation before updating all', async () => {
+    const onBatchUpdateAll = vi.fn(async () => {});
+    const view = (isChecking = false) => (
+      <InstalledView
+        installedApps={INSTALLED_LIST}
+        updates={UPDATES}
+        isChecking={isChecking}
+        onApplyUpdate={async () => {}}
+        onBatchUpdateAll={onBatchUpdateAll}
+        onLaunch={() => {}}
+        onPreviewUninstall={() => {}}
+      />
+    );
+    const { rerender } = render(view());
+    const trigger = screen.getByRole('button', { name: '全部更新' });
+    const panel = () => screen.queryByRole('dialog');
+
+    // 面板列出应用与新版本，焦点落在「取消」
+    fireEvent.click(trigger);
+    expect(panel()!.textContent).toContain('更新以下应用 1');
+    expect(panel()!.textContent).toContain('Neovim');
+    expect(panel()!.textContent).toContain('v0.13.0');
+    expect(panel()!.querySelectorAll('li .app-icon-frame')).toHaveLength(1);
+    const cancel = screen.getByRole('button', { name: '取消' });
+    expect(document.activeElement).toBe(cancel);
+
+    fireEvent.click(cancel);
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    fireEvent.keyDown(screen.getByRole('button', { name: '取消' }), { key: 'Escape' });
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // 连点两下只是打开再关上
+    fireEvent.click(trigger);
+    fireEvent.click(trigger);
+    expect(panel()).toBeNull();
+
+    // 检查更新会改动清单，面板随之收起，结束后也不会自己弹回来
+    fireEvent.click(trigger);
+    rerender(view(true));
+    expect(panel()).toBeNull();
+    rerender(view());
+    expect(panel()).toBeNull();
+    expect(onBatchUpdateAll).not.toHaveBeenCalled();
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: '开始更新' }));
+    await waitFor(() => expect(onBatchUpdateAll).toHaveBeenCalledExactlyOnceWith(UPDATES));
+    expect(panel()).toBeNull();
   });
 
   it('expands the changelog drawer and offers launch and skip in the more menu', async () => {
