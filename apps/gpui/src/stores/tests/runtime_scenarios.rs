@@ -1323,12 +1323,138 @@ fn regression_starred_first_icon_after_expiry(cx: &mut TestAppContext) {
     assert!(icons.read_with(&window, |s, _| s.resolved_path("private/repo").is_some()));
 }
 
+/// 窗口宽 W、缩放 S 的布局，等于窗口宽 W/S、缩放 100% 的布局整体放大 S 倍。
+#[gpui::test]
+fn every_scale_is_the_same_layout_magnified(cx: &mut TestAppContext) {
+    use crate::components::CardGrid;
+    use crate::theme::UiScale;
+    use crate::views::ViewRoute;
+    use gpui::{div, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _};
+    use yezi_core::config::CardSize;
+    let (mut window, _, shell) = main_window(cx, ViewType::Home);
+    shell.update(&mut window, |s, cx| {
+        s.register_view_route(ViewRoute::Featured, |_, _, _| {
+            let cells = |name: &'static str| {
+                (0..4)
+                    .map(|ix| {
+                        div()
+                            .debug_selector(move || format!("{name}-{ix}"))
+                            .h(px(40.))
+                            .w_full()
+                            .into_any_element()
+                    })
+                    .collect()
+            };
+            div()
+                .w_full()
+                .child(CardGrid::new(
+                    "s-compact",
+                    cells("compact"),
+                    CardSize::Compact,
+                ))
+                .child(CardGrid::new("s-wide", cells("wide"), CardSize::Wide))
+                .into_any_element()
+        });
+        s.view_shell().update(cx, |_, cx| cx.notify());
+    });
+    // 依次是默认窗口、窄窗口，以及内容列达到最大宽度后居中的窗口
+    for (standard, columns) in [(1280., [4, 2]), (1000., [2, 1]), (2400., [4, 2])] {
+        let mut expected: Option<Vec<(f32, f32)>> = None;
+        for scale in [
+            UiScale::Scale100,
+            UiScale::Scale110,
+            UiScale::Scale125,
+            UiScale::Scale150,
+        ] {
+            let zoom = scale.factor();
+            window.update(|w, cx| theme::set_ui_scale(scale, Some(w), cx));
+            window.simulate_resize(size(px(standard * zoom), px(860. * zoom)));
+            for _ in 0..3 {
+                draw(&mut window);
+                window.run_until_parked();
+            }
+            let mut layout = Vec::new();
+            for (names, columns) in [
+                (
+                    ["compact-0", "compact-1", "compact-2", "compact-3"],
+                    columns[0],
+                ),
+                (["wide-0", "wide-1", "wide-2", "wide-3"], columns[1]),
+            ] {
+                let cells = names.map(|name| window.debug_bounds(name).unwrap());
+                let row = cells.iter().filter(|c| c.top() == cells[0].top()).count();
+                assert_eq!(row, columns, "{} {standard} at {zoom}", names[0]);
+                layout.extend(
+                    cells.map(|c| (f32::from(c.left()) / zoom, f32::from(c.right()) / zoom)),
+                );
+            }
+            let expected = expected.get_or_insert_with(|| layout.clone());
+            for (found, wanted) in layout.iter().zip(expected.iter()) {
+                assert!(
+                    (found.0 - wanted.0).abs() < 1. && (found.1 - wanted.1).abs() < 1.,
+                    "{standard} at {zoom}: {layout:?} != {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+/// 最小窗口（1120 × 720）在各缩放比例下，列表行的名称与按钮都放得下。
+#[gpui::test]
+fn list_rows_keep_name_and_buttons_at_the_smallest_window(cx: &mut TestAppContext) {
+    use crate::components::AppCard;
+    use crate::theme::UiScale;
+    use crate::views::ViewRoute;
+    use gpui::IntoElement;
+    let (mut window, store, shell) = main_window(cx, ViewType::Home);
+    let mut app = make_summary("acme/row", &["windows", "macos", "linux"]);
+    app.core.name = "agent-browser".into();
+    app.core.stars = 195_300;
+    app.core.description = "A long description that never fits into one row ".repeat(8);
+    let st_route = store.clone();
+    shell.update(&mut window, |s, cx| {
+        s.register_view_route(ViewRoute::Featured, move |_, _, cx| {
+            AppCard::new("narrow-row", app.clone())
+                .bind_app_store(st_route.clone(), cx)
+                .trend_gain_text("本周 +13.5k")
+                .into_any_element()
+        });
+        s.view_shell().update(cx, |_, cx| cx.notify());
+    });
+    for scale in [
+        UiScale::Scale100,
+        UiScale::Scale110,
+        UiScale::Scale125,
+        UiScale::Scale150,
+    ] {
+        let zoom = scale.factor();
+        window.update(|w, cx| theme::set_ui_scale(scale, Some(w), cx));
+        window.simulate_resize(size(px(1120.), px(720.)));
+        for _ in 0..3 {
+            draw(&mut window);
+            window.run_until_parked();
+        }
+        let row = window.debug_bounds("compact-row-acme/row").unwrap();
+        let name = window.debug_bounds("compact-name-acme/row").unwrap();
+        let actions = window.debug_bounds("compact-actions-acme/row").unwrap();
+        assert!(
+            actions.right() <= row.right(),
+            "{zoom}: {actions:?} {row:?}"
+        );
+        assert!(
+            name.size.width >= px(90. * zoom),
+            "{zoom}: {name:?} {row:?}"
+        );
+    }
+}
+
 #[gpui::test]
 fn regression_scaled_four_column_name(cx: &mut TestAppContext) {
-    use crate::components::{AppCard, AppCardVariant, FeaturedCardGrid};
+    use crate::components::{AppCard, AppCardVariant, CardGrid};
     use crate::theme::{FontScale, ThemePreference, UiScale};
     use crate::views::ViewRoute;
     use gpui::IntoElement;
+    use yezi_core::config::CardSize;
     let (mut window, store, shell) = main_window(cx, ViewType::Home);
     let apps: Vec<_> = (0..4)
         .map(|i| {
@@ -1354,7 +1480,7 @@ fn regression_scaled_four_column_name(cx: &mut TestAppContext) {
                         .into_any_element()
                 })
                 .collect();
-            FeaturedCardGrid::new("reg-featured-grid", cards).into_any_element()
+            CardGrid::new("reg-featured-grid", cards, CardSize::Compact).into_any_element()
         });
         s.view_shell().update(cx, |_, cx| cx.notify());
     });
@@ -1367,7 +1493,8 @@ fn regression_scaled_four_column_name(cx: &mut TestAppContext) {
             cx,
         )
     });
-    window.simulate_resize(size(px(1400.), px(860.)));
+    // 150% 缩放的默认窗口宽度，刚好放得下四张
+    window.simulate_resize(size(px(1650.), px(860.)));
     draw(&mut window);
     let first = window.debug_bounds("featured-acme/app0").unwrap();
     let last = window.debug_bounds("featured-acme/app3").unwrap();
@@ -1375,7 +1502,8 @@ fn regression_scaled_four_column_name(cx: &mut TestAppContext) {
     let name = window.debug_bounds("featured-name-acme/app0").unwrap();
     assert!(name.size.width >= px(64.), "{name:?} {first:?}");
     let watch = window.debug_bounds("watch-acme/app0").unwrap();
-    assert!(watch.top() >= name.bottom() && watch.right() <= first.right());
+    assert!(watch.top() >= name.bottom() || watch.left() >= name.right());
+    assert!(watch.right() <= first.right());
     window.simulate_click(watch.center(), gpui::Modifiers::none());
     draw(&mut window);
     assert!(!shell.read_with(&window, |s, cx| s.has_open_modal(cx)));

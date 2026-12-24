@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { layoutPlugin } from './vite.layout';
 import { brandIcon, vendorChunk } from './vite.shared';
 import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
@@ -20,6 +21,7 @@ process.env.VITE_DEMO ??= '1';
 // Vite 配置文档参考：https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react(), brandIcon],
+  css: { postcss: { plugins: [layoutPlugin] } },
 
   base: process.env.VITE_BASE || './',
 

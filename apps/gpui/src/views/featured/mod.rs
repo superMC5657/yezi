@@ -9,7 +9,7 @@ pub mod recent_strip;
 pub mod shelf_card;
 
 pub use feedback_menu::FeedbackMenu;
-pub use hero_banner::{HeroBanner, HERO_VISUAL_MIN_WIDTH};
+pub use hero_banner::HeroBanner;
 pub use interest_picker::InterestPicker;
 pub use reasons::{category_name, format_reason, format_reasons, seed_display_name, seed_phrase};
 pub use recent_strip::{RecentStrip, RECENT_SECTION_MAX};
@@ -17,9 +17,7 @@ pub use shelf_card::{ShelfCard, SHELF_CARD_MAX};
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
-use crate::components::{
-    skeleton_box, EmptyState, FeaturedCardGrid, FeaturedGridVariant, FilterEmptyState, StatusBanner,
-};
+use crate::components::{skeleton_box, CardGrid, EmptyState, FilterEmptyState, StatusBanner};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::selectors::annotate_is_cataloged;
 use crate::stores::{match_platform_set_with_loading, AppEvent, AppStore, ViewFocus, ViewType};
@@ -36,6 +34,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use yezi_core::config::CardSize;
 use yezi_core::db::FeedbackScope;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;

@@ -1,4 +1,5 @@
 //! 由 ViewShell 独占滚动。布局只报告内容高度，在 prepaint 得到实际裁剪区后才创建行。
+use crate::components::layout;
 use gpui::{
     div, point, px, relative, size, AnyElement, App, AvailableSpace, Bounds, Element, ElementId,
     FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement as _,
@@ -9,6 +10,14 @@ use std::{
     collections::BTreeMap,
     rc::Rc,
 };
+use yezi_core::config::CardSize;
+
+/// 卡片宽窄与界面缩放倍数，决定给定宽度下的列数。
+#[derive(Clone, Copy)]
+struct Grid {
+    size: CardSize,
+    scale: f32,
+}
 
 type TargetTop = (usize, Rc<Cell<Option<Pixels>>>);
 
@@ -17,7 +26,7 @@ type Builder = Box<dyn Fn(usize, usize, &mut Window, &mut App) -> AnyElement>;
 pub(crate) struct Viewport {
     id: ElementId,
     count: usize,
-    columns: Option<fn(f32) -> usize>,
+    grid: Option<Grid>,
     use_view_shell: bool,
     target: Option<TargetTop>,
     variable_height: bool,
@@ -75,8 +84,10 @@ impl Layout {
     }
 }
 
-fn columns(grid: Option<fn(f32) -> usize>, width: Pixels) -> usize {
-    grid.map_or(1, |grid| grid(f32::from(width)).max(1))
+fn columns(grid: Option<Grid>, width: Pixels) -> usize {
+    grid.map_or(1, |grid| {
+        layout().card_columns(grid.size, f32::from(width) / grid.scale)
+    })
 }
 
 impl Viewport {
@@ -90,7 +101,7 @@ impl Viewport {
             id: id.into(),
             count,
             pitch,
-            columns: None,
+            grid: None,
             use_view_shell: true,
             target: None,
             variable_height: false,
@@ -113,8 +124,9 @@ impl Viewport {
         self
     }
 
-    pub(crate) fn grid(mut self, columns: fn(f32) -> usize) -> Self {
-        self.columns = Some(columns);
+    /// 按页面卡片网格的规则排成多列；默认一行一项。
+    pub(crate) fn grid(mut self, size: CardSize, scale: f32) -> Self {
+        self.grid = Some(Grid { size, scale });
         self
     }
 
@@ -227,7 +239,7 @@ impl Element for Viewport {
             }
         }
         let prev = state.clone();
-        let (count, grid, pitch) = (self.count, self.columns, self.pitch);
+        let (count, grid, pitch) = (self.count, self.grid, self.pitch);
         let mut style = Style {
             flex_shrink: 0.,
             ..Default::default()
@@ -261,7 +273,7 @@ impl Element for Viewport {
     ) -> Vec<AnyElement> {
         let clip = window.content_mask().bounds;
         let width = bounds.size.width;
-        let cols = columns(self.columns, width);
+        let cols = columns(self.grid, width);
         let rows = self.count.div_ceil(cols);
         let mut layout = state.borrow_mut();
         let shell = if self.use_view_shell {

@@ -1,9 +1,9 @@
-//! 精选页顶部主推横幅（`HeroBanner`）：左侧图标与圆环，右侧文字与操作；内容区 `< 600px` 时隐藏左侧视觉区。
+//! 精选页顶部主推横幅（`HeroBanner`）：左侧图标与圆环，右侧文字与操作；横幅过窄时隐藏左侧视觉区（`[layout].hero_visual_min_width`）。
 
 use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::{
-    card_description, skeleton_box, status_icon, AppIcon, AppIconFrame, AppIconFrameSize,
+    card_description, layout, skeleton_box, status_icon, AppIcon, AppIconFrame, AppIconFrameSize,
     InstallActionKind, StarTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{t, Locale};
@@ -21,9 +21,6 @@ use gpui_component::{h_flex, v_flex, Icon};
 use std::rc::Rc;
 use yezi_core::db::FeedbackScope;
 use yezi_core::models::AppSummary;
-
-/// 隐藏视觉区的内容区宽度阈值（容器宽度低于该值时隐藏）。
-pub const HERO_VISUAL_MIN_WIDTH: f32 = 600.0;
 
 /// 横幅最小高度（px）；加载骨架取同值，避免首屏跳动。
 pub(crate) const HERO_MIN_HEIGHT: f32 = 208.0;
@@ -46,8 +43,9 @@ const HERO_SATELLITES: [(f32, f32, AppIconFrameSize); 5] = [
     (0.07, 0.50, AppIconFrameSize::Sm),
 ];
 
+/// 横幅宽 `width`（标准像素）时是否显示视觉区。
 pub(crate) fn should_show_hero_visual(width: f32) -> bool {
-    width >= HERO_VISUAL_MIN_WIDTH
+    width >= layout().hero_visual_min_width
 }
 
 #[cfg(test)]
@@ -127,7 +125,8 @@ impl HeroBanner {
 impl RenderOnce for HeroBanner {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let capability = crate::components::card_capability::available(&self.app.core.id, cx);
-        let initial_wide = should_show_hero_visual(f32::from(window.viewport_size().width));
+        let initial_wide =
+            should_show_hero_visual(YeziTheme::global(cx).standard(window.viewport_size().width));
         let show_visual_state =
             window.use_keyed_state("featured-hero-visual-visible", cx, |_, _| initial_wide);
         let show_visual = *show_visual_state.read(cx);
@@ -139,7 +138,8 @@ impl RenderOnce for HeroBanner {
         let st_for_probe = show_visual_state.clone();
         let width_probe = canvas(
             move |bounds, _, cx| {
-                let is_wide = should_show_hero_visual(f32::from(bounds.size.width));
+                let is_wide =
+                    should_show_hero_visual(YeziTheme::global(cx).standard(bounds.size.width));
                 if *st_for_probe.read(cx) != is_wide {
                     let st = st_for_probe.clone();
                     cx.defer(move |cx| {
@@ -598,7 +598,10 @@ mod tests {
     /// 视觉区最窄、横幅最矮时，陪衬图标仍完整显示，且不压住主图标。
     #[test]
     fn hero_satellites_fit_the_smallest_visual() {
-        let (w, h) = (HERO_VISUAL_MIN_WIDTH * HERO_VISUAL_RATIO, HERO_MIN_HEIGHT);
+        let (w, h) = (
+            layout().hero_visual_min_width * HERO_VISUAL_RATIO,
+            HERO_MIN_HEIGHT,
+        );
         let clearance = |center: f32, mid: f32, half: f32| (center - mid).abs() - half;
         for (left, top, frame) in HERO_SATELLITES {
             let (x, y, half) = (left * w, top * h, frame.frame_px() / 2.0);

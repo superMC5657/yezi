@@ -31,6 +31,7 @@
 ### 2. 前后端同源与运行期同步
 
 - 前端通过 `apps/tauri/src/config/projectConfig.ts` 直接解析 `../../../../config/yezi.toml?raw` 生成编译期配置快照 `PROJECT_CONFIG`（零依赖 `services/api/client.ts`，保证演示站 mock 图谱与测试隔离）。
+- `[layout]` 另由 `apps/tauri/vite.layout.ts` 在构建时写入样式，运行期无法替换，因此整段锁定；含义见[页面布局](../guides/layout.md)。
 - 后端提供只读命令 `get_runtime_config`，前端启动时拉取并经 `applyRuntimeConfigOverride` 同步运行期生效字段；各消费点通过运行期 getter 读取，确保在 `config/yezi.toml` 解锁并由外部文件覆写后前后端行为保持一致。
 
 ## 后果

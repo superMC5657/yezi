@@ -1,10 +1,12 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { layoutPlugin } from './vite.layout';
 import { brandIcon, vendorChunk } from './vite.shared';
 
 // Vite 配置文档参考：https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react(), brandIcon],
+  css: { postcss: { plugins: [layoutPlugin] } },
 
   // 专为 Tauri 开发定制的 Vite 选项，仅在 `tauri dev` 或 `tauri build` 时生效
   //

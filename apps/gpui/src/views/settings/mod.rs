@@ -17,7 +17,7 @@ pub mod storage;
 pub mod updates_rules;
 
 use crate::assets::YeziIcon;
-use crate::components::{bare_input, PageHeader};
+use crate::components::{bare_input, layout, PageHeader};
 use crate::i18n::{t, t_static, Locale};
 use crate::stores::{AppStore, ViewFocus, ViewType};
 use crate::theme::YeziTheme;
@@ -85,9 +85,6 @@ pub fn filter_settings_sections(query: &str, locale: Locale) -> VisibleSettingsS
         data_backup: matches_data_backup_search(query, locale),
     }
 }
-
-/// 内容列的最大宽度：标题与控件分列两端，过宽时视线难以对上同一行。
-const CONTENT_WIDTH: f32 = 720.0;
 
 pub struct SettingsView {
     app_store: Entity<AppStore>,
@@ -306,7 +303,8 @@ impl Render for SettingsView {
         v_flex()
             .id("settings-view")
             .w_full()
-            .max_w(theme.space(CONTENT_WIDTH))
+            // 标题与控件分列两端，过宽时视线难以对上同一行
+            .max_w(theme.space(layout().settings_max_width))
             .mx_auto()
             .child(PageHeader::new(t_static(locale, "nav.items.settings")).actions(search_box))
             .when(visible.any(), |this| {

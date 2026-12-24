@@ -3,7 +3,8 @@
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppCard, AppIconFrame, AppIconFrameSize, AppRowList, CountBadge, FilterEmptyState, PageHeader,
+    AppCard, AppIconFrame, AppIconFrameSize, AppRowList, CardGrid, CountBadge, FilterEmptyState,
+    PageHeader,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::selectors::count_platform_rows;
@@ -20,6 +21,7 @@ use gpui_component::{h_flex, v_flex, Icon};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
+use yezi_core::config::CardSize;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
 

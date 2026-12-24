@@ -3,9 +3,6 @@
  * 卡面只用中性色，页面的色彩全部来自应用图标。 */
 
 .category-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
   margin-block-end: 24px;
 }
 
@@ -103,11 +100,4 @@
 .category-card.is-empty .category-card-name,
 .category-card.is-empty .category-card-desc {
   color: var(--text-tertiary);
-}
-
-/* 内容区窄于 800px 时名称与图标挤在一起，改为单列（见 layout-content.css 的 content 容器） */
-@container content (max-width: 799px) {
-  .category-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }

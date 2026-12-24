@@ -1,5 +1,7 @@
 //! 主窗口启动尺寸：优先恢复上次关闭时的窗口大小；没有记录时按界面缩放与屏幕可用宽度确定宽度，
-//! 屏幕放得下时让精选 / 分类一打开就是一行 4 张。
+//! 屏幕放得下时让精选一打开就是一行 4 张卡片。
+
+use yezi_net::config::{get_project_config, CardSize};
 
 /// 主窗口标签。
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -16,8 +18,6 @@ pub const DEFAULT_HEIGHT: f64 = 860.0;
 /// 主窗口最小逻辑宽高。
 pub const MIN_WIDTH: f64 = 1120.0;
 pub const MIN_HEIGHT: f64 = 720.0;
-/// 卡片网格切到一行 4 张所需的内容区宽度（逻辑 px）。
-pub const FOUR_COLUMN_CONTENT_WIDTH: f64 = 800.0;
 /// 内容区以外占用的宽度（侧栏、内容区左右内边距、滚动条，逻辑 px），实测约 273，留出余量。
 pub const CHROME_WIDTH: f64 = 300.0;
 /// 窗口最多占屏幕可用宽度的比例。
@@ -36,7 +36,10 @@ pub fn ui_zoom_factor(ui_scale: Option<&str>) -> f64 {
 /// 启动窗口宽度（逻辑 px）：一行 4 张所需宽度超过默认宽度时放宽，但不超过屏幕可用宽度的 90%；
 /// 不需要放宽或屏幕放不下更宽的窗口时返回 `None`，保持默认宽度。
 pub fn startup_width(zoom: f64, work_area_width: f64) -> Option<f64> {
-    let needed = (FOUR_COLUMN_CONTENT_WIDTH + CHROME_WIDTH) * zoom;
+    let four_cards = get_project_config()
+        .layout
+        .width_for_columns(CardSize::Compact, 4);
+    let needed = (f64::from(four_cards) + CHROME_WIDTH) * zoom;
     if needed <= DEFAULT_WIDTH {
         return None;
     }

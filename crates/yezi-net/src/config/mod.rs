@@ -1,6 +1,7 @@
 //! 运行时统一配置中心：加载编译期嵌入的 `config/yezi.toml`，并在启动时按 `[compile_locks]`
 //! 与防呆校验策略合并外部 `yezi.toml` 覆写。
 
+mod layout;
 mod license_gate;
 mod override_guard;
 mod schema;
@@ -38,6 +39,7 @@ pub(crate) fn external_config_path(dir: &std::path::Path) -> std::path::PathBuf 
     }
 }
 
+pub use layout::{CardSize, LayoutConfig};
 pub use license_gate::{normalize_license_token, DEFAULT_LICENSE_ALLOWLIST};
 pub use schema::embedded_catalog_json;
 pub use schema::{

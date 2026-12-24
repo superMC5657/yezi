@@ -1,0 +1,121 @@
+//! 两端共用的页面布局，数值来自 `config/yezi.toml` 的 `[layout]`，规则见 `docs/guides/layout.md`。
+//! 单位是标准像素：界面缩放 100% 时的 1 个逻辑像素。界面宽度先除以缩放倍数，再交给这里判断。
+
+use serde::{Deserialize, Serialize};
+
+/// 网格卡片的宽窄，决定每张的最小宽度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardSize {
+    /// 竖排的紧凑卡片：精选
+    Compact,
+    /// 横排或内容较多的宽卡片：分类、广场
+    Wide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayoutConfig {
+    pub content_max_width: f32,
+    pub settings_max_width: f32,
+    pub gutter_percent: f32,
+    pub gutter_min: f32,
+    pub gutter_max: f32,
+    pub card_gap: f32,
+    pub compact_card_min_width: f32,
+    pub wide_card_min_width: f32,
+    pub hero_visual_min_width: f32,
+    pub list_row_compact_max_window: f32,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            content_max_width: 1600.0,
+            settings_max_width: 720.0,
+            gutter_percent: 3.0,
+            gutter_min: 16.0,
+            gutter_max: 56.0,
+            card_gap: 16.0,
+            compact_card_min_width: 188.0,
+            wide_card_min_width: 392.0,
+            hero_visual_min_width: 600.0,
+            list_row_compact_max_window: 900.0,
+        }
+    }
+}
+
+/// 界面宽度取整到整像素，换算后最多差半个，不能因此越过界线：刚好放得下的宽度会少排一列。
+const ROUNDING: f32 = 0.5;
+
+impl LayoutConfig {
+    /// 一行放下 `columns` 张卡片所需的宽度。
+    pub fn width_for_columns(&self, size: CardSize, columns: usize) -> f32 {
+        let card = match size {
+            CardSize::Compact => self.compact_card_min_width,
+            CardSize::Wide => self.wide_card_min_width,
+        };
+        card * columns as f32 + self.card_gap * columns.saturating_sub(1) as f32
+    }
+
+    /// 宽 `width` 的内容列一行放几张卡片：1、2 或 4，取放得下的最多张数。
+    pub fn card_columns(&self, size: CardSize, width: f32) -> usize {
+        [4, 2]
+            .into_iter()
+            .find(|&columns| width + ROUNDING >= self.width_for_columns(size, columns))
+            .unwrap_or(1)
+    }
+
+    /// 窗口宽 `window` 时，列表行是否让出简介和平台标签。
+    pub fn compact_list_row(&self, window: f32) -> bool {
+        window <= self.list_row_compact_max_window + ROUNDING
+    }
+
+    /// 窗口宽 `window` 时内容列一侧的边距。
+    pub fn gutter(&self, window: f32) -> f32 {
+        (window * self.gutter_percent / 100.0).clamp(self.gutter_min, self.gutter_max)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_hold_one_two_or_four_cards() {
+        let layout = LayoutConfig::default();
+        for (width, compact, wide) in [
+            (391.0, 1, 1),
+            (392.0, 2, 1),
+            (799.0, 2, 1),
+            (800.0, 4, 2),
+            (1600.0, 4, 2),
+            (1616.0, 4, 4),
+        ] {
+            assert_eq!(layout.card_columns(CardSize::Compact, width), compact);
+            assert_eq!(layout.card_columns(CardSize::Wide, width), wide);
+        }
+    }
+
+    #[test]
+    fn a_scaled_window_keeps_the_columns_of_its_standard_width() {
+        let layout = LayoutConfig::default();
+        for scale in [1.0_f32, 1.1, 1.25, 1.5] {
+            for (standard, columns) in [(391.0, 1), (392.0, 2), (799.0, 2), (800.0, 4)] {
+                let on_screen = (standard * scale).round();
+                assert_eq!(
+                    layout.card_columns(CardSize::Compact, on_screen / scale),
+                    columns,
+                    "{standard}px at {scale}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gutter_follows_the_window_within_its_limits() {
+        let layout = LayoutConfig::default();
+        assert_eq!(layout.gutter(400.0), 16.0);
+        assert_eq!(layout.gutter(1000.0), 30.0);
+        assert_eq!(layout.gutter(4000.0), 56.0);
+    }
+}

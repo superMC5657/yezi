@@ -190,7 +190,7 @@ export const RulesManagerModal: React.FC<RulesManagerModalProps> = ({
       onClose={onClose}
       ariaLabelledBy={titleId}
       panelStyle={{
-        height: 'min(640px, 86vh, calc(100% - 32px))',
+        height: 'min(640px, 86cqh, calc(100% - 32px))',
       }}
     >
       <ModalHeader

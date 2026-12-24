@@ -1,5 +1,6 @@
 //! 主内容区容器 [`ViewShell`] 与每视图滚动位置记忆。
 
+use crate::components::layout;
 use crate::stores::{AppStore, ViewType};
 use crate::theme::motion::{EnterExt as _, ENTER_VIEW};
 use crate::theme::YeziTheme;
@@ -14,22 +15,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// 内容区最大宽度（`min(100%, 1600px)`）。
-pub const CONTENT_MAX_WIDTH: f32 = 1600.0;
-
-/// 内容列左沿到内容区左边界的距离：边距取窗口宽的 3%（夹在 16–56px），
-/// 内容达到 [`CONTENT_MAX_WIDTH`] 后随居中一起变大。标题栏用它让搜索框与内容左对齐。
+/// 内容列左沿到内容区左边界的距离：边距随窗口宽度变化（`[layout].gutter_*`），
+/// 内容列达到最大宽度后随居中一起变大。标题栏用它让搜索框与内容左对齐。
 pub(crate) fn content_gutter(viewport: Pixels, column: Pixels, scale: f32) -> Pixels {
-    let centered = (column - px(CONTENT_MAX_WIDTH)) / 2.0;
+    let centered = (column - px(layout().content_max_width * scale)) / 2.0;
     content_padding_x(viewport, scale).max(centered)
 }
 
 fn content_padding_x(viewport: Pixels, scale: f32) -> Pixels {
-    if viewport <= px(768.0 * scale) {
-        px(16.0 * scale)
-    } else {
-        (viewport * 0.03).clamp(px(16.0 * scale), px(56.0 * scale))
-    }
+    px(layout().gutter(f32::from(viewport) / scale) * scale)
 }
 
 /// 距底部小于等于该像素值视为「接近底部」，触发 `AppEvent::ViewNearBottom`。
@@ -260,6 +254,15 @@ impl ViewShell {
         }
     }
 
+    /// 内容列当前的宽度；首帧还没有布局时为 `None`。
+    pub(crate) fn content_width(window: &Window, cx: &App) -> Option<Pixels> {
+        let shell = Self::try_global(cx)?;
+        let column = shell.read(cx).scroll_handle.bounds().size.width;
+        let scale = YeziTheme::global(cx).ui_scale.factor();
+        let gutter = content_gutter(window.viewport_size().width, column, scale);
+        (column > gutter * 2.0).then(|| column - gutter * 2.0)
+    }
+
     pub fn scroll_handle(&self) -> &ScrollHandle {
         &self.scroll_handle
     }
@@ -332,11 +335,8 @@ impl Render for ViewShell {
         let viewport_w = window.viewport_size().width;
         let scale = theme.ui_scale.factor();
         let pad_x = content_padding_x(viewport_w, scale);
-        let pad_y = theme.space(if viewport_w <= px(768.0 * scale) {
-            12.0
-        } else {
-            20.0
-        });
+        let pad_y = theme.space(20.0);
+        let max_width = theme.space(layout().content_max_width);
         let handle_for_restore = self.scroll_handle.clone();
         let pending_target = self.memory.pending_restore();
         let pending_anchor = Rc::clone(&self.pending_anchor);
@@ -376,7 +376,7 @@ impl Render for ViewShell {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(CONTENT_MAX_WIDTH))
+                            .max_w(max_width)
                             .mx_auto()
                             .min_w_0()
                             .when(pending_target.is_some() || has_pending_anchor, |this| {

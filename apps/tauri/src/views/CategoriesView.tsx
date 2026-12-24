@@ -220,7 +220,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
             />
           )}
 
-          <div className="category-grid">
+          <div className="card-grid card-grid-wide category-grid">
             {categoryStats.entries.map(({ cat, count, previewApps }) => (
               <button
                 key={cat.id}

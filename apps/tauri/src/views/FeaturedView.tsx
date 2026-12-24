@@ -327,7 +327,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
             />
           )}
           {sideHero.length > 0 && (
-            <div className="featured-card-grid featured-card-grid-pair" data-testid="featured-hero-side">
+            <div className="card-grid card-grid-compact featured-card-grid" data-testid="featured-hero-side">
               {sideHero.map((p) => shelfCard(toRow(p), formatReasons(t, p.reasons, appById), true))}
             </div>
           )}
@@ -351,7 +351,7 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
               )}
             </div>
             {head.subtitle && <p className="featured-shelf-subtitle">{head.subtitle}</p>}
-            <div className="featured-card-grid" data-testid="featured-shelf-cards">
+            <div className="card-grid card-grid-compact featured-card-grid" data-testid="featured-shelf-cards">
               {shelf.items.map((p) => shelfCard(toRow(p), formatReasons(t, p.reasons, appById)))}
             </div>
           </section>

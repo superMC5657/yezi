@@ -119,6 +119,11 @@ impl YeziTheme {
         gpui::px(base * self.ui_scale.factor())
     }
 
+    /// 把界面上的宽度换算成标准像素（缩放 100% 时的逻辑像素），再与布局数值比较。
+    pub fn standard(&self, width: gpui::Pixels) -> f32 {
+        f32::from(width) / self.ui_scale.factor()
+    }
+
     /// 文本控件为大字号预留行高，小字号仍保留原命中区。
     pub fn control(&self, base: f32) -> gpui::Pixels {
         self.space(base) * self.font_scale.factor().max(1.0)

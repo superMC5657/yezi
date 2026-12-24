@@ -135,7 +135,6 @@ describe('FeaturedView: shelf layout', () => {
     expect(explore.textContent).toContain('换个方向');
 
     const side = screen.getByTestId('featured-hero-side');
-    expect(side.classList.contains('featured-card-grid-pair')).toBe(true);
     expect(cardIds(side)).toEqual([2, 3].map((i) => `shelf-card-${APPS[i].id}`));
     expect(document.querySelectorAll('.app-card')).toHaveLength(0);
   });

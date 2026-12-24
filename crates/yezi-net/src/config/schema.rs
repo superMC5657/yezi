@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::layout::LayoutConfig;
 use super::license_gate::validate_embedded_license_gate;
 pub use yezi_model::{LicenseGateConfig, ReleaseChannel};
 
@@ -14,6 +15,7 @@ pub struct CompileLocksConfig {
 fn default_compile_locks() -> Vec<String> {
     vec![
         "app".to_string(),
+        "layout".to_string(),
         "license_gate".to_string(),
         "launchpad".to_string(),
         "trends".to_string(),
@@ -83,6 +85,8 @@ pub struct ProjectConfig {
     pub compile_locks: CompileLocksConfig,
     #[serde(default)]
     pub app: AppConfig,
+    #[serde(default)]
+    pub layout: LayoutConfig,
     #[serde(default)]
     pub runtime: RuntimeConfig,
     #[serde(default)]
@@ -531,6 +535,7 @@ impl Default for ProjectConfig {
             Self {
                 compile_locks: CompileLocksConfig::default(),
                 app: AppConfig::default(),
+                layout: LayoutConfig::default(),
                 runtime: RuntimeConfig::default(),
                 cache: CacheConfig::default(),
                 network: NetworkConfig::default(),

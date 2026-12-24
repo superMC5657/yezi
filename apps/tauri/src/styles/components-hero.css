@@ -24,6 +24,8 @@
 
 /* 视觉区：品牌色淡染从左缘淡出，圆环与图标以中心点定位（尺寸与坐标见 HeroBanner.tsx） */
 .hero-visual {
+  /* 内容列过窄时只保留文字与操作 */
+  display: none;
   position: relative;
   flex: 0 0 44%;
   align-self: stretch;
@@ -119,9 +121,8 @@
   margin-top: 4px;
 }
 
-/* 内容区过窄时只保留文字与操作 */
-@container content (max-width: 599px) {
+@container content (min-width: layout(hero-visual-min-width)) {
   .hero-visual {
-    display: none;
+    display: block;
   }
 }

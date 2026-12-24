@@ -895,13 +895,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn three_column_plaza_keeps_large_counts_and_actions_inside_each_card(cx: &mut TestAppContext) {
-        use crate::views::launchpad::{adaptive_card_grid, tests::make_entry};
+    fn plaza_grid_keeps_large_counts_and_actions_inside_each_card(cx: &mut TestAppContext) {
+        use crate::components::CardGrid;
+        use crate::views::launchpad::tests::make_entry;
         use gpui::size;
+        use yezi_core::config::CardSize;
 
         struct Grid(Entity<AppStore>, Rc<std::cell::Cell<usize>>);
         impl Render for Grid {
-            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let cards = (0..4)
                     .map(|i| {
                         let mut entry =
@@ -934,7 +936,7 @@ mod tests {
                         )
                     })
                     .collect();
-                adaptive_card_grid("test-plaza-grid", cards, window, cx)
+                CardGrid::new("test-plaza-grid", cards, CardSize::Wide)
             }
         }
 
@@ -949,20 +951,23 @@ mod tests {
             Root::new(grid, window, cx)
         });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-        vcx.simulate_resize(size(px(1000.), px(950.)));
         for scale in [
             crate::theme::UiScale::Scale100,
             crate::theme::UiScale::Scale150,
         ] {
             vcx.update(|w, cx| crate::theme::set_ui_scale(scale, Some(w), cx));
-            vcx.run_until_parked();
-            vcx.update(|w, cx| w.draw(cx).clear(cx));
+            // 刚好放得下两张：每张都是最窄的样子
+            vcx.simulate_resize(size(px(800. * scale.factor()), px(1300.)));
+            for _ in 0..2 {
+                vcx.run_until_parked();
+                vcx.update(|w, cx| w.draw(cx).clear(cx));
+            }
             let card = vcx.debug_bounds("lp-card-grid-org/tool0").unwrap();
+            let second = vcx.debug_bounds("lp-card-grid-org/tool1").unwrap();
             let third = vcx.debug_bounds("lp-card-grid-org/tool2").unwrap();
-            let fourth = vcx.debug_bounds("lp-card-grid-org/tool3").unwrap();
-            assert_eq!(third.top(), card.top());
-            assert!(third.left() > card.right());
-            assert!(fourth.top() > card.bottom());
+            assert_eq!(second.top(), card.top());
+            assert!(second.left() > card.right());
+            assert!(third.top() > card.bottom());
             for id in [
                 "lp-upvote-grid-org/tool0",
                 "lp-disc-grid-org/tool0",

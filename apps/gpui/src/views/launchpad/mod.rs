@@ -10,18 +10,19 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    canvas, div, prelude::*, px, Anchor, AnyElement, App, Context, ElementId, Entity, IntoElement,
-    Pixels, Render, SharedString, Subscription, Window,
+    canvas, div, prelude::*, px, Anchor, AnyElement, App, Context, Entity, IntoElement, Pixels,
+    Render, SharedString, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{Disableable as _, Icon};
+use yezi_core::config::CardSize;
 use yezi_core::launchpad::{LaunchpadEntry, LaunchpadFeedResponse};
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    CountBadge, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem, PageHeader,
-    SegmentedControl, SegmentedOption, StatusBanner,
+    layout, CardGrid, CountBadge, EmptyState, FilterEmptyState, FlyoutMenu, FlyoutMenuItem,
+    PageHeader, SegmentedControl, SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::LaunchpadDiscussionModal;
@@ -51,78 +52,6 @@ fn sort_label_key(mode: LaunchpadSortMode) -> &'static str {
     }
 }
 
-/// 广场卡片栅格单列最小宽度（按可用宽度自动填充列数）。
-pub const LAUNCHPAD_CARD_MIN_WIDTH: f32 = 320.0;
-const LAUNCHPAD_GRID_GAP: f32 = 16.0;
-
-/// 按容器宽度计算 `minmax(320px, 1fr)` 自适应列数（至少 1 列）。
-pub fn launchpad_grid_columns(width_px: f32) -> usize {
-    let cols =
-        ((width_px + LAUNCHPAD_GRID_GAP) / (LAUNCHPAD_CARD_MIN_WIDTH + LAUNCHPAD_GRID_GAP)).floor();
-    (cols.max(1.0)) as usize
-}
-
-/// 自适应列宽卡片栅格：每行 `cols` 个等宽槽位，末行以空槽补齐保持列宽一致。
-fn adaptive_card_grid(
-    id: &'static str,
-    items: Vec<AnyElement>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let initial = launchpad_grid_columns(f32::from(window.viewport_size().width));
-    let cols_state = window.use_keyed_state(ElementId::Name(id.into()), cx, |_, _| initial);
-    let cols = (*cols_state.read(cx)).max(1);
-    let probe = canvas(
-        move |bounds, _, cx| {
-            let next = launchpad_grid_columns(f32::from(bounds.size.width));
-            if *cols_state.read(cx) != next {
-                let st = cols_state.clone();
-                cx.defer(move |cx| {
-                    st.update(cx, |c, cx| {
-                        if *c != next {
-                            *c = next;
-                            cx.notify();
-                        }
-                    });
-                });
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .w_full()
-    .h(px(0.0));
-
-    let mut rows: Vec<AnyElement> = Vec::new();
-    let mut iter = items.into_iter().peekable();
-    while iter.peek().is_some() {
-        let mut row: Vec<AnyElement> = iter
-            .by_ref()
-            .take(cols)
-            .map(|el| div().flex_1().min_w_0().child(el).into_any_element())
-            .collect();
-        while row.len() < cols {
-            row.push(div().flex_1().min_w_0().into_any_element());
-        }
-        rows.push(
-            div()
-                .w_full()
-                .flex()
-                .items_stretch()
-                .gap(px(LAUNCHPAD_GRID_GAP))
-                .children(row)
-                .into_any_element(),
-        );
-    }
-    div()
-        .id(id)
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(LAUNCHPAD_GRID_GAP))
-        .child(probe)
-        .children(rows)
-        .into_any_element()
-}
 #[derive(Default)]
 struct FeedProjection {
     spotlight: Vec<LaunchpadEntry>,
@@ -724,7 +653,7 @@ fn with_focus_anchor(
 }
 
 impl Render for LaunchpadView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.app_store.read(cx).library.settings.language;
         let submit_menu = self.render_submit_menu("launchpad-submit-trigger", false, locale, cx);
         let empty_submit_menu = self.render_submit_menu("launchpad-empty-submit", true, locale, cx);
@@ -905,10 +834,12 @@ impl Render for LaunchpadView {
             let text_primary = palette.text_primary;
             let section_title_size = theme.typography.base;
             let row_pitch = theme.space(180.0);
+            let gap = theme.space(layout().card_gap);
+            let scale = theme.ui_scale.factor();
             let spotlight_count = spotlight_cards.len();
             let recent_count = recent_items.len();
             let spotlight_grid = (!spotlight_cards.is_empty()).then(|| {
-                adaptive_card_grid("launchpad-spotlight-grid", spotlight_cards, window, cx)
+                CardGrid::new("launchpad-spotlight-grid", spotlight_cards, CardSize::Wide)
             });
             let recent_grid = (recent_count != 0).then(|| {
                 let highlighted = self.highlighted_id.clone();
@@ -939,11 +870,7 @@ impl Render for LaunchpadView {
                             return div().into_any_element();
                         };
                         let view = view.read(cx);
-                        let mut row = div()
-                            .w_full()
-                            .flex()
-                            .items_stretch()
-                            .gap(px(LAUNCHPAD_GRID_GAP));
+                        let mut row = div().w_full().flex().items_stretch().gap(gap);
                         for i in start..start + columns {
                             let mut cell = div().flex_1().min_w_0();
                             if let Some(entry) = items.recent.get(i) {
@@ -971,13 +898,11 @@ impl Render for LaunchpadView {
                             }
                             row = row.child(cell);
                         }
-                        row.when(start + columns < recent_count, |row| {
-                            row.pb(px(LAUNCHPAD_GRID_GAP))
-                        })
-                        .into_any_element()
+                        row.when(start + columns < recent_count, |row| row.pb(gap))
+                            .into_any_element()
                     },
                 )
-                .grid(launchpad_grid_columns)
+                .grid(CardSize::Wide, scale)
                 .keyed(move |idx| normalize_id(&key_items.recent[idx].summary.core.id))
                 .revision(projection.revision)
                 .target_top(target)
@@ -1598,15 +1523,6 @@ pub(crate) mod tests {
             assert!(!v.state.feed.as_ref().unwrap().items[0].viewer_has_starred);
         });
     }
-    #[test]
-    fn launchpad_grid_columns_follow_minmax_320() {
-        assert_eq!(launchpad_grid_columns(200.0), 1);
-        assert_eq!(launchpad_grid_columns(655.0), 1);
-        assert_eq!(launchpad_grid_columns(656.0), 2);
-        assert_eq!(launchpad_grid_columns(1000.0), 3);
-        assert_eq!(launchpad_grid_columns(1600.0), 4);
-    }
-
     #[test]
     fn feed_state_keeps_pulse_node_id_and_drops_stale_gen() {
         use yezi_core::launchpad::LaunchpadPulseItem;

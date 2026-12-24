@@ -229,7 +229,7 @@ describe('PendingView 表单窄宽布局回归（只锁布局，不碰字段/校
     const css = readPendingCss();
     expect(css).toContain('.pending-layout > *');
     expect(css).toContain('min-width: 0');
-    expect(css).toContain('@media');
+    expect(css).toMatch(/@container app-window \(max-width: \d+px\)\s*\{\s*\.pending-layout\s*\{\s*grid-template-columns: minmax\(0, 1fr\);/);
     expect(css).toContain('overflow-x: hidden');
   });
 

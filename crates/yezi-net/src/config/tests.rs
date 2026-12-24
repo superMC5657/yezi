@@ -754,6 +754,7 @@ fn bundled_defaults_declare_every_section() {
     for section in [
         "compile_locks",
         "app",
+        "layout",
         "runtime",
         "cache",
         "network",
@@ -803,6 +804,27 @@ fn bundled_defaults_declare_every_section() {
             "enabled=true 时 license_gate.allowed 不能为空"
         );
     }
+}
+
+#[test]
+fn bundled_layout_is_complete_and_usable() {
+    // 样式打包时直接读这一段：漏写或写错键名会让两端用上不同的数值。
+    let doc: toml::Value = toml::from_str(EMBEDDED_CONFIG).expect("embedded config must parse");
+    let layout = ProjectConfig::default().layout;
+    let fields = serde_json::to_value(layout).unwrap();
+    let declared: std::collections::BTreeSet<_> =
+        doc["layout"].as_table().unwrap().keys().cloned().collect();
+    let expected: std::collections::BTreeSet<_> =
+        fields.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(declared, expected);
+    assert!(fields
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|value| value.as_f64().is_some_and(|n| n > 0.0)));
+    assert!(layout.gutter_min <= layout.gutter_max);
+    assert!(layout.compact_card_min_width <= layout.wide_card_min_width);
+    assert!(layout.width_for_columns(CardSize::Wide, 2) <= layout.content_max_width);
 }
 
 #[test]

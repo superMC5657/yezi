@@ -8,25 +8,24 @@
   background: var(--bg-canvas);
 }
 
-/* 主内容显示区域 - fluid 全宽：宽屏铺满可用宽度，超宽屏上限 1600px 居中 */
+/* 主内容显示区域：铺满可用宽度，超过最大宽度后居中。`layout(...)` 的数值来自 config/yezi.toml，规则见 docs/guides/layout.md */
 .content-area {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px clamp(16px, 3vw, 56px);
+  padding: 20px layout(gutter);
   position: relative;
   scrollbar-color: var(--border-color) transparent;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   background: var(--bg-canvas);
-  /* 卡片网格的尺寸容器：列数按内容区宽度（不随窗口或侧栏收起变化）切换。
-   * 精选：≥ 800px 一行 4 张，440–799px 一行 2 张，< 440px 单列；分类：≥ 800px 双栏，否则单列。 */
-  container: content / inline-size;
 }
 
+/* 内容列：卡片网格按它的宽度切换列数，而不是按窗口宽度 */
 .content-area > * {
-  max-width: min(100%, 1600px);
+  container: content / inline-size;
+  max-width: min(100%, layout(content-max-width));
   width: 100%;
   margin-left: auto;
   margin-right: auto;
@@ -41,7 +40,7 @@
 .installed-view,
 .settings-view {
   width: 100%;
-  max-width: min(100%, 1600px);
+  max-width: min(100%, layout(content-max-width));
   min-width: 0;
   margin-left: auto;
   margin-right: auto;
@@ -49,7 +48,7 @@
 
 /* 设置页收窄居中：标题与控件分列两端，过宽时视线难以对上同一行 */
 .settings-view {
-  max-width: min(100%, 720px);
+  max-width: min(100%, layout(settings-max-width));
 }
 
 .content-area::-webkit-scrollbar {
@@ -70,9 +69,35 @@
   background: var(--text-tertiary);
 }
 
-@media (max-width: 768px) {
-  .content-area {
-    padding: 12px 16px;
+/* 页面卡片网格：每行 1、2 或 4 张，取放得下的最多张数。页面只选卡片宽窄，不自行切列 */
+.card-grid {
+  --card-columns: 1;
+  display: grid;
+  grid-template-columns: repeat(var(--card-columns), minmax(0, 1fr));
+  gap: layout(card-gap);
+}
+
+@container content (min-width: layout(compact-2)) {
+  .card-grid-compact {
+    --card-columns: 2;
+  }
+}
+
+@container content (min-width: layout(compact-4)) {
+  .card-grid-compact {
+    --card-columns: 4;
+  }
+}
+
+@container content (min-width: layout(wide-2)) {
+  .card-grid-wide {
+    --card-columns: 2;
+  }
+}
+
+@container content (min-width: layout(wide-4)) {
+  .card-grid-wide {
+    --card-columns: 4;
   }
 }
 

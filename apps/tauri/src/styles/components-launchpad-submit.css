@@ -209,7 +209,7 @@
   background: var(--bg-acrylic-hover);
 }
 
-@media (max-width: 780px) {
+@container app-window (max-width: 780px) {
   .launchpad-submit-body {
     grid-template-columns: 1fr;
   }

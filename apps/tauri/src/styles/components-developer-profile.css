@@ -690,7 +690,7 @@
   border-bottom: none;
 }
 
-@media (max-width: 640px) {
+@container app-window (max-width: 640px) {
   .dev-profile-hero {
     flex-direction: column;
     gap: 12px;

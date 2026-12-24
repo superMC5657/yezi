@@ -401,8 +401,9 @@ pub(crate) fn observe_grid_entity<T: 'static>(entity: &Entity<T>, cx: &mut App) 
 
 #[gpui::test]
 fn probe21_resize_keyed_notifications(cx: &mut TestAppContext) {
-    use crate::components::app_card::FeaturedCardGrid;
+    use crate::components::CardGrid;
     use gpui::{div, AnyElement, Context, ParentElement as _, Render, Styled as _, Window};
+    use yezi_core::config::CardSize;
 
     struct GridHarness(f32, Rc<Cell<(usize, f32)>>);
     impl Render for GridHarness {
@@ -418,7 +419,8 @@ fn probe21_resize_keyed_notifications(cx: &mut TestAppContext) {
                 .collect();
             let measured = self.1.clone();
             div().w(px(self.0)).child(
-                FeaturedCardGrid::new("probe21-grid", cards)
+                CardGrid::new("probe21-grid", cards, CardSize::Compact)
+                    .fill_last_row()
                     .on_columns_measured(move |cols, width, _| measured.set((cols, width))),
             )
         }

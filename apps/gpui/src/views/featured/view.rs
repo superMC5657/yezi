@@ -283,8 +283,7 @@ impl Render for FeaturedView {
                     .into_any_element()
                 })
                 .collect();
-            FeaturedCardGrid::new("featured-hero-side-grid", cards)
-                .variant(FeaturedGridVariant::Pair)
+            CardGrid::new("featured-hero-side-grid", cards, CardSize::Compact).fill_last_row()
         });
 
         let shelf_elements: Vec<AnyElement> = visible_shelves
@@ -389,10 +388,14 @@ impl Render for FeaturedView {
                                     .child(sub),
                             )
                         })
-                        .child(FeaturedCardGrid::new(
-                            SharedString::from(format!("featured-shelf-grid-{s_idx}")),
-                            cards,
-                        ))
+                        .child(
+                            CardGrid::new(
+                                SharedString::from(format!("featured-shelf-grid-{s_idx}")),
+                                cards,
+                                CardSize::Compact,
+                            )
+                            .fill_last_row(),
+                        )
                         .into_any_element(),
                 )
             })

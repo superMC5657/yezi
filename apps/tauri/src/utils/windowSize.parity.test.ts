@@ -1,9 +1,8 @@
-/** 校验 Rust `window_size.rs` 的窗口尺寸常量与前端缩放预设、卡片网格断点、`tauri.conf.json` 主窗口尺寸保持一致。 */
+/** 校验 Rust `window_size.rs` 的窗口尺寸常量与前端缩放预设、`tauri.conf.json` 主窗口尺寸保持一致。 */
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TWO_COLUMN_MAX_WIDTH } from '../test-utils/cardGrid';
 import { readRustSource, rustNumberConst } from '../test-utils/rustSource';
 import { VALID_UI_SCALES, appZoomFactor } from './density';
 
@@ -30,11 +29,6 @@ describe('window_size.rs parity', () => {
     for (const [scale, factor] of arms) {
       expect(factor, `ui_scale ${scale}`).toBe(appZoomFactor(scale));
     }
-  });
-
-  it('FOUR_COLUMN_CONTENT_WIDTH is the content width where the card grid leaves the 2-column breakpoint', () => {
-    // CSS 里的断点本身由 `styles/gridBreakpoints.test.ts` 校验。
-    expect(rustF64Const('FOUR_COLUMN_CONTENT_WIDTH')).toBe(TWO_COLUMN_MAX_WIDTH + 1);
   });
 
   it('DEFAULT_WIDTH / MIN_WIDTH / MIN_HEIGHT equal the main window sizes in tauri.conf.json', () => {

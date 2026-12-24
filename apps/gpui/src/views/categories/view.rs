@@ -4,10 +4,6 @@ use super::*;
 use crate::components::app_card::CardFocus as _;
 use crate::i18n::t_static;
 
-/// 大厅卡片的最小宽度：内容区放得下两张就排双栏，放不下时换行成单列。
-/// 三张以上不会同行，因为每张的基准宽度是内容区的 45%。
-const HALL_CARD_MIN_WIDTH: f32 = 392.0;
-
 impl Render for CategoriesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
@@ -110,9 +106,7 @@ impl Render for CategoriesView {
                         .debug_selector(|| format!("category-card-{cat_id}"))
                         .group(card_group.clone())
                         .card_focus(palette.brand_primary, t(locale, meta.name_key))
-                        .flex_grow_1()
-                        .flex_basis(relative(0.45))
-                        .min_w(theme.space(HALL_CARD_MIN_WIDTH))
+                        .size_full()
                         .min_h(theme.space(96.0))
                         .px(theme.space(20.0))
                         .py(theme.space(16.0))
@@ -204,15 +198,11 @@ impl Render for CategoriesView {
                         ),
                     )
                 })
-                .child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .items_stretch()
-                        .gap(px(16.0))
-                        .mb(px(24.0))
-                        .children(cards),
-                )
+                .child(div().w_full().mb(px(24.0)).child(CardGrid::new(
+                    "categories-hall-grid",
+                    cards,
+                    CardSize::Wide,
+                )))
                 .into_any_element();
         }
 

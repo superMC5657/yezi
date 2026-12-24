@@ -3,6 +3,7 @@
 pub mod app_card;
 pub mod app_icon;
 pub(crate) mod card_capability;
+pub mod card_grid;
 pub(crate) mod controls;
 pub mod count_badge;
 pub mod empty_state;
@@ -17,13 +18,13 @@ pub mod selectable_text;
 pub mod status_tag;
 
 pub use app_card::{
-    card_description, featured_grid_columns, is_app_cataloged, is_install_action_disabled,
-    is_placeholder_description, localized_category_label, resolve_install_action,
-    resolve_move_in_state, AppCard, AppCardVariant, AppRowList, FeaturedCardGrid,
-    FeaturedGridVariant, InstallActionButton, InstallActionKind, InstallStatus, MoveInState,
-    APP_ROW_GAP_PX, APP_ROW_LIST_MAX_WIDTH, APP_ROW_PITCH_PX, FOUR_COLUMN_CONTENT_WIDTH,
-    TWO_COLUMN_MIN_WIDTH,
+    card_description, is_app_cataloged, is_install_action_disabled, is_placeholder_description,
+    localized_category_label, resolve_install_action, resolve_move_in_state, AppCard,
+    AppCardVariant, AppRowList, InstallActionButton, InstallActionKind, InstallStatus, MoveInState,
+    APP_ROW_GAP_PX, APP_ROW_PITCH_PX,
 };
+pub(crate) use card_grid::layout;
+pub use card_grid::CardGrid;
 
 pub use app_icon::{
     get_initials, resolve_active_local_path, AppIcon, AppIconFrame, AppIconFrameSize, CachedAvatar,

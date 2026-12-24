@@ -41,7 +41,7 @@
   align-items: center;
   gap: var(--list-row-header-gap);
   /* 固定宽度：图标 / 标题 / eye / bookmark 列纵向对齐（2×24+2×8+2×2=68）；
-     简介左沿顶齐眼位；收缩由中间简介消化，窄屏由 max-width 与断点兜底。 */
+     简介左沿顶齐眼位；收缩由中间简介消化，窄窗口见文末的精简规则。 */
   flex: 0 0 var(--list-row-header-width);
   min-width: 0;
   max-width: 60%;
@@ -360,21 +360,18 @@
   50% { opacity: 1; }
 }
 
-@media (max-width: 1024px) {
-  .app-card-header {
-    flex-basis: var(--list-row-header-width-md);
-    max-width: 60%;
-    min-width: 0;
-  }
-}
-
-@media (max-width: 720px) {
-  .app-desc {
+/* 行宽不够时先让出简介和平台标签，名称与按钮保持完整；广场卡片是竖排，不受影响。 */
+@container app-window (max-width: layout(list-row-compact-max-window)) {
+  .app-card:not(.launchpad-card) > .app-desc {
     display: none;
   }
-  .app-card-header {
+
+  .app-card:not(.launchpad-card) .app-tag-platforms {
+    display: none !important; /* 标签自带行内 display */
+  }
+
+  .app-card:not(.launchpad-card) > .app-card-header {
     flex: 1 1 auto;
     max-width: none;
-    min-width: 0;
   }
 }

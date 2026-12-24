@@ -5,6 +5,7 @@
 # 支持整段名（如 "launchpad"）、点分字段路径（如 "limits.icon_fetch.pool"）或 "*" 锁定全部。
 locked = [
   "app",
+  "layout",
   "license_gate",
   "launchpad",
   "trends",
@@ -16,6 +17,29 @@ locked = [
 # 应用唯一标识与发布通道（默认由 [compile_locks] 锁定，preview 通道使用独立数据目录并跳过协议注册）
 identifier = "com.yezi.app"
 channel = "stable"
+
+[layout]
+# 两端共用的页面布局，规则见 docs/guides/layout.md（默认由 [compile_locks] 锁定，改动后重新构建生效）。
+# 单位是标准像素，即界面缩放 100% 时的 1 像素。其他缩放由两端自动换算，这里只需写一套数值。
+# 内容列最大宽度，超出后居中
+content_max_width = 1600
+# 设置页内容列最大宽度
+settings_max_width = 720
+# 内容列两侧边距：窗口宽度的百分比，不小于 min，不大于 max
+gutter_percent = 3
+gutter_min = 16
+gutter_max = 56
+# 卡片之间的间距
+card_gap = 16
+# 卡片的最小宽度。每行只放 1、2 或 4 张，取放得下的最多张数
+# 紧凑卡片（精选）：188 × 4 + 16 × 3 = 800，内容列满 800 时一行 4 张
+compact_card_min_width = 188
+# 宽卡片（分类、广场）：392 × 2 + 16 = 800，内容列满 800 时一行 2 张
+wide_card_min_width = 392
+# 精选横幅满这个宽度时显示左侧的图标区
+hero_visual_min_width = 600
+# 窗口不超过这个宽度时，列表行让出简介和平台标签，名称与按钮保持完整
+list_row_compact_max_window = 900
 
 [runtime]
 # 运行错误策略：true 严格失败直接报错，false 本地降级保证可用

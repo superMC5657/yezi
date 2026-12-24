@@ -1,12 +1,12 @@
 /* layout-titlebar.css · 内容列顶部工具条 */
-/* 40px 工具条：与画布同色、无分隔线；搜索框左沿与下方内容列左沿对齐（同 .content-area 的边距与 1600px 上限） */
+/* 40px 工具条：与画布同色、无分隔线；搜索框左沿与下方内容列左沿对齐（边距与最大宽度同 .content-area） */
 .titlebar {
   -webkit-app-region: drag;
   app-region: drag;
   height: 40px;
   min-height: 40px;
   max-height: 40px;
-  padding: 0 12px 0 max(clamp(16px, 3vw, 56px), calc((100% - 1600px) / 2));
+  padding: 0 12px 0 max(layout(gutter), calc((100% - layout(content-max-width)) / 2));
   display: flex;
   align-items: center;
   justify-content: space-between;

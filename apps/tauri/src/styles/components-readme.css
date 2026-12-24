@@ -139,7 +139,7 @@
   cursor: not-allowed;
 }
 
-@media (max-width: 560px) {
+@container app-window (max-width: 560px) {
   .readme-lang-header {
     align-items: flex-start;
   }

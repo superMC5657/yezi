@@ -1,19 +1,19 @@
 //! 应用卡片（紧凑行式与精选卡片双变体）、主操作按钮 [`InstallActionButton`]、
-//! 虚拟化单列列表 [`AppRowList`] 与响应式精选卡片栅格 [`FeaturedCardGrid`]。
+//! 虚拟化单列列表 [`AppRowList`]。
 
 use crate::assets::YeziIcon;
 use crate::components::{
-    resolve_verified_badge_variant, skeleton_box, status_icon, AppIconFrame, AppIconFrameSize,
-    StarTag, StatusTag, VerifiedBadge, VerifiedBadgeSize,
+    layout, resolve_verified_badge_variant, skeleton_box, status_icon, AppIconFrame,
+    AppIconFrameSize, StarTag, StatusTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{get_app_description, t, t_args, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformId};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    canvas, div, prelude::FluentBuilder as _, px, relative, uniform_list, AnyElement, App,
-    ElementId, Entity, InteractiveElement as _, IntoElement, ListSizingBehavior,
-    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled as _, UniformListScrollHandle, Window,
+    div, prelude::FluentBuilder as _, px, relative, uniform_list, AnyElement, App, ElementId,
+    Entity, InteractiveElement as _, IntoElement, ListSizingBehavior, ParentElement as _,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    UniformListScrollHandle, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
@@ -22,12 +22,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use yezi_core::models::AppSummary;
 
-/// 精选与分类四列栅格的共享内容区最小宽度断点。
-pub const FOUR_COLUMN_CONTENT_WIDTH: f32 = 800.0;
-/// 精选与分类两列栅格的最小内容区宽度断点（`440..799px` -> 2 列，`< 440px` -> 1 列）。
-pub const TWO_COLUMN_MIN_WIDTH: f32 = 440.0;
-/// 主列表与视图内容区的最大宽度（`min(100%, 1600px)`）。
-pub const APP_ROW_LIST_MAX_WIDTH: f32 = 1600.0;
 /// 紧凑行列表行间距（4px）。
 pub const APP_ROW_GAP_PX: f32 = 2.0;
 /// 应用行的行高加行距（48 + 2px），供虚拟列表预估尚未测量的行。
@@ -1179,13 +1173,8 @@ impl RenderOnce for AppCard {
 
         let click_app_id = app_id.clone();
         let card_detail_cb = Rc::clone(&detail_handler);
-        let viewport_w = f32::from(window.viewport_size().width) / theme.ui_scale.factor();
-        let hide_desc_narrow = viewport_w <= 720.0;
-        let header_w = if viewport_w <= 1024.0 {
-            theme.space(172.0)
-        } else {
-            theme.space(232.0)
-        };
+        // 行宽不够时先让出简介和平台标签，名称与按钮保持完整
+        let compact_row = layout().compact_list_row(theme.standard(window.viewport_size().width));
 
         match self.variant {
             AppCardVariant::CompactRow => h_flex()
@@ -1214,9 +1203,9 @@ impl RenderOnce for AppCard {
                 })
                 .child(
                     h_flex()
-                        .when(hide_desc_narrow, |d| d.flex_1())
-                        .when(!hide_desc_narrow, |d| {
-                            d.w(header_w).flex_shrink_0().max_w(relative(0.6))
+                        .when(compact_row, |d| d.flex_1())
+                        .when(!compact_row, |d| {
+                            d.w(theme.space(232.0)).flex_shrink_0().max_w(relative(0.6))
                         })
                         .min_w_0()
                         .items_center()
@@ -1229,6 +1218,7 @@ impl RenderOnce for AppCard {
                                 .gap(px(1.0))
                                 .child(
                                     h_flex()
+                                        .debug_selector(|| format!("compact-name-{app_id}"))
                                         .items_center()
                                         .gap(px(4.0))
                                         .min_w_0()
@@ -1259,7 +1249,7 @@ impl RenderOnce for AppCard {
                         .child(watch_slot)
                         .child(fav_slot),
                 )
-                .when(!hide_desc_narrow, |this| {
+                .when(!compact_row, |this| {
                     this.child(
                         div()
                             .flex_1()
@@ -1272,6 +1262,7 @@ impl RenderOnce for AppCard {
                 })
                 .child(
                     h_flex()
+                        .debug_selector(|| format!("compact-actions-{app_id}"))
                         .flex_shrink_0()
                         .items_center()
                         .gap(px(6.0))
@@ -1286,7 +1277,7 @@ impl RenderOnce for AppCard {
                                 .when_some(trend_tag, |this, tag| this.child(tag))
                                 .when_some(released_tag, |this, tag| this.child(tag))
                                 .when_some(alt_tag, |this, tag| this.child(tag))
-                                .child(platform_badge)
+                                .when(!compact_row, |this| this.child(platform_badge))
                                 .when_some(forge_tag, |this, tag| this.child(tag)),
                         )
                         .when_some(move_in_btn, |this, btn| this.child(btn))
@@ -1415,7 +1406,6 @@ impl RenderOnce for AppCard {
 }
 
 type RowRenderFn = Rc<dyn Fn(usize, &mut Window, &mut App) -> AppCard>;
-type ColumnsMeasuredFn = Rc<dyn Fn(usize, f32, &mut App)>;
 
 /// 固定视口使用 uniform_list，随内容撑高的列表使用 ViewShell 的裁剪区。
 #[derive(IntoElement)]
@@ -1479,12 +1469,12 @@ impl AppRowList {
 }
 
 impl RenderOnce for AppRowList {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let count = self.item_count;
         let render_row = self.render_row;
 
         if self.sizing_behavior == ListSizingBehavior::Infer && self.scroll_handle.is_none() {
-            let theme = YeziTheme::global(_cx);
+            let theme = YeziTheme::global(cx);
             let pitch = theme.space(APP_ROW_PITCH_PX);
             let gap = theme.space(APP_ROW_GAP_PX);
             let list = crate::views::viewport::Viewport::new(
@@ -1507,6 +1497,7 @@ impl RenderOnce for AppRowList {
             .into_any_element();
         }
 
+        let max_width = YeziTheme::global(cx).space(layout().content_max_width);
         let mut list = uniform_list(self.id, count, move |range, window, cx| {
             let mut rows = Vec::with_capacity(range.len());
             for ix in range {
@@ -1523,7 +1514,7 @@ impl RenderOnce for AppRowList {
             rows
         })
         .w_full()
-        .max_w(px(APP_ROW_LIST_MAX_WIDTH))
+        .max_w(max_width)
         .mx_auto()
         .h_full()
         .with_sizing_behavior(self.sizing_behavior);
@@ -1533,152 +1524,6 @@ impl RenderOnce for AppRowList {
         }
 
         list.into_any_element()
-    }
-}
-
-/// 精选卡片栅格变体：`Standard`（`>=800`: 4 列, `440..799`: 2 列, `<440`: 1 列）或 `Pair`（`>=440`: 2 列, `<440`: 1 列）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FeaturedGridVariant {
-    #[default]
-    Standard,
-    Pair,
-}
-
-/// 按内容区容器宽度计算精选卡片栅格列数。
-pub fn featured_grid_columns(content_width_px: f32, variant: FeaturedGridVariant) -> usize {
-    if content_width_px < TWO_COLUMN_MIN_WIDTH {
-        1
-    } else if variant == FeaturedGridVariant::Pair || content_width_px < FOUR_COLUMN_CONTENT_WIDTH {
-        2
-    } else {
-        4
-    }
-}
-
-/// 响应式精选卡片栅格（4 / 2 / 1 列与 Pair 2 / 1 列，按内容区容器宽度自动切列）。
-#[derive(IntoElement)]
-pub struct FeaturedCardGrid {
-    id: ElementId,
-    items: Vec<AnyElement>,
-    variant: FeaturedGridVariant,
-    gap: Pixels,
-    width_override: Option<f32>,
-    on_columns_measured: Option<ColumnsMeasuredFn>,
-}
-
-impl FeaturedCardGrid {
-    pub fn new(id: impl Into<ElementId>, items: Vec<AnyElement>) -> Self {
-        Self {
-            id: id.into(),
-            items,
-            variant: FeaturedGridVariant::Standard,
-            gap: px(16.0),
-            width_override: None,
-            on_columns_measured: None,
-        }
-    }
-
-    pub fn variant(mut self, variant: FeaturedGridVariant) -> Self {
-        self.variant = variant;
-        self
-    }
-
-    pub fn gap(mut self, gap: Pixels) -> Self {
-        self.gap = gap;
-        self
-    }
-
-    /// 显式指定容器宽度（px），跳过自适应测量直接按该宽度切列。
-    pub fn width_override(mut self, width_px: f32) -> Self {
-        self.width_override = Some(width_px);
-        self
-    }
-
-    /// 容器宽度测量回调：每帧测量后报告实际 `(columns, measured_width_px)`。
-    pub fn on_columns_measured(mut self, handler: impl Fn(usize, f32, &mut App) + 'static) -> Self {
-        self.on_columns_measured = Some(Rc::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for FeaturedCardGrid {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let variant = self.variant;
-        let initial_width = self
-            .width_override
-            .unwrap_or_else(|| f32::from(window.viewport_size().width));
-        let initial_cols = featured_grid_columns(initial_width, variant);
-
-        let measure_state = window.use_keyed_state(self.id.clone(), cx, |_, _| initial_cols);
-
-        #[cfg(test)]
-        crate::render_regressions::observe_grid_entity(&measure_state, cx);
-
-        let cols = if let Some(override_w) = self.width_override {
-            featured_grid_columns(override_w, variant)
-        } else {
-            *measure_state.read(cx)
-        };
-
-        let on_measured = self.on_columns_measured;
-        let state_for_canvas = measure_state.clone();
-        let override_w = self.width_override;
-        let probe = canvas(
-            move |bounds, _window, cx| {
-                let width_px = override_w.unwrap_or_else(|| f32::from(bounds.size.width));
-                let next_cols = featured_grid_columns(width_px, variant);
-                if let Some(cb) = &on_measured {
-                    cb(next_cols, width_px, cx);
-                }
-                if *state_for_canvas.read(cx) != next_cols {
-                    let st = state_for_canvas.clone();
-                    cx.defer(move |cx| {
-                        st.update(cx, |s, cx| {
-                            if *s != next_cols {
-                                *s = next_cols;
-                                cx.notify();
-                            }
-                        });
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        // 脱离文档流，否则会占掉首行之前的一个行距
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .h(px(0.0));
-
-        let mut rows: Vec<Vec<AnyElement>> = Vec::new();
-        let mut current_row: Vec<AnyElement> = Vec::with_capacity(cols);
-        for item in self.items {
-            current_row.push(item);
-            if current_row.len() == cols {
-                rows.push(current_row);
-                current_row = Vec::with_capacity(cols);
-            }
-        }
-        if !current_row.is_empty() {
-            rows.push(current_row);
-        }
-
-        let gap = self.gap;
-        v_flex()
-            .id(self.id)
-            .relative()
-            .w_full()
-            .max_w(px(APP_ROW_LIST_MAX_WIDTH))
-            .mx_auto()
-            .gap(gap)
-            .child(probe)
-            .children(rows.into_iter().map(|row| {
-                h_flex().w_full().items_stretch().gap(gap).children(
-                    row.into_iter()
-                        .map(|el| div().flex_1().min_w_0().child(el).into_any_element()),
-                )
-            }))
     }
 }
 
@@ -1703,8 +1548,6 @@ mod tests {
     use gpui_component::Root;
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
     use yezi_core::models::AppCore;
 
     fn sample_app(id: &str, owner: &str, name: &str, platforms: Vec<&str>) -> AppSummary {
@@ -1778,34 +1621,6 @@ mod tests {
     }
 
     #[test]
-    fn featured_grid_breakpoints_match_baseline_css() {
-        assert_eq!(
-            featured_grid_columns(1200.0, FeaturedGridVariant::Standard),
-            4
-        );
-        assert_eq!(
-            featured_grid_columns(800.0, FeaturedGridVariant::Standard),
-            4
-        );
-        assert_eq!(
-            featured_grid_columns(799.0, FeaturedGridVariant::Standard),
-            2
-        );
-        assert_eq!(
-            featured_grid_columns(440.0, FeaturedGridVariant::Standard),
-            2
-        );
-        assert_eq!(
-            featured_grid_columns(439.0, FeaturedGridVariant::Standard),
-            1
-        );
-
-        assert_eq!(featured_grid_columns(1200.0, FeaturedGridVariant::Pair), 2);
-        assert_eq!(featured_grid_columns(440.0, FeaturedGridVariant::Pair), 2);
-        assert_eq!(featured_grid_columns(439.0, FeaturedGridVariant::Pair), 1);
-    }
-
-    #[test]
     fn card_description_and_category_label_skip_placeholders() {
         let mut app = sample_app("acme/tool", "acme", "Tool", vec!["windows"]);
         assert_eq!(
@@ -1829,105 +1644,6 @@ mod tests {
             localized_category_label("dev", "Dev", Locale::EnUs),
             "Development"
         );
-    }
-
-    #[gpui::test]
-    fn featured_card_grid_measures_1200_800_799_440_439_widths_in_headless_window(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            theme::init(cx);
-        });
-
-        let measured_cols = Arc::new(AtomicUsize::new(0));
-        let measured_w = Rc::new(RefCell::new(0.0f32));
-
-        struct GridHarness {
-            width: f32,
-            measured_cols: Arc<AtomicUsize>,
-            measured_w: Rc<RefCell<f32>>,
-        }
-
-        impl gpui::Render for GridHarness {
-            fn render(
-                &mut self,
-                _window: &mut Window,
-                _cx: &mut Context<Self>,
-            ) -> impl IntoElement {
-                let cols_out = Arc::clone(&self.measured_cols);
-                let w_out = Rc::clone(&self.measured_w);
-                let cards: Vec<AnyElement> = (0..5)
-                    .map(|i| {
-                        AppCard::new(
-                            SharedString::from(format!("fc-{i}")),
-                            sample_app(
-                                &format!("acme/app-{i}"),
-                                "acme",
-                                &format!("App {i}"),
-                                vec!["windows"],
-                            ),
-                        )
-                        .variant(AppCardVariant::FeaturedCard)
-                        .into_any_element()
-                    })
-                    .collect();
-
-                div().w(px(self.width)).h(px(700.0)).child(
-                    FeaturedCardGrid::new("test-featured-grid", cards).on_columns_measured(
-                        move |cols, w, _| {
-                            cols_out.store(cols, Ordering::SeqCst);
-                            *w_out.borrow_mut() = w;
-                        },
-                    ),
-                )
-            }
-        }
-
-        let cols_ref = Arc::clone(&measured_cols);
-        let w_ref = Rc::clone(&measured_w);
-        let (harness, handle) =
-            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
-                let v = cx.new(|_| GridHarness {
-                    width: 1200.0,
-                    measured_cols: Arc::clone(&cols_ref),
-                    measured_w: Rc::clone(&w_ref),
-                });
-
-                (v.clone(), Root::new(v, window, cx))
-            });
-
-        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-        for (width, expected_cols) in [
-            (1200.0f32, 4usize),
-            (800.0, 4),
-            (799.0, 2),
-            (440.0, 2),
-            (439.0, 1),
-        ] {
-            harness.update(&mut vcx, |h, cx| {
-                h.width = width;
-                cx.notify();
-            });
-            vcx.simulate_resize(gpui::size(px(width.max(440.0) + 40.0), px(800.0)));
-            vcx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-            cx.run_until_parked();
-            vcx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-
-            assert_eq!(
-                measured_cols.load(Ordering::SeqCst),
-                expected_cols,
-                "width {width}px must produce {expected_cols} columns"
-            );
-            assert!((*measured_w.borrow() - width).abs() < 1.0);
-        }
     }
 
     #[gpui::test]
@@ -2079,7 +1795,7 @@ mod tests {
 
         struct CardClickHarness {
             store: Entity<AppStore>,
-            card_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            card_bounds: Rc<RefCell<Option<Bounds<gpui::Pixels>>>>,
         }
 
         impl gpui::Render for CardClickHarness {

@@ -114,7 +114,7 @@ function renderView(overrides: Partial<React.ComponentProps<typeof LaunchpadView
 }
 
 function recentOrder(): string[] {
-  const grid = document.querySelector('.launchpad-grid')!;
+  const grid = screen.getByTestId('launchpad-recent-grid');
   return Array.from(grid.querySelectorAll('[data-launchpad-id]')).map((el) => el.getAttribute('data-launchpad-id')!);
 }
 

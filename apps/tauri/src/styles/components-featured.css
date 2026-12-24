@@ -78,40 +78,18 @@
   color: var(--text-tertiary);
 }
 
-/* 推荐卡片网格：宽 4 列、中 2 列、窄 1 列（断点见 layout-content.css 的 content 容器，与分类页一致），
- * 只取 4 的约数，满 4 项的货架总能排满整行。
+/* 推荐卡片网格，列数由 .card-grid-compact 给出。
  * 用 flex 而非 grid：项数被「不感兴趣」减少后，末行剩余卡片放大补齐行宽，页面始终铺满。 */
 .featured-card-grid {
-  --featured-cols: 4;
-  --featured-gap: 16px;
   display: flex;
   flex-wrap: wrap;
-  gap: var(--featured-gap);
   margin-bottom: 24px;
   min-width: 0;
 }
 
-/* 顶部副推荐两张并排 */
-.featured-card-grid-pair {
-  --featured-cols: 2;
-}
-
 /* 基准宽度减 1px，避免亚像素取整把每行最后一张挤到下一行 */
 .featured-card-grid > * {
-  flex: 1 1 calc((100% - (var(--featured-cols) - 1) * var(--featured-gap)) / var(--featured-cols) - 1px);
-}
-
-@container content (max-width: 799px) {
-  .featured-card-grid {
-    --featured-cols: 2;
-  }
-}
-
-@container content (max-width: 439px) {
-  .featured-card-grid,
-  .featured-card-grid-pair {
-    --featured-cols: 1;
-  }
+  flex: 1 1 calc((100% - (var(--card-columns) - 1) * layout(card-gap)) / var(--card-columns) - 1px);
 }
 
 .featured-shelf-card {

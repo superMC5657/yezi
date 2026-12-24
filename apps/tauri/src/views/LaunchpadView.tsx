@@ -345,7 +345,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
                 <span>{t('launchpad.spotlight_title')}</span>
                 <CountBadge value={visibleSpotlight.length} />
               </h3>
-              <div className="launchpad-spotlight-grid">
+              <div className="card-grid card-grid-wide">
                 {visibleSpotlight.map((e) => renderCard(e, 'spotlight'))}
               </div>
             </section>
@@ -364,7 +364,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
                 ariaLabel={t('launchpad.sort_aria')}
               />
             </div>
-            <div className="app-grid launchpad-grid">
+            <div className="card-grid card-grid-wide" data-testid="launchpad-recent-grid">
               {visibleRecent.map((e) => renderCard(e, 'recent'))}
             </div>
           </section>
