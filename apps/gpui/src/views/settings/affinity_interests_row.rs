@@ -1,12 +1,12 @@
 //! 设置页「用户画像」中的感兴趣方向状态与行内多选编辑器组件（`AffinityInterestsRow`）。
 
 use crate::assets::YeziIcon;
+use crate::components::settings_row::{settings_actions, SettingsRow};
 use crate::components::{
     normalize_interest_seeds, ordered_categories, toggle_category, ActionButton, InterestChips,
 };
 use crate::i18n::{t, Locale};
 use crate::theme::YeziTheme;
-use crate::views::settings::rows::{settings_actions, SettingsRow};
 use gpui::{
     div, prelude::FluentBuilder as _, px, App, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,

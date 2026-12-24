@@ -90,6 +90,14 @@ pub async fn move_in_to_draft(rt: Rt<'_>, app: AppSummary) -> AppResult<CustomAp
 }
 
 #[tauri::command]
+pub async fn draft_from_repo(
+    rt: Rt<'_>,
+    repo: String,
+) -> AppResult<services::catalog_draft::RepoDraft> {
+    rt.custom().draft_from_repo(&repo).await
+}
+
+#[tauri::command]
 pub async fn save_custom_app(
     rt: Rt<'_>,
     item: CatalogItem,

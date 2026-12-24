@@ -162,6 +162,13 @@ export function parseCanonicalCoord(input: unknown): ParsedCanonicalCoord | null
   return null;
 }
 
+/** 识别用户填写的 GitHub 仓库（后端 `parse_github_repo` 对应）：可带 `@`，网址可省略协议。 */
+export function parseGithubRepo(input: string): ParsedCanonicalCoord | null {
+  const text = input.trim().replace(/^@+/, '').replace(/^(https?:\/\/)?www\./i, '$1');
+  const coord = parseCanonicalCoord(text) ?? parseCanonicalCoord(`https://${text}`);
+  return coord?.forge === 'github' && coord.forge_host === FORGE_DEFAULT_HOSTS.github ? coord : null;
+}
+
 /** 三条解析分支（后端 `RepositoryUrlParser::parse` 一一对应），不可解析返回 null。 */
 function parseCanonical(input: string): string | null {
   return parseCanonicalCoord(input)?.id ?? null;

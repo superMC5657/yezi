@@ -12,7 +12,6 @@ pub mod client_update_row;
 pub mod data_backup;
 pub mod network_account;
 pub mod oauth_account_card;
-mod rows;
 pub mod storage;
 pub mod updates_rules;
 

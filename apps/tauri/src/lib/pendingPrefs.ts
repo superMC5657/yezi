@@ -5,7 +5,7 @@ export const PENDING_SECTION_PREFS_STORAGE_KEY = 'yezi:pending.sectionPrefs';
 export const PENDING_SECTION_PREFS_STORAGE_KEY_LEGACY = 'yezi:pending_section_prefs';
 
 type PendingSectionPrefs = { supplemental: boolean; runtime: boolean };
-const DEFAULTS = { supplemental: true, runtime: false };
+const DEFAULTS = { supplemental: false, runtime: false };
 
 function parse(raw: string | null): PendingSectionPrefs | null {
   if (raw === null) return null;

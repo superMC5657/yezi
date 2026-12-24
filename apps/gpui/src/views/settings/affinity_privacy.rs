@@ -4,6 +4,10 @@
 use super::affinity_interests_row::{AffinityInterestsRow, AffinityInterestsState};
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
+use crate::components::settings_row::{
+    settings_actions, settings_note, settings_notice, settings_section, settings_switch,
+    SettingsRow,
+};
 use crate::components::{
     localized_category_label, normalize_interest_seeds, ordered_categories, ActionButton,
     CountBadge, FeedbackState, InlineConfirmState,
@@ -11,10 +15,6 @@ use crate::components::{
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
-use crate::views::settings::rows::{
-    settings_actions, settings_note, settings_notice, settings_section, settings_switch,
-    SettingsRow,
-};
 use gpui::{
     prelude::FluentBuilder as _, px, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,

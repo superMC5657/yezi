@@ -20,7 +20,7 @@ pub(crate) use view_dependencies::Resource;
 mod tests;
 
 pub use app_event::{AppEvent, ToastSpec};
-pub use app_store::{AppCardState, AppStore};
+pub use app_store::{AppCardState, AppStore, EntryChange, EntryWrite};
 pub use catalog_store::{CatalogStore, RecentViewsMask};
 pub use download_store::{
     DownloadStore, DownloadTaskItem, DownloadTaskMeta, DownloadTaskMode, DownloadTaskStatus,
@@ -33,8 +33,8 @@ pub use icon_store::{
 };
 pub use library_store::{AppSettings, LibraryStore, UpdateFrequency, WatchNotifyFrequency};
 pub use navigation::{
-    resolve_view_target, InstallConfirmKind, InstallConfirmRequest, NavigationStore, OpenModal,
-    ViewFocus, ViewTarget, ViewType, VIEW_TYPES,
+    resolve_view_target, DraftEditorIntro, DraftEditorTarget, InstallConfirmKind,
+    InstallConfirmRequest, NavigationStore, OpenModal, ViewFocus, ViewTarget, ViewType, VIEW_TYPES,
 };
 pub use platform_filter::{
     format_platform_labels, is_platform_loading, is_summary_platform_loading, match_platform_set,

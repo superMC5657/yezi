@@ -5,11 +5,11 @@
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
+use crate::components::settings_row::SettingsRow;
 use crate::components::{ActionButton, FeedbackState, InlineNotice};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, ViewType};
 use crate::theme::{NoticeTone, YeziTheme};
-use crate::views::settings::rows::SettingsRow;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, AsyncApp, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render,

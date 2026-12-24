@@ -38,6 +38,7 @@
 .categories-view,
 .favorites-view,
 .installed-view,
+.pending-view,
 .settings-view {
   width: 100%;
   max-width: min(100%, layout(content-max-width));

@@ -18,6 +18,7 @@
 2. **CRUD commands**（`commands/catalog_custom.rs`）：
    - `list_custom_apps`（默认仅返回未归档条目）；
    - `save_custom_app`（暂存档 `DraftLenient`：仅校验 `id==canonical` 且与 `owner/repo` 对齐，`license`/`homepage` 可空，`name`/`description`/`category` 允许不完整；`is_verified` 强制 false；暂存/提交二分法以 ADR-0018 为准）；
+   - `draft_from_repo(repo)`（按 GitHub 仓库地址取得资料并存为草稿；地址无效、已有同仓库条目、目录里已有时分别返回对应状态，取不到仓库信息时报错）；
    - `delete_custom_app`（二次确认由前端负责，后端直接删除）；
    - `mark_submitted(pr_url)`（`status=submitted` + 落链接，已归档拒绝；提交档 `SubmitStrict`：必填 + `homepage` http(s) + OSI 门禁，见 ADR-0018）；
    - `collect_local_app`（收录档 `CollectStrict` 置 `status=collected`，`is_verified` 恒 false，可搜可装；草稿链路与视图共用的唯一收录命令面）；

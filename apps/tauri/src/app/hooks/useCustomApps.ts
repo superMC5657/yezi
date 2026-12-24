@@ -109,19 +109,30 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     [reloadCustomApps],
   );
 
-  const writeDraftAndReload = useCallback(async (write: () => Promise<DraftEntryWire>) => {
-    const entry = entryFromWire(await write());
+  const commitEntry = useCallback(async (wire: DraftEntryWire) => {
+    const entry = entryFromWire(wire);
     setCustomApps((entries) => [entry, ...(entries ?? []).filter((e) => e.id !== entry.id)]);
     const refreshFailure = await reloadCustomApps();
     window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
     return { entry, refreshFailure };
   }, [reloadCustomApps]);
+  const writeDraftAndReload = useCallback(
+    async (write: () => Promise<DraftEntryWire>) => commitEntry(await write()),
+    [commitEntry],
+  );
 
   const handleSaveCustomApp = useCallback(
     (draft: DraftItem, sourceId: string | null) =>
       writeDraftAndReload(() => tauriApi.saveCustomApp(itemToWire(draft), sourceId === draft.id ? 'edit' : 'create')),
     [writeDraftAndReload],
   );
+  /** 按仓库地址新建草稿：成功时与其他写入一样带回条目与重拉结果，其余情况原样返回。 */
+  const handleDraftFromRepo = useCallback(async (repo: string) => {
+    const result = await tauriApi.draftFromRepo(repo);
+    return result.status === 'created'
+      ? { status: result.status, ...(await commitEntry(result.entry)) }
+      : result;
+  }, [commitEntry]);
   const handleDeleteCustomApp = useCallback(
     (id: string) => mutateAndReload(() => tauriApi.deleteCustomApp(id)),
     [mutateAndReload],
@@ -187,6 +198,7 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     customIds,
     localLibrarySummaries,
     handleSaveCustomApp,
+    handleDraftFromRepo,
     handleDeleteCustomApp,
     handleMarkCustomSubmitted,
     handleCollectLocalApp,
@@ -197,7 +209,7 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     getPrPayload,
   }), [
     customApps, customAppEntries, customIds, localLibrarySummaries, handleSaveCustomApp,
-    handleDeleteCustomApp, handleMarkCustomSubmitted, handleCollectLocalApp, handleWithdrawSubmitted,
+    handleDraftFromRepo, handleDeleteCustomApp, handleMarkCustomSubmitted, handleCollectLocalApp, handleWithdrawSubmitted,
     handleRevertCollectedApp, loadLicenseGate, getPrUrl, getPrPayload,
   ]);
 }

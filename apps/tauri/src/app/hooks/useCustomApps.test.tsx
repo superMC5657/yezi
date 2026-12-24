@@ -6,6 +6,7 @@ import type { DraftEntryWire } from '../../services/custom';
 const mocks = vi.hoisted(() => ({
   listCustomApps: vi.fn(async (): Promise<unknown[]> => []),
   saveCustomApp: vi.fn(async () => {}),
+  draftFromRepo: vi.fn(),
   deleteCustomApp: vi.fn(async () => {}),
   markCustomSubmitted: vi.fn(async (): Promise<DraftEntryWire> => ({
     id: 'acme/atlas', status: 'submitted', created_at: 0, updated_at: 0, archived: false,
@@ -27,6 +28,7 @@ vi.mock('../../services/api', async () => {
   const table: Record<string, unknown> = {
     listCustomApps: mocks.listCustomApps,
     saveCustomApp: mocks.saveCustomApp,
+    draftFromRepo: mocks.draftFromRepo,
     deleteCustomApp: mocks.deleteCustomApp,
     markCustomSubmitted: mocks.markCustomSubmitted,
     collectLocalApp: mocks.collectLocalApp,
@@ -148,6 +150,31 @@ describe('useCustomApps：落盘后目录同步广播', () => {
     expect(synced).toHaveBeenCalledTimes(1);
     // 广播时重拉已完成：订阅方据此刷新的目录与 customApps 同代。
     expect(reloadsAtSync).toBe(2);
+  });
+
+  it('按仓库地址建好的草稿立即进入列表，其余结果原样返回且不重拉', async () => {
+    const { rendered } = renderCustomApps();
+    await waitFor(() => expect(mocks.listCustomApps).toHaveBeenCalledTimes(1));
+    mocks.draftFromRepo.mockResolvedValueOnce({ status: 'cataloged', id: 'acme/atlas' });
+    await expect(rendered.result.current.handleDraftFromRepo('acme/atlas'))
+      .resolves.toEqual({ status: 'cataloged', id: 'acme/atlas' });
+    expect(mocks.listCustomApps).toHaveBeenCalledTimes(1);
+
+    const offline = new Error('offline');
+    mocks.listCustomApps.mockRejectedValueOnce(offline);
+    mocks.draftFromRepo.mockResolvedValueOnce({
+      status: 'created',
+      entry: {
+        id: 'acme/tool', status: 'draft', created_at: 0, updated_at: 0, archived: false,
+        item: { id: 'acme/tool', owner: 'acme', repo: 'tool', platforms: ['windows'] },
+      },
+    });
+    await act(async () => {
+      expect(await rendered.result.current.handleDraftFromRepo('acme/tool')).toMatchObject({
+        status: 'created', entry: { id: 'acme/tool' }, refreshFailure: { error: offline },
+      });
+    });
+    expect(rendered.result.current.customAppEntries?.map((e) => e.id)).toEqual(['acme/tool']);
   });
 
   it('写入失败不广播目录同步', async () => {

@@ -90,6 +90,7 @@ pub struct ModalShell {
     fixed_height_ratio: Option<f32>,
     fixed_height: Option<Pixels>,
     padding: Option<Pixels>,
+    icon: Option<AnyElement>,
     title: Option<SharedString>,
     subtitle: Option<SharedString>,
     header_extra: Option<AnyElement>,
@@ -115,6 +116,7 @@ impl ModalShell {
             fixed_height_ratio: None,
             fixed_height: None,
             padding: None,
+            icon: None,
             title: None,
             subtitle: None,
             header_extra: None,
@@ -163,6 +165,12 @@ impl ModalShell {
 
     pub fn padding(mut self, pad: Pixels) -> Self {
         self.padding = Some(pad);
+        self
+    }
+
+    /// 标题左侧的大图标。
+    pub fn icon(mut self, icon: impl IntoElement) -> Self {
+        self.icon = Some(icon.into_any_element());
         self
     }
 
@@ -329,6 +337,8 @@ impl RenderOnce for ModalShell {
                         .justify_between()
                         .border_b_1()
                         .border_color(palette.border_subtle)
+                        .when(self.icon.is_some(), |header| header.items_center())
+                        .children(self.icon)
                         .child(
                             v_flex()
                                 .flex_1()

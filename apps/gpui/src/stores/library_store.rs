@@ -290,7 +290,6 @@ impl UninstallReview {
 #[derive(Debug, Clone, Default)]
 pub struct LibraryStore {
     pub installed_apps: Vec<InstalledApp>,
-    pub marking_submitted: bool,
     pub(super) installed_revision: u64,
     inventory_seq: u64,
     pub(super) check_after_inventory: bool,
@@ -306,6 +305,8 @@ pub struct LibraryStore {
     pub review_epoch: u64,
     pub history_revision: u64,
     pub pending_actions: HashSet<String>,
+    /// 正在变更状态的收录条目。
+    pub changing_custom_ids: HashSet<String>,
     /// 不在全量目录内的已装应用水合缓存（含被隐藏目录项回退），key 为 `canonical_lookup_id`。
     pub installed_hydrated_by_id: HashMap<String, AppSummary>,
 

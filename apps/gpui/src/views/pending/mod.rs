@@ -1,139 +1,128 @@
-//! 收录工作台视图（`PendingView`）：
-//! 顶栏 4 个扁平 `<CountLabel>` 分组签（`草稿` / `本地收录` / `提交` / `归档`）+ 智能非空默认着陆、
-//! 左右分栏主从工作台 + 可折叠 `PendingPreviewLane`、GitHub Issue 预填提交流程（8000 字符兜底）、
-//! 全状态机扭转（草稿 ↔ 本地收录 ↔ 已提交 ↔ 复制为新草稿）。
+//! 收录页（`PendingView`）：四个状态标签页的条目列表，首次进入时落在有内容的标签页。
+//! 点击一行打开编辑弹窗或应用详情，行尾是这个状态的主要动作与更多菜单；
+//! 新建、编辑与填写 Issue 链接都在弹窗里完成。
 
-pub mod draft_form;
+pub mod draft_dialog;
 pub mod draft_model;
-pub mod list_column;
-pub mod preview_lane;
+mod entry_row;
+mod fields;
+pub mod issue_dialog;
+pub mod repo_dialog;
 pub mod submit_flow;
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppCard, AppCardVariant, FeedbackState, FilterEmptyState, FilterEmptyVariant,
-    InlineConfirmState, InlineNotice, PageHeader, SegmentedControl, SegmentedOption, SegmentedSize,
-    StatusTag,
+    ActionButton, EmptyState, InlineConfirmState, PageHeader, SegmentedControl, SegmentedOption,
+    SegmentedSize,
 };
-use crate::i18n::{t, t_args, Locale};
+use crate::i18n::{t, Locale};
 use crate::stores::{
-    classify_pending_bucket, match_platform_set, AppEvent, AppStore, PendingBucket, PlatformCounts,
-    ViewType,
+    AppEvent, AppStore, DraftEditorIntro, DraftEditorTarget, EntryChange, OpenModal, PendingBucket,
+    PlatformCounts, ViewFocus, ViewType,
 };
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
-use draft_form::PendingDraftForm;
+use crate::theme::{NoticeTone, YeziTheme};
 use draft_model::{
-    compute_pending_platform_counts, duplicate_archived_as_draft, make_blank_draft_item,
-    partition_pending_entries, pending_preview_summary, pick_default_pending_bucket,
-    PendingBuckets,
+    compute_pending_platform_counts, partition_pending_entries, pick_default_pending_bucket,
+    validate_for_submit, PendingBuckets,
 };
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, ClipboardItem, Context,
-    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px, AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
-use list_column::render_pending_list_column;
-use preview_lane::render_pending_preview_lane;
+use gpui_component::v_flex;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use submit_flow::run_submit_prefill_with_effects;
 use yezi_core::db::custom_apps::CustomAppEntry;
+use yezi_core::services::catalog_custom::get_license_allowlist;
+
+/// 行上的动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowAction {
+    Collect,
+    Submit,
+    Edit,
+    Link,
+    Duplicate,
+    Delete,
+    Revert,
+    Withdraw,
+}
+
+impl RowAction {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Collect => "pending.collect_local",
+            Self::Submit => "pending.pr.submit_pr",
+            Self::Edit => "pending.edit",
+            Self::Link => "pending.add_issue_link",
+            Self::Duplicate => "pending.duplicate_as_new_draft",
+            Self::Delete => "pending.delete",
+            Self::Revert => "pending.revert_to_draft",
+            Self::Withdraw => "pending.withdraw_submitted",
+        }
+    }
+
+    const fn icon(self) -> YeziIcon {
+        match self {
+            Self::Collect => YeziIcon::Check,
+            Self::Submit => YeziIcon::ExternalLink,
+            Self::Edit => YeziIcon::Pencil,
+            Self::Link => YeziIcon::Link2,
+            Self::Duplicate => YeziIcon::Copy,
+            Self::Delete => YeziIcon::Trash2,
+            Self::Revert | Self::Withdraw => YeziIcon::Undo2,
+        }
+    }
+
+    /// 需要再次确认时，确认按钮的文字。
+    const fn confirm_label(self) -> Option<&'static str> {
+        match self {
+            Self::Delete => Some("pending.confirm_delete"),
+            Self::Revert | Self::Withdraw => Some("pending.confirm_revert"),
+            _ => None,
+        }
+    }
+}
 
 pub struct PendingView {
     app_store: Entity<AppStore>,
-    draft_form: Entity<PendingDraftForm>,
     active_bucket: PendingBucket,
     initial_bucket_picked: bool,
-    selected_id: Option<String>,
-    /// 当前载入草稿表单的条目 ID（与 `selected_id` 分离，避免在非草稿签切换时误覆盖表单）。
-    form_entry_id: Option<String>,
-    is_new_draft_mode: bool,
-    /// 表单有未保存修改时首次切换仅提示，再次操作才放弃修改。
-    discard_armed: bool,
-    preview_collapsed: bool,
-    submitting_issue: bool,
-    notice: Entity<FeedbackState>,
-    pr_url_input: Entity<InputState>,
-    revert_confirm: Entity<InlineConfirmState>,
-    withdraw_confirm: Entity<InlineConfirmState>,
-    delete_confirm: Entity<InlineConfirmState>,
+    /// 等待再次确认的条目与动作，超时由 `confirm` 复位。
+    confirming: Option<(String, RowAction)>,
+    confirm: Entity<InlineConfirmState>,
+    /// 正在准备 Issue 预填页的条目。
+    submitting: HashSet<String>,
     last_reported_counts: Option<PlatformCounts>,
-    offscreen_library_changed: bool,
-    _subscriptions: Vec<Subscription>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl PendingView {
-    pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let draft_form = cx.new(|cx| PendingDraftForm::new(app_store.clone(), window, cx));
-        let pr_url_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/…/pull/…"));
-        let revert_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
-        let withdraw_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
-        let delete_confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
-        let notice = cx.new(|_| FeedbackState::new());
-
-        let sub_form = cx.observe(&draft_form, |this, _, cx| this.notify_if_active(cx));
-        let sub_revert = cx.observe(&revert_confirm, |this, _, cx| this.notify_if_active(cx));
-        let sub_withdraw = cx.observe(&withdraw_confirm, |this, _, cx| this.notify_if_active(cx));
-        let sub_delete = cx.observe(&delete_confirm, |this, _, cx| this.notify_if_active(cx));
-        let sub_notice = cx.observe(&notice, |this, _, cx| this.notify_if_active(cx));
-        let sub_store = cx.observe(&app_store, |this, _, cx| {
-            if !this.is_active(cx) {
-                this.last_reported_counts = None;
-                return;
-            }
-            if std::mem::take(&mut this.offscreen_library_changed) {
-                this.reconcile_after_library_change(cx);
-            }
-            this.sync_route_and_counts(cx);
-            cx.notify();
-        });
-        let sub_events = cx.subscribe(&app_store, |this, _, event: &AppEvent, cx| {
-            if matches!(
-                event,
-                AppEvent::CustomAppsChanged { .. } | AppEvent::DataImported
-            ) {
-                if this.is_active(cx) {
-                    this.reconcile_after_library_change(cx);
-                    this.sync_route_and_counts(cx);
-                    cx.notify();
-                } else {
-                    this.offscreen_library_changed = true;
+    pub fn new(app_store: Entity<AppStore>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        let confirm = cx.new(|_| InlineConfirmState::new(Duration::from_millis(4000)));
+        let subscriptions = [
+            cx.observe(&confirm, |this, _, cx| this.notify_if_active(cx)),
+            cx.observe(&app_store, |this, _, cx| {
+                if !this.is_active(cx) {
+                    this.last_reported_counts = None;
+                    return;
                 }
-            }
-        });
-
+                this.sync_route_and_counts(cx);
+                cx.notify();
+            }),
+        ];
         let mut view = Self {
             app_store,
-            draft_form,
             active_bucket: PendingBucket::Draft,
             initial_bucket_picked: false,
-            selected_id: None,
-            form_entry_id: None,
-            is_new_draft_mode: false,
-            discard_armed: false,
-            preview_collapsed: false,
-            submitting_issue: false,
-            notice,
-            pr_url_input,
-            revert_confirm,
-            withdraw_confirm,
-            delete_confirm,
+            confirming: None,
+            confirm,
+            submitting: HashSet::new(),
             last_reported_counts: None,
-            offscreen_library_changed: false,
-            _subscriptions: vec![
-                sub_form,
-                sub_revert,
-                sub_withdraw,
-                sub_delete,
-                sub_notice,
-                sub_store,
-                sub_events,
-            ],
+            _subscriptions: subscriptions,
         };
         view.sync_route_and_counts(cx);
         view
@@ -171,6 +160,13 @@ impl PendingView {
             let buckets = self.buckets(cx);
             self.active_bucket = pick_default_pending_bucket(&buckets);
         }
+        // 刚建好的草稿在「草稿」里，切过去才看得到。
+        if self.app_store.read(cx).navigation.view_focus == Some(ViewFocus::PendingDrafts) {
+            self.app_store
+                .update(cx, |s, _| s.navigation.view_focus = None);
+            self.active_bucket = PendingBucket::Draft;
+            self.cancel_confirm(cx);
+        }
 
         let next_counts = {
             let store = self.app_store.read(cx);
@@ -189,218 +185,172 @@ impl PendingView {
         }
     }
 
-    fn show_notice(&self, tone: NoticeTone, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.notice.update(cx, |n, cx| n.show(text, tone, cx));
-    }
-
-    fn clear_notice(&self, cx: &mut Context<Self>) {
-        self.notice.update(cx, |n, cx| n.clear(cx));
-    }
-
-    fn reset_confirms(&self, cx: &mut Context<Self>) {
-        self.revert_confirm.update(cx, |t, cx| t.reset(cx));
-        self.withdraw_confirm.update(cx, |t, cx| t.reset(cx));
-        self.delete_confirm.update(cx, |t, cx| t.reset(cx));
-    }
-
-    /// 草稿表单有未保存修改时拦截一次离开操作并提示；再次触发才放行。
-    fn allow_leave_form(&mut self, cx: &mut Context<Self>) -> bool {
-        let editing = self.is_new_draft_mode || self.active_bucket == PendingBucket::Draft;
-        if !editing || !self.draft_form.read(cx).is_dirty() || self.discard_armed {
-            self.discard_armed = false;
-            return true;
-        }
-        self.discard_armed = true;
-        let msg = t(Locale::current(cx), "pending.unsaved_discard_hint");
-        self.draft_form.update(cx, |form, cx| {
-            form.show_feedback(NoticeTone::Warning, msg, cx)
-        });
-        false
-    }
-
-    /// 收录池变更后修正选中项：新草稿保存后退出新建模式，被删除项清空选中，状态迁移项跟随到新分组。
-    fn reconcile_after_library_change(&mut self, cx: &mut Context<Self>) {
-        if self.is_new_draft_mode {
-            let (form_is_new, form_id) = {
-                let form = self.draft_form.read(cx);
-                (form.is_new_draft(), form.current_item().id.clone())
-            };
-            if !form_is_new && !form_id.is_empty() {
-                self.is_new_draft_mode = false;
-                self.selected_id = Some(form_id.clone());
-                self.form_entry_id = Some(form_id);
-            }
-        }
-        let Some(sid) = self.selected_id.clone() else {
-            return;
-        };
-        let store = self.app_store.read(cx);
-        let entries = store.library.custom_app_entries.as_deref().unwrap_or(&[]);
-        match entries.iter().find(|e| e.id == sid) {
-            None => {
-                self.selected_id = None;
-                if self.form_entry_id.as_deref() == Some(sid.as_str()) {
-                    self.form_entry_id = None;
-                }
-            }
-            Some(entry) => {
-                let bucket = classify_pending_bucket(entry);
-                let visible = match_platform_set(
-                    &entry.item.platforms,
-                    &store.platform_filter.selected_platforms,
-                );
-                if bucket != self.active_bucket && visible {
-                    self.active_bucket = bucket;
-                    self.reset_confirms(cx);
-                }
-            }
-        }
-    }
-
-    fn select_bucket(
-        &mut self,
-        bucket: PendingBucket,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.active_bucket == bucket && !self.is_new_draft_mode {
-            return;
-        }
-        if !self.allow_leave_form(cx) {
-            cx.notify();
+    fn select_bucket(&mut self, bucket: PendingBucket, cx: &mut Context<Self>) {
+        if self.active_bucket == bucket {
             return;
         }
         self.active_bucket = bucket;
-        self.is_new_draft_mode = false;
-        self.clear_notice(cx);
-        self.reset_confirms(cx);
-
-        let buckets = self.buckets(cx);
-        let list = buckets.entries_for(bucket);
-        if let Some(first) = list.first() {
-            self.load_entry(first.clone(), window, cx);
-        } else {
-            self.selected_id = None;
-        }
+        self.cancel_confirm(cx);
         self.sync_route_and_counts(cx);
         cx.notify();
     }
 
-    fn select_entry(&mut self, entry: CustomAppEntry, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_id.as_deref() == Some(entry.id.as_str()) && !self.is_new_draft_mode {
-            return;
-        }
-        if !self.allow_leave_form(cx) {
-            cx.notify();
-            return;
-        }
-        self.load_entry(entry, window, cx);
+    fn find_entry(&self, id: &str, cx: &gpui::App) -> Option<CustomAppEntry> {
+        let entries = &self.app_store.read(cx).library.custom_app_entries;
+        entries
+            .as_deref()?
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
     }
 
-    fn load_entry(&mut self, entry: CustomAppEntry, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected_id = Some(entry.id.clone());
-        self.is_new_draft_mode = false;
-        self.clear_notice(cx);
-        self.reset_confirms(cx);
+    fn is_entry_busy(&self, id: &str, cx: &gpui::App) -> bool {
+        self.submitting.contains(id)
+            || self
+                .app_store
+                .read(cx)
+                .library
+                .changing_custom_ids
+                .contains(id)
+    }
+
+    fn confirming_action(&self, id: &str, cx: &gpui::App) -> Option<(RowAction, &'static str)> {
+        let (target, action) = self.confirming.as_ref()?;
+        (target == id && self.confirm.read(cx).is_confirming())
+            .then(|| action.confirm_label().map(|label| (*action, label)))?
+    }
+
+    fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
+        self.confirming = None;
+        self.confirm.update(cx, |confirm, cx| confirm.reset(cx));
+    }
+
+    fn open_modal(&self, modal: OpenModal, cx: &mut Context<Self>) {
+        self.app_store
+            .update(cx, |store, cx| store.open_modal(modal, cx));
+    }
+
+    /// 等待结果期间用户可能已经离开或打开了别的弹窗，此时不打扰。
+    fn open_modal_if_idle(&self, modal: OpenModal, cx: &mut Context<Self>) {
+        if self.is_active(cx) && !self.app_store.read(cx).navigation.has_open_modal() {
+            self.open_modal(modal, cx);
+        }
+    }
+
+    /// 点击整行：草稿打开编辑弹窗，其余打开应用详情。
+    fn open_entry(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.active_bucket == PendingBucket::Draft {
-            self.form_entry_id = Some(entry.id.clone());
-            self.draft_form.update(cx, |form, cx| {
-                form.load_item(entry.item.clone(), false, window, cx);
-            });
-        } else {
-            let pr_url = entry.pr_url.clone().unwrap_or_default();
-            self.pr_url_input
-                .update(cx, |inp, cx| inp.set_value(pr_url, window, cx));
-        }
-        cx.notify();
-    }
-
-    fn start_new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.allow_leave_form(cx) {
-            cx.notify();
+            self.run_action(RowAction::Edit, id, cx);
             return;
         }
-        self.active_bucket = PendingBucket::Draft;
-        self.selected_id = None;
-        self.form_entry_id = None;
-        self.is_new_draft_mode = true;
-        self.clear_notice(cx);
-        self.draft_form.update(cx, |form, cx| {
-            form.load_item(make_blank_draft_item(), true, window, cx);
-        });
-        self.sync_route_and_counts(cx);
+        let app_id = id.to_string();
+        self.open_modal(
+            OpenModal::AppDetail {
+                app_id,
+                force_refresh: false,
+            },
+            cx,
+        );
+    }
+
+    /// 从菜单选择动作：需要确认的先在行尾换成确认按钮，其余直接执行。
+    fn choose_action(&mut self, action: RowAction, id: &str, cx: &mut Context<Self>) {
+        if action.confirm_label().is_none() {
+            self.run_action(action, id, cx);
+            return;
+        }
+        self.confirming = Some((id.to_string(), action));
+        self.confirm.update(cx, |confirm, cx| confirm.begin(cx));
         cx.notify();
     }
 
-    fn handle_duplicate_as_draft(
-        &mut self,
-        source: &CustomAppEntry,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let cloned = duplicate_archived_as_draft(&source.item);
-        self.active_bucket = PendingBucket::Draft;
-        self.selected_id = None;
-        self.form_entry_id = None;
-        self.is_new_draft_mode = true;
-        self.discard_armed = false;
-        self.clear_notice(cx);
-        let hint = t(Locale::current(cx), "pending.duplicated_hint");
-        self.draft_form.update(cx, |form, cx| {
-            form.load_item(cloned, true, window, cx);
-            form.show_feedback(NoticeTone::Info, hint, cx);
-        });
-        self.sync_route_and_counts(cx);
-        cx.notify();
+    fn run_action(&mut self, action: RowAction, id: &str, cx: &mut Context<Self>) {
+        let id = id.to_string();
+        match action {
+            RowAction::Collect => self.collect(id, cx),
+            RowAction::Submit => self.submit_issue(id, cx),
+            RowAction::Edit => {
+                let intro = DraftEditorIntro::None;
+                let target = DraftEditorTarget::Edit { id, intro };
+                self.open_modal(OpenModal::DraftEditor(target), cx);
+            }
+            RowAction::Link => self.open_modal(OpenModal::IssueLink { app_id: id }, cx),
+            RowAction::Duplicate => {
+                let target = DraftEditorTarget::Duplicate { id };
+                self.open_modal(OpenModal::DraftEditor(target), cx);
+            }
+            RowAction::Delete => self.change_entry(&id, EntryChange::Delete, cx),
+            RowAction::Revert => self.change_entry(&id, EntryChange::Revert, cx),
+            RowAction::Withdraw => self.change_entry(&id, EntryChange::Withdraw, cx),
+        }
     }
 
-    fn handle_submit_issue(&mut self, entry_id: String, cx: &mut Context<Self>) {
-        let Some(global) = YeziGlobal::try_global(cx) else {
+    /// 结果由轻提示告知，页面停在当前标签页。
+    fn change_entry(&self, id: &str, change: EntryChange, cx: &mut Context<Self>) {
+        self.app_store.update(cx, |store, cx| {
+            store.change_custom_entry(id, change, |_, _, _| false, cx);
+        });
+    }
+
+    /// 校验没通过时打开编辑弹窗并标出问题，通过则直接收录已保存的内容。
+    fn collect(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(entry) = self.find_entry(&id, cx) else {
             return;
         };
-        let core = Arc::clone(&global.core);
-        self.submitting_issue = true;
-        self.clear_notice(cx);
+        if validate_for_submit(&entry.item, &get_license_allowlist()).is_empty() {
+            self.change_entry(&id, EntryChange::Collect, cx);
+            return;
+        }
+        let intro = DraftEditorIntro::FixErrors;
+        let target = DraftEditorTarget::Edit { id, intro };
+        self.open_modal(OpenModal::DraftEditor(target), cx);
+    }
+
+    /// 打开预填页后等用户贴回 Issue 链接，不自动标记为已提交。
+    fn submit_issue(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(core) = YeziGlobal::try_global(cx).map(|global| Arc::clone(&global.core)) else {
+            return;
+        };
+        if !self.submitting.insert(id.clone()) {
+            return;
+        }
         cx.notify();
 
-        let id_owned = entry_id.clone();
+        let target = id.clone();
+        let system = core.system();
         spawn_core(
             cx,
             async move {
-                let url = core.custom().get_custom_app_pr_url(&id_owned)?;
-                let payload = core.custom().get_custom_app_pr_payload(&id_owned).ok();
+                let custom = core.custom();
+                let url = custom.get_custom_app_pr_url(&target)?;
+                let payload = custom.get_custom_app_pr_payload(&target).ok();
                 Ok::<(String, Option<String>), yezi_core::error::AppError>((url, payload))
             },
-            |this, res, cx| {
-                this.submitting_issue = false;
-                let locale = Locale::current(cx);
-                match res {
-                    Ok((pr_url, payload)) => {
-                        let Some(global) = YeziGlobal::try_global(cx) else {
-                            return;
-                        };
-                        let core_sys = Arc::clone(&global.core);
+            move |this, res, cx| {
+                this.submitting.remove(&id);
+                let (notice, opened) = match res {
+                    Ok((url, payload)) => {
                         let feedback = run_submit_prefill_with_effects(
-                            locale,
-                            &pr_url,
+                            Locale::current(cx),
+                            &url,
                             payload.as_deref(),
                             |txt| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(txt.to_string()));
                                 Ok(())
                             },
-                            |url| {
-                                core_sys
-                                    .system()
-                                    .open_url(url)
-                                    .map(|_| ())
-                                    .map_err(|e| e.to_string())
-                            },
+                            |url| system.open_url(url).map(|_| ()).map_err(|e| e.to_string()),
                         );
-                        this.show_notice(feedback.tone, feedback.message, cx);
+                        (feedback.notice, feedback.opened_url)
                     }
-                    Err(err) => {
-                        this.show_notice(NoticeTone::Error, err.to_string(), cx);
-                    }
+                    Err(err) => (Some((NoticeTone::Error, err.to_string())), false),
+                };
+                if let Some((tone, message)) = notice {
+                    this.app_store.update(cx, |store, cx| {
+                        store.trigger_app_event(AppEvent::toast(message, tone), cx);
+                    });
+                }
+                if opened {
+                    this.open_modal_if_idle(OpenModal::IssueLink { app_id: id }, cx);
                 }
                 cx.notify();
             },
@@ -408,611 +358,88 @@ impl PendingView {
         .detach();
     }
 
-    fn render_non_draft_workbench(
-        &self,
-        entry: &CustomAppEntry,
-        locale: Locale,
-        theme: &YeziTheme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let palette = &theme.palette;
-        let revert_confirming = self.revert_confirm.read(cx).is_confirming();
-        let withdraw_confirming = self.withdraw_confirm.read(cx).is_confirming();
-        let delete_confirming = self.delete_confirm.read(cx).is_confirming();
-        let id_for_delete = entry.id.clone();
-        let id_for_submit = entry.id.clone();
-        let id_for_mark = entry.id.clone();
-        let id_for_revert = entry.id.clone();
-        let id_for_withdraw = entry.id.clone();
-        let entry_for_dup = entry.clone();
-        let pr_url = entry
-            .pr_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-
-        let header_icon = match self.active_bucket {
-            PendingBucket::Archived => YeziIcon::Archive,
-            PendingBucket::Submitted => YeziIcon::Send,
-            _ => YeziIcon::PackageCheck,
-        };
-        let header_badge = match self.active_bucket {
-            PendingBucket::Submitted => {
-                StatusTag::new(t(locale, "pending.submitted_badge")).brand_accent()
-            }
-            PendingBucket::Archived => StatusTag::new(t(locale, "pending.archived_badge")),
-            _ => StatusTag::new(t(locale, "pending.groups.library")),
-        };
-
-        let preview_summary = pending_preview_summary(entry);
-        let preview_card = AppCard::new(
-            SharedString::from(format!("pending-rich-preview-{}", entry.id)),
-            preview_summary,
-        )
-        .variant(AppCardVariant::CompactRow);
-
-        let render_pr_link = |url: String| {
-            let open_url = url.clone();
-            h_flex()
-                .id("pending-rich-pr-link")
-                .items_center()
-                .gap(px(4.0))
-                .text_size(theme.typography.xs)
-                .text_color(palette.text_secondary)
-                .cursor_pointer()
-                .hover(|s| s.text_color(palette.text_primary).underline())
-                .on_click(move |_, _, cx| {
-                    crate::utils::external::open_external_url(&open_url, cx);
-                })
-                .child(Icon::new(YeziIcon::Link2).size(px(12.0)))
-                .child(div().flex_1().min_w_0().truncate().child(url))
-        };
-
-        let actions_row: Option<AnyElement> = match self.active_bucket {
-            PendingBucket::ToSubmit => {
-                let rev_btn = Button::new("pending-revert-draft-btn")
-                    .xsmall()
-                    .compact()
-                    .icon(Icon::new(YeziIcon::Archive).size(px(13.0)))
-                    .label(if revert_confirming {
-                        t(locale, "pending.confirm_revert")
-                    } else {
-                        t(locale, "pending.revert_to_draft")
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.revert_confirm.read(cx).is_confirming() {
-                            this.revert_confirm.update(cx, |t, cx| t.begin(cx));
-                            return;
-                        }
-                        this.revert_confirm.update(cx, |t, cx| t.reset(cx));
-                        let id = id_for_revert.clone();
-                        this.app_store.update(cx, |s, cx| {
-                            s.revert_collected_to_draft(&id, cx);
-                        });
-                    }));
-                let rev_btn = if revert_confirming {
-                    rev_btn.warning()
-                } else {
-                    rev_btn.secondary()
-                };
-                Some(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(rev_btn)
-                        .when(revert_confirming, |row| {
-                            row.child(
-                                Button::new("pending-revert-cancel")
-                                    .ghost()
-                                    .xsmall()
-                                    .compact()
-                                    .icon(Icon::new(YeziIcon::X).size(px(12.0)))
-                                    .tooltip(t(locale, "common.cancel"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.revert_confirm.update(cx, |t, cx| t.reset(cx));
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("pending-submit-issue-btn")
-                                .primary()
-                                .xsmall()
-                                .compact()
-                                .disabled(self.submitting_issue)
-                                .icon(Icon::new(YeziIcon::Send).size(px(13.0)))
-                                .label(if self.submitting_issue {
-                                    t(locale, "pending.pr.submitting")
-                                } else {
-                                    t(locale, "pending.pr.submit_pr")
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.handle_submit_issue(id_for_submit.clone(), cx);
-                                })),
-                        )
-                        .into_any_element(),
-                )
-            }
-            PendingBucket::Submitted => {
-                let withdraw_btn = Button::new("pending-withdraw-btn")
-                    .xsmall()
-                    .compact()
-                    .icon(Icon::new(YeziIcon::Undo2).size(px(13.0)))
-                    .label(if withdraw_confirming {
-                        t(locale, "pending.confirm_withdraw")
-                    } else {
-                        t(locale, "pending.withdraw_submitted")
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.withdraw_confirm.read(cx).is_confirming() {
-                            this.withdraw_confirm.update(cx, |t, cx| t.begin(cx));
-                            return;
-                        }
-                        this.withdraw_confirm.update(cx, |t, cx| t.reset(cx));
-                        let id = id_for_withdraw.clone();
-                        this.app_store.update(cx, |s, cx| {
-                            s.withdraw_submitted(&id, cx);
-                        });
-                    }));
-                let withdraw_btn = if withdraw_confirming {
-                    withdraw_btn.warning()
-                } else {
-                    withdraw_btn.secondary()
-                };
-
-                let del_btn = Button::new("pending-submitted-delete-btn")
-                    .xsmall()
-                    .compact()
-                    .icon(Icon::new(YeziIcon::Trash2).size(px(13.0)))
-                    .label(if delete_confirming {
-                        t(locale, "pending.confirm_delete")
-                    } else {
-                        t(locale, "pending.delete")
-                    })
-                    .tooltip(t(locale, "pending.delete_hint"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.delete_confirm.read(cx).is_confirming() {
-                            this.delete_confirm.update(cx, |t, cx| t.begin(cx));
-                            return;
-                        }
-                        this.delete_confirm.update(cx, |t, cx| t.reset(cx));
-                        let id = id_for_delete.clone();
-                        this.app_store.update(cx, |s, cx| {
-                            s.delete_custom_app(&id, cx);
-                        });
-                    }));
-                let del_btn = if delete_confirming {
-                    del_btn.danger()
-                } else {
-                    del_btn.secondary()
-                };
-
-                Some(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(withdraw_btn)
-                                .when(withdraw_confirming, |row| {
-                                    row.child(
-                                        Button::new("pending-withdraw-cancel")
-                                            .ghost()
-                                            .xsmall()
-                                            .compact()
-                                            .icon(Icon::new(YeziIcon::X).size(px(12.0)))
-                                            .tooltip(t(locale, "common.cancel"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.withdraw_confirm
-                                                    .update(cx, |t, cx| t.reset(cx));
-                                            })),
-                                    )
-                                }),
-                        )
-                        .child(h_flex().items_center().gap(px(6.0)).child(del_btn).when(
-                            delete_confirming,
-                            |row| {
-                                row.child(
-                                    Button::new("pending-submitted-delete-cancel")
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
-                                        .icon(Icon::new(YeziIcon::X).size(px(12.0)))
-                                        .tooltip(t(locale, "common.cancel"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.delete_confirm.update(cx, |t, cx| t.reset(cx));
-                                        })),
-                                )
-                            },
-                        ))
-                        .into_any_element(),
-                )
-            }
-            _ => None,
-        };
-
-        let manual_box: Option<AnyElement> = match self.active_bucket {
-            PendingBucket::ToSubmit => Some(
-                v_flex()
-                    .w_full()
-                    .p(px(8.0))
-                    .gap(px(8.0))
-                    .rounded(theme.radii.sm)
-                    .bg(palette.bg_input)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .child(
-                        div()
-                            .text_size(theme.typography.xs)
-                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_secondary)
-                            .child(t(locale, "pending.submit_title").to_string()),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&self.pr_url_input).xsmall()),
-                            )
-                            .child(
-                                Button::new("pending-mark-submitted-btn")
-                                    .disabled(self.app_store.read(cx).library.marking_submitted)
-                                    .secondary()
-                                    .xsmall()
-                                    .compact()
-                                    .icon(Icon::new(YeziIcon::Send).size(px(13.0)))
-                                    .label(t(locale, "pending.mark_submitted"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let url =
-                                            this.pr_url_input.read(cx).value().trim().to_string();
-                                        if !url.starts_with("https://") {
-                                            this.show_notice(
-                                                NoticeTone::Warning,
-                                                t(
-                                                    Locale::current(cx),
-                                                    "pending.errors.pr_url_scheme",
-                                                ),
-                                                cx,
-                                            );
-                                            return;
-                                        }
-                                        this.clear_notice(cx);
-                                        let id = id_for_mark.clone();
-                                        this.app_store.update(cx, |s, cx| {
-                                            s.mark_custom_submitted(&id, &url, cx);
-                                        });
-                                    })),
-                            ),
-                    )
-                    .when_some(pr_url.clone(), |this, url| this.child(render_pr_link(url)))
-                    .into_any_element(),
-            ),
-            PendingBucket::Submitted => pr_url.clone().map(|url| {
-                v_flex()
-                    .w_full()
-                    .p(px(8.0))
-                    .gap(px(8.0))
-                    .rounded(theme.radii.sm)
-                    .bg(palette.bg_input)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .child(render_pr_link(url))
-                    .into_any_element()
-            }),
-            PendingBucket::Archived => Some(
-                v_flex()
-                    .w_full()
-                    .p(px(8.0))
-                    .gap(px(8.0))
-                    .rounded(theme.radii.sm)
-                    .bg(palette.bg_input)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .when_some(pr_url.clone(), |this, url| this.child(render_pr_link(url)))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(theme.typography.xs)
-                                    .text_color(palette.text_tertiary)
-                                    .child(t(locale, "pending.archived_readonly_hint").to_string()),
-                            )
-                            .child(
-                                Button::new("pending-duplicate-draft-btn")
-                                    .secondary()
-                                    .xsmall()
-                                    .compact()
-                                    .label(t(locale, "pending.duplicate_as_new_draft"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.handle_duplicate_as_draft(&entry_for_dup, window, cx);
-                                    })),
-                            ),
-                    )
-                    .into_any_element(),
-            ),
-            PendingBucket::Draft => None,
-        };
-
-        v_flex()
-            .id("pending-non-draft-detail")
-            .w_full()
-            .py(px(16.0))
-            .px(px(20.0))
-            .rounded(theme.radii.xl)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_card)
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(8.0))
-                    .pb(px(12.0))
-                    .mb(px(12.0))
-                    .border_b_1()
-                    .border_color(palette.border_subtle)
-                    .child(
-                        Icon::new(header_icon)
-                            .size(px(15.0))
-                            .text_color(palette.text_secondary),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(13.5))
-                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(entry.id.clone()),
-                    )
-                    .child(header_badge),
-            )
-            .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
-                this.child(
-                    div()
-                        .mb(px(10.0))
-                        .child(InlineNotice::new(entry.tone, entry.text)),
-                )
-            })
-            .child(div().w_full().mb(px(12.0)).child(preview_card))
-            .child(
-                v_flex()
-                    .w_full()
-                    .mt(px(4.0))
-                    .pt(px(12.0))
-                    .border_t_1()
-                    .border_color(palette.border_subtle)
-                    .gap(px(8.0))
-                    .when_some(actions_row, |this, row| this.child(row))
-                    .when_some(manual_box, |this, mbox| this.child(mbox)),
-            )
-            .into_any_element()
+    fn new_draft_button(&self, id: &'static str, cx: &Context<Self>) -> ActionButton {
+        ActionButton::new(id, t(Locale::current(cx), "pending.new_draft"))
+            .on_click(cx.listener(|this, _, _, cx| this.open_modal(OpenModal::DraftRepo, cx)))
     }
 }
 
 impl Render for PendingView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx).clone();
 
         let buckets = self.buckets(cx);
-        let active_entries = buckets.entries_for(self.active_bucket);
+        let entries = buckets.entries_for(self.active_bucket);
+        let tabs = [
+            (PendingBucket::Draft, buckets.filtered_counts.draft),
+            (PendingBucket::ToSubmit, buckets.filtered_counts.to_submit),
+            (PendingBucket::Submitted, buckets.filtered_counts.submitted),
+            (PendingBucket::Archived, buckets.filtered_counts.archived),
+        ]
+        .map(|(bucket, count)| {
+            SegmentedOption::new(bucket_key(bucket), t(locale, bucket_label(bucket))).count(count)
+        })
+        .to_vec();
 
-        // 平台只筛左栏。已载入的草稿被筛掉时保留编辑上下文，删除或移组仍回落到可见首项。
-        let filtered_draft = self.selected_id.as_deref().and_then(|id| {
-            if self.active_bucket != PendingBucket::Draft
-                || self.is_new_draft_mode
-                || self.form_entry_id.as_deref() != Some(id)
-                || active_entries.iter().any(|entry| entry.id == id)
-            {
-                return None;
-            }
-            self.app_store
-                .read(cx)
-                .library
-                .custom_app_entries
-                .as_deref()?
-                .iter()
-                .find(|entry| {
-                    entry.id == id && classify_pending_bucket(entry) == PendingBucket::Draft
-                })
-        });
-        let filtered_id = filtered_draft.map(|entry| entry.id.clone());
-        let selected_entry = filtered_draft.cloned().or_else(|| {
-            resolve_selected_entry(
-                active_entries,
-                self.selected_id.as_deref(),
-                self.is_new_draft_mode,
-            )
-        });
-        match selected_entry {
-            Some(ref entry) => {
-                if self.selected_id.as_deref() != Some(entry.id.as_str()) {
-                    self.selected_id = Some(entry.id.clone());
-                }
-                if self.active_bucket == PendingBucket::Draft
-                    && self.form_entry_id.as_deref() != Some(entry.id.as_str())
-                {
-                    self.form_entry_id = Some(entry.id.clone());
-                    let item = entry.item.clone();
-                    self.draft_form.update(cx, |form, cx| {
-                        form.load_item(item, false, window, cx);
-                    });
-                }
-            }
-            None if !self.is_new_draft_mode => {
-                self.selected_id = None;
-            }
-            None => {}
-        }
-
-        let tabs = vec![
-            SegmentedOption::new("draft", t(locale, "pending.groups.draft"))
-                .icon(YeziIcon::FilePlus2)
-                .count(buckets.filtered_counts.draft),
-            SegmentedOption::new("to_submit", t(locale, "pending.groups.to_submit"))
-                .icon(YeziIcon::PackageCheck)
-                .count(buckets.filtered_counts.to_submit),
-            SegmentedOption::new("submitted", t(locale, "pending.groups.submitted"))
-                .icon(YeziIcon::Send)
-                .count(buckets.filtered_counts.submitted),
-            SegmentedOption::new("archived", t(locale, "pending.groups.archived"))
-                .icon(YeziIcon::Archive)
-                .count(buckets.filtered_counts.archived),
-        ];
-
-        let total_all_entries = buckets.total_counts.draft
-            + buckets.total_counts.to_submit
-            + buckets.total_counts.submitted
-            + buckets.total_counts.archived;
-        let total_for_active_bucket = match self.active_bucket {
-            PendingBucket::Draft => buckets.total_counts.draft,
-            PendingBucket::ToSubmit => buckets.total_counts.to_submit,
-            PendingBucket::Submitted => buckets.total_counts.submitted,
-            PendingBucket::Archived => buckets.total_counts.archived,
+        let totals = buckets.total_counts;
+        let has_entries = totals.draft + totals.to_submit + totals.submitted + totals.archived > 0;
+        let total_in_bucket = match self.active_bucket {
+            PendingBucket::Draft => totals.draft,
+            PendingBucket::ToSubmit => totals.to_submit,
+            PendingBucket::Submitted => totals.submitted,
+            PendingBucket::Archived => totals.archived,
         };
 
-        let platform_empty = self
-            .app_store
-            .read(cx)
-            .platform_filter
-            .selected_platforms
-            .is_empty();
-        let store_reset = self.app_store.clone();
-        let weak_self = cx.entity().downgrade();
-        let entries_owned = active_entries.to_vec();
-
-        let body: AnyElement = if total_all_entries == 0 && !self.is_new_draft_mode {
-            FilterEmptyState::new(
-                "pending-empty-new-draft",
-                t(locale, "pending.empty_title"),
-                t(locale, "pending.new_draft"),
-                cx.listener(|this, _, window, cx| {
-                    this.start_new_draft(window, cx);
-                }),
-            )
-            .icon(YeziIcon::Inbox)
-            .icon_size(px(28.0))
-            .description(t(locale, "pending.empty_desc"))
+        let body: AnyElement = if entries.is_empty() {
+            let hidden_by_platform = total_in_bucket > 0;
+            let empty = EmptyState::new()
+                .icon(YeziIcon::Inbox)
+                .icon_size(px(28.0))
+                .title(t(
+                    locale,
+                    if hidden_by_platform {
+                        "pending.platform_empty_title"
+                    } else {
+                        bucket_empty_title(self.active_bucket)
+                    },
+                ));
+            if hidden_by_platform {
+                let store = self.app_store.clone();
+                empty.action(
+                    ActionButton::new(
+                        "pending-platform-reset",
+                        t(locale, "pending.platform_empty_reset"),
+                    )
+                    .on_click(move |_, _, cx| {
+                        store.update(cx, |s, cx| s.reset_platform_filter(cx));
+                    }),
+                )
+            } else if !has_entries {
+                empty.action(
+                    self.new_draft_button("pending-empty-new-draft", cx)
+                        .primary(),
+                )
+            } else {
+                empty
+            }
             .into_any_element()
         } else {
-            let list_col = render_pending_list_column(
-                &entries_owned,
-                self.active_bucket,
-                total_for_active_bucket,
-                platform_empty,
-                selected_entry.as_ref().map(|e| e.id.as_str()),
-                locale,
-                &theme,
-                {
-                    let weak = weak_self.clone();
-                    let lookup = entries_owned.clone();
-                    move |id, window, cx| {
-                        if let Some(found) = lookup.iter().find(|e| e.id == id).cloned() {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.select_entry(found, window, cx);
-                            });
-                        }
-                    }
-                },
-                move |_, _, cx| {
-                    store_reset.update(cx, |s, cx| {
-                        s.reset_platform_filter(cx);
-                    });
-                },
-            );
-
-            let right_pane: AnyElement = if self.is_new_draft_mode
-                || (self.active_bucket == PendingBucket::Draft && selected_entry.is_some())
-            {
-                let item = self.draft_form.read(cx).current_item().clone();
-                let weak = weak_self.clone();
-                let preview_lane = render_pending_preview_lane(
-                    &item,
-                    self.preview_collapsed,
-                    locale,
-                    &theme,
-                    move |_, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.preview_collapsed = !this.preview_collapsed;
-                            cx.notify();
-                        });
-                    },
-                );
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .when_some(filtered_id, |pane, id| {
-                        pane.child(InlineNotice::new(
-                            NoticeTone::Info,
-                            t_args(locale, "pending.filtered_draft", &[("id", id.as_str())]),
-                        ))
-                    })
-                    .child(preview_lane)
-                    .child(self.draft_form.clone())
-                    .into_any_element()
-            } else if let Some(ref entry) = selected_entry {
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.render_non_draft_workbench(entry, locale, &theme, cx))
-                    .into_any_element()
-            } else {
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        FilterEmptyState::new(
-                            "pending-pick-new-draft",
-                            t(locale, "pending.pick_hint_title"),
-                            t(locale, "pending.new_draft"),
-                            cx.listener(|this, _, window, cx| {
-                                this.start_new_draft(window, cx);
-                            }),
-                        )
-                        .icon(YeziIcon::PencilLine)
-                        .icon_size(px(24.0))
-                        .variant(FilterEmptyVariant::Secondary),
-                    )
-                    .into_any_element()
-            };
-
-            h_flex()
+            v_flex()
                 .w_full()
-                .items_start()
-                .gap(px(16.0))
-                .child(list_col)
-                .child(right_pane)
+                .children(
+                    entries
+                        .iter()
+                        .map(|entry| self.render_entry_row(entry, locale, &theme, cx)),
+                )
                 .into_any_element()
         };
 
         let mut header = PageHeader::new(t(locale, "pending.title"));
-        if selected_entry.is_some() {
+        if has_entries {
             header = header.actions(
-                Button::new("pending-new-draft")
-                    .debug_selector(|| "pending-new-draft".into())
-                    .secondary()
-                    .small()
-                    .icon(Icon::new(YeziIcon::FilePlus2).size(px(13.0)))
-                    .label(t(locale, "pending.new_draft"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.start_new_draft(window, cx);
-                    })),
+                self.new_draft_button("pending-new-draft", cx)
+                    .icon(YeziIcon::Plus),
             );
         }
 
@@ -1021,24 +448,19 @@ impl Render for PendingView {
             .w_full()
             .child(header)
             .child(
-                h_flex().mb(px(12.0)).child(
+                div().flex().mb(theme.space(12.0)).child(
                     SegmentedControl::new(
                         "pending-group-tabs",
-                        match self.active_bucket {
-                            PendingBucket::Draft => "draft",
-                            PendingBucket::ToSubmit => "to_submit",
-                            PendingBucket::Submitted => "submitted",
-                            PendingBucket::Archived => "archived",
-                        },
+                        bucket_key(self.active_bucket),
                         tabs,
-                        cx.listener(|this, key: &&str, window, cx| {
+                        cx.listener(|this, key: &&str, _, cx| {
                             let next = match *key {
                                 "to_submit" => PendingBucket::ToSubmit,
                                 "submitted" => PendingBucket::Submitted,
                                 "archived" => PendingBucket::Archived,
                                 _ => PendingBucket::Draft,
                             };
-                            this.select_bucket(next, window, cx);
+                            this.select_bucket(next, cx);
                         }),
                     )
                     .size(SegmentedSize::Default),
@@ -1048,206 +470,32 @@ impl Render for PendingView {
     }
 }
 
-/// 解析当前分组内的有效选中项：新建草稿模式无选中；选中 ID 不在当前分组时回落到首项。
-pub fn resolve_selected_entry(
-    active_entries: &[CustomAppEntry],
-    selected_id: Option<&str>,
-    is_new_draft_mode: bool,
-) -> Option<CustomAppEntry> {
-    if is_new_draft_mode {
-        return None;
+fn bucket_key(bucket: PendingBucket) -> &'static str {
+    match bucket {
+        PendingBucket::Draft => "draft",
+        PendingBucket::ToSubmit => "to_submit",
+        PendingBucket::Submitted => "submitted",
+        PendingBucket::Archived => "archived",
     }
-    selected_id
-        .and_then(|sid| active_entries.iter().find(|e| e.id == sid))
-        .or_else(|| active_entries.first())
-        .cloned()
+}
+
+fn bucket_label(bucket: PendingBucket) -> &'static str {
+    match bucket {
+        PendingBucket::Draft => "pending.groups.draft",
+        PendingBucket::ToSubmit => "pending.groups.to_submit",
+        PendingBucket::Submitted => "pending.groups.submitted",
+        PendingBucket::Archived => "pending.groups.archived",
+    }
+}
+
+fn bucket_empty_title(bucket: PendingBucket) -> &'static str {
+    match bucket {
+        PendingBucket::Draft => "pending.group_empty.draft.title",
+        PendingBucket::ToSubmit => "pending.group_empty.to_submit.title",
+        PendingBucket::Submitted => "pending.group_empty.submitted.title",
+        PendingBucket::Archived => "pending.group_empty.archived.title",
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::stores::NavigationStore;
-    use gpui::TestAppContext;
-
-    fn sample_entry(id: &str, status: &str, archived: bool, platforms: &[&str]) -> CustomAppEntry {
-        let mut item = make_blank_draft_item();
-        item.id = id.to_string();
-        item.name = format!("App {id}");
-        item.owner = "acme".to_string();
-        item.repo = id.split('/').nth(1).unwrap_or("app").to_string();
-        item.platforms = platforms.iter().map(|s| (*s).to_string()).collect();
-        CustomAppEntry {
-            id: id.to_string(),
-            item,
-            status: status.to_string(),
-            pr_url: if status == "submitted" {
-                Some("https://github.com/superMC5657/yezi-catalog/issues/1".to_string())
-            } else {
-                None
-            },
-            created_at: 100,
-            updated_at: 100,
-            archived,
-        }
-    }
-
-    #[test]
-    fn dangling_selection_falls_back_to_first_entry_in_bucket() {
-        let entries = vec![
-            sample_entry("acme/d1", "draft", false, &["windows"]),
-            sample_entry("acme/d2", "draft", false, &["windows"]),
-        ];
-        assert_eq!(
-            resolve_selected_entry(&entries, Some("acme/d2"), false).map(|e| e.id),
-            Some("acme/d2".to_string())
-        );
-        assert_eq!(
-            resolve_selected_entry(&entries, Some("acme/gone"), false).map(|e| e.id),
-            Some("acme/d1".to_string())
-        );
-        assert!(resolve_selected_entry(&entries, Some("acme/d1"), true).is_none());
-        assert!(resolve_selected_entry(&[], Some("acme/d1"), false).is_none());
-    }
-
-    #[gpui::test]
-    fn filtered_draft_survives_resize_and_new_draft_requires_confirmation(cx: &mut TestAppContext) {
-        use crate::stores::PlatformId;
-        use gpui::{size, Modifiers, VisualTestContext};
-        use gpui_component::Root;
-        let mut pending = None;
-        let (store, handle) =
-            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
-                gpui_component::init(cx);
-                Locale::init(cx, Locale::ZhCn);
-                crate::theme::init(cx);
-                let store = AppStore::init(cx);
-                store.update(cx, |s, cx| {
-                    s.navigation.current_view = ViewType::Pending;
-                    s.library.set_custom_app_entries(vec![
-                        sample_entry("acme/d1", "draft", false, &["windows"]),
-                        sample_entry("acme/d2", "draft", false, &["linux"]),
-                        sample_entry("acme/c1", "collected", false, &["windows"]),
-                        sample_entry("acme/s1", "submitted", false, &["windows"]),
-                        sample_entry("acme/a1", "submitted", true, &["windows"]),
-                    ]);
-                    s.reset_platform_filter(cx);
-                });
-
-                let view = cx.new(|cx| PendingView::new(store.clone(), window, cx));
-                pending = Some(view.clone());
-
-                (store, Root::new(view, window, cx))
-            });
-        let view = pending.unwrap();
-        let mut window = VisualTestContext::from_window(handle.into(), cx);
-        let draw = |w: &mut VisualTestContext| {
-            w.run_until_parked();
-            w.update(|w, cx| w.draw(cx).clear(cx));
-            w.run_until_parked();
-        };
-        draw(&mut window);
-        assert!(window.debug_bounds("pending-new-draft").is_some());
-        window.update(|w, cx| {
-            view.update(cx, |v, cx| {
-                assert_eq!(v.selected_id.as_deref(), Some("acme/d1"));
-                v.preview_collapsed = true;
-                v.draft_form
-                    .update(cx, |f, cx| f.edit_name("Unsaved", w, cx));
-            });
-        });
-        for (platforms, width) in [
-            (vec![PlatformId::Linux], 796.),
-            (vec![], 1280.),
-            (vec![PlatformId::Windows], 796.),
-        ] {
-            store.update(&mut window, |s, cx| {
-                s.set_selected_platforms(platforms.into_iter().collect(), cx);
-            });
-            window.simulate_resize(size(px(width), px(720.)));
-            draw(&mut window);
-            view.read_with(&window, |v, cx| {
-                assert_eq!(v.selected_id.as_deref(), Some("acme/d1"));
-                assert_eq!(v.draft_form.read(cx).current_item().name, "Unsaved");
-                assert!(v.draft_form.read(cx).is_dirty());
-                assert!(v.preview_collapsed);
-            });
-        }
-        for confirmed in [false, true] {
-            let button = window.debug_bounds("pending-new-draft").unwrap();
-            window.simulate_click(button.center(), Modifiers::none());
-            draw(&mut window);
-            view.read_with(&window, |v, cx| {
-                assert_eq!(v.is_new_draft_mode, confirmed);
-                assert_eq!(v.selected_id.is_none(), confirmed);
-                assert_eq!(v.draft_form.read(cx).is_dirty(), !confirmed);
-            });
-        }
-        assert!(window.debug_bounds("pending-new-draft").is_none());
-    }
-
-    #[gpui::test]
-    fn initial_bucket_waits_for_loaded_entries_before_locking(cx: &mut TestAppContext) {
-        let store = cx.update(|cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            crate::theme::init(cx);
-            AppStore::init(cx)
-        });
-        store.update(cx, |s, cx| {
-            s.navigation.current_view = ViewType::Pending;
-            cx.notify();
-        });
-        let window = cx.add_window(|window, cx| PendingView::new(store.clone(), window, cx));
-        let view = window.root(cx).unwrap();
-        view.read_with(cx, |v, _| {
-            assert!(!v.initial_bucket_picked);
-            assert_eq!(v.active_bucket(), PendingBucket::Draft);
-        });
-
-        store.update(cx, |s, cx| {
-            s.library.set_custom_app_entries(vec![sample_entry(
-                "acme/c1",
-                "collected",
-                false,
-                &["windows"],
-            )]);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        view.read_with(cx, |v, _| {
-            assert!(v.initial_bucket_picked);
-            assert_eq!(v.active_bucket(), PendingBucket::ToSubmit);
-        });
-    }
-
-    #[gpui::test]
-    fn pending_tab_counts_match_buckets_and_sidebar_pending_count(cx: &mut TestAppContext) {
-        let store = cx.new(|cx| AppStore::new(cx));
-        let entries = vec![
-            sample_entry("acme/d1", "draft", false, &["windows"]),
-            sample_entry("acme/c1", "collected", false, &["windows", "linux"]),
-            sample_entry("acme/s1", "submitted", false, &["windows"]),
-            sample_entry("acme/a1", "submitted", true, &["windows"]),
-        ];
-
-        store.update(cx, |s, cx| {
-            s.library.set_custom_app_entries(entries.clone());
-            s.navigation = NavigationStore::new();
-            s.navigation.current_view = ViewType::Pending;
-            cx.notify();
-        });
-
-        store.read_with(cx, |s, _| {
-            let buckets =
-                partition_pending_entries(&entries, &s.platform_filter.selected_platforms);
-            assert_eq!(buckets.draft.len(), buckets.filtered_counts.draft);
-            assert_eq!(buckets.to_submit.len(), buckets.filtered_counts.to_submit);
-            assert_eq!(buckets.submitted.len(), buckets.filtered_counts.submitted);
-            assert_eq!(buckets.archived.len(), buckets.filtered_counts.archived);
-            assert_eq!(
-                buckets.filtered_counts.unarchived_total(),
-                s.sidebar_pending_count()
-            );
-        });
-    }
-}
+mod tests;

@@ -669,7 +669,7 @@ describe('App cross-view counts match visible content', () => {
       expect(badgeText(screen.getByTestId('pending-tab-to_submit'))).toBe('1');
       expect(badgeText(screen.getByTestId('pending-tab-submitted'))).toBe('0');
       expect(badgeText(screen.getByTestId('pending-tab-archived'))).toBe('1');
-      expect(document.querySelectorAll('.pending-list-item')).toHaveLength(1);
+      expect(screen.queryAllByTestId('pending-row')).toHaveLength(1);
     });
 
     await expectInstalled(2);
@@ -711,7 +711,7 @@ describe('App cross-view counts match visible content', () => {
         expect(badgeText(screen.getByTestId(`pending-tab-${id}`))).toBe('0');
       }
       expect(screen.getByTestId('pending-platform-reset')).toBeTruthy();
-      expect(document.querySelectorAll('.pending-list-item')).toHaveLength(0);
+      expect(screen.queryAllByTestId('pending-row')).toHaveLength(0);
     });
 
     await navigate('installed');

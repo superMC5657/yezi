@@ -334,6 +334,13 @@ impl CustomAppsFacade {
             .await
     }
 
+    /// 按仓库地址补全信息并保存为草稿。
+    pub async fn draft_from_repo(&self, repo: &str) -> AppResult<super::catalog_draft::RepoDraft> {
+        self.state
+            .scope(super::catalog_draft::draft_from_repo(&self.state, repo))
+            .await
+    }
+
     async fn move_in_to_draft_with(
         &self,
         enrich_and_save: impl std::future::Future<Output = AppResult<CustomAppEntry>>,
@@ -1475,6 +1482,10 @@ mod facade_tests {
             (
                 "draft",
                 size_for_argument(|app| custom.move_in_to_draft(app)),
+            ),
+            (
+                "repo draft",
+                std::mem::size_of_val(&custom.draft_from_repo("fixture/editor")),
             ),
             (
                 "detail",

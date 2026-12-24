@@ -3,13 +3,13 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
+use crate::components::settings_row::{
+    settings_actions, settings_note, settings_notice, settings_section, SettingsField, SettingsRow,
+};
 use crate::components::{ActionButton, FeedbackState, InlineNotice, StatusTag};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppSettings, AppStore};
 use crate::theme::{NoticeTone, YeziTheme};
-use crate::views::settings::rows::{
-    settings_actions, settings_note, settings_notice, settings_section, SettingsField, SettingsRow,
-};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AppContext as _, AsyncApp, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,

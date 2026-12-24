@@ -67,6 +67,17 @@ fn spawn_search_icon_stream(
     );
 }
 
+/// 按坐标取一个 GitHub 仓库的摘要；取不到返回 `None`。
+pub(super) async fn lookup_github_repo(
+    state: &AppState,
+    coord: &crate::forge::UniversalRepoCoord,
+    auth: &yezi_catalog::RequestCredential,
+    api_base: Option<&str>,
+) -> Option<AppSummary> {
+    let lookup = direct_github_lookup(state, coord, false, auth, api_base);
+    Some(Box::pin(lookup).await?.item)
+}
+
 /// GitHub 单仓直查：优先命中本地缓存，未命中再请求 `/repos/{owner}/{repo}` 并回填详情与平台。
 /// 缺确认图标时由调用方异步流式补图；失败返回 `None` 以便回退关键词搜索。
 async fn direct_github_lookup(

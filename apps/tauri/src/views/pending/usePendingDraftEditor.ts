@@ -1,11 +1,9 @@
-/** 收录草稿表单编辑器：字段与文本态缓冲（别名 CSV / 平台 CSV / 多平台标识符）、归一与双档校验。 */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { TFunction } from 'i18next';
+/** 收录草稿表单状态：字段、文本态缓冲（别名 / 平台 / 多平台标识符）、归一与校验。 */
+import { useCallback, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { itemToWire, type DraftItem } from '../../services/custom';
 import { tauriApi } from '../../services/api';
-import { scrollBehavior } from '../../lib/motion';
 import {
-  PENDING_EMPTY_DRAFT,
   canonicalDraftId,
   parseIdentifiersText,
   splitCsv,
@@ -15,204 +13,99 @@ import {
 
 type PendingTextField = 'aliases' | 'platforms' | 'identifiers';
 
-interface TextBuffers {
-  aliases: string;
-  platforms: string;
-  identifiers: string;
+interface DraftForm {
+  item: DraftItem;
+  /** 列表类字段按用户输入的原文编辑，读取时再拆分。 */
+  text: Record<PendingTextField, string>;
 }
 
-function normalizedFormId(item: DraftItem): string {
-  return item.owner.trim() && item.repo.trim()
-    ? canonicalDraftId(item.owner, item.repo)
-    : item.id.trim();
-}
-
-/** 归一草稿表单与文本态字段（id 由非空 owner/repo 自动按小写派生，否则保留已有 id）。 */
-function normalizeFormItem(f: DraftItem, text: TextBuffers): DraftItem {
-  const owner = f.owner.trim();
-  const repo = f.repo.trim();
-  const category = f.category.trim();
+function formOf(item: DraftItem): DraftForm {
   return {
-    ...f,
-    id: normalizedFormId(f),
-    name: f.name.trim(),
+    item,
+    text: {
+      aliases: item.aliases.join(', '),
+      platforms: item.platforms.join(', '),
+      identifiers: stringifyIdentifiers(item.identifiers),
+    },
+  };
+}
+
+/** 归一表单内容；填了仓库时由仓库推导 ID，否则保留已有 ID。 */
+function normalizeForm({ item, text }: DraftForm): DraftItem {
+  const owner = item.owner.trim();
+  const repo = item.repo.trim();
+  const category = item.category.trim();
+  return {
+    ...item,
+    id: owner && repo ? canonicalDraftId(owner, repo) : item.id.trim(),
+    name: item.name.trim(),
     owner,
     repo,
-    description: f.description.trim(),
-    description_en: f.description_en.trim(),
+    description: item.description.trim(),
+    description_en: item.description_en.trim(),
     category,
-    category_name: f.category_name.trim() || category,
-    license: f.license.trim(),
-    homepage: f.homepage.trim(),
-    icon: f.icon.trim(),
-    icon_bg: f.icon_bg.trim(),
-    default_version: f.default_version.trim() || 'v0.1.0',
+    category_name: item.category_name.trim() || category,
+    license: item.license.trim(),
+    homepage: item.homepage.trim(),
+    icon: item.icon.trim(),
+    icon_bg: item.icon_bg.trim(),
+    default_version: item.default_version.trim() || 'v0.1.0',
     aliases: splitCsv(text.aliases),
     platforms: splitCsv(text.platforms.toLowerCase()),
     identifiers: parseIdentifiersText(text.identifiers),
   };
 }
 
-/** 首错定位顺序（与表单字段顺序一致）。 */
-const ERROR_FOCUS_ORDER: Array<keyof PendingDraftErrors> = [
-  'owner',
-  'repo',
-  'id',
-  'name',
-  'description',
-  'category',
-  'license',
-  'homepage',
-];
-
-/** 滚动到首个错误的内联槽位并聚焦其输入框。 */
-function focusFirstError(errors: PendingDraftErrors, current: () => boolean): void {
-  const first = ERROR_FOCUS_ORDER.find((k) => errors[k]);
-  if (!first) return;
-  window.setTimeout(() => {
-    if (!current()) return;
-    const el = document.querySelector(`[data-testid="pending-error-${first}"]`);
-    if (!el) return;
-    try {
-      (el as HTMLElement).scrollIntoView?.({ behavior: scrollBehavior(), block: 'center' });
-    } catch {
-      /* jsdom 无滚动实现时忽略 */
-    }
-    const box = (el as HTMLElement).closest('label, div');
-    const input = box?.querySelector('input, textarea') as HTMLElement | null;
-    try {
-      input?.focus?.();
-    } catch {
-      /* 忽略 */
-    }
-  }, 0);
-}
-
-const LIVE_VALIDATION_DELAY_MS = 160;
-
-type ValidationResult =
-  | { status: 'valid' | 'invalid'; item: DraftItem }
-  | { status: 'unavailable' | 'stale' };
-
-async function fieldsFromCore(item: DraftItem, strict: boolean): Promise<PendingDraftErrors> {
+/** 由核心校验草稿；`strict` 为收录与提交要求，否则只检查能否保存。 */
+export async function validateDraft(item: DraftItem, strict: boolean): Promise<PendingDraftErrors> {
   const issues = await tauriApi.validateCustomDraft(itemToWire(item), strict);
   return Object.fromEntries(issues.map(({ field, code }) => [field, code]));
 }
 
-export function usePendingDraftEditor(t: TFunction, active: boolean) {
-  const revision = useRef(0);
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  // 区分换表单/仓库与同一草稿内的继续编辑。
-  const identity = useRef({ generation: 0, id: '' });
-  const invalidate = useCallback(() => {
-    revision.current += 1;
-    identity.current = { generation: identity.current.generation + 1, id: '' };
-  }, []);
-  const [form, setForm] = useState<DraftItem>(PENDING_EMPTY_DRAFT);
-  const [text, setText] = useState<TextBuffers>({ aliases: '', platforms: 'windows', identifiers: '' });
-  const [formErrors, setFormErrors] = useState<PendingDraftErrors>({});
+export function usePendingDraftEditor(initial: DraftItem, initialErrors: PendingDraftErrors = {}) {
+  const { t } = useTranslation();
+  const [form, setForm] = useState(() => formOf(initial));
+  // 最近一次载入或保存的内容，用来判断表单有没有改动。
+  const [saved, setSaved] = useState(form);
+  const [errors, setErrors] = useState(initialErrors);
 
-  const [liveSubmitErrors, setLiveSubmitErrors] = useState<PendingDraftErrors>({});
-  const normalized = useMemo(() => normalizeFormItem(form, text), [form, text]);
-
-  useEffect(() => {
-    if (!active) return;
-    const stamp = revision.current;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void fieldsFromCore(normalized, true).then((errors) => {
-        if (!cancelled && mounted.current && stamp === revision.current) setLiveSubmitErrors(errors);
-      }).catch(() => {}); // Only a deliberate validation action reports transport failure.
-    }, LIVE_VALIDATION_DELAY_MS);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [active, normalized]);
-
-  const loadIntoForm = useCallback((item: DraftItem) => {
-    invalidate();
-    identity.current.id = normalizedFormId(item);
-    setForm({ ...item });
-    setText({
-      aliases: item.aliases.join(', '),
-      platforms: item.platforms.join(', '),
-      identifiers: stringifyIdentifiers(item.identifiers),
-    });
-    setFormErrors({});
-    setLiveSubmitErrors({});
-  }, [invalidate]);
+  const item = useMemo(() => normalizeForm(form), [form]);
+  const dirty = useMemo(
+    () => JSON.stringify(item) !== JSON.stringify(normalizeForm(saved)),
+    [item, saved],
+  );
 
   const setField = <K extends keyof DraftItem>(key: K, value: DraftItem[K]) => {
-    revision.current += 1;
-    const next = { ...form, [key]: value };
-    if (key === 'owner' || key === 'repo') {
-      const owner = key === 'owner' ? String(value) : form.owner;
-      const repo = key === 'repo' ? String(value) : form.repo;
-      next.id = owner.trim() && repo.trim() ? canonicalDraftId(owner, repo) : '';
-    }
-    if (key === 'category') {
-      const cat = String(value);
-      if (cat) next.category_name = t(`categories.cat_${cat}_name`, { defaultValue: cat });
-    }
-    identity.current.id = normalizedFormId(next);
-    setForm(next);
-    setFormErrors({});
-    setLiveSubmitErrors({});
-  };
-
-  const setTextField = (key: PendingTextField, value: string) => {
-    revision.current += 1;
-    const next = { ...text, [key]: value };
-    setText(next);
-    setFormErrors({});
-    setLiveSubmitErrors({});
-  };
-
-  const validateForAction = async (strict: boolean): Promise<ValidationResult> => {
-    const stamp = revision.current;
-    const current = () => mounted.current && stamp === revision.current;
-    try {
-      const errors = await fieldsFromCore(normalized, strict);
-      if (!current()) return { status: 'stale' };
-      setFormErrors(errors);
-      if (Object.keys(errors).length > 0) {
-        focusFirstError(errors, current);
-        return { item: normalized, status: 'invalid' };
+    setForm((current) => {
+      const next = { ...current.item, [key]: value };
+      if (key === 'category') {
+        next.category_name = t(`categories.cat_${String(value)}_name`, { defaultValue: String(value) });
       }
-      return { item: normalized, status: 'valid' };
-    } catch {
-      return { status: current() ? 'unavailable' : 'stale' };
-    }
+      return { ...current, item: next };
+    });
+    // 只撤掉改过的字段上的问题；仓库两段共同决定 ID，一起撤掉。
+    setErrors((current) => {
+      const next = { ...current };
+      const changed: string[] = key === 'owner' || key === 'repo' ? ['owner', 'repo', 'id'] : [key];
+      for (const field of changed) delete next[field as keyof PendingDraftErrors];
+      return next;
+    });
   };
 
-  const clearErrors = useCallback(() => setFormErrors({}), []);
+  const setTextField = (key: PendingTextField, value: string) =>
+    setForm((current) => ({ ...current, text: { ...current.text, [key]: value } }));
 
-  const previewPlatforms = useMemo(() => splitCsv(text.platforms.toLowerCase()), [text.platforms]);
-  const expectedId = form.owner.trim() && form.repo.trim() ? canonicalDraftId(form.owner, form.repo) : '';
-
-  return {
-    revision,
-    identity,
-    invalidate,
-    form,
-    aliasesText: text.aliases,
-    platformsText: text.platforms,
-    identifiersText: text.identifiers,
-    formErrors,
-    liveSubmitErrors,
-    hasSubmitErrors: Object.keys(liveSubmitErrors).length > 0,
-    hasLicenseSubmitError: Boolean(liveSubmitErrors.license),
-    previewPlatforms,
-    expectedId,
-    loadIntoForm,
-    setField,
-    setTextField,
-    validateForAction,
-    clearErrors,
+  /** 校验并标出问题，返回是否通过；核心不可用时抛出。 */
+  const validate = async (strict: boolean): Promise<boolean> => {
+    const next = await validateDraft(item, strict);
+    setErrors(next);
+    return Object.keys(next).length === 0;
   };
+
+  /** 把当前内容记为已保存。 */
+  const markSaved = useCallback(() => setSaved(form), [form]);
+
+  return { values: form.item, text: form.text, item, errors, dirty, setField, setTextField, validate, markSaved };
 }
+
+export type PendingDraftEditor = ReturnType<typeof usePendingDraftEditor>;

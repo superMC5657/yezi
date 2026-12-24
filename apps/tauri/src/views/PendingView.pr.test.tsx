@@ -1,24 +1,22 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import i18n from '../i18n';
-import {
-  PENDING_EMPTY_DRAFT,
-  type CustomDraftEntry,
-} from './pending/draftModel';
-import { renderPending } from './pending/pendingTestHarness';
+import { chooseMenu, draftEntry, renderPending, row, rowIds } from './pending/pendingTestHarness';
 import { PREFILL_URL_LENGTH_LIMIT, runSubmitPrefillFlow } from './pending/submitPrefillFlow';
 import { tauriApi } from '../services/api';
 import * as clientModule from '../services/api/client';
-import type { LicenseAllowlistResult } from '../services/api/catalog';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
-afterEach(async () => {
+beforeEach(async () => {
+  await i18n.changeLanguage('zh-CN');
+});
+
+afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   delete (window.navigator as unknown as Record<string, unknown>)['clipboard'];
-  await i18n.changeLanguage('zh-CN');
 });
 
 /** 剪贴板桩：直接覆写 navigator.clipboard.writeText。 */
@@ -31,420 +29,89 @@ function stubClipboard(): ReturnType<typeof vi.fn> {
   return writeSpy;
 }
 
-function draftEntry(partial: Partial<CustomDraftEntry> & { id: string }): CustomDraftEntry {
-  return {
-    item: {
-      ...PENDING_EMPTY_DRAFT,
-      id: partial.id,
-      name: 'Demo',
-      owner: 'o',
-      repo: partial.id.split('/')[1] ?? 'r',
-      description: 'demo',
-      category: 'dev',
-      homepage: 'https://example.com',
-      license: 'MIT',
-    },
-    status: 'draft',
-    pr_url: null,
-    archived: false,
-    ...partial,
-  };
-}
-
 const BATCH_URL = 'https://github.com/superMC5657/yezi-catalog/issues/new?title=batch';
+const ISSUE_URL = 'https://github.com/o/r/issues/42';
 
-// 许可名单唯一源头为后端；组件测试经 renderPending({ gate }) 注入快照桩。
-const TEST_GATE: LicenseAllowlistResult = {
-  enabled: true,
-  allowed: ['MIT', 'ISC', 'Apache-2.0', 'GPL-3.0', 'MPL-2.0', 'Unlicense'],
-};
+const submitIssue = () => fireEvent.click(row('o/a').getByRole('button', { name: '提交 Issue' }));
+const issueDialog = () => within(screen.getByRole('dialog', { name: 'Issue 链接' }));
+const notice = () => screen.queryByTestId('pending-dialog-notice')?.textContent;
 
-function gateProvider(): Promise<LicenseAllowlistResult> {
-  return Promise.resolve(TEST_GATE);
-}
+describe('PendingView 提交 Issue', () => {
+  const collected = (partial = {}) => [draftEntry({ id: 'o/a', status: 'collected', ...partial })];
 
-describe('PendingView one-click Issue submit', () => {
-  it('single card submit opens prefill URL without auto-marking (stays collected for manual confirm)', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
-    const onGetPrUrl = vi.fn().mockResolvedValue(BATCH_URL);
-    const onMarkSubmitted = vi.fn().mockResolvedValue(undefined);
-
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      gate: gateProvider,
-      api: { getCustomAppPrUrl: onGetPrUrl, markCustomSubmitted: onMarkSubmitted },
-    });
-    // 已收录未提交归 collected 分组：先切 tab 再选中
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    // 选中草稿进入编辑态
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByText('提交 Issue'));
-
-    await waitFor(() => expect(onGetPrUrl).toHaveBeenCalledWith('o/a'));
-    // 生产经 tauriApi.openUrl 打开，可 await 与检查失败
-    expect(openSpy).toHaveBeenCalledWith(BATCH_URL);
-    // 打开预填页不自动 mark：submitted 态只靠手动贴链接确认
-    expect(onMarkSubmitted).not.toHaveBeenCalled();
-    // 取消则停留 collected：提交入口与手动标记行仍在，可重新提交
-    await waitFor(() => expect((screen.getByTestId('pending-submit-pr') as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.getByTestId('pending-submit-pr')).toBeTruthy();
-    expect(screen.getByText('标记已提交')).toBeTruthy();
-  });
-
-  it('manual mark after opening prefill moves to submitted (user pastes Issue URL to confirm)', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
-    const onGetPrUrl = vi.fn().mockResolvedValue(BATCH_URL);
-    const onMarkSubmitted = vi.fn().mockResolvedValue(undefined);
-
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      gate: gateProvider,
-      api: { getCustomAppPrUrl: onGetPrUrl, markCustomSubmitted: onMarkSubmitted },
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByText('提交 Issue'));
-
-    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
-    expect(onMarkSubmitted).not.toHaveBeenCalled();
-    // 手动贴上 Issue 链接再确认，方进入已提交
-    const urlInput = screen.getByPlaceholderText('https://github.com/…/pull/…') as HTMLInputElement;
-    fireEvent.change(urlInput, { target: { value: 'https://github.com/o/r/pull/42' } });
-    fireEvent.click(screen.getByText('标记已提交'));
-    await waitFor(() => expect(onMarkSubmitted).toHaveBeenCalledWith('o/a', 'https://github.com/o/r/pull/42'));
-  });
-
-  it('演示站模式（无 Issue 预填）时提示不可提交，且不打开任何链接', async () => {
-    await i18n.changeLanguage('zh-CN');
+  it('打开预填页后请用户贴回链接，不自动标记为已提交', async () => {
     const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
     const onNotify = vi.fn();
+    const { backend } = await renderPending({ entries: collected(), onNotify, prUrl: BATCH_URL });
+    submitIssue();
+    const input = await screen.findByPlaceholderText('提交 Issue 后，把链接粘贴到这里');
+    expect(openSpy).toHaveBeenCalledExactlyOnceWith(BATCH_URL);
+    expect(backend.markCustomSubmitted).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(rowIds()).toEqual(['o/a']);
 
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      onNotify: onNotify,
-      gate: gateProvider,
-      demoMode: true,
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByText('提交 Issue'));
+    fireEvent.change(input, { target: { value: `  ${ISSUE_URL} ` } });
+    fireEvent.click(issueDialog().getByRole('button', { name: '标记已提交' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(backend.markCustomSubmitted).toHaveBeenCalledExactlyOnceWith('o/a', ISSUE_URL);
+    expect(onNotify).toHaveBeenCalledExactlyOnceWith('已标记为已提交：o/a', 'success');
+    expect(screen.getByTestId('pending-tab-submitted').textContent).toBe('提交 1');
+    expect(screen.getByTestId('pending-tab-to_submit').getAttribute('aria-selected')).toBe('true');
+  });
 
-    await waitFor(() =>
-      expect(onNotify).toHaveBeenCalledWith(
-        expect.stringContaining('预览模式仅演示，提交 Issue 请在桌面版完成'),
-        'warning',
-      ),
-    );
+  it('可以从菜单填写链接：带出已有链接，只接受 https，失败留在弹窗内', async () => {
+    const { backend } = await renderPending({ entries: collected({ pr_url: 'http://old.example' }) });
+    chooseMenu('o/a', '填写 Issue 链接');
+    const input = issueDialog().getByLabelText('Issue 链接') as HTMLInputElement;
+    const mark = issueDialog().getByRole('button', { name: '标记已提交' }) as HTMLButtonElement;
+    expect(input.value).toBe('http://old.example');
+    fireEvent.click(mark);
+    expect(notice()).toBe('Issue 链接要以 https:// 开头');
+    expect(backend.markCustomSubmitted).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '' } });
+    expect(mark.disabled).toBe(true);
+    backend.markCustomSubmitted.mockRejectedValueOnce(new Error('db locked'));
+    fireEvent.change(input, { target: { value: ISSUE_URL } });
+    fireEvent.click(mark);
+    await waitFor(() => expect(notice()).toBe('标记失败：o/a：db locked'));
+    expect(input.value).toBe(ISSUE_URL);
+  });
+
+  it('已标记但列表没能刷新时用警告说明', async () => {
+    const onNotify = vi.fn();
+    const { backend } = await renderPending({ entries: collected(), onNotify });
+    backend.listCustomApps.mockRejectedValueOnce(new Error('offline'));
+    chooseMenu('o/a', '填写 Issue 链接');
+    fireEvent.change(issueDialog().getByLabelText('Issue 链接'), { target: { value: ISSUE_URL } });
+    fireEvent.click(issueDialog().getByRole('button', { name: '标记已提交' }));
+    await waitFor(() => expect(onNotify).toHaveBeenCalledExactlyOnceWith('已标记为已提交：o/a 列表刷新失败：offline', 'warning'));
+  });
+
+  it('演示站没有预填页，只提示去桌面版完成', async () => {
+    const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
+    const onNotify = vi.fn();
+    await renderPending({ entries: collected(), onNotify, demoMode: true });
+    submitIssue();
+    await waitFor(() => expect(onNotify).toHaveBeenCalledWith('预览模式仅演示，提交 Issue 请在桌面版完成', 'warning'));
     expect(openSpy).not.toHaveBeenCalled();
-    // 停留 collected：提交入口与手动标记行仍在
-    expect(screen.getByTestId('pending-submit-pr')).toBeTruthy();
-    expect(screen.getByText('标记已提交')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('renders the submitted Issue link as a back-jump anchor', async () => {
-    await i18n.changeLanguage('zh-CN');
-    await renderPending({
-      gate: gateProvider,
-      entries: [
-          draftEntry({ id: 'o/b', status: 'submitted', pr_url: 'https://github.com/x/y/pull/1' }),
-        ],
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-submitted'));
-    const link = screen.getByText('https://github.com/x/y/pull/1').closest('a');
-    expect(link?.getAttribute('href')).toBe('https://github.com/x/y/pull/1');
-    expect(link?.getAttribute('target')).toBe('_blank');
-  });
-
-  it('switches one-click Issue copy between Chinese and English (collected only)', async () => {
-    await i18n.changeLanguage('en-US');
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      gate: gateProvider,
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    expect(screen.getByText('Submit Issue')).toBeTruthy();
-  });
-
-  it('draft has no submit Issue button (must collect locally first)', async () => {
-    await i18n.changeLanguage('zh-CN');
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a' })],
-      gate: gateProvider,
-    });
-    fireEvent.click(screen.getByText('o/a'));
-    expect(screen.queryByTestId('pending-submit-pr')).toBeNull();
-    const collectBtn = screen.getByTestId('pending-collect-local');
-    expect(collectBtn).toBeTruthy();
-    // 收录主按钮右置并复用主样式（白底主按钮）
-    expect(collectBtn.className).toContain('btn-primary');
-    expect((collectBtn as HTMLElement).style.marginLeft).toBe('auto');
-  });
-});
-
-describe('PendingView revert collected to draft (secondary + double-confirm)', () => {
-  it('collected shows revert secondary + submit primary (submit stays rightmost)', async () => {
-    await i18n.changeLanguage('zh-CN');
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      gate: gateProvider,
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    const revertBtn = screen.getByTestId('pending-revert-to-draft');
-    const submitBtn = screen.getByTestId('pending-submit-pr');
-    expect(revertBtn).toBeTruthy();
-    expect(submitBtn).toBeTruthy();
-    expect(revertBtn.className).toContain('btn-secondary');
-    expect(submitBtn.className).toContain('btn-primary');
-    // 退回次级右置占位，提交主按钮紧随其后（同为右对齐组）
-    expect((revertBtn as HTMLElement).style.marginLeft).toBe('auto');
-    expect(screen.getByText('退回草稿')).toBeTruthy();
-  });
-
-  it('revert needs double-confirm and stays in collected locally with toast', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const onNotify = vi.fn();
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      onNotify: onNotify,
-      gate: gateProvider,
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    const revertBtn = screen.getByTestId('pending-revert-to-draft');
-    // 首点仅置确认态，不翻态
-    fireEvent.click(revertBtn);
-    expect(screen.getByText('再次点击确认退回')).toBeTruthy();
-    expect(screen.queryByTestId('pending-revert-to-draft')).toBeTruthy();
-    // 次点执行：本地翻 draft + toast，停留本地收录不跳 Tab
-    fireEvent.click(screen.getByTestId('pending-revert-to-draft'));
-    await waitFor(() =>
-      expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('o/a'), 'info'),
-    );
-    // 停留本地收录：选中清空回空态，列表移除该行
-    await waitFor(() => expect(screen.queryByTestId('pending-revert-to-draft')).toBeNull());
-    expect(screen.queryByText('o/a')).toBeNull();
-    expect(screen.getByText('选择或新建草稿')).toBeTruthy();
-    // 切回草稿才可见该行
-    fireEvent.click(screen.getByText('草稿'));
-    expect(screen.getAllByText('o/a').length).toBeGreaterThanOrEqual(1);
-  });
-
-  it('revert with multiple collected rows falls to next row and stays in collected', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const onNotify = vi.fn();
-    await renderPending({
-      entries: [
-          draftEntry({ id: 'o/a', status: 'collected' }),
-          draftEntry({ id: 'o/b', status: 'collected' }),
-        ],
-      onNotify: onNotify,
-      gate: gateProvider,
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByTestId('pending-revert-to-draft'));
-    fireEvent.click(screen.getByTestId('pending-revert-to-draft'));
-    await waitFor(() =>
-      expect(onNotify).toHaveBeenCalledWith(expect.stringContaining('o/a'), 'info'),
-    );
-    // 停留本地收录且选中落到下一条同组行：o/b 富卡仍在，o/a 已退出列表
-    await waitFor(() => expect(screen.getByTestId('pending-submit-pr')).toBeTruthy());
-    expect(screen.queryByText('o/a')).toBeNull();
-    expect(screen.queryByText('选择或新建草稿')).toBeNull();
-    // 切回草稿可见被退回的行
-    fireEvent.click(screen.getByText('草稿'));
-    expect(screen.getAllByText('o/a').length).toBeGreaterThanOrEqual(1);
-  });
-
-  it('revert delegates to onRevertToDraft when wired and stays in collected', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const onRevertToDraft = vi.fn().mockResolvedValue(undefined);
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      gate: gateProvider,
-      api: { revertCollectedApp: onRevertToDraft },
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByTestId('pending-revert-to-draft'));
-    fireEvent.click(screen.getByTestId('pending-revert-to-draft'));
-    await waitFor(() => expect(onRevertToDraft).toHaveBeenCalledWith('o/a'));
-    // 退回不跳 Tab：停留本地收录（守住不自动切草稿）。选中清空发生在 revert promise 落定之后，需等待 DOM。
-    await waitFor(() => expect(screen.queryByTestId('pending-revert-to-draft')).toBeNull());
-    expect(screen.getByText('选择或新建草稿')).toBeTruthy();
-  });
-
-  it('archived stays readonly with no collect/submit/revert', async () => {
-    await i18n.changeLanguage('zh-CN');
-    await renderPending({
-      entries: [draftEntry({ id: 'arch/one', archived: true })],
-      gate: gateProvider,
-    });
-    fireEvent.click(screen.getByText('归档'));
-    fireEvent.click(screen.getByText('arch/one'));
-    expect(screen.queryByTestId('pending-collect-local')).toBeNull();
-    expect(screen.queryByTestId('pending-submit-pr')).toBeNull();
-    expect(screen.queryByTestId('pending-revert-to-draft')).toBeNull();
-  });
-});
-
-describe('move-in placeholder license (draft-lenient, submit-strict)', () => {
-  it('single submit stays clickable on placeholder license, shows inline and locates first error', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
-    const onGetPrUrl = vi.fn().mockResolvedValue(BATCH_URL);
-    const onMarkSubmitted = vi.fn().mockResolvedValue(undefined);
-    const onNotify = vi.fn();
-
-    const placeholder = draftEntry({ id: 'o/a', status: 'collected' });
-    placeholder.item.license = 'OpenSource';
-    await renderPending({
-      entries: [placeholder],
-      onNotify: onNotify,
-      gate: gateProvider,
-      api: { getCustomAppPrUrl: onGetPrUrl, markCustomSubmitted: onMarkSubmitted },
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    // 富卡分支：只展 AppCard 黄标，无参数表单输入
-    expect(document.querySelector('.app-card .verified-badge-local')).toBeTruthy();
-    expect(screen.queryByDisplayValue('OpenSource')).toBeNull();
-    expect(screen.queryByPlaceholderText('rustdesk')).toBeNull();
-    const submitBtn = screen.getByTestId('pending-submit-pr') as HTMLButtonElement;
-    // 缺项仍可点击，title 复用 license_fix_hint（不新增文案）
-    await waitFor(() => expect(submitBtn.disabled).toBe(false));
-    await waitFor(() => expect(submitBtn.title).toContain('SPDX'));
-    // 点击不调后端：置内联 + 定位首错行，不 toast 缺失类提示
-    fireEvent.click(submitBtn);
-    await waitFor(() => expect(screen.getByTestId('pending-error-license')).toBeTruthy());
-    expect(screen.getByText('仅收录 OSI 认证开源协议')).toBeTruthy();
-    expect(onGetPrUrl).not.toHaveBeenCalled();
-    expect(openSpy).not.toHaveBeenCalled();
-    expect(onMarkSubmitted).not.toHaveBeenCalled();
-    expect(onNotify).not.toHaveBeenCalledWith(
-      expect.stringContaining('SPDX'),
-      'warning',
-    );
-    expect(onNotify).not.toHaveBeenCalledWith(
-      expect.stringContaining('尚未通过'),
-      expect.anything(),
-    );
-  });
-});
-
-describe('Core draft validation transport failure', () => {
-  it('submit prompts retry and aborts when Core cannot validate', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const onGetPrUrl = vi.fn().mockResolvedValue(BATCH_URL);
-    const onMarkSubmitted = vi.fn().mockResolvedValue(undefined);
-    const onNotify = vi.fn();
-
-    const failValidation = vi.fn().mockRejectedValue(Error('validation unavailable'));
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      onNotify: onNotify,
-      api: { validateCustomDraft: failValidation, getCustomAppPrUrl: onGetPrUrl, markCustomSubmitted: onMarkSubmitted },
-    });
-    // Simulate transport failure explicitly: no fallback gate or submission.
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByText('提交 Issue'));
-
-    await waitFor(() =>
-      expect(onNotify).toHaveBeenCalledWith(
-        expect.stringContaining('无法校验草稿'),
-        'warning',
-      ),
-    );
-    expect(onGetPrUrl).not.toHaveBeenCalled();
-    expect(onMarkSubmitted).not.toHaveBeenCalled();
-  });
-
-  it('draft save stays lenient without an allowlist (load failure still saves)', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const onNotify = vi.fn();
-
-    await renderPending({
-      entries: [draftEntry({ id: 'o/a' })],
-      onNotify: onNotify,
-    });
-    // 故意不传 gate：暂存档不查名单，身份对齐即放行。
-    // 空态提示为唯一新建入口（页头不含新建按钮）。
-    fireEvent.click(screen.getByText('新建草稿'));
-    const coordInputs = screen.getAllByPlaceholderText('rustdesk');
-    fireEvent.change(coordInputs[0]!, { target: { value: 'n' } });
-    fireEvent.change(coordInputs[1]!, { target: { value: 'ew' } });
-    fireEvent.click(screen.getByText('保存草稿'));
-
-    await waitFor(() =>
-      expect(onNotify).toHaveBeenCalledWith(
-        expect.stringContaining('n/ew'),
-        'success',
-      ),
-    );
-    expect(onNotify).not.toHaveBeenCalledWith(
-      expect.stringContaining('无法校验草稿'),
-      expect.anything(),
-    );
-  });
-});
-
-describe('PendingView top tabs sync activeGroup and submitted', () => {
-  it('cross-tab switches reset detail selection to empty state (no stale form/rich)', async () => {
-    await i18n.changeLanguage('zh-CN');
-    const entries = [
-      draftEntry({ id: 'o/draft' }),
-      draftEntry({ id: 'o/col', status: 'collected' }),
-    ];
-    await renderPending({
-      entries: entries,
-      gate: gateProvider,
-    });
-    // 草稿分组选中草稿：展表单 + 收录主按钮
-    fireEvent.click(screen.getByText('o/draft'));
-    expect(screen.getByTestId('pending-collect-local')).toBeTruthy();
-    // 切到本地收录：选中重置，右侧回空态，不展错配表单
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    expect(screen.queryByTestId('pending-collect-local')).toBeNull();
-    expect(screen.queryByTestId('pending-submit-pr')).toBeNull();
-    expect(screen.getByText('选择或新建草稿')).toBeTruthy();
-    // 选中已收录行：展富卡提交主按钮
-    fireEvent.click(screen.getByText('o/col'));
-    expect(screen.getByTestId('pending-submit-pr')).toBeTruthy();
-    // 切回草稿：富卡按钮清空，回到空态
-    fireEvent.click(screen.getByText('草稿'));
-    expect(screen.queryByTestId('pending-submit-pr')).toBeNull();
-    expect(screen.getByText('选择或新建草稿')).toBeTruthy();
-  });
-
-  it('submitted shows rich Issue link without duplicate submit or manual mark', async () => {
-    await i18n.changeLanguage('zh-CN');
-    await renderPending({
-      entries: [
-          draftEntry({ id: 'o/sub', status: 'submitted', pr_url: 'https://github.com/x/y/pull/9' }),
-        ],
-      gate: gateProvider,
-    });
-    fireEvent.click(screen.getByTestId('pending-tab-submitted'));
-    fireEvent.click(screen.getByText('o/sub'));
-    // 已提交仅展 Issue 链接（列表与详情各一次，同文案双节点），无重复提交/退回/收录
-    expect(screen.getAllByText('https://github.com/x/y/pull/9').length).toBeGreaterThanOrEqual(1);
-    expect(screen.queryByTestId('pending-submit-pr')).toBeNull();
-    expect(screen.queryByTestId('pending-revert-to-draft')).toBeNull();
-    expect(screen.queryByTestId('pending-collect-local')).toBeNull();
-    expect(screen.queryByText('标记已提交')).toBeNull();
-    // 已提交允许删除（二次确认复用删除形态）
-    expect(screen.getByTestId('pending-delete')).toBeTruthy();
+  it('提交期间按钮停用，打开失败后恢复且不弹出链接弹窗', async () => {
+    let reject!: (error: Error) => void;
+    vi.spyOn(tauriApi, 'openUrl').mockReturnValue(new Promise((_, rej) => { reject = rej; }));
+    await renderPending({ entries: collected() });
+    const button = row('o/a').getByRole('button', { name: '提交 Issue' }) as HTMLButtonElement;
+    fireEvent.click(button);
+    expect(button.disabled).toBe(true);
+    await act(async () => reject(new Error('denied')));
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
 
 describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', () => {
   it('single submit goes through tauriApi.openUrl, never the hijacked window.open', async () => {
-    await i18n.changeLanguage('zh-CN');
     const windowOpenSpy = vi.spyOn(window, 'open').mockReturnValue(null);
     const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
     const onNotify = vi.fn();
@@ -452,13 +119,10 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
 
     await renderPending({
       entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      onNotify: onNotify,
-      gate: gateProvider,
+      onNotify,
       api: { getCustomAppPrUrl: onGetPrUrl },
     });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByText('提交 Issue'));
+    submitIssue();
 
     await waitFor(() => expect(openSpy).toHaveBeenCalledWith(BATCH_URL));
     // 经 tauriApi.openUrl 打开，未调用 window.open
@@ -466,20 +130,16 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
   });
 
   it('backend pr-url gate error surfaces and aborts without silent local fallback or open', async () => {
-    await i18n.changeLanguage('zh-CN');
     const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
     const onNotify = vi.fn();
     const onGetPrUrl = vi.fn().mockRejectedValue(new Error('gate rejected: license_osi'));
 
     await renderPending({
       entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      onNotify: onNotify,
-      gate: gateProvider,
+      onNotify,
       api: { getCustomAppPrUrl: onGetPrUrl },
     });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByText('提交 Issue'));
+    submitIssue();
 
     await waitFor(() => expect(onGetPrUrl).toHaveBeenCalledWith('o/a'));
     // 后端门禁错直接透出，不静默回退本地 URL、不开页
@@ -495,7 +155,6 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
   });
 
   it('single open failure copies the prefill URL and toasts the copied hint without calling window.open', async () => {
-    await i18n.changeLanguage('zh-CN');
     const openSpy = vi.spyOn(tauriApi, 'openUrl');
     vi.spyOn(clientModule, 'tauriInvoke').mockRejectedValue(new Error('shell open denied'));
     const windowOpenSpy = vi.spyOn(window, 'open').mockReturnValue({} as unknown as Window);
@@ -505,13 +164,10 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
 
     await renderPending({
       entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      onNotify: onNotify,
-      gate: gateProvider,
+      onNotify,
       api: { getCustomAppPrUrl: onGetPrUrl },
     });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByText('提交 Issue'));
+    submitIssue();
 
     await waitFor(() => expect(openSpy).toHaveBeenCalledWith(BATCH_URL));
     expect(windowOpenSpy).not.toHaveBeenCalled();
@@ -526,7 +182,6 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
   });
 
   it('single over-long prefill URL warns to split batches but still opens', async () => {
-    await i18n.changeLanguage('zh-CN');
     expect(PREFILL_URL_LENGTH_LIMIT).toBe(8000);
     const longUrl = `https://example.com/new?body=${'x'.repeat(PREFILL_URL_LENGTH_LIMIT + 100)}`;
     const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
@@ -535,13 +190,10 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
 
     await renderPending({
       entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      onNotify: onNotify,
-      gate: gateProvider,
+      onNotify,
       api: { getCustomAppPrUrl: onGetPrUrl },
     });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByText('提交 Issue'));
+    submitIssue();
 
     await waitFor(() => expect(openSpy).toHaveBeenCalledWith(longUrl));
     // 超长提示分批（复用 url_too_long 文案）
@@ -551,7 +203,6 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
   });
 
   it('single over-limit copies the backend payload verbatim and still opens the prefill URL', async () => {
-    await i18n.changeLanguage('zh-CN');
     const longUrl = `https://example.com/new?body=${'x'.repeat(PREFILL_URL_LENGTH_LIMIT + 100)}`;
     const payload = '{"id":"o/a","name":"Atlas"}';
     const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
@@ -562,13 +213,10 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
 
     await renderPending({
       entries: [draftEntry({ id: 'o/a', status: 'collected' })],
-      onNotify: onNotify,
-      gate: gateProvider,
+      onNotify,
       api: { getCustomAppPrUrl: onGetPrUrl, getCustomAppPrPayload: onGetPrPayload },
     });
-    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
-    fireEvent.click(screen.getByText('o/a'));
-    fireEvent.click(screen.getByText('提交 Issue'));
+    submitIssue();
 
     // 载荷由后端命令产出：回调按 id 取，剪贴板收到的就是原样字符串（前端不改写）
     await waitFor(() => expect(onGetPrPayload).toHaveBeenCalledWith('o/a'));
@@ -583,7 +231,6 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
   });
 
   it('over-limit without a payload provider falls back to copying the prefill URL', async () => {
-    await i18n.changeLanguage('zh-CN');
     const longUrl = `https://example.com/new?body=${'z'.repeat(PREFILL_URL_LENGTH_LIMIT + 50)}`;
     const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
     const writeSpy = stubClipboard();

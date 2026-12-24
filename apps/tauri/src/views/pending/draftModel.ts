@@ -1,20 +1,14 @@
 /** 收录草稿领域纯函数与类型：负责表单归一与分组判定。 */
 import type { TFunction } from 'i18next';
-import type { AppSummary } from '../../types';
 import {
-  itemToSummary,
   type DraftEntry,
   type DraftItem,
-  type DraftStatus,
 } from '../../services/custom';
 import { isCollectedStatus } from '../../app/selectors';
 import type { DraftValidationField } from '../../services/api/catalog';
 
 /** 草稿领域形状（唯一定义见 `services/custom.ts`）。 */
 export type PendingDraftItem = DraftItem;
-
-/** 草稿状态（`local_collected` 与 `collected` 同义）。 */
-type PendingDraftStatus = DraftStatus;
 
 /** 视图条目 = 草稿领域形状（唯一定义见 `services/custom.ts`）。 */
 export type CustomDraftEntry = DraftEntry;
@@ -27,16 +21,6 @@ export const PENDING_GROUP_ORDER: readonly PendingGroupId[] = ['draft', 'to_subm
 
 /** 收录态判定唯一口径收敛于 selectors。 */
 export const isPendingCollectedStatus = isCollectedStatus;
-
-/** 转正归档的预览显示蓝标，原始条目保留本地收录状态。 */
-export function pendingDraftToAppSummary(
-  item: PendingDraftItem,
-  status: PendingDraftStatus,
-  archived?: boolean,
-): AppSummary & { status: string; archived?: boolean } {
-  const summary = itemToSummary(item, status, archived);
-  return archived ? { ...summary, is_verified: true } : summary;
-}
 
 /** 按当前语言选择收录草稿简介（主语言为空时回退另一语言，均为空返回空串）。 */
 export function resolvePendingDraftDescription(
@@ -108,11 +92,6 @@ export function entryGroup(e: CustomDraftEntry): PendingGroupId {
   if (e.status === 'submitted') return 'submitted';
   if (isPendingCollectedStatus(e.status)) return 'to_submit';
   return 'draft';
-}
-
-/** submitted（已提交）判定：已归档行恒视为只读归档，不视为待合入 submitted。 */
-export function isSubmittedEntry(e: CustomDraftEntry): boolean {
-  return !e.archived && e.status === 'submitted';
 }
 
 /** 校验错误码 → 当前语言文案（缺键回退错误码本身）。 */

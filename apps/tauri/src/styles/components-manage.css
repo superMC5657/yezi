@@ -281,7 +281,7 @@
 }
 
 /* Skip offscreen contents; never contain active controls or their flyouts. */
-.manage-view .manage-row:not(:hover):not(:focus-within) {
+.manage-view .manage-row:not(:hover, :focus-within, .is-menu-open) {
   content-visibility: auto;
   contain: layout style;
   contain-intrinsic-block-size: auto 50px;

@@ -4,15 +4,16 @@ import { validatePendingDraft } from '../../demo/handlers/draftValidation';
  * 只供单测导入（依赖 vitest）。
  */
 import React from 'react';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, vi } from 'vitest';
 import { tauriApi } from '../../services/api';
 import { itemToWire, type DraftEntryWire, type DraftItemWire } from '../../services/custom';
 import { DRAFT_ID_CONFLICT } from '../../services/customDraftErrors';
-import type { LicenseAllowlistResult } from '../../services/api/catalog';
+import type { LicenseAllowlistResult, RepoDraft } from '../../services/api/catalog';
+import { parseGithubRepo } from '../../services/normalizeId';
 import { useCustomApps, type CustomAppsStore } from '../../app/hooks/useCustomApps';
 import { PendingView } from '../PendingView';
-import type { CustomDraftEntry } from './draftModel';
+import { PENDING_EMPTY_DRAFT, type CustomDraftEntry } from './draftModel';
 
 type PendingViewProps = React.ComponentProps<typeof PendingView>;
 type PendingViewTestProps = Omit<PendingViewProps, 'customApps'>;
@@ -20,6 +21,7 @@ type PendingViewTestProps = Omit<PendingViewProps, 'customApps'>;
 type BackendMethod =
   | 'validateCustomDraft'
   | 'saveCustomApp'
+  | 'draftFromRepo'
   | 'deleteCustomApp'
   | 'collectLocalApp'
   | 'revertCollectedApp'
@@ -40,6 +42,46 @@ interface PendingHarnessOptions extends PendingViewTestProps {
   demoMode?: boolean;
   prUrl?: string;
   prPayload?: string;
+}
+
+/** 能通过收录校验的条目，默认是草稿。 */
+export function draftEntry(partial: Partial<CustomDraftEntry> & { id: string }): CustomDraftEntry {
+  const [owner, repo] = partial.id.split('/');
+  return {
+    item: {
+      ...PENDING_EMPTY_DRAFT,
+      id: partial.id,
+      name: 'Demo',
+      owner,
+      repo,
+      description: 'demo',
+      homepage: 'https://example.com',
+    },
+    status: 'draft',
+    pr_url: null,
+    archived: false,
+    ...partial,
+  };
+}
+
+/** 当前列表里各行的条目 ID，按显示顺序。 */
+export function rowIds(): string[] {
+  return screen.queryAllByTestId('pending-row')
+    .map((row) => row.querySelector('.manage-identity-text')?.getAttribute('title') ?? '');
+}
+
+/** 某一行内的查询。 */
+export function row(id: string) {
+  const element = screen.getAllByTestId('pending-row')
+    .find((el) => el.querySelector('.manage-identity-text')?.getAttribute('title') === id);
+  if (!element) throw new Error(`没有这一行: ${id}`);
+  return within(element);
+}
+
+/** 展开某一行的更多菜单并选择一项。 */
+export function chooseMenu(id: string, label: string): void {
+  fireEvent.click(row(id).getByRole('button', { name: '更多操作' }));
+  fireEvent.click(row(id).getByRole('button', { name: label }));
 }
 
 export function entryToWire(e: CustomDraftEntry): DraftEntryWire {
@@ -100,6 +142,14 @@ function installPendingBackend(
       };
       rows.push(created);
       return { ...created };
+    }),
+    draftFromRepo: vi.spyOn(tauriApi, 'draftFromRepo').mockImplementation(async (repo: string): Promise<RepoDraft> => {
+      const coord = parseGithubRepo(repo);
+      if (!coord) return { status: 'invalid_repo' };
+      if (rows.some((r) => r.id === coord.id)) return { status: 'draft_exists', id: coord.id };
+      const entry = entryToWire(draftEntry({ id: coord.id }));
+      rows.push(entry);
+      return { status: 'created', entry };
     }),
     deleteCustomApp: vi.spyOn(tauriApi, 'deleteCustomApp').mockImplementation(async (id: string) => {
       const idx = rows.findIndex((r) => r.id === id);

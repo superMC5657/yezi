@@ -2,11 +2,12 @@ import { validatePendingDraft } from './draftValidation';
 // 只引类型：services/custom 的运行时依赖 services/api，提前求值会抢在 mock 安装前判定 isTauri。
 import type { DraftEntryWire, DraftItemWire, DraftStatus } from '../../services/custom';
 import type { AppSummary } from '../../types';
+import type { RepoDraft } from '../../services/api/catalog';
 import { DRAFT_ID_CONFLICT } from '../../services/customDraftErrors';
-import { parseCanonicalCoord } from '../../services/normalizeId';
+import { parseCanonicalCoord, parseGithubRepo } from '../../services/normalizeId';
 import { OFFICIAL_CATEGORIES, type OfficialCategory } from '../../utils/appHelper';
 import { PROJECT_CONFIG, parseLicenseGate } from '../../config/projectConfig';
-import { demoStore, persistDemo } from '../demoState';
+import { demoStore, isCatalogedId, persistDemo, resolveAnyAppSummary } from '../demoState';
 import { argStr, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
 
 export { parseLicenseGate };
@@ -133,6 +134,17 @@ export function handleMoveInToDraft(a: InvokeArgs): DraftEntryWire {
     ])),
   };
   return persistCustomApp(item, 'move-in');
+}
+
+/** 演示站不联网：趋势、广场等示例数据里有的仓库带上资料，其余只填仓库坐标。 */
+export function handleDraftFromRepo(a: InvokeArgs): RepoDraft {
+  warnUnknownArgs(['repo'], a, 'handleDraftFromRepo');
+  const coord = parseGithubRepo(argStr(a, 'repo'));
+  if (!coord) return { status: 'invalid_repo' };
+  const { id } = coord;
+  if (load().some((e) => e.id.toLowerCase() === id)) return { status: 'draft_exists', id };
+  if (isCatalogedId(id)) return { status: 'cataloged', id };
+  return { status: 'created', entry: handleMoveInToDraft({ app: resolveAnyAppSummary(id) }) };
 }
 
 export function handleSaveCustomApp(a: InvokeArgs): DraftEntryWire {

@@ -15,6 +15,7 @@ pub mod markdown_view;
 pub mod page_header;
 pub mod segmented;
 pub mod selectable_text;
+pub(crate) mod settings_row;
 pub mod status_tag;
 
 pub use app_card::{

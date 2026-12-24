@@ -39,25 +39,15 @@ pub const SUPPORTED_PLATFORM_CHOICES: &[(&str, &str)] = &[
     ("linux", "Linux"),
 ];
 
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingSectionPrefs {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub b: bool,
     #[serde(default)]
     pub c: bool,
 }
 
-impl Default for PendingSectionPrefs {
-    fn default() -> Self {
-        Self { b: true, c: false }
-    }
-}
-
-/// 草稿表单可折叠段：`Supplement`（补充信息，持久键 `b`）与 `Runtime`（运行配置，持久键 `c`）。
+/// 草稿表单可折叠段：`Supplement`（补充信息，持久键 `b`）与 `Runtime`（平台与标识，持久键 `c`），默认都收起。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DraftSection {
     Supplement,
@@ -89,7 +79,7 @@ pub fn parse_pending_section_prefs(raw: Option<&str>) -> PendingSectionPrefs {
 }
 
 pub fn serialize_pending_section_prefs(prefs: &PendingSectionPrefs) -> String {
-    serde_json::to_string(prefs).unwrap_or_else(|_| r#"{"b":true,"c":false}"#.to_string())
+    serde_json::to_string(prefs).unwrap_or_else(|_| r#"{"b":false,"c":false}"#.to_string())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -295,40 +285,6 @@ pub fn pick_default_pending_bucket(buckets: &PendingBuckets) -> PendingBucket {
         PendingBucket::Archived
     } else {
         PendingBucket::Draft
-    }
-}
-
-/// 转正归档只更新条目，预览徽标以归档标记和收录状态为准。
-pub fn pending_preview_summary(entry: &CustomAppEntry) -> AppSummary {
-    let item = &entry.item;
-    AppSummary {
-        core: AppCore {
-            id: item.id.clone(),
-            name: item.name.clone(),
-            description_en: item.description_en.clone(),
-            owner: item.owner.clone(),
-            repo: item.repo.clone(),
-            icon: item.icon.clone(),
-            icon_bg: item.icon_bg.clone(),
-            description: item.description.clone(),
-            stars: item.stars,
-            forks: item.forks,
-            license: item.license.clone(),
-            latest_version: item.default_version.clone(),
-            is_verified: entry.archived,
-            forge: None,
-            forge_host: None,
-            homepage: item.homepage.clone(),
-            platforms: item.platforms.clone(),
-            category: item.category.clone(),
-            category_name: item.category_name.clone(),
-            is_cataloged: Some(false),
-            source: None,
-            status: Some(entry.status.clone()),
-            added_at: item.added_at.clone(),
-            released_at: item.released_at.clone(),
-            alternatives: item.alternatives.clone(),
-        },
     }
 }
 
@@ -608,33 +564,6 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             archived,
-        }
-    }
-
-    #[test]
-    fn preview_badge_follows_library_status_and_archive_takes_priority() {
-        use crate::components::{resolve_verified_badge_variant, VerifiedBadgeVariant::*};
-
-        for (status, expected) in [
-            ("draft", None),
-            ("collected", Some(Local)),
-            ("local_collected", Some(Local)),
-            ("submitted", Some(Local)),
-        ] {
-            let mut row = entry("a/app", status, false, &[]);
-            for (archived, badge) in [(false, expected), (true, Some(Verified))] {
-                row.archived = archived;
-                let core = pending_preview_summary(&row).core;
-                assert_eq!(
-                    resolve_verified_badge_variant(
-                        core.is_verified,
-                        core.source.as_deref(),
-                        core.status.as_deref(),
-                    ),
-                    badge,
-                    "{status}, archived={archived}"
-                );
-            }
         }
     }
 

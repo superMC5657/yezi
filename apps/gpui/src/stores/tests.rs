@@ -1131,7 +1131,7 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
                 item.clone(),
                 yezi_core::services::DraftWrite::Create,
                 false,
-                |_, _, _, _| true,
+                |_, _, _| true,
                 cx,
             );
         });
@@ -1173,8 +1173,8 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
                 item.clone(),
                 yezi_core::services::DraftWrite::Edit,
                 true,
-                move |_, tone, _, _| {
-                    assert!(matches!(tone, NoticeTone::Error));
+                move |_, write, _| {
+                    assert!(!write.done && write.tone == NoticeTone::Error);
                     callback.set(true);
                     true
                 },
@@ -1202,7 +1202,7 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
                 item,
                 yezi_core::services::DraftWrite::Edit,
                 true,
-                |_, _, _, _| true,
+                |_, _, _| true,
                 cx,
             );
         });

@@ -264,6 +264,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
     fontSize: 'var(--app-icon-badge-font, 0.45em)',
     fontWeight: 590,
     letterSpacing: '0.5px',
+    whiteSpace: 'nowrap',
     color: 'var(--text-secondary)',
     userSelect: 'none',
   };

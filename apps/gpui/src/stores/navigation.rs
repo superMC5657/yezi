@@ -75,6 +75,8 @@ pub enum ViewFocus {
     SettingsAccount,
     /// 「广场」-> 高亮特定应用卡片。
     LaunchpadItem,
+    /// 「收录」->「草稿」标签页。
+    PendingDrafts,
 }
 
 /// 外部入口（如深链 `yezi://view/...`）解析出的视图目标。
@@ -117,6 +119,28 @@ pub struct InstallConfirmRequest {
     pub kind: InstallConfirmKind,
 }
 
+/// 收录草稿弹窗编辑的内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftEditorTarget {
+    /// 已保存的草稿。
+    Edit { id: String, intro: DraftEditorIntro },
+    /// 以已有条目为底新建一条。
+    Duplicate { id: String },
+    /// 从空白表单新建，可带上已经识别出的仓库。
+    Blank { owner: String, repo: String },
+}
+
+/// 打开收录草稿弹窗时先说明的情况。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DraftEditorIntro {
+    #[default]
+    None,
+    /// 直接收录时没有通过校验，标出有问题的字段。
+    FixErrors,
+    /// 刚按仓库地址建好；列表没能刷新时附上原因。
+    Created { warning: Option<String> },
+}
+
 /// 弹窗指令（由 `ModalHost` 消费）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenModal {
@@ -128,6 +152,14 @@ pub enum OpenModal {
         login: String,
     },
     AppImport,
+    /// 新建或编辑收录草稿。
+    DraftEditor(DraftEditorTarget),
+    /// 按仓库地址新建收录草稿。
+    DraftRepo,
+    /// 填写已提交的 Issue 链接。
+    IssueLink {
+        app_id: String,
+    },
     InstallLocation {
         app_id: String,
         asset_name: String,

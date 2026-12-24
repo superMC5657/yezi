@@ -19,8 +19,8 @@ pub enum SubmitPrefillAction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmitPrefillFeedback {
-    pub tone: NoticeTone,
-    pub message: String,
+    /// 需要告诉用户的情况；直接打开了预填页时没有。
+    pub notice: Option<(NoticeTone, String)>,
     pub opened_url: bool,
     pub copied_text: Option<String>,
 }
@@ -54,31 +54,34 @@ pub fn run_submit_prefill_with_effects(
     match plan_submit_prefill(pr_url, payload) {
         SubmitPrefillAction::OpenUrl { url } => match open_external_url(&url) {
             Ok(()) => SubmitPrefillFeedback {
-                tone: NoticeTone::Success,
-                message: crate::i18n::t(locale, "pending.pr.prefill_hint").to_string(),
+                notice: None,
                 opened_url: true,
                 copied_text: None,
             },
             Err(err) => {
                 if copy_to_clipboard(&url).is_ok() {
                     SubmitPrefillFeedback {
-                        tone: NoticeTone::Warning,
-                        message: t_args(
-                            locale,
-                            "pending.pr.open_failed_copied",
-                            &[("message", err.as_str())],
-                        ),
+                        notice: Some((
+                            NoticeTone::Warning,
+                            t_args(
+                                locale,
+                                "pending.pr.open_failed_copied",
+                                &[("message", err.as_str())],
+                            ),
+                        )),
                         opened_url: false,
                         copied_text: Some(url),
                     }
                 } else {
                     SubmitPrefillFeedback {
-                        tone: NoticeTone::Error,
-                        message: t_args(
-                            locale,
-                            "pending.pr.open_failed",
-                            &[("message", err.as_str())],
-                        ),
+                        notice: Some((
+                            NoticeTone::Error,
+                            t_args(
+                                locale,
+                                "pending.pr.open_failed",
+                                &[("message", err.as_str())],
+                            ),
+                        )),
                         opened_url: false,
                         copied_text: None,
                     }
@@ -94,24 +97,28 @@ pub fn run_submit_prefill_with_effects(
             if !payload.is_empty() && copy_to_clipboard(&payload).is_ok() {
                 let opened = open_external_url(&url).is_ok();
                 SubmitPrefillFeedback {
-                    tone: NoticeTone::Info,
-                    message: t_args(
-                        locale,
-                        "pending.pr.payload_copied",
-                        &[("length", len_str.as_str())],
-                    ),
+                    notice: Some((
+                        NoticeTone::Info,
+                        t_args(
+                            locale,
+                            "pending.pr.payload_copied",
+                            &[("length", len_str.as_str())],
+                        ),
+                    )),
                     opened_url: opened,
                     copied_text: Some(payload),
                 }
             } else {
                 let _ = copy_to_clipboard(&url);
                 SubmitPrefillFeedback {
-                    tone: NoticeTone::Warning,
-                    message: t_args(
-                        locale,
-                        "pending.pr.url_too_long",
-                        &[("length", len_str.as_str())],
-                    ),
+                    notice: Some((
+                        NoticeTone::Warning,
+                        t_args(
+                            locale,
+                            "pending.pr.url_too_long",
+                            &[("length", len_str.as_str())],
+                        ),
+                    )),
                     opened_url: false,
                     copied_text: Some(url),
                 }
@@ -145,7 +152,7 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(res.opened_url);
+        assert!(res.opened_url && res.notice.is_none());
         assert_eq!(opened.as_deref(), Some(short_url.as_str()));
         assert_eq!(copied, None);
     }
@@ -168,7 +175,7 @@ mod tests {
             |_| Ok(()),
         );
         assert_eq!(copied.as_deref(), Some("full_pr_markdown_payload"));
-        assert_eq!(res.tone, NoticeTone::Info);
+        assert_eq!(res.notice.unwrap().0, NoticeTone::Info);
     }
 
     #[test]
@@ -187,6 +194,6 @@ mod tests {
         );
         assert!(!res.opened_url);
         assert_eq!(copied.as_deref(), Some(url));
-        assert_eq!(res.tone, NoticeTone::Warning);
+        assert_eq!(res.notice.unwrap().0, NoticeTone::Warning);
     }
 }

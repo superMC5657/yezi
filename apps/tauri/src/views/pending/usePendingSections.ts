@@ -1,0 +1,31 @@
+/** 草稿表单里两个可收起分组的展开状态，记住上次的选择。 */
+import { useEffect, useRef, useState } from 'react';
+import {
+  getPendingSectionPrefs,
+  hydratePendingSectionPrefs,
+  pendingSectionPrefsReady,
+  setPendingSectionPrefs,
+} from '../../lib/pendingPrefs';
+
+export function usePendingSections() {
+  const [sections, setSections] = useState(getPendingSectionPrefs);
+  const edited = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    void hydratePendingSectionPrefs().then(() => {
+      // 读取完成前用户已经展开或收起过，以用户的操作为准。
+      if (active && !edited.current && pendingSectionPrefsReady()) setSections(getPendingSectionPrefs());
+    });
+    return () => { active = false; };
+  }, []);
+
+  const toggleSection = (key: keyof typeof sections) => {
+    edited.current = true;
+    const next = { ...sections, [key]: !sections[key] };
+    setPendingSectionPrefs(next);
+    setSections(next);
+  };
+
+  return { sections, toggleSection };
+}

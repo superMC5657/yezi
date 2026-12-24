@@ -1,7 +1,8 @@
-//! 设置页的行与控件：一行一个标题配一组控件，说明收进提示图标，明细收进展开区。
+//! 设置页与收录页共用的行与控件：一行一个标题配一组控件，说明收进提示图标，明细收进展开区。
 //! 布局规则见 `docs/adr/0040-neutral-flat-interface.md`，与 Tauri 端 `SettingsRow.tsx` 一致。
 
 use crate::assets::YeziIcon;
+use crate::components::controls::FORM_CONTROL_HEIGHT;
 use crate::components::{
     bare_input, ActionButton, CountBadge, FlyoutMenu, FlyoutMenuItem, InlineNotice,
 };
@@ -19,10 +20,19 @@ use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::rc::Rc;
 
 /// 卡片左右内边距，标题、行文字与分隔线都以此对齐。
-const INSET: f32 = 16.0;
+pub(crate) const INSET: f32 = 16.0;
+
+/// 承载若干行的无描边卡片。
+pub(crate) fn settings_card(theme: &YeziTheme) -> Div {
+    v_flex()
+        .relative()
+        .w_full()
+        .rounded(theme.radii.xl)
+        .bg(theme.palette.bg_card)
+}
 
 /// 设置分组：卡片外的小标题加一张无描边卡片。`highlighted` 用于深链定位后的描边提示。
-pub(super) fn settings_section(
+pub(crate) fn settings_section(
     id: &'static str,
     title: impl Into<SharedString>,
     highlighted: bool,
@@ -43,11 +53,7 @@ pub(super) fn settings_section(
                 .child(title.into()),
         )
         .child(
-            v_flex()
-                .relative()
-                .w_full()
-                .rounded(theme.radii.xl)
-                .bg(palette.bg_card)
+            settings_card(theme)
                 .when(highlighted, |card| card.child(highlight_ring(theme)))
                 .child(rows),
         )
@@ -55,7 +61,7 @@ pub(super) fn settings_section(
 }
 
 /// 深链目标的描边，浮在内容下方，不改变行的尺寸。父元素须为 `relative`。
-pub(super) fn highlight_ring(theme: &YeziTheme) -> Div {
+pub(crate) fn highlight_ring(theme: &YeziTheme) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -65,7 +71,7 @@ pub(super) fn highlight_ring(theme: &YeziTheme) -> Div {
 }
 
 /// 卡片底部的操作结果。
-pub(super) fn settings_notice(tone: NoticeTone, text: impl Into<SharedString>) -> Div {
+pub(crate) fn settings_notice(tone: NoticeTone, text: impl Into<SharedString>) -> Div {
     div()
         .w_full()
         .px(px(INSET))
@@ -75,7 +81,7 @@ pub(super) fn settings_notice(tone: NoticeTone, text: impl Into<SharedString>) -
 }
 
 /// 明细区的次要文字。
-pub(super) fn settings_note(text: impl Into<SharedString>, theme: &YeziTheme) -> Div {
+pub(crate) fn settings_note(text: impl Into<SharedString>, theme: &YeziTheme) -> Div {
     div()
         .text_size(theme.typography.sm)
         .text_color(theme.palette.text_secondary)
@@ -83,13 +89,13 @@ pub(super) fn settings_note(text: impl Into<SharedString>, theme: &YeziTheme) ->
 }
 
 /// 明细区末尾靠右的一排按钮。
-pub(super) fn settings_actions() -> Div {
+pub(crate) fn settings_actions() -> Div {
     h_flex().w_full().flex_wrap().justify_end().gap(px(8.0))
 }
 
 /// 设置行。卡片内除首行外，顶部都有一条与文字对齐的分隔线。
 #[derive(IntoElement)]
-pub(super) struct SettingsRow {
+pub(crate) struct SettingsRow {
     title: SharedString,
     hint: Option<SharedString>,
     count: usize,
@@ -100,7 +106,7 @@ pub(super) struct SettingsRow {
 }
 
 impl SettingsRow {
-    pub(super) fn new(title: impl Into<SharedString>) -> Self {
+    pub(crate) fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
             hint: None,
@@ -113,43 +119,43 @@ impl SettingsRow {
     }
 
     /// 卡片首行，不画分隔线。
-    pub(super) fn first(mut self) -> Self {
+    pub(crate) fn first(mut self) -> Self {
         self.first = true;
         self
     }
 
     /// 补充说明，收在标题右侧的图标里，悬停时显示。
-    pub(super) fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+    pub(crate) fn hint(mut self, hint: impl Into<SharedString>) -> Self {
         self.hint = Some(hint.into());
         self
     }
 
     /// 标题角标，为 0 时不显示。
-    pub(super) fn count(mut self, count: usize) -> Self {
+    pub(crate) fn count(mut self, count: usize) -> Self {
         self.count = count;
         self
     }
 
     /// 标题下方的状态或操作结果。
-    pub(super) fn status(mut self, status: impl IntoElement) -> Self {
+    pub(crate) fn status(mut self, status: impl IntoElement) -> Self {
         self.status.push(status.into_any_element());
         self
     }
 
     /// 右侧控件。
-    pub(super) fn control(mut self, control: impl IntoElement) -> Self {
+    pub(crate) fn control(mut self, control: impl IntoElement) -> Self {
         self.controls.push((false, control.into_any_element()));
         self
     }
 
     /// 右侧的图标按钮：相邻图标靠紧，行尾图标的图形与其他控件的右边缘对齐。
-    pub(super) fn icon_button(mut self, button: ActionButton) -> Self {
+    pub(crate) fn icon_button(mut self, button: ActionButton) -> Self {
         self.controls.push((true, button.into_any_element()));
         self
     }
 
     /// 展开后的明细，另起一行并占满宽度。
-    pub(super) fn details(mut self, details: impl IntoElement) -> Self {
+    pub(crate) fn details(mut self, details: impl IntoElement) -> Self {
         self.details.push(details.into_any_element());
         self
     }
@@ -233,7 +239,8 @@ impl RenderOnce for SettingsRow {
     }
 }
 
-fn settings_hint(text: SharedString, theme: &YeziTheme) -> impl IntoElement {
+/// 标题旁的说明图标，悬停时显示文字。
+pub(crate) fn settings_hint(text: SharedString, theme: &YeziTheme) -> impl IntoElement {
     let palette = &theme.palette;
     let hover = palette.text_primary;
     div()
@@ -251,7 +258,7 @@ fn settings_hint(text: SharedString, theme: &YeziTheme) -> impl IntoElement {
 }
 
 /// 开关：用于只有开和关两种取值的设置。
-pub(super) fn settings_switch(
+pub(crate) fn settings_switch(
     id: &'static str,
     label: impl Into<SharedString>,
     checked: bool,
@@ -270,22 +277,25 @@ pub(super) fn settings_switch(
 }
 
 /// 下拉选项：取值、名称与可选图标。
-pub(super) type SelectOption = (&'static str, SharedString, Option<YeziIcon>);
+pub(crate) type SelectOption = (&'static str, SharedString, Option<YeziIcon>);
 
 type SelectHandler = Rc<dyn Fn(&&'static str, &mut Window, &mut App)>;
 
 /// 下拉选择：平时只显示当前值，点开才列出全部选项。
 #[derive(IntoElement)]
-pub(super) struct SettingsSelect {
+pub(crate) struct SettingsSelect {
     id: &'static str,
     label: SharedString,
     active: &'static str,
+    placeholder: SharedString,
+    disabled: bool,
+    form: bool,
     options: Vec<SelectOption>,
     on_select: SelectHandler,
 }
 
 impl SettingsSelect {
-    pub(super) fn new(
+    pub(crate) fn new(
         id: &'static str,
         label: impl Into<SharedString>,
         active: &'static str,
@@ -296,9 +306,29 @@ impl SettingsSelect {
             id,
             label: label.into(),
             active,
+            placeholder: SharedString::default(),
+            disabled: false,
+            form: false,
             options,
             on_select: Rc::new(on_select),
         }
+    }
+
+    /// 当前值不在选项里时显示的文字。
+    pub(crate) fn placeholder(mut self, text: impl Into<SharedString>) -> Self {
+        self.placeholder = text.into();
+        self
+    }
+
+    /// 用在表单里：与输入框同高并占满整列，菜单与它同宽。
+    pub(crate) fn form(mut self) -> Self {
+        self.form = true;
+        self
+    }
+
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 }
 
@@ -311,7 +341,7 @@ impl RenderOnce for SettingsSelect {
             .iter()
             .find(|(value, ..)| *value == self.active)
             .map(|(_, label, icon)| (label.clone(), *icon))
-            .unwrap_or_default();
+            .unwrap_or((self.placeholder, None));
         let trigger = Button::new(self.id)
             .custom(
                 ButtonCustomVariant::new(cx)
@@ -320,18 +350,41 @@ impl RenderOnce for SettingsSelect {
                     .hover(palette.bg_fill_control_hover)
                     .active(palette.bg_fill_control_hover),
             )
+            .disabled(self.disabled)
             .xsmall()
-            .h(theme.control(28.0))
-            .px(px(8.0))
-            .rounded(theme.radii.sm)
+            .map(|trigger| {
+                if self.form {
+                    trigger
+                        .w_full()
+                        .h(theme.control(FORM_CONTROL_HEIGHT))
+                        .px(px(10.0))
+                        .rounded(theme.radii.lg)
+                } else {
+                    trigger
+                        .h(theme.control(28.0))
+                        .px(px(8.0))
+                        .rounded(theme.radii.sm)
+                }
+            })
             .bg(palette.bg_fill_control)
             .accessibility_label(format!("{}: {current}", self.label))
             .debug_selector(|| self.id.into())
             .child(
                 h_flex()
                     .gap(px(4.0))
-                    .text_size(theme.typography.sm)
-                    .font_weight(FONT_WEIGHT_MEDIUM)
+                    .map(|label| {
+                        if self.form {
+                            label
+                                .w_full()
+                                .justify_between()
+                                .text_size(theme.typography.base)
+                                .text_color(palette.text_primary)
+                        } else {
+                            label
+                                .text_size(theme.typography.sm)
+                                .font_weight(FONT_WEIGHT_MEDIUM)
+                        }
+                    })
                     .when_some(icon, |row, icon| row.child(Icon::new(icon).size(px(13.0))))
                     .child(current)
                     .child(
@@ -360,43 +413,76 @@ impl RenderOnce for SettingsSelect {
             .collect();
         FlyoutMenu::new(trigger)
             .anchor(Anchor::TopRight)
+            .when(self.form, FlyoutMenu::full_width)
             .items(items)
     }
 }
 
+/// 输入控件的浅填充底，聚焦时描边。
+pub(crate) fn field_surface(focused: bool, theme: &YeziTheme) -> Div {
+    let palette = &theme.palette;
+    let hover = palette.bg_fill_control_hover;
+    h_flex()
+        .rounded(theme.radii.sm)
+        .bg(palette.bg_fill_control)
+        .border_1()
+        .border_color(if focused {
+            palette.brand_primary
+        } else {
+            transparent_black()
+        })
+        .hover(move |style| style.bg(hover))
+        .text_size(theme.typography.sm)
+}
+
 /// 输入框：输入区与图标动作共用一块浅填充底。
 #[derive(IntoElement)]
-pub(super) struct SettingsField {
+pub(crate) struct SettingsField {
     input: Entity<InputState>,
     label: SharedString,
     disabled: bool,
+    readonly: bool,
     full_width: bool,
+    form: bool,
     actions: Vec<ActionButton>,
 }
 
 impl SettingsField {
-    pub(super) fn new(input: &Entity<InputState>, label: impl Into<SharedString>) -> Self {
+    pub(crate) fn new(input: &Entity<InputState>, label: impl Into<SharedString>) -> Self {
         Self {
             input: input.clone(),
             label: label.into(),
             disabled: false,
+            readonly: false,
             full_width: false,
+            form: false,
             actions: Vec::new(),
         }
     }
 
-    pub(super) fn disabled(mut self, disabled: bool) -> Self {
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    pub(super) fn full_width(mut self) -> Self {
+    pub(crate) fn readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
+        self
+    }
+
+    pub(crate) fn full_width(mut self) -> Self {
         self.full_width = true;
         self
     }
 
+    /// 用在表单里：更高、字号更大，并占满整列。
+    pub(crate) fn form(mut self) -> Self {
+        self.form = true;
+        self
+    }
+
     /// 输入框右侧的动作。
-    pub(super) fn action(mut self, button: ActionButton) -> Self {
+    pub(crate) fn action(mut self, button: ActionButton) -> Self {
         self.actions.push(button.in_field());
         self
     }
@@ -406,35 +492,36 @@ impl RenderOnce for SettingsField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let theme = YeziTheme::global(cx);
-        let palette = &theme.palette;
-        let hover = palette.bg_fill_control_hover;
-        h_flex()
-            .h(theme.control(28.0))
+        let input = bare_input(&self.input, theme)
+            .disabled(self.disabled)
+            .readonly(self.readonly)
+            .aria_label(self.label);
+        let (height, inset, input) = if self.form {
+            (
+                FORM_CONTROL_HEIGHT,
+                9.0,
+                input.text_size(theme.typography.base),
+            )
+        } else {
+            (28.0, 8.0, input)
+        };
+        field_surface(focused, theme)
+            .h(theme.control(height))
+            .when(self.form, |field| field.rounded(theme.radii.lg))
             .map(|field| {
-                if self.full_width {
+                if self.full_width || self.form {
                     field.w_full()
                 } else {
                     field.w(theme.space(300.0)).max_w_full()
                 }
             })
-            .rounded(theme.radii.sm)
-            .bg(palette.bg_fill_control)
-            .border_1()
-            .border_color(if focused {
-                palette.brand_primary
-            } else {
-                transparent_black()
-            })
-            .hover(move |style| style.bg(hover))
-            .text_size(theme.typography.sm)
+            .child(div().flex_1().min_w_0().px(px(inset)).child(input))
             .child(
-                div().flex_1().min_w_0().px(px(8.0)).child(
-                    bare_input(&self.input, theme)
-                        .disabled(self.disabled)
-                        .aria_label(self.label),
-                ),
+                h_flex()
+                    .flex_shrink_0()
+                    .pr(px(if self.form { 4.0 } else { 1.0 }))
+                    .children(self.actions),
             )
-            .child(h_flex().flex_shrink_0().pr(px(1.0)).children(self.actions))
     }
 }
 
@@ -490,6 +577,33 @@ mod tests {
             press_card_key(&mut vcx, key);
         }
         assert_eq!(*events.borrow(), ["first", "last", "first"]);
+    }
+
+    #[gpui::test]
+    fn form_select_fills_its_column_and_the_menu_matches_it(cx: &mut TestAppContext) {
+        struct Column;
+        impl Render for Column {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(320.0)).child(
+                    SettingsSelect::new(
+                        "select",
+                        "分类",
+                        "a",
+                        vec![("a", "甲".into(), None), ("b", "乙".into(), None)],
+                        |_, _, _| {},
+                    )
+                    .form(),
+                )
+            }
+        }
+        let mut vcx = open(cx, Column);
+        let trigger = vcx.debug_bounds("select").unwrap();
+        assert_eq!(trigger.size.width, px(320.0));
+        assert_eq!(trigger.size.height, px(FORM_CONTROL_HEIGHT));
+        vcx.simulate_click(trigger.center(), Modifiers::none());
+        draw(&mut vcx);
+        let menu = vcx.debug_bounds("flyout-menu").unwrap();
+        assert_eq!(menu.size.width, trigger.size.width);
     }
 
     #[gpui::test]

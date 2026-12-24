@@ -6,6 +6,7 @@ import {
   normalizeIdLowerSet,
   normalizeIdSet,
   parseCanonicalCoord,
+  parseGithubRepo,
 } from './normalizeId';
 
 describe('normalizeId（canonical 深度，与后端 canonical_lookup_id 同值）', () => {
@@ -137,5 +138,32 @@ describe('parseCanonicalCoord（结构化坐标解析）', () => {
     expect(parseCanonicalCoord('o/r\\bad')).toBeNull();
     expect(parseCanonicalCoord('xyz:o/r')).toBeNull();
     expect(parseCanonicalCoord('')).toBeNull();
+  });
+});
+
+describe('parseGithubRepo（与后端 `parse_github_repo` 同一组输入）', () => {
+  it.each([
+    'RustDesk/rustdesk',
+    ' @RustDesk/rustdesk ',
+    'github.com/RustDesk/rustdesk',
+    'www.github.com/RustDesk/rustdesk',
+    'https://github.com/RustDesk/rustdesk.git',
+    'https://github.com/RustDesk/rustdesk/releases/tag/1.4',
+    'https://github.com/RustDesk/rustdesk?tab=readme-ov-file#install',
+  ])('识别 %s', (input) => {
+    expect(parseGithubRepo(input)?.id).toBe('rustdesk/rustdesk');
+  });
+
+  it.each([
+    '',
+    'rustdesk',
+    'rust desk/rustdesk',
+    'https://github.com/rustdesk',
+    'https://codeberg.org/acme/tool',
+    'codeberg:acme/tool',
+    'https://gist.github.com/acme/0123',
+    'https://github.com.evil.test/acme/tool',
+  ])('拒绝「%s」', (input) => {
+    expect(parseGithubRepo(input)).toBeNull();
   });
 });

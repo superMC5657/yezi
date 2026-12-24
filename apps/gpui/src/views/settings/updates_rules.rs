@@ -2,14 +2,14 @@
 //! 启动时检查更新开关、内嵌 `ClientUpdateRow` 客户端更新、关注提醒频率、版本与隐藏规则弹窗入口。
 
 use crate::assets::YeziIcon;
+use crate::components::settings_row::{
+    settings_notice, settings_section, settings_switch, SettingsRow, SettingsSelect,
+};
 use crate::components::ActionButton;
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, OpenModal, UpdateFrequency, WatchNotifyFrequency};
 use crate::theme::{NoticeTone, YeziTheme};
 use crate::views::settings::client_update_row::ClientUpdateRow;
-use crate::views::settings::rows::{
-    settings_notice, settings_section, settings_switch, SettingsRow, SettingsSelect,
-};
 use gpui::{
     prelude::FluentBuilder as _, AppContext as _, Context, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, Window,

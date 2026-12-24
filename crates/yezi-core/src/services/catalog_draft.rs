@@ -1,11 +1,46 @@
-//! 从仓库摘要补全并保存收录草稿。详情或图标不可用时保留摘要中的可用信息。
+//! 从仓库摘要或仓库地址补全并保存收录草稿。详情或图标不可用时保留摘要中的可用信息。
 
 use crate::{
     db::CustomAppEntry,
+    forge::{ForgeType, RepositoryUrlParser, UniversalRepoCoord},
     github::models::CatalogItem,
     models::{AppCore, AppSummary},
+    repositories::{detail_service, DetailSources},
     AppError, AppResult, AppState,
 };
+
+/// 按仓库地址新建草稿的结果。地址写错、已有条目属于正常情况，由界面各自给出提示；
+/// 取不到仓库信息时返回错误。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RepoDraft {
+    Created {
+        entry: Box<CustomAppEntry>,
+    },
+    /// 不是 GitHub 仓库地址。
+    InvalidRepo,
+    /// 收录页里已有同一仓库的条目，状态不限。
+    DraftExists {
+        id: String,
+    },
+    /// 应用目录里已经有这个仓库。
+    Cataloged {
+        id: String,
+    },
+}
+
+/// 识别用户填写的 GitHub 仓库：`owner/repo`、`@owner/repo`、仓库或其子页面的网址，协议可省略。
+pub fn parse_github_repo(input: &str) -> Option<UniversalRepoCoord> {
+    let text = input.trim().trim_start_matches('@');
+    let coord = RepositoryUrlParser::parse(text)
+        .or_else(|| RepositoryUrlParser::parse(&format!("https://{text}")))?;
+    let host = coord.host.strip_prefix("www.").unwrap_or(&coord.host);
+    let default_host = ForgeType::GitHub.default_host();
+    (coord.forge == ForgeType::GitHub && host == default_host).then(|| UniversalRepoCoord {
+        host: default_host.to_owned(),
+        ..coord
+    })
+}
 
 /// 供界面提前展示本地化提示，保存前仍由核心校验。
 pub fn unsupported_forge(app: &AppSummary) -> Option<&str> {
@@ -52,6 +87,10 @@ pub(super) async fn move_in_to_draft(
             merge_detail(&mut app, detail.core);
         }
     }
+    save_with_icon(state, app).await
+}
+
+async fn save_with_icon(state: &AppState, app: AppCore) -> AppResult<CustomAppEntry> {
     let remote = crate::icons::restore_or_fetch_icon_cycle(state, app.id.clone())
         .await
         .ok()
@@ -61,6 +100,57 @@ pub(super) async fn move_in_to_draft(
         build_draft(app, remote),
         super::DraftWrite::MoveIn,
     )
+}
+
+/// 按仓库地址取得名称、简介、协议、版本、平台与图标，保存为草稿。
+pub(super) async fn draft_from_repo(state: &AppState, input: &str) -> AppResult<RepoDraft> {
+    let Some(coord) = parse_github_repo(input) else {
+        return Ok(RepoDraft::InvalidRepo);
+    };
+    let id = super::require_app_id(&coord.to_app_id()).map_err(AppError::new)?;
+    if state.db()?.get_custom_app(&id)?.is_some() {
+        return Ok(RepoDraft::DraftExists { id });
+    }
+    if state.catalog.is_cataloged(&id) {
+        return Ok(RepoDraft::Cataloged { id });
+    }
+    let app = Box::pin(fetch_repo(state, &coord, None)).await?;
+    match Box::pin(save_with_icon(state, app)).await {
+        Ok(entry) => Ok(RepoDraft::Created {
+            entry: Box::new(entry),
+        }),
+        // 联网期间同一仓库可能已从别处移入。
+        Err(AppError::DraftIdConflict(id)) => Ok(RepoDraft::DraftExists { id }),
+        Err(error) => Err(error),
+    }
+}
+
+/// 仓库本身取不到时返回错误；发布与平台来自详情，取不到只影响版本和平台。
+async fn fetch_repo(
+    state: &AppState,
+    coord: &UniversalRepoCoord,
+    api_base: Option<&str>,
+) -> AppResult<AppCore> {
+    let auth = yezi_catalog::RequestCredential::github(state)?;
+    let lookup = super::catalog_search::lookup_github_repo(state, coord, &auth, api_base);
+    let summary = auth.scope(&state.signals, lookup).await;
+    auth.check_current(state)?;
+    let summary = summary
+        .ok_or_else(|| AppError::Http(format!("未能读取 {}/{}", coord.owner, coord.repo)))?;
+    let mut app = normalize_source(summary)?;
+    // 用户多半按小写填写，仓库名以 GitHub 返回的大小写为准。
+    if app.name.eq_ignore_ascii_case(&app.repo) {
+        app.repo = app.name.clone();
+    }
+    let sources = DetailSources {
+        github_api_base: api_base,
+        forge: None,
+    };
+    let detail = detail_service::resolve_app_detail(state, sources, &app.id, false);
+    if let Ok(detail) = Box::pin(detail).await {
+        merge_detail(&mut app, detail.core);
+    }
+    Ok(app)
 }
 
 fn merge_detail(app: &mut AppCore, detail: AppCore) {
@@ -291,6 +381,118 @@ mod tests {
                 alternatives: Vec::new(),
             },
         }
+    }
+
+    #[test]
+    fn repo_input_accepts_common_github_forms_and_keeps_case() {
+        for input in [
+            "RustDesk/rustdesk",
+            " @RustDesk/rustdesk ",
+            "github.com/RustDesk/rustdesk",
+            "www.github.com/RustDesk/rustdesk",
+            "https://github.com/RustDesk/rustdesk.git",
+            "https://github.com/RustDesk/rustdesk/releases/tag/1.4",
+            "https://github.com/RustDesk/rustdesk?tab=readme-ov-file#install",
+        ] {
+            let coord = parse_github_repo(input).unwrap_or_else(|| panic!("{input}"));
+            assert_eq!(
+                (coord.owner.as_str(), coord.repo.as_str()),
+                ("RustDesk", "rustdesk")
+            );
+            assert_eq!(coord.to_app_id(), "RustDesk/rustdesk");
+        }
+        for input in [
+            "",
+            "rustdesk",
+            "rust desk/rustdesk",
+            "https://github.com/rustdesk",
+            "https://codeberg.org/acme/tool",
+            "codeberg:acme/tool",
+            "https://gist.github.com/acme/0123",
+            "https://github.com.evil.test/acme/tool",
+        ] {
+            assert!(parse_github_repo(input).is_none(), "{input}");
+        }
+    }
+
+    fn mock_state() -> (tempfile::TempDir, AppState) {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::test_with_dir(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+            temp.path().into(),
+        );
+        (temp, state)
+    }
+
+    #[tokio::test]
+    async fn repo_draft_stops_before_the_network_for_invalid_and_known_repositories() {
+        let (_temp, state) = mock_state();
+        let outcome = draft_from_repo(&state, "rustdesk").await.unwrap();
+        assert!(matches!(outcome, RepoDraft::InvalidRepo));
+
+        let saved = from_summary(make_summary("Acme/Tool", &["windows"]), None);
+        super::super::catalog_custom::write_custom_draft(
+            &state,
+            saved,
+            super::super::DraftWrite::MoveIn,
+        )
+        .unwrap();
+        let outcome = draft_from_repo(&state, "https://github.com/ACME/tool")
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(outcome).unwrap(),
+            serde_json::json!({"status": "draft_exists", "id": "acme/tool"})
+        );
+    }
+
+    #[tokio::test]
+    async fn repo_lookup_fills_the_draft_and_reports_a_missing_repository() {
+        use crate::test_support::{serve_concurrent, Reply};
+        use serde_json::json;
+        let srv = serve_concurrent(|raw| async move {
+            let path = raw.split(' ').nth(1).unwrap_or_default().to_lowercase();
+            match path.as_str() {
+                "/repos/acme/tool" => Reply::ok(
+                    json!({"name": "Tool", "description": "Video player", "private": false,
+                        "visibility": "public", "stargazers_count": 7, "forks_count": 1,
+                        "homepage": "https://tool.test", "license": {"spdx_id": "MIT"},
+                        "default_branch": "main", "topics": []})
+                    .to_string(),
+                ),
+                "/repos/acme/tool/releases/latest" => Reply::ok(
+                    json!({"tag_name": "v2.1.0", "assets": [{"name": "Tool-setup.exe",
+                        "size": 9_000_000,
+                        "browser_download_url": "https://acme.test/Tool-setup.exe"}]})
+                    .to_string(),
+                ),
+                _ => Reply::status("404 Not Found"),
+            }
+        })
+        .await;
+        let (_temp, state) = mock_state();
+        let fetch = |input: &'static str| {
+            let (state, base) = (&state, srv.base.clone());
+            async move {
+                let coord = parse_github_repo(input).unwrap();
+                state.scope(fetch_repo(state, &coord, Some(&base))).await
+            }
+        };
+        let item = build_draft(fetch("Acme/tool").await.unwrap(), None);
+        assert_eq!(item.id, "acme/tool");
+        assert_eq!((item.owner.as_str(), item.repo.as_str()), ("Acme", "Tool"));
+        assert_eq!(item.name, "Tool");
+        assert_eq!(item.description, "Video player");
+        assert_eq!(item.license, "MIT");
+        assert_eq!(item.homepage.as_deref(), Some("https://tool.test"));
+        assert_eq!(item.default_version, "v2.1.0");
+        assert_eq!(item.platforms, ["windows"]);
+        assert_eq!(item.category, "media");
+        assert!(matches!(
+            fetch("Acme/Missing").await,
+            Err(AppError::Http(_))
+        ));
     }
 
     #[test]

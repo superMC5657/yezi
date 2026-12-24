@@ -1,9 +1,11 @@
 /** 测试演示站收录页、更新规则与关注提醒有状态 handler 的门禁与持久化。 */
+import { summaries } from '../fixtures';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PROJECT_CONFIG } from '../../config/projectConfig';
 import { demoStore, hydrateDemoStore, resetDemoStore } from '../demoState';
 import {
   handleCollectLocalApp,
+  handleDraftFromRepo,
   handleGetCustomAppPrPayload,
   handleGetCustomAppPrUrl,
   handleGetLicenseAllowlist,
@@ -65,6 +67,21 @@ describe('custom apps mock', () => {
     expect(entry.item.identifiers.windows).toEqual(['Tool.exe', 'tool.exe']);
     expect(() => handleMoveInToDraft({ app: { ...app, name: 'Duplicate' } })).toThrow('已存在');
     expect(handleListCustomApps({})).toContainEqual(entry);
+  });
+
+  it('drafts a repository address and reports the ones that cannot be drafted', () => {
+    const existing = byStatus('submitted').id;
+    expect(handleDraftFromRepo({ repo: 'not a repo' })).toEqual({ status: 'invalid_repo' });
+    expect(handleDraftFromRepo({ repo: `https://github.com/${existing.toUpperCase()}` }))
+      .toEqual({ status: 'draft_exists', id: existing });
+    const cataloged = summaries[0].id;
+    expect(handleDraftFromRepo({ repo: cataloged })).toEqual({ status: 'cataloged', id: cataloged });
+    const created = handleDraftFromRepo({ repo: 'github.com/Acme/Fresh-Tool' });
+    expect(created).toMatchObject({
+      status: 'created',
+      entry: { id: 'acme/fresh-tool', status: 'draft', item: { homepage: 'https://github.com/acme/fresh-tool' } },
+    });
+    expect(handleListCustomApps({})[0].id).toBe('acme/fresh-tool');
   });
 
   it('fills missing move-in metadata and desktop candidates for bare trend rows', () => {

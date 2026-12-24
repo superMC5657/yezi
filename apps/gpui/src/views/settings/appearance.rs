@@ -3,12 +3,12 @@
 //! 字号（12/14/16）；成功切换保持静默，失败仅行内展示（`docs/guides/notifications.md`）。
 
 use crate::assets::YeziIcon;
+use crate::components::settings_row::{
+    settings_notice, settings_section, SettingsRow, SettingsSelect,
+};
 use crate::i18n::{t, Locale};
 use crate::stores::AppStore;
 use crate::theme::{FontScale, NoticeTone, ThemePreference, UiScale, YeziTheme};
-use crate::views::settings::rows::{
-    settings_notice, settings_section, SettingsRow, SettingsSelect,
-};
 use gpui::{
     prelude::FluentBuilder as _, Context, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, Window,

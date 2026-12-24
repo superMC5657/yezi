@@ -530,6 +530,17 @@ export async function moveInToDraft(app: AppSummary): Promise<CustomAppEntry> {
   return tauriInvoke<CustomAppEntry>(CMD.moveInToDraft, { app });
 }
 
+/** 按仓库地址新建草稿的结果；取不到仓库信息时命令直接报错。 */
+export type RepoDraft =
+  | { status: 'created'; entry: CustomAppEntry }
+  | { status: 'invalid_repo' }
+  | { status: 'draft_exists' | 'cataloged'; id: string };
+
+/** 由核心服务识别 GitHub 仓库地址，取得资料并保存草稿。 */
+export async function draftFromRepo(repo: string): Promise<RepoDraft> {
+  return tauriInvoke<RepoDraft>(CMD.draftFromRepo, { repo });
+}
+
 /** 草稿暂存（新建为 draft，已存在则更新 payload）。 */
 export async function saveCustomApp(
   item: CustomCatalogItem,

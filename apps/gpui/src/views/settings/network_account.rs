@@ -7,14 +7,14 @@ mod catalog_sources;
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
+use crate::components::settings_row::{
+    highlight_ring, settings_actions, settings_note, settings_section, SettingsField, SettingsRow,
+};
 use crate::components::{ActionButton, FeedbackState, InlineNotice};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppSettings, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use crate::views::settings::oauth_account_card::{format_all_quota_lines, OAuthAccountCard};
-use crate::views::settings::rows::{
-    highlight_ring, settings_actions, settings_note, settings_section, SettingsField, SettingsRow,
-};
 use catalog_sources::{CatalogAction, CatalogEditor};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AppContext as _, Context, Entity, FocusHandle, Focusable,

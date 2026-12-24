@@ -18,6 +18,14 @@ interface SettingsRowProps {
   testId?: string;
 }
 
+/** 标题旁的说明图标，悬停或聚焦时显示文字。 */
+export const SettingsHint: React.FC<{ text: string }> = ({ text }) => (
+  <span className="settings-hint" tabIndex={0} role="note" aria-label={text}>
+    <Info size={13} strokeWidth={1.5} aria-hidden="true" />
+    <span className="settings-hint-bubble popover-surface" aria-hidden="true">{text}</span>
+  </span>
+);
+
 /** 设置行：左侧一个标题，右侧一组控件。 */
 export const SettingsRow: React.FC<SettingsRowProps> = ({
   title,
@@ -33,12 +41,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
       <span className="settings-row-title">
         <span>{title}</span>
         <CountBadge value={count} hideZero />
-        {hint && (
-          <span className="settings-hint" tabIndex={0} role="note" aria-label={hint}>
-            <Info size={13} strokeWidth={1.5} aria-hidden="true" />
-            <span className="settings-hint-bubble popover-surface" aria-hidden="true">{hint}</span>
-          </span>
-        )}
+        {hint && <SettingsHint text={hint} />}
       </span>
       {status}
     </div>

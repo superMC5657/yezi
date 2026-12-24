@@ -17,6 +17,9 @@ use crate::modals::tool_options::ToolOptionsDialog;
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::motion::{EnterExt as _, ENTER_LAYER};
 use crate::theme::YeziTheme;
+use crate::views::pending::draft_dialog::PendingDraftDialog;
+use crate::views::pending::issue_dialog::PendingIssueDialog;
+use crate::views::pending::repo_dialog::PendingRepoDialog;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     actions, div, px, AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
@@ -82,6 +85,9 @@ pub enum ModalKind {
     AppDetail,
     DeveloperProfile,
     AppImport,
+    DraftEditor,
+    DraftRepo,
+    IssueLink,
     InstallLocation,
     ToolOptions,
     RulesManager,
@@ -101,6 +107,9 @@ impl ModalKind {
             OpenModal::ToolOptions { .. } => Self::ToolOptions,
             OpenModal::InstallLocation { .. } => Self::InstallLocation,
             OpenModal::AppImport => Self::AppImport,
+            OpenModal::DraftEditor(_) => Self::DraftEditor,
+            OpenModal::DraftRepo => Self::DraftRepo,
+            OpenModal::IssueLink { .. } => Self::IssueLink,
             OpenModal::RulesManager => Self::RulesManager,
             OpenModal::LaunchpadDiscussion { .. } => Self::LaunchpadDiscussion,
             OpenModal::LaunchpadSubmit => Self::LaunchpadSubmit,
@@ -129,6 +138,9 @@ impl ModalKind {
 pub enum ModalViewInstance {
     AppDetail(Entity<AppDetailModal>),
     AppImport(Entity<AppImportModal>),
+    DraftEditor(Entity<PendingDraftDialog>),
+    DraftRepo(Entity<PendingRepoDialog>),
+    IssueLink(Entity<PendingIssueDialog>),
     InstallLocation(Entity<InstallLocationDialog>),
     ToolOptions(Entity<ToolOptionsDialog>),
     CollectionPreview(Entity<CollectionPreviewModal>),
@@ -146,6 +158,9 @@ impl ModalViewInstance {
         match self {
             Self::AppDetail(entity) => entity.read(cx).focus_handle(cx),
             Self::AppImport(entity) => entity.read(cx).focus_handle(cx),
+            Self::DraftEditor(entity) => entity.read(cx).focus_handle(cx),
+            Self::DraftRepo(entity) => entity.read(cx).focus_handle(cx),
+            Self::IssueLink(entity) => entity.read(cx).focus_handle(cx),
             Self::InstallLocation(entity) => entity.read(cx).focus_handle(cx),
             Self::ToolOptions(entity) => entity.read(cx).focus_handle(cx),
             Self::CollectionPreview(entity) => entity.read(cx).focus_handle(cx),
@@ -168,6 +183,9 @@ impl ModalViewInstance {
         match self {
             Self::AppDetail(entity) => entity.clone().into_any_element(),
             Self::AppImport(entity) => entity.clone().into_any_element(),
+            Self::DraftEditor(entity) => entity.clone().into_any_element(),
+            Self::DraftRepo(entity) => entity.clone().into_any_element(),
+            Self::IssueLink(entity) => entity.clone().into_any_element(),
             Self::InstallLocation(entity) => entity.clone().into_any_element(),
             Self::ToolOptions(entity) => entity.clone().into_any_element(),
             Self::CollectionPreview(entity) => entity.clone().into_any_element(),
@@ -393,6 +411,15 @@ fn build_modal_entry(
             let entity = cx.new(|cx| AppImportModal::new(store, cx));
             ModalViewInstance::AppImport(entity)
         }
+        OpenModal::DraftEditor(target) => ModalViewInstance::DraftEditor(
+            cx.new(|cx| PendingDraftDialog::new(app_store.clone(), target.clone(), window, cx)),
+        ),
+        OpenModal::DraftRepo => ModalViewInstance::DraftRepo(
+            cx.new(|cx| PendingRepoDialog::new(app_store.clone(), window, cx)),
+        ),
+        OpenModal::IssueLink { app_id } => ModalViewInstance::IssueLink(
+            cx.new(|cx| PendingIssueDialog::new(app_store.clone(), app_id.clone(), window, cx)),
+        ),
         OpenModal::DeveloperProfile { login } => {
             let store = app_store.clone();
             let dev_login = login.clone();
@@ -563,6 +590,8 @@ impl ModalHost {
         match &top.view {
             ModalViewInstance::ToolOptions(e) => e.read(cx).busy,
             ModalViewInstance::AppImport(e) => e.read(cx).is_importing(),
+            ModalViewInstance::DraftEditor(e) => e.read(cx).is_writing(),
+            ModalViewInstance::IssueLink(e) => e.read(cx).is_writing(),
             ModalViewInstance::CollectionPreview(e) => e.read(cx).is_batch_installing(),
             _ => false,
         }
@@ -572,13 +601,20 @@ impl ModalHost {
         if self.is_top_dynamically_blocked(cx) {
             return;
         }
-        if let Some(ModalViewInstance::InstallConfirm(dialog)) = self.stack.top().map(|e| &e.view) {
+        match self.stack.top().map(|e| &e.view) {
             // Esc 和遮罩与「取消」一致，避免遗留等待校验的下载任务。
-            dialog.update(cx, |dialog, cx| dialog.trigger_cancel(window, cx));
-        } else {
-            self.app_store.update(cx, |store, cx| {
-                store.close_top_modal(cx);
-            });
+            Some(ModalViewInstance::InstallConfirm(dialog)) => {
+                dialog.update(cx, |dialog, cx| dialog.trigger_cancel(window, cx));
+            }
+            // 有未保存的修改时由弹窗先提醒一次。
+            Some(ModalViewInstance::DraftEditor(dialog)) => {
+                dialog.update(cx, |dialog, cx| dialog.request_close(cx));
+            }
+            _ => {
+                self.app_store.update(cx, |store, cx| {
+                    store.close_top_modal(cx);
+                });
+            }
         }
     }
 

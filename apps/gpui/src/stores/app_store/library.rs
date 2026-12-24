@@ -2,23 +2,96 @@
 
 use super::*;
 use yezi_core::models::WatchDismissedEntry;
+use yezi_core::services::catalog_draft::RepoDraft;
 use yezi_core::services::DraftWrite;
 
 /// 写入回执与随后的列表刷新相互独立。刷新失败不撤销已提交的写入。
-struct DraftReceipt {
-    entry: CustomAppEntry,
+struct EntryReceipt {
+    id: String,
+    /// 写入后的条目，删除后为空。
+    entry: Option<CustomAppEntry>,
     refresh: yezi_core::AppResult<(Vec<CustomAppEntry>, Vec<AppSummary>)>,
 }
 
-impl DraftReceipt {
-    async fn load(core: &CoreRuntime, entry: CustomAppEntry) -> Self {
+impl EntryReceipt {
+    async fn load(core: &CoreRuntime, id: String, entry: Option<CustomAppEntry>) -> Self {
         let refresh = async {
             let custom = core.custom().list_custom_apps(true)?;
             let catalog = core.catalog().search_apps("", None, None).await?;
             Ok((custom, catalog))
         }
         .await;
-        Self { entry, refresh }
+        Self { id, entry, refresh }
+    }
+
+    async fn saved(core: &CoreRuntime, entry: CustomAppEntry) -> Self {
+        Self::load(core, entry.id.clone(), Some(entry)).await
+    }
+}
+
+/// 收录条目的状态变更。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryChange {
+    /// 草稿收录进本地。
+    Collect,
+    /// 本地收录标记为已提交，附 Issue 链接。
+    MarkSubmitted(String),
+    /// 本地收录退回草稿。
+    Revert,
+    /// 已提交退回本地收录。
+    Withdraw,
+    Delete,
+}
+
+impl EntryChange {
+    fn apply(&self, core: &CoreRuntime, id: &str) -> yezi_core::AppResult<Option<CustomAppEntry>> {
+        let custom = core.custom();
+        match self {
+            Self::Collect => custom.collect_local_app(id),
+            Self::MarkSubmitted(url) => custom.mark_submitted(id, url),
+            Self::Revert => custom.revert_collected_to_draft(id),
+            Self::Withdraw => custom.withdraw_submitted(id),
+            Self::Delete => return custom.delete_custom_app(id).map(|_| None),
+        }
+        .map(Some)
+    }
+
+    /// 成功提示的语气与文案，以及失败文案。
+    const fn messages(&self) -> (NoticeTone, &'static str, &'static str) {
+        use NoticeTone::{Info, Success};
+        match self {
+            Self::Collect => (Success, "pending.collected", "pending.collect_failed"),
+            Self::MarkSubmitted(_) => (
+                Success,
+                "pending.marked_submitted",
+                "pending.mark_submitted_failed",
+            ),
+            Self::Revert => (Info, "pending.reverted", "pending.revert_failed"),
+            Self::Withdraw => (Info, "pending.withdrawn", "pending.withdraw_failed"),
+            Self::Delete => (Info, "pending.deleted", "pending.delete_failed"),
+        }
+    }
+}
+
+/// 一次收录写入的结果。
+#[derive(Debug, Clone)]
+pub struct EntryWrite {
+    /// 要求的操作已全部完成。保存成功但收录失败时为假，此时 `entry` 仍有值。
+    pub done: bool,
+    /// 写入后的条目，没有写入或已删除时为空。
+    pub entry: Option<CustomAppEntry>,
+    pub tone: NoticeTone,
+    pub message: String,
+}
+
+impl EntryWrite {
+    fn failed(tone: NoticeTone, message: String) -> Self {
+        Self {
+            done: false,
+            entry: None,
+            tone,
+            message,
+        }
     }
 }
 
@@ -305,49 +378,6 @@ impl AppStore {
 
     // ── 本地库与规则写操作（自动刷新全量目录与草稿并重标最近浏览） ───────────────────
 
-    fn mutate_local_library<F>(
-        &mut self,
-        mutate: F,
-        app_id_hint: Option<String>,
-        cx: &mut Context<Self>,
-    ) where
-        F: FnOnce(&CoreRuntime) -> yezi_core::AppResult<()> + Send + 'static,
-    {
-        let Some(global) = YeziGlobal::try_global(cx) else {
-            return;
-        };
-        let core = Arc::clone(&global.core);
-        spawn_core(
-            cx,
-            async move {
-                mutate(&core)?;
-                let custom = core.custom().list_custom_apps(true)?;
-                let catalog = core.catalog().search_apps("", None, None).await?;
-                Ok::<_, yezi_core::AppError>((custom, catalog))
-            },
-            move |this, res, cx| {
-                match res {
-                    Ok((custom_entries, catalog_apps)) => {
-                        this.library.set_custom_app_entries(custom_entries.clone());
-                        this.catalog
-                            .sync_local_library_from_entries(&custom_entries);
-                        this.catalog.set_full_catalog_apps(catalog_apps);
-                        this.hydrate_missing_installed_platforms(cx);
-                        cx.emit(AppEvent::CustomAppsChanged {
-                            app_id: app_id_hint,
-                        });
-                        cx.emit(AppEvent::CatalogSynced);
-                    }
-                    Err(err) => {
-                        this.push_toast_internal(err.to_string(), NoticeTone::Error, cx);
-                    }
-                }
-                cx.notify();
-            },
-        )
-        .detach();
-    }
-
     /// 将未收录应用一键「移入收录」存为草稿，并防重入、提示成功/失败。
     pub fn move_in_to_draft(&mut self, app: AppSummary, cx: &mut Context<Self>) {
         let key = canonical_lookup_id(&app.core.id);
@@ -373,17 +403,15 @@ impl AppStore {
             cx,
             async move {
                 let entry = core.custom().move_in_to_draft(app).await?;
-                Ok::<_, yezi_core::AppError>(DraftReceipt::load(&core, entry).await)
+                Ok::<_, yezi_core::AppError>(EntryReceipt::saved(&core, entry).await)
             },
             move |this, res, cx| {
                 let locale = Locale::current(cx);
                 match res {
                     Ok(receipt) => {
-                        let mut msg =
-                            t_args(locale, "custom.moved_in", &[("id", &receipt.entry.id)]);
-                        let mut tone = NoticeTone::Success;
-                        this.apply_draft_receipt(receipt, &mut msg, &mut tone, cx);
-                        this.push_toast_internal(msg, tone, cx);
+                        let msg = t_args(locale, "custom.moved_in", &[("id", &receipt.id)]);
+                        let write = this.commit_receipt(receipt, NoticeTone::Success, msg, cx);
+                        this.push_toast_internal(write.message, write.tone, cx);
                     }
                     Err(yezi_core::AppError::DraftIdConflict(id)) => {
                         this.library.rollback_move_in(&key);
@@ -406,32 +434,35 @@ impl AppStore {
         .detach();
     }
 
-    fn apply_draft_receipt(
+    /// 应用已落盘的写入并生成提示；列表没能刷新时在提示里一并说明。
+    fn commit_receipt(
         &mut self,
-        receipt: DraftReceipt,
-        message: &mut String,
-        tone: &mut NoticeTone,
+        receipt: EntryReceipt,
+        mut tone: NoticeTone,
+        mut message: String,
         cx: &mut Context<Self>,
-    ) {
+    ) -> EntryWrite {
         // 旧盘点可能晚于本次写入回执返回，不能把已提交条目恢复成待提交。
         self.custom_reload_seq = self.custom_reload_seq.wrapping_add(1);
         self.catalog_load_seq = self.catalog_load_seq.wrapping_add(1);
-        let id = receipt.entry.id.clone();
-        let (entries, catalog) = match receipt.refresh {
+        let EntryReceipt { id, entry, refresh } = receipt;
+        let (entries, catalog) = match refresh {
             Ok((entries, catalog)) => (entries, Some(catalog)),
             Err(err) => {
                 // 至少应用成功落盘的这一行，避免界面停在可重复创建/收录的旧状态。
                 let mut entries = self.library.custom_app_entries.take().unwrap_or_default();
                 entries.retain(|entry| entry.id != id);
-                entries.insert(0, receipt.entry);
+                if let Some(entry) = &entry {
+                    entries.insert(0, entry.clone());
+                }
                 message.push(' ');
                 message.push_str(&t_args(
                     Locale::current(cx),
                     "pending.refresh_failed",
                     &[("error", &err.to_string())],
                 ));
-                if *tone == NoticeTone::Success {
-                    *tone = NoticeTone::Warning;
+                if tone != NoticeTone::Error {
+                    tone = NoticeTone::Warning;
                 }
                 (entries, None)
             }
@@ -445,15 +476,34 @@ impl AppStore {
             cx.emit(AppEvent::CatalogSynced);
         }
         cx.notify();
+        EntryWrite {
+            done: tone != NoticeTone::Error,
+            entry,
+            tone,
+            message,
+        }
     }
 
-    /// 按序保存、可选收录、刷新。即使表单已切换也要应用写入回执。
+    /// 把结果交给发起方；它返回假时（例如弹窗已经关闭）改用轻提示。
+    fn report_entry_write(
+        &mut self,
+        write: EntryWrite,
+        on_done: impl FnOnce(&mut Self, &EntryWrite, &mut Context<Self>) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !on_done(self, &write, cx) {
+            self.push_toast_internal(write.message, write.tone, cx);
+        }
+        cx.notify();
+    }
+
+    /// 按序保存、可选收录、刷新。`on_done` 返回真表示结果已就地显示，不再弹轻提示。
     pub fn write_draft(
         &mut self,
         item: CatalogItem,
         intent: DraftWrite,
         collect: bool,
-        on_done: impl FnOnce(Option<&CustomAppEntry>, NoticeTone, &str, &mut App) -> bool + 'static,
+        on_done: impl FnOnce(&mut Self, &EntryWrite, &mut Context<Self>) -> bool + 'static,
         cx: &mut Context<Self>,
     ) {
         let core = Arc::clone(&YeziGlobal::global(cx).core);
@@ -471,22 +521,18 @@ impl AppStore {
                     }
                 }
                 Ok::<_, yezi_core::AppError>((
-                    DraftReceipt::load(&core, entry).await,
+                    EntryReceipt::saved(&core, entry).await,
                     collect_error,
                 ))
             },
             move |this, result, cx| {
                 let locale = Locale::current(cx);
-                let saved = result
-                    .as_ref()
-                    .ok()
-                    .map(|(receipt, _)| receipt.entry.clone());
-                let (tone, message) = match result {
-                    Err(yezi_core::AppError::DraftIdConflict(id)) => (
+                let write = match result {
+                    Err(yezi_core::AppError::DraftIdConflict(id)) => EntryWrite::failed(
                         NoticeTone::Warning,
                         t_args(locale, "pending.duplicate_conflict_hint", &[("id", &id)]),
                     ),
-                    Err(err) => (
+                    Err(err) => EntryWrite::failed(
                         NoticeTone::Error,
                         t_args(
                             locale,
@@ -494,127 +540,136 @@ impl AppStore {
                             &[("id", &id), ("error", &err.to_string())],
                         ),
                     ),
-                    Ok((receipt, collect_error)) => {
-                        let (mut tone, mut msg) = match collect_error {
-                            Some(err) => (
-                                NoticeTone::Error,
-                                t_args(
-                                    locale,
-                                    "pending.saved_collect_failed",
-                                    &[("id", &id), ("error", &err.to_string())],
-                                ),
-                            ),
-                            None => (
-                                NoticeTone::Success,
-                                t_args(
-                                    locale,
-                                    if collect {
-                                        "pending.collected"
-                                    } else {
-                                        "pending.saved"
-                                    },
-                                    &[("id", &id)],
-                                ),
-                            ),
+                    Ok((receipt, Some(err))) => {
+                        let message = t_args(
+                            locale,
+                            "pending.saved_collect_failed",
+                            &[("id", &id), ("error", &err.to_string())],
+                        );
+                        this.commit_receipt(receipt, NoticeTone::Error, message, cx)
+                    }
+                    Ok((receipt, None)) => {
+                        let key = if collect {
+                            "pending.collected"
+                        } else {
+                            "pending.saved"
                         };
-                        this.apply_draft_receipt(receipt, &mut msg, &mut tone, cx);
-                        (tone, msg)
+                        let message = t_args(locale, key, &[("id", &id)]);
+                        this.commit_receipt(receipt, NoticeTone::Success, message, cx)
                     }
                 };
-                if !on_done(saved.as_ref(), tone, &message, cx) {
-                    this.push_toast_internal(message, tone, cx);
-                }
+                this.report_entry_write(write, on_done, cx);
             },
         )
         .detach();
     }
 
-    pub fn revert_collected_to_draft(&mut self, id: &str, cx: &mut Context<Self>) {
-        let id_owned = id.to_string();
-        self.mutate_local_library(
-            move |core| {
-                core.custom().revert_collected_to_draft(&id_owned)?;
-                Ok(())
-            },
-            None,
-            cx,
-        );
-    }
-
-    pub fn mark_custom_submitted(&mut self, id: &str, pr_url: &str, cx: &mut Context<Self>) {
-        if self.library.marking_submitted {
-            return;
-        }
-        let Some(global) = YeziGlobal::try_global(cx) else {
-            self.push_toast_internal("CoreRuntime unavailable", NoticeTone::Error, cx);
-            return;
-        };
-        let core = Arc::clone(&global.core);
-        let (id, url) = (id.to_owned(), pr_url.to_owned());
-        let target = id.clone();
-        self.library.marking_submitted = true;
-        cx.notify();
+    /// 按仓库地址取得资料并存为草稿。`on_done` 返回真表示结果已就地显示，不再弹轻提示。
+    pub fn draft_from_repo(
+        &mut self,
+        repo: String,
+        on_done: impl FnOnce(&mut Self, &EntryWrite, &mut Context<Self>) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let core = Arc::clone(&YeziGlobal::global(cx).core);
         spawn_core(
             cx,
             async move {
-                let entry = core.custom().mark_submitted(&target, &url)?;
-                Ok(DraftReceipt::load(&core, entry).await)
+                Ok(match core.custom().draft_from_repo(&repo).await? {
+                    RepoDraft::Created { entry } => Ok(EntryReceipt::saved(&core, *entry).await),
+                    rejected => Err(rejected),
+                })
             },
-            move |this, receipt, cx| this.finish_mark_submitted(&id, receipt, cx),
+            move |this, result: yezi_core::AppResult<Result<EntryReceipt, RepoDraft>>, cx| {
+                let write = this.finish_draft_from_repo(result, cx);
+                this.report_entry_write(write, on_done, cx);
+            },
         )
         .detach();
     }
 
-    fn finish_mark_submitted(
+    fn finish_draft_from_repo(
         &mut self,
-        id: &str,
-        result: yezi_core::AppResult<DraftReceipt>,
+        result: yezi_core::AppResult<Result<EntryReceipt, RepoDraft>>,
         cx: &mut Context<Self>,
-    ) {
-        self.library.marking_submitted = false;
+    ) -> EntryWrite {
         let locale = Locale::current(cx);
+        let rejected = |key, id: &str| {
+            EntryWrite::failed(NoticeTone::Warning, t_args(locale, key, &[("id", id)]))
+        };
         match result {
-            Ok(receipt) => {
-                let mut message = t_args(locale, "pending.marked_submitted", &[("id", id)]);
-                let mut tone = NoticeTone::Success;
-                self.apply_draft_receipt(receipt, &mut message, &mut tone, cx);
-                self.push_toast_internal(message, tone, cx);
+            Ok(Ok(receipt)) => {
+                let message = t_args(locale, "custom.moved_in", &[("id", &receipt.id)]);
+                self.commit_receipt(receipt, NoticeTone::Success, message, cx)
             }
-            Err(error) => self.push_toast_internal(
+            Ok(Err(RepoDraft::DraftExists { id })) => {
+                rejected("pending.from_repo.draft_exists", &id)
+            }
+            Ok(Err(RepoDraft::Cataloged { id })) => rejected("pending.from_repo.cataloged", &id),
+            Ok(Err(_)) => rejected("pending.from_repo.invalid", ""),
+            Err(error) => EntryWrite::failed(
+                NoticeTone::Error,
                 t_args(
                     locale,
-                    "pending.mark_submitted_failed",
-                    &[("id", id), ("error", &error.to_string())],
+                    "pending.from_repo.failed",
+                    &[("error", &error.to_string())],
                 ),
-                NoticeTone::Error,
-                cx,
             ),
         }
+    }
+
+    /// 变更一个条目的状态，返回是否已开始；同一条目上一次变更没结束时不再开始。
+    /// `on_done` 返回真表示结果已就地显示，不再弹轻提示。
+    pub fn change_custom_entry(
+        &mut self,
+        id: &str,
+        change: EntryChange,
+        on_done: impl FnOnce(&mut Self, &EntryWrite, &mut Context<Self>) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(core) = YeziGlobal::try_global(cx).map(|global| Arc::clone(&global.core)) else {
+            return false;
+        };
+        if !self.library.changing_custom_ids.insert(id.to_string()) {
+            return false;
+        }
         cx.notify();
+        let (id, target) = (id.to_string(), id.to_string());
+        let applied = change.clone();
+        spawn_core(
+            cx,
+            async move {
+                let entry = applied.apply(&core, &target)?;
+                Ok(EntryReceipt::load(&core, target, entry).await)
+            },
+            move |this, result, cx| {
+                let write = this.finish_entry_change(&id, &change, result, cx);
+                this.report_entry_write(write, on_done, cx);
+            },
+        )
+        .detach();
+        true
     }
 
-    pub fn withdraw_submitted(&mut self, id: &str, cx: &mut Context<Self>) {
-        let id_owned = id.to_string();
-        self.mutate_local_library(
-            move |core| {
-                core.custom().withdraw_submitted(&id_owned)?;
-                Ok(())
-            },
-            None,
-            cx,
-        );
-    }
-
-    pub fn delete_custom_app(&mut self, id: &str, cx: &mut Context<Self>) {
-        let id_owned = id.to_string();
-        self.mutate_local_library(
-            move |core| {
-                core.custom().delete_custom_app(&id_owned)?;
-                Ok(())
-            },
-            None,
-            cx,
-        );
+    fn finish_entry_change(
+        &mut self,
+        id: &str,
+        change: &EntryChange,
+        result: yezi_core::AppResult<EntryReceipt>,
+        cx: &mut Context<Self>,
+    ) -> EntryWrite {
+        self.library.changing_custom_ids.remove(id);
+        let locale = Locale::current(cx);
+        let (tone, done, failed) = change.messages();
+        match result {
+            Ok(receipt) => {
+                self.commit_receipt(receipt, tone, t_args(locale, done, &[("id", id)]), cx)
+            }
+            Err(error) => EntryWrite::failed(
+                NoticeTone::Error,
+                t_args(locale, failed, &[("id", id), ("error", &error.to_string())]),
+            ),
+        }
     }
 
     /// 切换应用隐藏规则，成功后自动刷新更新列表、全量目录与本地库并重标最近浏览。
@@ -1023,7 +1078,9 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn marking_requires_a_write_receipt_and_survives_failed_refresh(cx: &mut gpui::TestAppContext) {
+    fn entry_changes_require_a_write_receipt_and_survive_failed_refresh(
+        cx: &mut gpui::TestAppContext,
+    ) {
         cx.update(|cx| {
             Locale::init(cx, Locale::EnUs);
             let store = cx.new(|cx| AppStore::new(cx));
@@ -1032,38 +1089,80 @@ mod tests {
                 let entry = |status| {
                     crate::stores::tests::make_custom_entry(id, status, false, &["windows"])
                 };
+                let status = |s: &AppStore| {
+                    let entries = s.library.custom_app_entries.as_ref().unwrap();
+                    entries.first().map(|entry| entry.status.clone())
+                };
                 s.library.set_custom_app_entries(vec![entry("collected")]);
                 let previous = (s.custom_reload_seq, s.catalog_load_seq);
-                s.library.marking_submitted = true;
-                let toasts = s.toast_store().unwrap();
-                assert!(toasts.read(cx).toasts().is_empty());
-                s.finish_mark_submitted(id, Err("write denied".into()), cx);
-                assert!(!s.library.marking_submitted);
+                let mark = EntryChange::MarkSubmitted("https://example.com/1".into());
+                s.library.changing_custom_ids.insert(id.into());
+                let write = s.finish_entry_change(id, &mark, Err("write denied".into()), cx);
+                assert!(!write.done && write.tone == NoticeTone::Error);
+                assert!(write.message.contains("write denied"));
+                assert!(s.library.changing_custom_ids.is_empty());
                 assert_eq!(previous, (s.custom_reload_seq, s.catalog_load_seq));
-                assert_eq!(
-                    s.library.custom_app_entries.as_ref().unwrap()[0].status,
-                    "collected"
-                );
-                assert_eq!(toasts.read(cx).toasts()[0].tone, NoticeTone::Error);
-                s.finish_mark_submitted(
-                    id,
-                    Ok(DraftReceipt {
-                        entry: entry("submitted"),
-                        refresh: Err("refresh denied".into()),
-                    }),
-                    cx,
-                );
-                assert_eq!(
-                    s.library.custom_app_entries.as_ref().unwrap()[0].status,
-                    "submitted"
-                );
+                assert_eq!(status(s).as_deref(), Some("collected"));
+
+                let receipt = |entry| EntryReceipt {
+                    id: id.into(),
+                    entry,
+                    refresh: Err("refresh denied".into()),
+                };
+                let submitted = receipt(Some(entry("submitted")));
+                let write = s.finish_entry_change(id, &mark, Ok(submitted), cx);
+                assert!(write.done && write.tone == NoticeTone::Warning);
+                assert!(write.message.contains("refresh denied"));
+                assert_eq!(status(s).as_deref(), Some("submitted"));
                 assert_ne!(s.custom_reload_seq, previous.0);
                 assert_ne!(s.catalog_load_seq, previous.1);
-                assert!(toasts
-                    .read(cx)
-                    .toasts()
-                    .iter()
-                    .any(|m| m.tone == NoticeTone::Warning && m.text.contains("refresh denied")));
+
+                // 已删除的行不会因为列表没能刷新而留在页面上。
+                let write = s.finish_entry_change(id, &EntryChange::Delete, Ok(receipt(None)), cx);
+                assert!(write.done && write.entry.is_none());
+                assert_eq!(status(s), None);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn repo_drafts_report_rejections_and_keep_the_created_entry(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            Locale::init(cx, Locale::EnUs);
+            let store = cx.new(|cx| AppStore::new(cx));
+            store.update(cx, |s, cx| {
+                let id = "acme/one".to_string();
+                for (rejected, expected) in [
+                    (RepoDraft::InvalidRepo, "pending.from_repo.invalid"),
+                    (
+                        RepoDraft::DraftExists { id: id.clone() },
+                        "pending.from_repo.draft_exists",
+                    ),
+                    (
+                        RepoDraft::Cataloged { id: id.clone() },
+                        "pending.from_repo.cataloged",
+                    ),
+                ] {
+                    let write = s.finish_draft_from_repo(Ok(Err(rejected)), cx);
+                    assert!(!write.done && write.tone == NoticeTone::Warning);
+                    assert_eq!(
+                        write.message,
+                        t_args(Locale::EnUs, expected, &[("id", &id)])
+                    );
+                }
+                let write = s.finish_draft_from_repo(Err("rate limited".into()), cx);
+                assert!(write.tone == NoticeTone::Error && write.message.contains("rate limited"));
+                assert!(s.library.custom_app_entries.is_none());
+
+                let entry = crate::stores::tests::make_custom_entry(&id, "draft", false, &[]);
+                let created = EntryReceipt {
+                    id: id.clone(),
+                    entry: Some(entry),
+                    refresh: Err("refresh denied".into()),
+                };
+                let write = s.finish_draft_from_repo(Ok(Ok(created)), cx);
+                assert!(write.done && write.tone == NoticeTone::Warning);
+                assert_eq!(s.library.custom_app_entries.as_ref().unwrap()[0].id, id);
             });
         });
     }

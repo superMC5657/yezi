@@ -4,6 +4,8 @@ import { X } from 'lucide-react';
 interface ModalHeaderProps {
   /** 标题节点 id，供 `ModalShell ariaLabelledBy` 引用。 */
   titleId?: string;
+  /** 标题前的应用图标；传入后按实体名片头部排版，标题与图标垂直居中。 */
+  icon?: React.ReactNode;
   title: React.ReactNode;
   subtitle?: React.ReactNode;
   /** 标题区下方的补充内容（如合集备注）。 */
@@ -18,6 +20,7 @@ interface ModalHeaderProps {
 /** 标题型弹窗头部：标题 + 可选副标题，右侧操作区与关闭钮，间距与字号由 `.modal-header` 统一提供。 */
 export const ModalHeader: React.FC<ModalHeaderProps> = ({
   titleId,
+  icon,
   title,
   subtitle,
   children,
@@ -26,7 +29,8 @@ export const ModalHeader: React.FC<ModalHeaderProps> = ({
   closeLabel,
   closeDisabled = false,
 }) => (
-  <div className="modal-header">
+  <div className={`modal-header${icon ? ' modal-header-hero' : ''}`}>
+    {icon}
     <div className="modal-heading">
       <h3 id={titleId} className="modal-title">
         {title}

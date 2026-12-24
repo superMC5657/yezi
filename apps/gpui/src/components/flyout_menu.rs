@@ -15,6 +15,7 @@ use gpui_base::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use gpui_component::button::Button;
 use gpui_component::popover::{Popover, PopoverState};
 use gpui_component::{h_flex, v_flex, Icon, Selectable};
+use std::cell::Cell;
 use std::rc::Rc;
 
 type ClickCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -425,6 +426,7 @@ pub struct FlyoutMenu {
     trigger: Button,
     anchor: Anchor,
     min_width: Pixels,
+    full_width: bool,
     items: Vec<FlyoutMenuItem>,
     on_open_change: Option<OpenChangeCallback>,
 }
@@ -435,6 +437,7 @@ impl FlyoutMenu {
             trigger,
             anchor: Anchor::TopLeft,
             min_width: px(160.0),
+            full_width: false,
             items: Vec::new(),
             on_open_change: None,
         }
@@ -447,6 +450,12 @@ impl FlyoutMenu {
 
     pub fn min_width(mut self, min_width: Pixels) -> Self {
         self.min_width = min_width;
+        self
+    }
+
+    /// 触发按钮占满父容器的宽度，菜单与它同宽。
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
         self
     }
 
@@ -478,20 +487,39 @@ impl RenderOnce for FlyoutMenu {
         let open_menu: Entity<Option<Entity<MenuPanel>>> =
             window.use_keyed_state(id.clone(), cx, |_, _| None);
         let from = enter_offset(self.anchor);
+        // 上次绘制时触发按钮的宽度，打开菜单时照此定宽。
+        let trigger_width = window
+            .use_keyed_state(
+                SharedString::from(format!("{id}:trigger-width")),
+                cx,
+                |_, _| Rc::new(Cell::new(Pixels::ZERO)),
+            )
+            .read(cx)
+            .clone();
+        let menu_width = Rc::clone(&trigger_width);
+        let full_width = self.full_width;
 
-        Popover::new(SharedString::from(format!("{id}:popover")))
+        let popover = Popover::new(SharedString::from(format!("{id}:popover")))
             .appearance(false)
             // 点外关闭由菜单面板处理
             .overlay_closable(false)
             .trigger(self.trigger)
             .anchor(self.anchor)
             .offset(FLYOUT_OFFSET)
+            .when(full_width, |popover| {
+                popover.trigger_style(StyleRefinement::default().w_full())
+            })
             .when_some(self.on_open_change, |this, on_open_change| {
                 this.on_open_change(move |open, window, cx| on_open_change(open, window, cx))
             })
             .content(move |_, window, cx| {
                 // 打开期间每次渲染都会走到这里；菜单只在打开时构建一次。
                 let menu = open_menu.read(cx).clone().unwrap_or_else(|| {
+                    let min_width = if full_width {
+                        min_width.max(menu_width.get())
+                    } else {
+                        min_width
+                    };
                     let menu = cx.new(|cx| MenuPanel::new(items.clone(), min_width, cx));
                     menu.focus_handle(cx).focus(window, cx);
                     // 订阅随菜单存活，两端都用弱引用，避免与 `open_menu` 成环。
@@ -510,7 +538,19 @@ impl RenderOnce for FlyoutMenu {
                 div()
                     .child(menu)
                     .slide_in("flyout-menu-enter", ENTER_MENU, from)
+            });
+        if !full_width {
+            return popover.into_any_element();
+        }
+        div()
+            .w_full()
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(trigger) = children.first() {
+                    trigger_width.set(trigger.size.width);
+                }
             })
+            .child(popover)
+            .into_any_element()
     }
 }
 

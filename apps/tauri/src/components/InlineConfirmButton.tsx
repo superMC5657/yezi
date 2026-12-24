@@ -6,7 +6,7 @@ interface InlineConfirmButtonProps {
   onConfirm: () => void | Promise<void>;
   confirmText: React.ReactNode;
   cancelTitle?: string;
-  variant?: 'danger' | 'warning' | 'secondary' | 'primary';
+  variant?: 'danger' | 'warning' | 'secondary' | 'primary' | 'ghost';
   confirmVariant?: 'danger' | 'warning' | 'primary';
   children: React.ReactNode;
   title?: string;

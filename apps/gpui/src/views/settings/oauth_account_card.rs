@@ -5,12 +5,12 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
+use crate::components::settings_row::{settings_note, SettingsRow};
 use crate::components::{ActionButton, CachedAvatar, InlineNotice, StatusBanner};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::external::try_open_external_url;
-use crate::views::settings::rows::{settings_note, SettingsRow};
 use gpui::{
     div, prelude::FluentBuilder as _, px, AsyncApp, ClipboardItem, Context, Entity, IntoElement,
     ParentElement as _, Render, Styled as _, Task, Window,

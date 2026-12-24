@@ -440,6 +440,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(catalog.restoreOrFetchIconCycle('o/r'));
     await swallow(catalog.listCustomApps(true));
     await swallow(catalog.moveInToDraft({ id: 'o/r' } as never));
+    await swallow(catalog.draftFromRepo('o/r'));
     await swallow(catalog.saveCustomApp({ id: 'o/r' } as never));
     await swallow(catalog.deleteCustomApp('o/r'));
     await swallow(catalog.markCustomSubmitted('o/r', 'https://example.com/pr'));

@@ -459,10 +459,19 @@
   position: relative;
 }
 
+.select-menu.is-block > .btn-fluent {
+  width: 100%;
+  justify-content: space-between;
+}
+
 .select-menu-list {
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+.select-menu-value.is-placeholder {
+  color: var(--placeholder-search);
 }
 
 .btn-fluent .select-menu-chevron {

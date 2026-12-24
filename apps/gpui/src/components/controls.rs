@@ -1,4 +1,4 @@
-//! 行内按钮与无框输入区，设置页和「我的应用」共用。
+//! 行内按钮与无框输入区，设置页、「我的应用」和收录页共用。
 
 use crate::assets::YeziIcon;
 use crate::components::status_icon;
@@ -14,17 +14,29 @@ use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, Selectable};
 
+/// 表单里输入框与下拉的统一高度，标准像素。
+pub(crate) const FORM_CONTROL_HEIGHT: f32 = 34.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonTone {
     Fill,
     Primary,
+    Warning,
     Danger,
     Ghost,
 }
 
+/// 按钮高度跟随所在位置：输入框内 24px，行内 28px，弹窗底部 30px。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonSize {
+    InField,
+    Inline,
+    Dialog,
+}
+
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// 行内按钮，28px 高。主要动作用文字按钮，次要动作用只有图标的按钮。
+/// 按钮，默认 28px 高。主要动作用文字按钮，次要动作用只有图标的按钮。
 #[derive(IntoElement)]
 pub(crate) struct ActionButton {
     id: ElementId,
@@ -34,7 +46,7 @@ pub(crate) struct ActionButton {
     trailing_icon: Option<YeziIcon>,
     tone: ButtonTone,
     icon_only: bool,
-    in_field: bool,
+    size: ButtonSize,
     tooltip: Option<SharedString>,
     expanded: Option<bool>,
     held: bool,
@@ -52,7 +64,7 @@ impl ActionButton {
             trailing_icon: None,
             tone: ButtonTone::Fill,
             icon_only: false,
-            in_field: false,
+            size: ButtonSize::Inline,
             tooltip: None,
             expanded: None,
             held: false,
@@ -103,7 +115,13 @@ impl ActionButton {
 
     /// 放在输入框内：比输入框矮一圈，悬停底色不会盖住输入框的边缘。
     pub(crate) fn in_field(mut self) -> Self {
-        self.in_field = true;
+        self.size = ButtonSize::InField;
+        self
+    }
+
+    /// 放在弹窗底部。
+    pub(crate) fn in_dialog(mut self) -> Self {
+        self.size = ButtonSize::Dialog;
         self
     }
 
@@ -125,6 +143,12 @@ impl ActionButton {
 
     pub(crate) fn primary(mut self) -> Self {
         self.tone = ButtonTone::Primary;
+        self
+    }
+
+    /// 确认退回一类可以重来的操作。
+    pub(crate) fn warning(mut self) -> Self {
+        self.tone = ButtonTone::Warning;
         self
     }
 
@@ -180,6 +204,12 @@ impl RenderOnce for ActionButton {
                 palette.btn_primary_hover,
                 palette.btn_primary_text,
             ),
+            ButtonTone::Warning => (
+                palette.status_warning_bg,
+                palette.status_warning,
+                palette.status_warning_bg,
+                palette.status_warning,
+            ),
             ButtonTone::Danger => (
                 palette.status_danger_bg,
                 palette.status_danger,
@@ -199,7 +229,12 @@ impl RenderOnce for ActionButton {
             (bg, text)
         };
         let focus = palette.brand_primary;
-        let height = theme.control(if self.in_field { 24.0 } else { 28.0 });
+        let (height, inset, font) = match self.size {
+            ButtonSize::InField => (24.0, 8.0, theme.typography.sm),
+            ButtonSize::Inline => (28.0, 8.0, theme.typography.sm),
+            ButtonSize::Dialog => (30.0, 12.0, theme.typography.base),
+        };
+        let height = theme.control(height);
         let selector = self.id.to_string();
 
         h_flex()
@@ -217,7 +252,7 @@ impl RenderOnce for ActionButton {
                 if self.icon_only {
                     button.w(height)
                 } else {
-                    button.px(px(8.0)).gap(px(4.0))
+                    button.px(px(inset)).gap(px(4.0))
                 }
             })
             .justify_center()
@@ -225,7 +260,7 @@ impl RenderOnce for ActionButton {
             .bg(bg)
             .border_1()
             .border_color(transparent_black())
-            .text_size(theme.typography.sm)
+            .text_size(font)
             .font_weight(FONT_WEIGHT_MEDIUM)
             .text_color(text)
             .whitespace_nowrap()
