@@ -10838,11 +10838,13 @@ name = "yezi-gpui"
 version = "0.3.2"
 dependencies = [
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui_platform",
  "hex",
  "image",
  "log",
+ "markdown",
  "objc2-app-kit 0.3.2",
  "regex",
  "resvg",

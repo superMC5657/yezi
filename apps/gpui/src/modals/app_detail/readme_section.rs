@@ -376,7 +376,7 @@ mod tests {
         let banner = "https://example.invalid/banner.png";
         let badge = "https://example.invalid/badge.png";
         let md = format!(
-            r#"<p align="center"><img src="{banner}" alt="Banner" height="180" width="320"></p>
+            r#"<p align="center"><img src="{banner}" alt="Banner" width="180"></p>
 
 <p align="center"><img src="{badge}" alt="Badge" height="20" width="20"></p>"#
         );
@@ -445,21 +445,10 @@ mod tests {
             draw(&mut vcx);
             draw(&mut vcx);
             let body = vcx.debug_bounds("detail-readme-body").unwrap();
-            let url_box = vcx
-                .debug_bounds("md-centered-text-link-0-0")
-                .unwrap_or_else(|| panic!("missing centered URL for {body:?}"));
             let viewport = modal.read_with(&vcx, |m, _| m.scroll_handle().bounds());
             assert!(
                 body.left() >= viewport.left() && body.right() <= viewport.right(),
                 "{body:?} vs {viewport:?}"
-            );
-            assert!(
-                url_box.left() >= body.left() - px(1.) && url_box.right() <= body.right() + px(1.),
-                "link {url_box:?} outside {body:?}"
-            );
-            assert!(
-                url_box.size.height > px(32.),
-                "URL must wrap rather than truncate"
             );
             let position = point(body.center().x, body.top() + px(20.));
             assert!(
@@ -591,6 +580,11 @@ mod tests {
                     format!("[{url}]({url})"),
                 ),
                 (
+                    "centered HTML link",
+                    format!("<p align=\"center\"><a href=\"{url}\">docs</a></p>"),
+                    format!("<p align=\"center\"><a href=\"{url}\">{url}</a></p>"),
+                ),
+                (
                     "unbroken CJK",
                     "甲乙丙丁".to_string(),
                     "甲乙丙丁".repeat(130),
@@ -647,6 +641,72 @@ mod tests {
         assert!(
             offset.y < px(0.),
             "the table must not trap vertical wheel input"
+        );
+    }
+
+    #[gpui::test]
+    fn readme_detail_centers_a_lone_linked_image(cx: &mut TestAppContext) {
+        let link = "https://example.invalid/logo";
+        let badge = "https://img.shields.io/badge/lone";
+        let (vcx, opened) = fixture_with_link_recorder(
+            cx,
+            format!(
+                "<div align=\"center\">\n\n<a href=\"{link}\"><img src=\"{badge}\" width=\"64\" height=\"64\"></a>\n\n</div>"
+            ),
+        );
+        let body = vcx.debug_bounds("detail-readme-body").unwrap();
+        for (x, expected) in [
+            (body.left() + px(10.), None),
+            (body.right() - px(10.), None),
+            (body.center().x, Some(link)),
+        ] {
+            vcx.simulate_click(point(x, body.top() + px(32.)), Modifiers::none());
+            assert_eq!(opened.lock().unwrap().as_deref(), expected, "at {x:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn readme_detail_details_toggle_and_keep_nested_state_apart(cx: &mut TestAppContext) {
+        let (vcx, opened) = fixture_with_link_recorder(
+            cx,
+            concat!(
+                "<details>\n<summary>Outer</summary>\n\n",
+                "[inside](https://example.invalid/inside)\n\n",
+                "<details>\n<summary>Inner</summary>\n\nDeep\n\n</details>\n\n</details>",
+            )
+            .into(),
+        );
+        assert!(vcx.debug_bounds("md-details-body").is_none());
+        let closed = vcx.debug_bounds("detail-readme-body").unwrap();
+        let summary = vcx.debug_bounds("md-details-summary").unwrap();
+        vcx.simulate_click(summary.center(), Modifiers::none());
+        draw(vcx);
+        draw(vcx);
+        let open = vcx.debug_bounds("detail-readme-body").unwrap();
+        assert!(open.size.height > closed.size.height + px(30.));
+        // 只展开了外层：内层正文尚未渲染，外层正文的链接可用。
+        let body = vcx.debug_bounds("md-details-body").unwrap();
+        vcx.simulate_click(
+            point(body.left() + px(6.), body.top() + px(10.)),
+            Modifiers::none(),
+        );
+        assert_eq!(
+            opened.lock().unwrap().as_deref(),
+            Some("https://example.invalid/inside")
+        );
+        let inner = vcx.debug_bounds("md-details-summary").unwrap();
+        assert!(inner.top() > summary.bottom());
+        vcx.simulate_click(inner.center(), Modifiers::none());
+        draw(vcx);
+        draw(vcx);
+        let deep = vcx.debug_bounds("detail-readme-body").unwrap();
+        assert!(deep.size.height > open.size.height + px(10.));
+        vcx.simulate_click(summary.center(), Modifiers::none());
+        draw(vcx);
+        draw(vcx);
+        assert_eq!(
+            vcx.debug_bounds("detail-readme-body").unwrap().size.height,
+            closed.size.height
         );
     }
 }

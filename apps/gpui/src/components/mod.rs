@@ -9,6 +9,7 @@ pub mod empty_state;
 pub mod feedback;
 pub mod flyout_menu;
 pub mod interest_chips;
+mod markdown_html;
 pub mod markdown_view;
 pub mod page_header;
 pub mod segmented;

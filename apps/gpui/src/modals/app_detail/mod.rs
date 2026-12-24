@@ -2719,13 +2719,19 @@ mod tests {
         );
 
         // 5. README 居中 HTML 块与正文均支持拖选复制
-        assert_eq!(
-            drag_and_copy(&mut vcx, "md-centered-text-0-0"),
-            "Centered hero tagline"
-        );
         let readme_bounds = vcx
             .debug_bounds("detail-readme-body")
             .expect("detail-readme-body bounds");
+        let middle = readme_bounds.center().y;
+        assert_eq!(
+            copy_drag(
+                &mut vcx,
+                point(readme_bounds.left() + px(1.0), middle),
+                point(readme_bounds.right() - px(1.0), middle),
+            )
+            .trim(),
+            "Centered hero tagline"
+        );
         let readme_y = readme_bounds.bottom() - px(8.0);
         let end = point(readme_bounds.right() - px(1.0), readme_y);
         let start = point(
