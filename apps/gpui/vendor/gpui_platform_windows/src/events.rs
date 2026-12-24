@@ -1159,6 +1159,10 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        // YeZi: a resize edge can lie over content (see `frameless_edge`), such as a scrollbar that
+        // consumes the press. The press belongs to the system: GPUI only learns that it happened
+        // outside of the content, which closes open menus, and can't keep the window from resizing.
+        let on_resize_edge = matches!(wparam.0 as u32, HTLEFT..=HTBOTTOMRIGHT);
         if let Some(mut func) = self.state.callbacks.input.take() {
             let scale_factor = self.state.scale_factor.get();
             let mut cursor_point = POINT {
@@ -1169,9 +1173,14 @@ impl WindowsWindowInner {
             let physical_point = point(DevicePixels(cursor_point.x), DevicePixels(cursor_point.y));
             let click_count = self.state.click_state.update(button, physical_point);
 
+            let position = if on_resize_edge {
+                logical_point(-1., -1., scale_factor)
+            } else {
+                logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor)
+            };
             let input = PlatformInput::MouseDown(MouseDownEvent {
                 button,
-                position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
+                position,
                 modifiers: current_modifiers(),
                 click_count,
                 first_mouse: false,
@@ -1179,7 +1188,7 @@ impl WindowsWindowInner {
             let handled = !func(input).propagate;
             self.state.callbacks.input.set(Some(func));
 
-            if handled {
+            if handled && !on_resize_edge {
                 return Some(0);
             }
         } else {

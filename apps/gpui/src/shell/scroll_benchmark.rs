@@ -14,13 +14,18 @@ use crate::{
     window,
 };
 use gpui::{
-    div, point, px, size, AppContext as _, AsyncApp, Entity, IntoElement as _, ParentElement as _,
-    Styled as _, UniformListScrollHandle, WindowHandle,
+    div, point, px, size, AppContext as _, AsyncApp, Context, Entity, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, Styled as _, UniformListScrollHandle,
+    Window, WindowHandle,
 };
 use gpui_component::Root;
 use std::{
     cell::Cell,
     rc::Rc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -93,7 +98,6 @@ fn on_private_desktop<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'stati
 #[ignore = "native Windows maximize/restore on a private desktop, run alone"]
 fn native_maximize_and_restore() {
     on_private_desktop(|| {
-        use std::ptr::null;
         frame_trace::enable_for_test();
         let done = Rc::new(Cell::new(false));
         let finished = done.clone();
@@ -112,20 +116,8 @@ fn native_maximize_and_restore() {
                     assert_ne!(initial, maximized);
 
                     // GPUI's Windows zoom() only maximizes. Its native Max button restores with SW_NORMAL.
-                    use windows_sys::Win32::UI::WindowsAndMessaging::{
-                        FindWindowW, GetWindowThreadProcessId, ShowWindowAsync, SW_NORMAL,
-                    };
-                    let title = format!("YeZi test {}", std::process::id());
-                    handle
-                        .update(cx, |_, window, _| window.set_window_title(&title))
-                        .unwrap();
-                    let title: Vec<_> = title.encode_utf16().chain([0]).collect();
-                    let mut pid = 0;
-                    // SAFETY: NUL-terminated title, own desktop and process, window remains open.
-                    let hwnd = unsafe { FindWindowW(null(), title.as_ptr()) };
-                    assert!(!hwnd.is_null());
-                    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-                    assert_eq!(pid, std::process::id());
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_NORMAL};
+                    let hwnd = native_handle(handle.into(), cx) as _;
                     frame_trace::reset();
                     assert_ne!(unsafe { ShowWindowAsync(hwnd, SW_NORMAL) }, 0);
                     assert_eq!(check_titlebar(handle, false, cx).await, initial);
@@ -136,6 +128,164 @@ fn native_maximize_and_restore() {
             });
         assert!(done.get());
     });
+}
+
+/// The window's HWND, as an integer so that other threads can post to it.
+fn native_handle(window: gpui::AnyWindowHandle, cx: &mut AsyncApp) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+    let title = format!("YeZi test {}", std::process::id());
+    window
+        .update(cx, |_, window, _| window.set_window_title(&title))
+        .unwrap();
+    let title: Vec<_> = title.encode_utf16().chain([0]).collect();
+    let mut pid = 0;
+    // SAFETY: NUL-terminated title, own desktop and process, window remains open.
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+    assert!(!hwnd.is_null());
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    assert_eq!(pid, std::process::id());
+    hwnd as isize
+}
+
+/// Content that consumes every press, like the scrollbar under the right edge does.
+struct PressSink(Arc<AtomicUsize>);
+
+impl Render for PressSink {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let presses = self.0.clone();
+        div()
+            .size_full()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                presses.fetch_add(1, Ordering::SeqCst);
+                cx.stop_propagation();
+            })
+    }
+}
+
+#[test]
+#[ignore = "native Windows edge resizing on a private desktop, run alone"]
+fn native_edges_resize_over_content_that_consumes_presses() {
+    use windows_sys::Win32::System::{
+        StationsAndDesktops::{GetThreadDesktop, SetThreadDesktop},
+        Threading::GetCurrentThreadId,
+    };
+
+    on_private_desktop(|| {
+        let done = Rc::new(Cell::new(false));
+        let finished = done.clone();
+        gpui_platform::application().run(move |cx| {
+            let presses = Arc::new(AtomicUsize::new(0));
+            let sink = PressSink(presses.clone());
+            let mut options = window::build_main_window_options(1280., 860., cx);
+            options.focus = false;
+            let opening = cx.open_window(options, |_, cx| cx.new(|_| sink));
+            cx.spawn(async move |cx| {
+                let handle = opening.await.unwrap();
+                let hwnd = native_handle(handle.into(), cx);
+                // The sizing loop blocks this thread, so another one on the same desktop drives it.
+                // SAFETY: the desktop outlives both threads, and the new one has no windows yet.
+                let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) } as isize;
+                let driver = std::thread::spawn(move || {
+                    assert_ne!(unsafe { SetThreadDesktop(desktop as _) }, 0);
+                    press_edges(hwnd, &presses);
+                });
+                while !driver.is_finished() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(25))
+                        .await;
+                }
+                driver.join().unwrap();
+                finished.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        assert!(done.get());
+    });
+}
+
+fn press_edges(hwnd: isize, presses: &AtomicUsize) {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        UI::WindowsAndMessaging::{
+            GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, PostMessageW, SendMessageW,
+            GUITHREADINFO, GUI_INMOVESIZE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT,
+            HTTOP, HTTOPLEFT, HTTOPRIGHT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST,
+            WM_NCLBUTTONDOWN,
+        },
+    };
+    const ESCAPE: usize = 0x1b;
+
+    fn wait_until(ready: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ready() {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+    let at = |x: i32, y: i32| ((y as u16 as isize) << 16) | x as u16 as isize;
+    // SAFETY: the window stays open until this function returns, and only plain values are posted.
+    let post = |message, wparam, lparam| unsafe {
+        assert_ne!(PostMessageW(hwnd as _, message, wparam, lparam), 0);
+    };
+    let is_resizing = || unsafe {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..std::mem::zeroed()
+        };
+        let thread = GetWindowThreadProcessId(hwnd as _, std::ptr::null_mut());
+        assert_ne!(GetGUIThreadInfo(thread, &mut info), 0);
+        info.flags & GUI_INMOVESIZE != 0
+    };
+
+    // A press inside the window reaches the content.
+    let consumed = wait_until(|| {
+        post(WM_LBUTTONDOWN, 1, at(400, 400));
+        post(WM_LBUTTONUP, 0, at(400, 400));
+        std::thread::sleep(Duration::from_millis(20));
+        presses.load(Ordering::SeqCst) > 0
+    });
+    assert!(consumed, "the content never got a press");
+    // Messages are handled in order: this one returns after the presses above.
+    unsafe { SendMessageW(hwnd as _, WM_NCHITTEST, 0, 0) };
+    presses.store(0, Ordering::SeqCst);
+
+    // SAFETY: a plain value for the system to fill in.
+    let mut rect: RECT = unsafe { std::mem::zeroed() };
+    assert_ne!(unsafe { GetWindowRect(hwnd as _, &mut rect) }, 0);
+    let (left, top) = (rect.left, rect.top);
+    let (right, bottom) = (rect.right - 1, rect.bottom - 1);
+    let (x, y) = ((left + right) / 2, (top + bottom) / 2);
+    let mut stuck = Vec::new();
+    for (name, edge, point) in [
+        ("left", HTLEFT, at(left, y)),
+        ("right", HTRIGHT, at(right, y)),
+        ("top", HTTOP, at(x, top)),
+        ("bottom", HTBOTTOM, at(x, bottom)),
+        ("top left", HTTOPLEFT, at(left, top)),
+        ("top right", HTTOPRIGHT, at(right, top)),
+        ("bottom left", HTBOTTOMLEFT, at(left, bottom)),
+        ("bottom right", HTBOTTOMRIGHT, at(right, bottom)),
+    ] {
+        let hit = unsafe { SendMessageW(hwnd as _, WM_NCHITTEST, 0, point) };
+        assert_eq!(hit, edge as isize, "{name}");
+        post(WM_NCLBUTTONDOWN, edge as usize, point);
+        if !wait_until(is_resizing) {
+            stuck.push(name);
+            continue;
+        }
+        post(WM_KEYDOWN, ESCAPE, 1);
+        assert!(wait_until(|| !is_resizing()), "{name} never stops resizing");
+    }
+    assert_eq!(stuck, [""; 0], "edges that do not resize the window");
+    assert_eq!(
+        presses.load(Ordering::SeqCst),
+        0,
+        "content got edge presses"
+    );
 }
 
 async fn check_titlebar(
