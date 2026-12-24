@@ -48,12 +48,14 @@ const DirectoryRow: React.FC<DirectoryRowProps> = ({ title, value, fallback, pic
 interface StorageSectionProps {
   downloadDir: string;
   portableDir: string;
+  sharedDir: string;
   onUpdateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
 }
 
 export const StorageSection: React.FC<StorageSectionProps> = ({
   downloadDir,
   portableDir,
+  sharedDir,
   onUpdateSetting,
 }) => {
   const { t } = useTranslation();
@@ -88,6 +90,13 @@ export const StorageSection: React.FC<StorageSectionProps> = ({
         fallback={'%LOCALAPPDATA%\\Programs\\yezi-apps'}
         pickerTitle={t('settings.select_portable_dir')}
         onChange={(value) => onUpdateSetting('portable_dir', value)}
+      />
+      <DirectoryRow
+        title={t('settings.shared_dir')}
+        value={sharedDir}
+        fallback="~/.local/bin"
+        pickerTitle={t('settings.select_shared_dir')}
+        onChange={(value) => onUpdateSetting('shared_dir', value)}
       />
 
       <SettingsRow

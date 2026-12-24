@@ -19,6 +19,10 @@ const MANAGED_SETTING_DEFS: &[(&str, SettingDefault)] = &[
         "portable_dir",
         SettingDefault::Static("%LOCALAPPDATA%\\Programs\\yezi-apps"),
     ),
+    (
+        "shared_dir",
+        SettingDefault::Static(crate::installer::paths::DEFAULT_SHARED_DIR),
+    ),
     ("download_dir", SettingDefault::Static("~/Downloads")),
     ("custom_scan_dirs", SettingDefault::Static("[]")),
     ("active_mirror", SettingDefault::Static("direct")),
@@ -372,6 +376,7 @@ mod setting_gate_tests {
             "ui_scale",
             "font_size",
             "portable_dir",
+            "shared_dir",
             "download_dir",
             "custom_scan_dirs",
             "active_mirror",

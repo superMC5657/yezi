@@ -74,6 +74,7 @@ fn test_backup_settings_full_round_trip() {
             "ui_scale": "110",
             "font_size": "16",
             "portable_dir": "D:\\apps",
+            "shared_dir": "D:\\bin",
             "download_dir": "D:\\dl",
             "custom_scan_dirs": "[\"D:\\\\PortableApps\"]",
             "active_mirror": "direct",

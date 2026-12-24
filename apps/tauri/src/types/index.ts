@@ -310,6 +310,8 @@ export interface AppSettings {
   ui_scale: '100' | '110' | '125' | '150';
   font_size: '12' | '14' | '16' | '18' | '20' | 'small' | 'standard' | 'medium' | 'large';
   portable_dir: string;
+  /** 与其他程序共用的目录：只放入程序文件 */
+  shared_dir: string;
   download_dir: string;
   active_mirror: string;
   launch_on_startup: boolean;
@@ -721,6 +723,7 @@ export interface UserDataBackupSettings {
   ui_scale?: string;
   font_size?: string;
   portable_dir?: string;
+  shared_dir?: string;
   download_dir?: string;
   custom_scan_dirs?: string;
   active_mirror?: string;

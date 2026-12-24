@@ -61,6 +61,7 @@ function baseSettings(overrides?: Partial<AppSettings>): AppSettings {
     ui_scale: '100',
     font_size: '14',
     portable_dir: '%LOCALAPPDATA%\\Programs\\yezi-apps',
+    shared_dir: '~/.local/bin',
     download_dir: '~/Downloads',
     active_mirror: 'direct',
     launch_on_startup: false,

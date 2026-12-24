@@ -73,6 +73,7 @@ pub struct AppSettings {
     pub font_scale: FontScale,
     pub font_size_raw: String,
     pub portable_dir: String,
+    pub shared_dir: String,
     pub download_dir: String,
     pub custom_scan_dirs: String,
     pub active_mirror: String,
@@ -101,6 +102,7 @@ impl Default for AppSettings {
             font_scale: FontScale::Standard,
             font_size_raw: "14".to_string(),
             portable_dir: "%LOCALAPPDATA%\\Programs\\yezi-apps".to_string(),
+            shared_dir: yezi_core::installer::paths::DEFAULT_SHARED_DIR.to_string(),
             download_dir: "~/Downloads".to_string(),
             custom_scan_dirs: "[]".to_string(),
             active_mirror: "direct".to_string(),
@@ -156,6 +158,11 @@ impl AppSettings {
         if let Some(v) = map.get("portable_dir") {
             if !v.trim().is_empty() {
                 s.portable_dir = v.clone();
+            }
+        }
+        if let Some(v) = map.get("shared_dir") {
+            if !v.trim().is_empty() {
+                s.shared_dir = v.clone();
             }
         }
         if let Some(v) = map.get("download_dir") {

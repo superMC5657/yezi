@@ -61,7 +61,7 @@
 4. **设置页重组为六组**：
    - 第一组为外观（`AppearanceSection`）：主题、语言、界面缩放、全局字号。
    - 第二组为更新与规则（`UpdatesRulesSection`）：启动时检查更新、客户端更新、关注提醒频率、版本与隐藏规则入口。
-   - 第三组为存储与安装（`StorageSection`）：下载目录、便携版安装目录；图标与通用资源缓存由系统后台自动淘汰管理，不在设置页暴露清理项。
+   - 第三组为存储与安装（`StorageSection`）：下载目录、便携版安装目录、共享目录；图标与通用资源缓存由系统后台自动淘汰管理，不在设置页暴露清理项。
    - 第四组为网络（`NetworkDataSection`）：GitHub 账号卡片（`OAuthAccountCard`，锚点 `settings-account`）、下载加速代理与单键测速、收录清单同步。
    - 第五组为用户画像（`AffinityPrivacyRow`，锚点 `settings-affinity`）：本地亲和度画像的隐私数据看板、本地应用信息与 GitHub 用户信息两个推荐信号源开关、立即增量同步与推荐反馈清空。
    - 第六组为数据与备份（`DataManagementSection` → `DataBackupRow`）：用户数据、诊断日志各一行（用户数据导入/导出、脱敏诊断日志导出与日志目录打开入口；两项导出均弹出系统保存对话框并默认定位至日志目录）。用户数据导出只生成一份 JSON，已装应用列表写在其中的 `installed_apps`；安装路径与卸载命令只对本机有效，导入时忽略该字段。

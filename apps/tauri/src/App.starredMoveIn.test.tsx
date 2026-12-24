@@ -126,6 +126,7 @@ vi.mock('./services/api', () => {
       ui_scale: '100',
       font_size: '14',
       portable_dir: '',
+      shared_dir: '',
       download_dir: '',
       active_mirror: '',
       launch_on_startup: false,

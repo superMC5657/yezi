@@ -19,6 +19,7 @@ pub const IMPORT_SETTINGS_ALLOWLIST: &[&str] = &[
     "ui_scale",
     "font_size",
     "portable_dir",
+    "shared_dir",
     "download_dir",
     "custom_scan_dirs",
     "active_mirror",

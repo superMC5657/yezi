@@ -1,11 +1,11 @@
 //! 设置第 3 节：存储与安装（`StorageSection`）：
-//! 下载目录、便携版目录（GPUI 原生目录选择器）、自定义扫描目录管理（最多 20 条，含不存在警示），以及末行的卸载记录与备份。
+//! 下载目录、便携版目录、共享目录（GPUI 原生目录选择器）、自定义扫描目录管理（最多 20 条，含不存在警示），以及末行的卸载记录与备份。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{ActionButton, FeedbackState, InlineNotice, StatusTag};
 use crate::i18n::{t, t_args, Locale};
-use crate::stores::{AppEvent, AppStore};
+use crate::stores::{AppEvent, AppSettings, AppStore};
 use crate::theme::{NoticeTone, YeziTheme};
 use crate::views::settings::rows::{
     settings_actions, settings_note, settings_notice, settings_section, SettingsField, SettingsRow,
@@ -20,11 +20,76 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex, Sizable as _};
 use std::path::PathBuf;
 use std::sync::Arc;
+use yezi_core::installer::paths::DEFAULT_SHARED_DIR;
 use yezi_core::scanner::scan_dirs::CustomScanDirEntry;
 
 const MAX_CUSTOM_SCAN_DIRS: usize = 20;
-const DEFAULT_DOWNLOAD_PLACEHOLDER: &str = "~/Downloads";
-const DEFAULT_PORTABLE_PLACEHOLDER: &str = r"%LOCALAPPDATA%\Programs\yezi-apps";
+
+/// 用一个输入框加目录选择器设置的目录。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirSetting {
+    Download,
+    Portable,
+    Shared,
+}
+
+impl DirSetting {
+    const ALL: [Self; 3] = [Self::Download, Self::Portable, Self::Shared];
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Download => "download_dir",
+            Self::Portable => "portable_dir",
+            Self::Shared => "shared_dir",
+        }
+    }
+
+    const fn label_key(self) -> &'static str {
+        match self {
+            Self::Download => "settings.download_dir",
+            Self::Portable => "settings.portable_dir",
+            Self::Shared => "settings.shared_dir",
+        }
+    }
+
+    const fn picker_key(self) -> &'static str {
+        match self {
+            Self::Download => "settings.select_download_dir",
+            Self::Portable => "settings.select_portable_dir",
+            Self::Shared => "settings.select_shared_dir",
+        }
+    }
+
+    const fn button_id(self) -> &'static str {
+        match self {
+            Self::Download => "dl-dir-browse",
+            Self::Portable => "portable-dir-browse",
+            Self::Shared => "shared-dir-browse",
+        }
+    }
+
+    const fn placeholder(self) -> &'static str {
+        match self {
+            Self::Download => "~/Downloads",
+            Self::Portable => r"%LOCALAPPDATA%\Programs\yezi-apps",
+            Self::Shared => DEFAULT_SHARED_DIR,
+        }
+    }
+
+    /// 输入框里显示的值；没有设置时显示默认目录。
+    fn shown(self, settings: &AppSettings) -> String {
+        let value = match self {
+            Self::Download => &settings.download_dir,
+            Self::Portable => &settings.portable_dir,
+            Self::Shared => &settings.shared_dir,
+        };
+        if value.trim().is_empty() {
+            self.placeholder().to_string()
+        } else {
+            value.clone()
+        }
+    }
+}
 
 pub fn matches_storage_search(query: &str, locale: Locale) -> bool {
     let q = query.trim().to_lowercase();
@@ -32,13 +97,14 @@ pub fn matches_storage_search(query: &str, locale: Locale) -> bool {
         return true;
     }
     let hay = format!(
-        "{} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {}",
         t(locale, "settings.storage_paths"),
         t(locale, "settings.download_dir"),
         t(locale, "settings.portable_dir"),
+        t(locale, "settings.shared_dir"),
         t(locale, "settings.custom_scan_dirs"),
         t(locale, "custom_scan_dirs.add"),
-        "download portable storage scan dir path",
+        "download portable shared bin storage scan dir path",
         "存储 路径 下载 目录 便携 扫描 安装 卸载 残留 注册表 备份 uninstall registry backup",
     )
     .to_lowercase();
@@ -50,8 +116,7 @@ mod uninstall_history;
 pub struct StorageSection {
     history: uninstall_history::Panel,
     app_store: Entity<AppStore>,
-    download_dir_input: Entity<InputState>,
-    portable_dir_input: Entity<InputState>,
+    dir_inputs: Vec<(DirSetting, Entity<InputState>)>,
     scan_dirs: Vec<CustomScanDirEntry>,
     loaded_dirs: bool,
     dirs_revision: u64,
@@ -64,82 +129,56 @@ pub struct StorageSection {
 
 impl StorageSection {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (init_dl, init_portable) = {
-            let s = &app_store.read(cx).library.settings;
-            (s.download_dir.clone(), s.portable_dir.clone())
-        };
-        let download_dir_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder(DEFAULT_DOWNLOAD_PLACEHOLDER);
-            let val = if init_dl.trim().is_empty() {
-                DEFAULT_DOWNLOAD_PLACEHOLDER.to_string()
-            } else {
-                init_dl
-            };
-            st.set_value(val, window, cx);
-            st
-        });
-        let portable_dir_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder(DEFAULT_PORTABLE_PLACEHOLDER);
-            let val = if init_portable.trim().is_empty() {
-                DEFAULT_PORTABLE_PLACEHOLDER.to_string()
-            } else {
-                init_portable
-            };
-            st.set_value(val, window, cx);
-            st
-        });
+        let settings = app_store.read(cx).library.settings.clone();
+        let dir_inputs: Vec<_> = DirSetting::ALL
+            .into_iter()
+            .map(|dir| {
+                let input = cx.new(|cx| {
+                    let mut input = InputState::new(window, cx).placeholder(dir.placeholder());
+                    input.set_value(dir.shown(&settings), window, cx);
+                    input
+                });
+                (dir, input)
+            })
+            .collect();
 
         let notice = cx.new(|_| FeedbackState::new());
         let backup_notice = cx.new(|_| FeedbackState::new());
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&app_store, |this, store, cx| {
                 this.refresh_history(store.read(cx).library.history_revision, cx)
             }),
             cx.observe(&notice, |_, _, cx| cx.notify()),
             cx.observe(&backup_notice, |_, _, cx| cx.notify()),
-            cx.subscribe(&download_dir_input, |this, state, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                    let val = state.read(cx).value().trim().to_string();
-                    this.save_dir_setting("download_dir", &val, cx);
-                }
-            }),
-            cx.subscribe(&portable_dir_input, |this, state, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                    let val = state.read(cx).value().trim().to_string();
-                    this.save_dir_setting("portable_dir", &val, cx);
-                }
-            }),
             cx.subscribe_in(
                 &app_store,
                 window,
                 |this, store, ev: &AppEvent, window, cx| {
                     if matches!(ev, AppEvent::ImportedSettingsReady) {
-                        let s = store.read(cx).library.settings.clone();
-                        let dl = if s.download_dir.trim().is_empty() {
-                            DEFAULT_DOWNLOAD_PLACEHOLDER.to_string()
-                        } else {
-                            s.download_dir
-                        };
-                        let pt = if s.portable_dir.trim().is_empty() {
-                            DEFAULT_PORTABLE_PLACEHOLDER.to_string()
-                        } else {
-                            s.portable_dir
-                        };
-                        this.download_dir_input
-                            .update(cx, |i, cx| i.set_value(dl, window, cx));
-                        this.portable_dir_input
-                            .update(cx, |i, cx| i.set_value(pt, window, cx));
+                        let settings = store.read(cx).library.settings.clone();
+                        for (dir, input) in &this.dir_inputs {
+                            let value = dir.shown(&settings);
+                            input.update(cx, |i, cx| i.set_value(value, window, cx));
+                        }
                         this.reload_scan_dirs(cx);
                         cx.notify();
                     }
                 },
             ),
         ];
+        subs.extend(dir_inputs.iter().map(|(dir, input)| {
+            let key = dir.key();
+            cx.subscribe(input, move |this, state, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    let val = state.read(cx).value().trim().to_string();
+                    this.save_dir_setting(key, &val, cx);
+                }
+            })
+        }));
         let mut sec = Self {
             history: Default::default(),
             app_store,
-            download_dir_input,
-            portable_dir_input,
+            dir_inputs,
             scan_dirs: Vec::new(),
             loaded_dirs: false,
             dirs_revision: 0,
@@ -192,7 +231,8 @@ impl StorageSection {
 
     fn pick_setting_dir(
         &mut self,
-        setting_key: &'static str,
+        setting: DirSetting,
+        input: Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -209,13 +249,8 @@ impl StorageSection {
                     let dir_str = dir.display().to_string();
                     let _ = cx.update_window(window_handle, |_, window, cx| {
                         let _ = this.update(cx, |this, cx| {
-                            let target = if setting_key == "download_dir" {
-                                &this.download_dir_input
-                            } else {
-                                &this.portable_dir_input
-                            };
-                            target.update(cx, |i, cx| i.set_value(dir_str.clone(), window, cx));
-                            this.save_dir_setting(setting_key, &dir_str, cx);
+                            input.update(cx, |i, cx| i.set_value(dir_str.clone(), window, cx));
+                            this.save_dir_setting(setting.key(), &dir_str, cx);
                         });
                     });
                 }
@@ -325,22 +360,30 @@ impl Render for StorageSection {
         let theme = &theme;
         let palette = &theme.palette;
 
-        let dir_row = |button_id: &'static str,
-                       label_key: &'static str,
-                       picker_key: &'static str,
-                       input: &Entity<InputState>,
-                       setting_key: &'static str,
-                       cx: &mut Context<Self>| {
-            let label = t(locale, label_key);
-            SettingsRow::new(label).control(
-                SettingsField::new(input, label).action(
-                    ActionButton::icon_only(button_id, YeziIcon::FolderOpen, t(locale, picker_key))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.pick_setting_dir(setting_key, window, cx);
-                        })),
-                ),
-            )
-        };
+        let dir_rows = self
+            .dir_inputs
+            .iter()
+            .enumerate()
+            .map(|(ix, (dir, input))| {
+                let (dir, field) = (*dir, input.clone());
+                let label = t(locale, dir.label_key());
+                let browse = ActionButton::icon_only(
+                    dir.button_id(),
+                    YeziIcon::FolderOpen,
+                    t(locale, dir.picker_key()),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_setting_dir(dir, field.clone(), window, cx);
+                }));
+                let row = SettingsRow::new(label)
+                    .control(SettingsField::new(input, label).action(browse));
+                if ix == 0 {
+                    row.first()
+                } else {
+                    row
+                }
+            })
+            .collect::<Vec<_>>();
 
         let scan_dirs = self.scan_dirs.iter().enumerate().map(|(ix, entry)| {
             h_flex()
@@ -403,25 +446,7 @@ impl Render for StorageSection {
 
         let card_body = v_flex()
             .w_full()
-            .child(
-                dir_row(
-                    "dl-dir-browse",
-                    "settings.download_dir",
-                    "settings.select_download_dir",
-                    &self.download_dir_input,
-                    "download_dir",
-                    cx,
-                )
-                .first(),
-            )
-            .child(dir_row(
-                "portable-dir-browse",
-                "settings.portable_dir",
-                "settings.select_portable_dir",
-                &self.portable_dir_input,
-                "portable_dir",
-                cx,
-            ))
+            .children(dir_rows)
             .child(scan_row)
             .child(self.history_panel(cx))
             .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {

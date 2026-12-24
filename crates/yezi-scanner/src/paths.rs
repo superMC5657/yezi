@@ -128,6 +128,19 @@ pub fn portable_base_dir(custom_base: Option<&str>) -> PathBuf {
     }
 }
 
+/// 共享目录的默认值：`uv`、`pipx` 等工具放置命令行程序的用户目录。
+pub const DEFAULT_SHARED_DIR: &str = "~/.local/bin";
+
+/// 共享目录：`custom` 为空时取 [`DEFAULT_SHARED_DIR`]。
+pub fn shared_dir(custom: Option<&str>) -> PathBuf {
+    expand_env_path(
+        custom
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+            .unwrap_or(DEFAULT_SHARED_DIR),
+    )
+}
+
 /// `app_id` 新装时首选的便携文件夹。
 pub fn portable_app_dir(app_id: &str, custom_base: Option<&str>) -> PathBuf {
     portable_base_dir(custom_base).join(portable_dir_name(app_id))

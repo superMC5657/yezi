@@ -4,7 +4,7 @@ use std::path::PathBuf;
 pub use yezi_model::path_utils::{is_windows_network_path, portable_dir_name};
 pub use yezi_scanner::paths::{
     default_download_dir, default_portable_base_dir, expand_env_path, placement_dirs,
-    portable_app_dir, portable_base_dir, user_home_dir,
+    portable_app_dir, portable_base_dir, shared_dir, user_home_dir, DEFAULT_SHARED_DIR,
 };
 
 /// `fs::canonicalize` in the plain form Windows registrations and scanners use
