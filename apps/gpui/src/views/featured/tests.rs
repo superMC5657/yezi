@@ -272,6 +272,44 @@ fn featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh(cx: &mut 
     });
 }
 
+struct PickerHarness;
+
+impl Render for PickerHarness {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(640.0)).child(InterestPicker::new(
+            BTreeSet::new(),
+            false,
+            false,
+            |_, _, _| {},
+            |_, _| {},
+            |_, _| {},
+        ))
+    }
+}
+
+#[gpui::test]
+fn interest_picker_wraps_its_text_and_keeps_the_close_button_inside(cx: &mut TestAppContext) {
+    let handle = crate::window::test_window(cx, size(px(1120.0), px(720.0)), |window, cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        theme::set_ui_scale(theme::UiScale::Scale150, Some(window), cx);
+        let view = cx.new(|_| PickerHarness);
+        ((), Root::new(view, window, cx))
+    })
+    .1;
+    let mut window = VisualTestContext::from_window(handle.into(), cx);
+    window.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let card = window.debug_bounds("interest-picker").unwrap();
+    let skip = window.debug_bounds("interest-picker-skip").unwrap();
+    assert_eq!(card.size.width, px(640.0));
+    assert!(skip.size.width > px(0.0));
+    assert!(skip.right() <= card.right(), "{skip:?} outside {card:?}");
+}
+
 #[gpui::test]
 fn hero_banner_renders_without_peers_and_hides_visual_below_min_width(cx: &mut TestAppContext) {
     let snapshot: Rc<RefCell<Option<hero_banner::HeroBannerTestSnapshot>>> =

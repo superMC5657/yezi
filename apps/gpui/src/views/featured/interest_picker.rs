@@ -59,6 +59,7 @@ impl RenderOnce for InterestPicker {
 
         v_flex()
             .id("interest-picker")
+            .debug_selector(|| "interest-picker".into())
             .w_full()
             .px(px(20.0))
             .py(px(16.0))
@@ -74,6 +75,8 @@ impl RenderOnce for InterestPicker {
                     .gap(px(12.0))
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .gap(px(4.0))
                             .child(
                                 div()
@@ -92,6 +95,8 @@ impl RenderOnce for InterestPicker {
                     )
                     .child(
                         Button::new("interest-picker-skip")
+                            .debug_selector(|| "interest-picker-skip".into())
+                            .flex_shrink_0()
                             .ghost()
                             .xsmall()
                             .compact()
