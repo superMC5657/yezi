@@ -364,6 +364,41 @@ fn rows_open_the_editor_or_the_detail_and_confirm_in_place(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn unfinished_identifiers_guard_closing_and_block_writes_until_corrected(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_dir, tokio, core) = test_core();
+    let mut page = open_with_core(tokio, &core, cx);
+    page.window.simulate_resize(size(px(1280.), px(1350.)));
+    page.draw();
+    page.click("pending-item-acme/local");
+    page.click("pending-toggle-sec-c");
+    let field = "input:pending.fields.identifiers";
+    for partial in ["linux", "linux:tool"] {
+        page.fill(field, partial);
+        page.keys("escape");
+        assert!(page.shown("pending-dialog-notice"));
+        assert!(page.shown(field));
+    }
+    page.click("pending-toggle-sec-c");
+    page.fill("input:pending.fields.name", "Edited");
+    for action in ["pending-save-draft", "pending-collect-local"] {
+        page.click(action);
+        assert!(page.shown("error:pending.fields.identifiers"));
+        assert!(page.shown(field));
+        let entry = core.custom().list_custom_apps(true).unwrap().remove(0);
+        assert_eq!(entry.status, "draft");
+        assert_eq!(entry.item.name, "Original");
+    }
+    page.fill(field, "Linux=Tool");
+    assert!(!page.shown("error:pending.fields.identifiers"));
+    page.click("pending-save-draft");
+    page.wait_for_modal(None);
+    let saved = core.custom().list_custom_apps(true).unwrap().remove(0);
+    assert_eq!(saved.item.name, "Edited");
+    assert_eq!(saved.item.identifiers["linux"], ["Tool"]);
+}
+
+#[gpui::test]
 fn draft_editor_guards_unsaved_changes_and_stays_open_on_failure(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (_dir, tokio, core) = test_core();
@@ -475,6 +510,15 @@ fn repo_and_issue_dialogs_report_problems_inline(cx: &mut TestAppContext) {
     // 新建的草稿在「草稿」里，页面切过去。
     assert_eq!(page.bucket(), PendingBucket::Draft);
     assert!(page.shown("pending-item-acme/manual"));
+    let manual = core
+        .state
+        .db()
+        .unwrap()
+        .get_custom_app("acme/manual")
+        .unwrap()
+        .unwrap();
+    assert_eq!(manual.item.owner, "Acme");
+    assert_eq!(manual.item.repo, "Manual");
 
     // Issue 链接要以 https:// 开头；填好后转入「提交」，页面停在原处。
     page.select(PendingBucket::ToSubmit);

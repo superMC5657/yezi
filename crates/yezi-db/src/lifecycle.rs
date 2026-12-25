@@ -276,7 +276,7 @@ impl Database {
             let history = self.exec_write(
                 &format!(r#"{TERMINAL_HISTORY_POLICY}
                     DELETE FROM uninstall_history WHERE id IN (
-                        SELECT id FROM uninstall_history ORDER BY created DESC,id DESC
+                        SELECT id FROM uninstall_history ORDER BY created DESC,rowid DESC
                         LIMIT -1 OFFSET ?1
                     )
                     AND CASE WHEN json_valid(detail) THEN

@@ -27,5 +27,11 @@ export function usePendingSections() {
     setSections(next);
   };
 
-  return { sections, toggleSection };
+  // 校验定位只展开当前表单，不改用户记住的折叠偏好。
+  const revealRuntime = () => {
+    edited.current = true;
+    setSections((current) => ({ ...current, runtime: true }));
+  };
+
+  return { sections, toggleSection, revealRuntime };
 }

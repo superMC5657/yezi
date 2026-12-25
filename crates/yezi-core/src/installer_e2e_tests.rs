@@ -3799,13 +3799,29 @@ async fn setup_exe_without_version_info_records_a_located_install_and_retries_fr
             env,
         )
     };
-    // Cancelled wizard: a clean cancel, nothing recorded.
+    // Cancel and failure each leave an activity, but no installation.
     let cancelled = run(|_, _, _| {
         LOOSE_LAUNCHES.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Err(crate::AppError::cancelled("已取消安装")) })
     })
     .await;
     assert!(cancelled.unwrap_err().is_cancelled());
+    let failed = run(|_, _, _| {
+        LOOSE_LAUNCHES.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(crate::AppError::new("installer failed")) })
+    })
+    .await;
+    assert!(failed.is_err());
+    let statuses = || {
+        let rows = crate::installer::leftovers::history(&state).unwrap();
+        let ids: std::collections::HashSet<_> = rows.iter().map(|row| &row.id).collect();
+        assert_eq!(ids.len(), rows.len());
+        assert!(rows
+            .iter()
+            .all(|row| row.app_id == id && row.version.as_deref() == Some("v0.1.17")));
+        rows.into_iter().map(|row| row.status).collect::<Vec<_>>()
+    };
+    assert_eq!(statuses(), ["failed", "cancelled"]);
     // Successful exit but no entry anywhere: pending, without a lock.
     let pending = run(|_, _, _| {
         LOOSE_LAUNCHES.fetch_add(1, Ordering::SeqCst);
@@ -3817,6 +3833,19 @@ async fn setup_exe_without_version_info_records_a_located_install_and_retries_fr
         "{pending:?}"
     );
     assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
+    assert_eq!(
+        statuses(),
+        ["install_needs_verification", "failed", "cancelled"]
+    );
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .pending_external_installations()
+            .unwrap()
+            .len(),
+        1
+    );
     // The retry launches the installer again and records the located entry.
     let done = run(|_, _, _| {
         LOOSE_LAUNCHES.fetch_add(1, Ordering::SeqCst);
@@ -3829,7 +3858,14 @@ async fn setup_exe_without_version_info_records_a_located_install_and_retries_fr
     })
     .await
     .unwrap();
-    assert_eq!(LOOSE_LAUNCHES.load(Ordering::SeqCst), 3);
+    assert_eq!(LOOSE_LAUNCHES.load(Ordering::SeqCst), 4);
+    assert_eq!(statuses(), ["completed", "failed", "cancelled"]);
+    assert!(state
+        .db()
+        .unwrap()
+        .pending_external_installations()
+        .unwrap()
+        .is_empty());
     assert_eq!(
         Path::new(&done.install_path),
         yezi_model::path_utils::strip_verbatim_drive(installed.canonicalize().unwrap())

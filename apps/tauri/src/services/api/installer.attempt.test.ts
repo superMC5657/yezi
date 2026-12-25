@@ -11,6 +11,31 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: transport.listen }));
 vi.mock('./client', () => ({ isTauri: true, tauriInvoke: transport.invoke }));
 vi.mock('../api', () => ({ CMD: { downloadAsset: 'download_asset', installApp: 'install_app', downloadProgressSnapshot: 'download_progress_snapshot' } }));
 
+it('invalidates history after an installation settles, including cancelled and failed runs', async () => {
+  const changed = vi.fn();
+  window.addEventListener('yezi:installation-history-changed', changed);
+  try {
+    let finish!: () => void;
+    transport.invoke.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const update = installApp('Y/App', undefined, undefined, false, 'update');
+    expect(changed).not.toHaveBeenCalled();
+    finish();
+    await update;
+    expect(changed).toHaveBeenCalledTimes(1);
+    for (const error of [{ kind: 'cancelled', stage: 'installation' }, 'failed']) {
+      transport.invoke.mockRejectedValueOnce(error);
+      await expect(installApp('Y/App')).rejects.toBeDefined();
+    }
+    expect(changed).toHaveBeenCalledTimes(3);
+    transport.invoke.mockResolvedValueOnce({});
+    await downloadAsset('Y/App');
+    expect(changed).toHaveBeenCalledTimes(3);
+  } finally {
+    window.removeEventListener('yezi:installation-history-changed', changed);
+    transport.invoke.mockClear();
+  }
+});
+
 it('preserves typed cancellations through the install bridge and releases the app for retry', async () => {
   const receipt = { kind: 'cancelled', stage: 'authorization' };
   transport.invoke.mockRejectedValueOnce(receipt).mockRejectedValueOnce('取消纳管或检查软件包');

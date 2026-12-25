@@ -154,6 +154,7 @@ function renderSync(
       fullCatalogAppsRef,
       onlineAppsRef,
       recentsRef,
+      recentReads: { started: 0, applied: 0 },
       setRecentlyViewedApps: spies.setRecentlyViewedApps,
       patchAllLists,
       patchIcons,
@@ -212,6 +213,19 @@ beforeEach(() => {
 });
 
 describe('useDetailCacheSync：0ms 快照与后台探查', () => {
+  it('冷启动详情先返回时等浏览记录写完再读取列表', async () => {
+    let finishRecord!: () => void;
+    mocks.recordAppView.mockReturnValueOnce(new Promise<void>(resolve => { finishRecord = resolve; }));
+    mocks.getAppDetails.mockResolvedValue(makeDetail());
+    const { result } = renderSync();
+    const opened = result.current.handleOpenDetail('acme/atlas');
+    await flushMicrotasks();
+    expect(mocks.getRecentlyViewedApps).not.toHaveBeenCalled();
+    finishRecord();
+    await act(async () => { await opened; });
+    expect(mocks.getRecentlyViewedApps).toHaveBeenCalledOnce();
+  });
+
   it('内存快照命中：先展快照（isLoading false）+ recordAppView + 后台条件探查', async () => {
     const { result, params } = renderSync();
     const cached = makeDetail();

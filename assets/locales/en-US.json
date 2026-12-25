@@ -445,6 +445,7 @@
       "license_osi": "Only OSI-approved licenses are accepted",
       "license_gate_unavailable": "License list isn't loaded yet. Try again later",
       "pr_url_scheme": "Issue link must start with https://",
+      "identifiers_format": "Enter a platform and program name on each line, e.g. linux=tool",
       "forge_unsupported": "Only GitHub repositories are supported"
     },
     "sections": {

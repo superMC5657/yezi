@@ -3,6 +3,7 @@ import {
   isNodePmSource,
   type DownloadAssetResult,
   type DownloadProgressPayload,
+  type InstallPlacement,
   type InstalledApp,
   type UpdateItem,
   type UpdateRule,
@@ -118,8 +119,8 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
   }
   const mode = argStr(a, 'mode');
   const assetArg = argStr(a, 'assetName');
-  const customInstallDir = argStr(a, 'customInstallDir');
-  const shared = argStr(a, 'placement') === 'shared';
+  const customInstallDir = argStr(a, 'customInstallDir').trim();
+  const placement = argStr(a, 'placement');
   const existing = demoStore().installed.find((i) => i.app_id.toLowerCase() === hit.id.toLowerCase());
   const isUpdate = Boolean(existing) && (mode === 'update' || (mode === '' && !assetArg && !customInstallDir));
   const bindingToken = argStr(a, 'bindingToken');
@@ -136,6 +137,7 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
   }
   const assetName =
     assetArg || (isUpdate && existing ? existing.asset_name : `${hit.repo}-${hit.latest_version}-windows-x64.msi`);
+  const fresh = isUpdate ? undefined : demoFreshLocation(hit.id, assetName, placement, customInstallDir);
   await simulateDemoDownload(hit.id, assetName, true, argNum(a, 'attemptId'));
   const now = Math.floor(Date.now() / 1000);
   const base = summaryToInstalled(hit);
@@ -153,10 +155,9 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
       : {
           ...base,
           installed_at: now,
-          ...(customInstallDir || shared ? {
-            install_path: shared
-              ? demoSharedFile(demoInstallDir(hit.id, 'shared', customInstallDir), `${hit.repo.toLowerCase()}.exe`)
-              : demoInstallDir(hit.id, 'portable', customInstallDir),
+          ...fresh,
+          ...(fresh && placement === 'shared' ? {
+            install_path: demoSharedFile(fresh.install_path, `${hit.repo.toLowerCase()}.exe`),
           } : {}),
           asset_name: assetName,
         };
@@ -209,10 +210,41 @@ function demoJoin(dir: string, name: string): string {
   return dir.replace(/[\\/]$/, '') + (dir.includes('\\') ? '\\' : '/') + name;
 }
 
-/** 与后端同口径：便携版是 `<目录>/<owner>-<repo>`，共享目录就是目录本身。 */
-function demoInstallDir(appId: string, placement: 'portable' | 'shared', dir: string): string {
-  const base = dir || DEMO_DIRS[placement];
+function demoArchiveKind(name: string) {
+  if (/\.zip$/i.test(name)) return 'portable_zip';
+  if (/\.(?:tar(?:\.gz|\.xz)?|tgz)$/i.test(name)) return 'portable_tarball';
+  return undefined;
+}
+
+function demoBundleName(name: string): string | undefined {
+  return /^(.+\.app)\.(?:zip|tar(?:\.gz|\.xz)?|tgz)$/i.exec(name)?.[1];
+}
+
+/** macOS 应用包只使用本次所选的父目录，其他安装优先用本次选择，再读保存的目录。 */
+function demoInstallDir(appId: string, placement: InstallPlacement, dir: string, bundle: boolean): string | null {
+  if (bundle) return placement === 'shared' ? null : dir.trim() || '/Applications';
+  const configured = demoStore().settings[`${placement}_dir`]?.trim();
+  const base = (dir.trim() || configured || DEMO_DIRS[placement])
+    .replace(/^%LOCALAPPDATA%(?=[\\/]|$)/i, 'C:\\Users\\Demo\\AppData\\Local')
+    .replace(/^(?:~|%USERPROFILE%)(?=[\\/]|$)/i, 'C:\\Users\\Demo')
+    .replace(/^C:\\Users\\Demo[\\/].*$/i, path => path.replace(/\//g, '\\'));
   return placement === 'shared' ? base : demoJoin(base, appId.toLowerCase().replace(/[/:]/g, '-'));
+}
+
+function demoFreshLocation(
+  appId: string, assetName: string, placement: string, dir: string,
+): Pick<InstalledApp, 'install_method' | 'install_scope' | 'install_path'> | undefined {
+  const archive = demoArchiveKind(assetName);
+  if (!archive && !placement && !dir && /\.(?:msi|exe|msix|appx|dmg|pkg|deb|rpm|AppImage)$/i.test(assetName)
+    && !/[-_]portable\.exe$/i.test(assetName)) return;
+  const bundle = demoBundleName(assetName);
+  const parent = demoInstallDir(appId, placement === 'shared' ? 'shared' : 'portable', dir, Boolean(bundle));
+  if (parent === null) throw new Error('macOS 应用包不能放进共享目录');
+  return {
+    install_method: archive ?? 'portable_binary',
+    install_scope: bundle ? 'macos_app' : 'yezi_portable',
+    install_path: bundle ? demoJoin(parent, bundle) : parent,
+  };
 }
 
 /** 与 Core 的 `short_path` 同口径：主目录写成 `~`，层级多时只留开头和最后两级。 */
@@ -274,15 +306,11 @@ export function handleDemoLifecycle(cmd: string, a: InvokeArgs) {
   switch (cmd) {
     case 'preview_install_dir': {
       const asset = a.asset as { name?: string; kind?: string; os?: string } | undefined;
-      if (asset?.os === 'macos' && (
-        (asset.kind === 'portable_zip' && /\.app\.zip$/i.test(asset.name ?? '')) ||
-        (asset.kind === 'portable_tarball' && /\.app\.(?:tar(?:\.gz|\.xz)?|tgz)$/i.test(asset.name ?? ''))
-      )) {
-        if (argStr(a, 'placement') === 'shared') return null;
-        const path = argStr(a, 'dir') || '/Applications';
-        return { path, short: path };
-      }
-      const path = demoInstallDir(argStr(a, 'appId'), argStr(a, 'placement') === 'shared' ? 'shared' : 'portable', argStr(a, 'dir'));
+      const bundle = asset?.os === 'macos' && asset.kind === demoArchiveKind(asset.name ?? '')
+        && Boolean(demoBundleName(asset.name ?? ''));
+      const placement = argStr(a, 'placement') === 'shared' ? 'shared' : 'portable';
+      const path = demoInstallDir(argStr(a, 'appId'), placement, argStr(a, 'dir'), bundle);
+      if (path === null) return null;
       return { path, short: demoShortPath(path) };
     }
     case 'uninstall_history_page': {

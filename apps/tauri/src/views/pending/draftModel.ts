@@ -61,23 +61,24 @@ export function canonicalDraftId(owner: string, repo: string): string {
   return `${owner.trim().toLowerCase()}/${repo.trim().toLowerCase()}`;
 }
 
-export type PendingDraftErrors = Partial<Record<DraftValidationField, string>>;
+export type PendingDraftErrors = Partial<Record<DraftValidationField | 'identifiers', string>>;
 
 export function splitCsv(v: string): string[] {
   return v.split(',').map((s) => s.trim()).filter(Boolean);
 }
 
-/** identifiers 文本形态：每行 `platform=exe1, exe2`。 */
-export function parseIdentifiersText(text: string): Record<string, string[]> {
+/** 每行 `platform=exe1, exe2`。有未完成的行就不生成部分结果。 */
+export function parseIdentifiersText(text: string): Record<string, string[]> | null {
   const out: Record<string, string[]> = {};
   for (const line of text.split('\n')) {
     const t = line.trim();
     if (!t) continue;
     const eq = t.indexOf('=');
-    if (eq < 0) continue;
+    if (eq < 0) return null;
     const key = t.slice(0, eq).trim().toLowerCase();
-    if (!key) continue;
-    out[key] = splitCsv(t.slice(eq + 1));
+    const values = splitCsv(t.slice(eq + 1));
+    if (!key || !values.length) return null;
+    out[key] = values;
   }
   return out;
 }

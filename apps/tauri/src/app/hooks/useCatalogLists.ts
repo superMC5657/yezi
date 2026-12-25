@@ -14,6 +14,8 @@ export interface CatalogListsStore {
   fullCatalogAppsRef: React.MutableRefObject<AppSummary[]>;
   onlineAppsRef: React.MutableRefObject<AppSummary[]>;
   recentsRef: React.MutableRefObject<AppSummary[]>;
+  /** 启动和详情刷新共享读序号，失败的读取不淘汰较早的有效快照。 */
+  recentReads: { started: number; applied: number };
   uncatalogedExtraAppsRef: React.MutableRefObject<AppSummary[]>;
   setApps: React.Dispatch<React.SetStateAction<AppSummary[]>>;
   setFullCatalogApps: React.Dispatch<React.SetStateAction<AppSummary[]>>;
@@ -42,6 +44,7 @@ export function useCatalogLists(): CatalogListsStore {
   onlineAppsRef.current = onlineApps;
   const recentsRef = useRef<AppSummary[]>(recentlyViewedApps);
   recentsRef.current = recentlyViewedApps;
+  const recentReads = useRef({ started: 0, applied: 0 }).current;
   const uncatalogedExtraAppsRef = useRef<AppSummary[]>(uncatalogedExtraApps);
   uncatalogedExtraAppsRef.current = uncatalogedExtraApps;
 
@@ -107,6 +110,7 @@ export function useCatalogLists(): CatalogListsStore {
       fullCatalogAppsRef,
       onlineAppsRef,
       recentsRef,
+      recentReads,
       uncatalogedExtraAppsRef,
       setApps,
       setFullCatalogApps,
@@ -124,6 +128,7 @@ export function useCatalogLists(): CatalogListsStore {
       fullCatalogApps,
       onlineApps,
       recentlyViewedApps,
+      recentReads,
       uncatalogedExtraApps,
       patchAllLists,
       patchCoreLists,

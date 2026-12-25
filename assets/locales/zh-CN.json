@@ -445,6 +445,7 @@
       "license_osi": "只收录 OSI 认证的协议",
       "license_gate_unavailable": "协议名单还没加载好，请稍后重试",
       "pr_url_scheme": "Issue 链接要以 https:// 开头",
+      "identifiers_format": "每行请填平台和程序名，例如 linux=tool",
       "forge_unsupported": "仅支持 GitHub 仓库"
     },
     "sections": {

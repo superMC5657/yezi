@@ -116,9 +116,9 @@ impl Receipt {
         if db.installation_revision(app_id)? != revision {
             return Err("安装记录已改变，请刷新".into());
         }
-        // A reboot requested by this very download is observed again rather
-        // than relaunched. Any other earlier attempt (pending, failed, another
-        // asset or release) is superseded by the run the user just started.
+        // Only the active receipt uses the revision key for rechecks and
+        // package bindings. A failed or cancelled run is history in its own right.
+        let mut archive_as = None;
         if let Some(raw) = db.uninstall_detail(&id, KIND)? {
             if let Ok(prior) = serde_json::from_str::<Self>(&raw) {
                 if prior.row.status == "restart_required"
@@ -132,6 +132,8 @@ impl Receipt {
                     return Ok((prior, true));
                 }
             }
+            // A readable history row need not contain the evidence needed for rechecks.
+            archive_as = Some(super::review::random_id()?);
         }
         let original_instance = if target.is_empty() {
             None
@@ -165,14 +167,24 @@ impl Receipt {
             restart_code: None,
             exited: false,
         };
-        receipt.persist(&db)?;
+        receipt.persist(&db, archive_as.as_deref())?;
         Ok((receipt, false))
     }
-    fn persist(&self, db: &Database) -> AppResult<()> {
+    fn persist(&self, db: &Database, archive_as: Option<&str>) -> AppResult<()> {
         let raw = serde_json::to_string(self)?;
         db.durable(|| {
             if db.installation_revision(&self.row.app_id)? != self.revision {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            if let Some(archive_id) = archive_as {
+                // Keep the original timestamp and rowid. Moving the old run and
+                // reserving its key for the new one must commit together.
+                db.exec_write(
+                    "UPDATE uninstall_history SET id=?3,detail=json_set(detail,'$.id',?3)
+                     WHERE id=?1 AND kind=?2 AND CASE WHEN json_valid(detail)
+                         THEN json_extract(detail,'$.status') END IN ('failed','cancelled')",
+                    params![self.row.id, KIND, archive_id],
+                )?;
             }
             db.save_uninstall_history(&self.row.id, KIND, &raw)
         })?;
@@ -189,11 +201,11 @@ impl Receipt {
             _ => "failed",
         }
         .into();
-        self.persist(&*host.db()?)
+        self.persist(&*host.db()?, None)
     }
     pub fn exited_successfully(&mut self, host: &dyn InstallerHost) -> AppResult<()> {
         self.exited = true;
-        self.persist(&*host.db()?)
+        self.persist(&*host.db()?, None)
     }
     pub fn is_appx(&self) -> bool {
         self.asset
@@ -696,6 +708,75 @@ pub(super) fn describe(
 mod review_fix_tests {
     use super::*;
     use crate::installer::engine::{ExpectedProduct, ProductIdentity, ProgramEvidence};
+
+    #[test]
+    fn a_failed_retry_reservation_keeps_the_original_receipt_and_order() {
+        use crate::installer::{leftovers, TestInstallerHost};
+        let temp = tempfile::tempdir().unwrap();
+        let host = TestInstallerHost::new(Database::open(temp.path().join("install.db")).unwrap());
+        let app_id = "owner/tool";
+        let revision = host.db().unwrap().installation_revision(app_id).unwrap();
+        let prepare = |version: &str| {
+            Receipt::prepare(
+                &host,
+                app_id,
+                "Tool",
+                version,
+                None,
+                None,
+                None,
+                "digest",
+                ExternalAsset {
+                    name: format!("setup-{version}.exe"),
+                    method: "setup_exe".into(),
+                    verifies_download: true,
+                    attempt: None,
+                },
+                revision,
+            )
+        };
+        let (mut first, _) = prepare("v1").unwrap();
+        first
+            .returned(&host, &AppError::cancelled("cancel"))
+            .unwrap();
+        // Keep the display fields but no private installation evidence.
+        host.db()
+            .unwrap()
+            .save_uninstall_history(
+                &first.row.id,
+                KIND,
+                &serde_json::to_string(&first.row).unwrap(),
+            )
+            .unwrap();
+        let original = host.db().unwrap().uninstall_history().unwrap();
+        host.db()
+            .unwrap()
+            .exec_write(
+                "CREATE TEMP TRIGGER refuse_retry BEFORE INSERT ON uninstall_history
+                 BEGIN SELECT RAISE(ABORT,'cannot write'); END",
+                [],
+            )
+            .unwrap();
+        assert!(prepare("v2").is_err());
+        assert_eq!(host.db().unwrap().uninstall_history().unwrap(), original);
+        host.db()
+            .unwrap()
+            .exec_write("DROP TRIGGER refuse_retry", [])
+            .unwrap();
+        let (mut second, _) = prepare("v2").unwrap();
+        second
+            .returned(&host, &AppError::RestartRequired(3010))
+            .unwrap();
+        let (_, recheck) = prepare("v2").unwrap();
+        assert!(recheck);
+        let rows = leftovers::history(&host).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].status, "restart_required");
+        assert_eq!(rows[0].version.as_deref(), Some("v2"));
+        assert_eq!(rows[1].status, "cancelled");
+        assert_eq!(rows[1].version.as_deref(), Some("v1"));
+        assert_ne!(rows[0].id, rows[1].id);
+    }
 
     fn test_reader() -> ExternalEvidenceReader {
         ExternalEvidenceReader {

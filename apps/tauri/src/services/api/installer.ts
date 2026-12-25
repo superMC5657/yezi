@@ -42,6 +42,10 @@ async function withAttempt<T>(appId: string, run: (attemptId: number) => Promise
   }
 }
 
+function notifyHistoryChanged() {
+  window.dispatchEvent(new Event('yezi:installation-history-changed'));
+}
+
 export async function installApp(
   appId: string,
   assetName?: string,
@@ -74,6 +78,9 @@ export async function installApp(
         Object.assign(publicError, { attemptId });
       }
       throw publicError;
+    } finally {
+      // Failed and cancelled installers can also leave a history entry.
+      notifyHistoryChanged();
     }
   });
 }
@@ -337,7 +344,7 @@ export async function previewUninstall(appId: string, purge = false): Promise<Ex
 }
 
 export async function uninstallApp(appId: string, token: string, purge: boolean): Promise<UninstallOutcome> {
-  return tauriInvoke<UninstallOutcome>(CMD.uninstallApp, { appId, token, purge });
+  return tauriInvoke<UninstallOutcome>(CMD.uninstallApp, { appId, token, purge }).finally(notifyHistoryChanged);
 }
 
 export async function openLeftoverDirectory(token: string, id: number): Promise<boolean> {
@@ -345,7 +352,7 @@ export async function openLeftoverDirectory(token: string, id: number): Promise<
 }
 
 export async function cleanLeftovers(token: string, selected: number[]): Promise<CleanupReport> {
-  return tauriInvoke<CleanupReport>(CMD.cleanLeftovers, { token, selected });
+  return tauriInvoke<CleanupReport>(CMD.cleanLeftovers, { token, selected }).finally(notifyHistoryChanged);
 }
 
 export async function unmanageApp(appId: string): Promise<boolean> {

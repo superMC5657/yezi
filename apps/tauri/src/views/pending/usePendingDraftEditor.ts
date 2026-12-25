@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { itemToWire, type DraftItem } from '../../services/custom';
 import { tauriApi } from '../../services/api';
+import { usePendingSections } from './usePendingSections';
 import {
   canonicalDraftId,
   parseIdentifiersText,
@@ -52,7 +53,7 @@ function normalizeForm({ item, text }: DraftForm): DraftItem {
     default_version: item.default_version.trim() || 'v0.1.0',
     aliases: splitCsv(text.aliases),
     platforms: splitCsv(text.platforms.toLowerCase()),
-    identifiers: parseIdentifiersText(text.identifiers),
+    identifiers: parseIdentifiersText(text.identifiers) ?? item.identifiers,
   };
 }
 
@@ -68,11 +69,13 @@ export function usePendingDraftEditor(initial: DraftItem, initialErrors: Pending
   // 最近一次载入或保存的内容，用来判断表单有没有改动。
   const [saved, setSaved] = useState(form);
   const [errors, setErrors] = useState(initialErrors);
+  const { sections, toggleSection, revealRuntime } = usePendingSections();
 
   const item = useMemo(() => normalizeForm(form), [form]);
+  const identifiersChanged = form.text.identifiers !== saved.text.identifiers;
   const dirty = useMemo(
-    () => JSON.stringify(item) !== JSON.stringify(normalizeForm(saved)),
-    [item, saved],
+    () => identifiersChanged || JSON.stringify(item) !== JSON.stringify(normalizeForm(saved)),
+    [identifiersChanged, item, saved],
   );
 
   const setField = <K extends keyof DraftItem>(key: K, value: DraftItem[K]) => {
@@ -92,12 +95,18 @@ export function usePendingDraftEditor(initial: DraftItem, initialErrors: Pending
     });
   };
 
-  const setTextField = (key: PendingTextField, value: string) =>
+  const setTextField = (key: PendingTextField, value: string) => {
     setForm((current) => ({ ...current, text: { ...current.text, [key]: value } }));
+    if (key === 'identifiers') setErrors((current) => ({ ...current, identifiers: undefined }));
+  };
 
   /** 校验并标出问题，返回是否通过；核心不可用时抛出。 */
   const validate = async (strict: boolean): Promise<boolean> => {
     const next = await validateDraft(item, strict);
+    if (identifiersChanged && !parseIdentifiersText(form.text.identifiers)) {
+      next.identifiers = 'identifiers_format';
+      revealRuntime();
+    }
     setErrors(next);
     return Object.keys(next).length === 0;
   };
@@ -105,7 +114,7 @@ export function usePendingDraftEditor(initial: DraftItem, initialErrors: Pending
   /** 把当前内容记为已保存。 */
   const markSaved = useCallback(() => setSaved(form), [form]);
 
-  return { values: form.item, text: form.text, item, errors, dirty, setField, setTextField, validate, markSaved };
+  return { values: form.item, text: form.text, item, errors, dirty, setField, setTextField, validate, markSaved, sections, toggleSection };
 }
 
 export type PendingDraftEditor = ReturnType<typeof usePendingDraftEditor>;

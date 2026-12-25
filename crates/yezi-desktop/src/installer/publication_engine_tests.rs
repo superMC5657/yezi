@@ -206,6 +206,9 @@ async fn real_process_exits_survive_at_each_boundary_and_blocked_rollback_retrie
         let first = install(&host, "1.0.0", "/bin/true", InstallMode::Install)
             .await
             .unwrap();
+        let baseline = host.db().unwrap().installation_history_page(0, 10).unwrap();
+        assert_eq!(baseline.len(), 1, "{point}");
+        assert_eq!(baseline[0].kind, activity::KIND);
         let program = Path::new(&first.install_path);
         let user = program.with_file_name("user.txt");
         fs::write(&user, b"user data").unwrap();
@@ -304,6 +307,9 @@ async fn real_process_exits_survive_at_each_boundary_and_blocked_rollback_retrie
         );
         assert_eq!(fs::read(&user).unwrap(), b"user data", "{point}");
         let history = db.installation_history_page(0, 10).unwrap();
+        // Recovery must preserve the original install, including its identity and timestamp.
+        let original = history.iter().find(|row| row.id == baseline[0].id).unwrap();
+        assert_eq!(original.detail, baseline[0].detail, "{point}");
         let activity: Vec<History> = history
             .iter()
             .filter(|row| row.kind == activity::KIND)

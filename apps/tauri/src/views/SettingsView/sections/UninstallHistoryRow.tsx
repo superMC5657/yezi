@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useContext, useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { tauriApi } from '../../../services/api';
@@ -37,14 +37,21 @@ export function UninstallHistoryRow() {
   const { copiedKey, copy, reset: resetCopy } = useCopy();
   const [copyFailedId, setCopyFailedId] = useState<string>();
   const request = useRef(0);
+  const [revision, changed] = useReducer((n: number) => n + 1, 0);
+  const readRevision = useRef(0);
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
-    return () => { live.current = false; };
+    window.addEventListener('yezi:installation-history-changed', changed);
+    return () => {
+      live.current = false;
+      window.removeEventListener('yezi:installation-history-changed', changed);
+    };
   }, []);
 
-  const refresh = async (start = offset) => {
+  const refresh = useCallback(async (start = offset) => {
     const seq = ++request.current;
+    readRevision.current = revision;
     setBusy(true);
     try {
       const [page, kept] = await Promise.all([
@@ -58,11 +65,17 @@ export function UninstallHistoryRow() {
       setHasKeptBackups(kept);
       setRefreshError('');
     } catch (e) {
-      if (seq === request.current) setRefreshError(String(e));
+      if (live.current && seq === request.current) setRefreshError(String(e));
     } finally {
-      if (seq === request.current) setBusy(false);
+      if (live.current && seq === request.current) setBusy(false);
     }
-  };
+  }, [offset, revision]);
+
+  const open = rows !== undefined;
+  useEffect(() => {
+    // Coalesce changes during a page read or backup operation, then reload the visible page.
+    if (open && !busy && revision !== readRevision.current) void refresh();
+  }, [open, busy, revision, refresh]);
 
   const copyBackup = async (id: string, path: string) => {
     setCopyFailedId(undefined);
@@ -123,8 +136,6 @@ export function UninstallHistoryRow() {
       if (live.current) setBusy(false);
     }
   };
-
-  const open = rows !== undefined;
 
   return <SettingsRow
     title={t('uninstall_review.history')}

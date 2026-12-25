@@ -391,6 +391,25 @@ fn lifecycle_prune_keeps_live_recovery_and_joins_after_reopen() {
 }
 
 #[test]
+fn same_second_pruning_keeps_the_rows_on_the_first_history_page() {
+    let (_dir, db) = fixture_db();
+    for (id, at) in [("z-older", 1), ("a-newer", 1), ("newest", 2)] {
+        history(&db, id, "install", "completed", at, None, None);
+    }
+    let page = || {
+        db.installation_history_page(0, 2)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(page(), ["newest", "a-newer"]);
+    assert_eq!(db.prune_terminal_history_tables(2, 0).unwrap(), (1, 0));
+    assert_eq!(page(), ["newest", "a-newer"]);
+    assert_eq!(db.prune_terminal_history_tables(2, 0).unwrap(), (0, 0));
+}
+
+#[test]
 fn finished_installs_leave_with_the_oldest_history() {
     let (_dir, db) = fixture_db();
     for (id, at) in [("oldest", 1), ("older", 2), ("newest", 3)] {

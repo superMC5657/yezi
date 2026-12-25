@@ -24,6 +24,7 @@ interface UseDetailCacheSyncParams {
     | 'fullCatalogAppsRef'
     | 'onlineAppsRef'
     | 'recentsRef'
+    | 'recentReads'
     | 'setRecentlyViewedApps'
     | 'patchAllLists'
     | 'patchIcons'
@@ -193,6 +194,7 @@ export function useDetailCacheSync({
     fullCatalogAppsRef,
     onlineAppsRef,
     recentsRef,
+    recentReads,
     setRecentlyViewedApps,
     patchAllLists,
     patchIcons,
@@ -250,14 +252,17 @@ export function useDetailCacheSync({
   );
 
   const loadRecentViews = useCallback(async () => {
+    const seq = ++recentReads.started;
     try {
       const recents = await tauriApi.getRecentlyViewedApps();
-      // 叠加本地标记并以共享富卡池治愈占位简介（prepareRecentViews 内完成）
-      setRecentlyViewedApps(prepareRecentViews(recents, fullCatalogAppsRef?.current, appsRef.current, localApps));
+      if (seq < recentReads.applied) return;
+      const rows = prepareRecentViews(recents, fullCatalogAppsRef?.current, appsRef.current, localAppsRef.current);
+      recentReads.applied = seq;
+      setRecentlyViewedApps(rows);
     } catch {
       // 忽略错误
     }
-  }, [setRecentlyViewedApps, appsRef, fullCatalogAppsRef, localApps]);
+  }, [setRecentlyViewedApps, appsRef, fullCatalogAppsRef, recentReads]);
 
   // 同步详情快照缓存与各卡片列表（字段无变化时保留原引用，避免全网格重渲染）
   const patchDetailMemoryAndLists = useCallback((
@@ -743,7 +748,7 @@ export function useDetailCacheSync({
       annotateEntry(initialDetail),
     );
     unmaskRecentViewApp(id);
-    void tauriApi.recordAppView(id).catch(() => {});
+    const recorded = tauriApi.recordAppView(id).catch(() => {});
 
     try {
       const fullDetail = await tauriApi.getAppDetails(id, forceRefresh);
@@ -766,8 +771,8 @@ export function useDetailCacheSync({
     } finally {
       finish();
     }
-    if (reqSeq !== detailReqSeqRef.current) return;
-    await loadRecentViews();
+    await recorded;
+    if (reqSeq === detailReqSeqRef.current) await loadRecentViews();
   }, [annotateEntry, appDetailMemoryCache, appsRef, loadRecentViews, onlineAppsRef, recentsRef, setSelectedApp, patchDetailMemoryAndLists]);
 
   return {

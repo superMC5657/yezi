@@ -15,7 +15,8 @@ import {
   handleSearchApps,
 } from './catalog';
 import { handleClearFeedFeedback, handleDismissFeatured, handleGetFeaturedPage } from './featured';
-import { handleGetInstalledApps, handleInstallApp, handleSetAppHidden } from './installer';
+import { handleDemoLifecycle, handleGetInstalledApps, handleInstallApp, handleSetAppHidden } from './installer';
+import { handleSaveSetting } from './settings';
 import { handleToggleLaunchpadUpvote, handleGetLaunchpadFeed } from './launchpad';
 import { handleAddFavorite, handleGetFavoriteEntries, handleGetFavorites, handleToggleFavorite } from './social';
 
@@ -113,6 +114,65 @@ describe('DemoStore resolves non-catalog cards', () => {
     expect(updated.uninstall_command).toBe('custom-uninstall');
     expect(updated.asset_name).toBe('pake-windows.exe');
     expect(updated.version).not.toBe('v0.1.0');
+  });
+});
+
+describe('demo install location', () => {
+  const appId = 'acme/tool';
+  beforeEach(() => {
+    vi.useFakeTimers();
+    handleSaveSetting({ key: 'portable_dir', value: 'D:/portable' });
+    handleSaveSetting({ key: 'shared_dir', value: 'D:/mine' });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ['portable', undefined, 'D:/portable/acme-tool', 'D:/portable/acme-tool'],
+    ['shared', undefined, 'D:/mine', 'D:/mine/tool.exe'],
+    ['portable', 'E:/once', 'E:/once/acme-tool', 'E:/once/acme-tool'],
+    ['shared', 'E:/once', 'E:/once', 'E:/once/tool.exe'],
+  ] as const)('previews and installs %s with override %s', async (placement, dir, path, target) => {
+    const asset = { name: 'tool.zip', kind: 'portable_zip', os: 'windows' };
+    const preview = handleDemoLifecycle('preview_install_dir', { appId, placement, dir, asset });
+    expect(preview).toMatchObject({ path });
+    const pending = handleInstallApp({
+      appId, assetName: asset.name, customInstallDir: dir,
+      placement: placement === 'shared' ? placement : undefined,
+    });
+    await vi.runAllTimersAsync();
+    expect(await pending).toMatchObject({ install_path: target, install_scope: 'yezi_portable' });
+    expect(demoStore().history[0].target).toBe(target);
+    expect(demoStore().settings).toMatchObject({ portable_dir: 'D:/portable', shared_dir: 'D:/mine' });
+    handleSaveSetting({ key: placement + '_dir', value: 'E:/changed' });
+    const update = handleInstallApp({ appId, mode: 'update' });
+    await vi.runAllTimersAsync();
+    expect((await update).install_path).toBe(target);
+  });
+
+  it.each([
+    ['Tool.app.zip', 'portable_zip', undefined, '/Applications'],
+    ['Tool.app.tar.gz', 'portable_tarball', '/Users/Demo/Apps', '/Users/Demo/Apps'],
+  ] as const)('uses the macOS bundle parent for %s and refuses shared placement', async (name, kind, dir, path) => {
+    const asset = { name, kind, os: 'macos' };
+    expect(handleDemoLifecycle('preview_install_dir', { appId, placement: 'shared', dir, asset })).toBeNull();
+    await expect(handleInstallApp({ appId, assetName: name, placement: 'shared' })).rejects.toThrow('共享目录');
+    expect(demoStore().history).toHaveLength(0);
+    expect(handleDemoLifecycle('preview_install_dir', { appId, placement: 'portable', dir, asset })).toMatchObject({ path });
+    const install = handleInstallApp({ appId, assetName: name, customInstallDir: dir });
+    await vi.runAllTimersAsync();
+    expect(await install).toMatchObject({ install_scope: 'macos_app', install_path: path + '/Tool.app' });
+  });
+
+  it('expands default placeholders without redirecting the default MSI', async () => {
+    handleSaveSetting({ key: 'portable_dir', value: '%LOCALAPPDATA%\\Programs\\yezi-apps' });
+    handleSaveSetting({ key: 'shared_dir', value: '~/.local/bin' });
+    expect(handleDemoLifecycle('preview_install_dir', { appId, placement: 'shared' }))
+      .toMatchObject({ path: 'C:\\Users\\Demo\\.local\\bin' });
+    expect(handleDemoLifecycle('preview_install_dir', { appId, placement: 'portable' }))
+      .toMatchObject({ path: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\yezi-apps\\acme-tool' });
+    const pending = handleInstallApp({ appId });
+    await vi.runAllTimersAsync();
+    expect((await pending).install_path).toBe('C:\\Program Files\\tool');
   });
 });
 

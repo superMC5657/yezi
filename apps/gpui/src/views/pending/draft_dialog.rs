@@ -144,6 +144,9 @@ pub struct PendingDraftDialog {
     item: CatalogItem,
     /// 最近一次载入或保存的内容，用来判断表单有没有改动。
     saved: CatalogItem,
+    /// 只在提交时解析，未写完整的行也属于未保存的内容。
+    identifiers_text: SharedString,
+    saved_identifiers_text: SharedString,
     forge: ForgeType,
     forge_host: Option<String>,
     section_prefs: PendingSectionPrefs,
@@ -236,6 +239,7 @@ impl PendingDraftDialog {
             6,
             format_identifiers_text(&item.identifiers),
         );
+        let identifiers_text = identifiers_input.read(cx).value();
 
         let mut subs = Vec::new();
         for (field, input) in DraftField::ALL.into_iter().zip(&inputs) {
@@ -278,6 +282,8 @@ impl PendingDraftDialog {
             focus: cx.focus_handle(),
             source_id,
             saved: item.clone(),
+            saved_identifiers_text: identifiers_text.clone(),
+            identifiers_text,
             item,
             forge,
             forge_host,
@@ -306,7 +312,7 @@ impl PendingDraftDialog {
             DraftEditorIntro::FixErrors => {
                 // 弹窗宿主随后会把焦点放到弹窗上，等它完成再定位字段。
                 cx.defer_in(window, |this, window, cx| {
-                    this.validate(true, window, cx);
+                    let _ = this.validate(true, window, cx);
                 });
             }
             DraftEditorIntro::Created { warning: None } => self.show_feedback(
@@ -326,7 +332,8 @@ impl PendingDraftDialog {
 
     /// 表单是否存在未保存的修改（相对最近一次载入/保存的内容）。
     fn is_dirty(&self) -> bool {
-        catalog_items_differ(&self.item, &self.saved)
+        self.identifiers_text != self.saved_identifiers_text
+            || catalog_items_differ(&self.item, &self.saved)
     }
 
     fn show_feedback(
@@ -350,9 +357,12 @@ impl PendingDraftDialog {
         cx: &mut Context<Self>,
     ) {
         let before = self.item.clone();
+        let previous_identifiers = self.identifiers_text.clone();
         self.sync_fields_from_inputs(cx);
         // 载入内容与焦点变化也会触发输入事件，此时内容没有变。
-        if !catalog_items_differ(&before, &self.item) {
+        if previous_identifiers != self.identifiers_text {
+            self.errors.identifiers = None;
+        } else if !catalog_items_differ(&before, &self.item) {
             return;
         }
         clear_error(&mut self.errors);
@@ -379,8 +389,7 @@ impl PendingDraftDialog {
             &self.item.owner,
             &self.item.repo,
         );
-        self.item.identifiers =
-            parse_identifiers_text(self.identifiers_input.read(cx).value().as_ref());
+        self.identifiers_text = self.identifiers_input.read(cx).value();
     }
 
     fn input(&self, field: DraftField) -> &Entity<InputState> {
@@ -397,16 +406,30 @@ impl PendingDraftDialog {
     }
 
     /// 校验并标出问题，返回是否通过。`strict` 为收录要求，否则只检查能否保存。
-    fn validate(&mut self, strict: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn validate(
+        &mut self,
+        strict: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<CatalogItem> {
         self.sync_fields_from_inputs(cx);
+        let mut item = self.item.clone();
         self.errors = if strict {
-            validate_for_submit(&self.item, &get_license_allowlist())
+            validate_for_submit(&item, &get_license_allowlist())
         } else {
-            validate_for_draft(&self.item)
+            validate_for_draft(&item)
         };
+        if self.identifiers_text != self.saved_identifiers_text {
+            if let Some(identifiers) = parse_identifiers_text(&self.identifiers_text) {
+                item.identifiers = identifiers;
+            } else {
+                self.errors.identifiers = Some("pending.errors.identifiers_format");
+                self.section_prefs.c = true;
+            }
+        }
         cx.notify();
         if self.errors.is_empty() {
-            return true;
+            return Some(item);
         }
         self.show_feedback(
             NoticeTone::Warning,
@@ -414,7 +437,7 @@ impl PendingDraftDialog {
             cx,
         );
         self.focus_first_error(window, cx);
-        false
+        None
     }
 
     fn focus_first_error(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -430,6 +453,8 @@ impl PendingDraftDialog {
             input(DraftField::License)
         } else if errors.homepage.is_some() {
             input(DraftField::Homepage)
+        } else if errors.identifiers.is_some() {
+            self.identifiers_input.read(cx).focus_handle(cx)
         } else {
             return;
         };
@@ -441,9 +466,9 @@ impl PendingDraftDialog {
         if self.writing || YeziGlobal::try_global(cx).is_none() {
             return;
         }
-        if !self.validate(collect, window, cx) {
+        let Some(item) = self.validate(collect, window, cx) else {
             return;
-        }
+        };
         self.clear_feedback(cx);
         if let Some(id) = self
             .source_id
@@ -453,7 +478,6 @@ impl PendingDraftDialog {
             self.change_entry(&id, EntryChange::Collect, cx);
             return;
         }
-        let item = self.item.clone();
         let intent = if self.source_id.as_ref() == Some(&item.id) {
             DraftWrite::Edit
         } else {
@@ -507,6 +531,8 @@ impl PendingDraftDialog {
         if let Some(entry) = &write.entry {
             // 已经保存，只是没能收录。写入期间表单只读，屏幕上的内容就是刚保存的内容。
             self.source_id = Some(entry.id.clone());
+            self.item.identifiers = entry.item.identifiers.clone();
+            self.saved_identifiers_text = self.identifiers_text.clone();
             self.saved = self.item.clone();
         }
         self.show_feedback(write.tone, write.message.clone(), cx);
@@ -888,7 +914,7 @@ impl Render for PendingDraftDialog {
                     "pending.fields.identifiers",
                     Some("pending.identifiers_hint"),
                     &self.identifiers_input,
-                    None,
+                    self.errors.identifiers,
                 ))
         };
         let body = main.child(

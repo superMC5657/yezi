@@ -90,6 +90,7 @@ pub struct ValidationErrors {
     pub category: Option<&'static str>,
     pub homepage: Option<&'static str>,
     pub license: Option<&'static str>,
+    pub identifiers: Option<&'static str>,
 }
 
 impl ValidationErrors {
@@ -100,6 +101,7 @@ impl ValidationErrors {
             && self.category.is_none()
             && self.homepage.is_none()
             && self.license.is_none()
+            && self.identifiers.is_none()
     }
 
     pub fn first_blocking_field(&self) -> Option<(&'static str, &'static str)> {
@@ -121,7 +123,7 @@ impl ValidationErrors {
         if let Some(k) = self.license {
             return Some(("license", k));
         }
-        None
+        self.identifiers.map(|key| ("identifiers", key))
     }
 }
 
@@ -404,27 +406,40 @@ pub fn format_identifiers_text(map: &HashMap<String, Vec<String>>) -> String {
         .join("\n")
 }
 
-pub fn parse_identifiers_text(raw: &str) -> HashMap<String, Vec<String>> {
+/// 每行一个平台，有未完成的行就不生成部分结果。
+pub fn parse_identifiers_text(raw: &str) -> Option<HashMap<String, Vec<String>>> {
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if let Some((plat, rest)) = trimmed.split_once('=') {
-            let key = plat.trim().to_lowercase();
-            let vals = csv_to_list(rest);
-            if !key.is_empty() && !vals.is_empty() {
-                out.insert(key, vals);
-            }
+        let (plat, rest) = trimmed.split_once('=')?;
+        let key = plat.trim().to_lowercase();
+        let vals = csv_to_list(rest);
+        if key.is_empty() || vals.is_empty() {
+            return None;
         }
+        out.insert(key, vals);
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifier_lines_require_a_platform_and_a_program() {
+        for invalid in ["linux", "windows:tool.exe", " =tool", "linux= , "] {
+            assert!(parse_identifiers_text(&format!("macos=Tool\n{invalid}")).is_none());
+        }
+        assert!(parse_identifiers_text(" \n").unwrap().is_empty());
+        let parsed =
+            parse_identifiers_text("Windows = Tool.exe, helper.exe\n\nlinux=tool=v1").unwrap();
+        assert_eq!(parsed["windows"], ["Tool.exe", "helper.exe"]);
+        assert_eq!(parsed["linux"], ["tool=v1"]);
+    }
 
     #[derive(Deserialize)]
     struct ParityFixture {

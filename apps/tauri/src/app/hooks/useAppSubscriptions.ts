@@ -27,6 +27,7 @@ interface UseAppSubscriptionsParams {
     | 'setApps'
     | 'setFullCatalogApps'
     | 'setRecentlyViewedApps'
+    | 'recentReads'
     | 'findById'
   >;
   searchContext: {
@@ -63,6 +64,7 @@ export function useAppSubscriptions({
     setApps,
     setFullCatalogApps,
     setRecentlyViewedApps,
+    recentReads,
     findById,
   } = catalogLists;
   const { currentSearchIdRef, activeQuery, localResultSeqRef } = searchContext;
@@ -177,15 +179,24 @@ export function useAppSubscriptions({
         .catch(() => {});
     }
 
+    const startupRead = ++recentReads.started;
     const runtimeConfigReady = Promise.resolve(tauriApi.getRuntimeConfig?.())
-      .then(applyRuntimeConfigOverride)
+      .then((config) => {
+        if (startupCtx.mounted) applyRuntimeConfigOverride(config);
+      })
       .catch(() => {});
 
-    // 最近浏览的展示数量取自运行期配置，配置变更不会触发重渲染，因此须先于首批数据就绪。
-    void Promise.all([tauriApi.getRecentlyViewedApps(), hydrateRecentViewsMask(), runtimeConfigReady])
+    const optionsReady = Promise.all([hydrateRecentViewsMask(), runtimeConfigReady]).then(() => {
+      // 限额写入本身不会触发渲染。详情已刷新时，按当前列表重新应用遮罩并刷新展示。
+      if (startupCtx.mounted && recentReads.applied > startupRead) {
+        setRecentlyViewedApps((prev) => prepareRecentViews(prev, catalogSnapshot, appsRef.current, localAppsRef.current));
+      }
+    });
+    void Promise.all([tauriApi.getRecentlyViewedApps(), optionsReady])
       .then(([recents]) => {
-        if (!startupCtx.mounted) return;
+        if (!startupCtx.mounted || recentReads.applied > startupRead) return;
         const withLocal = prepareRecentViews(recents, catalogSnapshot, appsRef.current, localAppsRef.current);
+        recentReads.applied = startupRead;
         setRecentlyViewedApps(withLocal);
       })
       .catch(() => {});

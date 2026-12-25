@@ -82,19 +82,17 @@ function buildParsedCoord(
   repo: string,
 ): ParsedCanonicalCoord {
   const cleanHost = host.toLowerCase();
-  const cleanOwner = owner.toLowerCase();
-  const cleanRepo = repo.toLowerCase();
   return {
-    id: toAppId(forge, cleanHost, cleanOwner, cleanRepo),
+    id: toAppId(forge, cleanHost, owner, repo).toLowerCase(),
     forge,
     forge_host: cleanHost,
-    owner: cleanOwner,
-    repo: cleanRepo,
+    owner,
+    repo,
   };
 }
 
-/** 三条解析分支（后端 `RepositoryUrlParser::parse` 一一对应），解析为结构化坐标。 */
-export function parseCanonicalCoord(input: unknown): ParsedCanonicalCoord | null {
+/** 保留填写时的坐标大小写，只有标识与宿主归一。 */
+function parseRepoCoord(input: unknown): ParsedCanonicalCoord | null {
   if (typeof input !== 'string') return null;
   const s = input.trim();
   if (!s) return null;
@@ -162,16 +160,22 @@ export function parseCanonicalCoord(input: unknown): ParsedCanonicalCoord | null
   return null;
 }
 
+/** 查询和匹配使用全小写坐标。 */
+export function parseCanonicalCoord(input: unknown): ParsedCanonicalCoord | null {
+  const coord = parseRepoCoord(input);
+  return coord && { ...coord, owner: coord.owner.toLowerCase(), repo: coord.repo.toLowerCase() };
+}
+
 /** 识别用户填写的 GitHub 仓库（后端 `parse_github_repo` 对应）：可带 `@`，网址可省略协议。 */
 export function parseGithubRepo(input: string): ParsedCanonicalCoord | null {
   const text = input.trim().replace(/^@+/, '').replace(/^(https?:\/\/)?www\./i, '$1');
-  const coord = parseCanonicalCoord(text) ?? parseCanonicalCoord(`https://${text}`);
+  const coord = parseRepoCoord(text) ?? parseRepoCoord(`https://${text}`);
   return coord?.forge === 'github' && coord.forge_host === FORGE_DEFAULT_HOSTS.github ? coord : null;
 }
 
 /** 三条解析分支（后端 `RepositoryUrlParser::parse` 一一对应），不可解析返回 null。 */
 function parseCanonical(input: string): string | null {
-  return parseCanonicalCoord(input)?.id ?? null;
+  return parseRepoCoord(input)?.id ?? null;
 }
 
 /** 解析 canonical id；不可解析时返回 `null`（供校验场景区分非法输入）。 */

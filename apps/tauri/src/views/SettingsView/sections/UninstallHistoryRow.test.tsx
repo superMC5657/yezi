@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ReviewContext, reviewToken, useReviewQueue } from '../../../app/hooks/useReviewQueue';
 import { UninstallReviewDialog } from '../../../app/UninstallReviewDialog';
@@ -11,7 +11,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('../../../services/api', () => ({ tauriApi: api }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); api.uninstallHistory.mockReset(); vi.clearAllMocks(); });
 
 function Storage() {
   const { head, dismissReview, enqueueReview, claim } = useReviewQueue();
@@ -52,6 +52,48 @@ const row = {
   can_restore: true, can_delete: true,
 };
 const preview = { token: 'permit', target: 'original key', detail: 'original backup' };
+
+function installationFinished() {
+  fireEvent(window, new Event('yezi:installation-history-changed'));
+}
+
+it('reloads an expanded empty history after a background install and ignores changes while collapsed', async () => {
+  api.uninstallHistory.mockResolvedValueOnce([]).mockResolvedValueOnce([row]);
+  render(<Storage />);
+  installationFinished();
+  expect(api.uninstallHistory).not.toHaveBeenCalled();
+  openHistory();
+  expect(await screen.findByText('uninstall_review.no_history')).toBeTruthy();
+  installationFinished();
+  expect(await screen.findByText(row.target)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'common.collapse' }));
+  installationFinished();
+  expect(api.uninstallHistory).toHaveBeenCalledTimes(2);
+});
+
+it('coalesces changes during a page load and retries on the next change after a failed refresh', async () => {
+  const page = Array.from({ length: 21 }, (_, i) => ({ ...row, id: String(i), name: 'App ' + i }));
+  let finish!: (rows: typeof page) => void;
+  api.uninstallHistory.mockResolvedValueOnce(page)
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce([{ ...row, name: 'Latest' }]);
+  render(<Storage />);
+  openHistory();
+  fireEvent.click(await screen.findByText('uninstall_review.next'));
+  installationFinished();
+  installationFinished();
+  expect(api.uninstallHistory).toHaveBeenCalledTimes(2);
+  await act(async () => { finish([page[20]]); });
+  expect(await screen.findByText(/offline/)).toBeTruthy();
+  expect(screen.getByText(/App 20/)).toBeTruthy();
+  expect(api.uninstallHistory).toHaveBeenCalledTimes(3);
+  expect(api.uninstallHistory).toHaveBeenLastCalledWith(20, 21);
+  installationFinished();
+  expect(await screen.findByText(/Latest/)).toBeTruthy();
+  expect(api.uninstallHistory).toHaveBeenCalledTimes(4);
+  expect(screen.queryByText(/offline/)).toBeNull();
+});
 
 it('names each recorded run and shows what an update replaced', async () => {
   const run = { ...row, backup: null, installation_id: null, can_restore: false, can_delete: false };

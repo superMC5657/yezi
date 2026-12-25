@@ -8,6 +8,7 @@ import { OFFICIAL_CATEGORIES } from '../utils/appHelper';
 import {
   PENDING_EMPTY_DRAFT,
   canonicalDraftId,
+  parseIdentifiersText,
   resolvePendingDraftDescription,
   type CustomDraftEntry,
 } from './pending/draftModel';
@@ -388,6 +389,47 @@ describe('PendingView 编辑弹窗', () => {
     expect(save.disabled).toBe(true);
   });
 
+  it('程序标识的空行可忽略，非空行必须包含平台和程序名', () => {
+    for (const invalid of ['linux', 'windows:tool.exe', ' =tool', 'linux= , ']) {
+      expect(parseIdentifiersText(`macos=Tool\n${invalid}`)).toBeNull();
+    }
+    expect(parseIdentifiersText(' \n')).toEqual({});
+    expect(parseIdentifiersText('Windows = Tool.exe, helper.exe\n\nlinux=tool=v1')).toEqual({
+      windows: ['Tool.exe', 'helper.exe'], linux: ['tool=v1'],
+    });
+  });
+
+  it('未写完的标识符受关闭保护，收起分组后仍会拦住保存和收录', async () => {
+    setPendingSectionPrefs({ supplemental: false, runtime: false });
+    const entry = draftEntry({ id: 'o/a' });
+    entry.item.identifiers = { windows: ['Tool.exe'] };
+    const { backend } = await openDraft({ entries: [entry] });
+    clickInDialog('平台与标识');
+    const before = 'windows=Tool.exe\n';
+    for (const partial of ['linux', 'linux:tool']) {
+      type('程序标识', before + partial);
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(notice()).toBe('有未保存的修改，再次关闭将放弃');
+    }
+    clickInDialog('平台与标识');
+    type('名称', 'Edited');
+    for (const action of ['保存', '收录进本地']) {
+      clickInDialog(action);
+      await waitFor(() => expect(notice()).toBe('请先修正标出的字段'));
+      expect(dialog().getByTestId('pending-error-identifiers').textContent).toContain('linux=tool');
+      expect((dialog().getByLabelText('程序标识') as HTMLTextAreaElement).value).toBe(before + 'linux:tool');
+    }
+    expect(backend.saveCustomApp).not.toHaveBeenCalled();
+    expect(backend.collectLocalApp).not.toHaveBeenCalled();
+    type('程序标识', before + 'Linux=Tool');
+    expect(dialog().queryByTestId('pending-error-identifiers')).toBeNull();
+    clickInDialog('保存');
+    await dialogClosed();
+    expect(backend.saveCustomApp).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'Edited', identifiers: { windows: ['Tool.exe'], linux: ['Tool'] } }), 'edit',
+    );
+  });
+
   it('保存后关闭弹窗，保留扫描得到的安装信息', async () => {
     const entry = draftEntry({ id: 'o/a' });
     const scan = { install_dirs: ['App'], publishers: ['Acme'], search_subdirs: ['bin'] };
@@ -631,6 +673,19 @@ describe('PendingView 新建草稿', () => {
     await act(async () => result.resolve({ status: 'created', entry: entryToWire(draftEntry({ id: 'acme/tool' })) }));
     expect(onNotify).toHaveBeenCalledExactlyOnceWith('已存为收录草稿：acme/tool', 'success');
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('从仓库地址切到手动填写时只将 ID 转成小写', async () => {
+    const { backend } = await openRepoDialog();
+    type('仓库', 'https://github.com/Acme/MyTool');
+    clickInDialog('手动填写');
+    expect(dialog().getByDisplayValue('Acme')).toBeTruthy();
+    expect(dialog().getByDisplayValue('MyTool')).toBeTruthy();
+    clickInDialog('保存');
+    await dialogClosed();
+    expect(backend.saveCustomApp).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'acme/mytool', owner: 'Acme', repo: 'MyTool' }), 'create',
+    );
   });
 
   it('手动填写时由仓库推导 ID，只有保存一个动作', async () => {

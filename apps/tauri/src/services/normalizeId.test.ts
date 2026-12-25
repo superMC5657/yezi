@@ -151,7 +151,14 @@ describe('parseGithubRepo（与后端 `parse_github_repo` 同一组输入）', (
     'https://github.com/RustDesk/rustdesk/releases/tag/1.4',
     'https://github.com/RustDesk/rustdesk?tab=readme-ov-file#install',
   ])('识别 %s', (input) => {
-    expect(parseGithubRepo(input)?.id).toBe('rustdesk/rustdesk');
+    expect(parseGithubRepo(input)).toMatchObject({
+      id: 'rustdesk/rustdesk', owner: 'RustDesk', repo: 'rustdesk',
+    });
+  });
+
+  it.each(['Acme/MyTool', 'gh:Acme/MyTool', 'https://github.com/Acme/MyTool.git'])('保留 %s 的原始大小写', (input) => {
+    expect(parseGithubRepo(input)).toMatchObject({ id: 'acme/mytool', owner: 'Acme', repo: 'MyTool' });
+    expect(parseCanonicalCoord(input)).toMatchObject({ id: 'acme/mytool', owner: 'acme', repo: 'mytool' });
   });
 
   it.each([

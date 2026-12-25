@@ -103,6 +103,8 @@ vi.mock('../../services/api', async () => {
 });
 
 import { useAppSubscriptions } from './useAppSubscriptions';
+import { useDetailCacheSync } from './useDetailCacheSync';
+import { useCatalogLists } from './useCatalogLists';
 import { getRecentViewDisplayLimit, resetRuntimeConfigOverrideForTest } from '../../config/projectConfig';
 
 // emitters 须在 vi.mock 工厂可见（hoist 顺序），统一收进 vi.hoisted。
@@ -208,6 +210,7 @@ function renderSubs(
       setApps: spies.setApps,
       setFullCatalogApps: spies.setFullCatalogApps,
       setRecentlyViewedApps: spies.setRecentlyViewedApps,
+      recentReads: { started: 0, applied: 0 },
       findById,
     },
     searchContext: { currentSearchIdRef, localResultSeqRef, activeQuery: overrides.activeQuery },
@@ -251,6 +254,24 @@ async function flush(): Promise<void> {
     await Promise.resolve();
     await Promise.resolve();
   });
+}
+
+function renderRecentViews() {
+  const rendered = renderHook(() => {
+    const catalogLists = useCatalogLists();
+    const { loadRecentViews } = useDetailCacheSync({
+      catalogLists, selectedApp: null, setSelectedApp: vi.fn(), setPlatformResolvedOtherIds: vi.fn(),
+    });
+    useAppSubscriptions({
+      catalogLists,
+      searchContext: { currentSearchIdRef: { current: '' }, localResultSeqRef: { current: 0 } },
+      library: { setFavoriteIds: vi.fn(), setOAuthUser: vi.fn(), captureSettingsSnapshot: () => vi.fn() },
+      notify: { showToast: vi.fn(), t: vi.fn() as never },
+    });
+    return { loadRecentViews, rows: catalogLists.recentlyViewedApps, limit: getRecentViewDisplayLimit() };
+  });
+  unmounts.push(rendered.unmount);
+  return rendered.result;
 }
 
 afterEach(() => {
@@ -344,6 +365,51 @@ describe('useAppSubscriptions：初始加载扇出', () => {
     await flush();
     const recents = applySetter<AppSummary[]>(deps.setRecentlyViewedApps, []);
     expect(recents.map((r) => r.id)).toEqual(['acme/atlas']);
+  });
+
+  it('配置晚到时保留详情刷新后的全部记录，展示数量交给平台筛选后的精选页', async () => {
+    let resolveConfig!: (cfg: { recent_view_display_limit: number }) => void;
+    mocks.getRuntimeConfig.mockReturnValueOnce(new Promise((resolve) => { resolveConfig = resolve; }));
+    const old = makeRow('acme/old');
+    mocks.getRecentlyViewedApps.mockResolvedValueOnce([old]).mockResolvedValueOnce([makeRow('acme/new'), old]);
+    const result = renderRecentViews();
+    await flush();
+    await act(() => result.current.loadRecentViews());
+    expect(result.current.rows.map(row => row.id)).toEqual(['acme/new', 'acme/old']);
+    resolveConfig({ recent_view_display_limit: 1 });
+    await flush();
+    expect(result.current.limit).toBe(1);
+    expect(result.current.rows.map(row => row.id)).toEqual(['acme/new', 'acme/old']);
+  });
+
+  it('启动读取和详情刷新逆序返回时，空列表也是有效的最新结果', async () => {
+    let resolveStartup!: (rows: AppSummary[]) => void;
+    let resolveDetail!: (rows: AppSummary[]) => void;
+    mocks.getRecentlyViewedApps
+      .mockReturnValueOnce(new Promise((resolve) => { resolveStartup = resolve; }))
+      .mockReturnValueOnce(new Promise((resolve) => { resolveDetail = resolve; }))
+      .mockResolvedValueOnce([]);
+    const result = renderRecentViews();
+    await flush();
+    const earlier = result.current.loadRecentViews();
+    await act(() => result.current.loadRecentViews());
+    resolveDetail([makeRow('acme/earlier')]);
+    await act(() => earlier);
+    resolveStartup([makeRow('acme/old')]);
+    await flush();
+    expect(result.current.rows).toEqual([]);
+  });
+
+  it('详情刷新失败时仍能使用尚未返回的启动记录', async () => {
+    let resolveStartup!: (rows: AppSummary[]) => void;
+    mocks.getRecentlyViewedApps
+      .mockReturnValueOnce(new Promise((resolve) => { resolveStartup = resolve; }))
+      .mockRejectedValueOnce(new Error('offline'));
+    const result = renderRecentViews();
+    await act(() => result.current.loadRecentViews());
+    resolveStartup([makeRow('acme/old')]);
+    await flush();
+    expect(result.current.rows.map(row => row.id)).toEqual(['acme/old']);
   });
 
   it('资产区门禁：startup 频率也不自动检查', async () => {

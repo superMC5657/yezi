@@ -5,7 +5,6 @@ import { SelectMenu } from '../../components/SelectMenu';
 import { OFFICIAL_CATEGORIES } from '../../utils/appHelper';
 import { CODE_INPUT, PendingField, PendingSection, PendingTextField } from './PendingField';
 import { PendingFieldErrors } from './PendingFieldErrors';
-import { usePendingSections } from './usePendingSections';
 import type { PendingDraftErrors } from './draftModel';
 import type { PendingDraftEditor } from './usePendingDraftEditor';
 
@@ -40,8 +39,7 @@ const TextArea: React.FC<TextAreaProps> = ({ label, onChange, invalid = false, .
 
 export const PendingDraftForm: React.FC<PendingDraftFormProps> = ({ editor, locked }) => {
   const { t } = useTranslation();
-  const { sections, toggleSection } = usePendingSections();
-  const { values, text, errors, setField, setTextField } = editor;
+  const { values, text, errors, setField, setTextField, sections, toggleSection } = editor;
   const label = (key: FieldLabel) => t(`pending.fields.${key}`);
   const error = (field: keyof PendingDraftErrors) => <PendingFieldErrors errors={errors} fields={[field]} />;
   const coordErrors = <PendingFieldErrors errors={errors} fields={['owner', 'repo', 'id']} />;
@@ -200,11 +198,12 @@ export const PendingDraftForm: React.FC<PendingDraftFormProps> = ({ editor, lock
             placeholder="windows, linux"
           />
         </PendingField>
-        <PendingField wide label={label('identifiers')} hint={t('pending.identifiers_hint')}>
+        <PendingField wide label={label('identifiers')} hint={t('pending.identifiers_hint')} error={error('identifiers')}>
           <TextArea
             {...CODE_INPUT}
             label={label('identifiers')}
             value={text.identifiers}
+            invalid={Boolean(errors.identifiers)}
             onChange={(value) => setTextField('identifiers', value)}
             placeholder="windows=rustdesk.exe"
           />
