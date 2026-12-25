@@ -49,9 +49,12 @@ pub use schema::{
     ONLINE_SEARCH_PER_PAGE_MAX, ONLINE_SEARCH_PER_PAGE_MIN, RECENT_VIEW_DISPLAY_MAX,
 };
 pub(crate) use template::migrate_config_dir;
+pub use template::prepare_user_config_file;
 #[cfg(test)]
-use template::render_user_config_template;
-pub use template::{ensure_user_config_file, ensure_user_config_file_in};
+use template::{
+    activate_section_headers, add_missing_fields, ensure_user_config_file_in,
+    render_user_config_template,
+};
 
 static GLOBAL_CONFIG: OnceLock<ProjectConfig> = OnceLock::new();
 static CONFIG_SOURCE: OnceLock<String> = OnceLock::new();

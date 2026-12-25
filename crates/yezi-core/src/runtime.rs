@@ -350,7 +350,7 @@ impl CoreRuntime {
                 true,
                 !log_overridden,
             );
-            let _ = crate::config::ensure_user_config_file_in(&data_dir);
+            crate::config::prepare_user_config_file(&data_dir);
         }
 
         // 先清理过期日志再打开 `yezi.log`，避免删除已被日志器持有的活动文件。

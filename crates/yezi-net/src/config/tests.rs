@@ -993,8 +993,7 @@ open_key = "visible"
     assert!(!rendered.contains("[secret_sec]"));
     assert!(!rendered.contains("token ="));
     assert!(!rendered.contains("locked_key ="));
-    assert!(rendered.contains("# [mixed]"));
-    assert!(rendered.contains("# open_key = \"visible\""));
+    assert!(rendered.contains("\n[mixed]\n# open_key = \"visible\"\n"));
 }
 
 #[test]
@@ -1009,19 +1008,19 @@ fn ensure_user_config_file_creates_commented_override_template_when_missing() {
     assert!(!nested_dir.join("config.toml").exists());
 
     let written = std::fs::read_to_string(&target).unwrap();
-    // 模板必须为全注释空表：既提供可取消注释的示例，又不冻结未来版本的默认基线。
+    // 模板只有空段，字段全是注释：既提供可取消注释的示例，又不冻结未来版本的默认基线。
     let parsed_table: toml::Table =
         toml::from_str(&written).expect("generated template must be valid TOML");
     assert!(
-        parsed_table.is_empty(),
-        "user config template must not leave active keys uncommented: {parsed_table:?}"
+        template::without_empty_tables(parsed_table).is_empty(),
+        "user config template must not leave active keys uncommented:\n{written}"
     );
     let compiled = ProjectConfig::default();
     if !override_guard::is_path_locked(
         &compiled.compile_locks.locked,
         "limits.installer_min_size_kb",
     ) {
-        assert!(written.contains("# [limits]"));
+        assert!(written.contains("\n[limits]\n"));
         assert!(written.contains(&format!(
             "# installer_min_size_kb = {}",
             compiled.limits.installer_min_size_kb
@@ -1033,7 +1032,7 @@ fn ensure_user_config_file_creates_commented_override_template_when_missing() {
     let mut current_sec = String::new();
     for line in written.lines() {
         let t = line.trim();
-        if let Some(rest) = t.strip_prefix("# [").and_then(|s| s.strip_suffix(']')) {
+        if let Some(rest) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             current_sec = rest.trim().to_string();
             section_lines.entry(current_sec.clone()).or_default();
         } else if !current_sec.is_empty() {
@@ -1100,6 +1099,361 @@ fn ensure_user_config_file_creates_commented_override_template_when_missing() {
         future_loaded.limits.installer_min_size_kb,
         future_compiled.limits.installer_min_size_kb
     );
+}
+
+#[test]
+fn user_config_template_lists_every_overridable_default() {
+    let compiled = ProjectConfig::default();
+    let locked = &compiled.compile_locks.locked;
+    let mut expected: toml::Table = toml::from_str(EMBEDDED_CONFIG).unwrap();
+    expected.remove("compile_locks");
+    for path in locked {
+        let mut keys: Vec<&str> = path.trim().split('.').collect();
+        let last = keys.pop().unwrap();
+        let parent = keys.into_iter().try_fold(&mut expected, |table, key| {
+            table.get_mut(key).and_then(toml::Value::as_table_mut)
+        });
+        if let Some(table) = parent {
+            table.remove(last);
+        }
+    }
+
+    // 去掉赋值前的注释符，等同于用户启用全部配置项。
+    let enabled: String = render_user_config_template(EMBEDDED_CONFIG, locked)
+        .lines()
+        .map(|line| {
+            let text = line.trim_start_matches("# ");
+            let is_key = text
+                .split_once(" = ")
+                .is_some_and(|(key, _)| key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+            format!("{}\n", if is_key { text } else { line })
+        })
+        .collect();
+    let listed: toml::Table = toml::from_str(&enabled).unwrap();
+    assert_eq!(listed, expected);
+    let (loaded, warnings) = load_external_config(&enabled, &compiled).unwrap();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(loaded, compiled);
+}
+
+/// 新版本的内置配置：相对下方用户文件，各段都有新字段，`detail_ttl_minutes` 的默认值也变了。
+const NEWER_EMBEDDED: &str = r#"
+[compile_locks]
+locked = ["site", "cache.secret"]
+
+[site]
+url = "locked"
+
+[cache]
+# 缓存时效
+detail_ttl_minutes = 90
+# 缓存上限
+asset_max_mb = 500
+secret = 1
+
+[limits]
+# 最小体积
+installer_min_size_kb = 500
+# 展示数量
+# 取值 1–30
+recent_view_display_limit = 8
+
+[limits.icon_fetch]
+# 并发数
+pool = 5
+
+[network]
+api_timeout_seconds = 12
+"#;
+
+fn newer_locked() -> Vec<String> {
+    vec!["site".to_string(), "cache.secret".to_string()]
+}
+
+#[test]
+fn missing_fields_are_inserted_as_comments_without_touching_existing_lines() {
+    let user = r#"# 我的备注
+# [cache]
+# 缓存时效
+# detail_ttl_minutes = 60
+
+[limits]
+# 我改小了
+installer_min_size_kb = 128   # 自己用
+
+# 公司网络比较慢
+[network] # 办公室
+api_timeout_seconds = 30"#;
+    let expected = r#"# 我的备注
+# [cache]
+# 缓存时效
+# detail_ttl_minutes = 60
+# 缓存上限
+# asset_max_mb = 500
+
+[limits]
+# 我改小了
+installer_min_size_kb = 128   # 自己用
+# 展示数量
+# 取值 1–30
+# recent_view_display_limit = 8
+
+# 公司网络比较慢
+[network] # 办公室
+api_timeout_seconds = 30
+
+[limits.icon_fetch]
+# 并发数
+# pool = 5
+"#;
+    let updated = add_missing_fields(user, NEWER_EMBEDDED, &newer_locked()).unwrap();
+    assert_eq!(updated, expected);
+    assert!(add_missing_fields(&updated, NEWER_EMBEDDED, &newer_locked()).is_none());
+
+    // Windows 换行原样沿用，不混入另一种。
+    let updated =
+        add_missing_fields(&user.replace('\n', "\r\n"), NEWER_EMBEDDED, &newer_locked()).unwrap();
+    assert_eq!(updated, expected.replace('\n', "\r\n"));
+}
+
+#[test]
+fn a_missing_final_newline_is_left_alone() {
+    let embedded = "[a]\nx = 1\ny = 2\n[b]\nz = 3\n";
+    assert_eq!(
+        add_missing_fields("[a]\nx = 1\n[b]\nz = 3", embedded, &[]).unwrap(),
+        "[a]\nx = 1\n# y = 2\n[b]\nz = 3"
+    );
+}
+
+#[test]
+fn fields_set_in_any_toml_style_are_not_added_again() {
+    let user = "limits.installer_min_size_kb = 1\nlimits.recent_view_display_limit = 2\n\
+                limits.icon_fetch = { pool = 3 }\nnetwork = { api_timeout_seconds = 4 }\n\
+                [cache]\n\"detail_ttl_minutes\" = 5\nasset_max_mb = 6\n";
+    assert!(add_missing_fields(user, NEWER_EMBEDDED, &newer_locked()).is_none());
+}
+
+#[test]
+fn section_headers_are_added_only_where_toml_allows_them() {
+    // 内联表不能再用段头扩展：跳过这一段，其余段照常补入。
+    let inline = "limits = { installer_min_size_kb = 1 }\n";
+    let updated = add_missing_fields(inline, NEWER_EMBEDDED, &newer_locked()).unwrap();
+    assert!(updated.starts_with(inline), "{updated}");
+    assert!(!updated.contains("[limits"), "{updated}");
+    assert!(updated.contains("\n[network]\n# api_timeout_seconds = 12\n"));
+
+    // 只写了子段时，父段仍可补在后面。
+    let child = "[limits.icon_fetch]\npool = 3\n";
+    let updated = add_missing_fields(child, NEWER_EMBEDDED, &newer_locked()).unwrap();
+    assert!(updated.contains("\n[limits]\n# 最小体积\n# installer_min_size_kb = 500\n"));
+}
+
+#[test]
+fn uncommented_section_receives_new_fields_when_the_template_section_remains() {
+    let user = "# [limits]\n# installer_min_size_kb = 500\n\n[limits]\ninstaller_min_size_kb = 1\n";
+    let updated = add_missing_fields(user, NEWER_EMBEDDED, &newer_locked()).unwrap();
+    assert!(
+        updated.starts_with(&format!(
+            "{user}# 展示数量\n# 取值 1–30\n# recent_view_display_limit = 8\n"
+        )),
+        "{updated}"
+    );
+}
+
+/// 段头也是注释的旧模板，与当时写给用户的内容一致。
+fn legacy_template() -> String {
+    let current = render_user_config_template(
+        EMBEDDED_CONFIG,
+        &ProjectConfig::default().compile_locks.locked,
+    );
+    let (_, body) = current.split_once("\n\n").unwrap();
+    let body = format!("\n{body}").replace("\n[", "\n# [");
+    format!(
+        "# YeZi 用户覆写配置 (User Override Configuration)\n\
+         # 取消对应配置段与字段前的 `# ` 注释并重启即可覆写默认值；\n\
+         # 保持注释状态的配置项始终沿用应用内置基线（随版本更新自动生效）。\n{body}"
+    )
+}
+
+#[test]
+fn untouched_legacy_template_becomes_the_current_template() {
+    let locked = ProjectConfig::default().compile_locks.locked;
+    let current = render_user_config_template(EMBEDDED_CONFIG, &locked);
+    let legacy = legacy_template();
+    assert!(legacy.contains("\n# [limits]\n"));
+    for eol in ["\n", "\r\n"] {
+        let updated =
+            activate_section_headers(&legacy.replace('\n', eol), EMBEDDED_CONFIG, &locked);
+        assert_eq!(updated, current.replace('\n', eol));
+        assert_eq!(
+            activate_section_headers(&updated, EMBEDDED_CONFIG, &locked),
+            updated
+        );
+    }
+}
+
+#[test]
+fn activating_legacy_headers_keeps_every_user_edit() {
+    let user = "# 我的备注\n# [cache]\n# asset_max_mb = 500\n\n[limits]\n\
+                installer_min_size_kb = 1  # 自己用\n\n# [network]\n# api_timeout_seconds = 12\n";
+    assert_eq!(
+        activate_section_headers(user, NEWER_EMBEDDED, &newer_locked()),
+        user.replace("# [cache]", "[cache]")
+            .replace("# [network]", "[network]")
+    );
+}
+
+#[test]
+fn legacy_headers_that_would_change_a_setting_stay_commented() {
+    // 只启用了字段、漏掉段头：现在算在 [cache] 里，段头生效会让它变成另一项设置。
+    let misplaced = "[cache]\nasset_max_mb = 6\n# [limits]\ninstaller_min_size_kb = 1\n";
+    // 用户另写了一段同名的，重复的段头会让整个文件无法解析。
+    let duplicate =
+        "# [limits]\n# installer_min_size_kb = 500\n[limits]\ninstaller_min_size_kb = 1\n";
+    let in_string = "note = \"\"\"\n# [limits]\n\"\"\"\n";
+    let broken = "# [limits]\n[cache\n";
+    for user in [misplaced, duplicate, in_string, broken] {
+        assert_eq!(
+            activate_section_headers(user, NEWER_EMBEDDED, &newer_locked()),
+            user
+        );
+    }
+
+    // 仍有段头是注释时，旧说明继续适用。
+    let header: String = legacy_template().split_inclusive('\n').take(3).collect();
+    let user = format!("{header}{misplaced}");
+    assert_eq!(
+        activate_section_headers(&user, NEWER_EMBEDDED, &newer_locked()),
+        user
+    );
+}
+
+#[test]
+fn startup_upgrades_a_legacy_template_and_keeps_its_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yezi.toml");
+    let edited = legacy_template().replace("# [limits]\n", "[limits]\nview_history_limit = 300\n");
+    std::fs::write(&path, &edited).unwrap();
+    let compiled = ProjectConfig::default();
+    let before = load_external_config(&edited, &compiled).unwrap().0;
+    assert_eq!(before.limits.view_history_limit, 300);
+
+    prepare_user_config_file(dir.path());
+    let updated = std::fs::read_to_string(&path).unwrap();
+    assert!(!updated.contains("# ["), "{updated}");
+    assert!(updated.contains("\n[network]\n"));
+    let (after, warnings) = load_external_config(&updated, &compiled).unwrap();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(after, before);
+}
+
+#[test]
+fn multiline_values_are_kept_whole() {
+    let embedded = "[feed]\nurls = [\n  \"a\", # 第一个\n  \"b\",\n]\n# 新增\nlimit = 3\n";
+    let template = "# [feed]\n# urls = [\n# \"a\", # 第一个\n# \"b\",\n# ]\n";
+    let added = "# 新增\n# limit = 3\n";
+    assert_eq!(
+        add_missing_fields(template, embedded, &[]).unwrap(),
+        format!("{template}{added}")
+    );
+    let active = "[feed]\nurls = [\n  \"mine\",\n]\n";
+    assert_eq!(
+        add_missing_fields(active, embedded, &[]).unwrap(),
+        format!("{active}{added}")
+    );
+}
+
+#[test]
+fn insertion_that_would_change_a_setting_is_abandoned() {
+    // 字符串里形似段头的文字会把插入点引到字符串内部。
+    let user = "note = \"\"\"\n[limits]\ntext\n[other]\n\"\"\"\n";
+    assert!(add_missing_fields(user, NEWER_EMBEDDED, &newer_locked()).is_none());
+    assert!(add_missing_fields("[limits\n", NEWER_EMBEDDED, &newer_locked()).is_none());
+}
+
+#[test]
+fn startup_adds_new_fields_once_and_keeps_user_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yezi.toml");
+    let custom = "\u{feff}[limits]\r\ninstaller_min_size_kb = 128\r\n";
+    std::fs::write(&path, custom).unwrap();
+    let compiled = ProjectConfig::default();
+    let before = load_external_config(custom, &compiled).unwrap().0;
+
+    prepare_user_config_file(dir.path());
+    let updated = std::fs::read_to_string(&path).unwrap();
+    assert!(updated.starts_with(custom), "{updated}");
+    assert!(updated.contains("# recent_view_display_limit = "));
+    let (after, warnings) = load_external_config(&updated, &compiled).unwrap();
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(after, before);
+    assert_eq!(after.limits.installer_min_size_kb, 128);
+
+    // 没有新字段时不写盘；临时文件不残留。
+    let old_time = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    prepare_user_config_file(dir.path());
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(modified, old_time);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn startup_leaves_broken_and_read_only_configs_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yezi.toml");
+    let broken: &[u8] = b"[limits\ninstaller_min_size_kb = 128\n";
+    let not_utf8: &[u8] = b"# \xc5\xe4\xd6\xc3\n[limits]\n";
+    for content in [broken, not_utf8] {
+        std::fs::write(&path, content).unwrap();
+        prepare_user_config_file(dir.path());
+        assert_eq!(std::fs::read(&path).unwrap(), content);
+    }
+
+    std::fs::write(&path, "[limits]\n").unwrap();
+    let writable = std::fs::metadata(&path).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&path, read_only).unwrap();
+    prepare_user_config_file(dir.path());
+    assert_eq!(std::fs::read(&path).unwrap(), b"[limits]\n");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    std::fs::set_permissions(&path, writable).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn startup_updates_the_file_behind_a_config_link() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let dotfiles = tempfile::tempdir().unwrap();
+    let real = dotfiles.path().join("yezi.toml");
+    let link = dir.path().join("yezi.toml");
+    std::fs::write(&real, "[limits]\n").unwrap();
+    let created = symlink(&real, &link);
+    #[cfg(windows)]
+    if created
+        .as_ref()
+        .is_err_and(|e| e.raw_os_error() == Some(1314))
+    {
+        // 未启用开发者模式的普通用户无权创建符号链接。
+        return;
+    }
+    created.unwrap();
+
+    prepare_user_config_file(dir.path());
+    assert_eq!(std::fs::read_link(&link).unwrap(), real);
+    assert!(std::fs::read_to_string(&real)
+        .unwrap()
+        .contains("# recent_view_display_limit = "));
 }
 
 #[test]
