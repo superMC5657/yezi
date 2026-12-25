@@ -115,7 +115,8 @@ pub async fn launch_terminal(
 }
 
 pub use crate::installer::leftovers::{
-    History as UninstallHistory, Outcome as UninstallOutcome, Report as CleanupReport,
+    History as UninstallHistory, HistoryAction, Outcome as UninstallOutcome,
+    Report as CleanupReport,
 };
 
 pub async fn uninstall_reviewed(

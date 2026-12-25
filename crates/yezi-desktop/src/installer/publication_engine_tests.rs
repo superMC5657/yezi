@@ -302,7 +302,7 @@ async fn real_process_exits_survive_at_each_boundary_and_blocked_rollback_retrie
         let history = db.installation_history_page(0, 10).unwrap();
         if committed {
             assert_eq!(history.len(), 1);
-            assert!(history[0].1.contains("available"));
+            assert!(history[0].detail.contains("available"));
         } else {
             assert!(history.is_empty(), "{point}");
             assert!(

@@ -10,12 +10,15 @@ import { useFeedbackState } from '../../../components/useFeedbackState';
 import { copyTextToClipboard, formatBytes } from '../../../utils/appHelper';
 
 const PAGE = 20;
-type HistoryAction = 'rescan' | 'restore' | 'delete_backup';
+type RowAction = 'rescan' | 'restore' | 'delete_backup';
 
 const cardStyle: CSSProperties = {
   display: 'flex', flexDirection: 'column', gap: 2, padding: '8px 12px', userSelect: 'text',
   borderRadius: 'var(--radius-sm)', background: 'var(--bg-fill-control)', overflowWrap: 'anywhere',
 };
+// Cleanup reports use `failed` for entries they left in place; a history row means the run itself.
+const statusKey = (status: UninstallHistory['status']) => status === 'failed' ? 'action_failed' : status;
+
 const metaStyle: CSSProperties = { fontSize: 'var(--font-sm)', color: 'var(--text-tertiary)' };
 
 export function UninstallHistoryRow() {
@@ -66,7 +69,7 @@ export function UninstallHistoryRow() {
     if (live.current && seq === copyRequest.current) setCopied({ id, path, ok });
   };
 
-  const preview = async (row: UninstallHistory, action: HistoryAction) => {
+  const preview = async (row: UninstallHistory, action: RowAction) => {
     if (!enqueue || busy) return;
     setError('');
     setBusy(true);
@@ -139,7 +142,7 @@ export function UninstallHistoryRow() {
         if (row.status === 'corrupt') return <InlineNotice key={row.id} tone="error" role="alert">
           {t('uninstall_review.corrupt')} · {row.id}
         </InlineNotice>;
-        const actions: HistoryAction[] = [];
+        const actions: RowAction[] = [];
         if (row.installation_id) {
           if (row.can_rescan) actions.push('rescan');
           if (row.can_restore) actions.push('restore');
@@ -147,14 +150,18 @@ export function UninstallHistoryRow() {
         }
         return <section key={row.id} style={cardStyle}>
           <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 510, color: 'var(--text-primary)' }}>{row.name} {row.version}</span>
+            <span style={{ fontWeight: 510, color: 'var(--text-primary)' }}>
+              {row.name} {row.previous_version && <>{row.previous_version} → </>}{row.version}
+            </span>
             <span style={metaStyle}>
-              <span>{t(`uninstall_review.${row.status}`, { defaultValue: row.status })}</span>
+              {row.action && <><span>{t(`uninstall_review.action_${row.action}`)}</span>{' · '}</>}
+              <span>{t(`uninstall_review.${statusKey(row.status)}`, { defaultValue: row.status })}</span>
               {' · '}{new Date(row.created * 1000).toLocaleString()}
             </span>
           </div>
-          <div style={metaStyle}>{row.installation_id || t('uninstall_review.readonly')}</div>
-          <div className="text-mono" style={metaStyle}><bdi>{row.target}</bdi></div>
+          {row.action !== 'install' && row.action !== 'update'
+            && <div style={metaStyle}>{row.installation_id || t('uninstall_review.readonly')}</div>}
+          {row.target && <div className="text-mono" style={metaStyle}><bdi>{row.target}</bdi></div>}
           {row.backup && <div className="text-mono" style={metaStyle}><bdi>{row.backup}</bdi>
             {row.size_bytes != null && <> · {formatBytes(row.size_bytes)}</>}
             {row.installation_id && <button type="button" className="btn-fluent btn-compact btn-ghost btn-icon-only"

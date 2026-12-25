@@ -1,4 +1,5 @@
 pub mod actions;
+mod activity;
 mod approval;
 mod blocking_io;
 #[cfg(any(target_os = "macos", all(unix, test)))]

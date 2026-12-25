@@ -801,6 +801,8 @@ impl AppStore {
         self.library
             .installing_app_ids
             .remove(&canonical_lookup_id(&job.request.app_id));
+        // Finished runs and external-installer receipts both land in the history.
+        self.library.history_revision = self.library.history_revision.wrapping_add(1);
         if job.in_batch {
             if let Some(batch) = &mut self.installs.batch {
                 batch.record(outcome);

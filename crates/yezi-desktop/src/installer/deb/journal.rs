@@ -2,7 +2,7 @@
 //! version, never re-run dpkg on startup, and never hold SQLite across polkit.
 use super::install::{logical_path, selected_entry_key, selected_entry_receipt, Identity};
 use crate::{
-    installer::{leftovers::History, managed, review, InstallerHost},
+    installer::{activity, leftovers::History, managed, review, InstallerHost},
     AppResult,
 };
 use rusqlite::params;
@@ -251,6 +251,8 @@ impl Intent {
             digest: None,
             installation_id: None,
             version: Some(self.release.clone()),
+            previous_version: None,
+            action: None,
             size_bytes: None,
             can_restore: false,
             can_delete: false,
@@ -754,6 +756,7 @@ pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()
             continue;
         }
         let db = state.db()?;
+        let before = activity::Before::read(&db, &app)?;
         row_write(db.durable(|| {
             if db.installation_revision(&app)? != info.revision {
                 return Err(rusqlite::Error::InvalidQuery);
@@ -766,6 +769,10 @@ pub(in crate::installer) fn reconcile(state: &dyn InstallerHost) -> AppResult<()
             managed::save_receipt(&db, &installed, &receipt)?;
             info.finish(&db)
         }))?;
+        // A lost race rolls the commit back and leaves the revision in place.
+        if db.installation_revision(&app)? != info.revision {
+            before.record(&db, &installed, false);
+        }
     }
     Ok(())
 }

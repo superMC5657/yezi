@@ -1422,7 +1422,11 @@ mod tests {
                 assert_eq!(instance.file_proof.as_deref(), Some(proof.as_str()));
                 assert_eq!(instance.ownership, "external");
                 assert!(instance.removal_grant.is_none());
-                assert!(db.uninstall_history().unwrap().is_empty());
+                // Each update is recorded and leaves no recovery copy behind.
+                assert!(db.uninstall_history().unwrap().iter().all(|row| {
+                    let row: serde_json::Value = serde_json::from_str(row).unwrap();
+                    row["action"] == "update" && row["backup"].is_null()
+                }));
                 assert!(fs::read_dir(root)
                     .unwrap()
                     .filter_map(Result::ok)

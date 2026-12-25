@@ -3019,6 +3019,23 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
         .iter()
         .any(|row| row.status == "removed" && row.backup.is_none()));
     assert!(history.iter().all(|row| row.backup.is_none()));
+    // Installing, updating and uninstalling each leave one entry, newest first.
+    use crate::services::HistoryAction;
+    assert_eq!(
+        history
+            .iter()
+            .map(|row| (
+                row.action.unwrap(),
+                row.previous_version.as_deref(),
+                row.version.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (HistoryAction::Uninstall, None, Some("2.0.0")),
+            (HistoryAction::Update, Some("1.0.0"), Some("2.0.0")),
+            (HistoryAction::Install, None, Some("1.0.0")),
+        ]
+    );
     assert!(parked_slots(&portable_dir).is_empty());
     assert!(!tmp.path().join("quarantine").exists());
     // Explicit fresh parent is the only safe reinstall when the old directory survives.
@@ -3944,9 +3961,7 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
             .is_none());
         drop(db);
         let rows = crate::installer::leftovers::history(&reopened).unwrap();
-        assert!(rows
-            .iter()
-            .all(|row| row.app_id != "e2eowner/e2eexttool" || row.status != "restart_required"));
+        assert_updated_once(&rows, Some("1.0.0"));
         return;
     }
     if !matches!(marker, Some(b"updated-tool" | b"unversioned")) {
@@ -3998,6 +4013,22 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
         registry_state(&state, "e2eowner/e2eexttool"),
         Some(DownloadState::Verified)
     );
+    let rows = crate::installer::leftovers::history(&state).unwrap();
+    assert_updated_once(&rows, (expected_version != "1.0.0").then_some("1.0.0"));
+}
+
+/// The pending receipt of an external installer becomes the update's only entry.
+fn assert_updated_once(rows: &[crate::services::UninstallHistory], previous: Option<&str>) {
+    let rows: Vec<_> = rows
+        .iter()
+        .filter(|row| row.app_id == "e2eowner/e2eexttool")
+        .collect();
+    let [row] = rows.as_slice() else {
+        panic!("{rows:?}")
+    };
+    assert_eq!(row.status, "completed");
+    assert_eq!(row.action, Some(crate::services::HistoryAction::Update));
+    assert_eq!(row.previous_version.as_deref(), previous);
 }
 
 static FRESH_EXTERNAL_PATHS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -4160,9 +4191,13 @@ async fn external_fresh_receipt_survives_restart_and_refuses_ambiguous_products(
             "offline recheck must not request a release or installer asset"
         );
         let rows = crate::installer::leftovers::history(&reopened).unwrap();
-        assert!(rows
-            .iter()
-            .any(|row| row.app_id == id && row.status == "completed"));
+        let own: Vec<_> = rows.iter().filter(|row| row.app_id == id).collect();
+        let [row] = own.as_slice() else {
+            panic!("{own:?}")
+        };
+        assert_eq!(row.status, "completed");
+        assert_eq!(row.action, Some(crate::services::HistoryAction::Install));
+        assert_eq!(row.target, result.install_path);
         // A second read is a no-op, not another installation generation.
         let rev = reopened.db().unwrap().installation_revision(id).unwrap();
         assert!(recheck()

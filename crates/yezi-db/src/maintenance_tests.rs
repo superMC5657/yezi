@@ -391,6 +391,16 @@ fn lifecycle_prune_keeps_live_recovery_and_joins_after_reopen() {
 }
 
 #[test]
+fn finished_installs_leave_with_the_oldest_history() {
+    let (_dir, db) = fixture_db();
+    for (id, at) in [("oldest", 1), ("older", 2), ("newest", 3)] {
+        history(&db, id, "install", "completed", at, None, None);
+    }
+    assert_eq!(db.prune_terminal_history_tables(1, 0).unwrap(), (2, 0));
+    assert!(db.uninstall_detail("newest", "install").unwrap().is_some());
+}
+
+#[test]
 fn a_second_table_failure_never_commits_first_table_history_prune() {
     let (dir, db) = fixture_db();
     op(&db, "gone", "uninstall", "cancelled", 2);

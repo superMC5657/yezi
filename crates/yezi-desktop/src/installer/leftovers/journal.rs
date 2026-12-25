@@ -164,6 +164,8 @@ mod tests {
             status: "removed".into(),
             installation_id: Some("instance".into()),
             version: Some("1".into()),
+            previous_version: None,
+            action: None,
             size_bytes: Some(42),
             can_restore: false,
             can_rescan: false,

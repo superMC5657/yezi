@@ -891,7 +891,10 @@ fn collection_waits_for_receipts_and_excludes_installed_and_duplicate_rows(
             s.confirm_install_from_gate(&gate_a, cx);
             let retry = Recorder::take(cx, "acme/a", InstallMode::Install, Some("a"));
             assert_eq!(modal.read(cx).install_progress().unwrap().0, 1);
+            let history = s.library.history_revision;
             s.receive_install(retry, Ok(make_installed("acme/a", "zip")), cx);
+            // An open history panel reloads for the entry this install wrote.
+            assert_ne!(s.library.history_revision, history);
             let b = Recorder::take(cx, "acme/b", InstallMode::Install, None);
             let gate_b = deny(s, b, "b", cx);
             assert_eq!(modal.read(cx).install_progress().unwrap().0, 2);

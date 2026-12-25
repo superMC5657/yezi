@@ -3,7 +3,7 @@ use crate::components::ActionButton;
 use crate::stores::library_store::{ReviewPlan, UninstallReview};
 use crate::theme::FONT_WEIGHT_MEDIUM;
 use gpui_component::Disableable;
-use yezi_core::services::{LifecycleAction, UninstallHistory};
+use yezi_core::services::{HistoryAction, LifecycleAction, UninstallHistory};
 const PAGE: u32 = 25;
 
 #[derive(Default)]
@@ -16,6 +16,53 @@ pub(super) struct Panel {
     refresh_error: Option<String>,
     revision: u64,
     has_kept_backups: bool,
+}
+
+/// App name with its version, or `old → new` for an update that changed it.
+fn heading(row: &UninstallHistory) -> String {
+    let version = [row.previous_version.as_deref(), row.version.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" → ");
+    format!("{} {version}", row.name)
+}
+
+/// What ran and how it ended.
+fn outcome(l: Locale, row: &UninstallHistory) -> String {
+    let status = t(
+        l,
+        match row.status.as_str() {
+            "pending" => "uninstall_review.pending",
+            "restart_required" => "uninstall_review.restart_required",
+            "install_needs_verification" => "uninstall_review.install_needs_verification",
+            "needs_review" => "uninstall_review.uncertain",
+            "restored" => "uninstall_review.restored",
+            "corrupt" => "uninstall_review.corrupt",
+            "exported" => "uninstall_review.exported",
+            "removed" if row.backup.is_some() => "uninstall_review.removed",
+            "completed" | "removed" => "uninstall_review.completed",
+            "scan" => "uninstall_review.scan",
+            "quarantined" => "uninstall_review.quarantined",
+            "quarantine_pending" => "uninstall_review.uncertain",
+            "cancelled" => "uninstall_review.cancelled",
+            "failed" => "uninstall_review.action_failed",
+            _ => "uninstall_review.uncertain",
+        },
+    );
+    let Some(action) = row.action else {
+        return status.to_owned();
+    };
+    let action = t(
+        l,
+        match action {
+            HistoryAction::Install => "uninstall_review.action_install",
+            HistoryAction::Update => "uninstall_review.action_update",
+            HistoryAction::Uninstall => "uninstall_review.action_uninstall",
+            HistoryAction::Cleanup => "uninstall_review.action_cleanup",
+        },
+    );
+    format!("{action} · {status}")
 }
 
 impl StorageSection {
@@ -217,22 +264,6 @@ impl StorageSection {
             }
             let mut list = v_flex().w_full().gap(px(6.0));
             for (i, r) in rows.iter().enumerate() {
-                let status = match r.status.as_str() {
-                    "pending" => "uninstall_review.pending",
-                    "restart_required" => "uninstall_review.restart_required",
-                    "install_needs_verification" => "uninstall_review.install_needs_verification",
-                    "needs_review" => "uninstall_review.uncertain",
-                    "restored" => "uninstall_review.restored",
-                    "corrupt" => "uninstall_review.corrupt",
-                    "exported" => "uninstall_review.exported",
-                    "removed" if r.backup.is_some() => "uninstall_review.removed",
-                    "completed" | "removed" => "uninstall_review.completed",
-                    "scan" => "uninstall_review.scan",
-                    "quarantined" => "uninstall_review.quarantined",
-                    "quarantine_pending" => "uninstall_review.uncertain",
-                    "cancelled" => "toast.uninstall_cancelled",
-                    _ => "uninstall_review.uncertain",
-                };
                 let size = r.size_bytes.map(crate::utils::app_helper::format_bytes);
                 let mono = || meta().font_family(theme.mono_font_family.clone());
                 let mut card = v_flex()
@@ -254,19 +285,15 @@ impl StorageSection {
                                     .text_size(theme.typography.base)
                                     .font_weight(FONT_WEIGHT_MEDIUM)
                                     .text_color(palette.text_primary)
-                                    .child(format!(
-                                        "{} {}",
-                                        r.name,
-                                        r.version.as_deref().unwrap_or_default()
-                                    )),
+                                    .child(heading(r)),
                             )
                             .child(meta().child(format!(
                                 "{} · {}",
-                                t(l, status),
+                                outcome(l, r),
                                 crate::utils::time::format_local_datetime(r.created)
                             ))),
                     )
-                    .child(mono().child(r.target.clone()))
+                    .children((!r.target.is_empty()).then(|| mono().child(r.target.clone())))
                     .children(r.backup.as_ref().map(|backup| {
                         mono().child(match &size {
                             Some(size) => format!("{backup} · {size}"),
@@ -400,6 +427,63 @@ mod tests {
     use gpui_component::Root;
     use yezi_core::services::UninstallOutcome;
 
+    #[test]
+    fn rows_name_the_run_its_result_and_the_replaced_version() {
+        let row = |status: &str, action, previous: Option<&str>| UninstallHistory {
+            id: "row".into(),
+            app_id: "org/tool".into(),
+            name: "Tool".into(),
+            created: 1,
+            target: "fixture".into(),
+            backup: None,
+            status: status.into(),
+            digest: None,
+            installation_id: None,
+            version: Some("2.0".into()),
+            previous_version: previous.map(Into::into),
+            action,
+            size_bytes: None,
+            can_restore: false,
+            can_delete: false,
+            can_rescan: false,
+        };
+        for (status, action, previous, title, text) in [
+            (
+                "completed",
+                Some(HistoryAction::Update),
+                Some("1.0"),
+                "Tool 1.0 → 2.0",
+                "更新 · 已完成",
+            ),
+            (
+                "completed",
+                Some(HistoryAction::Install),
+                None,
+                "Tool 2.0",
+                "安装 · 已完成",
+            ),
+            (
+                "failed",
+                Some(HistoryAction::Install),
+                None,
+                "Tool 2.0",
+                "安装 · 失败",
+            ),
+            (
+                "cancelled",
+                Some(HistoryAction::Uninstall),
+                None,
+                "Tool 2.0",
+                "卸载 · 已取消",
+            ),
+            ("needs_review", None, None, "Tool 2.0", "待核对"),
+        ] {
+            let row = row(status, action, previous);
+            assert_eq!(heading(&row), title);
+            assert_eq!(outcome(Locale::ZhCn, &row), text);
+        }
+    }
+
     #[gpui::test]
     fn uninstall_history_renders_only_permitted_actions_and_keeps_rescan(cx: &mut TestAppContext) {
         let mut view = None;
@@ -431,6 +515,8 @@ mod tests {
                 digest: None,
                 installation_id: Some("instance".into()),
                 version: Some("1".into()),
+                previous_version: None,
+                action: Some(HistoryAction::Cleanup),
                 size_bytes: Some(10),
                 can_restore: false,
                 can_delete: true,

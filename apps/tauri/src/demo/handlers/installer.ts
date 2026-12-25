@@ -164,6 +164,13 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
     if (store.toolCommands.has(existing)) store.toolCommands.add(installed);
   }
   setInstalled([...withoutApp(hit.id), installed]);
+  const replaced = existing && existing.version !== installed.version ? existing.version : undefined;
+  demoStore().history.unshift({
+    id: crypto.randomUUID(), installation_id: null, name: installed.app_name, app_id: installed.app_id,
+    action: existing && (isUpdate || replaced) ? 'update' : 'install', previous_version: replaced,
+    created: nowSecs(), version: installed.version, status: 'completed', target: installed.install_path,
+    size_bytes: null, backup: null, can_restore: false, can_delete: false, can_rescan: false,
+  });
   return installed;
 }
 
@@ -251,7 +258,7 @@ export function handleUninstallApp(a: InvokeArgs): UninstallOutcome {
   store.backups.set(backup, app);
   store.history.unshift({
     id: backup, installation_id: crypto.randomUUID(), name: app.app_name, app_id: id,
-    created: nowSecs(), version: app.version, status: 'removed', target: app.install_path,
+    action: 'uninstall', created: nowSecs(), version: app.version, status: 'removed', target: app.install_path,
     size_bytes: null, backup: '/demo/backups/' + backup, can_restore: true, can_delete: true, can_rescan: false,
   });
   setInstalled(withoutApp(id));

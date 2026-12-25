@@ -128,13 +128,21 @@ impl Database {
         )
     }
 
-    pub fn installation_history_page(
-        &self,
-        offset: u32,
-        count: u32,
-    ) -> Result<Vec<(String, String, String)>> {
-        self.query_vec("SELECT id,detail,kind FROM uninstall_history ORDER BY created DESC,id DESC LIMIT ?1 OFFSET ?2",
-            params![count.clamp(1,100), offset], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))
+    pub fn installation_history_page(&self, offset: u32, count: u32) -> Result<Vec<HistoryRow>> {
+        self.query_vec(
+            "SELECT h.id,h.detail,h.kind,o.kind FROM uninstall_history h
+             LEFT JOIN lifecycle_operations o ON o.id=h.id AND h.kind='operation'
+             ORDER BY h.created DESC,h.rowid DESC LIMIT ?1 OFFSET ?2",
+            params![count.clamp(1, 100), offset],
+            |row| {
+                Ok(HistoryRow {
+                    id: row.get(0)?,
+                    detail: row.get(1)?,
+                    kind: row.get(2)?,
+                    operation: row.get(3)?,
+                })
+            },
+        )
     }
 
     pub fn in_write_scope<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -152,6 +160,15 @@ impl Database {
             params![resource, epoch],
         )? == 1)
     }
+}
+
+/// A stored history entry. `operation` names the lifecycle operation behind an
+/// `operation` row, which tells an interrupted install from a removal.
+pub struct HistoryRow {
+    pub id: String,
+    pub detail: String,
+    pub kind: String,
+    pub operation: Option<String>,
 }
 
 pub struct Interrupted {
@@ -271,6 +288,7 @@ impl Database {
                                     AND COALESCE(json_type(detail,'$.digest'),'null')='null')))
                             OR (kind='external_install_check' AND json_extract(detail,'$.status')
                                  IN ('cancelled','failed'))
+                            OR (kind='install' AND json_extract(detail,'$.status')='completed')
                             OR (kind='scan' AND json_extract(detail,'$.status')='scan'
                                 AND NOT EXISTS(
                                     SELECT 1 FROM uninstall_history h WHERE h.kind='operation'

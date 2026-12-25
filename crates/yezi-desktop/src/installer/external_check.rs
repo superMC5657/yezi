@@ -6,7 +6,7 @@ use super::engine::{
 };
 use super::{
     external_identity::{ExpectedProduct, ProductIdentity},
-    leftovers::History,
+    leftovers::{History, HistoryAction},
     InstallerHost,
 };
 use crate::{AppError, AppResult};
@@ -150,6 +150,8 @@ impl Receipt {
                 digest: None,
                 installation_id: original_instance,
                 version: Some(release.into()),
+                previous_version: None,
+                action: None,
                 size_bytes: None,
                 can_restore: false,
                 can_delete: false,
@@ -646,6 +648,7 @@ async fn reconcile_one(
             super::appx_receipt::bind(&db,&app,check.revision,evidence.native_stamp.as_deref().filter(|_|check.is_appx()))?;
             Ok(())
         })?;
+        super::activity::Before::new(old, check.revision).record(&db, &app, false);
     }
     state.downloads().settle_external_check(
         id,
@@ -662,6 +665,31 @@ pub(super) fn complete(db: &Database, app_id: &str, revision: i64) -> rusqlite::
     db.exec_write("UPDATE uninstall_history SET detail=json_set(detail,'$.status','completed') WHERE id=?1 AND kind=?2",
                   params![key(app_id,revision),KIND])?;
     Ok(())
+}
+
+/// Turns the finished run's receipt into its history entry: where the program
+/// ended up and what it replaced. `false` when this run left no completed
+/// receipt. The receipt keeps the release label it was started with.
+pub(super) fn describe(
+    db: &Database,
+    installed: &InstalledApp,
+    revision: i64,
+    action: HistoryAction,
+    previous_version: Option<&str>,
+) -> AppResult<bool> {
+    let action = serde_json::to_string(&action)?;
+    Ok(db.exec_write(
+        "UPDATE uninstall_history SET detail=json_set(detail,'$.target',?3,
+           '$.previous_version',?4,'$.action',json(?5))
+         WHERE id=?1 AND kind=?2 AND json_extract(detail,'$.status')='completed'",
+        params![
+            key(&installed.app_id, revision),
+            KIND,
+            installed.install_path,
+            previous_version,
+            action
+        ],
+    )? > 0)
 }
 
 #[cfg(test)]
@@ -698,6 +726,8 @@ mod review_fix_tests {
                 digest: None,
                 installation_id: Some("inst-1".into()),
                 version: Some("2.0.0".into()),
+                previous_version: None,
+                action: None,
                 size_bytes: None,
                 can_restore: false,
                 can_delete: false,
@@ -749,6 +779,8 @@ mod review_fix_tests {
                 digest: None,
                 installation_id: Some("inst-1".into()),
                 version: Some("2.0.0".into()),
+                previous_version: None,
+                action: None,
                 size_bytes: None,
                 can_restore: false,
                 can_delete: false,

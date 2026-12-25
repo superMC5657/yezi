@@ -40,9 +40,11 @@ it('demo keeps the file name on update and rejects revoked or replayed tokens', 
     const confirmation = { appId, token: preview.token, purge: false };
     expect(await invoke('uninstall_app', confirmation)).toMatchObject({ kind: 'done', candidates: [] });
     await expect(invoke('uninstall_app', confirmation)).rejects.toBeTruthy();
-    expect(await invoke('uninstall_history_page', { offset: 0, count: 20 })).toContainEqual(
-      expect.objectContaining({ app_id: appId, target: '/demo/bin/tool.exe' }),
-    );
+    expect(await invoke('uninstall_history_page', { offset: 0, count: 20 })).toEqual([
+      expect.objectContaining({ app_id: appId, target: '/demo/bin/tool.exe', action: 'uninstall' }),
+      expect.objectContaining({ target: '/demo/bin/tool.exe', action: 'update', status: 'completed' }),
+      expect.objectContaining({ target: '/demo/bin/tool.exe', action: 'install', status: 'completed' }),
+    ]);
   } finally {
     vi.useRealTimers();
   }

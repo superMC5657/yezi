@@ -53,6 +53,27 @@ const row = {
 };
 const preview = { token: 'permit', target: 'original key', detail: 'original backup' };
 
+it('names each recorded run and shows what an update replaced', async () => {
+  const run = { ...row, backup: null, installation_id: null, can_restore: false, can_delete: false };
+  api.uninstallHistory.mockResolvedValueOnce([
+    { ...run, id: 'new', action: 'update', status: 'completed', previous_version: '1.0', version: '2.0', target: 'C:\\apps\\app.exe' },
+    { ...run, id: 'bad', action: 'install', status: 'failed', target: '' },
+    { ...run, id: 'gone', action: 'uninstall', target: 'C:\\apps\\old.exe' },
+  ]);
+  render(<Storage />);
+  openHistory();
+  const updated = (await screen.findByText('C:\\apps\\app.exe')).closest('section')!;
+  expect(updated.textContent).toContain('App 1.0 → 2.0');
+  expect(updated.textContent).toContain('uninstall_review.action_update · uninstall_review.completed');
+  expect(within(updated).queryByText('uninstall_review.readonly')).toBeNull();
+  expect(within(updated).queryByRole('button')).toBeNull();
+  const failed = screen.getByText('uninstall_review.action_failed').closest('section')!;
+  expect(failed.textContent).toContain('uninstall_review.action_install');
+  const removed = screen.getByText('C:\\apps\\old.exe').closest('section')!;
+  expect(removed.textContent).toContain('uninstall_review.action_uninstall · uninstall_review.removed');
+  expect(removed.textContent).not.toContain('→');
+});
+
 it('clears backups kept by earlier versions and reports what was deleted', async () => {
   api.uninstallHistory.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, backup: null }]);
   api.hasKeptBackups.mockResolvedValueOnce(true).mockResolvedValueOnce(false);

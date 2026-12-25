@@ -256,10 +256,13 @@ export interface UninstallHistory {
   can_rescan: boolean;
   name: string;
   version: string | null;
+  /** The replaced version; only on an update that changed it. */
+  previous_version?: string;
+  action?: 'install' | 'update' | 'uninstall' | 'cleanup';
   target: string;
   created: number;
   status: 'scan' | 'exported' | 'removed' | 'restored' | 'corrupt' | 'quarantined'
-    | 'install_needs_verification' | 'restart_required' | 'quarantine_pending' | 'deleting' | 'deleted' | 'restoring' | 'completed' | 'cancelled' | 'pending' | 'needs_review';
+    | 'install_needs_verification' | 'restart_required' | 'quarantine_pending' | 'deleting' | 'deleted' | 'restoring' | 'completed' | 'failed' | 'cancelled' | 'pending' | 'needs_review';
   backup: string | null;
   size_bytes: number | null;
 }
@@ -348,7 +351,7 @@ export interface KeptBackupCleanup {
   removed: number;
   failed: number;
 }
-/** Reports whether any retained recovery copies remain on disk or in uninstall history. */
+/** Reports whether any retained recovery copies remain on disk or in the history. */
 export async function hasKeptBackups(): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.hasKeptBackups);
 }

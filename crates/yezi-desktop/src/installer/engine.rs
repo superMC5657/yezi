@@ -300,6 +300,11 @@ impl InstallEngine {
         start_ev.field("id", &req.app_id).field("t", &trace);
         start_ev.info();
 
+        let before = {
+            let db = state.db().map_err(AppError::from)?;
+            super::activity::Before::read(&db, &req.app_id)?
+        };
+
         // Keep the large download / installation future off nested shell,
         // event and task-local frames on the default Tokio worker stack.
         let res = _lock
@@ -322,6 +327,10 @@ impl InstallEngine {
         };
         match &res {
             Ok(installed) => {
+                match state.db() {
+                    Ok(db) => before.record(&db, installed, req.mode == InstallMode::Update),
+                    Err(err) => log::warn!("安装记录未能写入历史：{err}"),
+                }
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "install done")
                     .with_started(started);
                 ev.field("id", &installed.app_id)

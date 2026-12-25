@@ -1,5 +1,6 @@
 use super::InstallerHost;
 use serde::Serialize;
+use yezi_db::lifecycle::HistoryRow;
 #[cfg(any(windows, test))]
 mod policy;
 #[cfg(windows)]
@@ -146,6 +147,38 @@ pub async fn clean(
     }
 }
 
+/// What a history row reports, shown beside its status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryAction {
+    Install,
+    Update,
+    Uninstall,
+    Cleanup,
+}
+
+impl HistoryAction {
+    /// Rows that do not carry their own action follow from the operation that
+    /// wrote them.
+    fn derive(kind: &str, operation: Option<&str>, row: &History) -> Option<Self> {
+        match (kind, operation) {
+            ("operation", Some("single_upgrade")) => Some(Self::Update),
+            ("operation", Some("single_install" | "deb_install" | "shortcut")) => {
+                Some(Self::Install)
+            }
+            ("operation", _) => Some(Self::Uninstall),
+            // Only a run against an existing installation records its instance.
+            ("external_install_check", _) => Some(if row.installation_id.is_some() {
+                Self::Update
+            } else {
+                Self::Install
+            }),
+            ("scan" | "backup", _) => Some(Self::Cleanup),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Deserialize, Serialize)]
 pub struct History {
     pub id: String,
@@ -161,6 +194,11 @@ pub struct History {
     pub installation_id: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
+    /// The replaced version, set only for an update that changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<HistoryAction>,
     #[serde(default)]
     pub size_bytes: Option<u64>,
     #[serde(default)]
@@ -183,7 +221,13 @@ pub fn history_page(
     let rows = state.db()?.installation_history_page(offset, count)?;
     Ok(rows
         .into_iter()
-        .map(|(id, json, kind)| {
+        .map(|stored| {
+            let HistoryRow {
+                id,
+                detail: json,
+                kind,
+                operation,
+            } = stored;
             if let Ok(mut row) = serde_json::from_str::<History>(&json) {
                 if row.id == id
                     && !row.app_id.is_empty()
@@ -238,6 +282,9 @@ pub fn history_page(
                         && row.backup.is_none()
                         && ((kind == "operation" && row.status == "removed")
                             || (kind == "scan" && row.status == "scan"));
+                    row.action = row
+                        .action
+                        .or_else(|| HistoryAction::derive(&kind, operation.as_deref(), &row));
                     row.digest = None;
                     return row;
                 }
@@ -253,6 +300,8 @@ pub fn history_page(
                 digest: None,
                 installation_id: None,
                 version: None,
+                previous_version: None,
+                action: None,
                 size_bytes: None,
                 can_restore: false,
                 can_rescan: false,
@@ -368,8 +417,8 @@ pub fn has_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<bool> {
         let page = db.installation_history_page(offset, 100)?;
         let last = page.len() < 100;
         offset += page.len() as u32;
-        for (_, raw, kind) in page {
-            let Ok(row) = serde_json::from_str::<History>(&raw) else {
+        for HistoryRow { detail, kind, .. } in page {
+            let Ok(row) = serde_json::from_str::<History>(&detail) else {
                 continue;
             };
             let Some(backup) = row.backup.as_deref().map(std::path::PathBuf::from) else {
@@ -407,8 +456,11 @@ pub fn clear_kept_backups(state: &dyn InstallerHost) -> crate::AppResult<KeptBac
             }
         }
     }
-    for (id, raw, kind) in rows {
-        let Ok(mut row) = serde_json::from_str::<History>(&raw) else {
+    for HistoryRow {
+        id, detail, kind, ..
+    } in rows
+    {
+        let Ok(mut row) = serde_json::from_str::<History>(&detail) else {
             continue;
         };
         let Some(backup) = row.backup.as_deref().map(std::path::PathBuf::from) else {
@@ -528,6 +580,98 @@ mod tests {
             "invalid request reached shell"
         ))
         .is_err());
+    }
+
+    #[test]
+    fn rows_without_an_action_take_it_from_the_operation_that_wrote_them() {
+        let host = TestInstallerHost::new(yezi_db::Database::open_in_memory().unwrap());
+        let cases = [
+            (
+                "removal",
+                "operation",
+                Some("uninstall"),
+                None,
+                Some(HistoryAction::Uninstall),
+            ),
+            (
+                "no-journal",
+                "operation",
+                None,
+                None,
+                Some(HistoryAction::Uninstall),
+            ),
+            (
+                "cut-install",
+                "operation",
+                Some("single_install"),
+                None,
+                Some(HistoryAction::Install),
+            ),
+            (
+                "cut-update",
+                "operation",
+                Some("single_upgrade"),
+                None,
+                Some(HistoryAction::Update),
+            ),
+            (
+                "package",
+                "operation",
+                Some("deb_install"),
+                None,
+                Some(HistoryAction::Install),
+            ),
+            (
+                "setup-new",
+                "external_install_check",
+                None,
+                None,
+                Some(HistoryAction::Install),
+            ),
+            (
+                "setup-old",
+                "external_install_check",
+                None,
+                Some("inst"),
+                Some(HistoryAction::Update),
+            ),
+            (
+                "registry",
+                "backup",
+                None,
+                None,
+                Some(HistoryAction::Cleanup),
+            ),
+            ("parked", "previous", None, None, None),
+        ];
+        {
+            let db = host.db().unwrap();
+            for (id, kind, operation, instance, _) in cases {
+                if let Some(operation) = operation {
+                    db.exec_write(
+                        "INSERT INTO lifecycle_operations(id,app_id,installation_id,generation,kind,snapshot,status)
+                         VALUES(?1,'demo/tool','inst',1,?2,'{}','needs_review')",
+                        [id, operation],
+                    )
+                    .unwrap();
+                }
+                let detail = serde_json::json!({
+                    "id": id, "app_id": "demo/tool", "name": "Tool", "created": 1,
+                    "target": "key", "backup": null, "status": "needs_review",
+                    "installation_id": instance,
+                });
+                db.save_uninstall_history(id, kind, &detail.to_string())
+                    .unwrap();
+            }
+        }
+        let rows = history(&host).unwrap();
+        for (id, _, _, _, action) in cases {
+            let row = rows.iter().find(|r| r.id == id).unwrap();
+            assert_eq!(row.action, action, "{id}");
+        }
+        // Rows written within the same second still list the latest first.
+        assert_eq!(rows[0].id, "parked");
+        assert_eq!(rows.last().unwrap().id, "removal");
     }
 
     #[test]

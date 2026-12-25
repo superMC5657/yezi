@@ -362,9 +362,9 @@ describe('SettingsView additional catalog sources', () => {
     expect(screen.getByText('外观')).toBeTruthy();
     expect(screen.getByText('更新与规则')).toBeTruthy();
     expect(screen.getByText('存储与安装')).toBeTruthy();
-    // 卸载记录是存储与安装的末行，排在常用路径配置之后
+    // 记录与备份是存储与安装的末行，排在常用路径配置之后
     expect(
-      screen.getByText('自定义扫描路径').compareDocumentPosition(screen.getByText('卸载记录与备份'))
+      screen.getByText('自定义扫描路径').compareDocumentPosition(screen.getByText('记录与备份'))
         & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(screen.getByText('网络')).toBeTruthy();

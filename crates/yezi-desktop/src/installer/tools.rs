@@ -1318,8 +1318,8 @@ mod tests {
         journal.prepare(&backup).unwrap();
         let other = yezi_db::Database::open(dir.path().join("db")).unwrap();
         let visible = || {
-            let (_, raw, _) = other.installation_history_page(0, 1).unwrap().remove(0);
-            serde_json::from_str::<leftovers::History>(&raw).unwrap()
+            let row = other.installation_history_page(0, 1).unwrap().remove(0);
+            serde_json::from_str::<leftovers::History>(&row.detail).unwrap()
         };
         assert!(Path::new(&app.install_path).exists() && !backup.exists());
         assert_eq!(visible().backup.as_deref(), backup.to_str());
