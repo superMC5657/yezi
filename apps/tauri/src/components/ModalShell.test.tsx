@@ -67,7 +67,6 @@ describe('ModalShell', () => {
         ariaLabelledBy="title-id"
         backdropClassName="extra-backdrop"
         panelClassName="extra-panel"
-        panelStyle={{ maxWidth: '480px' }}
         onClose={() => {}}
       >
         <h2 id="title-id">Title</h2>
@@ -78,7 +77,6 @@ describe('ModalShell', () => {
     expect(dialog.getAttribute('aria-labelledby')).toBe('title-id');
     expect(dialog.getAttribute('tabindex')).toBe('-1');
     expect(dialog.className).toBe('detail-modal modal-size-lg extra-panel');
-    expect(dialog.style.maxWidth).toBe('480px');
     expect(dialog.parentElement?.className).toBe('modal-backdrop extra-backdrop');
   });
 
@@ -94,6 +92,21 @@ describe('ModalShell', () => {
       </ModalShell>,
     );
     expect(screen.getByRole('dialog').classList.contains(cls)).toBe(true);
+  });
+
+  it('fills the available height only when asked', () => {
+    const { rerender } = render(
+      <ModalShell ariaLabel="demo" onClose={() => {}}>
+        <p>body</p>
+      </ModalShell>,
+    );
+    expect(screen.getByRole('dialog').className).toBe('detail-modal modal-size-lg');
+    rerender(
+      <ModalShell fillHeight ariaLabel="demo" onClose={() => {}}>
+        <p>body</p>
+      </ModalShell>,
+    );
+    expect(screen.getByRole('dialog').className).toBe('detail-modal modal-size-lg modal-fill-height');
   });
 
   it.each<[ModalLayer, string | null]>([

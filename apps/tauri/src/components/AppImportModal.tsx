@@ -241,10 +241,6 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
       closeOnBackdrop={!isImporting}
       onEscape={isImporting ? () => {} : onClose}
       ariaLabelledBy={titleId}
-      panelStyle={{
-        maxHeight: 'min(86cqh, calc(100% - 32px))',
-        height: matches.length > 2 ? 'min(82cqh, 700px)' : 'auto',
-      }}
     >
       <ModalHeader
         titleId={titleId}

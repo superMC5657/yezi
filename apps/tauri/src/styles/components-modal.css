@@ -1,5 +1,6 @@
 /* components-modal.css · 弹窗（ModalShell）
    全站弹窗共用一套骨架：.detail-modal 外壳（尺寸档 + 12px 圆角 + 阴影环线轮廓）
+   宽高只在这里取 config/yezi.toml 的 [layout]，规则见 docs/guides/layout.md；各弹窗不另写尺寸。
    → .modal-header（16px 20px）→ .modal-body（20px）→ .modal-footer（12px 20px）。 */
 .modal-backdrop {
   position: absolute;
@@ -11,13 +12,12 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: layout(modal-margin);
 }
 
 .detail-modal {
   width: 100%;
-  max-width: 800px;
-  max-height: 88%;
+  max-height: layout(modal-max-height);
   background: var(--bg-acrylic-dialog);
   /* 轮廓由 --shadow-modal 的 1px 环线提供，外壳无 border */
   border: none;
@@ -53,19 +53,24 @@
 
 /* 宽度档（ModalShell `size`）：sm 确认 / md 表单与分享 / lg 详情与列表（默认）/ xl 双栏向导 */
 .detail-modal.modal-size-sm {
-  max-width: 480px;
+  max-width: layout(modal-sm);
 }
 
 .detail-modal.modal-size-md {
-  max-width: 640px;
+  max-width: layout(modal-md);
 }
 
 .detail-modal.modal-size-lg {
-  max-width: 800px;
+  max-width: layout(modal-lg);
 }
 
 .detail-modal.modal-size-xl {
-  max-width: 960px;
+  max-width: layout(modal-xl);
+}
+
+/* 始终占满最大高度（ModalShell `fillHeight`）：会筛选、切换或陆续加载的内容，避免弹窗忽高忽低 */
+.detail-modal.modal-fill-height {
+  height: layout(modal-max-height);
 }
 
 @keyframes modalSlideIn {
@@ -1275,10 +1280,6 @@
 }
 
 /* 应用合集预览与分享弹窗（CollectionPreviewModal / CollectionShareModal） */
-.detail-modal.collection-modal {
-  max-height: min(86cqh, calc(100% - 32px));
-}
-
 .collection-modal-empty {
   margin: 0;
   font-size: var(--font-sm);

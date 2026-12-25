@@ -193,12 +193,6 @@
   font-size: var(--font-sm);
 }
 
-/* 讨论弹窗：与应用详情同形的居中浮窗（ModalShell sub 层，低于应用详情） */
-.detail-modal.launchpad-discussion-modal {
-  height: 88%;
-  outline: none;
-}
-
 /* 名片头部右侧有投票列，整行顶对齐；其余沿用 .modal-header.modal-header-hero */
 .modal-header.launchpad-dm-header {
   align-items: flex-start;

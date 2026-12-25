@@ -1,10 +1,14 @@
 use crate::{
+    components::InlineNotice,
     i18n::{t, Locale},
-    modals::modal_host::{cycle_modal_focus, ModalEscape, ModalFocusNext, ModalFocusPrev},
+    modals::{
+        modal_host::{cycle_modal_focus, ModalEscape, ModalFocusNext, ModalFocusPrev},
+        ModalShell, ModalSize,
+    },
     stores::{library_store::ReviewPlan, AppStore},
-    theme::YeziTheme,
+    theme::{NoticeTone, YeziTheme},
 };
-use gpui::{div, prelude::*, px, Context, Entity, FocusHandle, WeakFocusHandle, Window};
+use gpui::{div, prelude::*, Context, Entity, FocusHandle, WeakFocusHandle, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
@@ -155,11 +159,7 @@ impl Render for ReviewLayer {
         };
         let locale = Locale::current(cx);
         let palette = &YeziTheme::global(cx).palette;
-        let mut body = v_flex()
-            .id("review-items")
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap_2();
+        let mut body = v_flex().w_full().min_w_0().gap_2();
         if let Some(notice) = review.removal_notice() {
             let uncertain = matches!(
                 review.plan,
@@ -460,8 +460,11 @@ impl Render for ReviewLayer {
                 ReviewPlan::Removal(UninstallOutcome::Cancelled) => (),
             }
         }
+        if let Some(error) = &review.error {
+            body = body.child(InlineNotice::new(NoticeTone::Error, error.clone()));
+        }
         let cancel = review.presentation_key().to_owned();
-        let mut footer = h_flex().gap_2().justify_end().child(
+        let mut footer = h_flex().w_full().gap_2().justify_end().child(
             Button::new("review-cancel")
                 .label(t(
                     locale,
@@ -503,6 +506,7 @@ impl Render for ReviewLayer {
             );
         }
         let escape = review.presentation_key().to_owned();
+        let close = escape.clone();
         div()
             .id("uninstall-review")
             .debug_selector(|| "uninstall-review".into())
@@ -526,24 +530,13 @@ impl Render for ReviewLayer {
             .items_center()
             .justify_center()
             .child(
-                v_flex()
-                    .w(px(560.))
-                    .max_w_full()
-                    .max_h(gpui::relative(0.85))
-                    .p_5()
-                    .gap_4()
-                    .rounded_xl()
-                    .bg(palette.bg_card)
-                    .text_color(palette.text_primary)
-                    .child(div().text_lg().child(review.name.clone()))
-                    .child(body)
-                    .children(
-                        review
-                            .error
-                            .clone()
-                            .map(|e| div().text_color(palette.status_danger).child(e)),
-                    )
-                    .child(footer),
+                ModalShell::new("uninstall-review-panel")
+                    .size(ModalSize::Sm)
+                    .title(review.name.clone())
+                    .close_disabled(review.busy)
+                    .on_close(cx.listener(move |this, _, _, cx| this.respond(&close, false, cx)))
+                    .body(body)
+                    .footer(footer),
             )
             .into_any_element()
     }
@@ -556,7 +549,7 @@ mod tests {
         shell::MainShellView,
         stores::{library_store::UninstallReview, OpenModal},
     };
-    use gpui::{size, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui::{px, size, Modifiers, MouseButton, TestAppContext, VisualTestContext};
     use gpui_component::Root;
     use yezi_core::services::UninstallCandidate;
 
@@ -615,6 +608,10 @@ mod tests {
             draw(&mut view);
             assert!(view.debug_bounds(impact).is_some());
             assert!(view.debug_bounds(confirm).is_some());
+            assert_eq!(
+                view.debug_bounds("modal-shell").unwrap().size.width,
+                px(480.)
+            );
             assert!(view
                 .debug_bounds("review-confirm-uninstall_review.apply")
                 .is_none());

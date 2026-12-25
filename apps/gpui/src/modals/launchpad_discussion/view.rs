@@ -511,7 +511,7 @@ impl LaunchpadDiscussionModal {
 }
 
 impl Render for LaunchpadDiscussionModal {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx).clone();
         let palette = &theme.palette;
@@ -1771,17 +1771,11 @@ impl Render for LaunchpadDiscussionModal {
                 .into_any_element()
         };
 
-        let (width, height) = crate::modals::app_detail::detail_modal_target_size(
-            window.viewport_size(),
-            theme.ui_scale.factor(),
-        );
         ModalShell::new("yezi-launchpad-discussion-modal")
             .focus_handle(self.focus_handle.clone())
             .size(ModalSize::Lg)
-            .max_width(px(width))
-            .max_height(Some(px(height)))
-            .fixed_height(px(height))
-            .padding(px(0.0))
+            .fill_height()
+            .flush()
             .custom_header(header)
             .body(body)
             .footer(footer)

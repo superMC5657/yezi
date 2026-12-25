@@ -338,7 +338,6 @@ impl Render for InstallConfirmDialog {
         ModalShell::new("yezi-install-confirm-dialog")
             .focus_handle(self.focus_handle.clone())
             .size(ModalSize::Sm)
-            .padding(px(20.0))
             .scrollable_body(false)
             .title(title)
             .on_close(cx.listener(|this, _, window, cx| {

@@ -408,7 +408,6 @@ impl Render for InstallLocationDialog {
         ModalShell::new("install-location")
             .focus_handle(self.focus.clone())
             .size(ModalSize::Sm)
-            .padding(px(20.0))
             .title(t(locale, "uninstall_review.options"))
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .body(body)

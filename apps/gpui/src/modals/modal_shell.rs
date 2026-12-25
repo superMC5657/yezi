@@ -1,7 +1,8 @@
 //! 标准模态弹窗卡片框（`ModalShell`）：遵循 D4 表面层级、12px 对话框圆角、hairline 边框与统一 header / scrollable body / footer 结构。
+//! 宽高只在这里按 `[layout]` 计算，规则见 `docs/guides/layout.md`；弹窗自己只选宽度档，以及高度随内容还是撑满。
 
 use crate::assets::YeziIcon;
-use crate::components::status_icon;
+use crate::components::{layout, status_icon};
 use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
@@ -15,6 +16,8 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
 use std::rc::Rc;
 
+pub use yezi_core::config::ModalSize;
+
 /// 弹窗叠放层级（`sub < base < confirm < top`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum ModalLayer {
@@ -25,25 +28,17 @@ pub enum ModalLayer {
     Top = 3,
 }
 
-/// 标准模态框 4 档宽度（对齐 `ModalShell.tsx`：`sm=480, md=640, lg=800, xl=960`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ModalSize {
-    Sm,
-    Md,
-    #[default]
-    Lg,
-    Xl,
+/// 内容区四周、页眉与页脚两侧的留白，标准像素。
+pub(crate) const MODAL_PADDING: f32 = 20.0;
+
+/// 弹窗在当前窗口里的实际宽度。
+pub(crate) fn modal_width(size: ModalSize, window: &Window, theme: &YeziTheme) -> Pixels {
+    theme.space(layout().modal_width(size, theme.standard(window.viewport_size().width)))
 }
 
-impl ModalSize {
-    pub const fn max_width_px(self) -> f32 {
-        match self {
-            Self::Sm => 480.0,
-            Self::Md => 640.0,
-            Self::Lg => 800.0,
-            Self::Xl => 960.0,
-        }
-    }
+/// 弹窗在当前窗口里的最大高度。
+fn modal_max_height(window: &Window, theme: &YeziTheme) -> Pixels {
+    theme.space(layout().modal_max_height(theme.standard(window.viewport_size().height)))
 }
 
 /// 模态框头部 28×28px 图标按钮（含悬停边框与文字色继承；返回 `Stateful<Div>` 便于链式挂载 tooltip/click）。
@@ -75,7 +70,7 @@ pub fn modal_icon_button(
                     .text_color(palette.text_primary)
             })
         })
-        .child(status_icon(icon, px(14.0), None))
+        .child(status_icon(icon, theme.space(14.0), None))
 }
 
 type CloseCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -84,12 +79,9 @@ type CloseCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct ModalShell {
     id: ElementId,
-    max_width: Pixels,
-    max_height: Option<Pixels>,
-    max_height_ratio: f32,
-    fixed_height_ratio: Option<f32>,
-    fixed_height: Option<Pixels>,
-    padding: Option<Pixels>,
+    size: ModalSize,
+    fill_height: bool,
+    flush: bool,
     icon: Option<AnyElement>,
     title: Option<SharedString>,
     subtitle: Option<SharedString>,
@@ -110,12 +102,9 @@ impl ModalShell {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
-            max_width: px(ModalSize::Lg.max_width_px()),
-            max_height: None,
-            max_height_ratio: 0.88,
-            fixed_height_ratio: None,
-            fixed_height: None,
-            padding: None,
+            size: ModalSize::default(),
+            fill_height: false,
+            flush: false,
             icon: None,
             title: None,
             subtitle: None,
@@ -134,37 +123,19 @@ impl ModalShell {
     }
 
     pub fn size(mut self, size: ModalSize) -> Self {
-        self.max_width = px(size.max_width_px());
+        self.size = size;
         self
     }
 
-    pub fn max_width(mut self, width: Pixels) -> Self {
-        self.max_width = width;
+    /// 始终占满最大高度，用于会筛选、切换或陆续加载的内容，避免弹窗忽高忽低。默认高度随内容。
+    pub fn fill_height(mut self) -> Self {
+        self.fill_height = true;
         self
     }
 
-    pub fn max_height(mut self, height: Option<Pixels>) -> Self {
-        self.max_height = height;
-        self
-    }
-
-    pub fn max_height_ratio(mut self, ratio: f32) -> Self {
-        self.max_height_ratio = ratio;
-        self
-    }
-
-    pub fn fixed_height_ratio(mut self, ratio: f32) -> Self {
-        self.fixed_height_ratio = Some(ratio);
-        self
-    }
-
-    pub fn fixed_height(mut self, height: Pixels) -> Self {
-        self.fixed_height = Some(height);
-        self
-    }
-
-    pub fn padding(mut self, pad: Pixels) -> Self {
-        self.padding = Some(pad);
+    /// 内容区不留白，由弹窗自己排布分区。
+    pub fn flush(mut self) -> Self {
+        self.flush = true;
         self
     }
 
@@ -252,22 +223,7 @@ impl RenderOnce for ModalShell {
             .close_tooltip
             .unwrap_or_else(|| t(locale, "titlebar.close").into());
 
-        let viewport = window.viewport_size();
-        let avail_w = (f32::from(viewport.width) - 40.0).max(320.0);
-        let avail_h = (f32::from(viewport.height) - 40.0).max(260.0);
-        let card_w = f32::from(self.max_width).min(avail_w);
-        let ratio_max_h = (avail_h * self.max_height_ratio).max(260.0);
-        let card_max_h = self
-            .max_height
-            .map(|h| f32::from(h).min(avail_h))
-            .unwrap_or(ratio_max_h);
-        let card_fixed_h = self
-            .fixed_height
-            .map(|h| f32::from(h).min(card_max_h))
-            .or_else(|| {
-                self.fixed_height_ratio
-                    .map(|r| (avail_h * r).max(260.0).min(card_max_h))
-            });
+        let max_height = modal_max_height(window, theme);
 
         let has_custom_header = self.custom_header.is_some();
         let has_default_header =
@@ -296,13 +252,15 @@ impl RenderOnce for ModalShell {
         });
 
         let body_id = body_scroll_id(&self.id);
-        let pad = self.padding.unwrap_or(px(20.0));
+        let inset = theme.space(MODAL_PADDING);
+        let pad = if self.flush { px(0.0) } else { inset };
         v_flex()
             .id(self.id)
+            .debug_selector(|| "modal-shell".into())
             .when_some(self.focus_handle, |this, handle| this.track_focus(&handle))
-            .w(px(card_w))
-            .max_h(px(card_max_h))
-            .when_some(card_fixed_h, |this, h| this.h(px(h)))
+            .w(modal_width(self.size, window, theme))
+            .max_h(max_height)
+            .when(self.fill_height, |this| this.h(max_height))
             .rounded(theme.radii.dialog)
             .border_1()
             .border_color(palette.shadow_modal_ring)
@@ -330,9 +288,9 @@ impl RenderOnce for ModalShell {
                     h_flex()
                         .w_full()
                         .flex_shrink_0()
-                        .px(px(20.0))
-                        .py(px(16.0))
-                        .gap(px(12.0))
+                        .px(inset)
+                        .py(theme.space(16.0))
+                        .gap(theme.space(12.0))
                         .items_start()
                         .justify_between()
                         .border_b_1()
@@ -350,7 +308,7 @@ impl RenderOnce for ModalShell {
                                             .text_color(palette.text_primary)
                                             .text_size(theme.typography.lg)
                                             .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                            .line_height(px(28.0))
+                                            .line_height(theme.control(28.0))
                                             .child(title),
                                     )
                                 })
@@ -398,10 +356,10 @@ impl RenderOnce for ModalShell {
                     h_flex()
                         .w_full()
                         .flex_shrink_0()
-                        .px(px(20.0))
-                        .py(px(12.0))
+                        .px(inset)
+                        .py(theme.space(12.0))
                         .flex_wrap()
-                        .gap(px(8.0))
+                        .gap(theme.space(8.0))
                         .items_center()
                         .justify_between()
                         .border_t_1()

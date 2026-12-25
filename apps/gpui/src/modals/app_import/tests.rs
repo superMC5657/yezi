@@ -303,3 +303,53 @@ fn macos_import_sends_the_scanner_verified_bundle_main_entry(cx: &mut TestAppCon
         );
     });
 }
+
+#[gpui::test]
+fn import_grows_with_its_matches_and_then_scrolls_the_list(cx: &mut TestAppContext) {
+    let store = cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::modals::init_keybindings(cx);
+        Locale::init(cx, Locale::ZhCn);
+        crate::theme::init(cx);
+        AppStore::init(cx)
+    });
+    let mut modal_entity = None;
+    let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+        let m = cx.new(|cx| AppImportModal::new(store, cx));
+        modal_entity = Some(m.clone());
+        Root::new(m, window, cx)
+    });
+    let modal = modal_entity.unwrap();
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(gpui::size(px(1280.), px(860.)));
+    let heights = [1, 3, 40].map(|count| {
+        let matches = (0..count)
+            .map(|i| {
+                let source = sample_candidate(SourceKind::Scoop, 0.9, None, None, Some("C:/tool"));
+                sample_match(&format!("acme/tool-{i}"), 0.9, source, vec![])
+            })
+            .collect();
+        modal.update(&mut vcx, |m, cx| m.apply_scan_results(matches, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let shell = vcx.debug_bounds("modal-shell").unwrap();
+        let first = vcx.debug_bounds("import-row-0").unwrap();
+        let confirm = vcx.debug_bounds("import-confirm").unwrap();
+        assert!(first.size.height > px(20.), "{count}: {first:?}");
+        assert!(
+            shell.contains(&first.center()),
+            "{count}: {first:?} {shell:?}"
+        );
+        assert!(
+            shell.contains(&confirm.center()),
+            "{count}: {confirm:?} {shell:?}"
+        );
+        f32::from(shell.size.height)
+    });
+    let max = (860. - 40.) * 0.88;
+    assert!(heights[0] < heights[1] && heights[1] < max, "{heights:?}");
+    assert!((heights[2] - max).abs() <= 1., "{heights:?}");
+}

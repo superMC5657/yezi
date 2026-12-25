@@ -729,8 +729,6 @@ impl Render for CollectionPreviewModal {
         ModalShell::new("yezi-collection-preview-modal")
             .focus_handle(self.focus_handle.clone())
             .size(ModalSize::Md)
-            .max_height_ratio(0.86)
-            .padding(px(20.0))
             .custom_header(header)
             .body(body)
             .footer(footer)

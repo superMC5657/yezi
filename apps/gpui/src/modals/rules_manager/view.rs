@@ -693,14 +693,11 @@ impl Render for RulesManagerModal {
             )
             .into_any_element();
 
-        let vh = f32::from(window.viewport_size().height);
-        let fixed_h = (vh * 0.86).min(640.0).min((vh - 32.0).max(260.0));
-
         ModalShell::new("yezi-rules-manager-modal")
             .focus_handle(self.focus_handle.clone())
             .size(ModalSize::Lg)
-            .fixed_height(px(fixed_h))
-            .padding(px(0.0))
+            .fill_height()
+            .flush()
             .scrollable_body(false)
             .title(t(locale, "rules.title"))
             .header_extra(add_toggle_btn)

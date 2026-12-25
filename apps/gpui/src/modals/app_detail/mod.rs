@@ -20,6 +20,7 @@ use crate::modals::app_detail::readme_section::{
     render_readme_section, ReadmeLang, ReadmeSectionProps,
 };
 use crate::modals::app_detail::similar_apps::render_similar_apps;
+use crate::modals::modal_shell::{modal_width, MODAL_PADDING};
 use crate::modals::{ModalShell, ModalSize};
 use crate::stores::{AppEvent, AppStore, AssetImageCache, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme};
@@ -1002,17 +1003,12 @@ impl Render for AppDetailModal {
             cx,
         );
 
-        // .app-window 的 zoom 作用于 Portal 内整个弹窗；GPUI 视口已是逻辑像素，
-        // 仅计入产品内的界面缩放，不重复乘操作系统 DPI 或独立字号倍率。
-        let zoom = YeziTheme::global(cx).ui_scale.factor();
-        let (target_w, target_h) = detail_modal_target_size(window.viewport_size(), zoom);
-        let padding = DETAIL_CONTENT_PADDING * zoom;
-        let similar_section = render_similar_apps(
-            &self.similar_items,
-            &self.app_store,
-            px(target_w - 2.0 * padding - 2.0),
-            cx,
-        );
+        let theme = YeziTheme::global(cx);
+        let padding = theme.space(MODAL_PADDING);
+        let gap = theme.space(16.0);
+        let content_width = modal_width(ModalSize::Lg, window, theme) - padding * 2.0 - px(2.0);
+        let similar_section =
+            render_similar_apps(&self.similar_items, &self.app_store, content_width, cx);
 
         let body = v_flex()
             .relative()
@@ -1028,11 +1024,11 @@ impl Render for AppDetailModal {
                     .w_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
-                    .p(px(padding))
+                    .p(padding)
                     .child(
                         v_flex()
                             .w_full()
-                            .gap(px(16.0 * zoom))
+                            .gap(gap)
                             .child(install_bar)
                             .when(show_asset_drawer, |col| col.child(asset_section))
                             .child(readme_section)
@@ -1049,34 +1045,11 @@ impl Render for AppDetailModal {
         ModalShell::new("yezi-app-detail-modal")
             .focus_handle(self.focus_handle.clone())
             .size(ModalSize::Lg)
-            .max_width(px(target_w))
-            .max_height(Some(px(target_h)))
-            .padding(px(0.0))
+            .flush()
             .scrollable_body(false)
             .custom_header(header)
             .body(body)
     }
-}
-
-/// 应用详情弹窗尺寸规格（对齐 Tauri `ModalShell size="lg"`：`max-width: 800px; max-height: 88%`）。
-const DETAIL_CONTENT_PADDING: f32 = 20.0;
-const DETAIL_MODAL_MAX_WIDTH: f32 = 800.0;
-const DETAIL_MODAL_HEIGHT_RATIO: f32 = 0.88;
-const DETAIL_MODAL_VIEWPORT_PAD: f32 = 40.0;
-const DETAIL_MODAL_MIN_HEIGHT: f32 = 260.0;
-
-/// 按当前视口尺寸计算应用详情弹窗的目标最大宽/高（`ModalShell` 内部仍会按安全边距夹紧）。
-pub(crate) fn detail_modal_target_size(
-    viewport: gpui::Size<gpui::Pixels>,
-    zoom: f32,
-) -> (f32, f32) {
-    let vw = f32::from(viewport.width);
-    let vh = f32::from(viewport.height);
-    let avail_w = (vw - DETAIL_MODAL_VIEWPORT_PAD * zoom).max(320.0);
-    let avail_h = (vh - DETAIL_MODAL_VIEWPORT_PAD * zoom).max(DETAIL_MODAL_MIN_HEIGHT);
-    let target_w = (DETAIL_MODAL_MAX_WIDTH * zoom).min(avail_w);
-    let target_h = (avail_h * DETAIL_MODAL_HEIGHT_RATIO).max(DETAIL_MODAL_MIN_HEIGHT);
-    (target_w, target_h)
 }
 
 fn normalize_readme_variants(variants: Vec<ReadmeVariant>) -> Vec<ReadmeVariant> {
@@ -2423,35 +2396,6 @@ mod tests {
             assert_eq!(m.scroll_handle().offset().y, px(0.0));
             assert_eq!(m.asset_scroll_handle().offset().y, px(0.0));
         });
-    }
-
-    #[test]
-    fn detail_modal_target_size_matches_viewport_ratios_and_clamps() {
-        use gpui::size;
-
-        let approx = |actual: f32, expected: f32| {
-            assert!(
-                (actual - expected).abs() < 0.05,
-                "expected {expected}, got {actual}"
-            );
-        };
-
-        let (w, h) = detail_modal_target_size(size(px(1280.0), px(860.0)), 1.0);
-        approx(w, 800.0);
-        approx(h, (860.0 - 40.0) * 0.88);
-
-        let (w, h) = detail_modal_target_size(size(px(1920.0), px(1080.0)), 1.0);
-        approx(w, 800.0);
-        approx(h, (1080.0 - 40.0) * 0.88);
-
-        // 窄窗口宽度夹紧到 vw - 40
-        let (w, h) = detail_modal_target_size(size(px(720.0), px(500.0)), 1.0);
-        approx(w, 680.0);
-        approx(h, (500.0 - 40.0) * 0.88);
-
-        // 极低高度下限夹紧
-        let (_, h) = detail_modal_target_size(size(px(900.0), px(280.0)), 1.0);
-        approx(h, DETAIL_MODAL_MIN_HEIGHT);
     }
 
     #[gpui::test]

@@ -1,8 +1,4 @@
 /* 投稿预检向导弹窗（LaunchpadSubmitModal） */
-.detail-modal.launchpad-submit-modal {
-  max-height: 90%;
-}
-
 .launchpad-submit-form-shell {
   display: flex;
   flex-direction: column;

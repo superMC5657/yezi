@@ -930,8 +930,6 @@ impl Render for LaunchpadSubmitModal {
         ModalShell::new("yezi-launchpad-submit-modal")
             .focus_handle(self.focus_handle.clone())
             .size(ModalSize::Xl)
-            .max_height_ratio(0.90)
-            .padding(px(20.0))
             .title(t(locale, "launchpad.wizard.title"))
             .subtitle(t(locale, "launchpad.wizard.subtitle"))
             .on_close(cx.listener(|this, _, _, cx| {

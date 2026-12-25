@@ -44,6 +44,14 @@ list_row_compact_max_window = 900
 sidebar_width = 220
 sidebar_min_width = 180
 sidebar_max_width = 280
+# 弹窗宽度四档：sm 确认或只填一项，md 表单与分享，lg 详情与列表，xl 双栏向导
+modal_sm_width = 480
+modal_md_width = 640
+modal_lg_width = 800
+modal_xl_width = 960
+# 弹窗与窗口边缘的最小距离；最大高度是去掉这段距离后窗口高度的百分比
+modal_margin = 20
+modal_height_percent = 88
 
 [runtime]
 # 运行错误策略：true 严格失败直接报错，false 本地降级保证可用

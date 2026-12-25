@@ -12,6 +12,20 @@ pub enum CardSize {
     Wide,
 }
 
+/// 弹窗的宽度档。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModalSize {
+    /// 确认，或只填一项
+    Sm,
+    /// 表单与分享
+    Md,
+    /// 详情与列表
+    #[default]
+    Lg,
+    /// 双栏向导
+    Xl,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LayoutConfig {
@@ -28,6 +42,12 @@ pub struct LayoutConfig {
     pub sidebar_width: f32,
     pub sidebar_min_width: f32,
     pub sidebar_max_width: f32,
+    pub modal_sm_width: f32,
+    pub modal_md_width: f32,
+    pub modal_lg_width: f32,
+    pub modal_xl_width: f32,
+    pub modal_margin: f32,
+    pub modal_height_percent: f32,
 }
 
 impl Default for LayoutConfig {
@@ -46,6 +66,12 @@ impl Default for LayoutConfig {
             sidebar_width: 220.0,
             sidebar_min_width: 180.0,
             sidebar_max_width: 280.0,
+            modal_sm_width: 480.0,
+            modal_md_width: 640.0,
+            modal_lg_width: 800.0,
+            modal_xl_width: 960.0,
+            modal_margin: 20.0,
+            modal_height_percent: 88.0,
         }
     }
 }
@@ -79,6 +105,26 @@ impl LayoutConfig {
     /// 窗口宽 `window` 时内容列一侧的边距。
     pub fn gutter(&self, window: f32) -> f32 {
         (window * self.gutter_percent / 100.0).clamp(self.gutter_min, self.gutter_max)
+    }
+
+    /// 窗口宽 `window` 时弹窗的宽度：所选档位的宽度，放不下时让出两侧边距。
+    pub fn modal_width(&self, size: ModalSize, window: f32) -> f32 {
+        let width = match size {
+            ModalSize::Sm => self.modal_sm_width,
+            ModalSize::Md => self.modal_md_width,
+            ModalSize::Lg => self.modal_lg_width,
+            ModalSize::Xl => self.modal_xl_width,
+        };
+        width.min(self.inside_modal_margin(window))
+    }
+
+    /// 窗口高 `window` 时弹窗的最大高度。
+    pub fn modal_max_height(&self, window: f32) -> f32 {
+        self.inside_modal_margin(window) * self.modal_height_percent / 100.0
+    }
+
+    fn inside_modal_margin(&self, window: f32) -> f32 {
+        (window - 2.0 * self.modal_margin).max(0.0)
     }
 
     /// 把拖出来的侧栏宽度取整并限制在上下限内。
@@ -140,6 +186,24 @@ mod tests {
         assert_eq!(layout.gutter(400.0), 16.0);
         assert_eq!(layout.gutter(1000.0), 30.0);
         assert_eq!(layout.gutter(4000.0), 56.0);
+    }
+
+    #[test]
+    fn modals_take_their_size_unless_the_window_is_narrower() {
+        let layout = LayoutConfig::default();
+        for (size, width) in [
+            (ModalSize::Sm, 480.0),
+            (ModalSize::Md, 640.0),
+            (ModalSize::Lg, 800.0),
+            (ModalSize::Xl, 960.0),
+        ] {
+            assert_eq!(layout.modal_width(size, 1280.0), width);
+            assert_eq!(layout.modal_width(size, width + 40.0), width);
+            assert_eq!(layout.modal_width(size, width + 39.0), width - 1.0);
+        }
+        assert_eq!(layout.modal_max_height(840.0), 704.0);
+        assert_eq!(layout.modal_width(ModalSize::Sm, 10.0), 0.0);
+        assert_eq!(layout.modal_max_height(10.0), 0.0);
     }
 
     #[test]

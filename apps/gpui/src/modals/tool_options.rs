@@ -6,7 +6,7 @@ use crate::{
     stores::{AppStore, OpenModal},
     theme::{NoticeTone, YeziTheme},
 };
-use gpui::{div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, Window};
+use gpui::{div, prelude::*, App, Context, Entity, FocusHandle, Focusable, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -290,7 +290,6 @@ impl Render for ToolOptionsDialog {
         ModalShell::new("tool-options")
             .focus_handle(self.focus.clone())
             .size(ModalSize::Sm)
-            .padding(px(20.))
             .title(t(locale, "uninstall_review.tools"))
             .subtitle(self.name.clone())
             .close_disabled(self.busy)
@@ -303,7 +302,7 @@ impl Render for ToolOptionsDialog {
 mod tests {
     use super::*;
     use crate::modals::{ModalHost, ModalViewInstance};
-    use gpui::{size, TestAppContext, VisualTestContext};
+    use gpui::{px, size, TestAppContext, VisualTestContext};
     use gpui_component::Root;
 
     #[gpui::test]

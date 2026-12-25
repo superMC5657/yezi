@@ -1,10 +1,5 @@
 /* components-developer-profile.css · 开发者主页二级弹窗（Linear 去彩基底 + 精装分层） */
 
-.detail-modal.dev-profile-panel {
-  height: 88%;
-  max-height: 88%;
-}
-
 /* 顶部名片：纯色面 + hairline 底边 */
 /* 名片头部纵向排布（身份行 + 统计 / 语言条）；间距、底色、分隔线与关闭钮锚点沿用 .modal-header */
 .modal-header.dev-profile-header {

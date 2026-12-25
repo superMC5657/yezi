@@ -1,6 +1,7 @@
 //! 统一分层弹窗托管壳（`ModalHost` / `ModalStack`）：
 //! 维护 `Vec<ModalEntry>` 分层堆栈、半透遮罩点击关闭、`Esc` 逐层关闭与键盘焦点陷阱。
 
+use crate::components::layout;
 use crate::modals::app_detail::AppDetailModal;
 use crate::modals::app_import::AppImportModal;
 use crate::modals::collection_preview::CollectionPreviewModal;
@@ -651,6 +652,7 @@ impl Render for ModalHost {
 
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
+        let margin = theme.space(layout().modal_margin);
         let last_idx = self.stack.len().saturating_sub(1);
 
         // 从广场讨论进入详情时，详情接替讨论成为可见首层。原讨论仅保留
@@ -712,7 +714,7 @@ impl Render for ModalHost {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .p(px(20.0))
+                    .p(margin)
                     // 每次左键按下在捕获阶段重置按下落点；内容区（后绘，先冒泡）记录为 Content，
                     // 遮罩（先绘，后冒泡）仅在仍为 None 时记录为 Backdrop，全程不吞掉 MouseDown 冒泡，
                     // 从而同时保住侧键返回、遮罩防误关与窗口级文本划选。
@@ -763,7 +765,7 @@ impl Render for ModalHost {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .p(px(20.0))
+                    .p(margin)
                     // 与最前层同名的进场动画：层级变化时沿用已播完的状态，返回时不会重播。
                     .child(
                         div()
@@ -840,6 +842,115 @@ mod tests {
             window.refresh();
             window.draw(cx).clear(cx);
         });
+    }
+
+    /// 每种弹窗的宽度（标准像素），以及高度是否撑满。
+    fn expected_shape(modal: &OpenModal) -> (f32, bool) {
+        match modal {
+            OpenModal::DraftRepo
+            | OpenModal::IssueLink { .. }
+            | OpenModal::InstallLocation { .. }
+            | OpenModal::ToolOptions { .. }
+            | OpenModal::InstallConfirm(_) => (480., false),
+            OpenModal::DraftEditor(_)
+            | OpenModal::ShareBadge { .. }
+            | OpenModal::CollectionPreview { .. }
+            | OpenModal::CollectionShare { .. } => (640., false),
+            OpenModal::AppDetail { .. } | OpenModal::AppImport => (800., false),
+            OpenModal::DeveloperProfile { .. }
+            | OpenModal::RulesManager
+            | OpenModal::LaunchpadDiscussion { .. } => (800., true),
+            OpenModal::LaunchpadSubmit => (960., false),
+        }
+    }
+
+    #[gpui::test]
+    fn every_modal_keeps_its_size_at_every_interface_scale(cx: &mut TestAppContext) {
+        use crate::stores::{DraftEditorTarget, InstallConfirmKind, InstallConfirmRequest};
+        use theme::UiScale::*;
+
+        let app = || "acme/tool".to_string();
+        let (store, _, mut vcx) = modal_window(cx);
+        for modal in [
+            OpenModal::AppDetail {
+                app_id: app(),
+                force_refresh: false,
+            },
+            OpenModal::DeveloperProfile {
+                login: "acme".into(),
+            },
+            OpenModal::AppImport,
+            OpenModal::DraftEditor(DraftEditorTarget::Blank {
+                owner: String::new(),
+                repo: String::new(),
+            }),
+            OpenModal::DraftRepo,
+            OpenModal::IssueLink { app_id: app() },
+            OpenModal::InstallLocation {
+                app_id: app(),
+                asset_name: "tool.zip".into(),
+                selected_asset: None,
+            },
+            OpenModal::ToolOptions {
+                app_id: app(),
+                name: "Tool".into(),
+            },
+            OpenModal::RulesManager,
+            OpenModal::LaunchpadDiscussion {
+                source: gpui::WeakEntity::new_invalid(),
+                discussion_repo: "acme/board".into(),
+                discussion_number: 1,
+                app_id: None,
+            },
+            OpenModal::LaunchpadSubmit,
+            OpenModal::ShareBadge { app_id: app() },
+            OpenModal::CollectionPreview {
+                title: None,
+                note: None,
+                app_ids: vec![app()],
+            },
+            OpenModal::CollectionShare {
+                app_ids: vec![app()],
+            },
+            OpenModal::InstallConfirm(InstallConfirmRequest {
+                app_id: app(),
+                kind: InstallConfirmKind::DeepLink,
+            }),
+        ] {
+            let (width, fills) = expected_shape(&modal);
+            store.update(&mut vcx, |s, cx| s.open_modal(modal.clone(), cx));
+            for (window_w, window_h, scale) in [
+                (1600., 1000., Scale100),
+                (1600., 1000., Scale110),
+                (1600., 1000., Scale125),
+                (1600., 1000., Scale150),
+                (460., 480., Scale100),
+            ] {
+                let zoom = scale.factor();
+                vcx.update(|window, cx| theme::set_ui_scale(scale, Some(window), cx));
+                vcx.simulate_resize(size(px(window_w), px(window_h)));
+                draw(&mut vcx);
+                let label = format!("{modal:?} in {window_w}x{window_h} at {zoom}");
+                let shell = vcx.debug_bounds("modal-shell").expect(&label).size;
+                let close = |a: gpui::Pixels, b: f32| (f32::from(a) - b).abs() <= 1.;
+                let expected = (width * zoom).min(window_w - 40. * zoom);
+                assert!(close(shell.width, expected), "{label}: {shell:?}");
+                let max_height = (window_h - 40. * zoom) * 0.88;
+                assert!(
+                    f32::from(shell.height) <= max_height + 1.,
+                    "{label}: {shell:?}"
+                );
+                assert!(
+                    !fills || close(shell.height, max_height),
+                    "{label}: {shell:?}"
+                );
+            }
+            store.update(&mut vcx, |s, cx| {
+                s.navigation.close_all_modals();
+                cx.notify();
+            });
+            draw(&mut vcx);
+        }
     }
 
     #[gpui::test]

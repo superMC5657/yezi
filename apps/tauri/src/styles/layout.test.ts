@@ -24,6 +24,12 @@ compact_card_min_width = 100
 wide_card_min_width = 300
 hero_visual_min_width = 450
 list_row_compact_max_window = 700
+modal_sm_width = 310
+modal_md_width = 420
+modal_lg_width = 530
+modal_xl_width = 640
+modal_margin = 15
+modal_height_percent = 80
 `;
 
 describe('layout tokens', () => {
@@ -35,6 +41,12 @@ describe('layout tokens', () => {
       'card-gap': '10px',
       'hero-visual-min-width': '450px',
       'list-row-compact-max-window': '700px',
+      'modal-sm': '310px',
+      'modal-md': '420px',
+      'modal-lg': '530px',
+      'modal-xl': '640px',
+      'modal-margin': '15px',
+      'modal-max-height': '80%',
       'compact-2': '210px',
       'compact-4': '430px',
       'wide-2': '610px',
@@ -76,6 +88,41 @@ describe('width rules follow the interface scale', () => {
     expect(read('base.css')).toMatch(/\.app-window\s*\{[^}]*container:\s*app-window\s*\/\s*size;/);
     // 声明在内容列上：内容区可以比最大宽度更宽，按它判断会多排一列。
     expect(read('layout-content.css')).toMatch(/\.content-area > \*\s*\{[^}]*container:\s*content\s*\/\s*inline-size;/);
+  });
+});
+
+describe('modal sizes', () => {
+  /** 选中弹窗外壳本身的规则里的宽高声明；外壳上的附加类名由 `ModalShell` 的 `panelClassName` 传入。 */
+  const panelClasses = fs
+    .readdirSync(path.join(here, '..'), { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx'))
+    .flatMap((file) => [...read(path.join('..', file)).matchAll(/panelClassName="([^"]+)"/g)])
+    .flatMap((match) => match[1].split(' '));
+  const shell = new RegExp(`\\.(detail-modal|${panelClasses.join('|')})(\\.[\\w-]+)*$`);
+  const shellSizes = (css: string) =>
+    [...withoutComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, selectors]) => selectors.split(',').some((selector) => shell.test(selector.trim())))
+      .flatMap(([, , body]) => body.match(/(?<![\w-])(min-|max-)?(width|height):[^;]+/g) ?? []);
+
+  it.each(styles)('%s sizes no modal by itself', (name) => {
+    const sizes = shellSizes(read(name));
+    if (name !== 'components-modal.css') return expect(sizes).toEqual([]);
+    expect(sizes).toEqual([
+      'width: 100%',
+      'max-height: layout(modal-max-height)',
+      'max-width: layout(modal-sm)',
+      'max-width: layout(modal-md)',
+      'max-width: layout(modal-lg)',
+      'max-width: layout(modal-xl)',
+      'height: layout(modal-max-height)',
+    ]);
+  });
+
+  it('recognises a size written on a modal of its own', () => {
+    expect(panelClasses).toContain('pending-dialog');
+    expect(shellSizes('.pending-dialog { gap: 1px; max-width: 700px; }')).toEqual(['max-width: 700px']);
+    expect(shellSizes('.detail-modal.pending-dialog { height: 90% }')).toEqual(['height: 90% ']);
+    expect(shellSizes('.pending-dialog .row { width: 10px; }')).toEqual([]);
   });
 });
 

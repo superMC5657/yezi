@@ -217,7 +217,7 @@ export const DeveloperProfileModal: React.FC<DeveloperProfileModalProps> = ({
     <ModalShell
       onClose={onClose}
       ariaLabel={profile?.name || developer}
-      panelClassName="dev-profile-panel"
+      fillHeight
     >
       <div className="modal-header dev-profile-header">
         <div className="modal-actions-header">

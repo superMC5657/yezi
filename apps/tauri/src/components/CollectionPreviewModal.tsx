@@ -304,7 +304,6 @@ export const CollectionPreviewModal: React.FC<CollectionPreviewModalProps> = ({
       closeOnBackdrop={!isBatchInstalling}
       onEscape={isBatchInstalling ? () => {} : onClose}
       size="md"
-      panelClassName="collection-modal"
       ariaLabelledBy={titleId}
     >
       <ModalHeader

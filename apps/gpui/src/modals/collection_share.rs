@@ -769,8 +769,6 @@ impl Render for CollectionShareModal {
         ModalShell::new("yezi-collection-share-modal")
             .focus_handle(self.focus_handle.clone())
             .size(ModalSize::Md)
-            .max_height_ratio(0.86)
-            .padding(px(20.0))
             .title(t(locale, "collection.share.title"))
             .subtitle(t(locale, "collection.share.subtitle"))
             .on_close(cx.listener(|this, _, _, cx| {

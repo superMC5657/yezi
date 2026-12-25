@@ -657,8 +657,7 @@ impl Render for DeveloperProfileModal {
         ModalShell::new("yezi-developer-profile-modal")
             .focus_handle(self.focus_handle.clone())
             .size(ModalSize::Lg)
-            .fixed_height_ratio(0.88)
-            .padding(px(20.0))
+            .fill_height()
             .custom_header(header)
             .body(body)
     }

@@ -473,8 +473,6 @@ impl Render for ShareBadgeModal {
         ModalShell::new("yezi-share-badge-modal")
             .focus_handle(self.focus_handle.clone())
             .size(ModalSize::Md)
-            .max_height_ratio(0.88)
-            .padding(px(20.0))
             .title(t(locale, "share_badge.title"))
             .subtitle(t(locale, "share_badge.subtitle"))
             .on_close(cx.listener(|this, _, _, cx| {

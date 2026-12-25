@@ -377,6 +377,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
       onClose={onClose}
       onEscape={handleEscape}
       panelRef={panelRef}
+      fillHeight
       panelClassName="launchpad-discussion-modal"
       ariaLabelledBy={titleId}
     >

@@ -828,6 +828,10 @@ fn bundled_layout_is_complete_and_usable() {
     assert!(layout.sidebar_min_width <= layout.sidebar_width);
     assert!(layout.sidebar_width <= layout.sidebar_max_width);
     assert!(layout.width_for_columns(CardSize::Wide, 2) <= layout.content_max_width);
+    assert!(layout.modal_sm_width < layout.modal_md_width);
+    assert!(layout.modal_md_width < layout.modal_lg_width);
+    assert!(layout.modal_lg_width < layout.modal_xl_width);
+    assert!(layout.modal_height_percent <= 100.0);
 }
 
 #[test]

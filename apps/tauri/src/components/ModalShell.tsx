@@ -20,7 +20,7 @@ const LAYER_Z_RANGE: Record<ModalLayer, { base: number; maxOffset: number }> = {
   top: { base: 1000, maxOffset: 8998 },
 };
 
-/** 弹窗宽度档（像素值见 `components-modal.css` 的 `.modal-size-*`）：sm 确认 / md 表单与分享 / lg 详情与列表 / xl 双栏向导。 */
+/** 弹窗宽度档，像素值取自 `config/yezi.toml` 的 `[layout]`：sm 确认或只填一项 / md 表单与分享 / lg 详情与列表 / xl 双栏向导。 */
 export type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
 
 interface ModalShellProps {
@@ -28,6 +28,8 @@ interface ModalShellProps {
   layer?: ModalLayer;
   /** 宽度档，默认 `lg`。 */
   size?: ModalSize;
+  /** 始终占满最大高度，用于会筛选、切换或陆续加载的内容，避免弹窗忽高忽低。默认高度随内容。 */
+  fillHeight?: boolean;
   /** 为 `false` 时点击遮罩不关闭（如导入进行中）。 */
   closeOnBackdrop?: boolean;
   /** 遮罩点击关闭；未传 `onEscape` 时也作为 Esc 行为。 */
@@ -36,7 +38,6 @@ interface ModalShellProps {
   onEscape?: () => void;
   backdropClassName?: string;
   panelClassName?: string;
-  panelStyle?: React.CSSProperties;
   panelRef?: React.Ref<HTMLDivElement>;
   ariaLabel?: string;
   ariaLabelledBy?: string;
@@ -60,12 +61,12 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   detailAppId,
   layer = 'base',
   size = 'lg',
+  fillHeight = false,
   closeOnBackdrop = true,
   onClose,
   onEscape,
   backdropClassName,
   panelClassName,
-  panelStyle,
   panelRef,
   ariaLabel,
   ariaLabelledBy,
@@ -89,7 +90,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   const portalTarget = useMemo(() => findAppWindow(), []);
 
   const backdropClass = ['modal-backdrop', LAYER_CLASS[layer], backdropClassName].filter(Boolean).join(' ');
-  const panelClass = ['detail-modal', `modal-size-${size}`, panelClassName].filter(Boolean).join(' ');
+  const panelClass = ['detail-modal', `modal-size-${size}`, fillHeight && 'modal-fill-height', panelClassName].filter(Boolean).join(' ');
 
   const shell = (
     <div
@@ -108,7 +109,6 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       <div
         ref={setPanel}
         className={panelClass}
-        style={panelStyle}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"

@@ -189,7 +189,6 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
       layer="base"
       onClose={onClose}
       size="md"
-      panelClassName="collection-modal"
       ariaLabelledBy={titleId}
     >
       <ModalHeader

@@ -4,7 +4,7 @@ use super::*;
 use crate::components::status_icon;
 
 impl Render for AppImportModal {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let icon_store = self.app_store.read(cx).icon_store();
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
@@ -431,6 +431,7 @@ impl Render for AppImportModal {
 
                     h_flex()
                         .id(("import-match-row", row_ix))
+                        .debug_selector(move || format!("import-row-{row_ix}"))
                         .w_full()
                         .px(px(16.0))
                         .py(px(12.0))
@@ -651,6 +652,7 @@ impl Render for AppImportModal {
                     )
                     .child(
                         Button::new("import-confirm-btn")
+                            .debug_selector(|| "import-confirm".into())
                             .primary()
                             .h(px(30.0))
                             .label(SharedString::from(if self.is_importing {
@@ -670,12 +672,10 @@ impl Render for AppImportModal {
             )
             .into_any_element();
 
-        let vh = f32::from(window.viewport_size().height);
-        let mut shell = ModalShell::new("yezi-app-import-modal")
+        ModalShell::new("yezi-app-import-modal")
             .focus_handle(self.focus_handle.clone())
             .size(ModalSize::Lg)
-            .max_height_ratio(0.86)
-            .padding(px(0.0))
+            .flush()
             .scrollable_body(false)
             .title(t(locale, "import_modal.title"))
             .subtitle(t(locale, "import_modal.description"))
@@ -686,13 +686,7 @@ impl Render for AppImportModal {
                 }
             }))
             .body(body)
-            .footer(footer);
-
-        if self.matches.len() > 2 {
-            let h = (vh * 0.82).min(700.0).min((vh - 32.0).max(260.0));
-            shell = shell.fixed_height(px(h));
-        }
-        shell
+            .footer(footer)
     }
 }
 

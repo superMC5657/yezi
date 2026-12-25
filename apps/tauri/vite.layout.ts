@@ -26,6 +26,10 @@ export function layoutTokens(toml: string): Record<string, string> {
     'hero-visual-min-width': `${read('hero_visual_min_width')}px`,
     'list-row-compact-max-window': `${read('list_row_compact_max_window')}px`,
   };
+  // 弹窗高度相对遮罩的内容区，边距已由遮罩的 padding 让出。
+  tokens['modal-margin'] = `${read('modal_margin')}px`;
+  tokens['modal-max-height'] = `${read('modal_height_percent')}%`;
+  for (const size of ['sm', 'md', 'lg', 'xl']) tokens[`modal-${size}`] = `${read(`modal_${size}_width`)}px`;
   for (const size of ['compact', 'wide']) {
     const card = read(`${size}_card_min_width`);
     for (const columns of [2, 4]) tokens[`${size}-${columns}`] = `${card * columns + gap * (columns - 1)}px`;
