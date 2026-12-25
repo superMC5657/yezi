@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::components::app_card::CardFocus as _;
-use crate::components::{format_stars, FloatingSurface as _};
+use crate::components::{format_stars, FloatingSurface as _, RevealOnFocus as _};
 use crate::theme::motion::{EnterExt as _, ENTER_MENU};
 use crate::views::launchpad::launchpad_card::format_launched_label;
 use gpui_component::scroll::ScrollableElement as _;
@@ -121,7 +121,7 @@ impl LaunchpadDiscussionModal {
                         h_flex()
                             .debug_selector(|| format!("lp-ropt-{subject_id}-{name}"))
                             .id(SharedString::from(format!("lp-ropt-{subject_id}-{name}")))
-                            .card_focus(palette.brand_primary, label.clone())
+                            .card_focus(palette.focus_ring, label.clone())
                             .size(px(26.0))
                             .items_center()
                             .justify_center()
@@ -160,7 +160,7 @@ impl LaunchpadDiscussionModal {
                         "lp-rpill-{subject_id}-{}",
                         g.content
                     )))
-                    .card_focus(palette.brand_primary, format!("{label} {}", g.count))
+                    .card_focus(palette.focus_ring, format!("{label} {}", g.count))
                     .tab_stop(!disabled)
                     .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                     .h(px(24.0))
@@ -310,10 +310,15 @@ impl LaunchpadDiscussionModal {
             .id(SharedString::from(format!("lp-cmt-av-{}", comment.id)))
             .flex_shrink_0()
             .when_some(avatar_login, |d, l| {
-                d.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_developer(l.clone(), cx);
-                    }))
+                d.card_focus(
+                    palette.focus_ring,
+                    t_args(locale, "launchpad.maker_profile", &[("login", &l)]),
+                )
+                .rounded_full()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_developer(l.clone(), cx);
+                }))
             })
             .child(if raw_login.is_some() {
                 CachedAvatar::new(login.clone(), avatar_size)
@@ -325,7 +330,8 @@ impl LaunchpadDiscussionModal {
                     .rounded_full()
                     .bg(palette.border_subtle)
                     .into_any_element()
-            });
+            })
+            .reveal_on_focus();
 
         h_flex()
             .w_full()
@@ -356,11 +362,13 @@ impl LaunchpadDiscussionModal {
                                     .font_weight(FONT_WEIGHT_SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .when_some(author_login, |d, l| {
-                                        d.cursor_pointer().hover(|h| h.underline()).on_click(
-                                            cx.listener(move |this, _, _, cx| {
+                                        d.text_focus(palette.focus_ring, author_label.clone())
+                                            .rounded(theme.radii.xs)
+                                            .cursor_pointer()
+                                            .hover(|h| h.underline())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_developer(l.clone(), cx);
-                                            }),
-                                        )
+                                            }))
                                     })
                                     .child(author_label),
                             )
@@ -369,7 +377,8 @@ impl LaunchpadDiscussionModal {
                                     StatusTag::new(t(locale, "launchpad.maker_tag")).brand_accent(),
                                 )
                             })
-                            .child(div().text_color(palette.text_tertiary).child(rel_time)),
+                            .child(div().text_color(palette.text_tertiary).child(rel_time))
+                            .reveal_on_focus(),
                     )
                     .child(md)
                     .child(
@@ -385,7 +394,7 @@ impl LaunchpadDiscussionModal {
                                     h_flex()
                                         .id(SharedString::from(format!("lp-cmt-up-{}", comment.id)))
                                         .debug_selector(|| format!("lp-cmt-up-{}", comment.id))
-                                        .card_focus(palette.brand_primary, vote_label)
+                                        .card_focus(palette.focus_ring, vote_label)
                                         .tab_stop(!voting)
                                         .tooltip(move |window, cx| {
                                             Tooltip::new(vote_label).build(window, cx)
@@ -440,7 +449,7 @@ impl LaunchpadDiscussionModal {
                                         )))
                                         .debug_selector(|| format!("lp-cmt-reply-{}", comment.id))
                                         .card_focus(
-                                            palette.brand_primary,
+                                            palette.focus_ring,
                                             t_args(
                                                 locale,
                                                 "launchpad.reply_to",
@@ -491,7 +500,8 @@ impl LaunchpadDiscussionModal {
                                         .child(Icon::new(YeziIcon::Reply).size(px(13.0)))
                                         .child(t(locale, "launchpad.reply")),
                                 )
-                            }),
+                            })
+                            .reveal_on_focus(),
                     )
                     .when(!nested_ui.is_empty(), |col| {
                         col.child(
@@ -776,7 +786,7 @@ impl Render for LaunchpadDiscussionModal {
                                         .max_w_full()
                                         .min_w_0()
                                         .card_focus(
-                                            palette.brand_primary,
+                                            palette.focus_ring,
                                             t_args(
                                                 locale,
                                                 "launchpad.maker_profile",
@@ -916,6 +926,7 @@ impl Render for LaunchpadDiscussionModal {
                             .child(
                                 modal_icon_button(
                                     "lp-disc-refresh",
+                                    t(locale, "launchpad.refresh"),
                                     if self.refreshing {
                                         YeziIcon::LoaderCircle
                                     } else {
@@ -925,11 +936,6 @@ impl Render for LaunchpadDiscussionModal {
                                     refresh_disabled,
                                     &theme,
                                 )
-                                .card_focus(palette.brand_primary, t(locale, "launchpad.refresh"))
-                                .tab_stop(!refresh_disabled)
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(t(locale, "launchpad.refresh")).build(window, cx)
-                                })
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         if !refresh_disabled {
@@ -941,15 +947,12 @@ impl Render for LaunchpadDiscussionModal {
                             .child(
                                 modal_icon_button(
                                     "lp-disc-close",
+                                    t(locale, "launchpad.close"),
                                     YeziIcon::X,
                                     palette.text_secondary,
                                     false,
                                     &theme,
                                 )
-                                .card_focus(palette.brand_primary, t(locale, "launchpad.close"))
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(t(locale, "launchpad.close")).build(window, cx)
-                                })
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.close(cx);
@@ -963,7 +966,7 @@ impl Render for LaunchpadDiscussionModal {
                             .id("lp-topic-upvote-btn")
                             .debug_selector(|| format!("lp-disc-upvotes-{topic_upvote_count}"))
                             .card_focus(
-                                palette.brand_primary,
+                                palette.focus_ring,
                                 format!("{vote_label} {topic_upvote_count}"),
                             )
                             .tab_stop(!vote_disabled)
@@ -1258,6 +1261,8 @@ impl Render for LaunchpadDiscussionModal {
                 |id: &'static str, icon: YeziIcon, tip_key: &'static str, active: bool| {
                     h_flex()
                         .id(id)
+                        .card_focus(palette.focus_ring, t(locale, tip_key))
+                        .aria_toggled(active.into())
                         .size(px(26.0))
                         .items_center()
                         .justify_center()
@@ -1349,6 +1354,7 @@ impl Render for LaunchpadDiscussionModal {
                             .child(
                                 h_flex()
                                     .id("lp-disc-cancel-reply")
+                                    .card_focus(palette.focus_ring, t(locale, "launchpad.cancel_reply"))
                                     .size(px(20.0))
                                     .items_center()
                                     .justify_center()
@@ -1404,6 +1410,11 @@ impl Render for LaunchpadDiscussionModal {
                                                         .child(
                                                             h_flex()
                                                                 .id("lp-composer-tab-write")
+                                                                .card_focus(
+                                                                    palette.focus_ring,
+                                                                    t(locale, "launchpad.composer_write"),
+                                                                )
+                                                                .aria_toggled((!self.composer_preview).into())
                                                                 .h(px(24.0))
                                                                 .px(px(8.0))
                                                                 .items_center()
@@ -1436,6 +1447,11 @@ impl Render for LaunchpadDiscussionModal {
                                                         .child(
                                                             h_flex()
                                                                 .id("lp-composer-tab-preview")
+                                                                .card_focus(
+                                                                    palette.focus_ring,
+                                                                    t(locale, "launchpad.composer_preview"),
+                                                                )
+                                                                .aria_toggled(self.composer_preview.into())
                                                                 .h(px(24.0))
                                                                 .px(px(8.0))
                                                                 .items_center()
@@ -1618,6 +1634,7 @@ impl Render for LaunchpadDiscussionModal {
                                                                 |(eix, &em)| {
                                                                     h_flex()
                                                                         .id(("lp-comp-em", eix))
+                                                                        .card_focus(palette.focus_ring, em)
                                                                         .size(px(26.0))
                                                                         .items_center()
                                                                         .justify_center()

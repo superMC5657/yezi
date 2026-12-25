@@ -5,6 +5,7 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
     status_icon, AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, StatusTag,
 };
@@ -372,6 +373,7 @@ impl Render for CollectionPreviewModal {
                     .child(
                         modal_icon_button(
                             "collection-preview-close",
+                            t(locale, "titlebar.close"),
                             YeziIcon::X,
                             palette.text_secondary,
                             self.is_batch_installing,
@@ -489,7 +491,10 @@ impl Render for CollectionPreviewModal {
                         })
                         .when(installed, |r| r.opacity(0.72))
                         .when(!installed, |r| {
-                            r.cursor_pointer()
+                            r.card_focus(palette.focus_ring, app.core.name.clone())
+                                .role(gpui::Role::CheckBox)
+                                .aria_toggled(is_sel.into())
+                                .cursor_pointer()
                                 .hover(|h| h.bg(palette.bg_hover))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_select(&toggle_id, cx);
@@ -525,6 +530,11 @@ impl Render for CollectionPreviewModal {
                                         .child(
                                             div()
                                                 .id(("col-prev-name", ix))
+                                                .text_focus(
+                                                    palette.focus_ring,
+                                                    app.core.name.clone(),
+                                                )
+                                                .rounded(theme.radii.xs)
                                                 .text_size(theme.typography.base)
                                                 .font_weight(FONT_WEIGHT_SEMIBOLD)
                                                 .text_color(palette.text_primary)

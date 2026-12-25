@@ -309,11 +309,6 @@
   border-color: var(--border-highlight);
 }
 
-.dev-cataloged-card:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
-}
-
 .dev-cataloged-top {
   display: flex;
   align-items: center;
@@ -436,7 +431,7 @@
 
 .dev-repos-search-input:focus {
   outline: none;
-  border-color: var(--border-highlight);
+  border-color: var(--focus-ring);
   background: var(--bg-acrylic-card);
 }
 
@@ -517,8 +512,7 @@
 }
 
 .dev-repo-row:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: -2px;
+  outline-offset: -1px;
 }
 
 .dev-repo-main {

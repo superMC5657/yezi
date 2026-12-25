@@ -1,5 +1,6 @@
 //! 页面卡片网格。各页面共用同一套列数规则（`[layout]`，见 `docs/guides/layout.md`），不自行切列。
 
+use crate::components::RevealOnFocus as _;
 use crate::theme::YeziTheme;
 use crate::views::ViewShell;
 use gpui::{
@@ -101,10 +102,10 @@ impl RenderOnce for CardGrid {
             let mut row: Vec<_> = items
                 .by_ref()
                 .take(columns)
-                .map(|item| div().flex_1().min_w_0().child(item))
+                .map(|item| div().flex_1().min_w_0().child(item).reveal_on_focus())
                 .collect();
             if !self.fill_last_row {
-                row.resize_with(columns, || div().flex_1().min_w_0());
+                row.resize_with(columns, || div().flex_1().min_w_0().reveal_on_focus());
             }
             rows.push(h_flex().w_full().items_stretch().gap(gap).children(row));
         }

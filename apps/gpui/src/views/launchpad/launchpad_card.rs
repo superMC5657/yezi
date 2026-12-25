@@ -269,7 +269,7 @@ pub fn render_launchpad_card(
         .debug_selector(|| card_id.clone())
         .id(ElementId::Name(card_id.into()))
         .when(!preview_disabled, |d| {
-            d.card_focus(palette.brand_primary, entry.summary.core.name.clone())
+            d.card_focus(palette.focus_ring, entry.summary.core.name.clone())
         })
         .w_full()
         .h_full()
@@ -356,11 +356,9 @@ pub fn render_launchpad_card(
                                             format!("lp-maker-{section}-{lower_id}").into(),
                                         ))
                                         .when(!preview_disabled, |d| {
-                                            d.card_focus(
-                                                palette.brand_primary,
-                                                maker_tooltip.clone(),
-                                            )
+                                            d.card_focus(palette.focus_ring, maker_tooltip.clone())
                                         })
+                                        .rounded(theme.radii.xs)
                                         .flex()
                                         .items_center()
                                         .gap(px(4.0))
@@ -552,7 +550,7 @@ pub fn render_launchpad_card(
                                     format!("lp-upvote-{section}-{lower_id}").into(),
                                 ))
                                 .when(!preview_disabled, |d| {
-                                    d.card_focus(palette.brand_primary, upvote_tip.clone())
+                                    d.card_focus(palette.focus_ring, upvote_tip.clone())
                                         .tab_stop(!upvote_busy)
                                 })
                                 .h(theme.space(28.0))
@@ -603,7 +601,7 @@ pub fn render_launchpad_card(
                                     format!("lp-disc-{section}-{lower_id}").into(),
                                 ))
                                 .when(!preview_disabled, |d| {
-                                    d.card_focus(palette.brand_primary, disc_tip.clone())
+                                    d.card_focus(palette.focus_ring, disc_tip.clone())
                                 })
                                 .h(theme.space(28.0))
                                 .px(px(8.0))
@@ -650,7 +648,7 @@ pub fn render_launchpad_card(
                                         format!("lp-star-{section}-{lower_id}").into(),
                                     ))
                                     .when(!preview_disabled, |d| {
-                                        d.card_focus(palette.brand_primary, star_tip.clone())
+                                        d.card_focus(palette.focus_ring, star_tip.clone())
                                             .tab_stop(!star_busy)
                                     })
                                     .h(theme.space(28.0))
@@ -715,7 +713,7 @@ pub fn render_launchpad_card(
                                         format!("lp-source-{section}-{lower_id}").into(),
                                     ))
                                     .when(!preview_disabled, |d| {
-                                        d.card_focus(palette.brand_primary, source_tip.clone())
+                                        d.card_focus(palette.focus_ring, source_tip.clone())
                                     })
                                     .size(theme.space(28.0))
                                     .rounded(theme.radii.sm)
@@ -751,7 +749,7 @@ pub fn render_launchpad_card(
                                         format!("lp-move-{section}-{lower_id}").into(),
                                     ))
                                     .when(!preview_disabled, |d| {
-                                        d.card_focus(palette.brand_primary, move_tip.clone())
+                                        d.card_focus(palette.focus_ring, move_tip.clone())
                                             .tab_stop(!is_moving_in)
                                     })
                                     .size(theme.space(28.0))
@@ -791,7 +789,7 @@ pub fn render_launchpad_card(
                                     format!("lp-badge-{section}-{lower_id}").into(),
                                 ))
                                 .when(!preview_disabled, |d| {
-                                    d.card_focus(palette.brand_primary, share_tip.clone())
+                                    d.card_focus(palette.focus_ring, share_tip.clone())
                                 })
                                 .size(theme.space(28.0))
                                 .rounded(theme.radii.sm)

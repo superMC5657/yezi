@@ -1,7 +1,9 @@
 //! `AppImportModal` 的渲染层（1:1 对齐 Tauri `AppImportModal.tsx`）。
 
 use super::*;
+use crate::components::app_card::CardFocus as _;
 use crate::components::status_icon;
+use crate::components::RevealOnFocus as _;
 
 impl Render for AppImportModal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -28,6 +30,12 @@ impl Render for AppImportModal {
                     .child(
                         h_flex()
                             .id("import-scope-toggle")
+                            .text_focus(
+                                palette.focus_ring,
+                                t(locale, "import_modal.scan_scope_title"),
+                            )
+                            .aria_expanded(self.is_scope_expanded)
+                            .rounded(theme.radii.xs)
                             .items_center()
                             .gap(px(6.0))
                             .cursor_pointer()
@@ -53,6 +61,8 @@ impl Render for AppImportModal {
                     .child(
                         h_flex()
                             .id("import-add-custom-dir")
+                            .card_focus(palette.focus_ring, t(locale, "custom_scan_dirs.add"))
+                            .tab_stop(!add_disabled)
                             .h(px(28.0))
                             .px(px(10.0))
                             .gap(px(5.0))
@@ -183,6 +193,10 @@ impl Render for AppImportModal {
                     .child(
                         h_flex()
                             .id("import-select-all-toggle")
+                            .text_focus(palette.focus_ring, t(locale, "import_modal.select_all"))
+                            .role(gpui::Role::CheckBox)
+                            .aria_toggled(all_selected.into())
+                            .rounded(theme.radii.xs)
                             .items_center()
                             .gap(px(8.0))
                             .cursor_pointer()
@@ -432,6 +446,9 @@ impl Render for AppImportModal {
                     h_flex()
                         .id(("import-match-row", row_ix))
                         .debug_selector(move || format!("import-row-{row_ix}"))
+                        .card_focus(palette.focus_ring, item.name.clone())
+                        .role(gpui::Role::CheckBox)
+                        .aria_toggled(is_selected.into())
                         .w_full()
                         .px(px(16.0))
                         .py(px(12.0))
@@ -585,6 +602,7 @@ impl Render for AppImportModal {
                                     )
                                 }),
                         )
+                        .reveal_on_focus()
                         .into_any_element()
                 })
                 .collect();

@@ -4,7 +4,7 @@
 use crate::assets::YeziIcon;
 use crate::components::{
     layout, resolve_verified_badge_variant, skeleton_box, status_icon, AppIconFrame,
-    AppIconFrameSize, StarTag, StatusTag, VerifiedBadge, VerifiedBadgeSize,
+    AppIconFrameSize, FocusRoom, StarTag, StatusTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{get_app_description, t, t_args, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformId};
@@ -29,18 +29,24 @@ pub const APP_ROW_PITCH_PX: f32 = 50.0;
 
 /// 卡片和内部控件各自参与 Tab 顺序。GPUI 只把当前焦点的 Enter/Space 转为
 /// 一次 on_click；内描边不改变布局，也不会被父容器的裁剪区截掉。
-pub(crate) trait CardFocus: gpui::StatefulInteractiveElement {
+pub(crate) trait CardFocus: gpui::StatefulInteractiveElement + FocusRoom {
     fn card_focus(self, color: gpui::Hsla, label: impl Into<SharedString>) -> Self {
         self.role(gpui::Role::Button)
             .aria_label(label)
             .tab_index(0)
             .focus_visible(|s| {
+                // 有描边时改描边色，没有时由内描边顶上，两者重合在同一像素
                 s.opacity(1.0)
                     .border_color(color)
                     .shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), color)
-                        .spread_radius(px(2.))
+                        .spread_radius(px(1.))
                         .inset()])
             })
+    }
+
+    /// 用于只有文字、没有自己内边距的控件：左右留一点空，焦点框不贴着字。
+    fn text_focus(self, color: gpui::Hsla, label: impl Into<SharedString>) -> Self {
+        self.card_focus(color, label).focus_room()
     }
 }
 
@@ -330,7 +336,7 @@ impl RenderOnce for InstallActionButton {
         h_flex()
             .id(self.id)
             .when(self.tab_stop, |d| {
-                d.card_focus(palette.brand_primary, tooltip_text.clone())
+                d.card_focus(palette.focus_ring, tooltip_text.clone())
                     .tab_stop(!disabled)
             })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -899,7 +905,7 @@ impl RenderOnce for AppCard {
                     d.role(gpui::Role::Button)
                         .aria_label(owner.clone())
                         .tab_index(0)
-                        .focus_visible(|s| s.text_color(palette.brand_primary).underline())
+                        .focus_visible(|s| s.text_color(palette.text_primary).underline())
                 })
                 .text_color(palette.text_tertiary)
                 .text_size(theme.typography.xs)
@@ -935,7 +941,7 @@ impl RenderOnce for AppCard {
             };
             div()
                 .id(SharedString::from(format!("card-watch-{}", app_id)))
-                .card_focus(palette.brand_primary, tip.clone())
+                .card_focus(palette.focus_ring, tip.clone())
                 .debug_selector(|| format!("watch-{app_id}"))
                 .size(theme.space(24.0))
                 .ml(px(2.0))
@@ -997,7 +1003,7 @@ impl RenderOnce for AppCard {
             };
             div()
                 .id(SharedString::from(format!("card-fav-{}", app_id)))
-                .card_focus(palette.brand_primary, tip.clone())
+                .card_focus(palette.focus_ring, tip.clone())
                 .size(theme.space(24.0))
                 .ml(px(2.0))
                 .flex_shrink_0()
@@ -1182,7 +1188,7 @@ impl RenderOnce for AppCard {
                 .debug_selector(|| format!("compact-row-{app_id}"))
                 .group(row_group)
                 .when(can_open_detail, |d| {
-                    d.card_focus(palette.brand_primary, display_name.clone())
+                    d.card_focus(palette.focus_ring, display_name.clone())
                 })
                 .w_full()
                 .min_w_0()
@@ -1290,7 +1296,7 @@ impl RenderOnce for AppCard {
                 .id(self.id)
                 .group(row_group)
                 .when(can_open_detail, |d| {
-                    d.card_focus(palette.brand_primary, display_name.clone())
+                    d.card_focus(palette.focus_ring, display_name.clone())
                 })
                 .w_full()
                 .h_full()

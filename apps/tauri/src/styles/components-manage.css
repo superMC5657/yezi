@@ -197,7 +197,7 @@
 }
 
 .manage-search-box:focus-within {
-  border-color: var(--brand-primary);
+  border-color: var(--focus-ring);
 }
 
 .manage-search-box input {
@@ -486,7 +486,7 @@
 }
 
 .manage-version-editor:focus-within {
-  border-color: var(--text-secondary);
+  border-color: var(--focus-ring);
 }
 
 .manage-version-input {

@@ -210,6 +210,8 @@ fn sync_gpui_component_theme(yezi: &YeziTheme, window: Option<&mut Window>, cx: 
         theme.radius_lg = yezi.radii.lg;
         theme.window_radius = px(0.0);
         theme.shadow = !yezi.is_dark();
+        // 只留 1px 焦点描边，不加外圈光环
+        theme.focus_ring = false;
     });
 
     if let Some(window) = window {

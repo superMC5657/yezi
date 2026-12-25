@@ -5,6 +5,7 @@
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::i18n::{t_args, Locale};
 use crate::stores::{is_local_image_path, is_remote_http_url, AssetImageCache, IconStore};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
@@ -633,7 +634,9 @@ impl RenderOnce for AppIconFrame {
                 .border_color(border_color)
                 .overflow_hidden()
                 .when(clickable, |this| {
-                    this.cursor_pointer()
+                    let label = tooltip_label.clone().unwrap_or_else(|| self.name.clone());
+                    this.card_focus(palette.focus_ring, label)
+                        .cursor_pointer()
                         .hover(|s| s.border_color(palette.border_highlight))
                 })
                 .when_some(self.on_click, |this, handler| {

@@ -105,7 +105,7 @@ impl Render for CategoriesView {
                         .id(SharedString::from(format!("category-card-{cat_id}")))
                         .debug_selector(|| format!("category-card-{cat_id}"))
                         .group(card_group.clone())
-                        .card_focus(palette.brand_primary, t(locale, meta.name_key))
+                        .card_focus(palette.focus_ring, t(locale, meta.name_key))
                         .size_full()
                         .min_h(theme.space(96.0))
                         .px(theme.space(20.0))

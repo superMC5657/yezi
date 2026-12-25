@@ -2,8 +2,10 @@
 //! 骨架加载、失败重试与复用 [`MarkdownView`] 零直连图片渲染。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
     selectable_text, skeleton_box, status_icon, MarkdownRepoContext, MarkdownView,
+    RevealOnFocus as _,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
@@ -168,6 +170,9 @@ pub fn render_readme_section(
         let disabled = !enabled || variants_loading;
         h_flex()
             .id(id)
+            .card_focus(palette.focus_ring, t(locale, label))
+            .tab_stop(!disabled)
+            .aria_toggled(active.into())
             .h(px(28.0))
             .min_w(px(56.0))
             .px(px(10.0))
@@ -197,6 +202,7 @@ pub fn render_readme_section(
                 }
             }))
             .child(t(locale, label))
+            .reveal_on_focus()
             .into_any_element()
     };
 

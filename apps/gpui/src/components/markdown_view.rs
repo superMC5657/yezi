@@ -7,6 +7,8 @@
 use super::markdown_html::{self, HtmlIsland, ImageRow, RowAlign};
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
+use crate::components::RevealOnFocus as _;
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{is_local_image_path, is_remote_http_url, AssetImageCache};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
@@ -999,6 +1001,7 @@ struct RenderContext {
     list_style: StyleRefinement,
     plain_table_head: StyleRefinement,
     secondary_text: Hsla,
+    focus_ring: Hsla,
     small_text: Pixels,
     code_actions: bool,
     images: Arc<HashMap<String, Arc<gpui::RenderImage>>>,
@@ -1145,10 +1148,8 @@ impl RenderContext {
                 h_flex()
                     .id(("md-details-summary", key))
                     .debug_selector(|| "md-details-summary".into())
-                    .role(gpui::Role::Button)
-                    .aria_label(markdown_html::strip_tags(summary))
+                    .text_focus(self.focus_ring, markdown_html::strip_tags(summary))
                     .aria_expanded(is_open)
-                    .w_full()
                     .gap(px(6.0))
                     .cursor_pointer()
                     .on_click(move |_, _, cx| {
@@ -1172,7 +1173,8 @@ impl RenderContext {
                             self.html(("md-details-title", key), summary.to_owned())
                                 .selectable(false),
                         ),
-                    ),
+                    )
+                    .reveal_on_focus(),
             )
             .when(is_open && !body.is_empty(), |el| {
                 el.child(
@@ -1328,6 +1330,7 @@ impl RenderOnce for MarkdownView {
                 .bg(gpui::transparent_black())
                 .text_color(palette.text_primary),
             secondary_text: palette.text_secondary,
+            focus_ring: palette.focus_ring,
             small_text: theme.typography.sm,
             code_actions: self.readme_layout,
             images,

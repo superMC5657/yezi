@@ -32,16 +32,16 @@ use gpui_component::input::Escape as InputEscape;
 
 actions!(yezi_modal, [ModalEscape, ModalFocusNext, ModalFocusPrev]);
 
-/// 焦点陷阱单次循环的最大跳数（防止弹窗内无可聚焦元素时无限遍历窗口 tab 序列）。
-const MAX_TAB_HOPS: usize = 128;
-
+/// 跳过背景里的控件，把焦点移到弹窗内的下一个控件。弹窗内没有可聚焦的控件时，
+/// 绕窗口一圈后把焦点放回弹窗本身。
 pub(crate) fn cycle_modal_focus(
     root: &FocusHandle,
     forward: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    for _ in 0..MAX_TAB_HOPS {
+    let mut first = None;
+    loop {
         if forward {
             window.focus_next(cx);
         } else {
@@ -50,6 +50,11 @@ pub(crate) fn cycle_modal_focus(
         if root.contains_focused(window, cx) && !root.is_focused(window) {
             return;
         }
+        let here = window.focused(cx);
+        if here.is_none() || here == first {
+            break;
+        }
+        first = first.or(here);
     }
     window.focus(root, cx);
 }
@@ -951,6 +956,62 @@ mod tests {
             });
             draw(&mut vcx);
         }
+    }
+
+    /// 背景里的控件再多，Tab 也只在弹窗内的控件之间循环。
+    #[gpui::test]
+    fn tab_skips_any_number_of_background_controls(cx: &mut TestAppContext) {
+        struct Page {
+            root: FocusHandle,
+            stops: Vec<FocusHandle>,
+        }
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let modal = self
+                    .stops
+                    .iter()
+                    .map(|stop| div().size(px(1.)).track_focus(stop));
+                div()
+                    .children((0..300).map(|ix| div().id(ix).size(px(1.)).tab_index(0)))
+                    .child(div().track_focus(&self.root).children(modal))
+            }
+        }
+        let (page, vcx) = cx.add_window_view(|_, cx| Page {
+            root: cx.focus_handle(),
+            stops: (0..2).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+        });
+        let mut step = |forward| {
+            vcx.update(|window, cx| {
+                let (root, stops) = {
+                    let page = page.read(cx);
+                    (page.root.clone(), page.stops.clone())
+                };
+                window.draw(cx).clear(cx);
+                if window.focused(cx).is_none() {
+                    window.focus(&root, cx);
+                }
+                cycle_modal_focus(&root, forward, window, cx);
+                (
+                    root.is_focused(window),
+                    stops.iter().position(|stop| stop.is_focused(window)),
+                )
+            })
+        };
+        assert_eq!(step(true), (false, Some(0)));
+        assert_eq!(step(true), (false, Some(1)));
+        assert_eq!(step(true), (false, Some(0)));
+        assert_eq!(step(false), (false, Some(1)));
+        // 弹窗里没有可聚焦的控件：绕一圈后停在弹窗本身
+        page.update(vcx, |page, cx| {
+            page.stops.clear();
+            cx.notify();
+        });
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let root = page.read(cx).root.clone();
+            cycle_modal_focus(&root, true, window, cx);
+            assert!(root.is_focused(window));
+        });
     }
 
     #[gpui::test]

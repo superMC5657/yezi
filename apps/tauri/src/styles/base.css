@@ -19,8 +19,9 @@ button, input, select, textarea {
   color: inherit;
 }
 
+/* 所有控件共用的键盘焦点。组件只在需要改变位置（贴边裁切）或由容器代为显示时另写 */
 :focus-visible {
-  outline: 2px solid var(--brand-primary);
+  outline: 1px solid var(--focus-ring);
   outline-offset: 1px;
 }
 

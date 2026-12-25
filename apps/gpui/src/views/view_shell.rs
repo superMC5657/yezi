@@ -1,6 +1,6 @@
 //! 主内容区容器 [`ViewShell`] 与每视图滚动位置记忆。
 
-use crate::components::layout;
+use crate::components::{layout, FocusScroll};
 use crate::stores::{AppStore, ViewType};
 use crate::theme::motion::{EnterExt as _, ENTER_VIEW};
 use crate::theme::YeziTheme;
@@ -31,6 +31,9 @@ pub const NEAR_BOTTOM_THRESHOLD: f32 = 320.0;
 
 /// 锚点滚动时目标元素与视口顶部保留的间距。
 const ANCHOR_TOP_MARGIN: f32 = 12.0;
+
+/// 键盘焦点滚进视口后与边缘保留的间距，大于顶部渐隐的高度。
+const FOCUS_MARGIN: f32 = 24.0;
 
 /// 锚点解析器连续返回 `None` 时最多重试的帧数（等待目标元素完成布局）。
 const ANCHOR_MAX_RETRY_FRAMES: u8 = 4;
@@ -160,6 +163,7 @@ type ContentBuilderFn = Box<dyn Fn(&Entity<AppStore>, &mut Window, &mut App) -> 
 pub struct ViewShell {
     app_store: Entity<AppStore>,
     scroll_handle: ScrollHandle,
+    focus_scroll: FocusScroll,
     memory: ViewScrollMemory,
     content_builder: ContentBuilderFn,
     near_bottom_gate: NearBottomGate,
@@ -181,9 +185,11 @@ impl ViewShell {
         let initial_view = store_ref.current_view();
         let initial_searching =
             initial_view == ViewType::Home && !store_ref.catalog.search_query.trim().is_empty();
+        let scroll_handle = ScrollHandle::default();
         Self {
             app_store,
-            scroll_handle: ScrollHandle::default(),
+            focus_scroll: FocusScroll::new(&scroll_handle),
+            scroll_handle,
             memory: ViewScrollMemory::new(initial_view, initial_searching),
             content_builder: Box::new(content_builder),
             near_bottom_gate: NearBottomGate::default(),
@@ -290,6 +296,19 @@ impl ViewShell {
         &self.memory
     }
 
+    /// 用户滚动之后调用：放弃未完成的位置恢复，进入触底区时通知页面加载下一批。
+    fn after_user_scroll(&mut self, cx: &mut Context<Self>) {
+        self.memory.clear_pending_restore();
+        let current = (-f32::from(self.scroll_handle.offset().y)).max(0.0);
+        let max_scroll = f32::from(self.scroll_handle.max_offset().y).max(0.0);
+        if self.near_bottom_gate.observe(current, max_scroll) {
+            let view = self.app_store.read(cx).current_view();
+            self.app_store.update(cx, |s, cx| {
+                s.trigger_app_event(crate::stores::AppEvent::ViewNearBottom { view }, cx);
+            });
+        }
+    }
+
     /// 同步 `AppStore` 当前视图切换：保存旧视图滚动位置并恢复目标视图滚动位置。
     pub fn sync_view_transition(&mut self, cx: &mut App) {
         let (next_view, next_searching) = {
@@ -328,6 +347,10 @@ impl Render for ViewShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_trace::count("render.content");
         self.sync_view_transition(cx);
+        if self.focus_scroll.take_moved() {
+            let shell = cx.entity();
+            cx.defer(move |cx| shell.update(cx, |this, cx| this.after_user_scroll(cx)));
+        }
 
         let content = (self.content_builder)(&self.app_store, window, cx);
         let theme = YeziTheme::global(cx);
@@ -359,20 +382,8 @@ impl Render for ViewShell {
                     .track_scroll(&self.scroll_handle)
                     .px(pad_x)
                     .py(pad_y)
-                    .on_scroll(cx.listener(|this, _, _, cx| {
-                        this.memory.clear_pending_restore();
-                        let current = (-f32::from(this.scroll_handle.offset().y)).max(0.0);
-                        let max_scroll = f32::from(this.scroll_handle.max_offset().y).max(0.0);
-                        if this.near_bottom_gate.observe(current, max_scroll) {
-                            let view = this.app_store.read(cx).current_view();
-                            this.app_store.update(cx, |s, cx| {
-                                s.trigger_app_event(
-                                    crate::stores::AppEvent::ViewNearBottom { view },
-                                    cx,
-                                );
-                            });
-                        }
-                    }))
+                    .on_scroll(cx.listener(|this, _, _, cx| this.after_user_scroll(cx)))
+                    .map(|area| self.focus_scroll.vertical(area, theme.space(FOCUS_MARGIN)))
                     .child(
                         div()
                             .w_full()
@@ -608,5 +619,145 @@ mod tests {
             assert!((store.read(cx).scroll_offset(ViewType::Latest) - 140.0).abs() < 1.0);
             assert!((shell.read(cx).current_scroll_y() - 260.0).abs() < 1.0);
         });
+    }
+
+    /// 窗口 1000×500，内容由 `content` 给出。
+    fn page(
+        cx: &mut TestAppContext,
+        content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> (Entity<AppStore>, Entity<ViewShell>, VisualTestContext) {
+        let ((store, shell), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                crate::i18n::Locale::init(cx, crate::i18n::Locale::EnUs);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                let shell = cx.new(|cx| {
+                    ViewShell::new(store.clone(), move |_, window, cx| content(window, cx), cx)
+                });
+                ViewShell::install_global(cx, &shell);
+                ((store, shell.clone()), Root::new(shell, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1000.), px(500.)));
+        settle(&mut vcx);
+        (store, shell, vcx)
+    }
+
+    fn settle(vcx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+    }
+
+    fn press(vcx: &mut VisualTestContext, key: &'static str) {
+        crate::components::app_card::press_card_key(vcx, key);
+        settle(vcx);
+    }
+
+    #[gpui::test]
+    fn tab_scrolls_the_page_until_the_focused_control_is_clear_of_the_edge(
+        cx: &mut TestAppContext,
+    ) {
+        const NAMES: [&str; 12] = [
+            "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11",
+        ];
+        let (_, shell, mut vcx) = page(cx, |_, _| {
+            div()
+                .w_full()
+                .children(NAMES.map(|id| {
+                    div()
+                        .h(px(150.))
+                        .child(crate::components::ActionButton::new(id, id))
+                }))
+                .into_any_element()
+        });
+        // 本来就完整可见的不动；滚动过的要留出边距
+        let step = |vcx: &mut VisualTestContext, key: &'static str, id: &'static str| {
+            let before = shell.read_with(vcx, |s, _| s.current_scroll_y());
+            press(vcx, key);
+            let button = vcx.debug_bounds(id).unwrap();
+            let (view, after) = shell.read_with(vcx, |s, _| {
+                (s.scroll_handle().bounds(), s.current_scroll_y())
+            });
+            let margin = px(if after == before {
+                0.
+            } else {
+                FOCUS_MARGIN - 1.
+            });
+            assert!(
+                button.top() >= view.top() + margin && button.bottom() <= view.bottom() - margin,
+                "{id} {button:?} in {view:?}"
+            );
+        };
+        press(&mut vcx, "tab");
+        assert_eq!(shell.read_with(&vcx, |s, _| s.current_scroll_y()), 0.);
+        for id in &NAMES[1..NAMES.len() - 1] {
+            step(&mut vcx, "tab", id);
+        }
+        let bottom = shell.read_with(&vcx, |s, _| s.current_scroll_y());
+        assert!(bottom > 1000., "{bottom}");
+        for id in NAMES[1..NAMES.len() - 2].iter().rev() {
+            step(&mut vcx, "shift-tab", id);
+        }
+    }
+
+    #[gpui::test]
+    fn tabbing_down_a_long_list_reaches_its_end_and_asks_for_more(cx: &mut TestAppContext) {
+        const ROWS: usize = 60;
+        let (store, shell, mut vcx) = page(cx, |_, cx| {
+            let theme = YeziTheme::global(cx);
+            // 列表起点在首屏之外：第一行也要能从上方的按钮走到
+            div()
+                .w_full()
+                .child(
+                    div()
+                        .h(px(800.))
+                        .child(crate::components::ActionButton::new("above", "above")),
+                )
+                .child(crate::views::viewport::Viewport::new(
+                    "rows",
+                    ROWS,
+                    theme.space(50.),
+                    |ix, _, _, cx| {
+                        use crate::components::app_card::CardFocus as _;
+                        div()
+                            .id(ix)
+                            .debug_selector(move || format!("row-{ix}"))
+                            .card_focus(YeziTheme::global(cx).palette.focus_ring, "row")
+                            .h(px(50.))
+                            .w_full()
+                            .into_any_element()
+                    },
+                ))
+                .into_any_element()
+        });
+        let asked = Rc::new(std::cell::Cell::new(0));
+        let _events = cx.update(|cx| {
+            let asked = asked.clone();
+            cx.subscribe(&store, move |_, event: &crate::stores::AppEvent, _| {
+                if matches!(event, crate::stores::AppEvent::ViewNearBottom { .. }) {
+                    asked.set(asked.get() + 1);
+                }
+            })
+        });
+        press(&mut vcx, "tab");
+        for ix in 0..ROWS {
+            assert_eq!(asked.get() > 0, ix > ROWS - 7, "row {ix}");
+            press(&mut vcx, "tab");
+            let row = vcx
+                .debug_bounds(format!("row-{ix}").leak())
+                .unwrap_or_else(|| panic!("row {ix} is not built"));
+            let view = shell.read_with(&vcx, |s, _| s.scroll_handle().bounds());
+            assert!(
+                row.top() >= view.top() && row.bottom() <= view.bottom(),
+                "row {ix} {row:?} in {view:?}"
+            );
+        }
+        assert_eq!(asked.get(), 1);
     }
 }

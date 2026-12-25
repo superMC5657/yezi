@@ -2,6 +2,7 @@
 //! （1:1 对齐 Tauri `ProfileHeader.tsx`）。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{format_stars, CachedAvatar, InlineNotice, StatusBanner};
 use crate::i18n::{t, Locale};
 use crate::modals::developer_profile::model::{
@@ -17,7 +18,6 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use yezi_core::models::homepage::normalize_http_homepage;
 use yezi_core::models::{DeveloperProfile, GitHubAccountType};
@@ -336,6 +336,8 @@ pub fn render_profile_header(
                                     row.child(
                                         h_flex()
                                             .id("dev-profile-blog-link")
+                                            .text_focus(palette.focus_ring, disp.clone())
+                                            .rounded(theme.radii.xs)
                                             .items_center()
                                             .gap(px(4.0))
                                             .text_color(palette.text_secondary)
@@ -477,15 +479,12 @@ pub fn render_profile_header(
                 .child(
                     modal_icon_button(
                         "dev-profile-close-btn",
+                        t(locale, "developer_profile.close"),
                         YeziIcon::X,
                         palette.text_secondary,
                         false,
                         theme,
                     )
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(SharedString::from(t(locale, "developer_profile.close")))
-                            .build(window, cx)
-                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close(cx);
                     })),

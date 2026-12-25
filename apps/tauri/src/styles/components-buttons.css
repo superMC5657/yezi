@@ -40,11 +40,6 @@
   transform: scale(0.97);
 }
 
-.btn-fluent:focus-visible {
-  outline: 2px solid var(--border-highlight);
-  outline-offset: 1px;
-}
-
 .btn-fluent:disabled,
 .btn-fluent[disabled] {
   opacity: 0.45;

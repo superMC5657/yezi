@@ -5,8 +5,9 @@
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::settings_row::SettingsRow;
-use crate::components::{ActionButton, FeedbackState, InlineNotice};
+use crate::components::{ActionButton, FeedbackState, InlineNotice, RevealOnFocus as _};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, ViewType};
 use crate::theme::{NoticeTone, YeziTheme};
@@ -520,6 +521,11 @@ impl Render for ClientUpdateRow {
                 let msg = t_args(locale, kind.message_key(), &[("error", message.as_str())]);
                 let link = div()
                     .id("client-update-releases-fallback")
+                    .text_focus(
+                        palette.focus_ring,
+                        t(locale, "client_update.open_releases_page"),
+                    )
+                    .rounded(theme.radii.xs)
                     .text_size(theme.typography.sm)
                     .text_color(palette.brand_primary)
                     .underline()
@@ -531,7 +537,8 @@ impl Render for ClientUpdateRow {
                             crate::utils::external::open_external_url(&url, cx);
                         }
                     })
-                    .child(t(locale, "client_update.open_releases_page").to_string());
+                    .child(t(locale, "client_update.open_releases_page").to_string())
+                    .reveal_on_focus();
                 Some(
                     InlineNotice::new(NoticeTone::Error, msg)
                         .action(link)

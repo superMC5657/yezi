@@ -11,9 +11,11 @@ pub mod manage_model;
 mod update_all;
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
+use crate::components::settings_row::field_surface;
 use crate::components::{
     bare_input, loading_button_icon, ActionButton, CountLabel, EmptyState, FilterEmptyState,
-    FlyoutMenu, FlyoutMenuItem, PageHeader,
+    FlyoutMenu, FlyoutMenuItem, FocusScroll, PageHeader, RevealOnFocus as _,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformCounts, ViewFocus, ViewType};
@@ -23,8 +25,9 @@ use download_task_row::render_download_task_row;
 use gpui::Focusable as _;
 use gpui::{
     div, prelude::FluentBuilder as _, px, Anchor, AnyElement, AppContext as _, AsyncApp, Context,
-    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InputEvent, InputState};
@@ -94,6 +97,7 @@ pub struct InstalledView {
     app_store: Entity<AppStore>,
     layout_revision: u64,
     layout: ManageLayout,
+    tabs_scroll: ScrollHandle,
     rows: Option<Rc<ManageRows>>,
     downloads: Option<DownloadRows>,
     offscreen_dirty: bool,
@@ -158,6 +162,7 @@ impl InstalledView {
             app_store,
             layout_revision: 0,
             layout: ManageLayout::default(),
+            tabs_scroll: ScrollHandle::new(),
             rows: None,
             downloads: None,
             offscreen_dirty: false,
@@ -556,10 +561,11 @@ impl InstalledView {
         stats: &InstalledRuleStats,
         visible_downloads_len: usize,
         has_finished_downloads: bool,
-        locale: Locale,
         theme: &YeziTheme,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let locale = Locale::current(cx);
         let palette = &theme.palette;
         let tab_specs = [
             (
@@ -594,6 +600,8 @@ impl InstalledView {
             .debug_selector(|| "installed-filter-tabs".into())
             .min_w_0()
             .overflow_x_scroll()
+            .track_scroll(&self.tabs_scroll)
+            .map(|area| FocusScroll::new(&self.tabs_scroll).horizontal(area, px(16.0)))
             .items_center()
             .gap(px(2.0));
         for (tab_id, label, count) in tab_specs {
@@ -606,6 +614,9 @@ impl InstalledView {
                         tab_id.key()
                     )))
                     .debug_selector(|| format!("installed-filter-tab-{}", tab_id.key()))
+                    .card_focus(palette.focus_ring, label)
+                    .role(gpui::Role::Tab)
+                    .aria_selected(active)
                     .relative()
                     .flex_shrink_0()
                     .h(theme.space(28.0))
@@ -648,7 +659,8 @@ impl InstalledView {
                                 .rounded(px(1.0))
                                 .bg(palette.text_primary),
                         )
-                    }),
+                    })
+                    .reveal_on_focus(),
             );
         }
 
@@ -662,7 +674,12 @@ impl InstalledView {
 
         let clear_tip: SharedString = t(locale, "installed.clear_search").into();
         let view_weak_clear = cx.weak_entity();
-        let search_box = h_flex()
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let search_box = field_surface(search_focused, theme)
             .debug_selector(|| "installed-search-box".into())
             .w(px(if self.layout.compact_header {
                 132.
@@ -672,15 +689,17 @@ impl InstalledView {
                 220.
             }))
             .h(theme.space(28.0))
-            .px(px(8.0))
+            .px(px(7.0))
             .gap(px(6.0))
             .items_center()
-            .rounded(theme.radii.sm)
-            .bg(palette.bg_fill_control)
             .child(
                 Icon::new(YeziIcon::Search)
                     .size(px(13.0))
-                    .text_color(palette.text_tertiary),
+                    .text_color(if search_focused {
+                        palette.text_primary
+                    } else {
+                        palette.text_tertiary
+                    }),
             )
             .child(
                 div()
@@ -693,12 +712,7 @@ impl InstalledView {
                     div()
                         .id("installed-search-clear")
                         .debug_selector(|| "installed-search-clear".into())
-                        .role(gpui::Role::Button)
-                        .aria_label(t(locale, "installed.clear_search"))
-                        .tab_index(0)
-                        .focus_visible(|style| {
-                            style.bg(palette.bg_hover).text_color(palette.text_primary)
-                        })
+                        .card_focus(palette.focus_ring, t(locale, "installed.clear_search"))
                         .w(px(18.0))
                         .h(px(18.0))
                         .flex_shrink_0()
@@ -1107,8 +1121,8 @@ impl Render for InstalledView {
                 &rows.stats,
                 downloads.ids.len(),
                 downloads.finished,
-                locale,
                 theme,
+                window,
                 cx,
             )
         });

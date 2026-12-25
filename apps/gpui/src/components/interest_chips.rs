@@ -1,7 +1,7 @@
 //! 10 个官方功能分类的多选胶囊组（`InterestChips`），供精选页冷启动与设置页用户画像共用。
 
 use crate::assets::YeziIcon;
-use crate::components::localized_category_label;
+use crate::components::{localized_category_label, RevealOnFocus as _};
 use crate::i18n::Locale;
 use crate::theme::{YeziTheme, FONT_WEIGHT_REGULAR};
 use gpui::{
@@ -97,6 +97,7 @@ impl RenderOnce for InterestChips {
                 let cat_str = *cat;
                 let is_selected = self.selected.contains(cat_str);
                 let toggle_cb = Rc::clone(&on_toggle);
+                let label = localized_category_label(cat_str, cat_str, locale);
                 let (bg, border, fg) = if is_selected {
                     (
                         palette.brand_subtle,
@@ -112,6 +113,14 @@ impl RenderOnce for InterestChips {
                 };
                 h_flex()
                     .id(SharedString::from(format!("{id_prefix}-{cat_str}")))
+                    .debug_selector(|| format!("{id_prefix}-{cat_str}"))
+                    .role(gpui::Role::Button)
+                    .aria_label(label.clone())
+                    .aria_toggled(if is_selected {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
                     .px(px(12.0))
                     .py(px(4.0))
                     .gap(px(4.0))
@@ -125,13 +134,16 @@ impl RenderOnce for InterestChips {
                     .font_weight(FONT_WEIGHT_REGULAR)
                     .when(disabled, |this| this.opacity(0.45).cursor_default())
                     .when(!disabled, |this| {
-                        this.cursor_pointer().hover(move |s| {
-                            s.bg(if is_selected {
-                                palette.brand_subtle
-                            } else {
-                                palette.bg_hover
+                        this.tab_index(0)
+                            .focus_visible(|s| s.border_color(palette.focus_ring))
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                s.bg(if is_selected {
+                                    palette.brand_subtle
+                                } else {
+                                    palette.bg_hover
+                                })
                             })
-                        })
                     })
                     .on_click(move |_, window, cx| {
                         if !disabled {
@@ -145,7 +157,8 @@ impl RenderOnce for InterestChips {
                                 .text_color(palette.color_nav_active),
                         )
                     })
-                    .child(div().child(localized_category_label(cat_str, cat_str, locale)))
+                    .child(div().child(label))
+                    .reveal_on_focus()
             }))
     }
 }
@@ -176,5 +189,38 @@ mod tests {
         ];
         let norm = normalize_interest_seeds(&seeds);
         assert_eq!(ordered_categories(&norm), vec!["dev", "games"]);
+    }
+
+    #[gpui::test]
+    fn chips_toggle_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        use crate::components::app_card::press_card_key;
+        use gpui::AppContext as _;
+        use std::cell::RefCell;
+
+        struct Chips(Rc<RefCell<Vec<String>>>);
+        impl gpui::Render for Chips {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let toggled = Rc::clone(&self.0);
+                InterestChips::new(BTreeSet::new(), move |cat, _, _| {
+                    toggled.borrow_mut().push(cat.to_string());
+                })
+            }
+        }
+
+        let toggled = Rc::new(RefCell::new(Vec::new()));
+        let view_toggled = Rc::clone(&toggled);
+        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            crate::theme::init(cx);
+            let view = cx.new(|_| Chips(view_toggled));
+            gpui_component::Root::new(view, window, cx)
+        });
+        let mut vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        for key in ["tab", "space", "tab", "enter"] {
+            press_card_key(&mut vcx, key);
+        }
+        assert_eq!(*toggled.borrow(), OFFICIAL_CATEGORIES[..2]);
     }
 }

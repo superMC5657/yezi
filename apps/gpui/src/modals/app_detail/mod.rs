@@ -10,6 +10,7 @@ pub mod similar_apps;
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::components::controls::render_vertical_scrollbar;
+use crate::components::{FocusScroll, RevealOnFocus as _};
 use crate::i18n::{t_args, Locale};
 use crate::modals::app_detail::asset_list::{
     prepare_sorted_assets, render_asset_list, SortedAssetsResult,
@@ -232,7 +233,7 @@ impl AppDetailModal {
             scroll_handle: ScrollHandle::new(),
             asset_scroll_handle: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
-            owner_focus_handle: cx.focus_handle(),
+            owner_focus_handle: cx.focus_handle().tab_stop(true),
             asset_cache,
             _subscriptions: subs,
         };
@@ -1024,12 +1025,13 @@ impl Render for AppDetailModal {
                     .w_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
+                    .map(|area| FocusScroll::new(&self.scroll_handle).vertical(area, gap))
                     .p(padding)
                     .child(
                         v_flex()
                             .w_full()
                             .gap(gap)
-                            .child(install_bar)
+                            .child(div().w_full().child(install_bar).reveal_on_focus())
                             .when(show_asset_drawer, |col| col.child(asset_section))
                             .child(readme_section)
                             .when(!self.similar_items.is_empty(), |col| {
@@ -1588,6 +1590,58 @@ mod tests {
         assert!(narrow
             .iter()
             .all(|c| c.left() >= px(0.) && c.right() <= px(560.)));
+    }
+
+    /// 头部的按钮和链接都能用 Tab 走到；继续往下走，弹窗正文跟着滚到相似应用。
+    #[gpui::test]
+    fn tab_reaches_the_header_actions_and_scrolls_the_body(cx: &mut TestAppContext) {
+        use crate::components::app_card::press_card_key;
+        let (modal, mut vcx) = round_two_similar_window(cx);
+        modal.update(&mut vcx, |m, cx| {
+            m.readme = "一段正文\n\n".repeat(80).into();
+            cx.notify();
+        });
+        vcx.simulate_resize(gpui::size(px(1120.), px(700.)));
+        let press = |vcx: &mut VisualTestContext, key| {
+            press_card_key(vcx, key);
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let on_owner = |vcx: &mut VisualTestContext| {
+            let owner = modal.read_with(vcx, |m, _| m.owner_focus_handle.clone());
+            vcx.update(|window, _| owner.is_focused(window))
+        };
+        vcx.run_until_parked();
+        let mut before_owner = 0;
+        press(&mut vcx, "tab");
+        while !on_owner(&mut vcx) {
+            before_owner += 1;
+            assert!(before_owner < 12, "the author link is not a tab stop");
+            press(&mut vcx, "tab");
+        }
+        // 强刷、关注、收藏、加星、移入、分享、关闭；没有登录时加星仍可按
+        assert!(before_owner >= 6, "{before_owner}");
+        press(&mut vcx, "shift-tab");
+        press(&mut vcx, "shift-tab");
+        press(&mut vcx, "enter");
+        let store = modal.read_with(&vcx, |m, _| m.app_store.clone());
+        assert!(store.read_with(&vcx, |s, _| matches!(
+            s.navigation.modal_stack.last(),
+            Some(OpenModal::ShareBadge { .. })
+        )));
+
+        let last_card_visible = |vcx: &mut VisualTestContext| {
+            let card = vcx.debug_bounds("detail-similar-card-3").unwrap();
+            let body = modal.read_with(vcx, |m, _| m.scroll_handle.bounds());
+            card.top() >= body.top() && card.bottom() <= body.bottom()
+        };
+        assert!(!last_card_visible(&mut vcx));
+        let mut steps = 0;
+        while !last_card_visible(&mut vcx) {
+            steps += 1;
+            assert!(steps < 40, "the modal body never scrolled to the last card");
+            press(&mut vcx, "tab");
+        }
     }
 
     #[gpui::test]

@@ -9,6 +9,7 @@ pub mod count_badge;
 pub mod empty_state;
 pub mod feedback;
 pub mod flyout_menu;
+pub(crate) mod focus;
 pub mod interest_chips;
 mod markdown_html;
 pub mod markdown_view;
@@ -43,6 +44,7 @@ pub use feedback::{
 };
 pub(crate) use flyout_menu::{flyout_check, flyout_divider, flyout_row, FloatingSurface};
 pub use flyout_menu::{FlyoutMenu, FlyoutMenuItem, FlyoutPopover};
+pub(crate) use focus::{FocusRoom, FocusScroll, RevealOnFocus};
 pub use interest_chips::{
     normalize_interest_seeds, ordered_categories, toggle_category, InterestChips,
 };

@@ -3,24 +3,29 @@
 
 use crate::assets::YeziIcon;
 use crate::components::controls::FORM_CONTROL_HEIGHT;
+use crate::components::flyout_menu::FloatingSurface as _;
 use crate::components::{
     bare_input, ActionButton, CountBadge, FlyoutMenu, FlyoutMenuItem, InlineNotice,
+    RevealOnFocus as _,
 };
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, transparent_black, Anchor, AnyElement, App, Div, Entity,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, size,
+    transparent_black, Anchor, AnyElement, App, AvailableSpace, Div, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::InputState;
 use gpui_component::switch::Switch;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Disableable as _, FocusableExt as _, Icon, Sizable as _};
 use std::rc::Rc;
 
 /// 卡片左右内边距，标题、行文字与分隔线都以此对齐。
 pub(crate) const INSET: f32 = 16.0;
+/// 说明文字超过此宽度时换行。
+const HINT_MAX_WIDTH: f32 = 300.0;
 
 /// 承载若干行的无描边卡片。
 pub(crate) fn settings_card(theme: &YeziTheme) -> Div {
@@ -124,7 +129,7 @@ impl SettingsRow {
         self
     }
 
-    /// 补充说明，收在标题右侧的图标里，悬停时显示。
+    /// 补充说明，收在标题右侧的图标里，悬停或键盘聚焦时显示。
     pub(crate) fn hint(mut self, hint: impl Into<SharedString>) -> Self {
         self.hint = Some(hint.into());
         self
@@ -219,7 +224,7 @@ impl RenderOnce for SettingsRow {
                                     .child(self.title)
                                     .child(CountBadge::new(self.count).hide_zero(true))
                                     .when_some(self.hint, |row, hint| {
-                                        row.child(settings_hint(hint, theme))
+                                        row.child(SettingsHint::new(hint))
                                     }),
                             )
                             .children(self.status),
@@ -239,22 +244,104 @@ impl RenderOnce for SettingsRow {
     }
 }
 
-/// 标题旁的说明图标，悬停时显示文字。
-pub(crate) fn settings_hint(text: SharedString, theme: &YeziTheme) -> impl IntoElement {
-    let palette = &theme.palette;
-    let hover = palette.text_primary;
+/// 圆形控件外的焦点圈，与控件隔开 1px，底色再深也看得清。放在 `relative` 的容器里。
+fn focus_halo(theme: &YeziTheme) -> Div {
     div()
-        .id("settings-hint")
-        .role(gpui::Role::Note)
-        .aria_label(text.clone())
-        .text_color(palette.text_tertiary)
-        .hover(move |style| style.text_color(hover))
-        .tooltip(move |window, cx| {
-            Tooltip::new(text.clone())
-                .max_w(px(300.0))
-                .build(window, cx)
-        })
-        .child(Icon::new(YeziIcon::Info).size(px(13.0)))
+        .absolute()
+        .inset(px(-2.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.palette.focus_ring)
+}
+
+/// 标题旁的说明图标，悬停或键盘聚焦时显示文字。
+#[derive(IntoElement)]
+pub(crate) struct SettingsHint {
+    text: SharedString,
+}
+
+impl SettingsHint {
+    pub(crate) fn new(text: impl Into<SharedString>) -> Self {
+        Self { text: text.into() }
+    }
+}
+
+impl RenderOnce for SettingsHint {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // 同一页有多个说明图标，用文字区分各自的焦点
+        let id = SharedString::from(format!("settings-hint:{}", self.text));
+        let focus = window
+            .use_keyed_state(id.clone(), cx, |_, cx| {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        let focused = focus.is_focused(window) && window.last_input_was_keyboard();
+        let theme = YeziTheme::global(cx);
+        let palette = &theme.palette;
+        let hover = palette.text_primary;
+        let text = self.text.clone();
+        div()
+            .id(id)
+            .debug_selector(|| "settings-hint".into())
+            .track_focus(&focus)
+            .role(gpui::Role::Note)
+            .aria_label(self.text.clone())
+            .relative()
+            .text_color(if focused {
+                palette.text_primary
+            } else {
+                palette.text_tertiary
+            })
+            .hover(move |style| style.text_color(hover))
+            .tooltip(move |window, cx| {
+                Tooltip::new(text.clone())
+                    .max_w(px(HINT_MAX_WIDTH))
+                    .build(window, cx)
+            })
+            .child(Icon::new(YeziIcon::Info).size(px(13.0)))
+            .when(focused, |hint| {
+                hint.child(focus_halo(theme)).child(hint_bubble(
+                    div()
+                        .debug_selector(|| "settings-hint-bubble".into())
+                        .floating_surface(theme)
+                        .max_w(px(HINT_MAX_WIDTH))
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .text_size(theme.typography.sm)
+                        .whitespace_normal()
+                        .child(self.text),
+                ))
+            })
+            .reveal_on_focus()
+    }
+}
+
+/// 悬停提示只响应指针，键盘聚焦时由它显示。图标滚出可见区后不显示，免得气泡脱离图标贴在窗口边上。
+fn hint_bubble(bubble: Div) -> impl IntoElement {
+    canvas(
+        move |icon, window, cx| {
+            window.content_mask().bounds.intersects(&icon).then(|| {
+                let mut bubble = deferred(
+                    anchored()
+                        .anchor(Anchor::BottomLeft)
+                        .offset(point(px(-10.0), px(-6.0)))
+                        .child(bubble),
+                )
+                .into_any_element();
+                let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+                bubble.prepaint_as_root(icon.origin, space, window, cx);
+                bubble
+            })
+        },
+        |_, bubble, window, cx| {
+            if let Some(mut bubble) = bubble {
+                bubble.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 /// 开关：用于只有开和关两种取值的设置。
@@ -266,14 +353,47 @@ pub(crate) fn settings_switch(
     theme: &YeziTheme,
     on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div().debug_selector(|| id.into()).child(
-        Switch::new(id)
+    SwitchFrame {
+        id,
+        switch: Switch::new(id)
             .checked(checked)
             .disabled(disabled)
             .color(theme.palette.brand_primary)
             .accessibility_label(label)
+            .focus_ring(false)
             .on_change(on_change),
-    )
+    }
+}
+
+/// 组件库把焦点色画在开关自己的边上，会融进开启时的品牌色，所以改在外面画一圈。
+#[derive(IntoElement)]
+struct SwitchFrame {
+    id: &'static str,
+    switch: Switch,
+}
+
+impl RenderOnce for SwitchFrame {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id;
+        let focus = window
+            .use_keyed_state(SharedString::from(format!("{id}-frame")), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
+        let focused = focus.contains_focused(window, cx) && window.last_input_was_keyboard();
+        div()
+            .debug_selector(move || id.into())
+            .track_focus(&focus)
+            .relative()
+            .child(self.switch)
+            .when(focused, |frame| {
+                frame.child(
+                    focus_halo(YeziTheme::global(cx))
+                        .debug_selector(move || format!("{id}-focus-halo")),
+                )
+            })
+    }
 }
 
 /// 下拉选项：取值、名称与可选图标。
@@ -357,7 +477,7 @@ impl RenderOnce for SettingsSelect {
                     trigger
                         .w_full()
                         .h(theme.control(FORM_CONTROL_HEIGHT))
-                        .px(px(10.0))
+                        .px(px(9.0))
                         .rounded(theme.radii.lg)
                 } else {
                     trigger
@@ -367,6 +487,9 @@ impl RenderOnce for SettingsSelect {
                 }
             })
             .bg(palette.bg_fill_control)
+            // 透明边框只供键盘焦点着色
+            .border_1()
+            .border_color(transparent_black())
             .accessibility_label(format!("{}: {current}", self.label))
             .debug_selector(|| self.id.into())
             .child(
@@ -427,7 +550,7 @@ pub(crate) fn field_surface(focused: bool, theme: &YeziTheme) -> Div {
         .bg(palette.bg_fill_control)
         .border_1()
         .border_color(if focused {
-            palette.brand_primary
+            palette.focus_ring
         } else {
             transparent_black()
         })
@@ -577,6 +700,93 @@ mod tests {
             press_card_key(&mut vcx, key);
         }
         assert_eq!(*events.borrow(), ["first", "last", "first"]);
+    }
+
+    #[gpui::test]
+    fn each_hint_takes_keyboard_focus_and_shows_its_own_text(cx: &mut TestAppContext) {
+        struct Rows;
+        impl Render for Rows {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex().w(px(600.0)).pt(px(100.0)).children(
+                    [("一", "短"), ("二", "明显更长的一段说明文字")].map(|(title, hint)| {
+                        SettingsRow::new(title)
+                            .hint(hint)
+                            .control(ActionButton::new(title, title))
+                    }),
+                )
+            }
+        }
+        let mut vcx = open(cx, Rows);
+        let bubble = |vcx: &mut VisualTestContext| vcx.debug_bounds("settings-hint-bubble");
+        assert!(bubble(&mut vcx).is_none());
+        press_card_key(&mut vcx, "tab");
+        let first = bubble(&mut vcx).expect("the first hint shows its text");
+        press_card_key(&mut vcx, "tab");
+        assert!(bubble(&mut vcx).is_none(), "the row's button has focus now");
+        press_card_key(&mut vcx, "tab");
+        let second = bubble(&mut vcx).expect("the second hint shows its text");
+        assert!(second.top() > first.top() && second.size.width > first.size.width);
+    }
+
+    #[gpui::test]
+    fn a_hint_scrolled_out_of_view_keeps_its_text_hidden(cx: &mut TestAppContext) {
+        struct Clipped;
+        impl Render for Clipped {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(600.0))
+                    .h(px(100.0))
+                    .overflow_hidden()
+                    .child(
+                        v_flex().children([("一", "可见"), ("二", "在裁剪区外")].map(
+                            |(title, hint)| {
+                                div()
+                                    .h(px(200.0))
+                                    .flex_shrink_0()
+                                    .child(SettingsRow::new(title).hint(hint))
+                            },
+                        )),
+                    )
+            }
+        }
+        let mut vcx = open(cx, Clipped);
+        press_card_key(&mut vcx, "tab");
+        assert!(vcx.debug_bounds("settings-hint-bubble").is_some());
+        press_card_key(&mut vcx, "tab");
+        assert!(vcx.debug_bounds("settings-hint-bubble").is_none());
+    }
+
+    #[gpui::test]
+    fn switch_focus_ring_keeps_a_gap_and_follows_the_keyboard(cx: &mut TestAppContext) {
+        struct Switches;
+        impl Render for Switches {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = YeziTheme::global(cx);
+                v_flex().p(px(20.0)).items_start().gap(px(20.0)).children(
+                    ["one", "two"]
+                        .map(|id| settings_switch(id, id, true, false, theme, |_, _, _| {})),
+                )
+            }
+        }
+        let mut vcx = open(cx, Switches);
+        assert!(vcx.debug_bounds("one-focus-halo").is_none());
+        press_card_key(&mut vcx, "tab");
+        let (track, halo) = (
+            vcx.debug_bounds("one").unwrap(),
+            vcx.debug_bounds("one-focus-halo").unwrap(),
+        );
+        assert_eq!(halo.size.width - track.size.width, px(4.0));
+        assert_eq!(halo.size.height - track.size.height, px(4.0));
+        press_card_key(&mut vcx, "tab");
+        assert!(vcx.debug_bounds("one-focus-halo").is_none());
+        assert!(vcx.debug_bounds("two-focus-halo").is_some());
+        let first = vcx.debug_bounds("one").unwrap().center();
+        vcx.simulate_click(first, Modifiers::none());
+        draw(&mut vcx);
+        assert!(
+            vcx.debug_bounds("one-focus-halo").is_none(),
+            "a click shows no ring"
+        );
     }
 
     #[gpui::test]

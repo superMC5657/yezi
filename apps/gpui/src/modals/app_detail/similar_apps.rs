@@ -4,6 +4,7 @@ use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::{
     format_stars, localized_category_label, AppIconFrame, AppIconFrameSize, CountBadge,
+    RevealOnFocus as _,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::AppDetailModal;
@@ -119,7 +120,7 @@ pub fn render_similar_apps(
             v_flex()
                 .id(("detail-similar-card", ix))
                 .debug_selector(|| format!("detail-similar-card-{ix}"))
-                .card_focus(palette.brand_primary, app.name.clone())
+                .card_focus(palette.focus_ring, app.name.clone())
                 .when_some(reason_label.as_ref(), |card, reason| {
                     card.aria_description(reason.clone())
                 })
@@ -212,6 +213,7 @@ pub fn render_similar_apps(
                             .child(reason),
                     )
                 })
+                .reveal_on_focus()
                 .into_any_element()
         })
         .collect();

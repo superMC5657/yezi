@@ -1,7 +1,7 @@
 //! 分段选择器原语（`SegmentedControl`）：支持标准 34px / 紧凑 30px 与 Default / Inset 外观。
 
 use crate::assets::YeziIcon;
-use crate::components::CountLabel;
+use crate::components::{CountLabel, RevealOnFocus as _};
 use crate::theme::motion::slide_to;
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
@@ -305,7 +305,7 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                     .when(disabled, |this| this.opacity(0.45))
                     .when(!disabled, |this| {
                         this.tab_index(0)
-                            .focus_visible(|style| style.border_color(palette.brand_primary))
+                            .focus_visible(|style| style.border_color(palette.focus_ring))
                             .cursor_pointer()
                             .hover(|style| style.bg(hover_bg).text_color(palette.text_primary))
                             .on_click(move |_, window, cx| {
@@ -318,6 +318,7 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                         })
                     })
                     .child(content)
+                    .reveal_on_focus()
             }))
     }
 }

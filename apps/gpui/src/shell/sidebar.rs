@@ -52,7 +52,7 @@ pub(super) fn sidebar_row(
     collapsed: bool,
     theme: &YeziTheme,
 ) -> Stateful<Div> {
-    let focus = theme.palette.brand_primary;
+    let focus = theme.palette.focus_ring;
     h_flex()
         .id(id)
         .tab_index(0)
@@ -254,7 +254,7 @@ impl Sidebar {
             .track_focus(&self.toggle_focus)
             .role(Role::Button)
             .aria_label(label)
-            .focus_visible(|s| s.border_color(palette.brand_primary))
+            .focus_visible(|s| s.border_color(palette.focus_ring))
             .size(theme.space(28.0))
             .flex_shrink_0()
             .flex()

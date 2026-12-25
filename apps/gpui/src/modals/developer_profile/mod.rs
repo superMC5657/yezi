@@ -458,6 +458,7 @@ impl Render for DeveloperProfileModal {
                     div().absolute().top(px(16.0)).right(px(20.0)).child(
                         modal_icon_button(
                             "dev-profile-loading-close",
+                            t(locale, "developer_profile.close"),
                             YeziIcon::X,
                             palette.text_secondary,
                             false,
@@ -514,6 +515,7 @@ impl Render for DeveloperProfileModal {
                         .child(
                             modal_icon_button(
                                 "dev-profile-err-close",
+                                t(locale, "developer_profile.close"),
                                 YeziIcon::X,
                                 palette.text_secondary,
                                 false,

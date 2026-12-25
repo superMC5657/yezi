@@ -58,6 +58,9 @@
   --border-highlight: rgba(0, 0, 0, 0.18);
   --card-bg-subtle: #F7F7F7;
 
+  /* 键盘焦点：中性灰，与各层表面的对比度都不低于 3:1；品牌色只表示选中与开启 */
+  --focus-ring: #767676;
+
   /* 遮罩 */
   --overlay-bg: rgba(0, 0, 0, 0.50);
 
@@ -84,8 +87,8 @@
   --shadow-modal: 0 20px 40px -15px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.08);
   /* 菜单 / 下拉 / 气泡：比弹窗更近的投影；1px 中性环线即外轮廓，表面无 border */
   --shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(0, 0, 0, 0.08);
-  /* 聚焦环：与品牌色描边叠成 2px 实线，不加外发光 */
-  --shadow-focus: 0 0 0 1px var(--brand-primary);
+  /* 聚焦环：用于没有描边、无法直接改边框色的控件 */
+  --shadow-focus: 0 0 0 1px var(--focus-ring);
 
   /* 圆角规范：tag 4px / control 6px / 内嵌面板 8px / 卡片与列表行 12px / pill 9999px；弹窗见 --radius-dialog */
   --radius-xs: 4px;
@@ -203,6 +206,8 @@
   --border-color: rgba(255, 255, 255, 0.10);
   --border-highlight: rgba(255, 255, 255, 0.16);
   --card-bg-subtle: rgba(255, 255, 255, 0.02);
+
+  --focus-ring: #8C8C8C;
 
   /* 遮罩：半透遮罩 + 模糊让背后界面隐约可见，前景靠 --shadow-modal 描边分离 */
   --overlay-bg: rgba(0, 0, 0, 0.6);

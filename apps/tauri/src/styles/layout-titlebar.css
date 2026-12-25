@@ -205,11 +205,6 @@
   background: var(--border-subtle);
 }
 
-.win-btn:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
-}
-
 .win-btn.close:hover {
   background: var(--status-danger);
   color: #ffffff;

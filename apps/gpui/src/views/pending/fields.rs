@@ -3,8 +3,8 @@
 //! 左右边缘都落在弹窗内边距与中线上。
 
 use crate::assets::YeziIcon;
-use crate::components::settings_row::{settings_hint, SettingsField};
-use crate::components::{FeedbackEntry, InlineNotice};
+use crate::components::settings_row::{SettingsField, SettingsHint};
+use crate::components::{FeedbackEntry, InlineNotice, RevealOnFocus as _};
 use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
@@ -91,7 +91,7 @@ pub(super) fn form_field(
                 .text_color(theme.palette.text_secondary)
                 .child(t(locale, title).to_string())
                 .when_some(hint, |label, hint| {
-                    label.child(settings_hint(t(locale, hint).to_string().into(), theme))
+                    label.child(SettingsHint::new(t(locale, hint).to_string()))
                 }),
         )
         .children(control.map(|control| control_slot(title, control)))
@@ -116,7 +116,7 @@ pub(super) fn section_toggle(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let palette = &theme.palette;
-    let (hover, focus) = (palette.text_primary, palette.brand_primary);
+    let (hover, focus) = (palette.text_primary, palette.focus_ring);
     let title = t(locale, title).to_string();
     h_flex()
         .debug_selector(move || id.to_string())
@@ -151,4 +151,5 @@ pub(super) fn section_toggle(
             })
             .size(theme.space(16.0)),
         )
+        .reveal_on_focus()
 }

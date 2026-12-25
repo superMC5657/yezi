@@ -10846,6 +10846,7 @@ dependencies = [
  "log",
  "markdown",
  "objc2-app-kit 0.3.2",
+ "raw-window-handle",
  "regex",
  "resvg",
  "serde",

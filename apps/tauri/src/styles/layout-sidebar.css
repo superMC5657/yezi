@@ -66,7 +66,7 @@
 }
 
 .sidebar-resize-handle:focus-visible::after {
-  background: var(--brand-primary);
+  background: var(--focus-ring);
 }
 
 /* 平台面板打开时放开裁切，面板与阴影可以越过侧栏边缘 */
@@ -168,11 +168,6 @@
 
 .nav-item:active {
   transform: scale(0.97);
-}
-
-.nav-item:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
 }
 
 /* 只有图标的导航项：设置，位于账号入口右侧 */
@@ -306,11 +301,6 @@
 
 .network-pill:active {
   transform: scale(0.97);
-}
-
-.network-pill:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
 }
 
 .sidebar.collapsed .network-pill {

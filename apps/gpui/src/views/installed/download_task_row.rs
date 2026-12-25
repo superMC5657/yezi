@@ -1,8 +1,10 @@
 //! 在途下载 / 安装 / 仅下载任务行（`DownloadTaskRow`）。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
-    status_icon, ActionButton, AppIconFrame, AppIconFrameSize, StatusTag, APP_ROW_GAP_PX,
+    status_icon, ActionButton, AppIconFrame, AppIconFrameSize, FocusRoom as _, StatusTag,
+    APP_ROW_GAP_PX,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, DownloadTaskItem, DownloadTaskMode, DownloadTaskStatus, OpenModal};
@@ -209,15 +211,15 @@ pub fn render_download_task_row(
                                 .items_center()
                                 .gap(px(6.0))
                                 .overflow_hidden()
+                                .focus_room()
                                 .child(
                                     div()
                                         .id(SharedString::from(format!(
                                             "dl-detail-{}",
                                             task.app_id
                                         )))
-                                        .role(gpui::Role::Button)
-                                        .aria_label(detail_label)
-                                        .tab_index(0)
+                                        .text_focus(palette.focus_ring, detail_label)
+                                        .rounded(theme.radii.xs)
                                         .on_click(move |_, _, cx| {
                                             cx.stop_propagation();
                                             store_title.update(cx, |s, cx| {

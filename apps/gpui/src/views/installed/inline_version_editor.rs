@@ -1,6 +1,7 @@
 //! 行内版本编辑器（`InlineVersionEditor`）。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::bare_input;
 use crate::i18n::{t, Locale};
 use crate::theme::YeziTheme;
@@ -145,6 +146,7 @@ impl InlineVersionEditor {
             .child(
                 div()
                     .id(SharedString::from(format!("ver-save-{}", self.app_id)))
+                    .card_focus(palette.focus_ring, save_tip.clone())
                     .size(px(16.0))
                     .flex()
                     .items_center()
@@ -169,6 +171,7 @@ impl InlineVersionEditor {
             .child(
                 div()
                     .id(SharedString::from(format!("ver-cancel-{}", self.app_id)))
+                    .card_focus(palette.focus_ring, cancel_tip.clone())
                     .size(px(16.0))
                     .flex()
                     .items_center()

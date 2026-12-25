@@ -3,9 +3,10 @@
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::FloatingSurface as _;
 use crate::i18n::{t, Locale};
-use crate::shell::window_controls::NativeControls;
+use crate::shell::window_controls::{press_from_keyboard, NativeControls};
 use crate::stores::AppStore;
 use crate::theme::motion::{EnterExt as _, ENTER_MENU};
 use crate::theme::{ThemePreference, YeziTheme, FONT_WEIGHT_MEDIUM};
@@ -13,9 +14,9 @@ use crate::views::content_gutter;
 use gpui::{
     actions, anchored, deferred, div, prelude::FluentBuilder as _, px, relative, Anchor, App,
     AppContext as _, AsyncApp, BorrowAppContext as _, Context, Entity, Focusable as _, Global,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement as _, Point, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
-    Window, WindowControlArea, WindowId,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement as _, Point, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+    WindowControlArea, WindowId,
 };
 use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
@@ -31,7 +32,10 @@ const SEARCH_BOX_WIDTH: f32 = 480.0;
 /// 搜索输入防抖延迟（毫秒）。
 pub const SEARCH_DEBOUNCE_MS: u64 = 250;
 
-actions!(yezi_titlebar, [FocusSearch, EscapeSearch]);
+actions!(
+    yezi_titlebar,
+    [FocusSearch, EscapeSearch, SearchFocusNext, SearchFocusPrev]
+);
 
 #[derive(Default)]
 struct TitlebarKeybindingsInitialized;
@@ -58,6 +62,8 @@ pub fn init_keybindings(cx: &mut App) {
     cx.bind_keys([
         focus_binding,
         KeyBinding::new("escape", EscapeSearch, Some("YeziSearchBox")),
+        KeyBinding::new("tab", SearchFocusNext, Some("YeziSearchBox")),
+        KeyBinding::new("shift-tab", SearchFocusPrev, Some("YeziSearchBox")),
     ]);
 
     cx.on_action(|_: &FocusSearch, cx| {
@@ -87,6 +93,8 @@ pub struct TitleBar {
     app_store: Entity<AppStore>,
     search_input: Entity<InputState>,
     focus_handle: gpui::FocusHandle,
+    /// 历史浮层的容器，自己不是停靠点，用来判断焦点是否还在浮层里。
+    history_focus: gpui::FocusHandle,
     is_dropdown_open: bool,
     search_history: Vec<String>,
     draft_query: String,
@@ -124,17 +132,22 @@ impl TitleBar {
                     this.handle_press_enter(cx);
                 }
                 InputEvent::Focus => {
-                    this.is_dropdown_open = true;
-                    this.load_search_history(cx);
-                    cx.notify();
+                    // 从浮层退回搜索框时浮层还开着，内容也是最新的
+                    if !this.is_dropdown_open {
+                        this.is_dropdown_open = true;
+                        this.load_search_history(cx);
+                        cx.notify();
+                    }
                 }
-                InputEvent::Blur => {
-                    let _ = window;
-                    this.is_dropdown_open = false;
-                    cx.notify();
-                }
+                InputEvent::Blur => this.close_history_if_left(window, cx),
             },
         );
+        let history_focus = cx.focus_handle();
+        let sub_history = cx.on_focus_out(&history_focus, window, |this, _, window, cx| {
+            if !this.input_focused(window, cx) {
+                this.close_history_if_left(window, cx);
+            }
+        });
 
         let sub_store = cx.observe_in(&app_store, window, |this, store, window, cx| {
             crate::frame_trace::count("observe.titlebar");
@@ -163,6 +176,7 @@ impl TitleBar {
             app_store,
             search_input,
             focus_handle: cx.focus_handle(),
+            history_focus,
             is_dropdown_open: false,
             search_history: Vec::new(),
             draft_query: initial_query.clone(),
@@ -171,7 +185,7 @@ impl TitleBar {
             debounce_task: None,
             sidebar: None,
             controls: NativeControls::default(),
-            _subscriptions: vec![sub_input, sub_store, sub_bounds],
+            _subscriptions: vec![sub_input, sub_history, sub_store, sub_bounds],
         };
         let win_id = window.window_handle().window_id();
         let weak_self = cx.weak_entity();
@@ -236,6 +250,57 @@ impl TitleBar {
         cx.notify();
     }
 
+    fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    }
+
+    fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input
+            .update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    fn is_history_visible(&self) -> bool {
+        self.is_dropdown_open
+            && !self.search_history.is_empty()
+            && self.draft_query.trim().is_empty()
+    }
+
+    /// 焦点进入浮层时不收起，离开搜索框和浮层后才收起。
+    fn close_history_if_left(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.is_dropdown_open && !self.history_focus.contains_focused(window, cx) {
+            self.is_dropdown_open = false;
+            cx.notify();
+        }
+    }
+
+    /// 浮层画在最上层，按绘制顺序排在整页控件之后；这里把它接到搜索框后面：
+    /// 搜索框 → 浮层里的按钮 → 搜索框右侧的下一个控件，反向同理。
+    fn move_search_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.history_focus.contains_focused(window, cx) {
+            if forward && self.is_history_visible() {
+                window.focus(&self.history_focus, cx);
+                window.focus_next(cx);
+            } else {
+                cx.propagate();
+            }
+            return;
+        }
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        if !self.history_focus.contains_focused(window, cx) {
+            self.focus_input(window, cx);
+            if forward {
+                window.focus_next(cx);
+            }
+        }
+    }
+
     fn load_search_history(&mut self, cx: &mut Context<Self>) {
         let Some(fut) = AppStore::search_history_future(cx) else {
             return;
@@ -262,16 +327,30 @@ impl TitleBar {
         .detach();
     }
 
-    fn remove_history_item(&mut self, item: &str, cx: &mut Context<Self>) {
+    fn remove_history_item(&mut self, item: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let was_last = self.search_history.last().is_some_and(|x| x == item);
         self.search_history.retain(|x| x != item);
+        // 用键盘删除时，焦点留在顶替上来的下一项；删的是最后一项就退到前一项，删空则回搜索框。
+        if self.history_focus.contains_focused(window, cx) {
+            if self.search_history.is_empty() {
+                self.focus_input(window, cx);
+            } else if was_last {
+                // 每项两个停靠点：先退到这一项自己，再退到前一项的删除按钮
+                window.focus_prev(cx);
+                window.focus_prev(cx);
+            }
+        }
         cx.notify();
         if let Some(fut) = AppStore::remove_search_query_future(item.to_string(), cx) {
             spawn_core(cx, fut, |_, _, _| {}).detach();
         }
     }
 
-    fn clear_history(&mut self, cx: &mut Context<Self>) {
+    fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_history.clear();
+        if self.history_focus.contains_focused(window, cx) {
+            self.focus_input(window, cx);
+        }
         cx.notify();
         if let Some(fut) = AppStore::clear_search_history_future(cx) {
             spawn_core(cx, fut, |_, _, _| {}).detach();
@@ -333,6 +412,9 @@ impl TitleBar {
     fn select_history_item(&mut self, item: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.debounce_task = None;
         self.is_dropdown_open = false;
+        if self.history_focus.contains_focused(window, cx) {
+            self.focus_input(window, cx);
+        }
         let query = item.to_string();
         self.draft_query = query.clone();
         self.search_input.update(cx, |state, cx| {
@@ -398,10 +480,7 @@ impl TitleBar {
         panel_bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Deferred> {
-        if !self.is_dropdown_open
-            || self.search_history.is_empty()
-            || !self.draft_query.trim().is_empty()
-        {
+        if !self.is_history_visible() {
             return None;
         }
         let locale = Locale::current(cx);
@@ -418,6 +497,7 @@ impl TitleBar {
                 let remove_title: SharedString = t(locale, "titlebar.delete_history_item").into();
                 h_flex()
                     .id(("search-history-chip", ix))
+                    .card_focus(palette.focus_ring, item.clone())
                     .min_w_0()
                     .max_w_full()
                     .items_center()
@@ -442,6 +522,7 @@ impl TitleBar {
                         div()
                             .id(("search-history-remove", ix))
                             .debug_selector(|| format!("search-history-remove-{ix}"))
+                            .card_focus(palette.focus_ring, remove_title.clone())
                             .size(px(16.0))
                             .flex_shrink_0()
                             .flex()
@@ -454,9 +535,9 @@ impl TitleBar {
                             .tooltip(move |window, cx| {
                                 Tooltip::new(remove_title.clone()).build(window, cx)
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.remove_history_item(&item_remove, cx);
+                                this.remove_history_item(&item_remove, window, cx);
                             }))
                             .child(Icon::new(YeziIcon::X).size(px(11.0))),
                     )
@@ -473,10 +554,10 @@ impl TitleBar {
             .gap(px(8.0))
             .floating_surface(theme)
             .occlude()
-            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                // Keep focus on the input without interrupting GPUI's click sequence.
-                window.prevent_default();
-            })
+            .track_focus(&self.history_focus)
+            // Clicks keep focus on the input. Capturing runs before the buttons inside,
+            // which would otherwise take it, and does not interrupt GPUI's click sequence.
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .child(
                 h_flex()
                     .items_center()
@@ -497,6 +578,8 @@ impl TitleBar {
                     .child(
                         div()
                             .id("search-history-clear-all")
+                            .debug_selector(|| "search-history-clear-all".into())
+                            .card_focus(palette.focus_ring, clear_tip.clone())
                             .h(theme.space(26.0))
                             .px(px(8.0))
                             .flex()
@@ -511,9 +594,9 @@ impl TitleBar {
                             .tooltip(move |window, cx| {
                                 Tooltip::new(clear_tip.clone()).build(window, cx)
                             })
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.clear_history(cx);
+                                this.clear_history(window, cx);
                             }))
                             .child(t(locale, "titlebar.clear_all").to_string()),
                     ),
@@ -556,11 +639,7 @@ impl Render for TitleBar {
 
         let history_bounds = Rc::new(Cell::new(None));
         let history_popover = self.render_history_popover(Rc::clone(&history_bounds), cx);
-        let search_focused = self
-            .search_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
+        let search_focused = self.input_focused(window, cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let is_dark = theme.is_dark();
@@ -632,8 +711,14 @@ impl Render for TitleBar {
                     .on_action(cx.listener(|this, _: &EscapeSearch, window, cx| {
                         this.escape_search(window, cx);
                     }))
+                    .on_action(cx.listener(|this, _: &SearchFocusNext, window, cx| {
+                        this.move_search_focus(true, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &SearchFocusPrev, window, cx| {
+                        this.move_search_focus(false, window, cx);
+                    }))
                     .on_mouse_down_out(cx.listener(
-                        move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        move |this, event: &gpui::MouseDownEvent, window, cx| {
                             // The deferred menu lies outside the input wrapper, but clicks
                             // inside it should not dismiss the menu before the click lands.
                             if this.is_dropdown_open
@@ -641,6 +726,9 @@ impl Render for TitleBar {
                                     .get()
                                     .is_some_and(|bounds| bounds.contains(&event.position))
                             {
+                                if this.history_focus.contains_focused(window, cx) {
+                                    window.focus(&this.focus_handle, cx);
+                                }
                                 this.is_dropdown_open = false;
                                 cx.notify();
                             }
@@ -657,17 +745,18 @@ impl Render for TitleBar {
                             .items_center()
                             .rounded(theme.radii.sm)
                             .bg(palette.bg_search_box)
-                            .when(search_focused, |d| {
-                                d.border_2().border_color(palette.brand_primary)
+                            .border_1()
+                            .border_color(if search_focused {
+                                palette.focus_ring
+                            } else {
+                                gpui::transparent_black()
                             })
                             .when(!search_focused, |d| {
-                                d.border_1()
-                                    .border_color(gpui::transparent_black())
-                                    .hover(|s| s.bg(palette.bg_fill_control_hover))
+                                d.hover(|s| s.bg(palette.bg_fill_control_hover))
                             })
                             .child(Icon::new(YeziIcon::Search).size(px(14.0)).text_color(
                                 if search_focused {
-                                    palette.brand_primary
+                                    palette.text_primary
                                 } else {
                                     palette.text_tertiary
                                 },
@@ -729,6 +818,7 @@ impl Render for TitleBar {
                     .child(
                         div()
                             .id("titlebar-lang-toggle")
+                            .card_focus(palette.focus_ring, lang_tip.clone())
                             .debug_selector(|| "titlebar-lang-toggle".into())
                             .w(theme.space(40.0))
                             .h(theme.space(28.0))
@@ -752,6 +842,8 @@ impl Render for TitleBar {
                     .child(
                         div()
                             .id("titlebar-theme-toggle")
+                            .debug_selector(|| "titlebar-theme-toggle".into())
+                            .card_focus(palette.focus_ring, theme_tip.clone())
                             .size(theme.space(28.0))
                             .flex()
                             .items_center()
@@ -805,6 +897,7 @@ impl Render for TitleBar {
                                 .child(
                                     div()
                                         .id("win-btn-minimize")
+                                        .card_focus(palette.focus_ring, min_tip.clone())
                                         .w(theme.space(32.0))
                                         .h(theme.space(28.0))
                                         .flex()
@@ -821,6 +914,9 @@ impl Render for TitleBar {
                                         })
                                         .when(is_windows, |d| {
                                             d.child(self.controls.area(WindowControlArea::Min))
+                                                .on_click(press_from_keyboard(
+                                                    WindowControlArea::Min,
+                                                ))
                                         })
                                         .when(!is_windows, |d| {
                                             d.on_click(|_, window, _| window.minimize_window())
@@ -830,6 +926,7 @@ impl Render for TitleBar {
                                 .child(
                                     div()
                                         .id("win-btn-maximize")
+                                        .card_focus(palette.focus_ring, max_tip.clone())
                                         .w(theme.space(32.0))
                                         .h(theme.space(28.0))
                                         .flex()
@@ -846,6 +943,9 @@ impl Render for TitleBar {
                                         })
                                         .when(is_windows, |d| {
                                             d.child(self.controls.area(WindowControlArea::Max))
+                                                .on_click(press_from_keyboard(
+                                                    WindowControlArea::Max,
+                                                ))
                                         })
                                         .when(!is_windows, |d| {
                                             d.on_click(|_, window, _| window.zoom_window())
@@ -855,6 +955,7 @@ impl Render for TitleBar {
                                 .child(
                                     div()
                                         .id("win-btn-close")
+                                        .card_focus(palette.focus_ring, close_tip.clone())
                                         .w(theme.space(32.0))
                                         .h(theme.space(28.0))
                                         .flex()
@@ -872,6 +973,9 @@ impl Render for TitleBar {
                                         })
                                         .when(is_windows, |d| {
                                             d.child(self.controls.area(WindowControlArea::Close))
+                                                .on_click(press_from_keyboard(
+                                                    WindowControlArea::Close,
+                                                ))
                                         })
                                         .when(!is_windows, |d| {
                                             d.on_click(|_, window, cx| {
@@ -1164,10 +1268,10 @@ mod tests {
                     && remove.right() <= px(width),
                 "at width {width}, remove control {remove:?} is outside panel {panel:?}",
             );
-            vcx.simulate_mouse_down(remove.center(), MouseButton::Left, Modifiers::none());
+            vcx.simulate_mouse_down(remove.center(), gpui::MouseButton::Left, Modifiers::none());
             vcx.simulate_mouse_up(
                 gpui::point(panel.left(), panel.top()),
-                MouseButton::Left,
+                gpui::MouseButton::Left,
                 Modifiers::none(),
             );
             assert_eq!(
@@ -1182,9 +1286,127 @@ mod tests {
                     "delete must not select the long query"
                 );
             });
+            assert!(
+                vcx.update(|window, cx| titlebar.read(cx).input_focused(window, cx)),
+                "a click inside the popover must leave focus on the input"
+            );
             vcx.simulate_click(gpui::point(px(width / 2.), px(650.)), Modifiers::none());
             assert!(!titlebar.read_with(&vcx, |bar, _| bar.is_dropdown_open()));
         }
+    }
+
+    #[gpui::test]
+    fn tab_walks_from_the_search_box_through_its_history(cx: &mut TestAppContext) {
+        use crate::components::app_card::press_card_key;
+        let (titlebar, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                let titlebar = cx.new(|cx| TitleBar::new(store, window, cx));
+                (titlebar.clone(), Root::new(titlebar, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        // 窗口在前台时才有焦点进出的通知
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        let open = |vcx: &mut VisualTestContext, items: &[&str]| {
+            let items: Vec<String> = items.iter().map(|item| item.to_string()).collect();
+            vcx.update(|window, cx| {
+                titlebar.update(cx, |bar, cx| {
+                    bar.escape_search(window, cx);
+                    bar.set_search_history_for_test(items, cx);
+                });
+                window.draw(cx).clear(cx);
+                titlebar.update(cx, |bar, cx| bar.focus_search(window, cx));
+                window.draw(cx).clear(cx);
+            });
+        };
+        let tab = |vcx: &mut VisualTestContext, times: usize| {
+            for _ in 0..times {
+                press_card_key(vcx, "tab");
+            }
+        };
+        // （浮层开着，焦点在搜索框，焦点在浮层里）
+        let state = |vcx: &mut VisualTestContext| {
+            vcx.update(|window, cx| {
+                let bar = titlebar.read(cx);
+                (
+                    bar.is_history_visible(),
+                    bar.input_focused(window, cx),
+                    bar.history_focus.contains_focused(window, cx),
+                )
+            })
+        };
+        let history =
+            |vcx: &VisualTestContext| titlebar.read_with(vcx, |bar, _| bar.search_history.clone());
+
+        // 没有历史时，搜索框的下一个就是右侧控件
+        open(&mut vcx, &[]);
+        tab(&mut vcx, 1);
+        let after_search = vcx.update(|window, cx| window.focused(cx)).unwrap();
+
+        // 清空、第一项、删除第一项、第二项、删除第二项，再往后离开并收起
+        open(&mut vcx, &["a", "b"]);
+        for step in 1..=5 {
+            tab(&mut vcx, 1);
+            assert_eq!(state(&mut vcx), (true, false, true), "step {step}");
+        }
+        tab(&mut vcx, 1);
+        assert_eq!(state(&mut vcx), (false, false, false));
+        assert_eq!(
+            vcx.update(|window, cx| window.focused(cx)),
+            Some(after_search)
+        );
+
+        // 反向走回搜索框，浮层保持打开
+        open(&mut vcx, &["a", "b"]);
+        tab(&mut vcx, 2);
+        press_card_key(&mut vcx, "shift-tab");
+        assert_eq!(state(&mut vcx), (true, false, true));
+        press_card_key(&mut vcx, "shift-tab");
+        assert_eq!(state(&mut vcx), (true, true, false));
+
+        // 连续删除：焦点依次落到下一项，删空后回到搜索框
+        open(&mut vcx, &["a", "b"]);
+        tab(&mut vcx, 3);
+        press_card_key(&mut vcx, "enter");
+        assert_eq!(history(&vcx), ["b"]);
+        assert_eq!(state(&mut vcx), (true, false, true));
+        press_card_key(&mut vcx, "enter");
+        assert!(history(&vcx).is_empty());
+        assert_eq!(state(&mut vcx), (false, true, false));
+
+        // 删除最后一项后退到前一项的删除按钮
+        open(&mut vcx, &["a", "b"]);
+        tab(&mut vcx, 5);
+        press_card_key(&mut vcx, "space");
+        assert_eq!(history(&vcx), ["a"]);
+        press_card_key(&mut vcx, "space");
+        assert!(history(&vcx).is_empty());
+
+        // 清空
+        open(&mut vcx, &["a", "b"]);
+        tab(&mut vcx, 1);
+        press_card_key(&mut vcx, "enter");
+        assert!(history(&vcx).is_empty());
+        assert_eq!(state(&mut vcx), (false, true, false));
+
+        // Esc 从浮层里也能收起
+        open(&mut vcx, &["a", "b"]);
+        tab(&mut vcx, 2);
+        press_card_key(&mut vcx, "escape");
+        assert_eq!(state(&mut vcx), (false, false, false));
+
+        // 选中一条
+        open(&mut vcx, &["a", "b"]);
+        tab(&mut vcx, 4);
+        press_card_key(&mut vcx, "enter");
+        assert_eq!(state(&mut vcx), (false, true, false));
+        titlebar.read_with(&vcx, |bar, cx| {
+            assert_eq!(bar.search_input.read(cx).value().as_ref(), "b");
+        });
     }
 
     #[gpui::test]
@@ -1278,37 +1500,45 @@ mod tests {
                 .any(|q| q == "localsend")
         });
 
-        titlebar.update(&mut vcx, |tb, cx| {
-            tb.remove_history_item("localsend", cx);
+        titlebar.update_in(&mut vcx, |tb, window, cx| {
+            tb.remove_history_item("localsend", window, cx);
         });
         cx.run_until_parked();
         titlebar.read_with(&vcx, |tb, _| {
             assert!(!tb.search_history().iter().any(|q| q == "localsend"));
         });
 
-        titlebar.update(&mut vcx, |tb, cx| {
+        titlebar.update_in(&mut vcx, |tb, window, cx| {
             tb.set_search_history_for_test(vec!["alpha".into(), "beta".into()], cx);
-            tb.clear_history(cx);
+            tb.clear_history(window, cx);
         });
         cx.run_until_parked();
         titlebar.read_with(&vcx, |tb, _| {
             assert!(tb.search_history().is_empty());
         });
 
-        // 3. Language & Theme toggles update Locale, YeziTheme, and AppStore.
-        titlebar.update(&mut vcx, |tb, cx| {
-            tb.toggle_language(cx);
+        // 3. 从搜索框按 Tab 依次走到语言、主题和窗口按钮，回车即切换并写入设置。
+        use crate::components::app_card::press_card_key;
+        vcx.update(|window, cx| {
+            titlebar.update(cx, |tb, cx| {
+                tb.search_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+            });
+            window.draw(cx).clear(cx);
         });
+        press_card_key(&mut vcx, "tab");
+        press_card_key(&mut vcx, "enter");
         cx.read(|cx| {
             assert_eq!(Locale::current(cx), Locale::EnUs);
             assert_eq!(store.read(cx).library.settings.language, Locale::EnUs);
         });
 
-        vcx.update(|window, cx| {
-            titlebar.update(cx, |tb, cx| {
-                tb.toggle_theme(window, cx);
-            });
+        let was_dark = vcx.update(|_, cx| YeziTheme::global(cx).is_dark());
+        press_card_key(&mut vcx, "tab");
+        press_card_key(&mut vcx, "enter");
+        vcx.update(|_, cx| {
             let expected_dark = YeziTheme::global(cx).is_dark();
+            assert_ne!(expected_dark, was_dark);
             assert_eq!(
                 store.read(cx).library.settings.theme,
                 if expected_dark {
@@ -1318,5 +1548,19 @@ mod tests {
                 }
             );
         });
+        if !cfg!(target_os = "macos") {
+            let mut stops = Vec::new();
+            for _ in 0..3 {
+                press_card_key(&mut vcx, "tab");
+                let focused = vcx.update(|window, cx| window.focused(cx)).unwrap();
+                assert!(!stops.contains(&focused));
+                stops.push(focused);
+            }
+            press_card_key(&mut vcx, "tab");
+            assert!(vcx.update(|window, cx| {
+                let input = titlebar.read(cx).search_input().read(cx).focus_handle(cx);
+                input.is_focused(window)
+            }));
+        }
     }
 }

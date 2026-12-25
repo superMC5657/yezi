@@ -1,6 +1,8 @@
 //! `FeaturedView` 的渲染层。
 
 use super::*;
+use crate::components::app_card::CardFocus as _;
+use crate::components::RevealOnFocus as _;
 use gpui::{relative, StatefulInteractiveElement as _};
 
 impl Render for FeaturedView {
@@ -323,6 +325,8 @@ impl Render for FeaturedView {
                 let action_btn = action_opt.map(|(label, cat_opt)| {
                     h_flex()
                         .id(SharedString::from(format!("shelf-action-{s_idx}")))
+                        .debug_selector(|| format!("shelf-action-{s_idx}"))
+                        .card_focus(palette.focus_ring, label.clone())
                         .h(theme.space(26.0))
                         .px(px(8.0))
                         .gap(px(4.0))
@@ -344,6 +348,7 @@ impl Render for FeaturedView {
                         })
                         .child(label)
                         .child(Icon::new(YeziIcon::ArrowRight).size(px(12.0)))
+                        .reveal_on_focus()
                 });
 
                 Some(

@@ -1,9 +1,10 @@
 //! 已安装应用行：平时只有图标、名称、版本与动作，安装方式、日期和路径在悬停时出现。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
     status_icon, ActionButton, AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem,
-    APP_ROW_GAP_PX,
+    FocusRoom as _, APP_ROW_GAP_PX,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, CatalogStore, OpenModal};
@@ -16,8 +17,8 @@ use crate::views::installed::manage_model::{
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, Anchor, AnyElement, App, ClipboardItem, Entity,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    InteractiveElement, IntoElement, MouseButton, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
@@ -84,6 +85,17 @@ pub fn render_version(
         })
         .child(text)
         .into_any_element()
+}
+
+/// 行内次要信息平时透明，悬停整行才显示，占位始终保留，出现与消失都不推动布局。
+/// `shown` 为真时一直可见：刚复制过路径，要让结果看得到。
+/// 逐项设置而不是设在整段上，键盘走到复制路径时它才能单独显示。
+fn on_row_hover<E: InteractiveElement + Styled>(item: E, group: &SharedString, shown: bool) -> E {
+    if shown {
+        return item;
+    }
+    item.opacity(0.0)
+        .group_hover(group.clone(), |s| s.opacity(1.0))
 }
 
 fn format_installed_date(epoch_secs: i64) -> String {
@@ -159,6 +171,8 @@ pub fn render_installed_row(
         };
         div()
             .id(SharedString::from(format!("ver-edit-{}", app.app_id)))
+            .text_focus(palette.focus_ring, tip.clone())
+            .rounded(theme.radii.xs)
             .debug_selector(|| format!("ver-edit-{}", app.app_id))
             .flex_shrink_0()
             .cursor_pointer()
@@ -221,6 +235,9 @@ pub fn render_installed_row(
     let path_chip = (!app.install_path.trim().is_empty()).then(|| {
         h_flex()
             .id(SharedString::from(format!("path-copy-{}", app.app_id)))
+            .text_focus(palette.focus_ring, t(locale, "installed.copy_path_tooltip"))
+            .rounded(theme.radii.xs)
+            .map(|chip| on_row_hover(chip, &row_group, props.is_copied))
             .min_w_0()
             .items_center()
             .gap(px(4.0))
@@ -273,30 +290,26 @@ pub fn render_installed_row(
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .child(t(locale, "installed.self_managed").to_string())
     });
-    // 占位始终存在，出现与消失都不推动布局；刚复制过路径时保持可见，好让结果看得到。
     let extra = h_flex()
         .debug_selector(|| format!("installed-extra-{}", app.app_id))
         .min_w_0()
         .items_center()
         .gap(px(12.0))
         .overflow_hidden()
+        .focus_room()
         .text_size(theme.typography.xs)
         .text_color(palette.text_tertiary)
-        .when(!props.is_copied, |line| {
-            line.opacity(0.0)
-                .group_hover(row_group.clone(), |s| s.opacity(1.0))
-        })
         .when(!props.compact_meta, |line| {
             line.when(!method_label.is_empty() && self_managed.is_none(), |line| {
                 line.child(
-                    div()
+                    on_row_hover(div(), &row_group, props.is_copied)
                         .debug_selector(|| format!("installed-method-{}", app.app_id))
                         .flex_shrink_0()
                         .child(method_label.to_string()),
                 )
             })
             .child(
-                div()
+                on_row_hover(div(), &row_group, props.is_copied)
                     .debug_selector(|| format!("installed-date-{}", app.app_id))
                     .flex_shrink_0()
                     .font_features(crate::components::count_badge::tabular_nums())
@@ -313,6 +326,7 @@ pub fn render_installed_row(
             h_flex()
                 .id(hit_id)
                 .debug_selector(|| format!("installed-{}", app.app_id))
+                .card_focus(palette.focus_ring, display_name.clone())
                 .group(row_group.clone())
                 .w_full()
                 .items_center()
@@ -368,6 +382,7 @@ pub fn render_installed_row(
                                         .gap(px(12.0))
                                         .min_h(theme.control(18.0))
                                         .overflow_hidden()
+                                        .focus_room()
                                         .child(version)
                                         .children(self_managed)
                                         .child(extra),
@@ -495,6 +510,7 @@ fn render_pending_confirm_actions(
 
     let confirm_btn = h_flex()
         .id(SharedString::from(format!("confirm-act-{}", app.app_id)))
+        .card_focus(palette.focus_ring, confirm_label)
         .h(theme.space(28.0))
         .px(px(10.0))
         .items_center()

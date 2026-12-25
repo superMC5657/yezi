@@ -4,7 +4,7 @@ use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::{
     card_description, layout, skeleton_box, status_icon, AppIcon, AppIconFrame, AppIconFrameSize,
-    InstallActionKind, StarTag, VerifiedBadge, VerifiedBadgeSize,
+    InstallActionKind, RevealOnFocus as _, StarTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
@@ -205,6 +205,7 @@ impl RenderOnce for HeroBanner {
                 h_flex()
                     .id(SharedString::from(install_action_id.clone()))
                     .debug_selector(|| "featured-hero-install".into())
+                    .card_focus(palette.focus_ring, t(locale, "app.install"))
                     .h(theme.space(30.0))
                     .px(px(12.0))
                     .gap(px(6.0))
@@ -233,6 +234,7 @@ impl RenderOnce for HeroBanner {
                 let can_launch = install_status.can_launch;
                 h_flex()
                     .id(SharedString::from(install_action_id.clone()))
+                    .card_focus(palette.focus_ring, t(locale, "featured.ready_open"))
                     .h(theme.space(30.0))
                     .px(px(12.0))
                     .gap(px(6.0))
@@ -277,7 +279,7 @@ impl RenderOnce for HeroBanner {
                 h_flex()
                     .id(SharedString::from(install_action_id.clone()))
                     .card_focus(
-                        palette.brand_primary,
+                        palette.focus_ring,
                         install_status
                             .task_label(locale)
                             .unwrap_or_else(|| t(locale, "app.view_details").to_string()),
@@ -460,7 +462,7 @@ impl RenderOnce for HeroBanner {
 
         let root = v_flex()
             .id(self.id)
-            .card_focus(palette.brand_primary, self.app.core.name.clone())
+            .card_focus(palette.focus_ring, self.app.core.name.clone())
             .debug_selector(|| format!("featured-hero-{}", self.app.core.id))
             .w_full()
             .rounded(theme.radii.xl)
@@ -587,7 +589,7 @@ impl RenderOnce for HeroBanner {
             });
         }
 
-        root
+        root.reveal_on_focus()
     }
 }
 

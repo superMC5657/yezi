@@ -134,7 +134,8 @@ fn theme_preference_switching_and_system_appearance_sync_gpui_component(cx: &mut
         assert_eq!(theme.colors.info, yezi.palette.brand_primary);
         assert_eq!(theme.colors.list_active, yezi.palette.bg_nav_active);
         assert_eq!(theme.colors.drag_border, yezi.palette.border_highlight);
-        assert_eq!(theme.colors.ring, yezi.palette.brand_primary);
+        assert_eq!(theme.colors.ring, yezi.palette.focus_ring);
+        assert!(!theme.focus_ring);
         assert_eq!(theme.colors.cyan, yezi.palette.text_secondary);
         assert_eq!(theme.radius, px(6.0));
         assert_eq!(theme.radius_lg, px(8.0));

@@ -17,7 +17,7 @@ const KEY_STEP: f32 = 10.0;
 
 pub(super) fn resize_handle(sidebar: &Entity<Sidebar>, cx: &App) -> impl IntoElement {
     let theme = YeziTheme::global(cx);
-    let (line, focus) = (theme.palette.text_tertiary, theme.palette.brand_primary);
+    let (line, focus) = (theme.palette.text_tertiary, theme.palette.focus_ring);
     let layout = &get_project_config().layout;
     let state = sidebar.read(cx);
     let (press, lift, key) = (sidebar.clone(), sidebar.clone(), sidebar.clone());

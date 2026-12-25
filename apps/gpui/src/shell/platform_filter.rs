@@ -237,7 +237,7 @@ fn panel_row(
     theme: &YeziTheme,
 ) -> Stateful<Div> {
     let palette = &theme.palette;
-    let (hover, focus) = (palette.bg_fill_control_hover, palette.brand_primary);
+    let (hover, focus) = (palette.bg_fill_control_hover, palette.focus_ring);
     flyout_row(theme)
         .id(SharedString::from(format!("sidebar-plat-{key}")))
         .tab_index(0)

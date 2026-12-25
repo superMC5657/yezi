@@ -2,6 +2,7 @@
 
 use super::{PendingView, RowAction};
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
     ActionButton, AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem, APP_ROW_GAP_PX,
 };
@@ -67,6 +68,7 @@ impl PendingView {
                 h_flex()
                     .id(SharedString::from(format!("pending-row-{id}")))
                     .debug_selector(move || selector)
+                    .card_focus(palette.focus_ring, name.clone())
                     .group(row_group.clone())
                     .w_full()
                     .justify_between()

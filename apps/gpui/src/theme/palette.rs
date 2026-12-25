@@ -128,6 +128,8 @@ pub struct YeziPalette {
     pub border_default: Hsla,
     pub border_highlight: Hsla,
     pub border_nav_active: Hsla,
+    /// 键盘焦点：中性灰，与各层表面的对比度都不低于 3:1；品牌色只表示选中与开启
+    pub focus_ring: Hsla,
 
     // 排版与导航文字层
     pub text_primary: Hsla,
@@ -226,6 +228,7 @@ impl YeziPalette {
             border_default: rgba_bytes(0, 0, 0, 0.10),
             border_highlight: rgba_bytes(0, 0, 0, 0.18),
             border_nav_active: rgba_bytes(0, 0, 0, 0.08),
+            focus_ring: hex(0x767676),
 
             text_primary,
             text_secondary,
@@ -306,6 +309,7 @@ impl YeziPalette {
             border_default: rgba_bytes(255, 255, 255, 0.10),
             border_highlight: rgba_bytes(255, 255, 255, 0.16),
             border_nav_active: rgba_bytes(255, 255, 255, 0.10),
+            focus_ring: hex(0x8C8C8C),
 
             text_primary,
             text_secondary,
@@ -412,7 +416,7 @@ impl YeziPalette {
 
         c.group_box = self.bg_card;
         c.group_box_foreground = self.text_primary;
-        c.caret = self.brand_primary;
+        c.caret = self.text_primary;
 
         c.chart_1 = self.brand_primary;
         c.chart_2 = self.text_primary;
@@ -464,7 +468,7 @@ impl YeziPalette {
         c.primary_hover = self.btn_primary_hover;
 
         c.progress_bar = self.brand_primary;
-        c.ring = self.brand_primary;
+        c.ring = self.focus_ring;
         c.scrollbar = transparent_black();
         c.scrollbar_thumb = self.border_default;
         c.scrollbar_thumb_hover = self.text_tertiary;

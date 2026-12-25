@@ -77,7 +77,6 @@ const buttonsCss = fs.readFileSync(path.resolve(here, './components-buttons.css'
 const segmentedCss = fs.readFileSync(path.resolve(here, './components-segmented.css'), 'utf8');
 const settingsCss = fs.readFileSync(path.resolve(here, './components-settings.css'), 'utf8');
 const modalCss = fs.readFileSync(path.resolve(here, './components-modal.css'), 'utf8');
-const titlebarCss = fs.readFileSync(path.resolve(here, './layout-titlebar.css'), 'utf8');
 
 afterEach(() => {
   cleanup();
@@ -144,11 +143,6 @@ describe('CSS button scale & inverted optical parity', () => {
     expect(segmentedCss).toMatch(/\.segmented-group\.segmented-compact\s+\.segmented-item\s*\{[^}]*height:\s*26px;/s);
   });
 
-  it('preserves focus-visible outlines on titlebar win-btn and modal header buttons', () => {
-    expect(titlebarCss).toContain('.win-btn:focus-visible');
-    expect(modalCss).toContain('.modal-header-btn:focus-visible');
-  });
-
   it('defines monochrome .modal-meta-link states in components-modal.css', () => {
     const rule = (selector: string): string => {
       const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -160,7 +154,6 @@ describe('CSS button scale & inverted optical parity', () => {
     const hover = rule('.modal-meta-link:hover');
     expect(hover).toContain('var(--text-primary)');
     expect(hover).toContain('var(--bg-acrylic-hover)');
-    expect(rule('.modal-meta-link:focus-visible')).toContain('var(--border-highlight)');
     const metaBlocks = modalCss.match(/\.modal-meta-link[^{]*\{[^}]*\}/g) ?? [];
     expect(metaBlocks.length).toBeGreaterThanOrEqual(4);
     for (const block of metaBlocks) expect(block).not.toContain('--brand-primary');

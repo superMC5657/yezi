@@ -20,7 +20,7 @@
 }
 
 .settings-header-search:focus-within {
-  border-color: var(--brand-primary);
+  border-color: var(--focus-ring);
 }
 
 .settings-header-search input {
@@ -160,12 +160,12 @@
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
   color: var(--text-primary);
-  caret-color: var(--brand-primary);
+  caret-color: var(--text-primary);
   padding: 0 8px;
   font-size: var(--font-sm);
   font-family: inherit;
   outline: none;
-  transition: border-color 0.1s var(--ease-smooth), box-shadow 0.1s var(--ease-smooth);
+  transition: border-color 0.1s var(--ease-smooth);
 }
 
 .settings-input:hover {
@@ -173,8 +173,7 @@
 }
 
 .settings-input:focus {
-  border-color: var(--brand-primary);
-  box-shadow: var(--shadow-focus);
+  border-color: var(--focus-ring);
 }
 
 .settings-input::placeholder {
@@ -392,7 +391,6 @@
 .settings-field .settings-input:focus {
   background: transparent;
   border-color: transparent;
-  box-shadow: none;
   text-overflow: ellipsis;
 }
 

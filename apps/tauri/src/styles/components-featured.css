@@ -117,11 +117,6 @@
   background: var(--bg-card-hover);
 }
 
-.featured-shelf-card:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 2px;
-}
-
 .featured-shelf-card-top {
   display: flex;
   align-items: center;
@@ -244,11 +239,6 @@
   cursor: not-allowed;
 }
 
-.interest-chip:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
-}
-
 .interest-chip.active {
   color: var(--color-nav-active);
   background: var(--brand-subtle);
@@ -286,11 +276,6 @@
   display: none;
 }
 
-.featured-recent-strip:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 2px;
-}
-
 /* 各项等分可用宽度（上限 104px），窄窗口或高缩放下收缩以容纳整行；低于下限才横向滚动 */
 .featured-recent-item {
   flex: 1 1 0;
@@ -316,8 +301,7 @@
 }
 
 .featured-recent-button:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: -2px;
+  outline-offset: -1px;
 }
 
 .featured-recent-name {

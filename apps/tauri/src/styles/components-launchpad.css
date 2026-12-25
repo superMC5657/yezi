@@ -305,17 +305,6 @@
   opacity: 0.7;
 }
 
-.launchpad-vote-box:focus-visible,
-.launchpad-comment-vote:focus-visible,
-.launchpad-comment-reply-btn:focus-visible,
-.launchpad-avatar-btn:focus-visible,
-.launchpad-comment-author:focus-visible,
-.launchpad-tool-btn:focus-visible,
-.launchpad-composer-tabs button:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
-}
-
 .launchpad-dm-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -657,14 +646,6 @@ button.launchpad-comment-author:hover {
   border-color: var(--border-nav-active);
 }
 
-.launchpad-reaction-trigger:focus-visible,
-.launchpad-reaction-pill:focus-visible,
-.launchpad-reaction-opt:focus-visible,
-.launchpad-comment-reply-btn:focus-visible {
-  outline: 2px solid var(--border-nav-active);
-  outline-offset: 1px;
-}
-
 .launchpad-load-more {
   display: flex;
   margin: 12px auto 0;
@@ -713,12 +694,11 @@ button.launchpad-comment-author:hover {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   background: var(--bg-input);
-  transition: border-color 0.12s var(--ease-smooth), box-shadow 0.12s var(--ease-smooth);
+  transition: border-color 0.12s var(--ease-smooth);
 }
 
 .launchpad-composer-box:focus-within {
-  border-color: var(--brand-primary);
-  box-shadow: 0 0 0 1px var(--brand-primary);
+  border-color: var(--focus-ring);
 }
 
 .launchpad-composer-toolbar {
@@ -876,7 +856,7 @@ button.launchpad-comment-author:hover {
 
 .launchpad-image-form input:focus {
   outline: none;
-  border-color: var(--brand-primary);
+  border-color: var(--focus-ring);
 }
 
 .launchpad-image-hint {

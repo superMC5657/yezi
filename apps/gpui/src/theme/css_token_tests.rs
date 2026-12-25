@@ -180,6 +180,7 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         ("--border-color", p.border_default),
         ("--border-highlight", p.border_highlight),
         ("--border-nav-active", p.border_nav_active),
+        ("--focus-ring", p.focus_ring),
         ("--text-primary", p.text_primary),
         ("--text-secondary", p.text_secondary),
         ("--text-tertiary", p.text_tertiary),
@@ -240,11 +241,7 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
                 .ok_or("missing focus ring color")?,
         )?
     };
-    assert_color(
-        &format!("{name}.--shadow-focus"),
-        p.brand_primary,
-        focus_color,
-    )?;
+    assert_color(&format!("{name}.--shadow-focus"), p.focus_ring, focus_color)?;
 
     for (token, tint) in [
         ("--shadow-modal", p.shadow_modal),

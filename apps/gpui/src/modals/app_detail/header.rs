@@ -2,6 +2,7 @@
 //! 收藏/关注/Star/移入/分享徽章与强刷控制，以及星数/协议/分类/平台/体积/主页/缓存标签行。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
     format_stars, is_app_cataloged, is_plain_link_click, localized_category_label,
     resolve_move_in_state, resolve_verified_badge_variant, selectable_text, selectable_text_line,
@@ -378,6 +379,7 @@ pub fn render_detail_header(
                                 .child(
                                     modal_icon_button(
                                         "detail-action-refresh",
+                                        refresh_tip,
                                         if is_refreshing {
                                             YeziIcon::LoaderCircle
                                         } else {
@@ -391,9 +393,6 @@ pub fn render_detail_header(
                                         is_refreshing,
                                         theme,
                                     )
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(refresh_tip.clone()).build(window, cx)
-                                    })
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             if !is_refreshing {
@@ -405,6 +404,7 @@ pub fn render_detail_header(
                                 .child(
                                     modal_icon_button(
                                         "detail-action-watch",
+                                        watch_tip,
                                         if is_watched {
                                             YeziIcon::WatchEyeActive
                                         } else {
@@ -418,9 +418,6 @@ pub fn render_detail_header(
                                         false,
                                         theme,
                                     )
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(watch_tip.clone()).build(window, cx)
-                                    })
                                     .on_click(
                                         move |_, _, cx| {
                                             store_watch.update(cx, |s, cx| {
@@ -432,6 +429,7 @@ pub fn render_detail_header(
                                 .child(
                                     modal_icon_button(
                                         "detail-action-favorite",
+                                        fav_tip,
                                         if is_favorite {
                                             YeziIcon::BookmarkFill
                                         } else {
@@ -445,9 +443,6 @@ pub fn render_detail_header(
                                         false,
                                         theme,
                                     )
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(fav_tip.clone()).build(window, cx)
-                                    })
                                     .on_click(
                                         move |_, _, cx| {
                                             store_fav.update(cx, |s, cx| {
@@ -459,6 +454,7 @@ pub fn render_detail_header(
                                 .child(
                                     modal_icon_button(
                                         "detail-action-github-star",
+                                        star_tip,
                                         if is_starring {
                                             YeziIcon::LoaderCircle
                                         } else if is_starred {
@@ -476,9 +472,6 @@ pub fn render_detail_header(
                                     )
                                     .debug_selector(|| {
                                         format!("detail-star-{is_starring}-{is_starred}-{}", stars)
-                                    })
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(star_tip.clone()).build(window, cx)
                                     })
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
@@ -517,6 +510,7 @@ pub fn render_detail_header(
                                     row.child(
                                         modal_icon_button(
                                             "detail-action-move-in",
+                                            move_tip,
                                             if is_moving_in {
                                                 YeziIcon::LoaderCircle
                                             } else {
@@ -531,9 +525,6 @@ pub fn render_detail_header(
                                             theme,
                                         )
                                         .when(is_moved_in, |btn| btn.cursor_default())
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(move_tip.clone()).build(window, cx)
-                                        })
                                         .on_click(
                                             move |_, _, cx| {
                                                 if is_moved_in || is_moving_in {
@@ -552,23 +543,13 @@ pub fn render_detail_header(
                                 .child(
                                     modal_icon_button(
                                         "detail-action-share-badge",
+                                        t(locale, "share_badge.entry_button"),
                                         YeziIcon::Share2,
                                         palette.text_secondary,
                                         false,
                                         theme,
                                     )
                                     .debug_selector(|| "detail-action-share-badge".into())
-                                    .role(gpui::Role::Button)
-                                    .aria_label(t(locale, "share_badge.entry_button"))
-                                    .tab_index(0)
-                                    .focus_visible(|s| s.border_color(palette.brand_primary))
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(SharedString::from(t(
-                                            locale,
-                                            "share_badge.entry_button",
-                                        )))
-                                        .build(window, cx)
-                                    })
                                     .on_click(
                                         move |_, _, cx| {
                                             store_share.update(cx, |s, cx| {
@@ -585,19 +566,13 @@ pub fn render_detail_header(
                                 .child(
                                     modal_icon_button(
                                         "detail-action-close",
+                                        t(locale, "detail.close_aria"),
                                         YeziIcon::X,
                                         palette.text_secondary,
                                         false,
                                         theme,
                                     )
                                     .debug_selector(|| "detail-action-close".into())
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(SharedString::from(t(
-                                            locale,
-                                            "detail.close_aria",
-                                        )))
-                                        .build(window, cx)
-                                    })
                                     .on_click(
                                         move |_, _, cx| {
                                             store_close.update(cx, |s, cx| {
@@ -662,8 +637,7 @@ pub fn render_detail_header(
                                     .role(gpui::Role::Button)
                                     .aria_label(owner_tip.clone())
                                     .track_focus(&owner_focus)
-                                    .tab_index(0)
-                                    .focus_visible(|s| s.border_color(palette.brand_primary))
+                                    .focus_visible(|s| s.border_color(palette.focus_ring))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(owner_tip.clone()).build(window, cx)
                                     })
@@ -718,6 +692,7 @@ pub fn render_detail_header(
                             row.child(
                                 h_flex()
                                     .id("detail-repo-link")
+                                    .card_focus(palette.focus_ring, repo_tip.clone())
                                     .debug_selector(|| "detail-repo-link".into())
                                     .items_center()
                                     .gap(px(4.0))
@@ -775,6 +750,7 @@ pub fn render_detail_header(
                                 .child(
                                     h_flex()
                                         .id("detail-issue-link")
+                                        .card_focus(palette.focus_ring, tip.clone())
                                         .items_center()
                                         .gap(px(4.0))
                                         .px(px(4.0))
@@ -811,6 +787,8 @@ pub fn render_detail_header(
                             row.child(
                                 div()
                                     .id("detail-icon-level-badge")
+                                    .card_focus(palette.focus_ring, tip.clone())
+                                    .tab_stop(!is_cycling_icon)
                                     .size(px(20.0))
                                     .rounded_full()
                                     .bg(palette.bg_hover)
@@ -1001,6 +979,7 @@ pub fn render_detail_header(
                             row.child(
                                 modal_tag()
                                     .id("detail-homepage-tag")
+                                    .card_focus(palette.focus_ring, disp.clone())
                                     .debug_selector(|| "detail-homepage-tag".into())
                                     .cursor_pointer()
                                     .hover(|s| {

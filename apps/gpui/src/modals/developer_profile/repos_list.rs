@@ -5,8 +5,8 @@ use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::{
     format_stars, resolve_verified_badge_variant, AppIconFrame, AppIconFrameSize, CountBadge,
-    InstallActionButton, InstallStatus, SegmentedControl, SegmentedOption, SegmentedSize,
-    SegmentedVariant, StatusTag, VerifiedBadge, VerifiedBadgeSize,
+    InstallActionButton, InstallStatus, RevealOnFocus as _, SegmentedControl, SegmentedOption,
+    SegmentedSize, SegmentedVariant, StatusTag, VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::developer_profile::model::{
@@ -114,7 +114,7 @@ pub fn render_cataloged_apps_grid(
 
             v_flex()
                 .id(("dev-cataloged-card", ix))
-                .card_focus(palette.brand_primary, repo.name.clone())
+                .card_focus(palette.focus_ring, repo.name.clone())
                 .flex_1()
                 .min_w_0()
                 .p(px(16.0))
@@ -390,7 +390,7 @@ pub fn render_public_repos_list(
                         repo.id
                     )))
                     .debug_selector(|| format!("dev-other-repo-row-{ix}"))
-                    .card_focus(palette.brand_primary, repo.name.clone())
+                    .card_focus(palette.focus_ring, repo.name.clone())
                     .w_full()
                     .px(px(16.0))
                     .py(px(12.0))
@@ -541,7 +541,6 @@ pub fn render_public_repos_list(
         )
         .within_modal()
         .variable_height()
-        .keyboard_overscan()
         .revision(revision)
         .keyed(move |i| keys[i].id.clone())
     });
@@ -646,6 +645,11 @@ pub fn render_public_repos_list(
                             row.child(
                                 h_flex()
                                     .id("dev-repos-include-forks")
+                                    .card_focus(
+                                        palette.focus_ring,
+                                        t(locale, "developer_profile.include_forks"),
+                                    )
+                                    .aria_toggled(active.into())
                                     .h(px(30.0))
                                     .px(px(8.0))
                                     .gap(px(5.0))
@@ -677,7 +681,8 @@ pub fn render_public_repos_list(
                                         this.toggle_include_forks(cx);
                                     }))
                                     .child(Icon::new(YeziIcon::GitFork).size(px(12.0)))
-                                    .child(t(locale, "developer_profile.include_forks")),
+                                    .child(t(locale, "developer_profile.include_forks"))
+                                    .reveal_on_focus(),
                             )
                         }),
                 ),

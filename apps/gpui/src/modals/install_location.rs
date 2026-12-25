@@ -285,7 +285,7 @@ impl InstallLocationDialog {
             .rounded(theme.radii.lg)
             .border_1()
             .border_color(if focused {
-                palette.brand_primary
+                palette.focus_ring
             } else {
                 transparent_black()
             })

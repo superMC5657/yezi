@@ -207,12 +207,6 @@
   transform: scale(0.97);
 }
 
-.modal-close-btn:focus-visible,
-.modal-header-btn:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
-}
-
 .modal-close-btn:disabled,
 .modal-header-btn:disabled {
   opacity: 0.55;
@@ -251,11 +245,6 @@
 .modal-icon-cycle-btn.is-cycling {
   opacity: 0.55;
   cursor: wait;
-}
-
-.modal-icon-cycle-btn:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -357,11 +346,6 @@
   transform: scale(0.97);
 }
 
-.modal-meta-link:focus-visible {
-  outline: 2px solid var(--border-highlight);
-  outline-offset: 1px;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .modal-meta-link {
     transition: none;
@@ -418,11 +402,6 @@
 .modal-homepage-tag:hover {
   color: var(--text-primary);
   background: var(--bg-fill-control-hover);
-}
-
-.modal-homepage-tag:focus-visible {
-  outline: 2px solid var(--border-highlight);
-  outline-offset: 1px;
 }
 
 /* 标准弹窗底栏：左侧可选说明（.modal-footer-note）或带次级按钮的起始组（.modal-footer-start），
@@ -1576,11 +1555,6 @@
 
 .detail-similar-card:active {
   transform: scale(0.99);
-}
-
-.detail-similar-card:focus-visible {
-  outline: 2px solid var(--border-highlight);
-  outline-offset: 1px;
 }
 
 .detail-similar-card-head {

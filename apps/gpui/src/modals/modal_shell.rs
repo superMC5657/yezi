@@ -2,6 +2,7 @@
 //! 宽高只在这里按 `[layout]` 计算，规则见 `docs/guides/layout.md`；弹窗自己只选宽度档，以及高度随内容还是撑满。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{layout, status_icon};
 use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
@@ -41,17 +42,22 @@ fn modal_max_height(window: &Window, theme: &YeziTheme) -> Pixels {
     theme.space(layout().modal_max_height(theme.standard(window.viewport_size().height)))
 }
 
-/// 模态框头部 28×28px 图标按钮（含悬停边框与文字色继承；返回 `Stateful<Div>` 便于链式挂载 tooltip/click）。
+/// 弹窗头部 28×28px 图标按钮。`label` 同时用作悬停提示和读屏名称；停用时 Tab 跳过它。
 pub fn modal_icon_button(
     id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
     icon: YeziIcon,
     icon_color: Hsla,
     disabled: bool,
     theme: &YeziTheme,
 ) -> Stateful<Div> {
     let palette = &theme.palette;
+    let label = label.into();
     div()
         .id(id.into())
+        .card_focus(palette.focus_ring, label.clone())
+        .tab_stop(!disabled)
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
         .w(theme.space(28.0))
         .h(theme.space(28.0))
         .flex_shrink_0()
@@ -232,16 +238,15 @@ impl RenderOnce for ModalShell {
 
         let close_btn = self.show_close_button.then(|| {
             let on_close = self.on_close.clone();
-            let tip = close_tip.clone();
             let disabled = self.close_disabled;
             modal_icon_button(
                 (self.id.clone(), "close"),
+                close_tip,
                 YeziIcon::X,
                 palette.text_secondary,
                 disabled,
                 theme,
             )
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .when(!disabled, |b| {
                 b.on_click(move |ev, window, cx| {
                     if let Some(cb) = &on_close {

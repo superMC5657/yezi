@@ -2,13 +2,14 @@
 
 use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
-use crate::components::{AppIconFrame, AppIconFrameSize};
+use crate::components::{AppIconFrame, AppIconFrameSize, FocusScroll, RevealOnFocus as _};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::{YeziTheme, FONT_WEIGHT_REGULAR, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
-    div, px, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, App, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
@@ -34,10 +35,14 @@ impl RecentStrip {
 }
 
 impl RenderOnce for RecentStrip {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if self.apps.is_empty() {
             return div().into_any_element();
         }
+        let scroll = window
+            .use_keyed_state("featured-recent-scroll", cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
@@ -94,6 +99,8 @@ impl RenderOnce for RecentStrip {
                     .id("featured-recent-strip")
                     .w_full()
                     .overflow_x_scroll()
+                    .track_scroll(&scroll)
+                    .map(|area| FocusScroll::new(&scroll).horizontal(area, theme.space(24.0)))
                     .gap(px(4.0))
                     .p(px(2.0))
                     .children(self.apps.into_iter().map(|app| {
@@ -110,7 +117,7 @@ impl RenderOnce for RecentStrip {
                         v_flex()
                             .id(SharedString::from(format!("featured-recent-item-{app_id}")))
                             .debug_selector(|| format!("featured-recent-item-{}", app_id))
-                            .card_focus(palette.brand_primary, name.clone())
+                            .card_focus(palette.focus_ring, name.clone())
                             .flex_1()
                             .min_w(px(64.0))
                             .max_w(px(104.0))
@@ -148,6 +155,7 @@ impl RenderOnce for RecentStrip {
                                     .font_weight(FONT_WEIGHT_REGULAR)
                                     .child(name),
                             )
+                            .reveal_on_focus()
                     })),
             )
             .into_any_element()

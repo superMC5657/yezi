@@ -87,9 +87,8 @@
 
 .launchpad-input:focus-visible,
 .launchpad-textarea:focus-visible {
-  outline: 2px solid var(--border-highlight);
-  outline-offset: 1px;
-  border-color: var(--border-highlight);
+  outline: none;
+  border-color: var(--focus-ring);
 }
 
 .launchpad-field :is(:user-invalid, [aria-invalid="true"]) {

@@ -1,6 +1,7 @@
 //! 应用合集构建与分享弹窗（`CollectionShareModal`）。
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
 use crate::components::{
     AppIconFrame, AppIconFrameSize, CountBadge, FeedbackState, InlineNotice, InlineNoticeSize,
 };
@@ -412,7 +413,10 @@ impl Render for CollectionShareModal {
                             .bg(palette.bg_card)
                             .when(disabled, |r| r.opacity(0.55))
                             .when(!disabled, |r| {
-                                r.cursor_pointer()
+                                r.card_focus(palette.focus_ring, item.app.core.name.clone())
+                                    .role(gpui::Role::CheckBox)
+                                    .aria_toggled(is_sel.into())
+                                    .cursor_pointer()
                                     .hover(|h| h.bg(palette.bg_hover))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.toggle_app(&key_toggle, cx);

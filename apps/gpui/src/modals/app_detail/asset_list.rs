@@ -1,8 +1,9 @@
 //! `AppDetailModal` 可折叠构建资产抽屉：默认收起，经操作栏「资产 N」展开；
 //! 按宿主 OS/Arch 相关度排序，独立滚动并支持切换选用、单资产直下与外链直达。
 
+use crate::components::app_card::CardFocus as _;
 use crate::components::controls::render_vertical_scrollbar;
-use crate::components::{selectable_text, selectable_text_line};
+use crate::components::{selectable_text, selectable_text_line, FocusScroll, RevealOnFocus as _};
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::AppDetailModal;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
@@ -288,6 +289,8 @@ pub fn render_asset_list(
                             let tip: SharedString = t(locale, "detail.asset_selected_title").into();
                             h_flex()
                                 .id(("detail-asset-select", ix))
+                                .card_focus(palette.focus_ring, tip.clone())
+                                .tab_stop(!is_busy)
                                 .debug_selector(move || format!("detail-asset-action-{ix}"))
                                 .h(px(28.0))
                                 .min_w(px(56.0))
@@ -313,6 +316,7 @@ pub fn render_asset_list(
                                     }
                                 }))
                                 .child(t(locale, "detail.asset_selected"))
+                                .reveal_on_focus()
                                 .into_any_element()
                         } else {
                             Button::new(("detail-asset-select", ix))
@@ -417,6 +421,7 @@ pub fn render_asset_list(
                         .w_full()
                         .overflow_y_scroll()
                         .track_scroll(scroll_handle)
+                        .map(|area| FocusScroll::new(scroll_handle).vertical(area, px(8.0)))
                         .child(v_flex().w_full().children(rows)),
                 )
                 .child(render_vertical_scrollbar(

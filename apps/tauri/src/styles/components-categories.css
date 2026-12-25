@@ -30,11 +30,6 @@
   border-color: var(--border-highlight);
 }
 
-.category-card:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
-}
-
 .category-card-glyph {
   flex-shrink: 0;
   color: var(--text-tertiary);

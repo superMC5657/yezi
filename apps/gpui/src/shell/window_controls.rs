@@ -1,8 +1,8 @@
 //! 无边框窗口的原生控制区：拖拽区与最小化 / 最大化 / 关闭按钮的命中登记，由侧栏头部与标题栏共用。
 
 use gpui::{
-    div, App, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Styled as _,
-    Window, WindowControlArea,
+    div, App, ClickEvent, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Styled as _, Window, WindowControlArea,
 };
 use gpui_component::InteractiveElementExt as _;
 use std::cell::{Cell, RefCell};
@@ -102,3 +102,42 @@ impl NativeControls {
             .find_map(|(area, hitbox)| hitbox.is_hovered_at(position, window).then_some(*area))
     }
 }
+
+/// Windows 上键盘按下窗口按钮：发送与系统菜单相同的命令。
+/// 鼠标点击由系统按命中区处理，这里忽略，否则会执行两次。
+pub(super) fn press_from_keyboard(
+    area: WindowControlArea,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
+    move |event, window, _| {
+        if matches!(event, ClickEvent::Keyboard(_)) {
+            send_system_command(area, window);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn send_system_command(area: WindowControlArea, window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, WM_SYSCOMMAND,
+    };
+    let command = match area {
+        WindowControlArea::Min => SC_MINIMIZE,
+        WindowControlArea::Max if window.is_maximized() => SC_RESTORE,
+        WindowControlArea::Max => SC_MAXIMIZE,
+        WindowControlArea::Close => SC_CLOSE,
+        WindowControlArea::Drag => return,
+    };
+    let Ok(RawWindowHandle::Win32(handle)) =
+        HasWindowHandle::window_handle(window).map(|handle| handle.as_raw())
+    else {
+        return;
+    };
+    // SAFETY: 句柄来自仍然存在的窗口，且只投递消息，不等待处理。
+    unsafe {
+        PostMessageW(handle.hwnd.get() as _, WM_SYSCOMMAND, command as usize, 0);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn send_system_command(_: WindowControlArea, _: &Window) {}

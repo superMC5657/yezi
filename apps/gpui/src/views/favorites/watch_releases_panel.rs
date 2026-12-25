@@ -1,7 +1,10 @@
 //! 关注应用的新版本提醒面板（`WatchReleasesPanel`）。
 
 use crate::assets::YeziIcon;
-use crate::components::{AppIconFrame, AppIconFrameSize, CountBadge, APP_ROW_GAP_PX};
+use crate::components::app_card::CardFocus as _;
+use crate::components::{
+    AppIconFrame, AppIconFrameSize, CountBadge, RevealOnFocus as _, APP_ROW_GAP_PX,
+};
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
@@ -132,6 +135,7 @@ pub fn render_watch_releases_panel<'a>(
 
                         h_flex()
                             .id(SharedString::from(format!("watch-rel-{}", n.app_id)))
+                            .card_focus(palette.focus_ring, display_name.clone())
                             .w_full()
                             .items_center()
                             .justify_between()
@@ -232,6 +236,7 @@ pub fn render_watch_releases_panel<'a>(
                                         ),
                                     ),
                             )
+                            .reveal_on_focus()
                     })),
             )
             .into_any_element(),

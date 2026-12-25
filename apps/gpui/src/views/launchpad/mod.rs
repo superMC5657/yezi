@@ -4,6 +4,7 @@ pub mod feed_state;
 pub mod launchpad_card;
 pub mod sort;
 
+use crate::components::app_card::CardFocus as _;
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
@@ -720,6 +721,8 @@ impl Render for LaunchpadView {
             .child(
                 div()
                     .id("launchpad-refresh-btn")
+                    .card_focus(palette.focus_ring, refresh_tip.clone())
+                    .tab_stop(!refresh_loading)
                     .size(theme.space(28.0))
                     .flex_shrink_0()
                     .flex()
@@ -907,8 +910,6 @@ impl Render for LaunchpadView {
                 .revision(projection.revision)
                 .target_top(target)
                 .variable_height()
-                .keyboard_overscan()
-                .reveal_focused_row()
             });
 
             div()
@@ -1073,8 +1074,7 @@ pub(crate) mod tests {
         }
         let parts = trace::value("28.launchpad.partition");
         let cards = trace::value("28.launchpad.card");
-        // Only keyboard input: overscan must expose the next row to the existing
-        // scrollbar's focus-reveal, instead of wrapping at the visible slice.
+        // 只用键盘：视口外多建的一行要能接住 Tab，焦点不能在可见的几行里打转。
         use crate::components::app_card::press_card_key;
         let mut keyboard_y = 0.0_f32;
         for _ in 0..240 {
@@ -1102,10 +1102,6 @@ pub(crate) mod tests {
             (300.0..560.0).contains(&(keyboard_y - backward_y)) && backward_y > 0.0,
             "Shift+Tab must reveal the previous virtual rows: {backward_y}"
         );
-        let focus_rows = trace::value("28.viewport.keyboard_row");
-        let focus_scrolls = trace::value("28.viewport.keyboard_scroll");
-        assert!(focus_rows > 8 && focus_scrolls > 3);
-        eprintln!("28 launchpad keyboard scroll forward={keyboard_y:.1} backward={backward_y:.1}, card-row focuses={focus_rows}, real reveals={focus_scrolls}");
         store.update(&mut vcx, |s, _| {
             s.navigation.launchpad_focus_id = Some("alice/issue28-186".into())
         });

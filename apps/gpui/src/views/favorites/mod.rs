@@ -24,8 +24,8 @@ use crate::stores::{
 use crate::theme::YeziTheme;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -602,10 +602,15 @@ fn summary_grid(
 }
 
 impl Render for FavoritesView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
 
         let pools = self.pools(cx);
         let (fav_pool, watch_pool) = (&pools.favorites, &pools.watched);
@@ -866,11 +871,19 @@ impl Render for FavoritesView {
                                         .rounded(theme.radii.sm)
                                         .bg(palette.bg_search_box)
                                         .border_1()
-                                        .border_color(palette.border_default)
+                                        .border_color(if search_focused {
+                                            palette.focus_ring
+                                        } else {
+                                            palette.border_default
+                                        })
                                         .child(
-                                            Icon::new(YeziIcon::Search)
-                                                .size(px(14.0))
-                                                .text_color(palette.text_tertiary),
+                                            Icon::new(YeziIcon::Search).size(px(14.0)).text_color(
+                                                if search_focused {
+                                                    palette.text_primary
+                                                } else {
+                                                    palette.text_tertiary
+                                                },
+                                            ),
                                         )
                                         .child(
                                             div()

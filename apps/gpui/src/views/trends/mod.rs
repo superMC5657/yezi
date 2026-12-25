@@ -3,6 +3,7 @@
 pub mod trend_card;
 pub mod trend_session;
 
+use crate::components::app_card::CardFocus as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -18,7 +19,8 @@ use yezi_core::trends::models::{TrendBoardId, TrendBoardResponse, TrendErrorKind
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::{
-    AppRowList, FilterEmptyState, PageHeader, SegmentedControl, SegmentedOption, StatusBanner,
+    AppRowList, FilterEmptyState, PageHeader, RevealOnFocus as _, SegmentedControl,
+    SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::app_store::{AppStore, PlatformBackfillOutcome};
@@ -625,6 +627,8 @@ impl Render for TrendsView {
             .child(
                 div()
                     .id("trends-refresh-btn")
+                    .card_focus(palette.focus_ring, refresh_tip.clone())
+                    .tab_stop(!refresh_busy)
                     .size(theme.space(28.0))
                     .flex_shrink_0()
                     .flex()
@@ -646,7 +650,8 @@ impl Render for TrendsView {
                     .tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(refresh_tip.clone()).build(window, cx)
                     })
-                    .child(Icon::new(YeziIcon::RefreshCw).size(px(14.0))),
+                    .child(Icon::new(YeziIcon::RefreshCw).size(px(14.0)))
+                    .reveal_on_focus(),
             );
 
         let show_cached =

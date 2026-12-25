@@ -16,6 +16,8 @@ pub mod storage;
 pub mod updates_rules;
 
 use crate::assets::YeziIcon;
+use crate::components::app_card::CardFocus as _;
+use crate::components::settings_row::field_surface;
 use crate::components::{bare_input, layout, PageHeader};
 use crate::i18n::{t, t_static, Locale};
 use crate::stores::{AppStore, ViewFocus, ViewType};
@@ -26,12 +28,12 @@ use appearance::{matches_appearance_search, AppearanceSection};
 use data_backup::{matches_data_backup_search, DataBackupSection};
 use gpui::Focusable as _;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, transparent_black, AnyElement, AppContext as _, Context,
-    Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+    div, prelude::FluentBuilder as _, px, AnyElement, AppContext as _, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{h_flex, v_flex, Icon};
+use gpui_component::{v_flex, Icon};
 use network_account::{matches_network_search, NetworkAccountSection};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -213,7 +215,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_trace::count("render.settings");
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx);
@@ -250,21 +252,26 @@ impl Render for SettingsView {
             sections.push(self.data_backup.clone().into_any_element());
         }
 
-        let search_box = h_flex()
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let search_box = field_surface(search_focused, theme)
+            .debug_selector(|| "settings-search-box".into())
             .w(px(200.0))
             .h(theme.space(28.0))
             .px(px(8.0))
             .gap(px(6.0))
             .items_center()
-            .rounded(theme.radii.sm)
-            .bg(palette.bg_fill_control)
-            .border_1()
-            .border_color(transparent_black())
-            .hover(|s| s.bg(palette.bg_fill_control_hover))
             .child(
                 Icon::new(YeziIcon::Search)
                     .size(px(12.0))
-                    .text_color(palette.text_tertiary),
+                    .text_color(if search_focused {
+                        palette.text_primary
+                    } else {
+                        palette.text_tertiary
+                    }),
             )
             .child(
                 div()
@@ -277,12 +284,7 @@ impl Render for SettingsView {
                     div()
                         .id("settings-search-clear")
                         .debug_selector(|| "settings-search-clear".into())
-                        .role(gpui::Role::Button)
-                        .aria_label(t(locale, "settings.search_clear"))
-                        .tab_index(0)
-                        .focus_visible(|style| {
-                            style.bg(palette.bg_hover).text_color(palette.text_primary)
-                        })
+                        .card_focus(palette.focus_ring, t(locale, "settings.search_clear"))
                         .p(px(2.0))
                         .flex()
                         .items_center()

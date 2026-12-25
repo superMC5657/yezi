@@ -1,7 +1,7 @@
 //! 行内按钮与无框输入区，设置页、「我的应用」和收录页共用。
 
 use crate::assets::YeziIcon;
-use crate::components::status_icon;
+use crate::components::{status_icon, RevealOnFocus as _};
 use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
@@ -228,7 +228,7 @@ impl RenderOnce for ActionButton {
         } else {
             (bg, text)
         };
-        let focus = palette.brand_primary;
+        let focus = palette.focus_ring;
         let (height, inset, font) = match self.size {
             ButtonSize::InField => (24.0, 8.0, theme.typography.sm),
             ButtonSize::Inline => (28.0, 8.0, theme.typography.sm),
@@ -285,6 +285,7 @@ impl RenderOnce for ActionButton {
             .when_some(self.trailing_icon, |button, icon| {
                 button.child(status_icon(icon, px(13.0), None))
             })
+            .reveal_on_focus()
     }
 }
 

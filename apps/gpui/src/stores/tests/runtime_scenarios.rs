@@ -7,6 +7,7 @@ use crate::shell::MainShellView;
 use crate::views::installed::manage_model::{
     build_rules_map, build_updates_map, select_updatable_installed,
 };
+use crate::views::viewport::BuiltRow;
 use gpui::{px, size, AppContext as _, Entity, VisualTestContext};
 use gpui_component::Root;
 
@@ -969,9 +970,10 @@ fn check_viewport(window: &mut VisualTestContext, shell: &Entity<MainShellView>,
                 .sum::<usize>()
         );
 
+        // 可见行之外上下各多一行，供 Tab 走到屏幕外；不能再多
         assert!(
             built.len()
-                <= 1 + (f32::from(start.clip.size.height)
+                <= 3 + (f32::from(start.clip.size.height)
                     / f32::from(
                         built
                             .iter()
@@ -982,14 +984,26 @@ fn check_viewport(window: &mut VisualTestContext, shell: &Entity<MainShellView>,
                 .ceil() as usize
         );
         assert!(start.clip.size.height <= px(860.));
-        for row in &built {
-            assert!(
-                row.y < row.clip.bottom() && row.y + row.height > row.clip.top(),
-                "{row:?}"
-            );
-        }
+        let hidden = built
+            .chunk_by(|a, b| a.start < b.start)
+            .map(|list| {
+                let above = |r: &&BuiltRow| r.y + r.height <= r.clip.top();
+                let below = |r: &&BuiltRow| r.y >= r.clip.bottom();
+                (
+                    list.iter().filter(above).count(),
+                    list.iter().filter(below).count(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            hidden
+                .iter()
+                .all(|&(above, below)| above <= 1 && below <= 1),
+            "{hidden:?} {built:?}"
+        );
         for pair in built.windows(2) {
-            if pair[1].start == 0 {
+            // 同一页有两个列表时，行号在第二个列表处重新开始
+            if pair[1].start <= pair[0].start {
                 assert!(pair[0].y + pair[0].height <= pair[1].y);
                 continue;
             }
@@ -1028,7 +1042,7 @@ fn check_viewport(window: &mut VisualTestContext, shell: &Entity<MainShellView>,
                 })
             });
             assert!(
-                !built.is_empty() && built.len() <= 18,
+                !built.is_empty() && built.len() <= 20,
                 "{scale:?} {built:?}"
             );
             assert!(built
@@ -1164,7 +1178,7 @@ fn view_shell_production_rows(cx: &mut TestAppContext) {
                     w.draw(cx).clear(cx);
                 })
             });
-            assert!(!returned.is_empty() && returned.len() <= 18);
+            assert!(!returned.is_empty() && returned.len() <= 20);
             assert!((view.read_with(&window, |s, _| s.current_scroll_y()) - saved).abs() <= 1.);
         }
     }
@@ -1235,7 +1249,8 @@ fn mixed_search_expands_local_near_bottom_and_awaits_explicit_online_pull(cx: &m
     scroll(&mut window, area.center(), -initial);
     let expanded = max_scroll(&window);
     assert!(expanded > initial + px(900.));
-    assert!((current_scroll(&window) - f32::from(initial)).abs() <= 1.);
+    // 视口上方多建的一行按实测高度修正，偏移随之微调几像素
+    assert!((current_scroll(&window) - f32::from(initial)).abs() <= 4.);
     assert_eq!(events.get(), 1);
     assert_eq!(online_page(&window), 1);
 

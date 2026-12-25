@@ -31,11 +31,6 @@
   background: var(--bg-acrylic-hover);
 }
 
-.app-card:focus-visible {
-  outline: 2px solid var(--brand-primary);
-  outline-offset: 1px;
-}
-
 .app-card-header {
   display: flex;
   align-items: center;
@@ -95,11 +90,6 @@
 .app-icon-frame.is-clickable:hover,
 .app-icon-frame.is-selected {
   border-color: var(--border-highlight);
-}
-
-.app-icon-frame.is-clickable:focus-visible {
-  outline: 2px solid var(--border-highlight);
-  outline-offset: 1px;
 }
 
 /* 内层容器透明，圆角裁切由外框 overflow 负责，可见内块自带 radius-xs */
