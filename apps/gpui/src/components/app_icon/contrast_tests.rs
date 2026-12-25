@@ -138,3 +138,20 @@ fn svg_plate_follows_decoded_artwork_after_invalidation(cx: &mut TestAppContext)
         check_paint(cx, expected);
     }
 }
+
+#[gpui::test]
+fn pale_svg_gets_a_plate_only_on_light_backgrounds(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outline.svg");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+        <path d="M16 2L29 10V22L16 30L3 22V10Z" stroke="white" fill="white" fill-opacity=".12"/>
+    </svg>"#;
+    fs::write(&path, svg).unwrap();
+    let (_, cx) = open(cx, path);
+    check_paint(cx, Original);
+    cx.update(|w, cx| theme::set_theme_preference(ThemePreference::Light, Some(w), cx));
+    check_paint(cx, Plate);
+    cx.update(|w, cx| theme::set_theme_preference(ThemePreference::Dark, Some(w), cx));
+    check_paint(cx, Original);
+    assert_eq!(frame_trace::value("image.background_read"), 1);
+}

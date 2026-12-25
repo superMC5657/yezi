@@ -25,7 +25,8 @@ fn large_transparent_png_keeps_ratio_and_background_tone(cx: &mut TestAppContext
     assert_eq!(bytes[3], 0);
     assert_eq!(bytes[(64 * 256 + 128) * 4 + 3], 255);
     assert_eq!(decoded.tone.get(), Some(&icon_tone::Tone::Dark));
-    assert!(decoded.is_dark_icon());
+    assert!(decoded.needs_contrast_plate(true));
+    assert!(!decoded.needs_contrast_plate(false));
 }
 
 #[gpui::test]

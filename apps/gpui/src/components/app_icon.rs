@@ -261,7 +261,8 @@ impl RenderOnce for AppIcon {
         let badge_bg = self.bg_override.unwrap_or(palette.bg_fill_control);
         let badge_text_color = palette.text_secondary;
         let icon_text_color = palette.text_secondary;
-        let dark_plate = theme.is_dark().then(|| palette.text_primary.opacity(0.88));
+        let dark_theme = theme.is_dark();
+        let plate_color = palette.text_primary.opacity(0.88);
 
         let store_ref = self
             .icon_store
@@ -344,8 +345,10 @@ impl RenderOnce for AppIcon {
         };
 
         let has_image = decoded.is_some();
-        let plate =
-            dark_plate.filter(|_| decoded.as_ref().is_some_and(|image| image.is_dark_icon()));
+        let plate = decoded
+            .as_ref()
+            .filter(|image| image.needs_contrast_plate(dark_theme))
+            .map(|_| plate_color);
         let fallback = move || {
             render_initials_tile(
                 get_initials(&self.name).into(),

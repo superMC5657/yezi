@@ -38,8 +38,11 @@ impl DecodedImage {
         }
     }
 
-    pub(crate) fn is_dark_icon(&self) -> bool {
-        self.tone.get() == Some(&icon_tone::Tone::Dark)
+    pub(crate) fn needs_contrast_plate(&self, dark_theme: bool) -> bool {
+        matches!(
+            (self.tone.get(), dark_theme),
+            (Some(icon_tone::Tone::Dark), true) | (Some(icon_tone::Tone::Light), false)
+        )
     }
 }
 

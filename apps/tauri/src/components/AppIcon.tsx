@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Package } from 'lucide-react';
 import { DEFAULT_ICON_SENTINEL } from '../styles/tokens';
 import {
@@ -11,7 +11,7 @@ import {
   subscribeIconDataReady,
   subscribeIconWriteKey,
 } from '../services/iconStore';
-import { getIconPlateTone, iconToneKey, measureIconTone } from '../services/iconTone';
+import { getIconPlateTone, iconToneKey, measureIconTone, type IconPlateTone } from '../services/iconTone';
 import { isReservedAssetOrigin, isResolvedLocalAssetUrl } from '../services/localAssetUrl';
 import { normalizeId } from '../services/normalizeId';
 import { isRealTauriRuntime } from '../services/tauriRuntime';
@@ -161,14 +161,6 @@ export const AppIcon: React.FC<AppIconProps> = ({
   }, [activeIcon, overridden, appIdNorm, realTauri, remoteKey]);
   const snapshot = useSyncExternalStore(subscribeData, readData);
   const displaySrc = snapshot ?? activeIcon;
-  const dataRevision = isResolvedLocalAssetUrl(displaySrc) && !overridden
-    ? getCachedIconDataRevision(isResolvedLocalAssetUrl(activeIcon) ? appIdNorm : activeIcon, displaySrc)
-      ?? getCachedIconDataRevision(appIdNorm, displaySrc)
-    : undefined;
-  const toneKey = useMemo(
-    () => iconToneKey(displaySrc, remoteKey || appIdNorm, dataRevision),
-    [displaySrc, remoteKey, appIdNorm, dataRevision],
-  );
 
   useEffect(() => {
     if (overridden || !remoteKey || isResolvedLocalAssetUrl(displaySrc)) return;
@@ -186,8 +178,17 @@ export const AppIcon: React.FC<AppIconProps> = ({
 
   // prop 或落盘展示源切换即重置错误态（远端直连失败后一旦本地缓存 data: 就绪立即自愈显示）。
   const [hasError, setHasError] = useState(false);
-  // 已完成解码的展示源：与当前 displaySrc 不一致即仍在加载，底下垫首字母占位。
-  const [loadedSrc, setLoadedSrc] = useState('');
+  // 详情恢复时，同一张图可从缓存切到 iconOverride。缓存键会变，src 不变就不会再次触发 load。
+  const [loaded, setLoaded] = useState<{ src: string; tone: IconPlateTone | undefined } | null>(null);
+  const handleLoad = (event: React.SyntheticEvent<HTMLImageElement>) => {
+    const dataRevision = isResolvedLocalAssetUrl(displaySrc) && !overridden
+      ? getCachedIconDataRevision(isResolvedLocalAssetUrl(activeIcon) ? appIdNorm : activeIcon, displaySrc)
+        ?? getCachedIconDataRevision(appIdNorm, displaySrc)
+      : undefined;
+    const toneKey = iconToneKey(displaySrc, remoteKey || appIdNorm, dataRevision);
+    measureIconTone(toneKey, event.currentTarget);
+    setLoaded({ src: displaySrc, tone: getIconPlateTone(toneKey) });
+  };
   useEffect(() => {
     setHasError(false);
   }, [activeIcon, displaySrc]);
@@ -230,7 +231,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
   const isInset = insetPadding !== undefined;
   // 透明底单色图标写出 `data-tone`；底板色 `--app-icon-plate` 由 components-app-card.css
   // 按主题定义，须经内联 background 引用（内联样式优先于样式表）。
-  const tone = showImg && loadedSrc === displaySrc ? getIconPlateTone(toneKey) : undefined;
+  const tone = showImg && loaded?.src === displaySrc ? loaded.tone : undefined;
   const containerStyle: React.CSSProperties = {
     // 内缩模式下底板由外层框提供，回退色改铺在内块上。
     background:
@@ -299,17 +300,14 @@ export const AppIcon: React.FC<AppIconProps> = ({
     >
       {showImg ? (
         <>
-          {loadedSrc !== displaySrc && placeholder}
+          {loaded?.src !== displaySrc && placeholder}
           <img
             src={displaySrc}
             alt={name}
             className="app-icon-image"
             decoding="async"
             loading={loading}
-            onLoad={(event) => {
-              measureIconTone(toneKey, event.currentTarget);
-              setLoadedSrc(displaySrc);
-            }}
+            onLoad={handleLoad}
             onError={handleError}
             style={{
               // 定位后按文档顺序叠在占位之上

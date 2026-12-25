@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { AppIcon } from './AppIcon';
-import { __resetIconStoreForTests } from '../services/iconStore';
+import { AppIconFrame } from './AppIconFrame';
+import { __resetIconStoreForTests, __setIconDataCacheForTests } from '../services/iconStore';
 import { __resetIconToneForTests } from '../services/iconTone';
 
 const SIZE = 32;
@@ -56,6 +57,35 @@ describe('AppIcon 透明底单色图标反差底板', () => {
     const { container } = render(<AppIcon icon="data:image/png;base64,AAAA" name="OC" appId="o/oc" />);
     loadImage(container);
     expect(container.querySelector('.app-icon-container')?.getAttribute('data-tone')).toBe('light');
+  });
+
+  it('详情图标轮换结果晚到时，同一张缓存图保留底板，换图后清除旧色调', () => {
+    const sample = stubCanvasOutline([250, 250, 250]);
+    const remote = 'https://example.invalid/notifyicon.ico';
+    const data = 'data:image/x-icon;base64,AAAA';
+    __setIconDataCacheForTests(remote, data);
+    const frame = (iconOverride?: string) => (
+      <AppIconFrame size="lg" icon={remote} appId="o/r" name="TrafficMonitor" iconOverride={iconOverride} />
+    );
+    const { container, rerender } = render(frame());
+    const box = container.querySelector('.app-icon-container') as HTMLElement;
+    const img = container.querySelector('img')!;
+    expect(img.getAttribute('src')).toBe(data);
+    loadImage(container);
+    expect(box.dataset.tone).toBe('light');
+
+    // 详情恢复的 data URI 与缓存一致，浏览器不会再次触发 load。
+    rerender(frame(data));
+    expect(container.querySelector('img')).toBe(img);
+    expect(box.dataset.tone).toBe('light');
+    expect(box.style.background).toBe('var(--app-icon-plate, transparent)');
+    expect(sample).toHaveBeenCalledTimes(1);
+
+    rerender(frame('data:image/x-icon;base64,BBBB'));
+    expect(box.dataset.tone).toBeUndefined();
+    fireEvent.error(img);
+    expect(container.querySelector('.app-icon-fallback-badge')).not.toBeNull();
+    expect(box.dataset.tone).toBeUndefined();
   });
 
   it('画布读取失败（跨域污染）时不加底板，容器保持透明', () => {
