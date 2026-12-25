@@ -41,7 +41,7 @@ pub(super) fn safe_component(name: &str) -> bool {
             .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
 }
 
-fn trusted_location(dir: &Path) -> Result<(), String> {
+pub(super) fn trusted_location(dir: &Path) -> Result<(), String> {
     if !dir.is_absolute()
         || dir.parent().is_none()
         || yezi_model::path_utils::is_windows_network_path(&dir.to_string_lossy())
@@ -971,6 +971,17 @@ impl Deployment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_programs_use_the_same_location_policy_for_install_and_removal() {
+        for dir in ["/var/home/owner/.local/bin", "/opt/owner/bin"] {
+            assert!(trusted_location(Path::new(dir)).is_ok(), "{dir}");
+        }
+        for dir in ["/usr/bin", "/proc/self", "/etc/bin"] {
+            assert!(trusted_location(Path::new(dir)).is_err(), "{dir}");
+        }
+    }
 
     #[test]
     fn fresh_portable_directory_stays_private_until_publication() {

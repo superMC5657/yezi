@@ -1471,6 +1471,10 @@ pub(crate) struct WindowBorderOffset {
 
 impl WindowBorderOffset {
     pub(crate) fn update(&self, hwnd: HWND) -> anyhow::Result<()> {
+        // The cached offsets convert normal placement, never the maximized frame.
+        if unsafe { IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
+            return Ok(());
+        }
         let window_rect = unsafe {
             let mut rect = std::mem::zeroed();
             GetWindowRect(hwnd, &mut rect)?;

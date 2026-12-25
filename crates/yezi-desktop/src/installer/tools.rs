@@ -83,19 +83,24 @@ fn exact(state: &(impl FileAccess + ?Sized), app: &InstalledApp) -> AppResult<St
             .file_name()
             .and_then(|n| n.to_str())
             .is_none_or(|n| !single_file::safe_component(n) || n.starts_with(['.', '-']))
-        || [
-            "/usr",
-            "/bin",
-            "/sbin",
-            "/etc",
-            "/var",
-            "/lib",
-            "/opt",
-            "/Applications",
-            "/System",
-        ]
-        .iter()
-        .any(|p| path.starts_with(p))
+        || (app.install_scope == Some(InstallScope::YeziPortable)
+            && path
+                .parent()
+                .is_none_or(|dir| single_file::trusted_location(dir).is_err()))
+        || (app.install_scope != Some(InstallScope::YeziPortable)
+            && [
+                "/usr",
+                "/bin",
+                "/sbin",
+                "/etc",
+                "/var",
+                "/lib",
+                "/opt",
+                "/Applications",
+                "/System",
+            ]
+            .iter()
+            .any(|p| path.starts_with(p)))
     {
         return Err("非独立程序，请使用原安装器或包管理器".into());
     }

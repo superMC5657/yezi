@@ -314,7 +314,18 @@ impl Database {
                         return Err(crate::AppError::DraftIdConflict(item.id));
                     }
                     // 联网补全期间清单可能已同步；检查与创建须共用同一写事务。
-                    if self.get_catalog_app(&item.id)?.is_some() {
+                    // Seed rows have no source. Only a trusted snapshot can
+                    // promote a draft or block a contribution to the official feed.
+                    if self
+                        .query_scalar_opt::<i64, _>(
+                            "SELECT 1 FROM catalog_apps a WHERE a.id = ?1 AND
+                         (a.source_url IS NULL OR EXISTS (
+                            SELECT 1 FROM catalog_source_snapshots s
+                            WHERE s.url = a.source_url AND s.trusted = 1))",
+                            [&item.id],
+                        )?
+                        .is_some()
+                    {
                         return Err(crate::AppError::DraftAlreadyCataloged(item.id));
                     }
                     if matches!(intent, DraftWrite::Create) {

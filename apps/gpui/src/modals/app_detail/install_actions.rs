@@ -504,6 +504,7 @@ pub fn render_install_actions(
     let store_uninstall = snap.app_store.clone();
     let store_install = snap.app_store.clone();
     let store_cancel = snap.app_store.clone();
+    let store_reveal = snap.app_store.downgrade();
     let store_reauth = snap.app_store.clone();
     let store_recheck = snap.app_store.clone();
 
@@ -651,11 +652,30 @@ pub fn render_install_actions(
                                     let core = std::sync::Arc::clone(&global.core);
                                     let installer = core.installer();
                                     let path = path.clone();
-                                    global.tokio.spawn(async move {
-                                        let _ = core
-                                            .blocking(move || installer.show_file_in_folder(&path))
-                                            .await;
-                                    });
+                                    crate::app_runtime::spawn_core_with(
+                                        cx,
+                                        store_reveal.clone(),
+                                        async move {
+                                            core.blocking(move || {
+                                                installer.show_file_in_folder(&path)
+                                            })
+                                            .await
+                                        },
+                                        |store, result, cx| {
+                                            if let Err(error) = result {
+                                                store.emit_toast(
+                                                    crate::i18n::t_args(
+                                                        Locale::current(cx),
+                                                        "installed.open_folder_failed",
+                                                        &[("error", &error.to_string())],
+                                                    ),
+                                                    crate::theme::NoticeTone::Error,
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    )
+                                    .detach();
                                 }
                             }),
                     )

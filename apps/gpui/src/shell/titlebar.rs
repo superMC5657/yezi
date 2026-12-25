@@ -625,6 +625,7 @@ impl TitleBar {
 
 /// 非 Windows 平台关闭按钮：`remove_window()` 不触发 `on_window_should_close`，需先显式保存窗口尺寸。
 fn close_main_window(window: &mut Window, cx: &mut App) {
+    crate::views::settings::storage::commit_focused_directory(window, cx);
     if let Some(global) = YeziGlobal::try_global(cx) {
         crate::window::persist_main_window_size(window, &global.core);
     }

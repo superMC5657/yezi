@@ -179,7 +179,8 @@ fn main() -> ExitCode {
                 let core_on_quit = Arc::clone(&core_for_run);
                 cx.on_app_quit(move |cx| {
                     // A menu/keyboard quit can bypass a platform close request.
-                    let _ = handle.update(cx, |_, window, _| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        views::settings::storage::commit_focused_directory(window, cx);
                         window::persist_main_window_size(window, &core_on_quit);
                     });
                     std::future::ready(())

@@ -808,6 +808,9 @@ describe('PendingView 新建草稿', () => {
     Object.assign(archived.item, { install_dirs: ['App'], publishers: ['Acme'], search_subdirs: ['bin'] });
     const { backend } = await renderPending({ entries: [archived] });
     chooseMenu('o/b', '复制为新草稿');
+    expect((dialog().getByLabelText('仓库所有者') as HTMLInputElement).value).toBe('');
+    expect((dialog().getByLabelText('仓库名') as HTMLInputElement).value).toBe('');
+    type('仓库所有者', 'o');
     type('仓库名', 'copy');
     clickInDialog('保存');
     await dialogClosed();

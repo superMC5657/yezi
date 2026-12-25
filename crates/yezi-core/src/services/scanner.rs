@@ -18,6 +18,16 @@ impl SharedScanRoots {
             .insert(shared_key(dir));
     }
 
+    fn scanned(&self, inputs: &ScanInputs) {
+        let mut roots = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        // A new custom scan makes this root available as an ordinary source.
+        // Requests explicitly marked shared still have to match the live setting.
+        for dir in &inputs.custom {
+            roots.remove(&shared_key(dir));
+        }
+        roots.insert(shared_key(&inputs.shared));
+    }
+
     fn contains(&self, dir: &Path) -> bool {
         self.0
             .lock()
@@ -105,7 +115,6 @@ fn resolve_scan_inputs(state: &AppState) -> ScanInputs {
     let portable = configured_portable_dir(state);
     let shared =
         crate::installer::paths::shared_dir(configured_dir(state, "shared_dir").as_deref());
-    state.shared_scan_roots.remember(&shared);
     let custom = stored_custom_scan_dirs(state)
         .map(|dirs| scan_dirs::existing_scan_roots(&dirs))
         .unwrap_or_default();
@@ -200,6 +209,13 @@ pub async fn scan_and_match_local_apps(
                 &dirs.custom,
             );
 
+            if dirs.shared
+                == crate::installer::paths::shared_dir(
+                    configured_dir(&state, "shared_dir").as_deref(),
+                )
+            {
+                state.shared_scan_roots.scanned(&dirs);
+            }
             let unmanaged = outcome.unmanaged;
             #[cfg(target_os = "linux")]
             let mut unmanaged = unmanaged;
@@ -960,6 +976,24 @@ mod import_matched_apps_tests {
             .get_managed_records()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn a_rescan_releases_only_former_shared_roots_scanned_as_custom() {
+        use super::{Path, PathBuf, ScanInputs, SharedScanRoots};
+        let roots = SharedScanRoots::default();
+        let old = PathBuf::from("old");
+        let other = PathBuf::from("other");
+        roots.remember(&old);
+        roots.remember(&other);
+        roots.scanned(&ScanInputs {
+            shared: "new".into(),
+            portable: "portable".into(),
+            custom: vec![old.clone()],
+        });
+        assert!(!roots.contains(&old));
+        assert!(roots.contains(&other));
+        assert!(roots.contains(Path::new("new")));
     }
 
     #[test]

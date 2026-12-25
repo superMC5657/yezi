@@ -8,7 +8,7 @@ import { ModalHeader } from '../../components/ModalHeader';
 import { ModalShell } from '../../components/ModalShell';
 import { useFeedbackState, type FeedbackEntry } from '../../components/useFeedbackState';
 import type { CustomAppsStore } from '../../app/hooks/useCustomApps';
-import { isDraftIdConflict } from '../../services/customDraftErrors';
+import { isDraftAlreadyCataloged, isDraftIdConflict } from '../../services/customDraftErrors';
 import type { ShowToast } from '../../types';
 import { PendingDraftForm } from './PendingDraftForm';
 import { errorMessage, reportCommitted } from './reportCommitted';
@@ -117,7 +117,8 @@ export const PendingDraftDialog: React.FC<PendingDraftDialogProps> = ({
       editor.markSaved();
       return saved;
     } catch (error) {
-      if (isDraftIdConflict(error)) show(t('pending.duplicate_conflict_hint', { id }), 'warning');
+      if (isDraftAlreadyCataloged(error)) show(t('pending.from_repo.cataloged', { id }), 'warning');
+      else if (isDraftIdConflict(error)) show(t('pending.duplicate_conflict_hint', { id }), 'warning');
       else show(t('pending.save_failed', { id, error: errorMessage(error) }), 'error');
       return null;
     }

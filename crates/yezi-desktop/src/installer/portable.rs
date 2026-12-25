@@ -868,7 +868,11 @@ fn write_portable_manifest(
     };
     let json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("序列化便携清单失败: {}", e))?;
-    std::fs::write(promote_dir.join(YEZI_MANIFEST_FILE), json)
+    std::fs::File::create(promote_dir.join(YEZI_MANIFEST_FILE))
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, json.as_bytes())?;
+            file.sync_all()
+        })
         .map_err(|e| format!("写入便携清单失败: {}", e))
 }
 

@@ -396,20 +396,15 @@ pub(super) fn split_fenced_code_segments(source: &str) -> Vec<(bool, &str)> {
 
     for line in source.split_inclusive('\n') {
         let trimmed_line = line.trim_end_matches(['\r', '\n']);
-        let leading_spaces = trimmed_line.bytes().take_while(|&b| b == b' ').count();
-        let rest = &trimmed_line[leading_spaces..];
-        let fence_marker = if leading_spaces <= 3 {
-            let first = rest.as_bytes().first().copied();
-            if matches!(first, Some(b'`' | b'~')) {
-                let ch = first.unwrap();
-                let count = rest.bytes().take_while(|&b| b == ch).count();
-                (count >= 3).then_some((ch, count, &rest[count..]))
-            } else {
-                None
+        // List items can indent their fences by more than three spaces.
+        let rest = trimmed_line.trim_start_matches([' ', '\t']);
+        let fence_marker = rest.as_bytes().first().copied().and_then(|ch| {
+            if !matches!(ch, b'`' | b'~') {
+                return None;
             }
-        } else {
-            None
-        };
+            let count = rest.bytes().take_while(|&b| b == ch).count();
+            (count >= 3).then_some((ch, count, &rest[count..]))
+        });
 
         if let Some((open_ch, open_len)) = active_fence {
             cursor += line.len();
@@ -736,7 +731,10 @@ fn sanitize_html_links(input: &str, repo_ctx: Option<&MarkdownRepoContext>) -> S
             }
             let replaced = if let Some(safe) = validate_safe_external_url(&unescaped, repo_ctx) {
                 HTML_HREF_RE
-                    .replace(attrs, format!(r#"href="{}""#, escape_html_attr(&safe)))
+                    .replace(
+                        attrs,
+                        regex::NoExpand(&format!(r#"href="{}""#, escape_html_attr(&safe))),
+                    )
                     .into_owned()
             } else {
                 HTML_HREF_RE.replace(attrs, "").into_owned()
@@ -868,6 +866,7 @@ impl MarkdownDocument {
         repo: Option<&MarkdownRepoContext>,
         locale: Locale,
         dark: bool,
+        render: Option<(&Window, &App)>,
     ) -> PreparedDocument {
         let mut slot = self.prepared.borrow_mut();
         if let Some(doc) = slot.as_ref() {
@@ -875,25 +874,65 @@ impl MarkdownDocument {
                 return doc.clone();
             }
         }
+        let mut doc = PreparedDocument {
+            repo: repo.cloned(),
+            locale,
+            dark,
+            text: "…".into(),
+            urls: Default::default(),
+        };
+        // Keep small comments immediate. Large documents share a single pending
+        // slot, invalidated by a theme, locale or repository change.
+        if let Some((window, cx)) = render.filter(|_| self.source.len() > 16 * 1024) {
+            let source = self.source.clone();
+            let repo = repo.cloned();
+            let task = cx
+                .background_executor()
+                .spawn(async move { Self::normalize(&source, repo.as_ref(), locale, dark) });
+            let weak = std::rc::Rc::downgrade(&self.prepared);
+            let pending = doc.urls.clone();
+            let view = window.current_view();
+            cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                let (text, urls) = task.await;
+                let Some(slot) = weak.upgrade() else { return };
+                let mut current = slot.borrow_mut();
+                if let Some(active) = current
+                    .as_mut()
+                    .filter(|d| std::rc::Rc::ptr_eq(&pending, &d.urls))
+                {
+                    active.text = text.into();
+                    active.urls = std::rc::Rc::new(urls);
+                    drop(current);
+                    cx.update(|cx| cx.notify(view));
+                }
+            })
+            .detach();
+        } else {
+            let (text, urls) = Self::normalize(&self.source, repo, locale, dark);
+            doc.text = text.into();
+            doc.urls = std::rc::Rc::new(urls);
+        }
+        *slot = Some(doc.clone());
+        doc
+    }
+
+    fn normalize(
+        source: &str,
+        repo: Option<&MarkdownRepoContext>,
+        locale: Locale,
+        dark: bool,
+    ) -> (String, Vec<String>) {
         crate::frame_trace::count("28.markdown.prepare");
         let mut urls = Vec::new();
         let mut seen = HashSet::new();
         let prepared =
-            preprocess_markdown_for_render_with_theme(&self.source, repo, locale, dark, |url| {
+            preprocess_markdown_for_render_with_theme(source, repo, locale, dark, |url| {
                 if seen.insert(url.to_owned()) {
                     urls.push(url.to_owned());
                 }
                 CachedImageState::Reference
             });
-        let doc = PreparedDocument {
-            repo: repo.cloned(),
-            locale,
-            dark,
-            text: prepared.markdown.into(),
-            urls: std::rc::Rc::new(urls),
-        };
-        *slot = Some(doc.clone());
-        doc
+        (prepared.markdown, urls)
     }
 }
 
@@ -1322,9 +1361,12 @@ impl RenderOnce for MarkdownView {
         } else {
             (theme.typography.base, 1.65)
         };
-        let prepared = self
-            .source
-            .prepare(self.repo_ctx.as_ref(), Locale::current(cx), is_dark);
+        let prepared = self.source.prepare(
+            self.repo_ctx.as_ref(),
+            Locale::current(cx),
+            is_dark,
+            Some((window, cx)),
+        );
         let images = Arc::new(self.resolve_images(&prepared.urls, window, cx));
 
         let style = self.text_style(line_height, cx);
@@ -1372,18 +1414,18 @@ mod tests {
     fn document_reuses_preparation_and_releases_its_only_slot() {
         let doc = MarkdownDocument::from("![asset](a.png)\n\n> [!NOTE]\n> text".to_owned());
         let repo = MarkdownRepoContext::new("owner", "one", "github.com", None);
-        let first = doc.prepare(Some(&repo), Locale::EnUs, false);
+        let first = doc.prepare(Some(&repo), Locale::EnUs, false, None);
         for _ in 0..10 {
             assert!(std::rc::Rc::ptr_eq(
                 &first.urls,
-                &doc.prepare(Some(&repo), Locale::EnUs, false).urls
+                &doc.prepare(Some(&repo), Locale::EnUs, false, None).urls
             ));
         }
         assert_eq!(first.urls.len(), 1);
         let next = MarkdownRepoContext::new("owner", "two", "github.com", None);
         assert_ne!(
             first.urls,
-            doc.prepare(Some(&next), Locale::EnUs, false).urls
+            doc.prepare(Some(&next), Locale::EnUs, false, None).urls
         );
         let weak = std::rc::Rc::downgrade(&doc.prepared);
         drop(doc);
@@ -1568,6 +1610,12 @@ mod tests {
         assert!(light_out.markdown.contains(
             r#"<img src="https://example.com/light.png" alt="Brand" width="160" align="middle" />"#
         ));
+    }
+
+    #[test]
+    fn dollar_signs_in_html_links_are_literal() {
+        let html = r#"<a href="https://example.org/$HOME/$1">test</a>"#;
+        assert_eq!(sanitize_html_links(html, None), html);
     }
 
     #[test]

@@ -450,9 +450,13 @@ fn read_manifest(root: &Path) -> Result<Option<PortableManifest>, String> {
     if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
         return Err("便携清单无效".into());
     }
-    serde_json::from_slice(&fs::read(&manifest).map_err(failure)?)
-        .map(Some)
-        .map_err(failure)
+    // A torn write carries no usable file list. Only a bound installation
+    // can fall back to its receipt. Valid manifests still require owner checks.
+    match serde_json::from_slice(&fs::read(&manifest).map_err(failure)?) {
+        Ok(data) => Ok(Some(data)),
+        Err(err) if err.is_eof() || err.is_syntax() => Ok(None),
+        Err(err) => Err(failure(err)),
+    }
 }
 
 /// The manifest and every path it lists, relative to the installation root.

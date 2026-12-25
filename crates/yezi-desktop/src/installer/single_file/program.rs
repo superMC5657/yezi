@@ -94,7 +94,7 @@ pub(super) fn find(root: &Path, host: TargetHost) -> Result<PathBuf, String> {
     if !contents.needed.is_empty() {
         contents.needed.sort();
         return Err(format!(
-            "压缩包里还有程序可能要用的文件（{}），不能只把程序放进共享目录，请改用便携版",
+            "压缩包里还有程序可能要用的文件（{}），无法仅替换单个程序文件，请将完整压缩包安装到独立目录",
             listed(&contents.needed)
         ));
     }

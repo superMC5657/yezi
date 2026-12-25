@@ -3,7 +3,7 @@ import { validatePendingDraft } from './draftValidation';
 import type { DraftEntryWire, DraftItemWire, DraftStatus } from '../../services/custom';
 import type { AppSummary } from '../../types';
 import type { RepoDraft } from '../../services/api/catalog';
-import { DRAFT_ID_CONFLICT } from '../../services/customDraftErrors';
+import { DRAFT_ALREADY_CATALOGED, DRAFT_ID_CONFLICT } from '../../services/customDraftErrors';
 import { parseCanonicalCoord, parseGithubRepo } from '../../services/normalizeId';
 import { OFFICIAL_CATEGORIES, type OfficialCategory } from '../../utils/appHelper';
 import { PROJECT_CONFIG, parseLicenseGate } from '../../config/projectConfig';
@@ -181,7 +181,7 @@ function persistCustomApp(
     payload = { ...payload, install_dirs, search_subdirs, publishers, stars, forks };
   } else if (intent) {
     if (existing) throw new Error(`${DRAFT_ID_CONFLICT} 已存在相同 ID：${key}`);
-    if (isCatalogedId(key)) throw new Error(`${DRAFT_ID_CONFLICT} 应用目录里已有 ${key}`);
+    if (isCatalogedId(key)) throw new Error(`${DRAFT_ALREADY_CATALOGED} 应用目录里已有 ${key}`);
     if (intent === 'create') {
       payload = { ...payload, install_dirs: [], search_subdirs: [], publishers: [], stars: 0, forks: 0 };
     }

@@ -305,9 +305,10 @@ impl RulesManagerModal {
         self.is_submitting = true;
         cx.notify();
         let baseline = self.app_store.read(cx).entry_refresh_sequences();
-
-        spawn_core(
+        let modal = cx.weak_entity();
+        crate::app_runtime::spawn_core_with(
             cx,
+            self.app_store.downgrade(),
             async move {
                 let db_core = Arc::clone(&core);
                 let id = id_owned.clone();
@@ -320,51 +321,58 @@ impl RulesManagerModal {
                 let catalog = core.catalog().search_apps("", None, None).await?;
                 Ok::<_, yezi_core::AppError>((id_owned, custom, catalog))
             },
-            move |this, res, cx| {
-                this.is_submitting = false;
-                let locale = Locale::current(cx);
-                match res {
-                    Ok((id, custom, catalog)) => {
-                        this.app_store.update(cx, |s, cx| {
-                            s.refresh_update_rules(cx);
-                            s.refresh_updates_after_rule(cx);
-                            s.apply_hidden_snapshot(baseline, custom, catalog, cx);
-                            cx.notify();
-                        });
-                        if let Some(wh) = reset_form {
-                            this.is_add_open = false;
-                            this.selected_installed_id = None;
-                            let inputs = [
-                                this.custom_id_input.clone(),
-                                this.skip_version_input.clone(),
-                            ];
-                            let _ = wh.update(cx, |_, window, cx| {
-                                for input in &inputs {
-                                    input
-                                        .update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                                }
-                            });
+            move |store, res, cx| {
+                let feedback = res.map(|(id, custom, catalog)| {
+                    store.refresh_update_rules(cx);
+                    store.refresh_updates_after_rule(cx);
+                    store.apply_hidden_snapshot(baseline, custom, catalog, cx);
+                    cx.notify();
+                    id
+                });
+                let _ = modal.update(cx, |this, cx| {
+                    this.is_submitting = false;
+                    let locale = Locale::current(cx);
+                    match feedback {
+                        Ok(id) => {
+                            if let Some(wh) = reset_form {
+                                this.is_add_open = false;
+                                this.selected_installed_id = None;
+                                let inputs = [
+                                    this.custom_id_input.clone(),
+                                    this.skip_version_input.clone(),
+                                ];
+                                let _ = wh.update(cx, |_, window, cx| {
+                                    for input in &inputs {
+                                        input.update(cx, |s, cx| {
+                                            s.set_value(String::new(), window, cx)
+                                        });
+                                    }
+                                });
+                            }
+                            let key = if hidden {
+                                "rules.hide_notice_success"
+                            } else {
+                                "rules.unhide_notice_success"
+                            };
+                            this.show_success_notice(
+                                t_args(locale, key, &[("id", id.as_str())]),
+                                cx,
+                            );
                         }
-                        let key = if hidden {
-                            "rules.hide_notice_success"
-                        } else {
-                            "rules.unhide_notice_success"
-                        };
-                        this.show_success_notice(t_args(locale, key, &[("id", id.as_str())]), cx);
+                        Err(err) => {
+                            let err_s = err.to_string();
+                            this.show_error_notice(
+                                t_args(
+                                    locale,
+                                    "rules.notice_save_failed",
+                                    &[("error", err_s.as_str())],
+                                ),
+                                cx,
+                            );
+                        }
                     }
-                    Err(err) => {
-                        let err_s = err.to_string();
-                        this.show_error_notice(
-                            t_args(
-                                locale,
-                                "rules.notice_save_failed",
-                                &[("error", err_s.as_str())],
-                            ),
-                            cx,
-                        );
-                    }
-                }
-                cx.notify();
+                    cx.notify();
+                });
             },
         )
         .detach();

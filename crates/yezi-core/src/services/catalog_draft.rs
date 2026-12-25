@@ -111,7 +111,7 @@ pub(super) async fn draft_from_repo(state: &AppState, input: &str) -> AppResult<
     if state.db()?.get_custom_app(&id)?.is_some() {
         return Ok(RepoDraft::DraftExists { id });
     }
-    if state.catalog.is_cataloged(&id) {
+    if state.catalog.get_trusted_catalog_item(&id).is_some() {
         return Ok(RepoDraft::Cataloged { id });
     }
     let app = Box::pin(fetch_repo(state, &coord, None)).await?;
@@ -453,6 +453,30 @@ mod tests {
     }
 
     #[test]
+    fn additional_sources_do_not_block_official_contributions() {
+        let (_temp, state) = mock_state();
+        let mut item = from_summary(make_summary("Acme/Tool", &["WINDOWS"]), None);
+        item.default_version.clear();
+        item.category_name.clear();
+        item.platforms = vec!["WINDOWS".into()];
+        {
+            let db = state.db().unwrap();
+            db.in_write_scope(|| db.upsert_catalog_item_in_tx(&item, "https://extra.test/catalog"))
+                .unwrap();
+        }
+        let entry = super::super::catalog_custom::write_custom_draft(
+            &state,
+            item,
+            super::super::DraftWrite::Create,
+        )
+        .unwrap();
+        assert_eq!(entry.id, "acme/tool");
+        assert_eq!(entry.item.default_version, "v0.1.0");
+        assert_eq!(entry.item.category_name, entry.item.category);
+        assert_eq!(entry.item.platforms, ["windows"]);
+    }
+
+    #[test]
     fn repo_draft_rechecks_the_remote_manifest_when_saving() {
         let (_temp, state) = mock_state();
         let item = from_summary(make_summary("Acme/Tool", &["windows"]), None);
@@ -485,6 +509,9 @@ mod tests {
         let srv = serve_concurrent(|raw| async move {
             let path = raw.split(' ').nth(1).unwrap_or_default().to_lowercase();
             match path.as_str() {
+                "/repos/acme/old" => Reply::ok(
+                    json!({"full_name":"Acme/Tool","name":"Tool","private":false}).to_string(),
+                ),
                 "/repos/acme/tool" => Reply::ok(
                     json!({"name": "Tool", "description": "Video player", "private": false,
                         "visibility": "public", "stargazers_count": 7, "forks_count": 1,
@@ -520,6 +547,8 @@ mod tests {
         assert_eq!(item.default_version, "v2.1.0");
         assert_eq!(item.platforms, ["windows"]);
         assert_eq!(item.category, "media");
+        let renamed = fetch("Acme/old").await.unwrap();
+        assert_eq!(renamed.id, "acme/tool");
         assert!(matches!(
             fetch("Acme/Missing").await,
             Err(AppError::Http(_))

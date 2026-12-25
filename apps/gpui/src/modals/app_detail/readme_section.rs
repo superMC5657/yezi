@@ -672,6 +672,17 @@ mod tests {
     }
 
     #[gpui::test]
+    fn large_readme_renders_after_background_preparation(cx: &mut TestAppContext) {
+        let source = "<details>\n<summary>Large</summary>\n\n".to_owned()
+            + &"word ".repeat(5000)
+            + "\n\n</details>";
+        let (vcx, _) = fixture_with_link_recorder(cx, source);
+        vcx.run_until_parked();
+        draw(vcx);
+        assert!(vcx.debug_bounds("md-details-summary").is_some());
+    }
+
+    #[gpui::test]
     fn deeply_nested_open_details_stop_at_plain_text(cx: &mut TestAppContext) {
         let source = "<details open>\n\n".repeat(150) + "deep\n\n" + &"</details>\n\n".repeat(150);
         let (vcx, _) = fixture_with_link_recorder(cx, source);

@@ -135,7 +135,7 @@ describe('custom apps mock', () => {
     handleCollectLocalApp({ id: draft.id });
     expect(() => handleSaveCustomApp({ item: draft.item, intent: { edit: draft.version_token } })).toThrow('已不在草稿中');
     const item = { ...draft.item, id: summaries[0].id };
-    expect(() => handleSaveCustomApp({ item, intent: 'create' })).toThrow('draft-id-conflict:');
+    expect(() => handleSaveCustomApp({ item, intent: 'create' })).toThrow('draft-already-cataloged:');
   });
 
   it('lists newest-updated first and hides archived rows by default', () => {

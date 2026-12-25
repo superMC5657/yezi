@@ -72,7 +72,17 @@ export function watchWindowClosing(flush: () => Promise<void>): () => void {
   let unlisten: (() => void) | undefined;
   void currentWindow().then(async (w) => {
     if (disposed) return;
-    const off = await w.onCloseRequested(flushWindowWrites);
+    const off = await w.onCloseRequested(async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          flushWindowWrites(),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, 4000); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
     if (disposed) off();
     else unlisten = off;
   }).catch(() => {});

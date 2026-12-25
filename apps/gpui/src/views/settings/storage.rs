@@ -157,8 +157,32 @@ pub struct StorageSection {
     _subs: Vec<Subscription>,
 }
 
+struct DirectoryEditor(gpui::WeakEntity<StorageSection>);
+impl gpui::Global for DirectoryEditor {}
+
+/// Close and application quit can bypass the normal focus-out dispatch.
+pub(crate) fn commit_focused_directory(window: &mut Window, cx: &mut gpui::App) {
+    let Some(editor) = cx
+        .try_global::<DirectoryEditor>()
+        .and_then(|editor| editor.0.upgrade())
+    else {
+        return;
+    };
+    editor.update(cx, |section, cx| {
+        if let Some(ix) = section
+            .dir_inputs
+            .iter()
+            .position(|field| field.group.contains_focused(window, cx))
+        {
+            section.commit_dir(ix, window, cx);
+        }
+    });
+}
+
 impl StorageSection {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let editor = DirectoryEditor(cx.weak_entity());
+        cx.set_global(editor);
         let settings = app_store.read(cx).library.settings.clone();
         let dir_inputs = DirSetting::ALL.map(|dir| {
             let shown = dir.shown(&settings).to_owned();
@@ -546,6 +570,22 @@ mod tests {
                 (section.clone(), Root::new(section, window, cx))
             });
         (section, VisualTestContext::from_window(handle.into(), cx))
+    }
+
+    #[gpui::test]
+    fn close_commits_focused_directory_through_the_setting_queue(cx: &mut TestAppContext) {
+        let (section, mut vcx) = open(cx);
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let input = section.read(cx).dir_inputs[0].input.clone();
+            window.focus(&gpui::Focusable::focus_handle(input.read(cx), cx), cx);
+            input.update(cx, |i, cx| i.set_value("edited", window, cx));
+            commit_focused_directory(window, cx);
+            // No runtime is installed. A commit must surface the enqueue failure.
+            assert!(section.read(cx).notice.read(cx).feedback().is_some());
+        });
     }
 
     #[gpui::test]

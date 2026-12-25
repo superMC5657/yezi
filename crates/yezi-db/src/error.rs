@@ -38,7 +38,7 @@ pub enum AppError {
     #[error("draft-id-conflict: 已存在相同 ID：{0}")]
     DraftIdConflict(String),
 
-    #[error("draft-id-conflict: 应用目录里已有 {0}")]
+    #[error("draft-already-cataloged: 应用目录里已有 {0}")]
     DraftAlreadyCataloged(String),
 
     /// 用户主动取消（下载被取消、安装/卸载向导被关闭或中止）；文案保持人类可读原样。

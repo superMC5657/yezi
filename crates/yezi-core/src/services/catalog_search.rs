@@ -74,7 +74,8 @@ pub(super) async fn lookup_github_repo(
     auth: &yezi_catalog::RequestCredential,
     api_base: Option<&str>,
 ) -> Option<AppSummary> {
-    let lookup = direct_github_lookup(state, coord, false, auth, api_base);
+    // Draft creation needs the current repository identity even after a rename.
+    let lookup = direct_github_lookup(state, coord, true, auth, api_base);
     Some(Box::pin(lookup).await?.item)
 }
 

@@ -182,4 +182,17 @@ async fn rules_manager_mutations_emit_zero_global_toasts_and_unhide_refreshes_ca
             .map(|s| s.to_string())
     });
     assert!(footer_msg.is_some());
+
+    vcx.update(|window, cx| {
+        modal.update(cx, |m, cx| m.set_rule_hidden(seed_app, true, cx));
+        window.remove_window();
+    });
+    drop(modal);
+    cx.condition(&store, |s, _| {
+        !s.catalog
+            .full_catalog_apps
+            .iter()
+            .any(|a| canonical_lookup_id(&a.core.id) == seed_app)
+    })
+    .await;
 }

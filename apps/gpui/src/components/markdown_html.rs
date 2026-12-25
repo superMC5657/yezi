@@ -542,14 +542,62 @@ fn join_html(html: &str) -> String {
         options.compile.allow_dangerous_html = true;
         options.compile.allow_dangerous_protocol = true;
         options.compile.gfm_tagfilter = false;
-        // 作者常用缩进排版 HTML，不能因此当成缩进代码。
-        options.parse.constructs.code_indented = false;
         markdown::to_html_with_options(html, &options).map_or(Cow::Borrowed(html), Cow::Owned)
     } else {
         Cow::Borrowed(html)
     };
+    let html = render_list_markers(&html);
     let html = PRE_RE.replace_all(&html, |pre: &regex::Captures| pre[0].replace('\n', "&#10;"));
     BLANK_LINES_RE.replace_all(html.trim(), "\n").into_owned()
+}
+
+/// TextView ignores checkbox inputs and ordered-list start attributes.
+fn render_list_markers(html: &str) -> Cow<'_, str> {
+    static START: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)\sstart\s*=\s*["']?(\d+)"#).unwrap());
+    if !html.contains("checkbox") && !html.contains("start=") {
+        return Cow::Borrowed(html);
+    }
+    let mut lists = Vec::<Option<u64>>::new();
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0;
+    for tag in tags(html) {
+        let raw = &html[tag.range.clone()];
+        out.push_str(&html[cursor..tag.range.start]);
+        cursor = tag.range.end;
+        match (tag.name.as_str(), tag.closing) {
+            ("input", false) if raw.contains("type=\"checkbox\"") => {
+                out.push_str(if raw.contains(" checked") {
+                    "☑"
+                } else {
+                    "☐"
+                });
+            }
+            ("ol" | "ul", false) => {
+                let start = START.captures(raw).and_then(|cap| cap[1].parse().ok());
+                lists.push(start);
+                if start.is_none() {
+                    out.push_str(raw);
+                }
+            }
+            ("ol" | "ul", true) => {
+                if lists.pop().flatten().is_none() {
+                    out.push_str(raw);
+                }
+            }
+            ("li", close) if matches!(lists.last(), Some(Some(_))) => {
+                if close {
+                    out.push_str("</p>");
+                } else if let Some(Some(next)) = lists.last_mut() {
+                    out.push_str(&format!("<p>{next}. "));
+                    *next = next.saturating_add(1);
+                }
+            }
+            _ => out.push_str(raw),
+        }
+    }
+    out.push_str(&html[cursor..]);
+    Cow::Owned(out)
 }
 
 /// `TextView` 的单元格只有一个行内段落，里面的段落与列表项会连成一句；在块边界补换行。
@@ -991,6 +1039,21 @@ mod tests {
             .trim(),
             "<table><tr><td><h3><b>Pro</b></h3><p><br>One</p><ul><li><br>• a</li><li><br>• <b>b</b></li></ul></td><td><p>x</p></td></tr></table>"
         );
+    }
+
+    #[test]
+    fn list_fences_and_markers_survive_normalization() {
+        let source = "- item\n\n    ~~~html\n    <div>\n\n    code\n\n    </div>\n    ~~~\n";
+        assert_eq!(normalize_blocks(source), source);
+        for (open, close) in [
+            ("<details>", "</details>"),
+            ("<table><tr><td>", "</td></tr></table>"),
+        ] {
+            let out = normalize_blocks(&format!("{open}\n\n- [x] yes\n- [ ] no\n\n7. seven\n8. eight\n\ntext\n\n    cmd1\n    cmd2\n\n{close}"));
+            for needle in ["☑", "☐", "7. seven", "8. eight", "cmd1&#10;cmd2"] {
+                assert!(out.contains(needle), "{needle} missing: {out}");
+            }
+        }
     }
 
     #[test]

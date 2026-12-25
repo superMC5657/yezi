@@ -113,7 +113,8 @@ where
 
     cx.open_window(options, move |window, cx| {
         let core_on_close = std::sync::Arc::clone(&core);
-        window.on_window_should_close(cx, move |window, _cx| {
+        window.on_window_should_close(cx, move |window, cx| {
+            crate::views::settings::storage::commit_focused_directory(window, cx);
             persist_main_window_size(window, &core_on_close);
             true
         });

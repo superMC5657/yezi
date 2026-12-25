@@ -332,6 +332,19 @@ impl CatalogService {
         let mut normalized = item;
         normalized.id = canonical;
         normalized.is_verified = false;
+        if intent.is_some() {
+            normalized.default_version = normalized.default_version.trim().to_owned();
+            if normalized.default_version.is_empty() {
+                normalized.default_version = "v0.1.0".into();
+            }
+            normalized.category_name = normalized.category_name.trim().to_owned();
+            if normalized.category_name.is_empty() {
+                normalized.category_name = normalized.category.trim().to_owned();
+            }
+            for platform in &mut normalized.platforms {
+                *platform = platform.trim().to_lowercase();
+            }
+        }
         self.mutate_local_library(db, || {
             let entry = match intent {
                 Some(intent) => db.write_editor_payload(normalized, intent)?,

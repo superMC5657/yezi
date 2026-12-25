@@ -443,6 +443,11 @@ impl AppStore {
                         let write = this.commit_receipt(receipt, NoticeTone::Success, msg, cx);
                         this.push_toast_internal(write.message, write.tone, cx);
                     }
+                    Err(yezi_core::AppError::DraftAlreadyCataloged(id)) => {
+                        this.library.rollback_move_in(&key);
+                        let msg = t_args(locale, "pending.from_repo.cataloged", &[("id", &id)]);
+                        this.push_toast_internal(msg, NoticeTone::Warning, cx);
+                    }
                     Err(yezi_core::AppError::DraftIdConflict(id)) => {
                         this.library.rollback_move_in(&key);
                         let msg = t_args(locale, "pending.duplicate_conflict_hint", &[("id", &id)]);
@@ -573,6 +578,10 @@ impl AppStore {
             move |this, result, cx| {
                 let locale = Locale::current(cx);
                 let write = match result {
+                    Err(yezi_core::AppError::DraftAlreadyCataloged(id)) => EntryWrite::failed(
+                        NoticeTone::Warning,
+                        t_args(locale, "pending.from_repo.cataloged", &[("id", &id)]),
+                    ),
                     Err(yezi_core::AppError::DraftIdConflict(id)) => EntryWrite::failed(
                         NoticeTone::Warning,
                         t_args(locale, "pending.duplicate_conflict_hint", &[("id", &id)]),

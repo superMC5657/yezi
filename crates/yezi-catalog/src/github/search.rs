@@ -37,6 +37,7 @@ struct OnlineSearchOwner {
 
 #[derive(Debug, Deserialize)]
 struct OnlineRepoResponse {
+    full_name: Option<String>,
     name: Option<String>,
     description: Option<String>,
     stargazers_count: Option<u64>,
@@ -47,6 +48,17 @@ struct OnlineRepoResponse {
     default_branch: Option<String>,
     #[serde(default)]
     topics: Option<Vec<String>>,
+}
+
+fn coordinates<'a>(
+    full_name: Option<&'a str>,
+    owner: &'a str,
+    repo: &'a str,
+) -> (&'a str, &'a str) {
+    full_name
+        .filter(|name| crate::forge::canonical_app_id(name).is_some())
+        .and_then(|name| name.split_once('/'))
+        .unwrap_or((owner, repo))
 }
 
 pub(crate) use yezi_model::github_meta::is_private_flag;
@@ -446,6 +458,7 @@ impl CatalogService {
     ) -> Result<AppSummary, String> {
         let repo_data: OnlineRepoResponse =
             serde_json::from_str(payload_json).map_err(|e| e.to_string())?;
+        let (owner, repo) = coordinates(repo_data.full_name.as_deref(), owner, repo);
         let repo_desc = repo_data.description.clone();
         let description = repo_desc.clone().unwrap_or_default();
         let license = repo_data
@@ -498,6 +511,7 @@ impl CatalogService {
     ) -> Result<AppSummary, String> {
         let repo_data: OnlineRepoResponse =
             serde_json::from_str(payload_json).map_err(|e| e.to_string())?;
+        let (owner, repo) = coordinates(repo_data.full_name.as_deref(), owner, repo);
         if let Some(ref b) = repo_data.default_branch {
             crate::icons::remember_repo_default_branch(owner, repo, b, token);
         }

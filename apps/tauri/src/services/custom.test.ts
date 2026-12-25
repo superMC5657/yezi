@@ -56,6 +56,11 @@ function wireEntry(extra: Partial<DraftEntryWire> = {}): DraftEntryWire {
   };
 }
 
+it('preserves alternatives when editing a draft', () => {
+  const wire = wireItem({ alternatives: ['acme/other'] });
+  expect(itemToWire(entryFromWire(wireEntry({ item: wire })).item).alternatives).toEqual(wire.alternatives);
+});
+
 function draftItem(extra: Partial<DraftItem> = {}): DraftItem {
   return { ...entryFromWire(wireEntry()).item, ...extra };
 }

@@ -54,6 +54,19 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     if window.label() != MAIN_WINDOW_LABEL || !matches!(event, WindowEvent::CloseRequested { .. }) {
         return;
     }
+    // A JavaScript close listener prevents native close even when the web
+    // process is hung. The native timer survives a crashed renderer.
+    let closing = window.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        if closing
+            .app_handle()
+            .get_webview_window(MAIN_WINDOW_LABEL)
+            .is_some()
+        {
+            let _ = closing.destroy();
+        }
+    });
     let Some(runtime) = window.try_state::<Arc<CoreRuntime>>() else {
         return;
     };

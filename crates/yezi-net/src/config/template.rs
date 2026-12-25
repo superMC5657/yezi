@@ -134,7 +134,10 @@ fn scan_regions<'a>(lines: &[&'a str], sections: &[Section]) -> Vec<Region<'a>> 
         let text = line.trim_start_matches('#').trim();
         if active {
             commented_depth = 0;
-        } else if commented_depth > 0 {
+        } else if commented_depth > 0
+            && assigned_key(text).is_none()
+            && section_header(text).is_none()
+        {
             commented_depth += bracket_delta(text);
             if let Some(region) = regions.last_mut() {
                 region.end = index + 1;
@@ -164,7 +167,11 @@ fn scan_regions<'a>(lines: &[&'a str], sections: &[Section]) -> Vec<Region<'a>> 
         }) {
             region.commented_keys.push(key);
             region.end = index + 1;
-            commented_depth = bracket_delta(text);
+            // Only an array value can continue onto the next commented line.
+            commented_depth = text
+                .split_once('=')
+                .filter(|(_, v)| v.trim_start().starts_with('['))
+                .map_or(0, |(_, value)| bracket_delta(value));
         }
     }
     regions
@@ -290,8 +297,16 @@ pub(super) fn activate_section_headers(content: &str, embedded: &str, locked: &[
     let updated = lines.concat();
     for eol in ["\n", "\r\n"] {
         let legacy = LEGACY_USER_CONFIG_HEADER.replace('\n', eol);
-        if let Some(rest) = updated.strip_prefix(&legacy).filter(|_| all_active) {
-            return USER_CONFIG_HEADER.replace('\n', eol) + rest;
+        let bom = if updated.starts_with('\u{feff}') {
+            "\u{feff}"
+        } else {
+            ""
+        };
+        if let Some(rest) = updated[bom.len()..]
+            .strip_prefix(&legacy)
+            .filter(|_| all_active)
+        {
+            return bom.to_owned() + &USER_CONFIG_HEADER.replace('\n', eol) + rest;
         }
     }
     updated
@@ -362,8 +377,58 @@ pub(crate) fn migrate_config_dir(source_dir: &Path, dir: &Path) {
     }
 }
 
+/// ReplaceFileW can briefly move the original out of the way. Readers and
+/// creators must enter the same critical section before checking for existence.
+#[cfg(windows)]
+pub(super) struct StartupGuard(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for StartupGuard {
+    fn drop(&mut self) {
+        // SAFETY: the creating thread owns this handle and the mutex.
+        unsafe {
+            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn startup_guard() -> io::Result<StartupGuard> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0},
+        System::Threading::{CreateMutexW, WaitForSingleObject},
+    };
+    // SAFETY: static NUL-terminated name, no security attributes or borrowed handles.
+    unsafe {
+        let handle = CreateMutexW(
+            std::ptr::null(),
+            0,
+            windows_sys::w!("Local\\YeZi.Config.Startup"),
+        );
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        match WaitForSingleObject(handle, 15000) {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(StartupGuard(handle)),
+            _ => {
+                CloseHandle(handle);
+                Err(io::ErrorKind::TimedOut.into())
+            }
+        }
+    }
+}
+
 /// 应用启动时准备用户的 `yezi.toml`：缺失时创建，已有文件换用新的段头写法并补入缺少的字段。
 pub fn prepare_user_config_file(config_dir: &Path) {
+    #[cfg(windows)]
+    let _guard = match startup_guard() {
+        Ok(lock) => lock,
+        Err(err) => {
+            warn_user_config_io("startup lock", config_dir, &err);
+            return;
+        }
+    };
     ensure_user_config_file_in(config_dir);
     update_user_config_file_in(config_dir);
 }
@@ -443,6 +508,8 @@ struct ConfigSnapshot {
 /// Windows 发布前须关闭原件和替换件的句柄，保留两个文件的身份以核验换出物。
 #[derive(PartialEq, Eq)]
 struct FileIdentity {
+    #[cfg(windows)]
+    attributes: u32,
     volume: u64,
     index: u64,
     links: u64,
@@ -451,8 +518,16 @@ struct FileIdentity {
 impl FileIdentity {
     #[cfg(windows)]
     fn read(file: &std::fs::File) -> io::Result<Self> {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_NORMAL,
+        };
         let info = winapi_util::file::information(file)?;
         Ok(Self {
+            // ReplaceFileW can mark the backup for archiving. NORMAL represents
+            // the absence of other attributes and can disappear with that bit.
+            attributes: file.metadata()?.file_attributes()
+                & !(FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL),
             volume: info.volume_serial_number(),
             index: info.file_index(),
             links: info.number_of_links(),
@@ -662,8 +737,14 @@ impl ConfigSnapshot {
         }
         // 文件锁无法阻止编辑器通过重命名切换目录项，必须核对实际换出的文件。
         let unchanged = std::fs::canonicalize(path).ok().as_ref() == Some(&self.target)
-            && std::fs::symlink_metadata(&previous)
-                .is_ok_and(|m| m.is_file() && m.permissions() == permissions)
+            && std::fs::symlink_metadata(&previous).is_ok_and(|m| {
+                // Windows sets the archive bit on the backup during replacement.
+                #[cfg(windows)]
+                let same = m.permissions().readonly() == permissions.readonly();
+                #[cfg(not(windows))]
+                let same = m.permissions() == permissions;
+                m.is_file() && same
+            })
             && self
                 .identity
                 .matches(&previous, self.content.as_bytes())
@@ -742,6 +823,53 @@ fn exchange_config(_: &Path, _: &Path, _: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn commented_ranges_and_bom_are_stable() {
+        let template = "[settings]\nx = 2\ny = 3\n";
+        let user = "[settings]\n# x = 2 取值 [1, 100)\n# y = 3\n";
+        assert!(add_missing_fields(user, template, &[]).is_none());
+        let old = format!("\u{feff}{LEGACY_USER_CONFIG_HEADER}");
+        assert_eq!(
+            activate_section_headers(&old, template, &[]),
+            format!("\u{feff}{USER_CONFIG_HEADER}")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_preparation_updates_files_without_the_archive_attribute() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_NORMAL};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        fs::write(&file, "[limits]\ninstaller_min_size_kb = 128\n").unwrap();
+        let name: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: name is NUL-terminated and remains live for the call.
+        assert_ne!(
+            unsafe { SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_NORMAL) },
+            0
+        );
+        prepare_user_config_file(dir.path());
+        let content = fs::read_to_string(file).unwrap();
+        assert!(content.contains("installer_min_size_kb = 128"));
+        assert!(content.contains("# recent_view_display_limit = "));
+    }
+
+    #[test]
+    fn concurrent_preparation_keeps_the_user_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(CONFIG_FILE);
+        fs::write(&file, "[limits]\ninstaller_min_size_kb = 128\n").unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| prepare_user_config_file(dir.path()));
+            }
+        });
+        let content = fs::read_to_string(file).unwrap();
+        assert!(content.contains("installer_min_size_kb = 128"));
+        assert_eq!(content.matches("# recent_view_display_limit = ").count(), 1);
+    }
 
     #[test]
     fn config_snapshot_rejects_non_files_before_opening_them() {

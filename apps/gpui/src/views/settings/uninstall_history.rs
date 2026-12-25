@@ -40,6 +40,7 @@ fn outcome(l: Locale, row: &UninstallHistory) -> String {
             "restart_required" => "uninstall_review.restart_required",
             "install_needs_verification" => "uninstall_review.install_needs_verification",
             "needs_review" => "uninstall_review.uncertain",
+            "deleted" => "uninstall_review.deleted",
             "restored" => "uninstall_review.restored",
             "corrupt" => "uninstall_review.corrupt",
             "exported" => "uninstall_review.exported",
@@ -489,6 +490,7 @@ mod tests {
                 "卸载 · 已取消",
             ),
             ("needs_review", None, None, "Tool 2.0", "待核对"),
+            ("deleted", None, None, "Tool 2.0", "备份已删除"),
         ] {
             let row = row(status, action, previous);
             assert_eq!(heading(&row), title);

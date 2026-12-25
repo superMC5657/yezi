@@ -161,6 +161,10 @@ pub fn get_project_config() -> &'static ProjectConfig {
             sync_downstream_runtime_policies(&compiled);
             return compiled;
         }
+        #[cfg(windows)]
+        let _guard = template::startup_guard().inspect_err(|err| {
+            push_startup_warning(format!("配置启动锁不可用：{err}"));
+        });
         let candidates = external_config_candidates_for(&compiled.app);
         for path in &candidates {
             if !path.is_file() {

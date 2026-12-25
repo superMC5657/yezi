@@ -85,6 +85,26 @@ describe('useAppSettings 持久化', () => {
     }
   });
 
+  it('关窗时未响应的写入不会无限阻塞', async () => {
+    const native = vi.spyOn(client, 'isTauri', 'get').mockReturnValue(true);
+    listenClose.mockClear().mockResolvedValue(vi.fn());
+    const { result, unmount } = renderHook(() => useAppSettings());
+    try {
+      await waitFor(() => expect(listenClose).toHaveBeenCalled());
+      vi.useFakeTimers();
+      saveSettingMock.mockImplementationOnce(() => new Promise(() => {}));
+      act(() => { void result.current.handleUpdateSetting('shared_dir', 'D:/pending'); });
+      const closing = listenClose.mock.calls[0][0]({});
+      await vi.advanceTimersByTimeAsync(4000);
+      await expect(closing).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      unmount();
+      native.mockRestore();
+      listenClose.mockClear();
+    }
+  });
+
   it('原生关闭请求等待同键队列的最后一笔写回', async () => {
     const native = vi.spyOn(client, 'isTauri', 'get').mockReturnValue(true);
     const off = vi.fn();

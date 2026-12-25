@@ -20,6 +20,10 @@ export function useMoveInToDraft() {
       try {
         const res = await moveInToDraft(app);
         if (!res.ok) {
+          if (res.cataloged) {
+            notifyToast(t('pending.from_repo.cataloged', { id: res.id }), 'warning');
+            return;
+          }
           if (res.conflict) {
             notifyToast(t('pending.duplicate_conflict_hint', { id: res.id }), 'warning');
             return;

@@ -3,7 +3,7 @@ import type { AppSummary } from '../types';
 import { DEFAULT_ICON_BG } from '../styles/tokens';
 import { tauriApi } from './api';
 import { normalizeId } from './normalizeId';
-import { isDraftIdConflict } from './customDraftErrors';
+import { isDraftAlreadyCataloged, isDraftIdConflict } from './customDraftErrors';
 
 /** 草稿状态：`local_collected` 为存储层兼容同义值（判定与 `collected` 等同）。 */
 export type DraftStatus = 'draft' | 'submitted' | 'collected' | 'local_collected';
@@ -31,6 +31,7 @@ export interface DraftItem {
   publishers: string[];
   platforms: string[];
   identifiers: Record<string, string[]>;
+  alternatives?: string[];
   /** 后端真值透传，表单不编辑。 */
   stars?: number;
   forks?: number;
@@ -74,6 +75,7 @@ export interface DraftItemWire {
   publishers: string[];
   platforms: string[];
   identifiers: Record<string, string[]>;
+  alternatives?: string[];
   /** 后端只读投影，读取时可能携带；保存 payload 永不包含。 */
   added_at?: string | null;
 }
@@ -122,6 +124,7 @@ function itemFromWire(wire: DraftItemWire): DraftItem {
     publishers: wire.publishers ?? [],
     platforms: wire.platforms ?? [],
     identifiers: wire.identifiers ?? {},
+    ...(wire.alternatives && { alternatives: wire.alternatives }),
     stars: typeof wire.stars === 'number' && Number.isFinite(wire.stars) ? wire.stars : 0,
     forks: typeof wire.forks === 'number' && Number.isFinite(wire.forks) ? wire.forks : 0,
   };
@@ -181,6 +184,7 @@ export function itemToWire(
     publishers: item.publishers,
     platforms: item.platforms,
     identifiers: item.identifiers,
+    ...(item.alternatives && { alternatives: item.alternatives }),
   };
 }
 
@@ -235,6 +239,7 @@ interface MoveInResult {
   item?: DraftItemWire;
   error?: string;
   conflict?: boolean;
+  cataloged?: boolean;
 }
 
 export async function moveInToDraft(app: AppSummary): Promise<MoveInResult> {
@@ -246,6 +251,7 @@ export async function moveInToDraft(app: AppSummary): Promise<MoveInResult> {
       ok: false,
       id: normalizeId(app.id),
       error: e instanceof Error ? e.message : String(e),
+      ...(isDraftAlreadyCataloged(e) && { cataloged: true }),
       ...(isDraftIdConflict(e) && { conflict: true }),
     };
   }

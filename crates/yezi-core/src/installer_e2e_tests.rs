@@ -3303,6 +3303,8 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
     })
     .await;
 
+    let damaged_manifest = app_dir.join(".yezi-manifest.json");
+    std::fs::write(&damaged_manifest, b"{").unwrap();
     let updated_v2 = install_or_update_with_sources(
         None,
         &state,
@@ -3333,7 +3335,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
         );
         assert_eq!(
             std::fs::read(app_dir.join(".yezi-manifest.json")).unwrap(),
-            manifest
+            b"{"
         );
         return;
     }
@@ -3364,6 +3366,7 @@ async fn e2e_yezi_portable_dir_install_upgrade_preserves_user_data_and_uninstall
         b"user-db-payload"
     );
 
+    std::fs::write(&damaged_manifest, b"").unwrap();
     use crate::installer::leftovers::Outcome;
     let preview = InstallEngine::uninstall_reviewed(&state, app_id, None, false)
         .await
