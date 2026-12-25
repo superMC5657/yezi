@@ -164,9 +164,7 @@ fn bundle_windows(
     cmd.arg(format!("-DVERSIONWITHBUILD={version_with_build}"));
     cmd.arg(format!("-DHOMEPAGE={}", identity.homepage));
     cmd.arg("-DINSTALLMODE=currentUser");
-    if license_path.is_file() {
-        cmd.arg(format!("-DLICENSE={}", license_path.display()));
-    }
+    cmd.arg(format!("-DLICENSE={}", license_path.display()));
     cmd.arg(format!("-DINSTALLERICON={}", icon_ico.display()));
     cmd.arg(format!("-DUNINSTALLERICON={}", icon_ico.display()));
     cmd.arg(format!(
@@ -355,6 +353,23 @@ pub fn assemble_macos_app_bundle(
     write_macos_app_bundle(app_dir, binary_path, icns_path, &plist)
 }
 
+const LICENSE_FILES: [(&str, &[u8]); 3] = [
+    ("LICENSE", include_bytes!("../../LICENSE")),
+    ("NOTICE", include_bytes!("../../NOTICE")),
+    (
+        "LICENSE-APACHE",
+        include_bytes!("../../apps/gpui/vendor/gpui_platform_windows/LICENSE-APACHE"),
+    ),
+];
+
+fn write_licenses(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (name, data) in LICENSE_FILES {
+        std::fs::write(dir.join(name), data)?;
+    }
+    Ok(())
+}
+
 /// Assemble a `.app` bundle from an already rendered `Info.plist`.
 pub fn write_macos_app_bundle(
     app_dir: &Path,
@@ -369,7 +384,7 @@ pub fn write_macos_app_bundle(
     let macos_bin_dir = contents.join("MacOS");
     let resources_dir = contents.join("Resources");
     std::fs::create_dir_all(&macos_bin_dir)?;
-    std::fs::create_dir_all(&resources_dir)?;
+    write_licenses(&resources_dir)?;
 
     let dst_bin = macos_bin_dir.join(MAIN_BINARY_NAME);
     std::fs::copy(binary_path, &dst_bin)
@@ -609,6 +624,11 @@ pub fn assemble_linux_appdir(
     std::fs::create_dir_all(&usr_apps)?;
 
     let bin_name = channel.installed_binary_name();
+    write_licenses(
+        &appdir
+            .join("usr/share/doc")
+            .join(channel.deb_package_name()),
+    )?;
     let bin_dest = usr_bin.join(bin_name);
     std::fs::copy(binary_path, &bin_dest)?;
     set_executable(&bin_dest)?;
@@ -674,6 +694,10 @@ pub fn build_linux_deb(
         total_bytes += data.len() as u64;
         loaded_icons.push((format!("{size_dir}/apps/{icon_name}.png"), data));
     }
+    total_bytes += LICENSE_FILES
+        .iter()
+        .map(|(_, bytes)| bytes.len() as u64)
+        .sum::<u64>();
     let installed_kb = total_bytes.div_ceil(1024).max(1);
 
     let deb_version = version.replace('-', "~");
@@ -703,6 +727,14 @@ pub fn build_linux_deb(
             desktop_content.as_bytes(),
             0o644,
         )?;
+        for (name, data) in LICENSE_FILES {
+            append_tar_bytes(
+                &mut tar,
+                &format!("usr/share/doc/{deb_pkg_name}/{name}"),
+                data,
+                0o644,
+            )?;
+        }
         for (rel_hicolor, bytes) in &loaded_icons {
             append_tar_bytes(
                 &mut tar,

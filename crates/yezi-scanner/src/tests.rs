@@ -1423,6 +1423,16 @@ fn each_program_in_the_shared_directory_is_its_own_app() {
     )];
     assert_eq!(scan(), only);
 
+    let launcher = dir.join("yzprobe.exe");
+    std::fs::write(
+        &launcher,
+        br#"MZ...<assemblyIdentity name="uv.Trampoline" type="win32"/>"#,
+    )
+    .unwrap();
+    assert!(!super::custom_paths::is_shared_program(&dir, &launcher));
+    assert_eq!(scan(), only);
+    std::fs::remove_file(launcher).unwrap();
+
     // Launchers point at programs that live elsewhere.
     for other in ["scrcpy.cmd", "scrcpy.ps1", "notes.txt", "helper.dll"] {
         std::fs::write(dir.join(other), b"fake").unwrap();

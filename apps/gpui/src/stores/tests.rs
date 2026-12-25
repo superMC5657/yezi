@@ -98,6 +98,7 @@ pub(super) fn make_custom_entry(
     let owner = parts.next().unwrap_or("acme").to_string();
     let repo = parts.next().unwrap_or(id).to_string();
     CustomAppEntry {
+        can_delete_archive: false,
         version_token: "version".into(),
         id: id.to_string(),
         item: CatalogItem {

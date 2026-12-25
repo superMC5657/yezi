@@ -8682,20 +8682,21 @@ Exec=/usr/bin/picked-editor --{argv}
             assert!(apps
                 .iter()
                 .any(|a| a.app_id == "acme/review-ide" && a.version == "1.0"));
-            let db = rt.state.db().unwrap();
-            let r = db.installation_revision("acme/review-ide").unwrap();
-            assert_eq!(r, *rev.get_or_insert(r));
-            assert!(db.deb_pending_intents().unwrap().is_empty());
-            assert_eq!(
-                db.query_scalar_opt::<i64, _>(
-                    "SELECT count(*) FROM installer_evidence WHERE app_id='acme/review-ide'",
-                    []
-                )
-                .unwrap(),
-                Some(1)
-            );
+            {
+                let db = rt.state.db().unwrap();
+                let r = db.installation_revision("acme/review-ide").unwrap();
+                assert_eq!(r, *rev.get_or_insert(r));
+                assert!(db.deb_pending_intents().unwrap().is_empty());
+                assert_eq!(
+                    db.query_scalar_opt::<i64, _>(
+                        "SELECT count(*) FROM installer_evidence WHERE app_id='acme/review-ide'",
+                        []
+                    )
+                    .unwrap(),
+                    Some(1)
+                );
+            }
             assert_eq!(fs::read(root.join("var/log/dpkg.log")).unwrap(), logs);
-            drop(db);
             let backup_path = data.path().join("backup.json");
             rt.social().export_backup_to(&backup_path).await.unwrap();
             let raw = fs::read_to_string(backup_path).unwrap();

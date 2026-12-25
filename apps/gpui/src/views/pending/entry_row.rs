@@ -20,11 +20,12 @@ use yezi_core::db::custom_apps::CustomAppEntry;
 use yezi_core::github::models::CatalogItem;
 
 /// 各状态「更多」菜单里的动作。
-fn menu_actions(bucket: PendingBucket) -> &'static [RowAction] {
+fn menu_actions(bucket: PendingBucket, can_delete_archive: bool) -> &'static [RowAction] {
     match bucket {
         PendingBucket::Draft => &[RowAction::Edit, RowAction::Delete],
         PendingBucket::ToSubmit => &[RowAction::Link, RowAction::Revert],
         PendingBucket::Submitted => &[RowAction::Withdraw, RowAction::Delete],
+        PendingBucket::Archived if can_delete_archive => &[RowAction::Duplicate, RowAction::Delete],
         PendingBucket::Archived => &[RowAction::Duplicate],
     }
 }
@@ -170,7 +171,7 @@ impl PendingView {
         }
 
         let view = cx.weak_entity();
-        let items = menu_actions(self.active_bucket)
+        let items = menu_actions(self.active_bucket, entry.can_delete_archive)
             .iter()
             .map(|&action| {
                 let (view, id) = (view.clone(), id.clone());
@@ -255,6 +256,16 @@ impl PendingView {
 mod tests {
     use super::*;
     use crate::views::pending::draft_model::make_blank_draft_item;
+
+    #[test]
+    fn archived_delete_requires_delisting() {
+        for allowed in [false, true] {
+            assert_eq!(
+                menu_actions(PendingBucket::Archived, allowed).contains(&RowAction::Delete),
+                allowed
+            );
+        }
+    }
 
     #[test]
     fn description_follows_locale_and_falls_back_to_the_other_language() {

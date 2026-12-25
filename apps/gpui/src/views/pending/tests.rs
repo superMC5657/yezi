@@ -16,6 +16,7 @@ fn sample_entry(id: &str, status: &str, archived: bool, platforms: &[&str]) -> C
     item.repo = id.split('/').nth(1).unwrap_or("app").to_string();
     item.platforms = platforms.iter().map(|s| (*s).to_string()).collect();
     CustomAppEntry {
+        can_delete_archive: false,
         version_token: "version".into(),
         id: id.to_string(),
         item,

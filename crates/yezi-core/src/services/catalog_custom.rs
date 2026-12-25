@@ -482,6 +482,7 @@ mod tests {
     fn entry_with_license(id: &str, license: &str) -> CustomAppEntry {
         let (owner, repo) = id.split_once('/').unwrap_or(("o", id));
         CustomAppEntry {
+            can_delete_archive: false,
             version_token: "version".into(),
             id: id.to_string(),
             item: CatalogItem {

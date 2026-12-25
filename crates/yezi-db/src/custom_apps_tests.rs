@@ -503,6 +503,8 @@ fn submitted_deletable_unless_archived() {
     db.mark_custom_app_collected("o/s").unwrap();
     db.mark_custom_app_submitted("o/s", "https://github.com/x/y/pull/1")
         .unwrap();
+    db.replace_catalog_apps(&[draft_item("o/s", "o", "s")])
+        .unwrap();
     db.retire_custom_apps_on_sync(&["o/s".to_string()]).unwrap();
     let archived = db.get_custom_app("o/s").unwrap().unwrap();
     assert!(archived.archived);
@@ -510,7 +512,18 @@ fn submitted_deletable_unless_archived() {
     assert!(!db
         .delete_custom_app("o/s", &archived.version_token)
         .unwrap());
-    assert!(db.get_custom_app("o/s").unwrap().is_some());
+    assert!(!archived.can_delete_archive);
+    db.replace_catalog_apps(&[]).unwrap();
+    let removed = db.get_custom_app("o/s").unwrap().unwrap();
+    assert!(removed.can_delete_archive);
+    db.replace_catalog_apps(&[draft_item("o/s", "o", "s")])
+        .unwrap();
+    assert!(!db.delete_custom_app("o/s", &removed.version_token).unwrap());
+    db.replace_catalog_apps(&[]).unwrap();
+    assert!(db.delete_custom_app("o/s", &removed.version_token).unwrap());
+    assert!(db
+        .write_editor_payload(removed.item, super::DraftWrite::Create)
+        .is_ok());
 }
 
 #[test]

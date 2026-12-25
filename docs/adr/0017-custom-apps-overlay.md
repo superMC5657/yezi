@@ -19,7 +19,7 @@
    - `list_custom_apps`（默认仅返回未归档条目）；
    - `save_custom_app`（暂存档 `DraftLenient`：仅校验 `id==canonical` 且与 `owner/repo` 对齐，`license`/`homepage` 可空，`name`/`description`/`category` 允许不完整；`is_verified` 强制 false；暂存/提交二分法以 ADR-0018 为准）；
    - `draft_from_repo(repo)`（按 GitHub 仓库地址取得资料并存为草稿；地址无效、已有同仓库条目、目录里已有时分别返回对应状态，取不到仓库信息时报错）；
-   - `delete_custom_app`（二次确认由前端负责，后端直接删除）；
+   - `delete_custom_app`（前端二次确认，后端核对记录版本并保护仍在官方目录中的归档）；
    - `mark_submitted(pr_url)`（`status=submitted` + 落链接，已归档拒绝；提交档 `SubmitStrict`：必填 + `homepage` http(s) + OSI 门禁，见 ADR-0018）；
    - `collect_local_app`（收录档 `CollectStrict` 置 `status=collected`，`is_verified` 恒 false，可搜可装；草稿链路与视图共用的唯一收录命令面）；
    - `revert_collected_to_draft`（`collected`→`draft` + 清空 `pr_url`，失败抛错不静默）；
@@ -37,7 +37,7 @@
 
    提交 Issue 只增加上游进度，不撤销本地可搜可装与黄标。归档是同一 canonical id 的权威切换（local → remote）：首页只保留远端一行，远端已验证时呈蓝标，不重复、不闪空，本地行退出合并/计数/搜索，仅在「已归档」留档。
    收录页分为 3 个 Tab（草稿 / 本地收录 / 已归档），「本地收录」内部分为 全部 / 待提交 / 已提交 分段，计数按 Tab 分区不重计。`submitted` 不可重复提交 Issue、不可退回草稿；可「标记为未提交」回到待提交（Issue 需用户自行关闭）。
-   已知边界：远端行未验证时归档后无来源徽标（不引入第三徽标）；catalog 下架条目不回补已归档本地行。
+   已知边界：远端行未验证时归档后无来源徽标（不引入第三徽标）；官方目录下架条目不自动恢复本地行。用户可在归档页确认删除已下架的本地记录，再以同一 ID 建立新草稿；删除时重新核对官方目录和归档版本。
 
 ## 3. 为何不直接改 catalog.json
 

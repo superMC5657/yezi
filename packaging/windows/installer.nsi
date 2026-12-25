@@ -456,6 +456,9 @@ Section Install
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
+  File "/oname=LICENSE" "${PACKAGING_WIN_DIR}\..\..\LICENSE"
+  File "/oname=NOTICE" "${PACKAGING_WIN_DIR}\..\..\NOTICE"
+  File "/oname=LICENSE-APACHE" "${PACKAGING_WIN_DIR}\..\..\apps\gpui\vendor\gpui_platform_windows\LICENSE-APACHE"
   File "/oname=${MAINBINARYNAME}.exe" "${MAINBINARYSRCPATH}"
 
   ; Register yezi:// protocol for stable channel builds
@@ -549,6 +552,9 @@ FunctionEnd
 Section Uninstall
   !insertmacro un_CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\NOTICE"
+  Delete "$INSTDIR\LICENSE-APACHE"
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 
   !if "${REGISTER_DEEPLINK}" == "1"

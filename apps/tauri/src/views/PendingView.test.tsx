@@ -269,6 +269,16 @@ describe('PendingView 列表行', () => {
     expect(store().localLibrarySummaries.some((app) => app.id === 'o/a')).toBe(next === 'collected');
   });
 
+  it('下架后可确认删除本地归档', async () => {
+    const { backend } = await renderPending({
+      entries: [draftEntry({ id: 'o/a', archived: true, can_delete_archive: true })],
+    });
+    chooseMenu('o/a', '删除');
+    expect(backend.deleteCustomApp).not.toHaveBeenCalled();
+    fireEvent.click(row('o/a').getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(backend.rows).toHaveLength(0));
+  });
+
   it('删除要再次确认，取消或超时都会还原', async () => {
     const onNotify = vi.fn();
     const { backend } = await renderPending({ entries: [draftEntry({ id: 'o/a' }), draftEntry({ id: 'o/b' })], onNotify });

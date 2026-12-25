@@ -302,6 +302,7 @@ pub enum ExternalPmKind {
     Flatpak,
     Snap,
     Nix,
+    Uv,
 }
 
 impl ExternalPmKind {
@@ -312,6 +313,7 @@ impl ExternalPmKind {
             Self::Flatpak => "Flatpak",
             Self::Snap => "Snap",
             Self::Nix => "Nix",
+            Self::Uv => "uv",
         }
     }
 }

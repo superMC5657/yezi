@@ -292,7 +292,7 @@ impl Database {
                                 OR (json_extract(detail,'$.status')='removed'
                                     AND COALESCE(json_type(detail,'$.digest'),'null')='null')))
                             OR (kind='external_install_check' AND json_extract(detail,'$.status')
-                                 IN ('cancelled','failed'))
+                                 IN ('cancelled','failed','completed'))
                             OR (kind='install' AND json_extract(detail,'$.status')='completed')
                             OR (kind='scan' AND json_extract(detail,'$.status')='scan'
                                 AND NOT EXISTS(

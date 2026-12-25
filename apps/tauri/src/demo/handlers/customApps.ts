@@ -42,7 +42,7 @@ function find(id: string): DraftEntryWire {
 }
 
 function snapshot(e: DraftEntryWire): DraftEntryWire {
-  return { ...e, item: { ...e.item } };
+  return { ...e, item: { ...e.item }, can_delete_archive: e.archived && !isCatalogedId(e.id) };
 }
 
 function setStatus(e: DraftEntryWire, status: DraftStatus, prUrl: string | null): DraftEntryWire {
@@ -213,7 +213,7 @@ export function handleDeleteCustomApp(a: InvokeArgs): boolean {
   const key = argStr(a, 'id').toLowerCase();
   const list = load();
   const idx = list.findIndex((e) => e.id.toLowerCase() === key);
-  if (idx < 0 || list[idx].archived || list[idx].version_token !== argStr(a, 'versionToken')) return false;
+  if (idx < 0 || (list[idx].archived && isCatalogedId(list[idx].id)) || list[idx].version_token !== argStr(a, 'versionToken')) return false;
   list.splice(idx, 1);
   persist();
   return true;

@@ -678,6 +678,11 @@ pub(crate) async fn import_matched_apps_impl(
             guard.lock_installed(app)?;
             let source = sources.get(&app.app_id).ok_or(stale)?;
             let entry = std::path::Path::new(crate::scanner::version::unquote_path(&source.path));
+            if app.install_method == "system_import"
+                && crate::scanner::custom_paths::is_uv_launcher(entry)
+            {
+                return Err("这是 uv 工具启动器，请用 uv 管理该工具".into());
+            }
             // 同路径的注册表等来源可能优先显示，也兼容未标记来源的旧请求。
             if app.install_method == "system_import"
                 && shared_parent(entry, &shared_dir).is_none()

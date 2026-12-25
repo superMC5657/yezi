@@ -90,6 +90,7 @@ export function entryToWire(e: CustomDraftEntry): DraftEntryWire {
   return {
     id: e.id,
     version_token: e.version_token,
+    can_delete_archive: e.can_delete_archive,
     item: { ...itemToWire(e.item), id: e.item.id || e.id },
     status: e.status,
     pr_url: e.pr_url ?? null,
@@ -158,7 +159,7 @@ function installPendingBackend(
       return { status: 'created', entry };
     }),
     deleteCustomApp: vi.spyOn(tauriApi, 'deleteCustomApp').mockImplementation(async (id: string, token: string) => {
-      const idx = rows.findIndex((r) => r.id === id && !!token && token === r.version_token && !r.archived);
+      const idx = rows.findIndex((r) => r.id === id && !!token && token === r.version_token && (!r.archived || r.can_delete_archive));
       if (idx >= 0) rows.splice(idx, 1);
       return idx >= 0;
     }),

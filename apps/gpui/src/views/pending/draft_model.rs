@@ -554,6 +554,7 @@ mod tests {
     #[test]
     fn smart_default_bucket_lands_on_first_non_empty_in_priority_order() {
         let mut e = CustomAppEntry {
+            can_delete_archive: false,
             version_token: "version".into(),
             id: "a/b".to_string(),
             item: make_blank_draft_item(),
@@ -579,6 +580,7 @@ mod tests {
         item.id = id.to_string();
         item.platforms = platforms.iter().map(|s| (*s).to_string()).collect();
         CustomAppEntry {
+            can_delete_archive: false,
             version_token: "version".into(),
             id: id.to_string(),
             item,

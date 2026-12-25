@@ -8,6 +8,10 @@ use super::{
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+mod recovery;
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+mod unix_metadata;
+
 const USER_CONFIG_HEADER: &str = "\
 # YeZi 用户配置 (User Configuration)
 # 要修改某一项，去掉那一行开头的 `# `，改好后重启应用。
@@ -429,6 +433,23 @@ pub fn prepare_user_config_file(config_dir: &Path) {
             return;
         }
     };
+    #[cfg(unix)]
+    let _guard = match (|| -> io::Result<_> {
+        std::fs::create_dir_all(config_dir)?;
+        let dir = std::fs::File::open(config_dir)?;
+        dir.lock()?;
+        Ok(dir)
+    })() {
+        Ok(dir) => dir,
+        Err(err) => {
+            warn_user_config_io("startup lock", config_dir, &err);
+            return;
+        }
+    };
+    if !recovery::sweep(config_dir) && config_missing(&config_dir.join(CONFIG_FILE)) {
+        // Do not mask a potentially recoverable user file with a default template.
+        return;
+    }
     ensure_user_config_file_in(config_dir);
     update_user_config_file_in(config_dir);
 }
@@ -508,6 +529,8 @@ struct ConfigSnapshot {
 /// Windows 发布前须关闭原件和替换件的句柄，保留两个文件的身份以核验换出物。
 #[derive(PartialEq, Eq)]
 struct FileIdentity {
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    metadata: unix_metadata::Metadata,
     #[cfg(windows)]
     attributes: u32,
     volume: u64,
@@ -539,6 +562,8 @@ impl FileIdentity {
         use std::os::unix::fs::MetadataExt;
         let info = file.metadata()?;
         Ok(Self {
+            #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+            metadata: unix_metadata::Metadata::read(file)?,
             volume: info.dev(),
             index: info.ino(),
             links: info.nlink(),
@@ -683,11 +708,19 @@ impl ConfigSnapshot {
         #[cfg(not(windows))]
         let mut staged = tempfile::NamedTempFile::new_in(stage.path())?;
         staged.write_all(content)?;
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        self.identity.metadata.copy_to(&current, staged.as_file())?;
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
         staged.as_file().set_permissions(permissions.clone())?;
         staged.as_file().sync_all()?;
         drop(current);
         let staged_id = FileIdentity::read(staged.as_file())?;
-        let replacement = staged.into_temp_path().keep().map_err(|e| e.error)?;
+        let replacement = stage.path().join("candidate");
+        staged
+            .into_temp_path()
+            .persist(&replacement)
+            .map_err(|e| e.error)?;
+        recovery::record(stage.path(), &self, &staged_id, content)?;
         // 交换后目录中可能只有一份编辑器刚刚保存的文件。任何错误都不能让
         // TempDir 的析构或下一次启动清理掉它。
         let recovery = stage.keep();
@@ -703,6 +736,7 @@ impl ConfigSnapshot {
             &staged_id,
             permissions,
         );
+        std::fs::remove_file(recovery.join(recovery::MARKER))?;
         match result {
             Ok(()) => std::fs::remove_dir(recovery),
             Err(err) => {
@@ -1040,7 +1074,7 @@ mod tests {
                 .find(|e| e.file_name().to_string_lossy().starts_with(".yezi-config-"))
                 .unwrap()
                 .path();
-            let staged = fs::read_dir(stage).unwrap().next().unwrap().unwrap().path();
+            let staged = stage.join("candidate");
             assert!(
                 protected(&staged),
                 "temporary configuration must not inherit broader permissions"
@@ -1089,6 +1123,75 @@ mod tests {
     }
 
     #[test]
+    fn startup_cleans_only_verified_interrupted_exchanges() {
+        for published in [false, true] {
+            for edited in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join(CONFIG_FILE);
+                fs::write(&path, "value = 1").unwrap();
+                let original = ConfigSnapshot::read(&path).unwrap();
+                let interrupt: fn(&Path) = |_| panic!("interrupted");
+                if published {
+                    AFTER_CONFIG_PUBLISH.set(Some(interrupt));
+                } else {
+                    BEFORE_CONFIG_PUBLISH.set(Some(interrupt));
+                }
+                assert!(std::panic::catch_unwind(|| {
+                    original
+                        .replace_if_unchanged(&path, b"value = 1\n# field")
+                        .unwrap()
+                })
+                .is_err());
+                let stage = fs::read_dir(dir.path())
+                    .unwrap()
+                    .flatten()
+                    .map(|e| e.path())
+                    .find(|p| p.is_dir())
+                    .unwrap();
+                let saved = fs::read_dir(&stage)
+                    .unwrap()
+                    .flatten()
+                    .find(|e| e.file_name() != recovery::MARKER)
+                    .unwrap()
+                    .path();
+                if edited {
+                    fs::write(&saved, "value = 5").unwrap();
+                }
+                let empty = dir.path().join(".yezi-config-empty");
+                fs::create_dir(&empty).unwrap();
+                assert_eq!(recovery::sweep(dir.path()), !edited);
+                assert!(!empty.exists());
+                assert_eq!(stage.exists(), edited);
+                if edited {
+                    assert_eq!(fs::read_to_string(saved).unwrap(), "value = 5");
+                }
+                assert_eq!(
+                    fs::read_to_string(&path).unwrap(),
+                    if published {
+                        "value = 1\n# field"
+                    } else {
+                        "value = 1"
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn missing_config_with_unverified_backup_is_not_masked_by_a_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join(".yezi-config-old");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("previous"), "value = 7").unwrap();
+        prepare_user_config_file(dir.path());
+        assert!(!dir.path().join(CONFIG_FILE).exists());
+        assert_eq!(
+            fs::read_to_string(stage.join("previous")).unwrap(),
+            "value = 7"
+        );
+    }
+
+    #[test]
     fn consecutive_saves_keep_the_latest_live_and_the_first_recoverable() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(CONFIG_FILE);
@@ -1116,6 +1219,7 @@ mod tests {
                 0
             );
         }
+        assert!(!recovery::sweep(dir.path()));
         let saved = fs::read_dir(recovery)
             .unwrap()
             .next()

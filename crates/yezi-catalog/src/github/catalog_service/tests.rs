@@ -142,6 +142,7 @@ fn test_collected_overlay_status_gate() {
 
     fn entry(status: &str, archived: bool) -> CustomAppEntry {
         CustomAppEntry {
+            can_delete_archive: false,
             version_token: "version".into(),
             id: "o/r".to_string(),
             item: item("o/r", "o", "r"),

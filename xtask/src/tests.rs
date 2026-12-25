@@ -335,6 +335,17 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     assert!(deb_text.contains("control.tar.gz"));
     assert!(deb_text.contains("data.tar.gz"));
     let stable_data = deb_data_paths(&deb_bytes);
+    for name in ["NOTICE", "LICENSE", "LICENSE-APACHE"] {
+        assert!(paths.contains(&format!("YeZi.app/Contents/Resources/{name}")));
+        for (channel, dir, data) in [
+            (ReleaseChannel::Stable, &appdir, &stable_data),
+            (ReleaseChannel::Preview, &preview_appdir, &preview_data),
+        ] {
+            let file = format!("usr/share/doc/{}/{name}", channel.deb_package_name());
+            assert!(dir.join(&file).is_file());
+            assert!(data.contains(&file));
+        }
+    }
     assert!(stable_data
         .iter()
         .any(|p| p == "usr/libexec/yezi-deb-guard"));

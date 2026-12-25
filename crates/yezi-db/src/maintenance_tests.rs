@@ -410,6 +410,30 @@ fn same_second_pruning_keeps_the_rows_on_the_first_history_page() {
 }
 
 #[test]
+fn completed_external_history_expires_without_losing_rechecks_or_backups() {
+    let (_dir, db) = fixture_db();
+    let kind = "external_install_check";
+    history(&db, "done", kind, "completed", 1, None, None);
+    history(
+        &db,
+        "pending",
+        kind,
+        "install_needs_verification",
+        2,
+        None,
+        None,
+    );
+    history(&db, "reboot", kind, "restart_required", 3, None, None);
+    history(&db, "kept", kind, "completed", 4, Some("backup"), None);
+    history(&db, "new", kind, "completed", 5, None, None);
+    assert_eq!(db.prune_terminal_history_tables(1, 0).unwrap(), (1, 0));
+    assert!(db.uninstall_detail("done", kind).unwrap().is_none());
+    for id in ["new", "pending", "reboot", "kept"] {
+        assert!(db.uninstall_detail(id, kind).unwrap().is_some());
+    }
+}
+
+#[test]
 fn finished_installs_leave_with_the_oldest_history() {
     let (_dir, db) = fixture_db();
     for (id, at) in [("oldest", 1), ("older", 2), ("newest", 3)] {

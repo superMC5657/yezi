@@ -22,7 +22,7 @@ const MENU_ACTIONS: Record<PendingGroupId, readonly PendingMenuAction[]> = {
   draft: ['edit', 'delete'],
   to_submit: ['link', 'revert'],
   submitted: ['withdraw', 'delete'],
-  archived: ['duplicate'],
+  archived: ['duplicate', 'delete'],
 };
 
 interface MenuEntry {
@@ -169,6 +169,7 @@ export const PendingRow: React.FC<PendingRowProps> = ({ entry, busy, onOpen: ope
                 </button>
                 <FlyoutMenu isOpen={menuOpen} onClose={() => setMenuOpen(false)}>
                   {MENU_ACTIONS[group].map((action) => {
+                    if (group === 'archived' && action === 'delete' && !entry.can_delete_archive) return null;
                     const { icon: Icon, label, title } = MENU_ENTRIES[action];
                     return (
                       <ManageMenuItem

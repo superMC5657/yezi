@@ -457,6 +457,26 @@ fn external_package_managers_are_blocked_with_native_commands() {
 }
 
 #[test]
+fn uv_launchers_cannot_be_replaced_by_an_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tool.exe");
+    std::fs::write(
+        &path,
+        br#"MZ...<assemblyIdentity name="uv.Trampoline" type="win32"/>"#,
+    )
+    .unwrap();
+    let app = mk_installed("owner/tool", "system_import", path.to_str().unwrap());
+    let layout = inspect_existing_layout(&app, &win_ctx("owner/tool", "tool"));
+    assert!(matches!(
+        pre_download_plan(&app.app_id, InstallMode::Update, &layout, false, true),
+        Err(PlanError::BlockedByExternalPm {
+            manager: ExternalPmKind::Uv,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn macos_app_bundle_updates_inplace_in_user_applications() {
     let ctx = mac_ctx("owner/foo", "foo");
     let existing = mk_installed(

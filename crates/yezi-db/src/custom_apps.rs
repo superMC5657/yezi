@@ -20,6 +20,9 @@ pub struct CustomAppEntry {
     pub created_at: i64,
     pub updated_at: i64,
     pub archived: bool,
+    /// 只有官方目录已下架的条目可以由用户手动删除归档。
+    #[serde(default, skip_deserializing)]
+    pub can_delete_archive: bool,
     /// 编辑与删除绑定的记录版本。缺少版本时禁止改写。
     #[serde(default)]
     pub version_token: String,
@@ -210,6 +213,22 @@ pub fn validate_pr_url(pr_url: &str) -> Result<String, String> {
     Ok(clean_url)
 }
 
+// Seed data has no URL. An additional source cannot promote or retain a draft.
+const OFFICIAL: &str = "(a.source_url IS NULL OR EXISTS (
+    SELECT 1 FROM catalog_source_snapshots s WHERE s.url = a.source_url AND s.trusted = 1
+))";
+fn delisted() -> String {
+    format!("NOT EXISTS (SELECT 1 FROM catalog_apps a WHERE a.id = custom_apps.id AND {OFFICIAL})")
+}
+
+fn select_entries(filter: &str) -> String {
+    format!(
+        "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived, version_token,
+        archived <> 0 AND {} FROM custom_apps {filter}",
+        delisted()
+    )
+}
+
 fn row_to_entry(row: &rusqlite::Row<'_>) -> Result<CustomAppEntry> {
     let payload: String = row.get(1)?;
     let mut item: CatalogItem = serde_json::from_str(&payload).map_err(|e| {
@@ -231,6 +250,7 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> Result<CustomAppEntry> {
         created_at,
         updated_at: row.get(5)?,
         archived: archived_int != 0,
+        can_delete_archive: row.get(8)?,
         version_token: row.get(7)?,
     })
 }
@@ -255,12 +275,12 @@ pub fn is_local_library_status(status: &str) -> bool {
 impl Database {
     /// 草稿列表：默认仅未归档（`include_archived=true` 含转正归档行），按更新时间倒序。
     pub fn list_custom_apps(&self, include_archived: bool) -> Result<Vec<CustomAppEntry>> {
-        let sql = if include_archived {
-            "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived, version_token FROM custom_apps ORDER BY updated_at DESC"
+        let sql = select_entries(if include_archived {
+            "ORDER BY updated_at DESC"
         } else {
-            "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived, version_token FROM custom_apps WHERE archived = 0 ORDER BY updated_at DESC"
-        };
-        self.query_vec(sql, [], row_to_entry)
+            "WHERE archived = 0 ORDER BY updated_at DESC"
+        });
+        self.query_vec(&sql, [], row_to_entry)
     }
 
     /// 按 canonical id 取单条草稿（空 id 直接 None，不触库）。
@@ -269,7 +289,11 @@ impl Database {
         if cleaned.is_empty() {
             return Ok(None);
         }
-        self.query_row_opt_cached("SELECT id, payload_json, status, pr_url, created_at, updated_at, archived, version_token FROM custom_apps WHERE id = ?1 LIMIT 1", params![cleaned], row_to_entry)
+        self.query_row_opt_cached(
+            &select_entries("WHERE id = ?1 LIMIT 1"),
+            params![cleaned],
+            row_to_entry,
+        )
     }
 
     /// 在同一个写事务内核对身份并落盘。创建不覆盖任何状态的条目；
@@ -314,18 +338,10 @@ impl Database {
                         return Err(crate::AppError::DraftIdConflict(item.id));
                     }
                     // 联网补全期间清单可能已同步；检查与创建须共用同一写事务。
-                    // Seed rows have no source. Only a trusted snapshot can
-                    // promote a draft or block a contribution to the official feed.
-                    if self
-                        .query_scalar_opt::<i64, _>(
-                            "SELECT 1 FROM catalog_apps a WHERE a.id = ?1 AND
-                         (a.source_url IS NULL OR EXISTS (
-                            SELECT 1 FROM catalog_source_snapshots s
-                            WHERE s.url = a.source_url AND s.trusted = 1))",
-                            [&item.id],
-                        )?
-                        .is_some()
-                    {
+                    if self.record_exists(
+                        &format!("SELECT 1 FROM catalog_apps a WHERE a.id = ?1 AND {OFFICIAL}"),
+                        [&item.id],
+                    )? {
                         return Err(crate::AppError::DraftAlreadyCataloged(item.id));
                     }
                     if matches!(intent, DraftWrite::Create) {
@@ -366,10 +382,11 @@ impl Database {
             .ok_or(rusqlite::Error::QueryReturnedNoRows)
     }
 
-    /// 仅删除用户确认过的未归档记录，在同一条 SQL 内检查版本。
+    /// 用户确认后，删除时再次核对版本和官方目录，防止下架条目重新上架后误删归档。
     pub fn delete_custom_app(&self, id: &str, version_token: &str) -> Result<bool> {
         let rows = self.exec_write(
-            "DELETE FROM custom_apps WHERE id = ?1 AND archived = 0 AND version_token = ?2 AND version_token <> ''",
+            &format!("DELETE FROM custom_apps WHERE id = ?1 AND version_token = ?2 AND version_token <> ''
+                AND (archived = 0 OR {})", delisted()),
             params![clean(id), version_token],
         )?;
         Ok(rows > 0)
@@ -586,7 +603,7 @@ impl Database {
     /// on-disk residual `local_collected` 字面同匹配；归档行权威交给远端，不参与）。
     pub fn list_local_library_apps(&self) -> Result<Vec<CustomAppEntry>> {
         self.query_vec(
-            "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived, version_token FROM custom_apps WHERE status IN ('collected', 'local_collected', 'submitted') AND archived = 0 ORDER BY updated_at DESC",
+            &select_entries("WHERE status IN ('collected', 'local_collected', 'submitted') AND archived = 0 ORDER BY updated_at DESC"),
             [],
             row_to_entry,
         )

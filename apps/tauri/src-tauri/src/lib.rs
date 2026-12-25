@@ -23,7 +23,20 @@ pub fn run() {
     let _ = yezi_core::config::set_process_channel(TAURI_CHANNEL);
     z_log::install_panic_hook();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = if cfg!(target_os = "macos") {
+        builder
+            .menu(menu_with_close_request)
+            .on_menu_event(|app, event| {
+                if event.id().as_ref() == QUIT_MENU_ID {
+                    request_main_window_close(app);
+                }
+            })
+    } else {
+        builder
+    };
+    builder
         .register_asynchronous_uri_scheme_protocol("yezi-asset", icon_codec::handle_asset_protocol)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(window_size::on_window_event)
@@ -221,6 +234,76 @@ pub fn run() {
             let exit = Arc::new(AtomicU8::new(0));
             move |app, event| on_runtime_exit(app, event, &exit, |app, code| app.exit(code))
         });
+}
+
+#[cfg(desktop)]
+const QUIT_MENU_ID: &str = "yezi-quit";
+
+#[cfg(desktop)]
+fn request_main_window_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window(yezi_core::window_size::MAIN_WINDOW_LABEL) {
+        match window.close() {
+            Ok(()) => return,
+            Err(err) => log::warn!("could not request main window close: {err}"),
+        }
+    }
+    app.exit(0);
+}
+
+#[cfg(all(test, desktop))]
+#[test]
+fn menu_quit_requests_window_close_before_exit() {
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use yezi_core::window_size::MAIN_WINDOW_LABEL;
+    let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+    let mut requested = false;
+    app.run(move |app, event| match event {
+        tauri::RunEvent::Ready => {
+            tauri::WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, tauri::WebviewUrl::default())
+                .build()
+                .unwrap();
+            request_main_window_close(app);
+        }
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::CloseRequested { .. },
+            ..
+        } if label == MAIN_WINDOW_LABEL => requested = true,
+        tauri::RunEvent::ExitRequested { .. } => assert!(requested),
+        _ => {}
+    });
+}
+
+/// The native macOS Quit action calls terminate: directly. Route Cmd+Q through
+/// the same bounded settings flush as the main window's close button.
+#[cfg(desktop)]
+fn menu_with_close_request<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let menu = Menu::default(app)?;
+    let quit_title = PredefinedMenuItem::quit(app, None)?.text()?;
+    let items = menu.items()?;
+    if let Some(application) = items.first().and_then(|item| item.as_submenu()) {
+        for (index, item) in application.items()?.iter().enumerate() {
+            if let Some(native) = item.as_predefined_menuitem() {
+                if native.text()? == quit_title {
+                    let quit = MenuItem::with_id(
+                        app,
+                        QUIT_MENU_ID,
+                        &quit_title,
+                        true,
+                        Some("CmdOrCtrl+Q"),
+                    )?;
+                    application.remove_at(index)?;
+                    application.insert(&quit, index)?;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(menu)
 }
 
 fn on_runtime_exit<R: tauri::Runtime>(

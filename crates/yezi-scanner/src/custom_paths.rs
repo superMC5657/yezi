@@ -83,6 +83,32 @@ fn is_non_exec_library_or_doc(path: &Path) -> bool {
         .is_some_and(|e| IGNORED_EXTS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// uv installs small PE launchers with an embedded Python entry point.
+/// They are ordinary files, so link and sidecar checks cannot identify them.
+pub fn is_uv_launcher(path: &Path) -> bool {
+    use std::io::Read;
+    if !has_extension_ci(path, "exe") {
+        return false;
+    }
+    const MAX: u64 = 1024 * 1024;
+    let Some(meta) = crate::scan_io::plain_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > MAX {
+        return false;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.take(MAX).read_to_end(&mut bytes).is_err() || !bytes.starts_with(b"MZ") {
+        return false;
+    }
+    let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    contains(br#"<assemblyIdentity name="uv.Trampoline""#)
+        || (contains(b"uv trampoline failed to spawn Python") && contains(b"__main__.py"))
+}
+
 /// 独立运行的程序文件：不含脚本与 AppImage。
 pub(crate) fn is_program_file(path: &Path) -> bool {
     is_direct_cli_candidate(path) && !is_windows_cli_shim(path)
@@ -96,7 +122,7 @@ fn is_direct_cli_candidate(path: &Path) -> bool {
     if name.is_empty() || name.starts_with('.') {
         return false;
     }
-    if AppScanner::is_auxiliary_executable_name(&name) {
+    if AppScanner::is_auxiliary_executable_name(&name) || is_uv_launcher(path) {
         return false;
     }
     #[cfg(target_os = "windows")]

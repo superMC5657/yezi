@@ -27,6 +27,7 @@ impl ExternalPmKind {
             Self::Flatpak => format!("flatpak update {pkg}"),
             Self::Snap => format!("snap refresh {pkg}"),
             Self::Nix => format!("nix profile upgrade {pkg}"),
+            Self::Uv => "uv tool upgrade <package>".into(),
         }
     }
 }
@@ -430,6 +431,10 @@ pub fn detect_external_pm(
 ) -> Option<(ExternalPmKind, Option<String>)> {
     detect_external_pm_single(path)
         .or_else(|| resolved_symlink_target.and_then(detect_external_pm_single))
+        .or_else(|| {
+            yezi_scanner::custom_paths::is_uv_launcher(resolved_symlink_target.unwrap_or(path))
+                .then_some((ExternalPmKind::Uv, None))
+        })
 }
 
 fn is_windows_drive_root_slash(norm_lower: &str) -> bool {
