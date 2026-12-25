@@ -3,8 +3,8 @@
 use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::{
-    status_icon, ActionButton, AppIconFrame, AppIconFrameSize, FlyoutMenu, FlyoutMenuItem,
-    FocusRoom as _, APP_ROW_GAP_PX,
+    copy_icon, status_icon, ActionButton, AppIconFrame, AppIconFrameSize, FlyoutMenu,
+    FlyoutMenuItem, FocusRoom as _, APP_ROW_GAP_PX,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppStore, CatalogStore, OpenModal};
@@ -16,9 +16,9 @@ use crate::views::installed::manage_model::{
     split_path_for_display,
 };
 use gpui::{
-    div, prelude::FluentBuilder as _, px, Anchor, AnyElement, App, ClipboardItem, Entity,
-    InteractiveElement, IntoElement, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled, Window,
+    div, prelude::FluentBuilder as _, px, Anchor, AnyElement, App, Entity, InteractiveElement,
+    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
@@ -235,21 +235,27 @@ pub fn render_installed_row(
     let path_chip = (!app.install_path.trim().is_empty()).then(|| {
         h_flex()
             .id(SharedString::from(format!("path-copy-{}", app.app_id)))
-            .text_focus(palette.focus_ring, t(locale, "installed.copy_path_tooltip"))
+            .text_focus(
+                palette.focus_ring,
+                t(
+                    locale,
+                    if props.is_copied {
+                        "common.copied"
+                    } else {
+                        "installed.copy_path_tooltip"
+                    },
+                ),
+            )
             .rounded(theme.radii.xs)
             .map(|chip| on_row_hover(chip, &row_group, props.is_copied))
             .min_w_0()
             .items_center()
             .gap(px(4.0))
             .cursor_pointer()
-            .when(props.is_copied, |s| s.text_color(palette.status_success))
-            .when(!props.is_copied, |s| {
-                s.hover(|h| h.text_color(palette.text_primary))
-            })
+            .hover(|h| h.text_color(palette.text_primary))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
                 on_copy(&copy_id, &copy_path, cx);
             })
             .child(
@@ -260,21 +266,7 @@ pub fn render_installed_row(
                     })
                     .child(div().flex_shrink_0().child(path_tail.to_string())),
             )
-            .child(
-                Icon::new(if props.is_copied {
-                    YeziIcon::Check
-                } else {
-                    YeziIcon::Copy
-                })
-                .size(px(11.0)),
-            )
-            .when(props.is_copied, |this| {
-                this.child(
-                    div()
-                        .flex_shrink_0()
-                        .child(t(locale, "installed.copied_short").to_string()),
-                )
-            })
+            .child(copy_icon(props.is_copied, YeziIcon::Copy, px(11.0), cx))
     });
     let self_managed = app.is_self_managed().then(|| {
         let tip: SharedString = t(locale, "installed.self_managed_tooltip").into();
@@ -624,7 +616,6 @@ fn build_row_menu_items(
         let on_copy = Rc::clone(&callbacks.on_copy_path);
         menu_items.push(
             FlyoutMenuItem::action(t(locale, "installed.copy_path_menu"), move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
                 on_copy(&id, &path, cx);
             })
             .icon(YeziIcon::Copy),

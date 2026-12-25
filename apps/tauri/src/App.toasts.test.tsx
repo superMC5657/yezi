@@ -1,4 +1,4 @@
-/** 测试 App 级 Toast 事件订阅、最新消息替换与关闭交互。 */
+/** 测试 App 级 Toast 事件订阅、叠放与关闭交互。 */
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { act } from 'react';
@@ -70,15 +70,15 @@ describe('toast characterization (real App path)', () => {
     await act(async () => {
       sendToast('char-toast-alpha');
     });
-    expect(screen.getByRole('status').textContent).toContain('char-toast-alpha');
+    expect(screen.getByText('char-toast-alpha').closest('[aria-live]')).not.toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /关闭通知|Dismiss notification/ }));
     await waitFor(() => {
-      expect(screen.queryByRole('status')).toBeNull();
+      expect(screen.queryByText('char-toast-alpha')).toBeNull();
     });
   });
 
-  it('shows only the latest toast when several arrive', async () => {
+  it('stacks several toasts with the latest at the bottom', async () => {
     render(<App />);
     await waitFor(() => {
       expect((window as unknown as Record<string, unknown>)['dispatchYeZiDeepLink']).toBeTypeOf('function');
@@ -88,8 +88,9 @@ describe('toast characterization (real App path)', () => {
       sendToast('char-toast-first');
       sendToast('char-toast-second');
     });
-    const region = screen.getByRole('status');
-    expect(region.textContent).toContain('char-toast-second');
-    expect(region.textContent).not.toContain('char-toast-first');
+    expect(screen.getAllByText(/^char-toast-/).map((node) => node.textContent)).toEqual([
+      'char-toast-first',
+      'char-toast-second',
+    ]);
   });
 });

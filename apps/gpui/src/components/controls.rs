@@ -1,7 +1,7 @@
 //! 行内按钮与无框输入区，设置页、「我的应用」和收录页共用。
 
 use crate::assets::YeziIcon;
-use crate::components::{status_icon, RevealOnFocus as _};
+use crate::components::{copy_icon, status_icon, RevealOnFocus as _};
 use crate::i18n::{t, Locale};
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
@@ -44,6 +44,7 @@ pub(crate) struct ActionButton {
     accessibility_label: Option<SharedString>,
     icon: Option<YeziIcon>,
     trailing_icon: Option<YeziIcon>,
+    copied: bool,
     tone: ButtonTone,
     icon_only: bool,
     size: ButtonSize,
@@ -62,6 +63,7 @@ impl ActionButton {
             accessibility_label: None,
             icon: None,
             trailing_icon: None,
+            copied: false,
             tone: ButtonTone::Fill,
             icon_only: false,
             size: ButtonSize::Inline,
@@ -133,6 +135,16 @@ impl ActionButton {
 
     pub(crate) fn icon(mut self, icon: YeziIcon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// 复制按钮：成功后图标换成对勾，配合 `CopyMark` 使用。
+    pub(crate) fn copy(mut self, copied: bool, locale: Locale) -> Self {
+        self.icon = Some(YeziIcon::Copy);
+        self.copied = copied;
+        if copied {
+            self.accessibility_label = Some(t(locale, "common.copied").into());
+        }
         self
     }
 
@@ -236,6 +248,13 @@ impl RenderOnce for ActionButton {
         };
         let height = theme.control(height);
         let selector = self.id.to_string();
+        let icon = self.icon.map(|icon| {
+            if self.copied {
+                copy_icon(true, icon, px(13.0), cx).into_any_element()
+            } else {
+                status_icon(icon, px(13.0), None)
+            }
+        });
 
         h_flex()
             .debug_selector(move || selector)
@@ -278,9 +297,7 @@ impl RenderOnce for ActionButton {
             .when_some(self.tooltip, |button, text| {
                 button.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
             })
-            .when_some(self.icon, |button, icon| {
-                button.child(status_icon(icon, px(13.0), None))
-            })
+            .children(icon)
             .when(!self.icon_only, |button| button.child(self.label))
             .when_some(self.trailing_icon, |button, icon| {
                 button.child(status_icon(icon, px(13.0), None))

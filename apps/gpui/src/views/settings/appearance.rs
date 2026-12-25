@@ -1,6 +1,6 @@
 //! 设置第 1 节：外观（`AppearanceSection`）：
 //! 主题模式（light/dark/system）、语言（zh-CN/en-US）、界面缩放（100/110/125/150%）、
-//! 字号（12/14/16）；成功切换保持静默，失败仅行内展示（`docs/guides/notifications.md`）。
+//! 字号（12/14/16）；成功切换保持静默，失败仅行内展示。
 
 use crate::assets::YeziIcon;
 use crate::components::settings_row::{

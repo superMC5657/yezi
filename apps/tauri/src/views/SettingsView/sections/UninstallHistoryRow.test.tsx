@@ -195,7 +195,8 @@ it('copies the exact visible backup path and reports success without asking for 
     expect(within(section).getByRole('button', { name: 'uninstall_review.rescan' })).toBeTruthy();
     fireEvent.click(within(section).getByRole('button', { name: 'uninstall_review.copy' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(backup));
-    expect((await screen.findByRole('status')).textContent).toBe('uninstall_review.copied');
+    expect(await within(section).findByRole('button', { name: 'common.copied' })).toBeTruthy();
+    expect(within(section).queryByRole('alert')).toBeNull();
     expect(api.previewAction).not.toHaveBeenCalled();
     expect(api.applyAction).not.toHaveBeenCalled();
   } finally {

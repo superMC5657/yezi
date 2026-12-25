@@ -226,7 +226,10 @@ describe('InstalledView redesigned workbench', () => {
       expect(writeText).toHaveBeenCalledWith('C:\\Program Files\\Neovim\\bin\\nvim.exe');
     });
     // 复制结果要看得见，指针移开也不随其余内容一起隐藏
-    expect(screen.getByText('已复制').closest('.manage-row-extra')?.classList.contains('is-visible')).toBe(true);
+    const copied = await screen.findByRole('button', { name: '已复制' });
+    expect(copied.closest('.manage-row-extra')?.classList.contains('is-visible')).toBe(true);
+    // 路径本身不动，只有图标变成对勾
+    expect(copied.textContent).toBe('C:\\Program Files\\Neovim\\bin\\nvim.exe');
 
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByText('查看应用详情'));

@@ -15,6 +15,8 @@ pub const ENTER_VIEW: Duration = Duration::from_millis(140);
 pub const ENTER_MENU: Duration = Duration::from_millis(140);
 /// 弹窗与 Toast。
 pub const ENTER_LAYER: Duration = Duration::from_millis(180);
+/// Toast 退场。
+pub const EXIT_LAYER: Duration = Duration::from_millis(140);
 
 /// 循环动画每帧都会重绘所在视图，限到此帧率以控制占用。
 const LOOP_FPS: f32 = 30.0;
@@ -23,7 +25,7 @@ const SLIDE: SpringConfig = SpringConfig::new(900.0, 60.0, 1.0);
 /// 离目标不足此值（像素）即停下，省去肉眼看不出的尾部帧。
 const SLIDE_EPSILON: f32 = 0.1;
 
-/// 进场动画。`id` 换值时重新播放。
+/// 进场与退场动画。`id` 换值时重新播放。
 pub trait EnterExt: Styled + IntoElement + 'static {
     /// 淡入。
     fn fade_in(self, id: impl Into<ElementId>, duration: Duration) -> AnimationElement<Self>
@@ -45,6 +47,21 @@ pub trait EnterExt: Styled + IntoElement + 'static {
     {
         self.with_animation(id, enter(duration), move |el, t| {
             el.opacity(t).top(from * (1.0 - t))
+        })
+    }
+
+    /// 淡出，同时右移 `by`。放完后由调用方移除元素。元素自身不能再设 `left`。
+    fn slide_out(
+        self,
+        id: impl Into<ElementId>,
+        duration: Duration,
+        by: Pixels,
+    ) -> AnimationElement<Self>
+    where
+        Self: Sized,
+    {
+        self.with_animation(id, enter(duration), move |el, t| {
+            el.opacity(1.0 - t).left(by * t)
         })
     }
 }

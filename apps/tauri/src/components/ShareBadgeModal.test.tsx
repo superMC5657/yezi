@@ -87,7 +87,8 @@ describe('ShareBadgeModal', () => {
       fireEvent.click(screen.getByTestId('share-copy-deeplink'));
     });
     expect(clipboardMock.copyTextToClipboard).toHaveBeenCalledWith('yezi://launchpad/acme/hyper-term');
-    expect(screen.getByRole('status').textContent).toBe('已复制到剪贴板');
+    expect(screen.getByTestId('share-copy-deeplink').getAttribute('aria-label')).toBe('已复制');
+    expect(screen.getByTestId('share-copy-deeplink').textContent).toBe('复制');
 
     // Copy Markdown
     await act(async () => {
@@ -96,6 +97,7 @@ describe('ShareBadgeModal', () => {
     expect(clipboardMock.copyTextToClipboard).toHaveBeenLastCalledWith(
       screen.getByTestId('share-code-markdown').textContent,
     );
+    expect(screen.getByTestId('share-copy-deeplink').getAttribute('aria-label')).toBeNull();
 
     // Copy HTML
     await act(async () => {

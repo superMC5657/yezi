@@ -1,14 +1,12 @@
 //! 分享与 README 徽章弹窗（`ShareBadgeModal`）。
 //!
 //! 严格遵守：
-//! - `docs/guides/notifications.md` 形态 D：复制动作仅更新按钮原地「已复制」状态与行内反馈，不触发全局 `Toast`；
+//! - 复制只让按钮图标换成对勾，不另弹提示；
 //! - ADR-0025：远程徽章预览图经 `AssetImageCache` 代理落盘读取，不直接拼远程 URL 给 `img()`。
 
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
-use crate::components::{
-    FeedbackState, InlineNotice, InlineNoticeSize, SegmentedControl, SegmentedOption, SegmentedSize,
-};
+use crate::components::{copy_icon, CopyMark, SegmentedControl, SegmentedOption, SegmentedSize};
 use crate::i18n::{t, Locale};
 use crate::modals::{ModalShell, ModalSize};
 use crate::stores::{AppStore, AssetImageCache, OpenModal, ViewType};
@@ -18,12 +16,12 @@ use crate::utils::share_badge::{
     ShareBadgeStyle,
 };
 use gpui::{
-    div, img, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, ClipboardItem,
-    Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    div, img, prelude::FluentBuilder as _, px, AnyElement, App, Context, Entity, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex, Sizable as _};
 use std::path::PathBuf;
 use yezi_core::forge::canonical_lookup_id;
 
@@ -41,10 +39,8 @@ pub struct ShareBadgeModal {
     kind: ShareBadgeKind,
     style: ShareBadgeStyle,
     link_target: ShareBadgeLinkTarget,
-    copied_kind: Option<SnippetKey>,
-    feedback: Entity<FeedbackState>,
+    copied: CopyMark<SnippetKey>,
     focus_handle: FocusHandle,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl Focusable for ShareBadgeModal {
@@ -90,9 +86,6 @@ impl ShareBadgeModal {
                 matches!(below, Some(OpenModal::AppDetail { .. })),
             )
         };
-        let feedback = cx.new(|_| FeedbackState::new());
-        let subs = vec![cx.observe(&feedback, |_, _, cx| cx.notify())];
-
         let modal = Self {
             app_store,
             app_id,
@@ -100,10 +93,8 @@ impl ShareBadgeModal {
             kind,
             style: ShareBadgeStyle::Dark,
             link_target: ShareBadgeLinkTarget::Landing,
-            copied_kind: None,
-            feedback,
+            copied: CopyMark::default(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: subs,
         };
         modal.prefetch_preview(cx);
         modal
@@ -155,13 +146,13 @@ impl ShareBadgeModal {
     }
 
     pub fn copy_snippet(&mut self, snippet_key: SnippetKey, value: &str, cx: &mut Context<Self>) {
-        let locale = Locale::current(cx);
-        cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
-        self.copied_kind = Some(snippet_key);
-        self.feedback.update(cx, |f, cx| {
-            f.show_success(t(locale, "share_badge.copied"), cx)
-        });
-        cx.notify();
+        CopyMark::copy(
+            self,
+            |modal| &mut modal.copied,
+            snippet_key,
+            value.to_string(),
+            cx,
+        );
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -288,7 +279,7 @@ impl Render for ShareBadgeModal {
             .into_iter()
             .enumerate()
             .map(|(ix, (key, label, hint, value))| {
-                let is_copied = self.copied_kind == Some(key);
+                let is_copied = self.copied.is(&key);
                 let val_copy = value.clone();
                 v_flex()
                     .w_full()
@@ -316,22 +307,8 @@ impl Render for ShareBadgeModal {
                                     .secondary()
                                     .xsmall()
                                     .h(px(26.0))
-                                    .icon(
-                                        Icon::new(if is_copied {
-                                            YeziIcon::Check
-                                        } else {
-                                            YeziIcon::Copy
-                                        })
-                                        .size(px(12.0)),
-                                    )
-                                    .label(SharedString::from(t(
-                                        locale,
-                                        if is_copied {
-                                            "share_badge.copied"
-                                        } else {
-                                            "share_badge.copy"
-                                        },
-                                    )))
+                                    .icon(copy_icon(is_copied, YeziIcon::Copy, px(12.0), cx))
+                                    .label(SharedString::from(t(locale, "share_badge.copy")))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.copy_snippet(key, &val_copy, cx);
                                     })),
@@ -444,20 +421,10 @@ impl Render for ShareBadgeModal {
             .children(snippet_cards)
             .into_any_element();
 
-        let feedback_entry = self.feedback.read(cx).feedback().cloned();
         let footer = h_flex()
             .w_full()
             .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .when_some(feedback_entry, |slot, fb| {
-                        slot.child(InlineNotice::new(fb.tone, fb.text).size(InlineNoticeSize::Xs))
-                    }),
-            )
+            .justify_end()
             .child(
                 Button::new("share-badge-done-btn")
                     .debug_selector(|| "share-done".into())
@@ -488,7 +455,7 @@ mod tests {
     use super::*;
     use crate::modals::init_keybindings;
     use crate::theme;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
     use gpui_component::Root;
 
     #[gpui::test]
@@ -531,8 +498,7 @@ mod tests {
             );
             modal.update(cx, |m, cx| {
                 m.copy_snippet(SnippetKey::Markdown, &sample_snippet, cx);
-                assert_eq!(m.copied_kind, Some(SnippetKey::Markdown));
-                assert!(m.feedback.read(cx).text().is_some());
+                assert!(m.copied.is(&SnippetKey::Markdown));
             });
         });
         let toast_after = cx.update(|cx| {

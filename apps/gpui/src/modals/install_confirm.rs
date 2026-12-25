@@ -1,5 +1,5 @@
 //! 全站唯一阻塞型安全门禁弹窗（`InstallConfirmDialog`）：
-//! 遵循 `docs/guides/notifications.md` 形态 E，仅用于以下两类安全红线人工决策：
+//! 仅用于以下两类安全红线人工决策：
 //! 1. 外部 `yezi://install/{id}` 深链安装授权；
 //! 2. 缺失官方 SHA-256 `Checksum Manifest` 的未校验资产显式放行（保留原安装上下文重试）。
 

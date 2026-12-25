@@ -1,5 +1,6 @@
 use super::*;
-use crate::components::ActionButton;
+use crate::assets::YeziIcon;
+use crate::components::{copy_icon, ActionButton, CopyMark};
 use crate::stores::library_store::{ReviewPlan, UninstallReview};
 use crate::theme::FONT_WEIGHT_MEDIUM;
 use gpui_component::Disableable;
@@ -16,6 +17,8 @@ pub(super) struct Panel {
     refresh_error: Option<String>,
     revision: u64,
     has_kept_backups: bool,
+    /// 刚复制过备份路径的那条记录。
+    copied: CopyMark<String>,
 }
 
 /// App name with its version, or `old → new` for an update that changed it.
@@ -309,13 +312,22 @@ impl StorageSection {
                 let mut buttons = h_flex().gap_2().pt(px(4.0)).flex_wrap();
                 if let Some(path) = &r.backup {
                     let path = path.clone();
+                    let id = r.id.clone();
+                    let copied = self.history.copied.is(&r.id);
                     buttons = buttons.child(
                         Button::new(("copy-backup", i))
                             .small()
+                            .icon(copy_icon(copied, YeziIcon::Copy, px(13.0), cx))
                             .label(t(l, "uninstall_review.copy"))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()))
-                            }),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                CopyMark::copy(
+                                    this,
+                                    |this| &mut this.history.copied,
+                                    id.clone(),
+                                    path.clone(),
+                                    cx,
+                                );
+                            })),
                     );
                     for (key, label, action) in [
                         (

@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Check, ExternalLink, LogOut } from 'lucide-react';
+import { ExternalLink, LogOut } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { OAuthUser } from '../types';
 import { tauriApi } from '../services/api';
 import { notifyToast } from '../useToasts';
 import { CachedAvatar } from './CachedAvatar';
+import { CopyIcon } from './CopyIcon';
 import { InlineNotice } from './InlineNotice';
 import { SettingsIconButton, SettingsRow } from './SettingsRow';
 import { StatusBanner } from './StatusBanner';
+import { useCopy } from './useCopy';
 
 interface DeviceSession {
   deviceCode: string;
@@ -41,7 +43,7 @@ export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser })
   const [session, setSession] = useState<DeviceSession | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const { copiedKey, copy } = useCopy();
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 连续轮询网络失败计数：抖动不断会话，攒够次数才停（用户码保留展示）
   const pollFailRef = useRef(0);
@@ -193,13 +195,7 @@ export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser })
 
   const handleCopyCode = async () => {
     if (!session) return;
-    try {
-      await navigator.clipboard.writeText(session.userCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError(t('oauth.copy_failed'));
-    }
+    if (!(await copy(session.userCode, session.userCode))) setError(t('common.copy_failed'));
   };
 
   const handleLogout = async () => {
@@ -302,10 +298,11 @@ export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser })
                 <button
                   type="button"
                   className="btn-fluent btn-fill btn-compact"
+                  aria-label={copiedKey === session.userCode ? t('common.copied') : undefined}
                   onClick={handleCopyCode}
                 >
-                  {copied ? <Check size={13} strokeWidth={1.5} /> : <Copy size={13} strokeWidth={1.5} />}
-                  <span>{copied ? t('oauth.copied') : t('oauth.copy_code')}</span>
+                  <CopyIcon copied={copiedKey === session.userCode} />
+                  <span>{t('oauth.copy_code')}</span>
                 </button>
                 <button
                   type="button"

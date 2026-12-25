@@ -5,6 +5,7 @@ pub mod app_icon;
 pub(crate) mod card_capability;
 pub mod card_grid;
 pub(crate) mod controls;
+pub(crate) mod copy_mark;
 pub mod count_badge;
 pub mod empty_state;
 pub mod feedback;
@@ -18,6 +19,7 @@ pub mod segmented;
 pub mod selectable_text;
 pub(crate) mod settings_row;
 pub mod status_tag;
+pub mod toast;
 
 pub use app_card::{
     card_description, is_app_cataloged, is_install_action_disabled, is_placeholder_description,
@@ -32,15 +34,14 @@ pub use app_icon::{
     get_initials, resolve_active_local_path, AppIcon, AppIconFrame, AppIconFrameSize, CachedAvatar,
 };
 pub(crate) use controls::{bare_input, ActionButton};
+pub(crate) use copy_mark::{copy_icon, CopyMark};
 pub use count_badge::{format_count, CountBadge, CountLabel, COUNT_BADGE_MAX};
 pub use empty_state::{EmptyState, FilterEmptyState, FilterEmptyVariant};
 pub use feedback::{
-    loading_button_icon, notice_icon_for_tone, skeleton_box, status_icon, toast_duration,
-    FeedbackEntry, FeedbackState, InlineConfirmButton, InlineConfirmState, InlineConfirmVariant,
-    InlineNotice, InlineNoticeSize, InlineNoticeVariant, NoticeIcon, StatusBanner, ToastLayer,
-    ToastMessage, ToastStore, INLINE_CONFIRM_TIMEOUT_MS, INLINE_INFO_DURATION_MS,
-    INLINE_SUCCESS_DURATION_MS, TOAST_DURATION_ERROR_MS, TOAST_DURATION_INFO_MS,
-    TOAST_DURATION_SUCCESS_MS, TOAST_DURATION_WARNING_MS, TOAST_MAX_QUEUE,
+    loading_button_icon, notice_icon_for_tone, skeleton_box, status_icon, FeedbackEntry,
+    FeedbackState, InlineConfirmButton, InlineConfirmState, InlineConfirmVariant, InlineNotice,
+    InlineNoticeSize, InlineNoticeVariant, NoticeIcon, StatusBanner, INLINE_CONFIRM_TIMEOUT_MS,
+    INLINE_INFO_DURATION_MS, INLINE_SUCCESS_DURATION_MS,
 };
 pub(crate) use flyout_menu::{flyout_check, flyout_divider, flyout_row, FloatingSurface};
 pub use flyout_menu::{FlyoutMenu, FlyoutMenuItem, FlyoutPopover};
@@ -61,6 +62,7 @@ pub use status_tag::{
     format_stars, is_local_library_status, resolve_verified_badge_variant, StarTag, StatusTag,
     VerifiedBadge, VerifiedBadgeSize, VerifiedBadgeVariant,
 };
+pub use toast::{toast_duration, ToastLayer, ToastMessage, ToastStore, TOAST_MAX_QUEUE};
 
 #[cfg(test)]
 mod tests {

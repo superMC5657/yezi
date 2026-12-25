@@ -138,9 +138,9 @@ describe('toggleFavorite failure (real App path)', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole('status').textContent).toContain('收藏切换失败');
+      expect(screen.getByText(/收藏切换失败/)).toBeTruthy();
     });
-    expect(screen.getByRole('status').textContent).not.toContain('已成功添加至我的收藏夹');
+    expect(screen.queryByText(/已成功添加至我的收藏夹/)).toBeNull();
     // 失败不翻转乐观态：按钮仍处于未收藏口径
     expect(screen.getAllByRole('button', { name: '加入收藏' })).toHaveLength(favCount);
     expect(screen.queryByRole('button', { name: '已收藏' })).toBeNull();

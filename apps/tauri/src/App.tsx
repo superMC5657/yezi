@@ -148,7 +148,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
   }, [oauthLogin]);
 
   // 应用内通知通道（关注提醒 / 自更新 / OAuth / 导入导出共用）
-  const { toasts, showToast, handleDismissToast } = useToasts();
+  const { toasts, showToast, handleDismissToast, holdToasts } = useToasts();
   const { t } = useTranslation();
 
   const {
@@ -857,7 +857,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
           removeFromList={async (id) => { await myApps.handleUnmanageApp(id); }}
         />
       )}
-      <ToastContainer toasts={toasts} onDismiss={handleDismissToast} />
+      <ToastContainer toasts={toasts} onDismiss={handleDismissToast} onHold={holdToasts} />
     </div>
     </ReviewContext.Provider>
   );

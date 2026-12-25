@@ -43,6 +43,33 @@
   }
 }
 
+/* 复制图标：两个图标叠在同一格，切换时淡入淡出，不影响周围排版 */
+.copy-icon {
+  display: inline-grid;
+  flex-shrink: 0;
+}
+
+.copy-icon > svg {
+  grid-area: 1 / 1;
+  transition: opacity 0.14s var(--ease-smooth), transform 0.14s var(--ease-smooth);
+}
+
+.copy-icon > svg:last-child {
+  color: var(--status-success);
+}
+
+.copy-icon[data-copied="false"] > svg:last-child,
+.copy-icon[data-copied="true"] > svg:first-child {
+  opacity: 0;
+  transform: scale(0.7);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copy-icon > svg {
+    transition: none;
+  }
+}
+
 .status-dot {
   display: inline-block;
   width: 6px;

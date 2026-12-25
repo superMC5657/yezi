@@ -2,7 +2,7 @@
 //!
 //! 严格遵守：
 //! - `docs/guides/count-display.md`：标题不挂数字角标，数量落在 5 个分段 Tab 的 `<CountLabel>` 上；
-//! - `docs/guides/notifications.md`：所有规则操作结果仅在弹窗页脚 `<InlineNotice>` 反馈，绝不向右下角写入全局 `Toast`。
+//! - 所有规则操作结果仅在弹窗页脚 `<InlineNotice>` 反馈，绝不向右下角写入全局 `Toast`。
 
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;

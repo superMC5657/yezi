@@ -1,16 +1,15 @@
 import '../styles/components-share-badge.css';
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy } from 'lucide-react';
 import '../i18n';
 import { ModalShell, type ModalLayer } from './ModalShell';
 import { ModalHeader } from './ModalHeader';
 import { SegmentedControl } from './SegmentedControl';
+import { CopyIcon } from './CopyIcon';
 import { InlineNotice } from './InlineNotice';
-import { useFeedbackState } from './useFeedbackState';
+import { useCopy } from './useCopy';
 import { resolveCachedAssetUri } from '../services/assetCache';
 import { isRealTauriRuntime } from '../services/tauriRuntime';
-import { copyTextToClipboard } from '../utils/appHelper';
 import {
   buildShareBadgeArtifacts,
   type ShareBadgeKind,
@@ -27,7 +26,6 @@ interface ShareBadgeModalProps {
 }
 
 type SnippetKey = 'deeplink' | 'markdown' | 'html';
-type CopiedKind = SnippetKey | null;
 
 export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
   id,
@@ -40,8 +38,8 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
   const titleId = useId();
   const [style, setStyle] = useState<ShareBadgeStyle>('dark');
   const [linkTarget, setLinkTarget] = useState<ShareBadgeLinkTarget>('landing');
-  const [copiedKind, setCopiedKind] = useState<CopiedKind>(null);
-  const feedback = useFeedbackState({ successDurationMs: 3000 });
+  const { copiedKey, copy } = useCopy<SnippetKey>();
+  const [copyFailed, setCopyFailed] = useState(false);
   // 真实 Tauri 下经后端代理拉取 shields.io 预览图（禁止 WebView 直连）；未就绪或失败时显示本地仿制徽章。
   const [failedBadgeSrc, setFailedBadgeSrc] = useState<string | null>(null);
   const [resolvedBadge, setResolvedBadge] = useState<{ url: string; uri: string }>({
@@ -85,14 +83,7 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
   ];
 
   const handleCopy = async (snippetKey: SnippetKey, value: string) => {
-    const ok = await copyTextToClipboard(value);
-    if (ok) {
-      setCopiedKind(snippetKey);
-      feedback.showSuccess(t('share_badge.copied'));
-    } else {
-      setCopiedKind(null);
-      feedback.showError(t('share_badge.copy_failed'));
-    }
+    setCopyFailed(!(await copy(snippetKey, value)));
   };
 
   const snippets: Array<{
@@ -186,7 +177,7 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
         </div>
 
         {snippets.map((snippet) => {
-          const isCopied = copiedKind === snippet.key;
+          const isCopied = copiedKey === snippet.key;
           return (
             <div key={snippet.key} className="share-badge-snippet">
               <div className="share-badge-snippet-head">
@@ -195,14 +186,11 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
                   type="button"
                   className="btn-fluent btn-secondary btn-sm"
                   data-testid={`share-copy-${snippet.key}`}
+                  aria-label={isCopied ? t('common.copied') : undefined}
                   onClick={() => void handleCopy(snippet.key, snippet.value)}
                 >
-                  {isCopied ? (
-                    <Check size={12} strokeWidth={1.5} aria-hidden="true" />
-                  ) : (
-                    <Copy size={12} strokeWidth={1.5} aria-hidden="true" />
-                  )}
-                  <span>{isCopied ? t('share_badge.copied') : t('share_badge.copy')}</span>
+                  <CopyIcon copied={isCopied} size={12} />
+                  <span>{t('share_badge.copy')}</span>
                 </button>
               </div>
               <p className="share-badge-snippet-hint">{snippet.hint}</p>
@@ -215,15 +203,9 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
       </div>
 
       <div className="modal-footer">
-        {feedback.text && (
-          <InlineNotice
-            tone={feedback.tone}
-            size="xs"
-            icon={false}
-            className="share-badge-feedback"
-            role="status"
-          >
-            {feedback.text}
+        {copyFailed && (
+          <InlineNotice tone="error" size="xs" className="share-badge-feedback" role="alert">
+            {t('common.copy_failed')}
           </InlineNotice>
         )}
         <button type="button" className="btn-fluent btn-secondary" onClick={onClose}>

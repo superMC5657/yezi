@@ -1,13 +1,12 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Check, Copy, Link2, Search } from 'lucide-react';
+import { AlertTriangle, Link2, Search } from 'lucide-react';
 import '../i18n';
 import type { AppSummary } from '../types';
 import { tauriApi } from '../services/api';
 import type { BuiltCollectionDeepLink } from '../services/api/catalog';
 import { matchesAppText } from '../app/selectors';
 import { canonicalAppId, normalizeId } from '../services/normalizeId';
-import { copyTextToClipboard } from '../utils/appHelper';
 import {
   COLLECTION_DEFAULT_PRESELECT,
   COLLECTION_MAX_APPS,
@@ -18,11 +17,12 @@ import {
   buildCollectionMarkdown,
 } from '../utils/collectionShare';
 import { AppIconFrame } from './AppIconFrame';
+import { CopyIcon } from './CopyIcon';
 import { CountBadge } from './CountBadge';
 import { InlineNotice } from './InlineNotice';
 import { ModalShell } from './ModalShell';
 import { ModalHeader } from './ModalHeader';
-import { useFeedbackState } from './useFeedbackState';
+import { useCopy } from './useCopy';
 
 interface CollectionShareModalProps {
   apps: readonly AppSummary[];
@@ -30,7 +30,7 @@ interface CollectionShareModalProps {
   onClose: () => void;
 }
 
-type CopiedArtifact = 'deeplink' | 'markdown' | null;
+type CopyArtifact = 'deeplink' | 'markdown';
 
 interface CandidateItem {
   key: string;
@@ -77,8 +77,8 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
     }
     return initial;
   });
-  const [copiedKind, setCopiedKind] = useState<CopiedArtifact>(null);
-  const feedback = useFeedbackState({ successDurationMs: 3000 });
+  const { copiedKey, copy, reset: resetCopy } = useCopy<CopyArtifact>();
+  const [copyFailed, setCopyFailed] = useState(false);
 
   const filteredCandidates = useMemo(() => {
     if (!searchQuery.trim()) return candidates;
@@ -100,13 +100,10 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
     request: typeof request;
     link: BuiltCollectionDeepLink | null;
   }>();
-  const copyAttempt = useRef(0);
-  const { clear } = feedback;
   useEffect(() => {
-    clear();
-    setCopiedKind(null);
-    return () => { copyAttempt.current++; };
-  }, [request, clear]);
+    resetCopy();
+    setCopyFailed(false);
+  }, [request, resetCopy]);
 
   useEffect(() => {
     if (!request.appIds.length) return;
@@ -163,22 +160,9 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
     setSelectedIds(new Set());
   };
 
-  const handleCopy = async (kind: Exclude<CopiedArtifact, null>, value: string) => {
+  const handleCopy = async (kind: CopyArtifact, value: string) => {
     if (!value) return;
-    const attempt = ++copyAttempt.current;
-    const ok = await copyTextToClipboard(value);
-    if (attempt !== copyAttempt.current) return;
-    if (ok) {
-      setCopiedKind(kind);
-      feedback.showSuccess(
-        kind === 'deeplink'
-          ? t('collection.share.copied_deeplink')
-          : t('collection.share.copied_markdown'),
-      );
-    } else {
-      setCopiedKind(null);
-      feedback.showError(t('collection.share.copy_failed'));
-    }
+    setCopyFailed(!(await copy(kind, value)));
   };
 
   const titleChars = charLength(title);
@@ -350,15 +334,9 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
 
       <div className="modal-footer">
         <div className="modal-footer-note">
-          {feedback.text && (
-            <InlineNotice
-              tone={feedback.tone}
-              size="xs"
-              icon={false}
-              className="share-badge-feedback"
-              role="status"
-            >
-              {feedback.text}
+          {copyFailed && (
+            <InlineNotice tone="error" size="xs" className="share-badge-feedback" role="alert">
+              {t('common.copy_failed')}
             </InlineNotice>
           )}
         </div>
@@ -367,28 +345,22 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
             type="button"
             className="btn-fluent btn-secondary"
             data-testid="collection-copy-markdown"
+            aria-label={copiedKey === 'markdown' ? t('common.copied') : undefined}
             disabled={!canCopyMarkdown}
             onClick={() => { if (canCopyMarkdown) void handleCopy('markdown', markdown); }}
           >
-            {copiedKind === 'markdown' ? (
-              <Check size={13} strokeWidth={1.5} aria-hidden="true" />
-            ) : (
-              <Copy size={13} strokeWidth={1.5} aria-hidden="true" />
-            )}
+            <CopyIcon copied={copiedKey === 'markdown'} />
             <span>{t('collection.share.copy_markdown')}</span>
           </button>
           <button
             type="button"
             className="btn-fluent btn-primary"
             data-testid="collection-copy-deeplink"
+            aria-label={copiedKey === 'deeplink' ? t('common.copied') : undefined}
             disabled={!copyUrl}
             onClick={() => void handleCopy('deeplink', copyUrl)}
           >
-            {copiedKind === 'deeplink' ? (
-              <Check size={13} strokeWidth={1.5} aria-hidden="true" />
-            ) : (
-              <Link2 size={13} strokeWidth={1.5} aria-hidden="true" />
-            )}
+            <CopyIcon copied={copiedKey === 'deeplink'} icon={Link2} />
             <span>{t('collection.share.copy_deeplink')}</span>
           </button>
         </div>

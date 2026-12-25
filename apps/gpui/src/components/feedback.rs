@@ -1,26 +1,22 @@
-//! 五态通知与操作反馈原语（规范：`docs/guides/notifications.md`）。
+//! 操作反馈原语，选用规则见 ADR-0040「操作反馈」。
 //!
-//! 统一覆盖：
-//! - 全局 Toast：`ToastStore` + `ToastLayer`（3800/3800/4500/5000ms、手动关闭、同类去重）
 //! - 行内反馈：`FeedbackState` + `InlineNotice`（`success`/`info` 自动消失，`warning`/`error` 持久保留）
 //! - 状态横幅：`StatusBanner`（持久降级/离线/限流提示 + 右侧操作按钮）
 //! - 控件自身态：`InlineConfirmButton`（原地二次确认，超时或失焦/外部点击自动复位）
 
 use crate::assets::YeziIcon;
-use crate::components::FloatingSurface as _;
 use crate::i18n::{t, Locale};
-use crate::theme::motion::{self, EnterExt as _, ENTER_LAYER};
+use crate::theme::motion;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM};
 use gpui::{
     div, percentage, prelude::FluentBuilder as _, px, relative, AnimationExt as _, AnyElement, App,
-    AsyncApp, ClickEvent, Context, ElementId, Entity, Global, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Task,
-    Transformation, WeakEntity, Window,
+    AsyncApp, ClickEvent, Context, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Task, Transformation,
+    WeakEntity, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::spinner::Spinner;
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -44,31 +40,12 @@ pub(crate) fn copyable_diagnostic(
         })
 }
 
-/// `Toast` 四档自动消失时长（毫秒，对应 `docs/guides/notifications.md`）。
-pub const TOAST_DURATION_INFO_MS: u64 = 3800;
-pub const TOAST_DURATION_SUCCESS_MS: u64 = 3800;
-pub const TOAST_DURATION_WARNING_MS: u64 = 4500;
-pub const TOAST_DURATION_ERROR_MS: u64 = 5000;
-/// 队列最多保留最近 3 条（界面仅展示最新一条）。
-pub const TOAST_MAX_QUEUE: usize = 3;
-
 /// 行内反馈 `success`/`info` 默认自动清空毫秒数（`warning`/`error` 持久保留）。
 pub const INLINE_SUCCESS_DURATION_MS: u64 = 4000;
 pub const INLINE_INFO_DURATION_MS: u64 = 4000;
 
 /// 原地二次确认按钮默认超时复位毫秒数。
 pub const INLINE_CONFIRM_TIMEOUT_MS: u64 = 4000;
-
-/// 返回各 `NoticeTone` 对应的 Toast 自动消失时长。
-pub const fn toast_duration(tone: NoticeTone) -> Duration {
-    let ms = match tone {
-        NoticeTone::Info => TOAST_DURATION_INFO_MS,
-        NoticeTone::Success => TOAST_DURATION_SUCCESS_MS,
-        NoticeTone::Warning => TOAST_DURATION_WARNING_MS,
-        NoticeTone::Error => TOAST_DURATION_ERROR_MS,
-    };
-    Duration::from_millis(ms)
-}
 
 /// 根据 `NoticeTone` 返回对应的标准语义图标。
 pub const fn notice_icon_for_tone(tone: NoticeTone) -> YeziIcon {
@@ -105,274 +82,6 @@ impl RenderOnce for NoticeIcon {
         Icon::new(notice_icon_for_tone(self.tone))
             .size(px(self.size))
             .text_color(colors.icon)
-    }
-}
-
-/// 单条全局 Toast 消息。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToastMessage {
-    pub id: u64,
-    pub text: SharedString,
-    pub tone: NoticeTone,
-}
-
-#[derive(Clone)]
-struct GlobalToastStore(Entity<ToastStore>);
-
-impl Global for GlobalToastStore {}
-
-/// 全局 Toast 队列状态管理（GPUI `Entity`）：
-/// 严格执行 3800/3800/4500/5000ms 自动消失、同类消息去重与手动关闭。
-pub struct ToastStore {
-    next_id: u64,
-    toasts: Vec<ToastMessage>,
-    timers: HashMap<u64, Task<()>>,
-}
-
-impl Default for ToastStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ToastStore {
-    pub fn new() -> Self {
-        Self {
-            next_id: 0,
-            toasts: Vec::new(),
-            timers: HashMap::new(),
-        }
-    }
-
-    pub fn install_global(cx: &mut App, store: Entity<Self>) {
-        cx.set_global(GlobalToastStore(store));
-    }
-
-    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
-        cx.try_global::<GlobalToastStore>().map(|g| g.0.clone())
-    }
-
-    /// 当前队列中的全部 Toast（按时间从旧到新）。
-    pub fn toasts(&self) -> &[ToastMessage] {
-        &self.toasts
-    }
-
-    /// 右下角最多同时展示最新一条 Toast。
-    pub fn current(&self) -> Option<&ToastMessage> {
-        self.toasts.last()
-    }
-
-    /// 投递一条 Toast；若存在同 `tone` 同 `text` 的未关闭通知则去重刷新计时器，防止刷屏。
-    pub fn show(
-        &mut self,
-        text: impl Into<SharedString>,
-        tone: NoticeTone,
-        cx: &mut Context<Self>,
-    ) -> u64 {
-        let text: SharedString = text.into();
-
-        // 同类去重：移除旧记录并撤销旧计时器，重新入队到最新槽位并重置超时。
-        let mut duplicate_ids = Vec::new();
-        self.toasts.retain(|t| {
-            let is_dup = t.tone == tone && t.text == text;
-            if is_dup {
-                duplicate_ids.push(t.id);
-            }
-            !is_dup
-        });
-        for old_id in duplicate_ids {
-            self.timers.remove(&old_id);
-        }
-
-        while self.toasts.len() >= TOAST_MAX_QUEUE {
-            let evicted = self.toasts.remove(0);
-            self.timers.remove(&evicted.id);
-        }
-
-        self.next_id = self.next_id.wrapping_add(1);
-        let id = self.next_id;
-        self.toasts.push(ToastMessage { id, text, tone });
-
-        let duration = toast_duration(tone);
-        let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            cx.background_executor().timer(duration).await;
-            crate::frame_trace::count("wake.toast");
-            let _ = this.update(cx, |store, cx| {
-                store.dismiss(id, cx);
-            });
-        });
-        self.timers.insert(id, task);
-        cx.notify();
-        id
-    }
-
-    pub fn show_info(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> u64 {
-        self.show(text, NoticeTone::Info, cx)
-    }
-
-    pub fn show_success(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> u64 {
-        self.show(text, NoticeTone::Success, cx)
-    }
-
-    pub fn show_warning(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> u64 {
-        self.show(text, NoticeTone::Warning, cx)
-    }
-
-    pub fn show_error(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> u64 {
-        self.show(text, NoticeTone::Error, cx)
-    }
-
-    /// 手动或超时关闭指定 Toast 并清理对应定时器。
-    pub fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
-        self.timers.remove(&id);
-        let before = self.toasts.len();
-        self.toasts.retain(|t| t.id != id);
-        let removed = self.toasts.len() != before;
-        if removed {
-            cx.notify();
-        }
-        removed
-    }
-
-    /// 清空全部 Toast。
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        if self.toasts.is_empty() && self.timers.is_empty() {
-            return;
-        }
-        self.timers.clear();
-        self.toasts.clear();
-        cx.notify();
-    }
-}
-
-/// 右下角全局 Toast 浮层（正文恒用 `text_primary`，左侧 20px 语义图标徽章着色，右侧支持手动关闭）。
-pub struct ToastLayer {
-    store: Entity<ToastStore>,
-    _subscription: gpui::Subscription,
-    pressed: Option<u64>,
-}
-
-impl ToastLayer {
-    pub fn new(store: Entity<ToastStore>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.observe(&store, |_, _, cx| {
-            crate::frame_trace::count("observe.toast");
-            cx.notify();
-        });
-        Self {
-            store,
-            _subscription: subscription,
-            pressed: None,
-        }
-    }
-}
-
-impl gpui::Render for ToastLayer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::frame_trace::count("render.toast");
-        let Some(toast) = self.store.read(cx).current().cloned() else {
-            return div().into_any_element();
-        };
-
-        let theme = YeziTheme::global(cx);
-        let palette = &theme.palette;
-        let colors = toast.tone.colors(palette);
-        let locale = Locale::current(cx);
-        let close_label: SharedString = t(locale, "common.close_notice").into();
-        let store = self.store.clone();
-        let toast_id = toast.id;
-
-        div()
-            .absolute()
-            .bottom(px(24.0))
-            .right(px(24.0))
-            .max_w(px(420.0))
-            .min_w(px(280.0))
-            .child(
-                h_flex()
-                    .id(("yezi-toast", toast_id))
-                    .occlude()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .floating_surface(theme)
-                    .child(
-                        div()
-                            .size(px(20.0))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .bg(colors.background)
-                            .child(NoticeIcon::new(toast.tone).size(12.0)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(palette.text_primary)
-                            .text_size(px(12.5
-                                * theme.ui_scale.factor()
-                                * theme.font_scale.factor()))
-                            .font_weight(FONT_WEIGHT_MEDIUM)
-                            .line_height(relative(1.45))
-                            .child(toast.text),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                Button::new(("yezi-toast-close", toast_id))
-                                    .ghost()
-                                    .xsmall()
-                                    .compact()
-                                    .p(px(2.0))
-                                    .rounded(theme.radii.xs)
-                                    .icon(Icon::new(YeziIcon::X).size(px(12.0)))
-                                    .tooltip(close_label)
-                                    .on_click(move |_, _, cx| {
-                                        store.update(cx, |s, cx| {
-                                            s.dismiss(toast_id, cx);
-                                        });
-                                    }),
-                            )
-                            // GPUI 的 on_click 在按下和抬起时都刷新整个窗口。鼠标只更新本层，
-                            // 保留 Button 的键盘激活、提示和悬停样式。
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            window.prevent_default();
-                                            cx.stop_propagation();
-                                            this.pressed = Some(toast_id);
-                                        }),
-                                    )
-                                    .on_mouse_up_out(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(|this, _, _, _| {
-                                            this.pressed = None;
-                                        }),
-                                    )
-                                    .on_mouse_up(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            if this.pressed.take() == Some(toast_id) {
-                                                this.store.update(cx, |store, cx| {
-                                                    store.dismiss(toast_id, cx)
-                                                });
-                                            }
-                                        }),
-                                    ),
-                            ),
-                    )
-                    .slide_in(("yezi-toast-enter", toast_id), ENTER_LAYER, px(8.0)),
-            )
-            .into_any_element()
     }
 }
 
@@ -1008,84 +717,6 @@ mod tests {
     use gpui::{size, AppContext as _, Context, Render, TestAppContext, VisualTestContext};
     use gpui_component::Root;
 
-    #[test]
-    fn toast_durations_match_notifications_contract() {
-        assert_eq!(
-            toast_duration(NoticeTone::Info),
-            Duration::from_millis(3800)
-        );
-        assert_eq!(
-            toast_duration(NoticeTone::Success),
-            Duration::from_millis(3800)
-        );
-        assert_eq!(
-            toast_duration(NoticeTone::Warning),
-            Duration::from_millis(4500)
-        );
-        assert_eq!(
-            toast_duration(NoticeTone::Error),
-            Duration::from_millis(5000)
-        );
-    }
-
-    #[gpui::test]
-    fn toast_store_enforces_timeouts_dedupe_and_manual_dismiss(cx: &mut TestAppContext) {
-        let store = cx.new(|_| ToastStore::new());
-
-        // Success & Info: 3800ms
-        store.update(cx, |s, cx| {
-            s.show_success("Saved", cx);
-        });
-        cx.executor().advance_clock(Duration::from_millis(3799));
-        cx.read(|cx| assert_eq!(store.read(cx).toasts().len(), 1));
-        cx.executor().advance_clock(Duration::from_millis(1));
-        cx.read(|cx| assert!(store.read(cx).toasts().is_empty()));
-
-        store.update(cx, |s, cx| {
-            s.show_info("Synced", cx);
-        });
-        cx.executor().advance_clock(Duration::from_millis(3799));
-        cx.read(|cx| assert_eq!(store.read(cx).toasts().len(), 1));
-        cx.executor().advance_clock(Duration::from_millis(1));
-        cx.read(|cx| assert!(store.read(cx).toasts().is_empty()));
-
-        // Warning: 4500ms
-        store.update(cx, |s, cx| {
-            s.show_warning("High latency", cx);
-        });
-        cx.executor().advance_clock(Duration::from_millis(4499));
-        cx.read(|cx| assert_eq!(store.read(cx).toasts().len(), 1));
-        cx.executor().advance_clock(Duration::from_millis(1));
-        cx.read(|cx| assert!(store.read(cx).toasts().is_empty()));
-
-        // Error: 5000ms
-        store.update(cx, |s, cx| {
-            s.show_error("Network timeout", cx);
-        });
-        cx.executor().advance_clock(Duration::from_millis(4999));
-        cx.read(|cx| assert_eq!(store.read(cx).toasts().len(), 1));
-        cx.executor().advance_clock(Duration::from_millis(1));
-        cx.read(|cx| assert!(store.read(cx).toasts().is_empty()));
-
-        // Dedupe same (tone, text) refreshes timer instead of duplicating, and manual dismiss works.
-        let id1 = store.update(cx, |s, cx| s.show_info("Duplicate test", cx));
-        cx.executor().advance_clock(Duration::from_millis(2000));
-        let id2 = store.update(cx, |s, cx| s.show_info("Duplicate test", cx));
-        assert_ne!(id1, id2);
-        cx.read(|cx| {
-            assert_eq!(store.read(cx).toasts().len(), 1);
-            assert_eq!(store.read(cx).current().unwrap().id, id2);
-        });
-        // Original 3800ms mark has passed, but refreshed timer still keeps id2 alive.
-        cx.executor().advance_clock(Duration::from_millis(2000));
-        cx.read(|cx| assert_eq!(store.read(cx).toasts().len(), 1));
-
-        store.update(cx, |s, cx| {
-            assert!(s.dismiss(id2, cx));
-        });
-        cx.read(|cx| assert!(store.read(cx).toasts().is_empty()));
-    }
-
     #[gpui::test]
     fn feedback_state_auto_clears_success_info_and_persists_warning_error(cx: &mut TestAppContext) {
         let state = cx.new(|_| {
@@ -1149,19 +780,14 @@ mod tests {
 
     #[gpui::test]
     fn feedback_primitives_render_in_headless_window(cx: &mut TestAppContext) {
-        let toast_store = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_component::init(cx);
             Locale::init(cx, Locale::ZhCn);
             theme::init(cx);
             theme::set_theme_preference(ThemePreference::Dark, None, cx);
-            let store = cx.new(|_| ToastStore::new());
-            store.update(cx, |s, cx| {
-                s.show_success("操作成功", cx);
-            });
-            store
         });
 
-        struct FeedbackHarness(Entity<ToastLayer>);
+        struct FeedbackHarness;
         impl Render for FeedbackHarness {
             fn render(
                 &mut self,
@@ -1194,15 +820,11 @@ mod tests {
                         "Confirm?",
                         |_, _, _| {},
                     ))
-                    .child(self.0.clone())
             }
         }
 
         let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
-            let store = toast_store.clone();
-            let layer = cx.new(|cx| ToastLayer::new(store, cx));
-            let view = cx.new(|_| FeedbackHarness(layer));
-
+            let view = cx.new(|_| FeedbackHarness);
             Root::new(view, window, cx)
         });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);

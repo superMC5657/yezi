@@ -14,8 +14,8 @@ use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::settings_row::field_surface;
 use crate::components::{
-    bare_input, loading_button_icon, ActionButton, CountLabel, EmptyState, FilterEmptyState,
-    FlyoutMenu, FlyoutMenuItem, FocusScroll, PageHeader, RevealOnFocus as _,
+    bare_input, loading_button_icon, ActionButton, CopyMark, CountLabel, EmptyState,
+    FilterEmptyState, FlyoutMenu, FlyoutMenuItem, FocusScroll, PageHeader, RevealOnFocus as _,
 };
 use crate::i18n::{t, Locale};
 use crate::stores::{AppStore, OpenModal, PlatformCounts, ViewFocus, ViewType};
@@ -109,8 +109,7 @@ pub struct InstalledView {
     expanded_changelog_id: Option<String>,
     pending_confirm: Option<(ConfirmActionKind, String)>,
     confirm_timer: Option<Task<()>>,
-    copied_id: Option<String>,
-    copy_timer: Option<Task<()>>,
+    copied: CopyMark<String>,
     active_editor: Option<Entity<InlineVersionEditor>>,
     last_reported_counts: Option<PlatformCounts>,
     _subscriptions: Vec<Subscription>,
@@ -174,8 +173,7 @@ impl InstalledView {
             expanded_changelog_id: None,
             pending_confirm: None,
             confirm_timer: None,
-            copied_id: None,
-            copy_timer: None,
+            copied: CopyMark::default(),
             active_editor: None,
             last_reported_counts: None,
             _subscriptions: vec![sub_input, sub_store],
@@ -304,23 +302,6 @@ impl InstalledView {
         }
     }
 
-    fn mark_copied(&mut self, app_id: &str, cx: &mut Context<Self>) {
-        self.copied_id = Some(app_id.to_string());
-        let id_owned = app_id.to_string();
-        self.copy_timer = Some(
-            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-                let _ = this.update(cx, |v, cx| {
-                    if v.copied_id.as_deref() == Some(id_owned.as_str()) {
-                        v.copied_id = None;
-                        cx.notify();
-                    }
-                });
-            }),
-        );
-        cx.notify();
-    }
-
     fn start_edit_version(
         &mut self,
         app_id: &str,
@@ -369,8 +350,10 @@ impl InstalledView {
             },
             on_copy_path: {
                 let w = cx.weak_entity();
-                Rc::new(move |id, _, cx| {
-                    let _ = w.update(cx, |v, cx| v.mark_copied(id, cx));
+                Rc::new(move |id, path, cx| {
+                    let _ = w.update(cx, |v, cx| {
+                        CopyMark::copy(v, |v| &mut v.copied, id.into(), path.into(), cx);
+                    });
                 })
             },
             on_toggle_changelog: {
@@ -932,7 +915,7 @@ impl InstalledView {
     ) -> AnyElement {
         let store = self.app_store.clone();
         let editor = self.active_editor.clone();
-        let copied = self.copied_id.clone();
+        let copied = self.copied.current().cloned();
         let confirm = self.pending_confirm.clone();
         let changelog = self.changelog.as_ref().map(|(_, doc)| doc.clone());
         let expanded = self.expanded_changelog_id.clone();

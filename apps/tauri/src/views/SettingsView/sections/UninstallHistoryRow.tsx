@@ -1,13 +1,15 @@
 import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Copy, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { tauriApi } from '../../../services/api';
 import type { UninstallHistory } from '../../../services/api/installer';
 import { ReviewContext, reviewToken, revokeUnused, type UninstallReview } from '../../../app/hooks/useReviewQueue';
+import { CopyIcon } from '../../../components/CopyIcon';
 import { InlineNotice } from '../../../components/InlineNotice';
 import { SettingsDisclosure, SettingsIconButton, SettingsRow } from '../../../components/SettingsRow';
+import { useCopy } from '../../../components/useCopy';
 import { useFeedbackState } from '../../../components/useFeedbackState';
-import { copyTextToClipboard, formatBytes } from '../../../utils/appHelper';
+import { formatBytes } from '../../../utils/appHelper';
 
 const PAGE = 20;
 type RowAction = 'rescan' | 'restore' | 'delete_backup';
@@ -32,8 +34,8 @@ export function UninstallHistoryRow() {
   const [refreshError, setRefreshError] = useState('');
   const [hasKeptBackups, setHasKeptBackups] = useState(false);
   const { feedback: backupNotice, showSuccess: showBackupSuccess, showWarning: showBackupWarning, clear: clearBackupNotice } = useFeedbackState({ successDurationMs: 4000 });
-  const [copied, setCopied] = useState<{ id: string; path: string; ok: boolean }>();
-  const copyRequest = useRef(0);
+  const { copiedKey, copy, reset: resetCopy } = useCopy();
+  const [copyFailedId, setCopyFailedId] = useState<string>();
   const request = useRef(0);
   const live = useRef(true);
   useEffect(() => {
@@ -63,10 +65,8 @@ export function UninstallHistoryRow() {
   };
 
   const copyBackup = async (id: string, path: string) => {
-    const seq = ++copyRequest.current;
-    setCopied(undefined);
-    const ok = await copyTextToClipboard(path);
-    if (live.current && seq === copyRequest.current) setCopied({ id, path, ok });
+    setCopyFailedId(undefined);
+    if (!(await copy(id, path))) setCopyFailedId(id);
   };
 
   const preview = async (row: UninstallHistory, action: RowAction) => {
@@ -165,13 +165,13 @@ export function UninstallHistoryRow() {
           {row.backup && <div className="text-mono" style={metaStyle}><bdi>{row.backup}</bdi>
             {row.size_bytes != null && <> · {formatBytes(row.size_bytes)}</>}
             {row.installation_id && <button type="button" className="btn-fluent btn-compact btn-ghost btn-icon-only"
-              title={t('uninstall_review.copy')} aria-label={t('uninstall_review.copy')}
+              title={t('uninstall_review.copy')}
+              aria-label={t(copiedKey === row.id ? 'common.copied' : 'uninstall_review.copy')}
               onClick={() => { if (row.backup) void copyBackup(row.id, row.backup); }}>
-              <Copy size={14} strokeWidth={1.5} aria-hidden="true" />
+              <CopyIcon copied={copiedKey === row.id} size={14} />
             </button>}
-            {copied?.id === row.id && copied.path === row.backup && <InlineNotice
-              tone={copied.ok ? 'success' : 'error'} role={copied.ok ? 'status' : 'alert'}>
-              {t(copied.ok ? 'uninstall_review.copied' : 'uninstall_review.copy_failed')}
+            {copyFailedId === row.id && <InlineNotice tone="error" role="alert">
+              {t('uninstall_review.copy_failed')}
             </InlineNotice>}
           </div>}
           {actions.length > 0 && <div style={{ display: 'flex', gap: '6px', marginTop: 4, flexWrap: 'wrap' }}>
@@ -197,8 +197,8 @@ export function UninstallHistoryRow() {
     </SettingsIconButton>}
     <SettingsDisclosure open={open} disabled={busy} onToggle={() => {
       if (open) {
-        copyRequest.current++;
-        setCopied(undefined);
+        resetCopy();
+        setCopyFailedId(undefined);
         setRows(undefined);
       } else void refresh(0);
     }} />

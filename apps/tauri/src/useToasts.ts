@@ -8,6 +8,17 @@ const TOAST_DURATION_MS: Record<NoticeTone, number> = {
   error: 5000,
 };
 
+/** 同时最多显示几条，超出时最早的一条先退场。 */
+export const MAX_TOASTS = 3;
+/** 指针移开后至少再留这么久，免得刚读完就消失。 */
+const MIN_REMAINING_MS = 1000;
+
+interface Countdown {
+  remaining: number;
+  startedAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 /** 通过 `yezi:toast` 事件向根组件投递一条 Toast，失败时静默忽略。 */
 export function notifyToast(text: string, type: NoticeTone = 'info'): void {
   try {
@@ -21,46 +32,84 @@ export function notifyToast(text: string, type: NoticeTone = 'info'): void {
   }
 }
 
-/** 应用级 Toast 状态管理与 `yezi:toast` 事件订阅 Hook。 */
+/** 应用级 Toast 队列：到时消失、相同内容合并、按住计时，并订阅 `yezi:toast` 事件。 */
 export function useToasts() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const listRef = useRef<ToastMessage[]>([]);
+  const countdownsRef = useRef<Map<string, Countdown>>(new Map());
+  const heldRef = useRef(false);
 
-  const clearTimer = useCallback((id: string) => {
-    const timer = timersRef.current.get(id);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timersRef.current.delete(id);
-    }
+  const commit = useCallback((next: ToastMessage[]) => {
+    listRef.current = next;
+    setToasts(next);
   }, []);
 
-  useEffect(() => {
-    const timers = timersRef.current;
-    return () => {
-      timers.forEach((timer) => clearTimeout(timer));
-      timers.clear();
-    };
+  const stopCountdown = useCallback((id: string) => {
+    clearTimeout(countdownsRef.current.get(id)?.timer);
+    countdownsRef.current.delete(id);
   }, []);
 
   const handleDismissToast = useCallback(
     (id: string) => {
-      clearTimer(id);
-      setToasts((prev) => prev.filter((t) => t.id !== id));
+      stopCountdown(id);
+      commit(listRef.current.filter((toast) => toast.id !== id));
     },
-    [clearTimer],
+    [commit, stopCountdown],
   );
 
-  const showToast = useCallback((text: string, type: NoticeTone = 'info') => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const durationMs = TOAST_DURATION_MS[type] ?? 3800;
+  const startCountdown = useCallback(
+    (id: string, remaining: number) => {
+      stopCountdown(id);
+      countdownsRef.current.set(id, {
+        remaining,
+        startedAt: Date.now(),
+        timer: heldRef.current ? undefined : setTimeout(() => handleDismissToast(id), remaining),
+      });
+    },
+    [handleDismissToast, stopCountdown],
+  );
 
-    setToasts((prev) => [...prev.slice(-2), { id, text, type }]);
+  /** 指针停在任意一条上时全部暂停计时，移开后从剩余时间继续。 */
+  const holdToasts = useCallback(
+    (held: boolean) => {
+      if (heldRef.current === held) return;
+      heldRef.current = held;
+      const now = Date.now();
+      for (const [id, countdown] of [...countdownsRef.current]) {
+        if (held) {
+          clearTimeout(countdown.timer);
+          countdown.remaining -= now - countdown.startedAt;
+        } else {
+          startCountdown(id, Math.max(countdown.remaining, MIN_REMAINING_MS));
+        }
+      }
+    },
+    [startCountdown],
+  );
 
-    const timer = setTimeout(() => {
-      timersRef.current.delete(id);
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, durationMs);
-    timersRef.current.set(id, timer);
+  const showToast = useCallback(
+    (text: string, type: NoticeTone = 'info') => {
+      const duration = TOAST_DURATION_MS[type] ?? TOAST_DURATION_MS.info;
+      const same = listRef.current.find((toast) => toast.text === text && toast.type === type);
+      if (same) {
+        startCountdown(same.id, duration);
+        return;
+      }
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const overflow = listRef.current.slice(0, Math.max(0, listRef.current.length + 1 - MAX_TOASTS));
+      overflow.forEach((toast) => stopCountdown(toast.id));
+      commit([...listRef.current.slice(overflow.length), { id, text, type }]);
+      startCountdown(id, duration);
+    },
+    [commit, startCountdown, stopCountdown],
+  );
+
+  useEffect(() => {
+    const countdowns = countdownsRef.current;
+    return () => {
+      countdowns.forEach(({ timer }) => clearTimeout(timer));
+      countdowns.clear();
+    };
   }, []);
 
   useEffect(() => {
@@ -78,5 +127,5 @@ export function useToasts() {
     };
   }, [showToast]);
 
-  return { toasts, showToast, handleDismissToast };
+  return { toasts, showToast, handleDismissToast, holdToasts };
 }

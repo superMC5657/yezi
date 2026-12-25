@@ -11,6 +11,8 @@
     "cancel": "Cancel",
     "save": "Save",
     "close_notice": "Dismiss notification",
+    "copied": "Copied",
+    "copy_failed": "Copy failed, please copy manually",
     "expand": "Expand",
     "collapse": "Collapse"
   },
@@ -173,7 +175,6 @@
     "reauth": "Re-authenticate",
     "complete_in_browser": "Please complete authorization in your browser",
     "copy_code": "Copy User Code",
-    "copied": "Copied",
     "open_auth_page": "Open Auth Page",
     "open_failed": "Could not open the browser. Visit {{url}} and enter the code.",
     "enter_code_hint": "Enter code in browser to authorize",
@@ -185,7 +186,6 @@
     "network_failed": "Multiple network failures, stopped retrying.",
     "invoke_error": "Invoke failed: {{error}}",
     "login_success": "Signed in successfully",
-    "copy_failed": "Copy failed, please copy manually",
     "login_failed": "Sign in failed: {{error}}",
     "logout_failed": "Sign out failed: {{error}}",
     "logout_unconfirmed": "Sign out failed. Please try again."
@@ -546,7 +546,6 @@
     "copy_path_tooltip": "Click to copy install path",
     "copy_path_menu": "Copy Install Path",
     "view_details": "View App Details",
-    "copied_short": "Copied",
     "check_updates": "Check Updates",
     "checking": "Checking...",
     "update_all": "Update All",
@@ -1157,7 +1156,6 @@
     "restoring": "Restore pending verification",
     "deleting": "Deletion pending verification",
     "deleted": "Backup deleted",
-    "copied": "Backup path copied",
     "copy_failed": "Could not copy the backup path. Select and copy it manually.",
     "inventory_refresh_failed": "Could not refresh My Apps. Refresh the list in My Apps to check the current state.",
     "previous": "Previous",
@@ -1429,8 +1427,6 @@
     "html_label": "HTML embed snippet",
     "html_hint": "Works in homepages, docs sites, or centered README headers",
     "copy": "Copy",
-    "copied": "Copied to clipboard",
-    "copy_failed": "Copy failed — please copy manually",
     "close": "Close"
   },
   "collection": {
@@ -1483,9 +1479,6 @@
       "length_exceeded": "Deep link exceeds the 2048-byte protocol limit; remove items or shorten note before copying",
       "copy_deeplink": "Copy Deep Link",
       "copy_markdown": "Copy Markdown List",
-      "copied_deeplink": "Copied collection deep link",
-      "copied_markdown": "Copied Markdown list",
-      "copy_failed": "Copy failed — please copy manually",
       "markdown_heading_fallback": "Recommended Open-Source Apps",
       "build_failed": "Could not build the collection link. Edit the collection to retry."
     }

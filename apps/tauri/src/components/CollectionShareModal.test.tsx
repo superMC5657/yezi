@@ -122,7 +122,7 @@ describe('CollectionShareModal', () => {
     await act(async () => complete[1]());
     expect(copy.disabled).toBe(false);
     fireEvent.click(copy);
-    await screen.findByRole('status');
+    await screen.findByRole('button', { name: '已复制' });
     expect(writeTextMock).toHaveBeenCalledTimes(1);
     expect(writeTextMock.mock.calls[0][0]).toContain('# Current');
     expect(writeTextMock.mock.calls[0][0]).toContain('title=Current');
@@ -138,7 +138,7 @@ describe('CollectionShareModal', () => {
     expect(copy.disabled).toBe(true);
     fireEvent.click(copy);
     expect(writeTextMock).not.toHaveBeenCalled();
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('button', { name: '已复制' })).toBeNull();
   });
 
   it('permits Markdown after a successful empty link result for an invalid selection', async () => {
@@ -147,7 +147,7 @@ describe('CollectionShareModal', () => {
     await waitFor(() => expect(copy.disabled).toBe(false));
     expect((screen.getByTestId('collection-copy-deeplink') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(copy);
-    await screen.findByRole('status');
+    await screen.findByRole('button', { name: '已复制' });
     expect(writeTextMock.mock.calls[0][0]).not.toContain('yezi://collection');
   });
 
@@ -208,7 +208,7 @@ describe('CollectionShareModal', () => {
     await waitFor(() => {
       expect(writeTextMock).toHaveBeenCalledWith(preview);
     });
-    expect(screen.getByRole('status').textContent).toBe('已复制合集深链');
+    expect(await screen.findByRole('button', { name: '已复制' })).toBe(screen.getByTestId('collection-copy-deeplink'));
 
     fireEvent.click(screen.getByTestId('collection-copy-markdown'));
     await waitFor(() => {

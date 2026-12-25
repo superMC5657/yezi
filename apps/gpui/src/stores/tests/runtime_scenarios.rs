@@ -556,14 +556,19 @@ fn main_shell_toast_close_and_blocking_modal_preserve_search(cx: &mut TestAppCon
     let (mut window, store, shell) = main_window(cx, ViewType::Installed);
     let toasts = store.read_with(&window, |s, _| s.toast_store().unwrap());
     frame_trace::enable_for_test();
-    toasts.update(&mut window, |s, cx| s.show_info("Hello", cx));
+    let hello = toasts.update(&mut window, |s, cx| s.show_info("Hello", cx));
     draw(&mut window);
+    let close = window
+        .debug_bounds(format!("yezi-toast-close-{hello}").leak())
+        .unwrap();
     frame_trace::reset();
-    window.simulate_click(point(px(1232.), px(816.)), Modifiers::none());
+    window.simulate_click(close.center(), Modifiers::none());
     draw(&mut window);
     assert!(toasts.read_with(&window, |s, _| s.current().is_none()));
     assert_eq!(frame_trace::value("build.installed_row"), 0);
     assert_eq!(frame_trace::value("render.sidebar"), 0);
+    // 移开指针，否则下一条出现在指针下会一直停留
+    window.simulate_mouse_move(point(px(1265.), px(845.)), None, Modifiers::none());
     toasts.update(&mut window, |s, cx| s.show_info("Timed", cx));
     draw(&mut window);
     frame_trace::reset();

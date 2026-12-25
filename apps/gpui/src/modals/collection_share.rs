@@ -3,7 +3,7 @@
 use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::{
-    AppIconFrame, AppIconFrameSize, CountBadge, FeedbackState, InlineNotice, InlineNoticeSize,
+    copy_icon, AppIconFrame, AppIconFrameSize, CopyMark, CountBadge, InlineNotice, InlineNoticeSize,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::{ModalShell, ModalSize};
@@ -13,9 +13,9 @@ use crate::utils::collection_share::{
     build_collection_markdown, COLLECTION_DEFAULT_PRESELECT, COLLECTION_WARN_DEEPLINK_LEN,
 };
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, ClipboardItem, Context,
-    Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _, Context, Entity,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -29,7 +29,7 @@ use yezi_core::forge::{canonical_app_id, canonical_lookup_id};
 use yezi_core::models::{AppCore, AppSummary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CopiedCollectionKind {
+pub enum CollectionArtifact {
     DeepLink,
     Markdown,
 }
@@ -55,8 +55,7 @@ pub struct CollectionShareModal {
     title_text: String,
     note_text: String,
     search_query: String,
-    copied_kind: Option<CopiedCollectionKind>,
-    feedback: Entity<FeedbackState>,
+    copied: CopyMark<CollectionArtifact>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -194,7 +193,6 @@ impl CollectionShareModal {
             InputState::new(window, cx)
                 .placeholder(t(locale, "collection.share.search_placeholder"))
         });
-        let feedback = cx.new(|_| FeedbackState::new());
 
         let sub_title = cx.subscribe_in(
             &title_input,
@@ -226,8 +224,7 @@ impl CollectionShareModal {
                 }
             },
         );
-        let sub_fb = cx.observe(&feedback, |_, _, cx| cx.notify());
-        let subs = vec![sub_title, sub_note, sub_search, sub_fb];
+        let subs = vec![sub_title, sub_note, sub_search];
 
         Self {
             app_store,
@@ -240,8 +237,7 @@ impl CollectionShareModal {
             title_text: default_title,
             note_text: String::new(),
             search_query: String::new(),
-            copied_kind: None,
-            feedback,
+            copied: CopyMark::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subs,
         }
@@ -310,25 +306,11 @@ impl CollectionShareModal {
             .collect()
     }
 
-    pub fn copy_artifact(
-        &mut self,
-        kind: CopiedCollectionKind,
-        value: &str,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn copy_artifact(&mut self, kind: CollectionArtifact, value: &str, cx: &mut Context<Self>) {
         if value.is_empty() {
             return;
         }
-        let locale = Locale::current(cx);
-        cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
-        self.copied_kind = Some(kind);
-        let key = match kind {
-            CopiedCollectionKind::DeepLink => "collection.share.copied_deeplink",
-            CopiedCollectionKind::Markdown => "collection.share.copied_markdown",
-        };
-        self.feedback
-            .update(cx, |f, cx| f.show_success(t(locale, key), cx));
-        cx.notify();
+        CopyMark::copy(self, |modal| &mut modal.copied, kind, value.to_string(), cx);
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -705,18 +687,13 @@ impl Render for CollectionShareModal {
             )
             .into_any_element();
 
-        let fb_entry = self.feedback.read(cx).feedback().cloned();
         let md_val = markdown.clone();
         let dl_val = deep_link.url.clone();
 
         let footer = h_flex()
             .w_full()
             .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(div().flex_1().min_w_0().when_some(fb_entry, |slot, fb| {
-                slot.child(InlineNotice::new(fb.tone, fb.text).size(InlineNoticeSize::Xs))
-            }))
+            .justify_end()
             .child(
                 h_flex()
                     .items_center()
@@ -725,46 +702,38 @@ impl Render for CollectionShareModal {
                         Button::new("col-copy-markdown-btn")
                             .secondary()
                             .h(px(30.0))
-                            .icon(
-                                Icon::new(
-                                    if self.copied_kind == Some(CopiedCollectionKind::Markdown) {
-                                        YeziIcon::Check
-                                    } else {
-                                        YeziIcon::Copy
-                                    },
-                                )
-                                .size(px(13.0)),
-                            )
+                            .icon(copy_icon(
+                                self.copied.is(&CollectionArtifact::Markdown),
+                                YeziIcon::Copy,
+                                px(13.0),
+                                cx,
+                            ))
                             .label(SharedString::from(t(
                                 locale,
                                 "collection.share.copy_markdown",
                             )))
                             .disabled(selected_apps.is_empty())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy_artifact(CopiedCollectionKind::Markdown, &md_val, cx);
+                                this.copy_artifact(CollectionArtifact::Markdown, &md_val, cx);
                             })),
                     )
                     .child(
                         Button::new("col-copy-deeplink-btn")
                             .primary()
                             .h(px(30.0))
-                            .icon(
-                                Icon::new(
-                                    if self.copied_kind == Some(CopiedCollectionKind::DeepLink) {
-                                        YeziIcon::Check
-                                    } else {
-                                        YeziIcon::Link2
-                                    },
-                                )
-                                .size(px(13.0)),
-                            )
+                            .icon(copy_icon(
+                                self.copied.is(&CollectionArtifact::DeepLink),
+                                YeziIcon::Link2,
+                                px(13.0),
+                                cx,
+                            ))
                             .label(SharedString::from(t(
                                 locale,
                                 "collection.share.copy_deeplink",
                             )))
                             .disabled(selected_apps.is_empty() || deep_link.exceeds_max_len)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy_artifact(CopiedCollectionKind::DeepLink, &dl_val, cx);
+                                this.copy_artifact(CollectionArtifact::DeepLink, &dl_val, cx);
                             })),
                     ),
             )

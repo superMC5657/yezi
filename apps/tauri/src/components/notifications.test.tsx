@@ -1,10 +1,12 @@
-/** 通知与行内反馈系统测试：覆盖 `useFeedbackState`、`InlineNotice`、`StatusBanner`、`useToasts` 与硬编码状态色守卫。 */
+/** 通知与行内反馈系统测试：覆盖 `useFeedbackState`、`InlineNotice`、`StatusBanner`、Toast、`useCopy` 与硬编码状态色守卫。 */
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { InlineNotice } from './InlineNotice';
 import { StatusBanner } from './StatusBanner';
+import { ToastContainer } from './Toast';
+import { useCopy } from './useCopy';
 import { useFeedbackState } from './useFeedbackState';
 import { notifyToast, useToasts } from '../useToasts';
 import { listSourceFiles } from '../test-utils/sourceFiles';
@@ -167,6 +169,106 @@ describe('useToasts', () => {
       expect(clearSpy).toHaveBeenCalled();
     } finally {
       clearSpy.mockRestore();
+    }
+  });
+
+  it('各自计时，互不遮挡：后来的成功提示不会盖住先前的错误', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useToasts());
+    const texts = () => result.current.toasts.map((toast) => toast.text);
+
+    act(() => result.current.showToast('安装失败', 'error'));
+    act(() => vi.advanceTimersByTime(500));
+    act(() => result.current.showToast('已保存', 'success'));
+    expect(texts()).toEqual(['安装失败', '已保存']);
+    act(() => vi.advanceTimersByTime(3800));
+    expect(texts()).toEqual(['安装失败']);
+    act(() => vi.advanceTimersByTime(700));
+    expect(texts()).toEqual([]);
+  });
+
+  it('最多三条，相同内容合并并重新计时', () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useToasts());
+    const texts = () => result.current.toasts.map((toast) => toast.text);
+
+    act(() => ['1', '2', '3', '4'].forEach((text) => result.current.showToast(text)));
+    expect(texts()).toEqual(['2', '3', '4']);
+
+    act(() => vi.advanceTimersByTime(3000));
+    act(() => result.current.showToast('2'));
+    expect(texts()).toEqual(['2', '3', '4']);
+    act(() => vi.advanceTimersByTime(800));
+    expect(texts()).toEqual(['2']);
+    act(() => vi.advanceTimersByTime(3000));
+    expect(texts()).toEqual([]);
+  });
+});
+
+describe('ToastContainer', () => {
+  function Harness() {
+    const { toasts, handleDismissToast, holdToasts } = useToasts();
+    return <ToastContainer toasts={toasts} onDismiss={handleDismissToast} onHold={holdToasts} />;
+  }
+  const slot = (text: string) => screen.queryByText(text)?.closest('.toast-slot');
+
+  it('移除后先放退场动画，再从页面上去掉', () => {
+    vi.useFakeTimers();
+    render(<Harness />);
+    act(() => notifyToast('已保存', 'success'));
+    expect(slot('已保存')?.className).toBe('toast-slot');
+    act(() => vi.advanceTimersByTime(3800));
+    expect(slot('已保存')?.className).toContain('is-leaving');
+    act(() => vi.advanceTimersByTime(180));
+    expect(slot('已保存')).toBeUndefined();
+  });
+
+  it('指针停在上面时全部暂停，移开后继续；关掉指针下的那条也会继续', () => {
+    vi.useFakeTimers();
+    render(<Harness />);
+    act(() => notifyToast('甲'));
+    act(() => notifyToast('乙'));
+    act(() => vi.advanceTimersByTime(3000));
+
+    fireEvent.pointerEnter(screen.getByText('乙').parentElement!);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(slot('甲')?.className).toBe('toast-slot');
+
+    fireEvent.pointerLeave(screen.getByText('乙').parentElement!);
+    act(() => vi.advanceTimersByTime(999));
+    expect(slot('甲')?.className).toBe('toast-slot');
+
+    fireEvent.pointerEnter(screen.getByText('乙').parentElement!);
+    act(() => vi.advanceTimersByTime(60_000));
+    fireEvent.click(slot('乙')!.querySelector('button')!);
+    act(() => vi.advanceTimersByTime(1000));
+    act(() => vi.advanceTimersByTime(180));
+    expect(slot('甲')).toBeUndefined();
+  });
+});
+
+describe('useCopy', () => {
+  it('标记最后一次复制的那一项，1.5 秒后恢复；失败时不标记', async () => {
+    vi.useFakeTimers();
+    const original = navigator.clipboard;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      const { result } = renderHook(() => useCopy());
+      await act(async () => { expect(await result.current.copy('a', 'text-a')).toBe(true); });
+      act(() => vi.advanceTimersByTime(1000));
+      await act(async () => { await result.current.copy('b', 'text-b'); });
+      expect(result.current.copiedKey).toBe('b');
+      act(() => vi.advanceTimersByTime(1499));
+      expect(result.current.copiedKey).toBe('b');
+      act(() => vi.advanceTimersByTime(1));
+      expect(result.current.copiedKey).toBeNull();
+
+      writeText.mockRejectedValue(new Error('denied'));
+      await act(async () => { expect(await result.current.copy('a', 'text-a')).toBe(false); });
+      expect(result.current.copiedKey).toBeNull();
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: original });
     }
   });
 });

@@ -11,6 +11,8 @@
     "cancel": "取消",
     "save": "保存",
     "close_notice": "关闭通知",
+    "copied": "已复制",
+    "copy_failed": "复制失败，请手动复制",
     "expand": "展开",
     "collapse": "收起"
   },
@@ -173,7 +175,6 @@
     "reauth": "重新授权",
     "complete_in_browser": "请在浏览器中完成授权",
     "copy_code": "复制用户码",
-    "copied": "已复制",
     "open_auth_page": "前往授权页",
     "open_failed": "无法打开浏览器，请手动访问 {{url}} 并输入验证码。",
     "enter_code_hint": "在浏览器中输入验证码",
@@ -185,7 +186,6 @@
     "network_failed": "网络多次失败，已停止重试",
     "invoke_error": "调用失败：{{error}}",
     "login_success": "登录成功",
-    "copy_failed": "复制失败，请手动复制",
     "login_failed": "登录失败: {{error}}",
     "logout_failed": "退出失败: {{error}}",
     "logout_unconfirmed": "退出失败，请重试。"
@@ -546,7 +546,6 @@
     "copy_path_tooltip": "点击复制安装路径",
     "copy_path_menu": "复制安装路径",
     "view_details": "查看应用详情",
-    "copied_short": "已复制",
     "check_updates": "检查更新",
     "checking": "正在检查...",
     "update_all": "全部更新",
@@ -1157,7 +1156,6 @@
     "restoring": "恢复结果待核对",
     "deleting": "删除结果待核对",
     "deleted": "备份已删除",
-    "copied": "已复制备份路径",
     "copy_failed": "无法复制备份路径，请手动选择并复制。",
     "inventory_refresh_failed": "未能刷新已安装列表。请在「我的应用」刷新后核对当前状态。",
     "previous": "上一页",
@@ -1429,8 +1427,6 @@
     "html_label": "HTML 嵌入代码",
     "html_hint": "适用于个人主页、文档站或居中排版块",
     "copy": "复制",
-    "copied": "已复制到剪贴板",
-    "copy_failed": "复制失败，请手动复制",
     "close": "关闭"
   },
   "collection": {
@@ -1483,9 +1479,6 @@
       "length_exceeded": "深链已超过 2048 字节协议上限，请移除部分应用或缩短备注后再复制深链",
       "copy_deeplink": "复制深链链接",
       "copy_markdown": "复制 Markdown 清单",
-      "copied_deeplink": "已复制合集深链",
-      "copied_markdown": "已复制 Markdown 清单",
-      "copy_failed": "复制失败，请手动复制",
       "markdown_heading_fallback": "开源应用推荐清单",
       "build_failed": "无法生成合集深链，请修改内容后重试"
     }

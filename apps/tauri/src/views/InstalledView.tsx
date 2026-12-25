@@ -9,9 +9,7 @@ import {
   AlertTriangle,
   ArrowRight,
   ArrowUpDown,
-  Check,
   CheckCircle2,
-  Copy,
   DownloadCloud,
   FolderOpen,
   EyeOff,
@@ -34,7 +32,9 @@ import {
   UpdateItem,
   UpdateRule,
 } from '../types';
+import { CopyIcon } from '../components/CopyIcon';
 import { InlineNotice } from '../components/InlineNotice';
+import { useCopy } from '../components/useCopy';
 import { EmptyState } from '../components/EmptyState';
 import { EMPTY_IDS, FilterEmptyState, ViewShell, resolvePlatformReset } from './ViewShell';
 import { libraryFields, useAppContextProps, type AppContextProps } from '../app/AppContext';
@@ -42,7 +42,6 @@ import type { MyAppsState } from '../app/hooks/useMyAppsState';
 import type { PlatformId } from '../lib/platformFilter';
 import { selectPlatformCounts, type InstalledPlatformRow } from '../app/selectors';
 import {
-  copyTextToClipboard,
   formatAppDate,
   resolveAppIconInfo,
   resolveInstalledAppName,
@@ -52,6 +51,7 @@ import {
   type ConfirmActionKind,
   type RowUpdateActions,
 } from './InstalledView/InstalledItemActions';
+import { notifyToast } from '../useToasts';
 import { rowClickHandler } from './manage/rowClick';
 import { PathText } from './InstalledView/PathText';
 import { UpdateAllButton, type UpdateAllTarget } from './InstalledView/UpdateAllButton';
@@ -227,7 +227,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   const [pendingConfirm, setPendingConfirm] = useState<{ kind: ConfirmActionKind; id: string } | null>(null);
   const [probingIds, setProbingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [editingVersionId, setEditingVersionId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const { copiedKey: copiedId, copy } = useCopy();
   const resetTimersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const timers = resetTimersRef.current;
@@ -450,10 +450,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   };
 
   const handleCopyPath = async (id: string, path: string) => {
-    const ok = await copyTextToClipboard(path);
-    if (!ok) return;
-    setCopiedId(id);
-    resetLater(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
+    if (!(await copy(id, path))) notifyToast(t('common.copy_failed'), 'error');
   };
 
   const filterTabs: ManageFilterTab<InstalledFilterTabId>[] = [
@@ -897,20 +894,13 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
                           {app.install_path && (
                             <button
                               type="button"
-                              className={`manage-path-chip ${isCopied ? 'is-copied' : ''}`.trim()}
+                              className="manage-path-chip"
                               onClick={() => void handleCopyPath(app.app_id, app.install_path)}
                               title={`${app.install_path} — ${t('installed.copy_path_tooltip')}`}
-                              aria-label={t('installed.copy_path_tooltip')}
+                              aria-label={isCopied ? t('common.copied') : t('installed.copy_path_tooltip')}
                             >
                               <PathText path={app.install_path} />
-                              {isCopied ? (
-                                <>
-                                  <Check size={11} strokeWidth={1.75} aria-hidden="true" />
-                                  <span>{t('installed.copied_short')}</span>
-                                </>
-                              ) : (
-                                <Copy size={11} strokeWidth={1.5} aria-hidden="true" />
-                              )}
+                              <CopyIcon copied={isCopied} size={11} />
                             </button>
                           )}
                         </span>

@@ -552,18 +552,9 @@
   transition: color 0.12s var(--ease-smooth);
 }
 
-.manage-path-chip > svg,
-.manage-path-chip > span:not(.manage-path-text) {
-  flex-shrink: 0;
-}
-
 .manage-path-chip:hover,
 .manage-path-chip:focus-visible {
   color: var(--text-primary);
-}
-
-.manage-path-chip.is-copied {
-  color: var(--status-success);
 }
 
 /* 路径中段省略：目录段先截断，文件名段尽量完整（过长时自身也截断） */

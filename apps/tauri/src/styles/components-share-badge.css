@@ -119,11 +119,5 @@
 }
 
 .share-badge-feedback {
-  font-size: var(--font-xs);
-  color: var(--status-success);
   margin-right: auto;
-}
-
-.share-badge-feedback.is-error {
-  color: var(--status-danger);
 }

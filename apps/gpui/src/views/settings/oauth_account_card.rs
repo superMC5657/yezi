@@ -6,13 +6,13 @@
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::settings_row::{settings_note, SettingsRow};
-use crate::components::{ActionButton, CachedAvatar, InlineNotice, StatusBanner};
+use crate::components::{ActionButton, CachedAvatar, CopyMark, InlineNotice, StatusBanner};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::external::try_open_external_url;
 use gpui::{
-    div, prelude::FluentBuilder as _, px, AsyncApp, ClipboardItem, Context, Entity, IntoElement,
+    div, prelude::FluentBuilder as _, px, AsyncApp, Context, Entity, IntoElement,
     ParentElement as _, Render, Styled as _, Task, Window,
 };
 use gpui_component::{h_flex, v_flex};
@@ -119,7 +119,7 @@ pub struct OAuthAccountCard {
     poll_gen: u64,
     poll_task: Option<Task<()>>,
     open_task: Option<Task<()>>,
-    copied_code: bool,
+    copied_code: CopyMark<()>,
     open_failed: bool,
     logging_out: bool,
 }
@@ -139,7 +139,7 @@ impl OAuthAccountCard {
             poll_gen: 0,
             poll_task: None,
             open_task: None,
-            copied_code: false,
+            copied_code: CopyMark::default(),
             open_failed: false,
             logging_out: false,
         }
@@ -247,7 +247,7 @@ impl OAuthAccountCard {
         if !matches!(self.flow, DeviceFlowState::Idle) {
             self.flow = DeviceFlowState::Idle;
         }
-        self.copied_code = false;
+        self.copied_code = CopyMark::default();
     }
 
     fn poll_active(
@@ -556,37 +556,18 @@ impl Render for OAuthAccountCard {
                                     .child(
                                         ActionButton::new(
                                             "oauth-copy-code",
-                                            t(
-                                                locale,
-                                                if self.copied_code {
-                                                    "oauth.copied"
-                                                } else {
-                                                    "oauth.copy_code"
-                                                },
-                                            ),
+                                            t(locale, "oauth.copy_code"),
                                         )
-                                        .icon(if self.copied_code {
-                                            YeziIcon::Check
-                                        } else {
-                                            YeziIcon::Copy
-                                        })
+                                        .copy(self.copied_code.is(&()), locale)
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                CopyMark::copy(
+                                                    this,
+                                                    |this| &mut this.copied_code,
+                                                    (),
                                                     code_copy.clone(),
-                                                ));
-                                                this.copied_code = true;
-                                                cx.notify();
-                                                cx.spawn(async move |weak, cx| {
-                                                    cx.background_executor()
-                                                        .timer(Duration::from_secs(2))
-                                                        .await;
-                                                    let _ = weak.update(cx, |this, cx| {
-                                                        this.copied_code = false;
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .detach();
+                                                    cx,
+                                                );
                                             }),
                                         ),
                                     )
