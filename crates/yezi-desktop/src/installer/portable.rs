@@ -1,28 +1,21 @@
 use super::platform::InstallOutcome;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
+pub(super) use yezi_model::path_utils::PortableManifest;
+pub use yezi_model::path_utils::YEZI_MANIFEST_FILE;
 
 #[cfg(test)]
 static STAGE_NONCE: AtomicU64 = AtomicU64::new(0);
-
-pub const YEZI_MANIFEST_FILE: &str = ".yezi-manifest.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortcutPolicy {
     CreateIfMissing,
     RefreshExistingOnly,
     Never,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct PortableManifest {
-    pub(super) schema: u32,
-    pub(super) files: Vec<String>,
 }
 
 /// 清单统一使用 /，Windows 的文件身份校验要求本机路径分隔符。
@@ -859,9 +852,14 @@ fn publish_directory(
     Ok(Some(backup))
 }
 
-fn write_portable_manifest(promote_dir: &Path, fresh_files: Vec<String>) -> Result<(), String> {
+fn write_portable_manifest(
+    promote_dir: &Path,
+    app_id: &str,
+    fresh_files: Vec<String>,
+) -> Result<(), String> {
     let manifest = PortableManifest {
         schema: 1,
+        app_id: Some(yezi_model::canonical_lookup_id(app_id)),
         files: fresh_files,
     };
     let json = serde_json::to_string_pretty(&manifest)
@@ -1014,7 +1012,7 @@ where
             DEFAULT_EXTRACT_LIMITS.max_entries
         ));
     }
-    write_portable_manifest(&promote_dir, fresh_files.clone())?;
+    write_portable_manifest(&promote_dir, app_id, fresh_files.clone())?;
 
     // Do not consult PATH, other installations or files carried over from
     // the old tree. A bad archive must fail while the old tree is still live.

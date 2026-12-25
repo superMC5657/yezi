@@ -36,7 +36,7 @@
     - 本体已由其他来源识别时不重复列出；多个链接指向同一本体时只取名字最短的。
     - 安装路径记链接本身：本体的路径常含版本号，自更新后就不存在了。
     - 本体没有版本资源时，版本取路径里离程序最近的版本号，如 `releases/0.180.0-x86_64-pc-windows-msvc`。
-  - 更新时，共享目录里的程序始终按单个文件对待，不论目录叫什么，也不论里面还有什么。压缩包的其他内容不会解到这里。
+  - 共享目录里的普通程序按单个文件纳管。导入时把目录随本机安装记录保存，后来更改共享目录或导入其他机器的设置也不扩大原程序的更新范围。首次更新需要核对并绑定该文件。压缩包的其他内容不会解到这里。
 - **自定义扫描路径（`SourceKind::CustomDir`）**：每个目录按以下顺序判定摆放形态，总深度不超过 2 层：
   1. **形态 4 — Node 全局目录**：目录本身名为 `node_modules` 或直接包含 `node_modules/`，按包管理器布局标记（`.pnpm` / 锁文件）、路径特征与 bin 目录中仅出现的某一包管理器 shim 推断所属包管理器，走全局包解析。
   2. **形态 2 — 单应用目录**：目录本身是 `*.app`、根部含 `package.json`、含与目录同名的主程序，或只有唯一可执行文件且无 CLI shim / 子应用 / AppImage。
@@ -48,14 +48,14 @@
 
 ### 3. 高置信信号与多源归并（ADR-0028 扩展）
 
-- 新增两条高置信匹配依据：`MatchReason::RepositoryCoord`（`0.78`，`package.json` 仓库坐标与收录项 canonical id 或 `canonical_app_id_from_parts(owner, repo)` 精确一致）与 `MatchReason::PortableDirId`（`0.80`，便携目录子目录名等于收录项的 `portable_dir_name(id)` 或 `hashed_dir_name(id)`）。两者都直达 high，且跳过衍生版缺变体词的惩罚。
+- `MatchReason::RepositoryCoord`（0.78）要求 `package.json` 仓库坐标匹配收录项的规范 ID 或作者和仓库名。 `MatchReason::PortableDirId`（0.80）依据便携清单中的完整应用 ID 或旧版完整 ID 哈希目录名。二者都达到高置信阈值，且跳过衍生版缺变体词的惩罚。短目录名可能重名，不能独立确认归属。清单明确指定其他应用时排除该候选。
 - `CatalogMatchIndex::assign_grouped` 让每个本机条目至多指派给一个收录项，同一收录项的多个来源按 `Registry / MacosApp / Desktop / Appimage > PortableDir / Scoop > Npm / Pnpm / Yarn / Bun > SharedDir / CustomDir > Shortcut`（同级取更高置信度）选出主来源，其余进入 `alternative_sources`。导入前逐个来源校验导入路径，主来源失效时由下一个有效来源顶上。导入弹窗支持行内切换来源，并按所选来源提交 `install_method` / `package_name`。
 
 ### 4. 纳管落库与生命周期
 
 - **落库**：Node 全局包记为 `install_method = "npm" | "pnpm" | "yarn" | "bun"`、`install_path` 为包目录、`asset_name` 为校验后的包名、`uninstall_command` 为可复制的包管理器卸载命令。`portable_zip` 只在路径确实位于 YeZi 自有便携隔离目录内时保留，否则降为 `system_import`。
 - **由它自己更新的程序**：共享目录里的链接记为 `install_method` 与 `install_scope` 均为 `self_managed`，由 Core 在导入时看磁盘判定，不采信导入请求。
-  - 每次刷新重新解析链接并同步版本；链接失效时隐藏该行，不按名字另找程序。
+  - 每次刷新和启动时重新解析链接。刷新时从合规目标同步版本。链接失效、被替换为普通文件或目标不再合规时隐藏该行并拒绝启动，不按名字另找程序。手动设置版本和运行版本探测均不可用。
   - 不参与更新检查，也不显示已缓存的更新。安装、更新与卸载请求一律拒绝，因为写入会改到程序本体，并让它自己的更新程序失效。
   - 用户只能启动它、隐藏它或取消管理。取消管理只删记录，链接与本体都不动。
 - **版本比较**：剥离 `<字母前缀>-v<semver>` 形态的组件 tag 前缀（如 `rust-v0.167.0` → `0.167.0`），复合非 SemVer tag（如 `v26.02-v1.5.7-R2`）保持原有判定。
@@ -63,7 +63,7 @@
 - **升级与卸载**：包名通过 `validate_npm_package_name` 后，由包目录推导其全局安装位置并绑定到同一份安装（npm `--prefix`、pnpm `--global-dir` / `--global-bin-dir`、yarn `--global-folder`、bun `BUN_INSTALL`），以参数数组调用包管理器（Windows `CREATE_NO_WINDOW`、120s 超时、持续读取输出）。无法识别的布局与 Volta 托管的包拒绝自动执行并给出可复制命令。升级后以包目录内 `package.json` 的真实版本回写记录；卸载后确认包目录已移除才删除纳管记录。两者与资产安装同口径记录 `installer` 起止日志。原有针对 GitHub 二进制资产的 SHA-256 校验边界（ADR-0004）不受影响。
 - **`system_import` 卸载**：只运行官方卸载程序；找不到时报错并提示「从列表移除」，**绝不自行删除外部目录**。`portable_zip` / `portable_tarball` / `portable_binary` 卸载维持便携隔离目录清理策略。
 - **版本未知与无静态版本源应用的版本探测和手动设置**：注册表 `DisplayVersion`、PE 版本资源等都读不到时，本地版本留空并显示「版本未知」（`version_source = "manual"`），不以收录库的最新版冒充；版本为空的应用不参与更新判定（`is_version_newer` 任一侧为空即返回 `false`），其启动、卸载、锁定、隐藏与取消管理不受影响。`installed_apps.version_source`（`auto | probed | manual`）区分静态权威来源与非静态来源：
-  - **手动探测与重探**：用户可对**单个**无静态版本源且非 Node 的应用（版本未知，或既往仅通过探测/手动填写过版本）在「我的应用」行内更多菜单触发「探测版本 / 重新探测版本」（命令 `probe_app_version`，参数 `{ appId }`），点击即运行，进行中不可重复触发：
+  - **手动探测与重探**。除 Node 全局包和自行更新的程序外，用户可在「我的应用」中对单个无静态版本源的应用触发「探测版本 / 重新探测版本」（命令 `probe_app_version`，参数 `{ appId }`）。点击即运行，进行中不可重复触发。
     - **目标**：只运行已纳管记录解析出的主程序（Windows 仅 `.exe`；排除 `.lnk` / `.cmd` / `.ps1`、`.desktop`、`.app` 目录与安装包形态路径，临时下载目录及 `-setup.exe` 等沿用启动路径的安装包守卫）；Node 全局包版本取自 `package.json`，静态自动识别与 YeZi 安装的版本不开放修改或重探。
     - **执行**：参数固定为 `--version`、以参数数组直接运行（不经 shell）、工作目录为主程序所在目录、stdin 置空、Windows `CREATE_NO_WINDOW`；stdout 与 stderr 各只读取前 16 KiB，5 秒未退出即终止进程并取已读到的输出；退出码不参与判定。图形程序忽略 `--version` 时超时且无输出，如实报错而不猜测版本。
     - **解析与写回**：取输出中第一个 `1.2`、`1.2.3`、`1.2.3.4` 或带明确预发布标记（`-beta.1`、`-rc2` 等）的版本号，不从字母数字或点之后截取，构建标记不并入版本，并过滤 URL、端口、OID 与保留/内网 IPv4（如 `192.168.*`、`127.*`、`0.0.0.0`、`169.254.*`、`172.16–31.*`、`224–255.*`）；解析不到即报错、不改记录。成功后写回 `installed_apps.version` 与 `version_source = "probed"` 并按新版本重算更新判定行，前端同步重读更新快照。

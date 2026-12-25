@@ -770,6 +770,17 @@ pub fn inspect_existing_layout(
         return InstalledLayout::None;
     }
 
+    // 共享目录可能恰好位于 yezi-apps 下。外部导入的单文件不能靠目录名取得整目录权限。
+    if existing.install_scope == Some(InstallScope::ExternalInplace)
+        && cross_parent(&path).is_some_and(|parent| ctx.is_shared_dir(&parent))
+        && looks_like_file_path(&path)
+    {
+        return InstalledLayout::ExternalSingleBinary {
+            binary_path: path,
+            parent_is_shared: true,
+        };
+    }
+
     if existing.install_scope == Some(InstallScope::YeziPortable)
         || find_yezi_owned_app_dir(&path, ctx).is_some()
     {

@@ -62,14 +62,13 @@ pub(crate) fn vacant(dir: &Path) -> bool {
     }
 }
 
-/// 名字取自完整 ID 的便携文件夹（自定义根目录在前，其次默认根目录），
-/// 用于无安装凭据时的归属判断（如扫描纳管）。
+/// 无安装凭据时由清单或完整 ID 哈希确认的目录，自定义根目录优先。
 pub fn resolve_id_bound_portable_dirs(
     app_id: &str,
     custom_portable_dir: Option<&str>,
 ) -> Vec<PathBuf> {
     both_bases(custom_portable_dir, |base| {
-        yezi_scanner::paths::id_bound_dirs(app_id, base).to_vec()
+        yezi_scanner::paths::id_bound_dirs(app_id, base)
     })
 }
 

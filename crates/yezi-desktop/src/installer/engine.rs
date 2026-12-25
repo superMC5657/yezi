@@ -428,11 +428,13 @@ impl InstallEngine {
             } else {
                 None
             };
+            let shared_dir =
+                db.shared_dir_for_install(existing.as_ref().map(|app| app.app_id.as_str()))?;
             (
                 existing,
                 instance,
                 portable_dir,
-                db.get_setting("shared_dir")?,
+                shared_dir,
                 scan_raw,
                 db.installation_revision(&req.app_id)?,
                 bound_rpm,

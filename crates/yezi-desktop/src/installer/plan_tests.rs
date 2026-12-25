@@ -100,6 +100,13 @@ fn the_configured_shared_directory_is_shared_whatever_its_name() {
             parent_is_shared: true,
         }
     );
+    let mut imported = mk_installed("owner/tool", "system_import", r"D:\yezi-apps\mine\tool.exe");
+    imported.install_scope = Some(InstallScope::ExternalInplace);
+    ctx.shared_dir = PathBuf::from(r"D:\yezi-apps\mine");
+    assert!(matches!(
+        inspect_existing_layout(&imported, &ctx),
+        InstalledLayout::ExternalSingleBinary { .. }
+    ));
 }
 
 #[test]

@@ -10887,6 +10887,7 @@ dependencies = [
  "mime",
  "minisign-verify 0.2.5",
  "reqwest 0.12.28",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

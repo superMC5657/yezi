@@ -263,6 +263,10 @@ pub fn scan_portable_dir(base_dir: &Path) -> Vec<ScannedRawApp> {
             display_icon: Some(exe_path),
             installed_at,
             registry_key: Some(dir_name),
+            portable_owner: crate::paths::portable_manifest(&child)
+                .filter(|manifest| manifest.schema == 1)
+                .and_then(|manifest| manifest.app_id)
+                .map(|id| yezi_model::canonical_lookup_id(&id)),
             source_kind: Some(SourceKind::PortableDir),
             ..Default::default()
         });

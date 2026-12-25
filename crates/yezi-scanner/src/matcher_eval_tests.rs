@@ -654,6 +654,7 @@ fn real_catalog_node_pm_and_portable_dir_high_confidence_recall() {
             package_name: None,
             cli_command: None,
             link_target: None,
+            portable_owner: Some("anomalyco/opencode".into()),
         },
     ];
 
@@ -704,6 +705,7 @@ fn real_catalog_dual_install_collapses_into_primary_with_alternative_source() {
             package_name: None,
             cli_command: None,
             link_target: None,
+            portable_owner: None,
         },
         eval_node_raw(
             "opencode-ai",

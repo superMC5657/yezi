@@ -587,11 +587,16 @@ fn test_resolve_installed_app_path_non_existent() {
 
 #[test]
 fn test_resolve_installed_app_path_deterministic() {
-    let test_app_id = "deterministic-test-app";
+    let test_app_id = "fixture/deterministic-test-app";
     let portable_dir = crate::paths::portable_app_dir(test_app_id, None);
-    std::fs::create_dir_all(&portable_dir).expect("failed to create portable test dir");
+    std::fs::create_dir_all(portable_dir.parent().unwrap()).unwrap();
+    std::fs::create_dir(&portable_dir).expect("test directory must be unused");
     let fake_exe = portable_dir.join("deterministic-test-app.exe");
     std::fs::write(&fake_exe, b"MZ fake executable").expect("failed to write fake exe");
+    std::fs::write(
+        portable_dir.join(yezi_model::path_utils::YEZI_MANIFEST_FILE),
+        serde_json::json!({"schema": 1, "app_id": test_app_id, "files": ["deterministic-test-app.exe"]}).to_string(),
+    ).unwrap();
 
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
@@ -1265,6 +1270,29 @@ fn mid_string_name_match_requires_multi_token_sequence() {
 }
 
 #[test]
+fn a_portable_manifest_prevents_discovery_under_a_colliding_repository() {
+    let root = temp_test_dir(".test_owner_");
+    let dir = root.path().join("acme-cli-motrix");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("motrix.exe"), b"fake-exe").unwrap();
+    std::fs::write(
+        dir.join(yezi_model::path_utils::YEZI_MANIFEST_FILE),
+        r#"{"schema":1,"app_id":"acme/cli-motrix","files":["motrix.exe"]}"#,
+    )
+    .unwrap();
+    let scanned = super::custom_paths::scan_portable_dir(root.path());
+    assert_eq!(scanned.len(), 1);
+    let incorrect = catalog_item("acme-cli/motrix", "Motrix", &[]);
+    assert!(AppScanner::match_apps(&scanned, &[incorrect]).is_empty());
+    let owner = catalog_item("acme/cli-motrix", "Motrix", &[]);
+    let matched = AppScanner::match_apps(&scanned, &[owner]);
+    assert_eq!(matched[0].catalog_id, "acme/cli-motrix");
+    assert!(matched[0]
+        .match_reasons
+        .contains(&MatchReason::PortableDirId));
+}
+
+#[test]
 fn scan_portable_dir_detects_owner_repo_subdirs_as_independent_source() {
     // portable_dir 是独立扫描源：自定义扫描路径为空时也会被扫描
     let temp = temp_test_dir(".test_portable_scan_");
@@ -1482,13 +1510,14 @@ fn repository_coord_portable_dir_and_multi_source_grouping() {
     assert_eq!(codex_matches[0].catalog_id, "openai/codex");
     assert_eq!(codex_matches[0].confidence_tier, ConfidenceTier::High);
 
-    // 3. PortableDir anomalyco-opencode matches with PortableDirId + High
+    // 3. The manifest binds this directory to anomalyco/opencode.
     let portable_opencode = ScannedRawApp {
         display_name: "anomalyco-opencode".into(),
         display_version: "1.0.0".into(),
         install_location: Some(r"C:\Apps\anomalyco-opencode".into()),
         display_icon: Some(r"C:\Apps\anomalyco-opencode\OpenCode.exe".into()),
         registry_key: Some("anomalyco-opencode".into()),
+        portable_owner: Some("anomalyco/opencode".into()),
         source_kind: Some(SourceKind::PortableDir),
         ..Default::default()
     };
@@ -1499,6 +1528,12 @@ fn repository_coord_portable_dir_and_multi_source_grouping() {
     assert!(portable_matches[0]
         .match_reasons
         .contains(&MatchReason::PortableDirId));
+
+    let mut unknown = portable_matches[0].scanned.clone();
+    unknown.portable_owner = None;
+    assert!(AppScanner::match_apps(&[unknown], &catalog)
+        .iter()
+        .all(|m| !m.match_reasons.contains(&MatchReason::PortableDirId)));
 
     // 4. Dual-installed Registry + Npm collapses into 1 AppMatchResult (Registry primary, Npm in alternative_sources)
     let reg_opencode = ScannedRawApp {

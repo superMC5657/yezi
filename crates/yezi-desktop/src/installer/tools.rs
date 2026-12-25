@@ -239,7 +239,7 @@ pub(super) fn standalone_candidate(
         let db = state.file_db()?;
         (
             db.get_setting("portable_dir")?,
-            db.get_setting("shared_dir")?,
+            db.shared_dir_for_install(Some(&app.app_id))?,
             db.get_setting("custom_scan_dirs")?,
         )
     };

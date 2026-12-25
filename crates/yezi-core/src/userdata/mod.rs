@@ -293,7 +293,7 @@ pub(crate) fn import_backup_with_effects(
                 } else {
                     crate::db::normalize_setting_value(key, value)
                 };
-                db.set_setting(key, &normalized)?;
+                crate::services::settings::store_setting(db, key, &normalized)?;
                 if key == "active_mirror" {
                     effects.active_mirror = Some(normalized);
                 } else if key == "launch_on_startup" {

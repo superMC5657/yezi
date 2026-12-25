@@ -181,7 +181,7 @@ impl ImportKind {
             {
                 return Ok(Self::System);
             }
-            // 无安装回执时仅认带完整 ID 哈希的自有便携目录，不把同名仓库目录误归为自有便携。
+            // 重新核对磁盘上的完整 ID，不能由前端传入的来源或目录名推断归属。
             let in_owned_dir =
                 crate::installer::paths::resolve_id_bound_portable_dirs(app_id, portable_dir)
                     .iter()
@@ -545,14 +545,22 @@ pub(crate) async fn import_matched_apps_impl(
         }
         let db = state.db()?;
         let imported_count =
-            commit_imported_with_evidence(&db, &records, &expected, &evidence, |_db, _app| {
-                #[cfg(target_os = "linux")]
-                if let Some(choice) = choices.get(&_app.app_id) {
-                    choice.finish(_db)?;
+            commit_imported_with_evidence(&db, &records, &expected, &evidence, |db, app| {
+                let entry =
+                    std::path::Path::new(crate::scanner::version::unquote_path(&app.install_path));
+                if app.install_method == "system_import"
+                    && app.install_scope == Some(InstallScope::ExternalInplace)
+                    && entry.parent() == Some(shared_dir.as_path())
+                {
+                    db.record_shared_import_dir(&app.app_id, &shared_dir.to_string_lossy())?;
                 }
                 #[cfg(target_os = "linux")]
-                if let Some(binding) = rpm_bindings.get(&_app.app_id) {
-                    binding.save(_db, _app)?;
+                if let Some(choice) = choices.get(&app.app_id) {
+                    choice.finish(db)?;
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(binding) = rpm_bindings.get(&app.app_id) {
+                    binding.save(db, app)?;
                 }
                 Ok(())
             })
@@ -756,6 +764,32 @@ mod import_matched_apps_tests {
     }
 
     #[test]
+    fn a_colliding_short_name_is_not_a_portable_receipt() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("acme-cli-motrix");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("motrix.exe");
+        std::fs::write(&path, b"original").unwrap();
+        for metadata in [
+            r#"{"schema":1,"files":["motrix.exe"]}"#,
+            r#"{"schema":1,"app_id":"acme/cli-motrix","files":["motrix.exe"]}"#,
+        ] {
+            std::fs::write(dir.join(".yezi-manifest.json"), metadata).unwrap();
+            let mut req = sample_req("acme-cli/motrix", "Motrix", Some(1));
+            req.install_path = Some(path.display().to_string());
+            req.install_method = Some("portable_zip".into());
+            let result = prepare_import_records(
+                vec![req],
+                1,
+                base.path().to_str(),
+                |_| (None, None),
+                |_, _, _| None,
+            );
+            assert!(!result.is_ok_and(|apps| apps[0].install_method == "portable_zip"));
+        }
+    }
+
+    #[test]
     fn prepare_import_records_persists_node_pm_and_portable_zip_metadata() {
         let portable_base = tempfile::tempdir().unwrap();
         let owned_exe = portable_base
@@ -764,6 +798,11 @@ mod import_matched_apps_tests {
             .join("OpenCode.exe");
         std::fs::create_dir_all(owned_exe.parent().unwrap()).unwrap();
         std::fs::write(&owned_exe, b"fake").unwrap();
+        std::fs::write(
+            owned_exe.with_file_name(".yezi-manifest.json"),
+            r#"{"schema":1,"app_id":"anomalyco/opencode","files":["OpenCode.exe"]}"#,
+        )
+        .unwrap();
         let external = tempfile::tempdir().unwrap();
         let external_exe = external.path().join("OpenCode.exe");
         std::fs::write(&external_exe, b"fake").unwrap();

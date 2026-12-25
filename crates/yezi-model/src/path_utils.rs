@@ -2,6 +2,37 @@
 
 use std::path::Path;
 
+pub const YEZI_MANIFEST_FILE: &str = ".yezi-manifest.json";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PortableManifest {
+    pub schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    pub files: Vec<String>,
+}
+
+impl PortableManifest {
+    /// 无安装凭据时，只有完整 ID 的旧哈希目录可以使用不含应用 ID 的清单。
+    pub fn identifies(&self, app_id: &str, dir: &Path) -> bool {
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let id = crate::canonical_lookup_id(app_id);
+        if self.schema != 1 || !id.contains('/') {
+            return false;
+        }
+        match &self.app_id {
+            Some(owner) => {
+                crate::canonical_lookup_id(owner) == id
+                    && (fresh_dir_names(&id).iter().any(|n| n == name)
+                        || name == hashed_dir_name(&id))
+            }
+            None => name == hashed_dir_name(&id),
+        }
+    }
+}
+
 /// 便携安装的文件夹名：小写的完整 ID，`/` 换成 `-`（`Godotengine/Godot` -> `godotengine-godot`）。
 pub fn portable_dir_name(app_id: &str) -> String {
     let safe_id: String = crate::canonical_lookup_id(app_id)

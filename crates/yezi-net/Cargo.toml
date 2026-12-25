@@ -30,6 +30,7 @@ thiserror.workspace = true
 minisign-verify = "0.2"
 base64 = "0.22"
 tempfile.workspace = true
+same-file = "1"
 
 [dev-dependencies]
 yezi-net = { path = ".", features = ["test-isolated-config", "test-support"] }

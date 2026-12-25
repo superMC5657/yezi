@@ -466,11 +466,11 @@ export function isNodePmSource(kind: string | null | undefined): kind is NodePmS
   return typeof kind === 'string' && NODE_PM_SOURCE_KINDS.has(kind);
 }
 
-/** 该已装应用是否允许手动设置/修改版本或探测版本（Node 全局包与静态自动识别版本除外）。 */
+/** 自行更新的程序、Node 全局包和静态自动识别的版本不开放手改与探测。 */
 export function isInstalledVersionEditable(
-  app: Pick<InstalledApp, 'version' | 'install_method' | 'version_source'>,
+  app: Pick<InstalledApp, 'version' | 'install_method' | 'version_source' | 'install_scope'>,
 ): boolean {
-  if (isNodePmSource(app.install_method)) return false;
+  if (isSelfManaged(app) || isNodePmSource(app.install_method)) return false;
   if (!app.version.trim()) return true;
   return app.version_source === 'manual' || app.version_source === 'probed';
 }

@@ -341,9 +341,9 @@ fn programs_installed_under_earlier_folder_names_keep_their_owner() {
     for name in ["herdrdev-herdr", "herdrdev-herdr-2", "herdr", &hashed] {
         assert!(owned.contains(&base.path().join(name)), "{name}");
     }
-    // Without a receipt only names carrying the whole ID count.
+    // A short directory without an owner in its manifest is ambiguous.
     let bound = paths::resolve_id_bound_portable_dirs(id, root);
-    assert!(bound.contains(&base.path().join("herdrdev-herdr")));
+    assert!(!bound.contains(&base.path().join("herdrdev-herdr")));
     assert!(bound.contains(&base.path().join(&hashed)));
     assert!(!bound.contains(&base.path().join("herdr")));
 }
@@ -378,6 +378,7 @@ fn files_listed_and_remove_never_traverse_a_linked_subdirectory() {
     std::fs::write(&main, b"exe").unwrap();
     let manifest = serde_json::json!({
         "schema": 1,
+        "app_id": app_id,
         "files": ["app.exe", "sub/keep.txt"]
     });
     std::fs::write(

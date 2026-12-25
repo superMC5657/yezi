@@ -200,6 +200,29 @@ pub fn prepared_setting_value(key: &str, value: &str) -> crate::AppResult<String
     })
 }
 
+/// 设置页与备份导入共用。旧记录缺少来源时，在原目录设置被替换前保留它的单文件约束。
+pub(crate) fn store_setting(
+    db: &crate::db::Database,
+    key: &str,
+    value: &str,
+) -> rusqlite::Result<()> {
+    if key != "shared_dir" {
+        return db.set_setting(key, value);
+    }
+    db.in_write_scope(|| {
+        let old = crate::installer::paths::shared_dir(db.get_setting(key)?.as_deref());
+        if old != crate::installer::paths::shared_dir(Some(value)) {
+            for (id, path) in db.unbound_import_paths()? {
+                let entry = std::path::Path::new(crate::scanner::version::unquote_path(&path));
+                if entry.parent() == Some(old.as_path()) {
+                    db.record_shared_import_dir(&id, &old.to_string_lossy())?;
+                }
+            }
+        }
+        db.set_setting(key, value)
+    })
+}
+
 /// `save_setting` 核心逻辑（拆出供单测直测状态同步）。
 pub(crate) fn save_setting_inner(
     state: &AppState,
@@ -229,7 +252,7 @@ pub(crate) fn save_setting_inner(
     }
     {
         let db = state.db()?;
-        db.set_setting(key, &value)?;
+        store_setting(&db, key, &value)?;
     }
 
     if key == "launch_on_startup" {

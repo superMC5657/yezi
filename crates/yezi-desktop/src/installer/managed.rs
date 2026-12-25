@@ -101,10 +101,9 @@ pub fn remove_managed(db: &Database, app_id: &str) -> rusqlite::Result<bool> {
     Ok(hit)
 }
 
-/// 该已装应用是否允许手动设置/修改或重新探测版本：
-/// Node 全局包版本由 `package.json` 同步；静态自动识别与 YeZi 安装的版本不可手动覆写。
+/// 自行更新的程序、Node 全局包和静态自动识别的版本不开放手改与探测。
 pub(crate) fn is_version_editable(app: &InstalledApp) -> bool {
-    if yezi_scanner::NodePm::from_method(&app.install_method).is_some() {
+    if app.is_self_managed() || yezi_scanner::NodePm::from_method(&app.install_method).is_some() {
         return false;
     }
     app.version.trim().is_empty() || app.version_source.is_editable()
@@ -112,6 +111,9 @@ pub(crate) fn is_version_editable(app: &InstalledApp) -> bool {
 
 /// 校验该已装应用是否允许手动设置或探测版本，统一返回对应业务提示。
 pub(crate) fn ensure_version_editable(app: &InstalledApp, for_probe: bool) -> Result<(), String> {
+    if app.is_self_managed() {
+        return Err("自行更新的程序只从链接目标读取版本".into());
+    }
     if yezi_scanner::NodePm::from_method(&app.install_method).is_some() {
         return Err(if for_probe {
             "包管理器托管的应用版本取自 package.json，无需探测"
@@ -662,6 +664,9 @@ pub fn installed_path_present(app: &InstalledApp) -> io::Result<bool> {
     if path.as_os_str().is_empty() {
         return Ok(false);
     }
+    if app.is_self_managed() {
+        return Ok(yezi_scanner::linked::resolve(path).is_some());
+    }
     if yezi_scanner::NodePm::from_method(&app.install_method).is_some() {
         return Ok(node_evidence(app)?.is_some());
     }
@@ -889,6 +894,11 @@ fn refresh_installed_apps(apps: Vec<InstalledApp>) -> InstalledRefresh {
     })
 }
 
+fn is_portable(app: &InstalledApp) -> bool {
+    app.install_scope == Some(super::InstallScope::YeziPortable)
+        || app.install_method.starts_with("portable_")
+}
+
 fn refresh_installed_apps_with(
     mut apps: Vec<InstalledApp>,
     resolve: impl Fn(&InstalledApp) -> Option<String>,
@@ -933,19 +943,12 @@ fn refresh_installed_apps_with(
         }
 
         if app.is_self_managed() {
-            let Ok(present) = installed_path_present(app) else {
-                uncertain.push(app.app_id.clone());
-                continue;
-            };
-            // 链接失效后不按名字另找程序：找到的可能是另一份安装。
-            if !present {
+            let link = Path::new(yezi_scanner::version::unquote_path(&app.install_path));
+            let Some(program) = yezi_scanner::linked::resolve(link) else {
                 ghost_app_ids.push(app.app_id.clone());
                 continue;
-            }
-            let link = Path::new(yezi_scanner::version::unquote_path(&app.install_path));
-            let version = yezi_scanner::linked::resolve(link)
-                .map(|program| program.version)
-                .filter(|version| !version.is_empty());
+            };
+            let version = (!program.version.is_empty()).then_some(program.version);
             if apply_static_version(app, version, &mut corrected_versions) {
                 updated.push(app.clone());
             }
@@ -967,9 +970,7 @@ fn refresh_installed_apps_with(
         };
         if !present {
             // 便携包的安装位置是确定的，不能把残留目录中任意 EXE 或系统同名软件认作原安装。
-            if app.install_scope == Some(super::InstallScope::YeziPortable)
-                || app.install_method.starts_with("portable_")
-            {
+            if is_portable(app) {
                 ghost_app_ids.push(app.app_id.clone());
                 continue;
             }
@@ -1315,10 +1316,11 @@ fn launch_installed_app_with(
     }
     if let Some(app) = installed_app_opt.as_ref().filter(|a| a.is_self_managed()) {
         let link = Path::new(yezi_scanner::version::unquote_path(&app.install_path));
-        if !link.is_file() {
-            return Err("程序链接已失效，请刷新已安装列表".into());
-        }
-        launch(link, "启动应用程序失败")?;
+        let program =
+            yezi_scanner::linked::resolve(link).ok_or("程序链接已失效，请刷新已安装列表")?;
+        // 启动解析过的本体，避免启动时再次跟随可能已切换的链接。
+        guard.lock_path(&program.target)?;
+        launch(&program.target, "启动应用程序失败")?;
         return Ok(true);
     }
 
@@ -1366,12 +1368,14 @@ fn launch_installed_app_with(
         }
         (app.app_name.clone(), clean_path, None)
     } else if state.db()?.get_managed_record(app_id)?.is_some_and(|a| {
-        a.install_method == "deb"
+        a.is_self_managed()
+            || is_portable(&a)
+            || a.install_method == "deb"
             || (cfg!(target_os = "linux")
                 && matches!(a.install_method.as_str(), "rpm" | "system_import"))
     }) {
         // Hidden records still own the catalog id; discovery by name can launch another package.
-        return Err("原系统包的程序入口已失效，请刷新已安装列表".into());
+        return Err("原程序入口已失效，请刷新已安装列表".into());
     } else if let Some(c) = state.get_catalog_item(app_id) {
         let p = yezi_scanner::AppScanner::resolve_installed_app_path(&c.name, &c.id, Some(&c.repo))
             .unwrap_or_default();
@@ -1434,6 +1438,17 @@ fn launch_installed_app_with(
         }
     }
 
+    if installed_app_opt.as_ref().is_some_and(is_portable) {
+        // 早期便携记录可能保存的是目录，只允许在该目录内解析入口。
+        if !is_temp_installer && path_obj.is_dir() {
+            if let Some(entry) = program_entry(path_obj, &app_name, app_id)? {
+                guard.lock_path(&entry)?;
+                launch(&entry, "启动便携版失败")?;
+                return Ok(true);
+            }
+        }
+        return Err("原便携程序入口已失效，请刷新已安装列表".into());
+    }
     if installed_app_opt.as_ref().is_some_and(|a| {
         a.install_method == "deb"
             || (cfg!(target_os = "linux") && a.install_method == "system_import")
@@ -1474,7 +1489,7 @@ fn launch_installed_app_with(
         }
     }
 
-    // 便携应用目录回退：仅查名字取自完整 ID 的目录，不查裸仓库名，以免跨作者误启动。
+    // 仅查清单或完整 ID 哈希能确认的目录。
     for portable_dir in yezi_scanner::paths::id_bound_dirs(app_id, None) {
         if !portable_dir.is_dir() {
             continue;

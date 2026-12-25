@@ -90,7 +90,7 @@ struct Contents {
 /// 解压目录里唯一能独立运行的程序。带有运行依赖或有多个程序时说明原因，不去猜。
 pub(super) fn find(root: &Path, host: TargetHost) -> Result<PathBuf, String> {
     let mut contents = Contents::default();
-    collect(root, root, &mut contents)?;
+    collect(root, root, false, &mut contents)?;
     if !contents.needed.is_empty() {
         contents.needed.sort();
         return Err(format!(
@@ -169,27 +169,27 @@ fn listed(names: &[String]) -> String {
     }
 }
 
-fn collect(root: &Path, dir: &Path, out: &mut Contents) -> Result<(), String> {
+fn collect(root: &Path, dir: &Path, reference_dir: bool, out: &mut Contents) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(reason)? {
         let entry = entry.map_err(reason)?;
         let path = entry.path();
         let kind = entry.file_type().map_err(reason)?;
         let name = entry.file_name().to_string_lossy().to_lowercase();
         if kind.is_dir() {
-            if !REFERENCE_DIRS.contains(&name.as_str()) && !name.ends_with(".dsym") {
-                collect(root, &path, out)?;
-            }
+            let reference =
+                reference_dir || REFERENCE_DIRS.contains(&name.as_str()) || name.ends_with(".dsym");
+            collect(root, &path, reference, out)?;
             continue;
         }
         if !kind.is_file() || !safe_component(&name) {
             return Err("压缩包里有链接或特殊文件，不能只把程序放进共享目录".into());
         }
-        if is_reference(&name) {
-            continue;
-        }
-        if is_program(&path, &name)? {
+        // 程序和运行库优先于文档命名规则，不能因 version- 前缀或所在目录而漏判。
+        let library = is_library(&name);
+        let program = !library && is_program(&path, &name)?;
+        if program && !reference_dir {
             out.programs.push(path);
-        } else {
+        } else if library || program || (!reference_dir && !is_reference(&name)) {
             let relative = path.strip_prefix(root).unwrap_or(&path);
             out.needed
                 .push(relative.to_string_lossy().replace('\\', "/"));
@@ -218,16 +218,17 @@ fn is_reference(name: &str) -> bool {
         || (name.contains(".example") || name.contains(".sample"))
         || (matches!(ext, "sh" | "bat" | "cmd")
             && (name.starts_with("install") || name.starts_with("uninstall")))
-        || REFERENCE_NAMES.iter().any(|known| {
+        || (ext.is_empty() && REFERENCE_NAMES.iter().any(|known| {
             name.strip_prefix(known)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '_']))
-        })
+        }))
+}
+
+fn is_library(name: &str) -> bool {
+    LIBRARY_EXTENSIONS.contains(&extension(name)) || name.contains(".so.")
 }
 
 fn is_program(path: &Path, name: &str) -> Result<bool, String> {
-    if LIBRARY_EXTENSIONS.contains(&extension(name)) || name.contains(".so.") {
-        return Ok(false);
-    }
     if name.ends_with(".exe") {
         return Ok(true);
     }
@@ -278,6 +279,8 @@ mod tests {
             "run.sh",
             "tool.3dm",
             "licensed-data.bin",
+            "version-data.pak",
+            "license-helper.exe",
         ] {
             assert!(!is_reference(name), "{name}");
         }

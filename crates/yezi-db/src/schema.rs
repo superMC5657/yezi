@@ -64,6 +64,7 @@ impl Database {
                 installed_at INTEGER NOT NULL,
                 install_method TEXT NOT NULL,
                 install_scope TEXT NOT NULL DEFAULT '',
+                shared_import_dir TEXT,
                 install_path TEXT NOT NULL,
                 asset_name TEXT NOT NULL,
                 asset_sha256 TEXT NOT NULL,
@@ -536,6 +537,11 @@ impl Database {
             "installed_apps",
             "install_scope",
             "ALTER TABLE installed_apps ADD COLUMN install_scope TEXT NOT NULL DEFAULT ''",
+        )?;
+        self.ensure_column(
+            "installed_apps",
+            "shared_import_dir",
+            "ALTER TABLE installed_apps ADD COLUMN shared_import_dir TEXT",
         )?;
         self.ensure_column(
             "app_details",

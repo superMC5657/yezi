@@ -110,6 +110,41 @@ impl Database {
             .next())
     }
 
+    /// 无来源目录且尚未绑定的外部导入。已有操作凭据或删除授权的记录不参与回填。
+    pub fn unbound_import_paths(&self) -> Result<Vec<(String, String)>> {
+        self.query_vec(
+            "SELECT app_id, install_path FROM installed_apps JOIN installation_instances USING(app_id)
+             WHERE shared_import_dir IS NULL AND install_method='system_import'
+               AND install_scope='external_inplace' AND layout='unknown'
+               AND file_proof IS NULL AND removal_grant IS NULL",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    /// 目录只约束原位操作的范围，不授予替换或删除任何文件的权限。
+    pub fn record_shared_import_dir(&self, app_id: &str, dir: &str) -> Result<()> {
+        self.exec_write(
+            "UPDATE installed_apps SET shared_import_dir=?2 WHERE app_id=?1",
+            rusqlite::params![app_id, dir],
+        )?;
+        Ok(())
+    }
+
+    /// 原地更新沿用导入时的共享目录。全新安装或没有来源信息的旧记录使用当前设置。
+    pub fn shared_dir_for_install(&self, app_id: Option<&str>) -> Result<Option<String>> {
+        if let Some(id) = app_id {
+            let dir = self.query_scalar_opt::<String, _>(
+                "SELECT shared_import_dir FROM installed_apps WHERE app_id=?1 AND shared_import_dir IS NOT NULL",
+                [id],
+            )?;
+            if dir.is_some() {
+                return Ok(dir);
+            }
+        }
+        self.get_setting("shared_dir")
+    }
+
     pub fn save_installed_app(&self, app: &InstalledApp) -> Result<()> {
         let version_source = app.version_source.as_str();
         self.exec_write(

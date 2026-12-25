@@ -137,6 +137,25 @@ async fn a_linked_program_is_read_and_forgotten_but_never_changed() {
         .await
         .unwrap()
         .is_empty());
+    let err = rt.installer().launch_app(ID).await.unwrap_err();
+    assert!(err.to_string().contains("失效"), "{err}");
+    std::fs::write(&link, b"regular file").unwrap();
+    assert!(rt
+        .installer()
+        .get_installed_apps()
+        .await
+        .unwrap()
+        .is_empty());
+    std::fs::remove_file(&link).unwrap();
+    let excluded = release("node_modules");
+    assert!(link_file(&excluded, &link));
+    assert!(rt
+        .installer()
+        .get_installed_apps()
+        .await
+        .unwrap()
+        .is_empty());
+    std::fs::remove_file(&link).unwrap();
     assert!(link_file(&new, &link));
     let refreshed = rt.installer().get_installed_apps().await.unwrap();
     assert_eq!(refreshed.len(), 1);

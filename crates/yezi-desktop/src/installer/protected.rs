@@ -139,7 +139,8 @@ impl Files {
         {
             return Err("无法核实便携安装目录".into());
         }
-        let listed = match (listed_files(&root), &bound) {
+        let owner = bound.is_none().then_some(app.app_id.as_str());
+        let listed = match (listed_files(&root, owner), &bound) {
             (Ok(listed), None) => {
                 let main = Path::new(app.install_path.trim_matches('"'))
                     .strip_prefix(&root)
@@ -381,11 +382,9 @@ pub(super) fn safe_subdirectories(
     Ok(true)
 }
 
-/// The folder above the program that is named after the whole ID and carries a
-/// YeZi manifest.
+/// A manifest for the same application, or a legacy manifest under its full ID hash.
 pub(super) fn receiptless_root(app: &InstalledApp) -> Option<PathBuf> {
-    use yezi_model::path_utils::{hashed_dir_name, portable_dir_name};
-    let names = [portable_dir_name(&app.app_id), hashed_dir_name(&app.app_id)];
+    let names = yezi_model::path_utils::placement_dir_names(&app.app_id);
     Path::new(app.install_path.trim_matches('"'))
         .ancestors()
         .skip(1)
@@ -393,13 +392,14 @@ pub(super) fn receiptless_root(app: &InstalledApp) -> Option<PathBuf> {
             names
                 .iter()
                 .any(|name| dir.file_name() == Some(std::ffi::OsStr::new(name)))
-                && fs::symlink_metadata(dir.join(YEZI_MANIFEST_FILE)).is_ok_and(|m| m.is_file())
+                && yezi_scanner::paths::portable_manifest(dir)
+                    .is_some_and(|m| m.identifies(&app.app_id, dir))
         })
         .map(Path::to_path_buf)
 }
 
 /// The manifest and every path it lists, relative to `root`.
-fn listed_files(root: &Path) -> AppResult<Vec<PathBuf>> {
+fn listed_files(root: &Path, required_owner: Option<&str>) -> AppResult<Vec<PathBuf>> {
     let manifest = root.join(YEZI_MANIFEST_FILE);
     let meta = fs::symlink_metadata(&manifest).map_err(|_| "便携目录缺少 YeZi 清单")?;
     if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
@@ -407,7 +407,7 @@ fn listed_files(root: &Path) -> AppResult<Vec<PathBuf>> {
     }
     let data: PortableManifest =
         serde_json::from_slice(&fs::read(&manifest).map_err(failure)?).map_err(failure)?;
-    if data.schema != 1 {
+    if data.schema != 1 || required_owner.is_some_and(|id| !data.identifies(id, root)) {
         return Err("便携清单无效".into());
     }
     let mut listed = BTreeSet::from([PathBuf::from(YEZI_MANIFEST_FILE)]);

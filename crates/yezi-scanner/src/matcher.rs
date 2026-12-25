@@ -496,7 +496,7 @@ impl ScannedView {
             .as_deref()
             .and_then(super::node_pm::normalize_repo_coord);
         let portable_dir_key = (s.source_kind == Some(SourceKind::PortableDir))
-            .then(|| key_lower.clone())
+            .then(|| s.portable_owner.clone().or_else(|| key_lower.clone()))
             .flatten();
         let evidence_tokens: HashSet<String> = [
             Some(title.as_str()),
@@ -632,7 +632,7 @@ impl<'a> IndexedEntry<'a> {
         let canonical_id = yezi_model::canonical_lookup_id(&cat.id);
         let owner_repo_id = yezi_model::canonical_app_id_from_parts(&cat.owner, &cat.repo);
         let portable_dir_keys = [
-            yezi_model::path_utils::portable_dir_name(&cat.id),
+            canonical_id.clone(),
             yezi_model::path_utils::hashed_dir_name(&cat.id).to_lowercase(),
         ];
 
@@ -1106,6 +1106,13 @@ impl<'a> CatalogMatchIndex<'a> {
             let view = ScannedView::new(scanned);
             let stamp = s_idx as u32 + 1;
             for c_idx in self.candidates(&view, &mut seen, stamp) {
+                if scanned
+                    .portable_owner
+                    .as_ref()
+                    .is_some_and(|id| *id != self.entries[c_idx].canonical_id)
+                {
+                    continue;
+                }
                 let pair = self.entries[c_idx].score(&view, scanned);
                 if pair.score >= MIN_QUALIFIED_SCORE {
                     qualified.push(QualifiedPair { s_idx, c_idx, pair });

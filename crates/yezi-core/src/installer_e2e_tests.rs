@@ -1536,6 +1536,34 @@ mod consent_regressions {
 
     #[cfg(target_arch = "x86_64")]
     #[tokio::test]
+    async fn legacy_shared_imports_remain_single_files_on_settings_and_backup_changes() {
+        for backup in [false, true] {
+            let tmp = yezi_net::test_support::private_tempdir();
+            let (state, path) = external(tmp.path(), "mine");
+            let dir = path.parent().unwrap();
+            std::fs::write(dir.join("settings.json"), b"user").unwrap();
+            state
+                .db()
+                .unwrap()
+                .set_setting("shared_dir", &dir.to_string_lossy())
+                .unwrap();
+            if backup {
+                crate::services::import_user_data(
+                    &state,
+                    r#"{"version":1,"settings":{"shared_dir":""}}"#.into(),
+                )
+                .unwrap();
+            } else {
+                crate::services::save_setting(&state, "shared_dir".into(), String::new()).unwrap();
+            }
+            assert!(preview_file_consent(&state, ID.into(), BindFile)
+                .await
+                .unwrap()
+                .is_some());
+        }
+    }
+
+    #[tokio::test]
     async fn an_imported_program_in_the_shared_directory_updates_only_its_own_file() {
         let tmp = yezi_net::test_support::private_tempdir();
         let (state, path) = external(tmp.path(), "mine");
@@ -1552,10 +1580,26 @@ mod consent_regressions {
             .unwrap()
             .set_setting("shared_dir", &dir.to_string_lossy())
             .unwrap();
-        let plan = preview_file_consent(&state, ID.into(), BindFile)
+        // The shared directory can change between scanning and the first update.
+        assert!(preview_file_consent(&state, ID.into(), BindFile)
             .await
             .unwrap()
+            .is_some());
+        let request = crate::scanner::ImportAppRequest {
+            app_id: ID.into(),
+            app_name: "Tool".into(),
+            version: "1".into(),
+            install_path: Some(path.to_string_lossy().into_owned()),
+            installed_at: Some(1),
+            uninstall_command: None,
+            install_method: None,
+            package_name: None,
+            deb_entry_choice: None,
+        };
+        crate::services::import_matched_apps(state.clone(), vec![request])
+            .await
             .unwrap();
+        state.db().unwrap().set_setting("shared_dir", "").unwrap();
         let (name, member, image) = if cfg!(windows) {
             (
                 "tool-windows-amd64.zip",
@@ -1565,6 +1609,43 @@ mod consent_regressions {
         } else {
             ("tool-linux-amd64.zip", "tool", synthetic_elf())
         };
+        let original = std::fs::read(&path).unwrap();
+        let with_library = start_mock_github(MockReleaseSpec {
+            tag_name: "1.5.0",
+            assets: vec![(
+                name,
+                2_000_000,
+                make_zip_bytes(&[(member, &image), ("extra.dll", b"unrelated")]),
+                true,
+            )],
+        })
+        .await;
+        let rejected = install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&with_library.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: ID.into(),
+                mode: InstallMode::Update,
+                ..Default::default()
+            },
+            TargetHost::current(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            rejected.to_string().contains("extra.dll") || rejected.to_string().contains("单文件"),
+            "{rejected}"
+        );
+        assert!(!dir.join("extra.dll").exists());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let plan = preview_file_consent(&state, ID.into(), BindFile)
+            .await
+            .unwrap()
+            .unwrap();
         let server = start_mock_github(MockReleaseSpec {
             tag_name: "2.0.0",
             assets: vec![(
@@ -1599,6 +1680,16 @@ mod consent_regressions {
             b"another program's settings"
         );
         assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
+        let db = state.db().unwrap();
+        assert_eq!(
+            db.shared_dir_for_install(Some(ID)).unwrap().as_deref(),
+            dir.to_str()
+        );
+        db.remove_installed_app(ID).unwrap();
+        assert_eq!(
+            db.shared_dir_for_install(Some(ID)).unwrap().as_deref(),
+            Some("")
+        );
     }
 
     #[tokio::test]
@@ -5074,6 +5165,27 @@ async fn e2e_shared_install_refuses_archives_whose_program_cannot_stand_alone() 
     for (entries, reason) in [
         (
             vec![
+                ("version-cli.exe", program.as_slice()),
+                ("helper.exe", &program),
+            ],
+            "多个程序（helper.exe、version-cli.exe）",
+        ),
+        (
+            vec![
+                ("tool.exe", program.as_slice()),
+                ("docs/version-core.dll", b"library"),
+            ],
+            "docs/version-core.dll",
+        ),
+        (
+            vec![
+                ("tool.exe", program.as_slice()),
+                ("version-core.dll", b"library"),
+            ],
+            "version-core.dll",
+        ),
+        (
+            vec![
                 ("tool.exe", program.as_slice()),
                 ("lib/conpty.dll", b"library"),
             ],
@@ -5447,6 +5559,17 @@ async fn e2e_single_file_rejects_layout_drift_and_ambiguous_archive_but_follows_
         (
             "tool-deps-win64.zip",
             make_zip_bytes(&[("tool.exe", &replacement), ("conpty.dll", b"required")]),
+        ),
+        (
+            "tool-version-win64.zip",
+            make_zip_bytes(&[
+                ("version-cli.exe", &replacement),
+                ("helper.exe", &replacement),
+            ]),
+        ),
+        (
+            "tool-sample-win64.zip",
+            make_zip_bytes(&[("tool.exe", &replacement), ("core.sample.dll", b"required")]),
         ),
         (
             "tool-ambiguous-win64.zip",

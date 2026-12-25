@@ -59,10 +59,9 @@ impl InstalledSortOrder {
     }
 }
 
-/// 判断已安装应用版本号是否允许手动内联编辑：
-/// Node 全局包与静态自动识别（non-empty `VersionSource::Auto`）不可手改。
+/// 自行更新的程序、Node 全局包和静态自动识别的版本不开放手改与探测。
 pub fn is_installed_version_editable(app: &InstalledApp) -> bool {
-    if is_node_pm_app(app) {
+    if app.is_self_managed() || is_node_pm_app(app) {
         return false;
     }
     if app.version.trim().is_empty() {

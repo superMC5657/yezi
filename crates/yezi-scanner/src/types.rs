@@ -173,6 +173,9 @@ pub struct ScannedRawApp {
     /// Linux `.desktop` 文件名、macOS `CFBundleIdentifier`、Node 包名或便携目录名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_key: Option<String>,
+    /// 便携清单中的完整应用 ID，只用于本地匹配。导入时重新读取清单。
+    #[serde(skip)]
+    pub portable_owner: Option<String>,
     /// 发现来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_kind: Option<SourceKind>,

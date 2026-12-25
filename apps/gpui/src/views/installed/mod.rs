@@ -1322,7 +1322,8 @@ mod tests {
             store.update(cx, |s, cx| {
                 s.navigate(ViewType::Installed, cx);
                 let mut linked = sample_installed("acme/linked", "linked");
-                linked.version_source = VersionSource::Auto;
+                linked.version.clear();
+                linked.version_source = VersionSource::Manual;
                 linked.install_scope = Some(yezi_core::models::InstallScope::SelfManaged);
                 let mut plain = sample_installed("acme/plain", "plain");
                 plain.version_source = VersionSource::Auto;

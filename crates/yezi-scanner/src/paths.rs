@@ -1,9 +1,12 @@
 //! 桌面端环境变量展开与用户/便携目录解析（`yezi-scanner` 桌面层）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use yezi_model::path_utils::{clean_portable_binary_name, is_windows_network_path};
-use yezi_model::path_utils::{hashed_dir_name, placement_dir_names, portable_dir_name};
+use yezi_model::path_utils::{
+    fresh_dir_names, hashed_dir_name, placement_dir_names, portable_dir_name, PortableManifest,
+    YEZI_MANIFEST_FILE,
+};
 
 /// 获取当前系统用户的主目录（跨平台：Windows: USERPROFILE / HOMEDRIVE+HOMEPATH；Unix: HOME）。
 pub fn user_home_dir() -> Option<PathBuf> {
@@ -146,13 +149,38 @@ pub fn portable_app_dir(app_id: &str, custom_base: Option<&str>) -> PathBuf {
     portable_base_dir(custom_base).join(portable_dir_name(app_id))
 }
 
-/// 名字取自完整 ID 的便携文件夹。没有安装凭据时只认这些，不认可能与其他作者重名的仓库名。
-pub fn id_bound_dirs(app_id: &str, custom_base: Option<&str>) -> [PathBuf; 2] {
+/// 不跟随目录或清单本身的链接，大小限制与安装器一致。
+pub fn portable_manifest(dir: &Path) -> Option<PortableManifest> {
+    use std::io::Read;
+    let path = dir.join(YEZI_MANIFEST_FILE);
+    if !crate::scan_io::plain_dir(dir) || !crate::scan_io::plain_file(&path) {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    if file.metadata().ok()?.len() > LIMIT {
+        return None;
+    }
+    serde_json::from_reader(std::io::BufReader::new(file.take(LIMIT))).ok()
+}
+
+/// 短目录名会碰撞，只有清单中的完整 ID 可以证明它属于当前应用。
+pub fn id_bound_dirs(app_id: &str, custom_base: Option<&str>) -> Vec<PathBuf> {
     let base = portable_base_dir(custom_base);
-    [
-        base.join(portable_dir_name(app_id)),
-        base.join(hashed_dir_name(app_id)),
-    ]
+    let mut dirs: Vec<_> = fresh_dir_names(app_id)
+        .into_iter()
+        .map(|name| base.join(name))
+        .filter(|dir| portable_manifest(dir).is_some_and(|m| m.identifies(app_id, dir)))
+        .collect();
+    if app_id.contains('/') {
+        let legacy = base.join(hashed_dir_name(app_id));
+        if !legacy.join(YEZI_MANIFEST_FILE).exists()
+            || portable_manifest(&legacy).is_some_and(|m| m.identifies(app_id, &legacy))
+        {
+            dirs.push(legacy);
+        }
+    }
+    dirs
 }
 
 /// `app_id` 的便携安装可能在用的全部文件夹（见 [`placement_dir_names`]）。

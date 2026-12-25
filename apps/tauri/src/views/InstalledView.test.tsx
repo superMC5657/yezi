@@ -175,9 +175,11 @@ describe('InstalledView redesigned workbench', () => {
     render(
       <InstalledView
         installedApps={[
-          { ...INSTALLED_LIST[0], install_method: 'self_managed', install_scope: 'self_managed' },
+          { ...INSTALLED_LIST[0], install_method: 'self_managed', install_scope: 'self_managed', version: '', version_source: 'manual' },
           INSTALLED_LIST[2],
         ]}
+        onProbeVersion={async () => true}
+        onSetVersion={async () => true}
         updateRules={[]}
         onLaunch={() => {}}
         onPreviewUninstall={() => {}}

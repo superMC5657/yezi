@@ -692,6 +692,96 @@ fn macos_managed_open_reports_refused_launch_services_handoffs() {
 }
 
 #[test]
+fn receiptless_files_require_the_correct_repository_even_after_a_rescan() {
+    let temp = tempfile::tempdir().unwrap();
+    let id = "acme-cli/motrix";
+    let other = "acme/cli-motrix";
+    let hashed = yezi_model::path_utils::hashed_dir_name(id);
+    for name in ["acme-cli-motrix", "acme-cli-motrix-2", &hashed] {
+        let dir = temp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let entry = dir.join("motrix.exe");
+        std::fs::write(&entry, b"original").unwrap();
+        let mut app = sample_app(id, "1");
+        app.install_path = entry.display().to_string();
+        for owner in [Some(other), None, Some(id)] {
+            let manifest =
+                serde_json::json!({"schema": 1, "app_id": owner, "files": ["motrix.exe"]});
+            std::fs::write(
+                dir.join(super::super::portable::YEZI_MANIFEST_FILE),
+                manifest.to_string(),
+            )
+            .unwrap();
+            let allowed = owner == Some(id) || (owner.is_none() && name == hashed);
+            assert_eq!(
+                super::super::protected::Files::listed(&app, None).is_ok(),
+                allowed
+            );
+            assert_eq!(
+                super::super::protected::Files::current(&app, None).is_ok(),
+                allowed
+            );
+            assert_eq!(std::fs::read(&entry).unwrap(), b"original");
+        }
+    }
+}
+
+#[test]
+fn unavailable_managed_entries_never_fall_through_to_name_discovery() {
+    use super::super::{InstallScope, TestInstallerHost};
+    let temp = yezi_net::test_support::private_tempdir();
+    for (scope, hidden) in [
+        (InstallScope::YeziPortable, false),
+        (InstallScope::YeziPortable, true),
+        (InstallScope::SelfManaged, true),
+    ] {
+        let id = "acme-cli/motrix-fixture";
+        let db = Database::open_in_memory().unwrap();
+        let mut app = sample_app(id, "1");
+        app.install_scope = Some(scope);
+        if scope == InstallScope::SelfManaged {
+            app.install_method = scope.as_str().into();
+        }
+        app.install_path = temp
+            .path()
+            .join("acme-cli-motrix-fixture-2/motrix-fixture.exe")
+            .display()
+            .to_string();
+        record_installed(&db, &app).unwrap();
+        if hidden {
+            db.publish_inventory(&[id.to_string()], &[]);
+        }
+        let host = TestInstallerHost::new(db);
+        let error =
+            launch_installed_app_with(&host, id, true, |_| panic!("wrong program")).unwrap_err();
+        assert!(
+            error.to_string().contains("失效"),
+            "{scope:?} {hidden}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_replaced_self_managed_link_is_neither_launched_nor_probed() {
+    let temp = yezi_net::test_support::private_tempdir();
+    let entry = temp.path().join("demo.exe");
+    std::fs::write(&entry, b"unrelated regular file").unwrap();
+    let mut app = sample_app("acme/demo", "");
+    app.install_scope = Some(super::super::InstallScope::SelfManaged);
+    app.install_method = "self_managed".into();
+    app.install_path = entry.display().to_string();
+    let db = Database::open_in_memory().unwrap();
+    record_installed(&db, &app).unwrap();
+    let host = super::super::TestInstallerHost::new(db);
+    let result = launch_installed_app_with(&host, &app.app_id, true, |_| panic!("wrong program"));
+    assert!(result.is_err());
+    assert!(!installed_path_present(&app).unwrap());
+    assert!(ensure_version_editable(&app, true).is_err());
+    let refresh = refresh_installed_apps_with(vec![app], |_| panic!("rediscovery"));
+    assert_eq!(refresh.ghost_app_ids, ["acme/demo"]);
+}
+
+#[test]
 fn rpm_rollback_with_same_filename_cannot_become_a_rebuild_on_rule_change() {
     let db = Database::open_in_memory().unwrap();
     let id = "o/rollback";

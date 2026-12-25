@@ -5,8 +5,9 @@ use super::{
     config_missing, external_config_path, override_guard, push_startup_warning, ProjectConfig,
     CONFIG_FILE, EMBEDDED_CONFIG, LEGACY_CONFIG_FILE,
 };
-use std::io::Write;
-use std::path::Path;
+use same_file::Handle;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
 const USER_CONFIG_HEADER: &str = "\
 # YeZi 用户配置 (User Configuration)
@@ -397,36 +398,126 @@ pub(super) fn ensure_user_config_file_in(config_dir: &Path) -> bool {
 fn update_user_config_file_in(config_dir: &Path) {
     let path = config_dir.join(CONFIG_FILE);
     // 读不出或格式有误的文件保持原样，由加载流程告警。
-    let Ok(content) = std::fs::read_to_string(&path) else {
+    let Ok(original) = ConfigSnapshot::read(&path) else {
         return;
     };
     let locked = ProjectConfig::default().compile_locks.locked;
-    let updated = activate_section_headers(&content, EMBEDDED_CONFIG, &locked);
+    let updated = activate_section_headers(&original.content, EMBEDDED_CONFIG, &locked);
     let updated = add_missing_fields(&updated, EMBEDDED_CONFIG, &locked).unwrap_or(updated);
-    if updated == content {
+    if updated == original.content {
         return;
     }
-    if let Err(err) = replace_file(&path, updated.as_bytes()) {
+    if let Err(err) = original.replace_if_unchanged(&path, updated.as_bytes()) {
         warn_user_config_io("update", &path, &err);
     }
 }
 
-/// 先写临时文件再改名，避免中途退出时损坏用户配置。用户设为只读的文件不改写。
-fn replace_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    // 改写符号链接指向的文件，保留链接本身。
-    let target = if path.is_symlink() {
-        std::fs::canonicalize(path)?
-    } else {
-        path.to_path_buf()
-    };
-    let permissions = std::fs::metadata(&target)?.permissions();
-    if permissions.readonly() {
-        return Ok(());
+struct ConfigSnapshot {
+    target: PathBuf,
+    file: Handle,
+    content: String,
+}
+
+impl ConfigSnapshot {
+    fn read(path: &Path) -> io::Result<Self> {
+        let target = std::fs::canonicalize(path)?;
+        let mut file = Handle::from_file(std::fs::File::open(&target)?)?;
+        let mut content = String::new();
+        file.as_file_mut().read_to_string(&mut content)?;
+        Ok(Self {
+            target,
+            file,
+            content,
+        })
     }
-    let dir = target.parent().expect("configuration directory");
-    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
-    staged.write_all(content)?;
-    staged.as_file().set_permissions(permissions)?;
-    staged.persist(&target).map_err(|err| err.error)?;
-    Ok(())
+
+    /// 只替换最初读到的文件。编辑器保存或同步工具切换链接后，留待下次启动再补全。
+    fn replace_if_unchanged(self, path: &Path, content: &[u8]) -> io::Result<()> {
+        let permissions = self.file.as_file().metadata()?.permissions();
+        if permissions.readonly() {
+            return Ok(());
+        }
+        let dir = self.target.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+        staged.write_all(content)?;
+        staged.as_file().set_permissions(permissions.clone())?;
+        staged.as_file().sync_all()?;
+
+        let mut current = std::fs::File::open(&self.target)?;
+        current.try_lock().map_err(io::Error::from)?;
+        let mut saved = String::new();
+        current.read_to_string(&mut saved)?;
+        if saved != self.content
+            || current.metadata()?.permissions() != permissions
+            || std::fs::canonicalize(path)? != self.target
+            || Handle::from_path(&self.target)? != self.file
+        {
+            return Ok(());
+        }
+        // Windows 不允许原子替换仍有打开句柄的目标。
+        #[cfg(windows)]
+        {
+            drop(self.file);
+            drop(current);
+        }
+        staged.persist(&self.target).map_err(|err| err.error)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn config_update_does_not_overwrite_an_intervening_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        fs::write(&path, "value = 1").unwrap();
+        let original = ConfigSnapshot::read(&path).unwrap();
+        fs::write(&path, "value = 2").unwrap();
+        original
+            .replace_if_unchanged(&path, b"value = 1\n# extra")
+            .unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "value = 2");
+    }
+
+    #[test]
+    fn same_bytes_in_a_replaced_config_are_not_the_original_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        fs::write(&path, "value = 1").unwrap();
+        let original = ConfigSnapshot::read(&path).unwrap();
+        fs::rename(&path, dir.path().join("saved")).unwrap();
+        fs::write(&path, "value = 1").unwrap();
+        original.replace_if_unchanged(&path, b"# extra").unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "value = 1");
+    }
+
+    #[test]
+    fn changing_a_config_link_keeps_both_targets_untouched() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join(CONFIG_FILE);
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        fs::write(&first, "value = 1").unwrap();
+        fs::write(&second, "value = 2").unwrap();
+        if let Err(e) = symlink(&first, &link) {
+            if cfg!(windows) && e.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("{e}");
+        }
+        let original = ConfigSnapshot::read(&link).unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink(&second, &link).unwrap();
+        original.replace_if_unchanged(&link, b"# extra").unwrap();
+        assert_eq!(fs::read_to_string(first).unwrap(), "value = 1");
+        assert_eq!(fs::read_to_string(link).unwrap(), "value = 2");
+    }
 }
