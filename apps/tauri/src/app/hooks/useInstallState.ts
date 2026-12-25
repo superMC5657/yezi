@@ -12,7 +12,7 @@ import type {
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { useReviewQueue, reviewToken, revokeUnused, type UnverifiedInstallPrompt } from './useReviewQueue';
-import { cancellationStage, installErrorMessage, installPendingKind, integrityFailureMessage, packageCommandReport, readInstallApproval } from '../../services/api/installer';
+import { cancellationStage, installErrorMessage, installPendingKind, integrityFailureMessage, isAlreadyCurrent, packageCommandReport, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
@@ -49,6 +49,7 @@ interface UseInstallStateParams {
 interface InstallRunOptions {
   mode: 'install' | 'update';
   expectedVersion?: string;
+  expectedInstallDir?: string;
   assetName?: string;
   customInstallDir?: string;
   placement?: InstallPlacement;
@@ -155,6 +156,7 @@ export function useInstallState({
     });
   }, []);
 
+  const refreshLocalVersions = useLatestCallback(() => readInstalledApps(true));
   const executeInstallOrUpdate = useCallback(
     async (id: string, opts: InstallRunOptions): Promise<InstallRunResult> => {
       const key = normalizeId(id);
@@ -185,7 +187,7 @@ export function useInstallState({
             return { status: 'cancelled' };
           }
         }
-        beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.placement, opts.observedPackageChoice, opts.expectedVersion);
+        beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.placement, opts.observedPackageChoice, opts.expectedVersion, opts.expectedInstallDir);
         started = true;
         const args: Parameters<typeof tauriApi.installApp> = [
           id, opts.assetName, opts.customInstallDir, opts.approval ? true : opts.batch ? false : undefined, opts.mode,
@@ -196,6 +198,7 @@ export function useInstallState({
           if (opts.placement != null) args.push(opts.placement);
         }
         if (opts.expectedVersion !== undefined) args[8] = opts.expectedVersion;
+        if (opts.expectedInstallDir !== undefined) args[9] = opts.expectedInstallDir;
         const installed = await tauriApi.installApp(...args);
         if (!mounted.current) return { status: 'installed', app: installed };
         setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), installed]);
@@ -210,7 +213,7 @@ export function useInstallState({
         if (!started) {
           // The update preflight failed before any transfer. Retain its reason
           // on the same task surface as failures after dispatch, including a batch.
-          beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.placement, opts.observedPackageChoice, opts.expectedVersion);
+          beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.placement, opts.observedPackageChoice, opts.expectedVersion, opts.expectedInstallDir);
           const message = installErrorMessage(err, t('install_confirm.unverified_source'));
           markTaskError(key, message);
           if (!hasInlineFeedback(key)) opts.onError?.(message);
@@ -221,6 +224,11 @@ export function useInstallState({
           return { status: 'failed' };
         }
         const integrity = observedIntegrityFailure(key) ?? integrityFailureMessage(err);
+        if (integrity === undefined && isAlreadyCurrent(err)) {
+          removeDownloadTask(key);
+          await refreshLocalVersions();
+          return { status: 'skipped' };
+        }
         const gate = integrity === undefined ? readInstallApproval(err) : undefined;
         if (!opts.approval && gate) {
           removeDownloadTask(key);
@@ -260,6 +268,7 @@ export function useInstallState({
       enqueueReview,
       queue,
       beginDownloadTask,
+      refreshLocalVersions,
       markTaskCancelled,
       markTaskError,
       observedIntegrityFailure,
@@ -291,12 +300,13 @@ export function useInstallState({
   );
 
   const handleInstallApp = useCallback(
-    (id: string, assetName?: string, customInstallDir?: string, placement?: InstallPlacement) =>
+    (id: string, assetName?: string, customInstallDir?: string, placement?: InstallPlacement, expectedInstallDir?: string) =>
       runSingle(id, {
         mode: 'install',
         assetName,
         customInstallDir,
         placement,
+        expectedInstallDir,
         onSuccessToast: (installed) => showToast(t('toast.install_success', { name: installed.app_name }), 'success'),
         onError: (errStr) => showToast(t('toast.install_failed', { error: errStr }), 'error'),
         rethrowOnFailure: true,
@@ -668,6 +678,7 @@ export function useInstallState({
           task.requestedAsset,
           task.customInstallDir,
           task.placement,
+          task.expectedInstallDir,
         ).catch(() => undefined);
       }
     },

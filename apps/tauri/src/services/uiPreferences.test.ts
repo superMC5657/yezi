@@ -20,6 +20,38 @@ beforeEach(() => {
 });
 
 describe('UI preference migration', () => {
+  it('keeps cleared views hidden during delayed or failed hydration and remembers explicit reopens', async () => {
+    const mask = await import('./recentViewsMask');
+    const rows = ['new', 'old'].map(id => ({ id, viewed_at: 10 })) as import('../types').AppSummary[];
+    let reject!: (error: Error) => void;
+    api.get.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }))
+      .mockResolvedValueOnce(JSON.stringify({ clearedAtSec: 20, reopenedAt: {} }));
+    const delayed = mask.hydrateRecentViewsMask();
+    mask.unmaskRecentViewApp('new', 30000);
+    expect(mask.filterMaskedRecentViews(rows)).toEqual([]);
+    reject(new Error('offline'));
+    await delayed;
+    expect(mask.filterMaskedRecentViews(rows)).toEqual([]);
+    expect(api.set).not.toHaveBeenCalled();
+    await mask.hydrateRecentViewsMask();
+    expect(mask.filterMaskedRecentViews(rows)).toEqual([rows[0]]);
+  });
+
+  it('keeps an explicit clear and newer reopen when the preference store is unavailable', async () => {
+    vi.resetModules();
+    const mask = await import('./recentViewsMask');
+    const rows = ['new', 'old'].map(id => ({ id, viewed_at: 10 })) as import('../types').AppSummary[];
+    api.get.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(null);
+    api.set.mockRejectedValue(new Error('offline'));
+    await mask.hydrateRecentViewsMask();
+    mask.unmaskRecentViewApp('old', 15000);
+    mask.maskRecentViews(rows, 20);
+    mask.unmaskRecentViewApp('new', 30000);
+    expect(mask.filterMaskedRecentViews(rows)).toEqual([rows[0]]);
+    await mask.hydrateRecentViewsMask();
+    expect(mask.filterMaskedRecentViews(rows)).toEqual([rows[0]]);
+  });
+
   it('reads first, writes once on missing, then remembers the successful migration', async () => {
     api.get.mockResolvedValue(null);
     api.set.mockResolvedValue(old);

@@ -318,9 +318,13 @@ pub fn write_custom_draft(
 }
 
 /// 删除指定草稿或收录条目（返回是否命中）。
-pub fn delete_custom_app(state: &AppState, id: String) -> crate::AppResult<bool> {
+pub fn delete_custom_app(
+    state: &AppState,
+    id: &str,
+    version_token: &str,
+) -> crate::AppResult<bool> {
     let db = state.db().map_err(crate::AppError::from)?;
-    state.catalog.delete_custom_app(&db, &id)
+    state.catalog.delete_custom_app(&db, id, version_token)
 }
 
 /// 将草稿标记为本地已收录（严格校验，`is_verified` 保持 `false`）。
@@ -478,6 +482,7 @@ mod tests {
     fn entry_with_license(id: &str, license: &str) -> CustomAppEntry {
         let (owner, repo) = id.split_once('/').unwrap_or(("o", id));
         CustomAppEntry {
+            version_token: "version".into(),
             id: id.to_string(),
             item: CatalogItem {
                 id: id.to_string(),

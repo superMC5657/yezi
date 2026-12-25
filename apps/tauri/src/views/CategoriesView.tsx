@@ -163,8 +163,9 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
   // 子页标题总数与大厅卡片角标同源（均来自平台预过滤 `apps`），首帧即稳定，不随翻页跳变。
   const selectedCategoryCount = useMemo(
     () =>
-      categoryStats.entries.find((e) => e.cat.id === selectedCategory)?.count ?? visibleApps.length,
-    [categoryStats, selectedCategory, visibleApps.length],
+      categoryStats.entries.find((e) => e.cat.id === selectedCategory)?.count ??
+      (selectedCategory ? apps.filter((app) => matchCategory(app, selectedCategory)).length : 0),
+    [categoryStats, selectedCategory, apps],
   );
 
   // 侧栏平台分布：子页报该分类在未裁剪目录中的全平台分布，大厅报 null 恢复全库分布。
@@ -188,10 +189,10 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
 
   return (
     <ViewShell viewClass="categories-view">
-      {selectedCategory && currentCategoryMeta ? (
+      {selectedCategory ? (
         <PageHeader
-          icon={<currentCategoryMeta.Icon size={20} strokeWidth={1.5} aria-hidden="true" />}
-          title={t(currentCategoryMeta.nameKey)}
+          icon={currentCategoryMeta && <currentCategoryMeta.Icon size={20} strokeWidth={1.5} aria-hidden="true" />}
+          title={currentCategoryMeta ? t(currentCategoryMeta.nameKey) : selectedCategory}
           count={selectedCategoryCount}
           actions={
             <button

@@ -40,6 +40,8 @@ pub struct InstallRequest {
     pub app_id: String,
     /// “全部更新”清单中用户确认的发布版本。
     pub expected_version: Option<String>,
+    /// Final directory shown in the confirmed location dialog, including any numbered suffix.
+    pub expected_install_dir: Option<String>,
     pub asset_name: Option<String>,
     pub custom_install_dir: Option<String>,
     /// 新装放进单独的文件夹，还是共享目录；更新沿用现有位置。
@@ -51,6 +53,15 @@ pub struct InstallRequest {
 }
 
 impl InstallRequest {
+    fn check_destination(&self, actual: Option<&Path>) -> AppResult<()> {
+        if let Some(expected) = self.expected_install_dir.as_deref() {
+            if actual != Some(Path::new(expected)) {
+                return Err("安装位置已变化，请重新选择安装位置".into());
+            }
+        }
+        Ok(())
+    }
+
     fn is_shared(&self) -> bool {
         self.placement == InstallPlacement::Shared
     }
@@ -280,6 +291,11 @@ impl InstallEngine {
         let _lock = blocking_io::acquire(state, &req.app_id).await?;
         super::publication::reconcile_app_async(state, &_lock, &req.app_id).await?;
         let mut req = req;
+        if req.expected_install_dir.is_some()
+            && (req.mode == InstallMode::Update || req.binding_token.is_some())
+        {
+            return Err(stale_approval().into());
+        }
         if let Some(token) = req.binding_token.clone().filter(|t| {
             !t.starts_with(super::appx_receipt::CHOICE_PREFIX)
                 && !t.starts_with("deb-repair-details:")
@@ -338,6 +354,12 @@ impl InstallEngine {
                     .field("t", &trace);
                 ev.info();
             }
+            Err(AppError::AlreadyCurrent) => {
+                let mut ev = yezi_net::z_log::WideEvent::new("installer", "install skipped")
+                    .with_started(started);
+                ev.field("id", &req.app_id).field("t", &trace);
+                ev.info();
+            }
             Err(e) if e.is_cancelled() => {
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "install cancelled")
                     .with_started(started);
@@ -391,12 +413,15 @@ impl InstallEngine {
             // 自行更新时链接可能短暂消失。盘点只隐藏这一行，取消管理后才能改由 YeZi 安装。
             if managed.as_ref().is_some_and(InstalledApp::is_self_managed) {
                 if existing.is_none() {
-                    return Err("此程序由它自己更新，链接暂不可用。请在链接恢复后刷新「我的应用」，取消管理后再安装".into());
+                    return Err("此程序由它自己更新，链接暂不可用。可等待链接恢复，或在「导入应用」中取消管理后再安装".into());
                 }
                 return Err(super::SELF_MANAGED_INSTALL.into());
             }
             // 普通程序被外部删除后，允许用新装修复缺失的安装。
             let stale = existing.is_none() && managed.is_some();
+            if req.expected_install_dir.is_some() && existing.is_some() {
+                return Err("应用已安装，请刷新后重试".into());
+            }
             let bound_rpm = managed.is_some_and(|a| a.install_method == "rpm");
             // 旧更新入口不能把已卸载/已隐藏的受管软件降为新装，绕过原包管理器。
             if req.mode == InstallMode::Update && existing.is_none() {
@@ -453,6 +478,7 @@ impl InstallEngine {
                     .as_deref()
                     .or(configured_shared_dir.as_deref()),
             );
+            req.check_destination(Some(&dir))?;
             let checked = dir.clone();
             super::run_blocking(move || single_file::check_shared_dir(&checked)).await??;
             Some(dir)
@@ -652,6 +678,7 @@ impl InstallEngine {
                 let Some(ref ex) = existing else {
                     return Err(crate::AppError::new("缺少既有 Node 全局包记录"));
                 };
+                super::ensure_no_pending_external(&*state.db()?, &req.app_id, revision)?;
                 let mut updated =
                     super::node_pm::upgrade_managed(ex, req.expected_version.as_deref()).await?;
                 updated.install_scope = Some(early_plan.target_scope);
@@ -690,6 +717,23 @@ impl InstallEngine {
                 )
                 .into());
             }
+        }
+        if req.expected_install_dir.is_some() && !req.is_shared() {
+            let id = detail.core.id.clone();
+            let location = yezi_model::models::InstallLocationAsset::from(&asset);
+            let chosen = req.custom_install_dir.clone();
+            let configured = custom_portable_dir.clone();
+            let current = super::run_blocking(move || {
+                paths::preview_install_dir(
+                    &id,
+                    InstallPlacement::Portable,
+                    chosen.as_deref(),
+                    configured.as_deref(),
+                    &location,
+                )
+            })
+            .await??;
+            req.check_destination(current.as_deref())?;
         }
         let custom_download_dir = download::resolve_download_dir_async(state).await?;
         let shared_dir_text = shared_dir.as_ref().map(|dir| dir.to_string_lossy());
@@ -861,6 +905,24 @@ impl InstallEngine {
             .map_err(|e| e.to_user_message())?
         };
 
+        // Selection can change during a download, including the suffix of a vacant directory.
+        req.check_destination(match &install_plan.strategy {
+            InstallStrategy::YeziPortableDir {
+                app_dir,
+                is_upgrade: false,
+                ..
+            } => Some(shared_dir.as_deref().unwrap_or(app_dir)),
+            InstallStrategy::MacAppBundleSwap {
+                target_parent_dir,
+                existing_bundle: None,
+                ..
+            } => Some(target_parent_dir),
+            _ => None,
+        })?;
+        if !matches!(&install_plan.strategy, InstallStrategy::ExternalInstaller { kind, .. } if *kind != AssetKind::Deb)
+        {
+            super::ensure_no_pending_external(&*state.db()?, &req.app_id, revision)?;
+        }
         let installing_payload = DownloadProgressPayload {
             attempt_id: super::downloader_http::attempt_id(),
             task_id: req.app_id.clone(),
@@ -1103,6 +1165,7 @@ impl InstallEngine {
                         .as_deref()
                         .is_some_and(|s| !s.trim().is_empty()),
                     custom_install_dir: req.custom_install_dir.as_deref(),
+                    reviewed_destination: req.expected_install_dir.is_some(),
                     portable_upgrade,
                     journal: journal.clone(),
                 },
@@ -1358,6 +1421,7 @@ impl InstallEngine {
             asset_name,
             verifies_download,
             custom_install_dir,
+            reviewed_destination,
             portable_upgrade,
             journal,
         } = options;
@@ -1431,14 +1495,20 @@ impl InstallEngine {
                         AssetKind::PortableZip | AssetKind::PortableTarball
                     )
                 {
-                    let custom = custom_install_dir.map(str::to_owned);
-                    let mac_parent = super::run_blocking(move || {
-                        custom
-                            .as_deref()
-                            .map(paths::expand_env_path)
-                            .unwrap_or_else(platform::macos::default_fresh_macos_apps_dir)
-                    })
-                    .await?;
+                    // An unmarked archive can contain a macOS bundle. Keep it under
+                    // the reviewed plan directory without expanding the path again.
+                    let mac_parent = if reviewed_destination {
+                        app_dir.clone()
+                    } else {
+                        let custom = custom_install_dir.map(str::to_owned);
+                        super::run_blocking(move || {
+                            custom
+                                .as_deref()
+                                .map(paths::expand_env_path)
+                                .unwrap_or_else(platform::macos::default_fresh_macos_apps_dir)
+                        })
+                        .await?
+                    };
                     if let Some(bundle_res) = platform::macos::try_install_app_archive_into(
                         dest_path,
                         asset_kind,
@@ -1465,7 +1535,7 @@ impl InstallEngine {
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
-                let _ = custom_install_dir;
+                let _ = (custom_install_dir, reviewed_destination);
 
                 let src = dest_path.to_path_buf();
                 let dir = app_dir.clone();
@@ -1616,6 +1686,10 @@ impl InstallEngine {
                     let src = dest_path.to_path_buf();
                     let dst = target_file.clone();
                     let guard = super::coordination::current_guard().ok_or("缺少安装锁")?;
+                    if !*is_upgrade {
+                        let dir = dst.parent().ok_or("缺少 AppImage 目标目录")?;
+                        blocking_io::lock_owned(state, &app_id, dir, guard.clone()).await?;
+                    }
                     blocking_io::lock_owned(state, &app_id, &dst, guard.clone()).await?;
                     let expected = if *is_upgrade {
                         let (instance, old) = {
@@ -1918,6 +1992,7 @@ struct ExecutionOptions<'a> {
     asset_name: &'a str,
     verifies_download: bool,
     custom_install_dir: Option<&'a str>,
+    reviewed_destination: bool,
     portable_upgrade: Option<super::protected::Files>,
     journal: super::review::Previous,
 }

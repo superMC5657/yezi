@@ -142,6 +142,8 @@ pub fn run() {
             commands::test_proxy,
             commands::get_trend_board,
             commands::scan_and_match_local_apps,
+            commands::list_unavailable_links,
+            commands::forget_unavailable_link,
             commands::import_matched_apps,
             commands::list_custom_scan_dirs,
             commands::save_custom_scan_dirs,

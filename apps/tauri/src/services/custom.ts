@@ -40,6 +40,7 @@ export interface DraftItem {
 
 /** 草稿条目（领域形状）：status 已归一到 `DraftStatus`。 */
 export interface DraftEntry {
+  version_token?: string;
   id: string;
   item: DraftItem;
   status: DraftStatus;
@@ -79,6 +80,7 @@ export interface DraftItemWire {
 
 /** 后端 `custom_apps` 行（线格式）：与 Rust `CustomAppEntry` 同形。 */
 export interface DraftEntryWire {
+  version_token?: string;
   id: string;
   item: DraftItemWire;
   status: string;
@@ -146,6 +148,7 @@ export function entryFromWire(wire: DraftEntryWire): DraftEntry {
     status: draftStatusFromWire(wire.status),
     pr_url: wire.pr_url ?? null,
     archived: wire.archived,
+    version_token: wire.version_token,
     updated_at: wire.updated_at,
   };
 }

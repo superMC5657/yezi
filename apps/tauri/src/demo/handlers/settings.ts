@@ -130,8 +130,14 @@ export function handleListCustomScanDirs(): CustomScanDirEntry[] {
 }
 
 export function handleSaveCustomScanDirs(a: InvokeArgs): CustomScanDirEntry[] {
-  warnUnknownArgs(['dirs'], a, 'handleSaveCustomScanDirs');
-  const normalized = normalizeAndValidateDemoScanDirs(a['dirs']);
+  warnUnknownArgs(['dirs', 'previousDirs'], a, 'handleSaveCustomScanDirs');
+  const dirs = normalizeAndValidateDemoScanDirs(a['dirs']);
+  const previous = normalizeAndValidateDemoScanDirs(a['previousDirs']);
+  const current = handleListCustomScanDirs().map(({ path }) => path);
+  const normalized = normalizeAndValidateDemoScanDirs([
+    ...current.filter(path => !previous.includes(path) || dirs.includes(path)),
+    ...dirs.filter(path => !previous.includes(path)),
+  ]);
   demoStore().settings['custom_scan_dirs'] = JSON.stringify(normalized);
   persistDemo('settings');
   return normalized.map((path) => ({ path, exists: !path.toLowerCase().includes('missing') }));

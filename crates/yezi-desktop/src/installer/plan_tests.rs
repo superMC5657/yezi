@@ -82,6 +82,42 @@ fn linux_ctx(app_id: &str, repo: &str) -> LayoutProbeContext {
 }
 
 #[test]
+fn reimport_does_not_demote_a_manifest_backed_portable_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("owner-tool");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("tool.exe");
+    std::fs::write(&path, b"fixture").unwrap();
+    std::fs::write(
+        dir.join(".yezi-manifest.json"),
+        r#"{"schema":1,"app_id":"owner/tool","files":["tool.exe","lib.dll"]}"#,
+    )
+    .unwrap();
+    let mut ctx = win_ctx("owner/tool", "tool");
+    ctx.owned_portable_dirs = vec![dir];
+    let mut legacy = mk_installed("owner/tool", "system_import", path.to_str().unwrap());
+    legacy.install_scope = Some(InstallScope::ExternalInplace);
+    assert!(matches!(
+        inspect_existing_layout(&legacy, &ctx),
+        InstalledLayout::YeziPortableDir { .. }
+    ));
+}
+
+#[test]
+fn linux_shared_directory_requires_the_same_case() {
+    let mut ctx = linux_ctx("owner/tool", "tool");
+    ctx.shared_dir = "/home/u/Mine".into();
+    assert!(!ctx.is_shared_dir(Path::new("/home/u/mine")));
+    assert!(ctx.is_shared_dir(Path::new("/home/u/Mine/")));
+    let mut existing = mk_installed("owner/tool", "system_import", "/home/u/mine/tool.exe");
+    existing.install_scope = Some(InstallScope::ExternalInplace);
+    assert!(matches!(
+        inspect_existing_layout(&existing, &ctx),
+        InstalledLayout::ExternalDedicatedDir { .. }
+    ));
+}
+
+#[test]
 fn the_configured_shared_directory_is_shared_whatever_its_name() {
     let existing = mk_installed("owner/tool", "system_import", r"D:\mine\tool.exe");
     let mut ctx = win_ctx("owner/tool", "tool");
@@ -476,6 +512,34 @@ fn macos_app_bundle_updates_inplace_in_user_applications() {
         }
     );
     assert_eq!(plan.target_scope, InstallScope::ExternalInplace);
+}
+
+#[test]
+fn lifecycle_guard_appimage_rejects_exhausted_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let id = "acme/tool";
+    let asset = mk_asset("tool.AppImage", "linux", "x86_64", "appimage");
+    let plan = || {
+        build_install_plan(PlanInput {
+            app_id: id,
+            mode: InstallMode::Install,
+            layout: &InstalledLayout::None,
+            asset: &asset,
+            exe_disposition: None,
+            host: linux_ctx(id, "tool").host,
+            custom_install_dir: tmp.path().to_str(),
+            portable_dir: None,
+            default_macos_apps_dir: None,
+            explicit_asset_selected: false,
+        })
+    };
+    assert!(plan().is_ok());
+    for name in yezi_model::path_utils::fresh_dir_names(id) {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("settings.ini"), b"user").unwrap();
+    }
+    assert!(plan().is_err());
 }
 
 #[test]

@@ -499,6 +499,9 @@ fn place_appimage_with(
         }
     }
     single_file::checked_dir(parent)?;
+    if expected.is_none() {
+        single_file::check_fresh_dir(parent, None)?;
+    }
     let stage = crate::installer::protected::private_builder()
         .prefix(".yezi-appimage-stage-")
         .tempdir_in(parent)
@@ -554,6 +557,7 @@ fn place_appimage_with(
             .map_err(|e| format!("无法保全原 AppImage：{e}；恢复位置 {}", backup.display()))?;
         Some(backup)
     } else {
+        single_file::check_fresh_dir(parent, Some(stage.path()))?;
         journal
             .prepare_switch(
                 crate::installer::publication::Object::AppImage,
@@ -991,6 +995,28 @@ mod tests {
             wrong_endian[5] = 2;
             assert!(appimage_header_for(&mut Cursor::new(wrong_endian), host).is_err());
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lifecycle_guard_appimage_rejects_late_directory_occupants() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("acme-tool");
+        std::fs::create_dir(&dir).unwrap();
+        let src = tmp.path().join("source.AppImage");
+        let sha = image(&src, 1);
+        let dst = dir.join("tool.AppImage");
+        std::fs::write(dir.join("settings.ini"), b"user").unwrap();
+        assert!(place_appimage(
+            &src,
+            &dst,
+            None,
+            &sha,
+            &crate::installer::review::Previous::fixture()
+        )
+        .is_err());
+        assert!(!dst.exists());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
     }
 
     #[cfg(target_os = "linux")]

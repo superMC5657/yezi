@@ -11,6 +11,7 @@ import type {
   FeedbackScope,
   HydratedRepoCard,
   ImportAppRequest,
+  UnavailableLink,
   ProfileState,
   SearchListCacheEntry,
   SimilarAppsResponse,
@@ -462,6 +463,14 @@ export async function scanAndMatchLocalApps(): Promise<AppMatchResult[]> {
   return tauriInvoke<AppMatchResult[]>(CMD.scanAndMatchLocalApps);
 }
 
+export async function listUnavailableLinks(): Promise<UnavailableLink[]> {
+  return tauriInvoke<UnavailableLink[]>(CMD.listUnavailableLinks);
+}
+
+export async function forgetUnavailableLink(appId: string, installationId: string): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.forgetUnavailableLink, { appId, installationId });
+}
+
 export async function importMatchedApps(apps: ImportAppRequest[]): Promise<number> {
   return tauriInvoke<number>(CMD.importMatchedApps, { apps });
 }
@@ -541,17 +550,17 @@ export async function draftFromRepo(repo: string): Promise<RepoDraft> {
   return tauriInvoke<RepoDraft>(CMD.draftFromRepo, { repo });
 }
 
-/** 草稿暂存（新建为 draft，已存在则更新 payload）。 */
+/** 表单新建或按版本编辑。无意图的调用仅用于完整恢复。 */
 export async function saveCustomApp(
   item: CustomCatalogItem,
-  intent?: 'create' | 'edit',
+  intent?: 'create' | { edit: string },
 ): Promise<CustomAppEntry> {
   return tauriInvoke<CustomAppEntry>(CMD.saveCustomApp, intent ? { item, intent } : { item });
 }
 
-/** 草稿删除（二次确认由调用方完成，后端直接删）：返回是否命中。 */
-export async function deleteCustomApp(id: string): Promise<boolean> {
-  return tauriInvoke<boolean>(CMD.deleteCustomApp, { id });
+/** 只删除用户确认时看到的未归档版本。 */
+export async function deleteCustomApp(id: string, versionToken: string): Promise<boolean> {
+  return tauriInvoke<boolean>(CMD.deleteCustomApp, { id, versionToken });
 }
 
 /** 标记已提交：status=submitted + 落 pr_url；已转正归档行拒绝。 */

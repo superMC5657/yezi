@@ -73,6 +73,7 @@ pub struct DownloadTaskItem {
     /// 发起任务时用户显式指定的资产；自动选包的任务为 `None`，安装/更新重试据此原样复现选包。
     pub requested_asset: Option<String>,
     pub(crate) expected_version: Option<String>,
+    pub(crate) expected_install_dir: Option<String>,
     /// Stored only on a local command, never inferred from progress or a snapshot.
     pub(crate) observed_package_choice: Option<String>,
     pub mode: DownloadTaskMode,
@@ -312,16 +313,18 @@ impl DownloadStore {
         self.next_attempt
     }
 
-    pub(crate) fn remember_update_request(
+    pub(crate) fn remember_install_request(
         &mut self,
         id: &str,
         attempt: u64,
         expected_version: Option<&str>,
+        expected_install_dir: Option<&str>,
         choice: Option<&str>,
     ) {
         if let Some(index) = self.index_by_id.get(&canonical_lookup_id(id)).copied() {
             let task = &mut self.tasks[index];
-            if task.attempt_id == Some(attempt) && task.mode == DownloadTaskMode::Update {
+            if task.attempt_id == Some(attempt) {
+                task.expected_install_dir = expected_install_dir.map(str::to_owned);
                 task.expected_version = expected_version.map(str::to_owned);
                 task.observed_package_choice = choice.map(str::to_owned);
             }
@@ -357,6 +360,7 @@ impl DownloadStore {
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string),
             expected_version: None,
+            expected_install_dir: None,
             observed_package_choice: None,
             mode,
             status: DownloadTaskStatus::Downloading,
@@ -828,6 +832,9 @@ impl DownloadStore {
                     .unwrap_or_default(),
                 requested_asset: existing.as_ref().and_then(|e| e.requested_asset.clone()),
                 expected_version: existing.as_ref().and_then(|e| e.expected_version.clone()),
+                expected_install_dir: existing
+                    .as_ref()
+                    .and_then(|e| e.expected_install_dir.clone()),
                 observed_package_choice: None,
                 mode: existing
                     .as_ref()

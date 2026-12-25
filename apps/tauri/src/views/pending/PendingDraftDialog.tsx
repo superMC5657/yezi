@@ -20,6 +20,7 @@ interface PendingDraftDialogProps {
   item: PendingDraftItem;
   /** 正在编辑的草稿 ID；新建时为空。 */
   sourceId: string | null;
+  versionToken?: string;
   /** 打开时就要标出的问题（在列表里直接收录、校验没有通过）。 */
   errors?: PendingDraftErrors;
   /** 打开时显示的提示。 */
@@ -34,6 +35,7 @@ interface PendingDraftDialogProps {
 export const PendingDraftDialog: React.FC<PendingDraftDialogProps> = ({
   item,
   sourceId,
+  versionToken,
   errors,
   notice,
   customApps,
@@ -46,6 +48,7 @@ export const PendingDraftDialog: React.FC<PendingDraftDialogProps> = ({
   const editor = usePendingDraftEditor(item, errors);
   const { feedback, show, clear } = useFeedbackState();
   const [busy, setBusy] = useState(false);
+  const version = useRef(versionToken);
   // 有改动时第一次关闭只提醒，再次关闭才放弃；继续编辑后重新提醒。
   const [discardArmed, setDiscardArmed] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -109,7 +112,8 @@ export const PendingDraftDialog: React.FC<PendingDraftDialogProps> = ({
   const write = async () => {
     const { id } = editor.item;
     try {
-      const saved = await customApps.handleSaveCustomApp(editor.item, sourceId);
+      const saved = await customApps.handleSaveCustomApp(editor.item, sourceId, version.current);
+      version.current = saved.entry.version_token;
       editor.markSaved();
       return saved;
     } catch (error) {
@@ -144,7 +148,7 @@ export const PendingDraftDialog: React.FC<PendingDraftDialogProps> = ({
 
   const remove = (id: string) => run(async () => {
     try {
-      const { refreshFailure } = await customApps.handleDeleteCustomApp(id);
+      const { refreshFailure } = await customApps.handleDeleteCustomApp(id, version.current ?? '');
       onClose();
       reportCommitted(t, onNotify, 'pending.deleted', id, refreshFailure);
     } catch (error) {

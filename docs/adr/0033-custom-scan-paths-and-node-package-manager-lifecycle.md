@@ -19,7 +19,7 @@
 
 - `custom_scan_dirs`（JSON 字符串数组，默认 `"[]"`）是受管设置项，并在用户配置导出/导入白名单（`IMPORT_SETTINGS_ALLOWLIST`）内。
 - 校验与归一化集中在 `scanner::scan_dirs`：拒绝空路径、控制字符、UNC 网络路径、盘符/文件系统根目录、系统关键目录（Windows `%WINDIR%`、`<盘符>:\Windows`、`<盘符>:\ProgramData\Microsoft` 及其子目录；Unix `/`、`/bin`、`/sbin`、`/usr`、`/etc`、`/var`、`/System`、`/Library`）与超过 20 项的列表，并做大小写/分隔符归一化去重。设置保存、配置导入与 `save_custom_scan_dirs` 共用这一入口。
-- 前后端通过 `list_custom_scan_dirs` / `save_custom_scan_dirs`（camelCase 参数 `{ dirs }`）管理；条目返回 `{ path, exists }`，不存在的目录扫描时静默跳过。「导入本地应用」弹窗的折叠目录栏与「设置 → 存储与安装」共用同一前端 hook。
+- 前后端通过 `list_custom_scan_dirs` / `save_custom_scan_dirs`（camelCase 参数 `{ dirs, previousDirs }`）管理。Core 在同一事务内将相对编辑前列表的增删应用到最新配置，保留其他入口的改动。条目返回 `{ path, exists }`，不存在的目录扫描时静默跳过。「导入本地应用」弹窗的折叠目录栏与「设置 → 存储与安装」共用同一前端 hook。
 
 ### 2. 多源扫描与零子进程 Node 全局包发现
 

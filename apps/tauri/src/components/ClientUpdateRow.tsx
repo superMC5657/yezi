@@ -6,6 +6,7 @@ import { notifyToast } from '../useToasts';
 import type { NoticeTone } from '../types';
 import { getAppRepo } from '../config/projectConfig';
 import { isTauri } from '../services/api';
+import { closeWindow, flushWindowWrites } from '../services/desktop';
 import {
   cancelClientUpdate, checkClientUpdate, downloadClientUpdate, restartClientUpdate,
   type ClientUpdateOffer,
@@ -20,7 +21,7 @@ type UpdatePhase =
   | { kind: 'available'; version: string; currentVersion: string; notes: string }
   | { kind: 'downloading'; version: string; percent: number | null; offerId?: number; cancelPending?: boolean }
   | { kind: 'manual'; path: string }
-  | { kind: 'installer_launched' }
+  | { kind: 'installer_launched'; error?: string }
   | { kind: 'ready'; version: string }
   | { kind: 'error'; message: string; retry?: ClientUpdateOffer; fallback?: { label: string; url: string } };
 
@@ -114,13 +115,14 @@ export const ClientUpdateRow: React.FC = () => {
     busy.current = true;
     const version = updateHandle.update.version;
     const offerId = updateHandle.backend === 'core' ? updateHandle.update.id : undefined;
-    setPhase({ kind: 'downloading', version, percent: null, offerId });
     const onProgress = (downloaded: number, total: number | null) => {
       const percent = total && total > 0 ? Math.min(99, Math.floor(downloaded * 100 / total)) : null;
       setPhase(previous => previous.kind === 'downloading' ? { ...previous, percent } : previous);
     };
 
     try {
+      await flushWindowWrites();
+      setPhase({ kind: 'downloading', version, percent: null, offerId });
       if (updateHandle.backend === 'core') {
         const update = updateHandle.update;
         const result = await downloadClientUpdate(update.id, ({ downloaded, total }) => onProgress(downloaded, total));
@@ -136,16 +138,27 @@ export const ClientUpdateRow: React.FC = () => {
         }
         if (result.kind === 'installer_launched') {
           setPhase({ kind: 'installer_launched' });
+          try {
+            await flushWindowWrites();
+            await closeWindow();
+          } catch (e) {
+            const error = t('client_update.installer_close_failed', { error: String(e) });
+            setPhase({ kind: 'installer_launched', error });
+            notifyIfAway(error, 'error');
+          }
           return;
         }
       } else {
         let total: number | null = null;
         let downloaded = 0;
-        await updateHandle.update.downloadAndInstall((event: DownloadEvent) => {
+        await updateHandle.update.download((event: DownloadEvent) => {
           if (event.event === 'Started') total = event.data.contentLength ?? null;
           if (event.event === 'Progress') downloaded += event.data.chunkLength;
           onProgress(downloaded, total);
         });
+        // Windows 插件在安装器启动后直接退出，必须在 install 之前等设置写完。
+        await flushWindowWrites();
+        await updateHandle.update.install();
       }
       setPhase({ kind: 'ready', version });
       notifyIfAway(t('client_update.ready_toast', { version }), 'success');
@@ -179,6 +192,7 @@ export const ClientUpdateRow: React.FC = () => {
     busy.current = true;
     setRestartError(null);
     try {
+      await flushWindowWrites();
       const result = await restartClientUpdate();
       if (result?.kind === 'simulated' && phase.kind === 'ready') {
         setPhase({ kind: 'latest', currentVersion: phase.version });
@@ -278,7 +292,7 @@ export const ClientUpdateRow: React.FC = () => {
       case 'manual':
         return <InlineNotice tone="warning">{t('client_update.manual_install_deb', { path: phase.path })}</InlineNotice>;
       case 'installer_launched':
-        return null;
+        return phase.error ? <InlineNotice tone="error" role="alert">{phase.error}</InlineNotice> : null;
       case 'ready':
         return restartError
           ? <InlineNotice tone="error" role="alert">{restartError}</InlineNotice>

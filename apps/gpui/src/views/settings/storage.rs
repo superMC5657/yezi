@@ -18,7 +18,6 @@ use gpui::{
 use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex, Sizable as _};
-use std::path::PathBuf;
 use std::sync::Arc;
 use yezi_core::installer::paths::DEFAULT_SHARED_DIR;
 use yezi_core::scanner::scan_dirs::CustomScanDirEntry;
@@ -190,10 +189,12 @@ impl StorageSection {
                 |this, store, ev: &AppEvent, window, cx| {
                     if matches!(ev, AppEvent::ImportedSettingsReady) {
                         for field in &mut this.dir_inputs {
-                            field.sync(store, true, window, cx);
+                            field.sync(store, false, window, cx);
                         }
                         this.reload_scan_dirs(cx);
                         cx.notify();
+                    } else if matches!(ev, AppEvent::CustomScanDirsChanged) {
+                        this.reload_scan_dirs(cx);
                     }
                 },
             ),
@@ -311,11 +312,9 @@ impl StorageSection {
             if let Ok(Ok(Some(paths))) = rx.await {
                 if let Some(dir) = paths.into_iter().next() {
                     let _ = this.update(cx, |this, cx| {
-                        let mut dirs: Vec<PathBuf> = this
-                            .scan_dirs
-                            .iter()
-                            .map(|d| PathBuf::from(&d.path))
-                            .collect();
+                        let mut dirs: Vec<String> =
+                            this.scan_dirs.iter().map(|d| d.path.clone()).collect();
+                        let dir = dir.display().to_string();
                         if !dirs.iter().any(|p| p == &dir) {
                             dirs.push(dir);
                         }
@@ -328,32 +327,33 @@ impl StorageSection {
         .detach();
     }
 
-    fn remove_scan_dir(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn remove_scan_dir(&mut self, path: &str, cx: &mut Context<Self>) {
         if self.loading_dirs {
             return;
         }
-        let mut dirs: Vec<PathBuf> = self
+        let dirs: Vec<String> = self
             .scan_dirs
             .iter()
-            .map(|d| PathBuf::from(&d.path))
+            .filter(|d| d.path != path)
+            .map(|d| d.path.clone())
             .collect();
-        if index < dirs.len() {
-            dirs.remove(index);
+        if dirs.len() != self.scan_dirs.len() {
             self.save_scan_dirs(dirs, cx);
         }
     }
 
-    fn save_scan_dirs(&mut self, dirs: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn save_scan_dirs(&mut self, dirs: Vec<String>, cx: &mut Context<Self>) {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
         let core = Arc::clone(&global.core);
         let scanner = core.scanner();
+        let previous: Vec<_> = self.scan_dirs.iter().map(|d| d.path.clone()).collect();
         let pending = global.writes.enqueue(
             &global.tokio,
             core,
             "setting:custom_scan_dirs".to_owned(),
-            move || scanner.save_custom_scan_dirs(&dirs),
+            move || scanner.save_custom_scan_dirs(&dirs, &previous),
         );
         self.loading_dirs = true;
         self.dirs_revision = self.dirs_revision.wrapping_add(1);
@@ -424,6 +424,7 @@ impl Render for StorageSection {
             .collect::<Vec<_>>();
 
         let scan_dirs = self.scan_dirs.iter().enumerate().map(|(ix, entry)| {
+            let path = entry.path.clone();
             h_flex()
                 .id(("scan-dir-row", ix))
                 .w_full()
@@ -449,7 +450,7 @@ impl Render for StorageSection {
                         t(locale, "custom_scan_dirs.remove"),
                     )
                     .disabled(self.loading_dirs)
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_scan_dir(ix, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_scan_dir(&path, cx))),
                 )
         });
         let scan_row = SettingsRow::new(t(locale, "settings.custom_scan_dirs"))
@@ -519,6 +520,62 @@ mod tests {
                 (section.clone(), Root::new(section, window, cx))
             });
         (section, VisualTestContext::from_window(handle.into(), cx))
+    }
+
+    #[gpui::test]
+    fn imported_settings_preserve_unsubmitted_directory_edits(cx: &mut TestAppContext) {
+        let (section, mut vcx) = open(cx);
+        vcx.update(|window, cx| {
+            let state = section.read(cx);
+            let input = state.dir_inputs[2].input.clone();
+            let store = state.app_store.clone();
+            input.update(cx, |i, cx| i.set_value("editing", window, cx));
+            store.update(cx, |s, cx| {
+                s.library.settings.download_dir = "imported".to_owned();
+                cx.emit(AppEvent::ImportedSettingsReady);
+            });
+        });
+        vcx.update(|_, cx| {
+            let fields = &section.read(cx).dir_inputs;
+            assert_eq!(fields[0].input.read(cx).value().as_ref(), "imported");
+            assert_eq!(fields[2].input.read(cx).value().as_ref(), "editing");
+        });
+    }
+
+    #[gpui::test]
+    fn cached_directory_edits_preserve_changes_from_import_modal(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
+        let mut opts = yezi_core::runtime::BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(temp.path().to_owned());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
+        let [a, b, c] = ["a", "b", "c"].map(|s| temp.path().join(s).display().to_string());
+        core.scanner()
+            .save_custom_scan_dirs(std::slice::from_ref(&a), &[])
+            .unwrap();
+        cx.update(|cx| YeziGlobal::init(cx, core.clone(), tokio));
+        let (section, mut vcx) = open(cx);
+        crate::test_support::wait_until(&vcx, |cx| !section.read(cx).loading_dirs);
+        core.scanner()
+            .save_custom_scan_dirs(&[a.clone(), b.clone()], std::slice::from_ref(&a))
+            .unwrap();
+        vcx.update(|_, cx| {
+            section.update(cx, |s, cx| {
+                assert_eq!(s.scan_dirs.len(), 1);
+                s.save_scan_dirs(vec![a.clone(), c.clone()], cx)
+            })
+        });
+        crate::test_support::wait_until(&vcx, |cx| !section.read(cx).loading_dirs);
+        let dirs = core.scanner().list_custom_scan_dirs().unwrap();
+        assert_eq!(
+            dirs.into_iter().map(|d| d.path).collect::<Vec<_>>(),
+            [a, b, c]
+        );
     }
 
     #[gpui::test]

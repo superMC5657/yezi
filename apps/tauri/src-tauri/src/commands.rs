@@ -111,10 +111,10 @@ pub async fn save_custom_app(
     .await
 }
 
-#[tauri::command]
-pub async fn delete_custom_app(rt: Rt<'_>, id: String) -> AppResult<bool> {
+#[tauri::command(rename_all = "camelCase")]
+pub async fn delete_custom_app(rt: Rt<'_>, id: String, version_token: String) -> AppResult<bool> {
     let rt = Arc::clone(rt.inner());
-    blocking(move || rt.custom().delete_custom_app(&id)).await
+    blocking(move || rt.custom().delete_custom_app(&id, &version_token)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -941,11 +941,13 @@ pub async fn install_app(
     approval: Option<String>,
     binding_token: Option<String>,
     expected_version: Option<String>,
+    expected_install_dir: Option<String>,
     attempt_id: Option<u64>,
 ) -> Result<InstalledApp, serde_json::Value> {
     let req = InstallRequest {
         app_id,
         expected_version,
+        expected_install_dir,
         asset_name,
         custom_install_dir,
         placement: InstallPlacement::from_opt(placement.as_deref()),
@@ -980,7 +982,9 @@ fn install_failure_payload(failure: yezi_core::installer::InstallFailure) -> ser
     }
     if matches!(
         failure.error,
-        AppError::InstallNeedsVerification | AppError::RestartRequired(_)
+        AppError::InstallNeedsVerification
+            | AppError::RestartRequired(_)
+            | AppError::AlreadyCurrent
     ) {
         return serde_json::json!({"kind":failure.error.kind(),"message":failure.error.to_string()});
     }
@@ -1044,6 +1048,7 @@ fn installer_failure_ipc_preserves_cancellation_stage_and_real_failures() {
             "install_needs_verification",
         ),
         (AppError::RestartRequired(3010), "restart_required"),
+        (AppError::AlreadyCurrent, "already_current"),
     ] {
         let message = error.to_string();
         assert_eq!(
@@ -1529,22 +1534,33 @@ pub async fn list_custom_scan_dirs(rt: Rt<'_>) -> AppResult<Vec<CustomScanDirEnt
 pub async fn save_custom_scan_dirs(
     rt: Rt<'_>,
     dirs: Vec<String>,
+    previous_dirs: Vec<String>,
 ) -> AppResult<Vec<CustomScanDirEntry>> {
     let rt = Arc::clone(rt.inner());
-    blocking(move || {
-        rt.scanner().save_custom_scan_dirs(
-            &dirs
-                .into_iter()
-                .map(std::path::PathBuf::from)
-                .collect::<Vec<_>>(),
-        )
-    })
-    .await
+    blocking(move || rt.scanner().save_custom_scan_dirs(&dirs, &previous_dirs)).await
 }
 
 #[tauri::command]
 pub async fn scan_and_match_local_apps(rt: Rt<'_>) -> AppResult<Vec<AppMatchResult>> {
     rt.scanner().scan_and_match_local_apps().await
+}
+
+#[tauri::command]
+pub async fn list_unavailable_links(
+    rt: Rt<'_>,
+) -> AppResult<Vec<yezi_core::services::UnavailableLink>> {
+    let scanner = rt.scanner();
+    blocking(move || scanner.list_unavailable_links()).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn forget_unavailable_link(
+    rt: Rt<'_>,
+    app_id: String,
+    installation_id: String,
+) -> AppResult<bool> {
+    let scanner = rt.scanner();
+    blocking(move || scanner.forget_unavailable_link(&app_id, &installation_id)).await
 }
 
 #[tauri::command]
@@ -1778,9 +1794,8 @@ pub async fn client_update_check(rt: Rt<'_>) -> AppResult<ClientUpdateCheckRespo
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn client_update_download<R: tauri::Runtime>(
+pub async fn client_update_download(
     rt: Rt<'_>,
-    app: tauri::AppHandle<R>,
     offer_id: u32,
     on_progress: tauri::ipc::Channel<ClientUpdateProgress>,
 ) -> AppResult<ClientUpdateDownloadResponse> {
@@ -1800,8 +1815,8 @@ pub async fn client_update_download<R: tauri::Runtime>(
                 path: path.display().to_string(),
             })
         }
+        // 由前端等下载期间排队的设置写回，再通过正常关窗流程退出。
         Ok(InstallOutcome::InstallerLaunched) => {
-            app.exit(0);
             Ok(ClientUpdateDownloadResponse::InstallerLaunched)
         }
         Err(SelfUpdateError::Cancelled) => Ok(ClientUpdateDownloadResponse::Cancelled),

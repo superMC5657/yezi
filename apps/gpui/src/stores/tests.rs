@@ -98,6 +98,7 @@ pub(super) fn make_custom_entry(
     let owner = parts.next().unwrap_or("acme").to_string();
     let repo = parts.next().unwrap_or(id).to_string();
     CustomAppEntry {
+        version_token: "version".into(),
         id: id.to_string(),
         item: CatalogItem {
             id: id.to_string(),
@@ -142,6 +143,7 @@ pub(super) fn make_test_core(
     opts.data_dir = Some(dir.to_path_buf());
     opts.background_tasks = false;
     opts.init_logger = false;
+    opts.register_protocol = false;
     let core = bootstrap_core(&tokio, opts).unwrap();
     crate::test_support::use_offline_catalog_fixture(&core);
     (tokio, core)
@@ -1171,7 +1173,17 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
         store.update(cx, |s, cx| {
             s.write_draft(
                 item.clone(),
-                yezi_core::services::DraftWrite::Edit,
+                yezi_core::services::DraftWrite::Edit(
+                    s.library
+                        .custom_app_entries
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .find(|entry| entry.id == "acme/custom-demo")
+                        .unwrap()
+                        .version_token
+                        .clone(),
+                ),
                 true,
                 move |_, write, _| {
                     assert!(!write.done && write.tone == NoticeTone::Error);
@@ -1200,7 +1212,17 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
         store.update(cx, |s, cx| {
             s.write_draft(
                 item,
-                yezi_core::services::DraftWrite::Edit,
+                yezi_core::services::DraftWrite::Edit(
+                    s.library
+                        .custom_app_entries
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .find(|entry| entry.id == "acme/custom-demo")
+                        .unwrap()
+                        .version_token
+                        .clone(),
+                ),
                 true,
                 |_, _, _| true,
                 cx,

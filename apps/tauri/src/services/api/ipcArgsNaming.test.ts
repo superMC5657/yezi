@@ -443,7 +443,8 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(catalog.moveInToDraft({ id: 'o/r' } as never));
     await swallow(catalog.draftFromRepo('o/r'));
     await swallow(catalog.saveCustomApp({ id: 'o/r' } as never));
-    await swallow(catalog.deleteCustomApp('o/r'));
+    await swallow(catalog.saveCustomApp({ id: 'o/r' } as never, { edit: 'version' }));
+    await swallow(catalog.deleteCustomApp('o/r', 'version'));
     await swallow(catalog.markCustomSubmitted('o/r', 'https://example.com/pr'));
     await swallow(catalog.collectLocalApp('o/r'));
     await swallow(catalog.revertCollectedApp('o/r'));
@@ -540,7 +541,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(settings.getRuntimeConfig());
     await swallow(settings.saveSetting('k', 'v'));
     await swallow(settings.listCustomScanDirs());
-    await swallow(settings.saveCustomScanDirs(['D:\\Tools']));
+    await swallow(settings.saveCustomScanDirs(['D:\\Tools'], []));
     await swallow(settings.handleDeepLink('yezi://x'));
     await swallow(settings.importUserData('{}'));
     await swallow(settings.exportBackupTo('backup.json'));

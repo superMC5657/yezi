@@ -419,6 +419,7 @@ impl AppStore {
                         app_id: raw_id,
                         asset_name: task.requested_asset,
                         expected_version: task.expected_version,
+                        expected_install_dir: task.expected_install_dir,
                         placement: task.placement,
                         mode: install_mode_for_update_flag(is_update),
                         ..Default::default()

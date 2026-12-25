@@ -69,7 +69,7 @@ export function splitCsv(v: string): string[] {
 
 /** 每行 `platform=exe1, exe2`。有未完成的行就不生成部分结果。 */
 export function parseIdentifiersText(text: string): Record<string, string[]> | null {
-  const out: Record<string, string[]> = {};
+  const out: Record<string, string[]> = Object.create(null);
   for (const line of text.split('\n')) {
     const t = line.trim();
     if (!t) continue;
@@ -78,7 +78,8 @@ export function parseIdentifiersText(text: string): Record<string, string[]> | n
     const key = t.slice(0, eq).trim().toLowerCase();
     const values = splitCsv(t.slice(eq + 1));
     if (!key || !values.length) return null;
-    out[key] = values;
+    const programs = out[key] ??= [];
+    for (const value of values) programs.push(value);
   }
   return out;
 }

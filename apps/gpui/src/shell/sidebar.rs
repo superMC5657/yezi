@@ -846,6 +846,7 @@ mod tests {
                     }];
                     // Favorites count = 0 initially, pending count = 1.
                     s.library.set_custom_app_entries(vec![CustomAppEntry {
+                        version_token: "version".into(),
                         id: "acme/draft".to_string(),
                         status: "draft".to_string(),
                         pr_url: None,

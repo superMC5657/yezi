@@ -44,6 +44,8 @@ pub enum AppEvent {
     DataImported,
     /// The imported settings have been read from Core and applied to the UI.
     ImportedSettingsReady,
+    /// 导入弹窗写入了自定义扫描目录。
+    CustomScanDirsChanged,
     /// GitHub OAuth 登录态或会话变更。
     OAuthChanged,
     RepositoryStar {
@@ -86,6 +88,7 @@ impl AppEvent {
             Self::CustomAppsChanged { .. } => "yezi:custom-apps-changed",
             Self::DataImported => "yezi:data-imported",
             Self::ImportedSettingsReady => "yezi:imported-settings-ready",
+            Self::CustomScanDirsChanged => "yezi:custom-scan-dirs-changed",
             Self::RepositoryStar { .. } => "yezi:repository-star",
             Self::OAuthChanged => "yezi:oauth-changed",
             Self::DetailCacheInvalidate { .. } => "yezi:detail-cache-invalidate",

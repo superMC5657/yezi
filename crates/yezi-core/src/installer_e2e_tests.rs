@@ -2086,6 +2086,118 @@ async fn remove_reviewed(state: &AppState, app_id: &str) {
 }
 
 #[tokio::test]
+async fn changing_the_shared_directory_never_invalidates_a_package_receipt() {
+    let temp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(temp.path());
+    let dir = temp.path().join("mine");
+    let id = "acme/packaged";
+    let app: InstalledApp = serde_json::from_value(serde_json::json!({
+        "app_id": id, "app_name": "Packaged", "version": "1.0.0", "installed_at": 1,
+        "install_method": "system_import", "install_scope": "external_inplace",
+        "install_path": dir.join("tool"), "asset_name": "", "asset_sha256": ""
+    }))
+    .unwrap();
+    seed_installed(&state, app.clone());
+    let bound = {
+        let db = state.db().unwrap();
+        crate::installer::managed::save_receipt(&db, &app, "package proof").unwrap();
+        db.installation(id).unwrap()
+    };
+    crate::services::save_setting(&state, "shared_dir".into(), dir.display().to_string()).unwrap();
+    let next = temp.path().join("another");
+    crate::services::import_user_data(
+        &state,
+        serde_json::json!({"version":1,"settings":{"shared_dir":next}}).to_string(),
+    )
+    .unwrap();
+    let db = state.db().unwrap();
+    assert_eq!(
+        db.get_setting("shared_dir").unwrap().as_deref(),
+        next.to_str()
+    );
+    assert_eq!(db.installation(id).unwrap(), bound);
+    assert!(db.record_exists("SELECT 1 FROM receipt_bindings JOIN installation_instances USING(app_id,installation_id,generation) WHERE app_id=?1", [id]).unwrap());
+    assert_eq!(
+        db.shared_dir_for_install(Some(id)).unwrap().as_deref(),
+        next.to_str()
+    );
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test]
+async fn a_reimported_portable_single_file_can_be_rebound_without_directory_rights() {
+    use crate::services::{preview_file_consent, LifecycleAction::BindFile};
+    const ID: &str = "acme/tool";
+    let temp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(temp.path());
+    let state = Arc::new(state);
+    let old = synthetic_pe(3, b"v1");
+    let first = portable_release(ID, "1.0.0", &[("tool.exe", &old)]).await;
+    let row = install_portable(&state, &first, ID, InstallMode::Install)
+        .await
+        .unwrap();
+    assert!(crate::services::unmanage_app(&state, ID.into()).unwrap());
+    let path = Path::new(&row.install_path);
+    let req = crate::scanner::ImportAppRequest {
+        app_id: ID.into(),
+        app_name: "Tool".into(),
+        version: "1.0.0".into(),
+        install_path: Some(row.install_path.clone()),
+        installed_at: Some(1),
+        uninstall_command: None,
+        install_method: Some("portable_zip".into()),
+        package_name: None,
+        expected_link_target: None,
+        deb_entry_choice: None,
+    };
+    crate::services::import_matched_apps(state.clone(), vec![req])
+        .await
+        .unwrap();
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_installed_app(ID)
+            .unwrap()
+            .unwrap()
+            .install_scope,
+        Some(InstallScope::ExternalInplace)
+    );
+    let new = synthetic_pe(3, b"v2");
+    let server = portable_release(ID, "2.0.0", &[("tool.exe", &new)]).await;
+    assert!(install_portable(&state, &server, ID, InstallMode::Update)
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(path).unwrap(), old);
+    let preview = preview_file_consent(&state, ID.into(), BindFile)
+        .await
+        .unwrap()
+        .expect("single-file consent must be available");
+    install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&server.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: ID.into(),
+            mode: InstallMode::Update,
+            binding_token: Some(preview.token),
+            ..Default::default()
+        },
+        win_host(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), new);
+    let installed = state.db().unwrap().installation(ID).unwrap();
+    assert_eq!(installed.layout, "single_file");
+    assert_eq!(installed.ownership, "external");
+    assert!(installed.removal_grant.is_none());
+}
+
+#[tokio::test]
 async fn a_portable_receipt_cannot_take_over_files_from_another_repository() {
     let first = yezi_net::test_support::private_tempdir();
     let second = yezi_net::test_support::private_tempdir();
@@ -3571,11 +3683,24 @@ async fn windows_app_packages_reach_the_system_installer_and_stay_pending_until_
         ],
     })
     .await;
+    let pending = || {
+        state
+            .db()
+            .unwrap()
+            .pending_external_installations()
+            .unwrap()
+    };
+    let mut expected_handoffs = 0;
     for asset in [
         None,
         Some("Packaged-2.0.0-x64.msix"),
         Some("Packaged-2.0.0.msixbundle"),
     ] {
+        let before = pending();
+        let same_asset = before.first().is_none_or(|(_, raw)| {
+            let prior: serde_json::Value = serde_json::from_str(raw).unwrap();
+            prior["asset"]["name"].as_str() == asset
+        });
         let result = install_or_update_with_sources(
             None,
             &state,
@@ -3603,11 +3728,22 @@ async fn windows_app_packages_reach_the_system_installer_and_stay_pending_until_
             matches!(result, Err(crate::AppError::InstallNeedsVerification)),
             "{asset:?}: {result:?}"
         );
+        if same_asset {
+            expected_handoffs += 1;
+        } else {
+            assert_eq!(
+                pending(),
+                before,
+                "switching assets must preserve the original evidence"
+            );
+        }
+        assert_eq!(pending().len(), 1);
+        assert_eq!(
+            PACKAGE_HANDOFFS.load(std::sync::atomic::Ordering::SeqCst),
+            expected_handoffs
+        );
     }
-    assert_eq!(
-        PACKAGE_HANDOFFS.load(std::sync::atomic::Ordering::SeqCst),
-        3
-    );
+    assert_eq!(expected_handoffs, 2);
     let id = "e2eowner/packaged";
     let source = SourcesHost {
         state: &state,
@@ -3644,6 +3780,37 @@ async fn windows_app_packages_reach_the_system_installer_and_stay_pending_until_
         assert_eq!(std::fs::read(downloaded.file_path).unwrap(), bytes);
     }
     assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
+    // Another scan must not orphan the pending handoff by advancing its revision.
+    let pending_rows = pending();
+    let revision = state.db().unwrap().installation_revision(id).unwrap();
+    let path = tmp.path().join("packaged.exe");
+    std::fs::write(&path, b"another source").unwrap();
+    let state = Arc::new(state);
+    let request = crate::scanner::ImportAppRequest {
+        app_id: id.into(),
+        app_name: "Packaged".into(),
+        version: "1.0.0".into(),
+        install_path: Some(path.display().to_string()),
+        installed_at: Some(1),
+        uninstall_command: None,
+        install_method: None,
+        package_name: None,
+        expected_link_target: None,
+        deb_entry_choice: None,
+    };
+    assert!(
+        crate::services::import_matched_apps(state.clone(), vec![request])
+            .await
+            .is_err()
+    );
+    let db = state.db().unwrap();
+    assert_eq!(db.installation_revision(id).unwrap(), revision);
+    for (key, raw) in pending_rows {
+        assert_eq!(
+            db.uninstall_detail(&key, "external_install_check").unwrap(),
+            Some(raw)
+        );
+    }
 }
 
 static EXTERNAL_INSTALLER_CALLS: std::sync::Mutex<Vec<(PathBuf, AssetKind)>> =
@@ -5307,6 +5474,112 @@ async fn install_shared(
 }
 
 #[tokio::test]
+async fn lifecycle_guard_reviewed_location_cannot_drift_between_preview_and_install() {
+    let id = "acme/tool";
+    for (placement, manual) in [
+        (InstallPlacement::Portable, false),
+        (InstallPlacement::Portable, true),
+        (InstallPlacement::Shared, false),
+        (InstallPlacement::Shared, true),
+    ] {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let (state, _, base) = setup_state(tmp.path());
+        let chosen = tmp.path().join("chosen");
+        let custom = manual.then(|| chosen.to_str().unwrap());
+        let shared = tmp.path().join("bin-a");
+        let other = tmp.path().join("bin-b");
+        state
+            .db()
+            .unwrap()
+            .set_setting("shared_dir", shared.to_str().unwrap())
+            .unwrap();
+        let asset = crate::models::InstallLocationAsset {
+            name: "tool-windows-amd64.zip".into(),
+            kind: "portable_zip".into(),
+            os: "windows".into(),
+        };
+        let preview = || {
+            crate::services::installer_install::preview_install_dir(
+                &state,
+                id,
+                placement,
+                custom.map(str::to_owned),
+                &asset,
+            )
+            .unwrap()
+            .unwrap()
+            .path
+        };
+        let shown = preview();
+        if placement == InstallPlacement::Shared {
+            state
+                .db()
+                .unwrap()
+                .set_setting("shared_dir", other.to_str().unwrap())
+                .unwrap();
+        } else {
+            let occupied = Path::new(&shown);
+            std::fs::create_dir_all(&occupied).unwrap();
+            std::fs::write(occupied.join("settings.ini"), b"mine").unwrap();
+        }
+        let program = synthetic_pe(3, b"tool");
+        let srv = portable_release(id, "1.0.0", &[("tool.exe", &program)]).await;
+        let run = |path| {
+            install_or_update_with_sources(
+                None,
+                &state,
+                DetailSources {
+                    github_api_base: Some(&srv.base),
+                    forge: None,
+                },
+                InstallRequest {
+                    app_id: id.into(),
+                    expected_install_dir: Some(path),
+                    custom_install_dir: custom.map(str::to_owned),
+                    placement,
+                    mode: InstallMode::Install,
+                    ..Default::default()
+                },
+                win_host(),
+            )
+        };
+        let current = preview();
+        if placement != InstallPlacement::Shared || !manual {
+            assert_ne!(current, shown);
+            assert!(run(shown.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("安装位置已变化"));
+            assert!(
+                !other.exists()
+                    && !base.join("acme-tool-2").exists()
+                    && !chosen.join("acme-tool-2").exists()
+            );
+            assert!(state
+                .db()
+                .unwrap()
+                .get_managed_record(id)
+                .unwrap()
+                .is_none());
+        } else {
+            assert_eq!(current, shown);
+        }
+        let installed = run(current.clone()).await.unwrap();
+        assert_eq!(
+            Path::new(&installed.install_path),
+            Path::new(&current).join("tool.exe")
+        );
+        if placement == InstallPlacement::Portable {
+            assert_eq!(
+                std::fs::read(Path::new(&shown).join("settings.ini")).unwrap(),
+                b"mine"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_single_program_cannot_fall_back_to_an_occupied_portable_directory() {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, base) = setup_state(tmp.path());
@@ -5546,7 +5819,20 @@ async fn a_missing_self_managed_link_requires_explicit_unmanagement_before_insta
     assert!(!portable.exists());
     assert!(state.db().unwrap().uninstall_history().unwrap().is_empty());
 
+    let links = crate::services::list_unavailable_links(&state).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].install_path, original.install_path);
+    let old_id = links[0].installation_id.clone();
     assert!(crate::services::unmanage_app(&state, ID.into()).unwrap());
+    seed_installed(&state, original.clone());
+    assert!(crate::services::forget_unavailable_link(&state, ID, &old_id).is_err());
+    let current = crate::services::list_unavailable_links(&state).unwrap();
+    assert!(
+        crate::services::forget_unavailable_link(&state, ID, &current[0].installation_id).unwrap()
+    );
+    assert!(crate::services::list_unavailable_links(&state)
+        .unwrap()
+        .is_empty());
     let installed = install_portable(&state, &srv, ID, InstallMode::Install)
         .await
         .unwrap();

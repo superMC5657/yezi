@@ -267,7 +267,7 @@ describe('PendingView 列表行', () => {
     chooseMenu('o/a', '删除');
     fireEvent.click(row('o/a').getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(rowIds()).toEqual(['o/b']));
-    expect(backend.deleteCustomApp).toHaveBeenCalledExactlyOnceWith('o/a');
+    expect(backend.deleteCustomApp).toHaveBeenCalledExactlyOnceWith('o/a', 'original');
     expect(onNotify).toHaveBeenCalledWith('草稿已删除：o/a', 'info');
   });
 
@@ -394,6 +394,9 @@ describe('PendingView 编辑弹窗', () => {
       expect(parseIdentifiersText(`macos=Tool\n${invalid}`)).toBeNull();
     }
     expect(parseIdentifiersText(' \n')).toEqual({});
+    expect(parseIdentifiersText('Windows=app.exe\nwindows=app-x64.exe')).toEqual({
+      windows: ['app.exe', 'app-x64.exe'],
+    });
     expect(parseIdentifiersText('Windows = Tool.exe, helper.exe\n\nlinux=tool=v1')).toEqual({
       windows: ['Tool.exe', 'helper.exe'], linux: ['tool=v1'],
     });
@@ -426,8 +429,19 @@ describe('PendingView 编辑弹窗', () => {
     clickInDialog('保存');
     await dialogClosed();
     expect(backend.saveCustomApp).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ name: 'Edited', identifiers: { windows: ['Tool.exe'], linux: ['Tool'] } }), 'edit',
+      expect.objectContaining({ name: 'Edited', identifiers: { windows: ['Tool.exe'], linux: ['Tool'] } }), { edit: 'original' },
     );
+  });
+
+  it('不编辑标识时保留导入的原始程序名和平台键', async () => {
+    const entry = draftEntry({ id: 'o/a' });
+    const identifiers = { Windows: ['App, Helper.exe'], windows: ['App.exe'] };
+    entry.item.identifiers = identifiers;
+    const { backend } = await openDraft({ entries: [entry] });
+    type('名称', 'Edited');
+    clickInDialog('保存');
+    await dialogClosed();
+    expect(backend.rows[0].item.identifiers).toEqual(identifiers);
   });
 
   it('保存后关闭弹窗，保留扫描得到的安装信息', async () => {
@@ -440,7 +454,7 @@ describe('PendingView 编辑弹窗', () => {
     clickInDialog('保存');
     await dialogClosed();
     expect(backend.saveCustomApp).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ id: 'o/a', name: 'Edited', ...scan }), 'edit',
+      expect.objectContaining({ id: 'o/a', name: 'Edited', ...scan }), { edit: 'original' },
     );
     expect(onNotify).toHaveBeenCalledExactlyOnceWith('草稿已保存：o/a', 'success');
     expect(row('o/a').getByText('Edited')).toBeTruthy();
@@ -475,7 +489,7 @@ describe('PendingView 编辑弹窗', () => {
     type('版本', 'v2.0.0');
     clickInDialog('收录进本地');
     await dialogClosed();
-    expect(backend.saveCustomApp).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ default_version: 'v2.0.0' }), 'edit');
+    expect(backend.saveCustomApp).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ default_version: 'v2.0.0' }), { edit: 'original' });
     expect(backend.saveCustomApp.mock.invocationCallOrder[0]).toBeLessThan(backend.collectLocalApp.mock.invocationCallOrder[0]);
     expect(onNotify).toHaveBeenCalledExactlyOnceWith('已收录进本地：o/a', 'success');
     expect(screen.getByTestId('pending-tab-to_submit').textContent).toBe('本地收录 1');
@@ -491,6 +505,18 @@ describe('PendingView 编辑弹窗', () => {
     clickInDialog('收录进本地');
     await dialogClosed();
     expect(backend.saveCustomApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('保存后收录失败，继续删除绑定刚刚保存的版本', async () => {
+    const { backend } = await openDraft();
+    backend.collectLocalApp.mockRejectedValueOnce(new Error('db locked'));
+    type('名称', 'Edited');
+    clickInDialog('收录进本地');
+    await waitFor(() => expect(notice()).toContain('db locked'));
+    fireEvent.click(dialog().getByTestId('pending-delete'));
+    fireEvent.click(dialog().getByTestId('pending-delete'));
+    await dialogClosed();
+    expect(backend.deleteCustomApp).toHaveBeenCalledWith('o/a', 'saved-original');
   });
 
   it('收录按严格要求校验，保存只检查仓库；改动一个字段只撤掉它的问题', async () => {
@@ -541,6 +567,40 @@ describe('PendingView 编辑弹窗', () => {
     await dialogClosed();
   });
 
+  it('导航离开收录页时保留草稿和关闭提醒', async () => {
+    const { rerenderView } = await openDraft();
+    type('名称', 'Unsaved');
+    rerenderView({ active: false });
+    expect(dialog().getByDisplayValue('Unsaved')).toBeTruthy();
+    clickInDialog('关闭');
+    expect(notice()).toBe('有未保存的修改，再次关闭将放弃');
+    clickInDialog('关闭');
+    await dialogClosed();
+    expect(rowIds()).toEqual([]);
+  });
+
+  it('旧弹窗不能覆盖同名新草稿，失败后保留未提交的编辑内容', async () => {
+    const { backend } = await openDraft();
+    backend.rows[0].version_token = 'replacement';
+    backend.rows[0].item.name = 'New name';
+    await act(async () => { window.dispatchEvent(new Event('yezi:custom-apps-changed')); });
+    type('名称', 'Old edits');
+    clickInDialog('保存');
+    await waitFor(() => expect(notice()).toContain('保存失败'));
+    expect(backend.rows[0].item.name).toBe('New name');
+    expect(dialog().getByDisplayValue('Old edits')).toBeTruthy();
+  });
+
+  it('旧弹窗不能删除同名新草稿', async () => {
+    const { backend } = await openDraft();
+    backend.rows[0].version_token = 'replacement';
+    await act(async () => { window.dispatchEvent(new Event('yezi:custom-apps-changed')); });
+    fireEvent.click(dialog().getByTestId('pending-delete'));
+    fireEvent.click(dialog().getByTestId('pending-delete'));
+    await waitFor(() => expect(notice()).toContain('删除失败'));
+    expect(backend.rows).toHaveLength(1);
+  });
+
   it('删除要再次确认，失败写在弹窗内', async () => {
     const { backend } = await openDraft();
     backend.deleteCustomApp.mockRejectedValueOnce(new Error('db locked'));
@@ -573,7 +633,7 @@ describe('PendingView 编辑弹窗', () => {
     fireEvent.click(dialog().getByRole('option', { name: '影音视听' }));
     clickInDialog('保存');
     await waitFor(() => expect(backend.saveCustomApp).toHaveBeenCalledWith(
-      expect.objectContaining({ category: 'media', category_name: '影音视听' }), 'edit',
+      expect.objectContaining({ category: 'media', category_name: '影音视听' }), { edit: 'original' },
     ));
   });
 

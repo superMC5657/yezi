@@ -119,8 +119,11 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
   );
 
   const handleSaveCustomApp = useCallback(
-    (draft: DraftItem, sourceId: string | null) =>
-      writeDraftAndReload(() => tauriApi.saveCustomApp(itemToWire(draft), sourceId === draft.id ? 'edit' : 'create')),
+    (draft: DraftItem, sourceId: string | null, versionToken = '') =>
+      writeDraftAndReload(() => tauriApi.saveCustomApp(
+        itemToWire(draft),
+        sourceId === draft.id ? { edit: versionToken } : 'create',
+      )),
     [writeDraftAndReload],
   );
   /** 按仓库地址新建草稿：成功时与其他写入一样带回条目与重拉结果，其余情况原样返回。 */
@@ -131,8 +134,10 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
       : result;
   }, [commitEntry]);
   const handleDeleteCustomApp = useCallback(
-    async (id: string) => {
-      await tauriApi.deleteCustomApp(id);
+    async (id: string, versionToken: string) => {
+      if (!await tauriApi.deleteCustomApp(id, versionToken)) {
+        throw new Error('条目已变更，请刷新后重试');
+      }
       return commitChange(id);
     },
     [commitChange],

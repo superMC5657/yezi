@@ -208,12 +208,13 @@ fn revert_and_delete_leave_catalog_and_clear_icon_slot() {
 
     svc.collect_local_app(&db, "o/app").unwrap();
     assert!(svc.is_cataloged("o/app"));
-    assert!(svc.delete_custom_app(&db, "o/app").unwrap());
+    let token = db.get_custom_app("o/app").unwrap().unwrap().version_token;
+    assert!(svc.delete_custom_app(&db, "o/app", &token).unwrap());
     assert!(!svc.is_cataloged("o/app"));
     assert!(db.get_custom_app("o/app").unwrap().is_none());
     assert!(!fav_flag(&db, "o/app"));
     assert!(!db.get_icon_cycle("o/app").unwrap().unwrap().is_cataloged);
-    assert!(!svc.delete_custom_app(&db, "o/app").unwrap());
+    assert!(!svc.delete_custom_app(&db, "o/app", &token).unwrap());
 }
 
 #[test]
@@ -315,7 +316,9 @@ fn editor_create_is_exclusive_even_for_archived_rows_and_edits_keep_scan_metadat
     original.install_dirs = vec!["Local".into()];
     original.search_subdirs = vec!["bin".into()];
     original.publishers = vec!["Owner".into()];
-    assert!(svc.write_custom_draft(&db, original.clone(), Edit).is_err());
+    assert!(svc
+        .write_custom_draft(&db, original.clone(), Edit("missing".into()))
+        .is_err());
     assert!(db.get_custom_app("o/app").unwrap().is_none());
     let first = svc.write_custom_draft(&db, original, MoveIn).unwrap();
     assert!(!first.item.is_verified);
@@ -331,7 +334,9 @@ fn editor_create_is_exclusive_even_for_archived_rows_and_edits_keep_scan_metadat
         db.get_custom_app("o/app").unwrap().unwrap().item.name,
         "app"
     );
-    let edited = svc.write_custom_draft(&db, changed, Edit).unwrap();
+    let edited = svc
+        .write_custom_draft(&db, changed, Edit(first.version_token))
+        .unwrap();
     assert_eq!(edited.item.name, "Changed");
     assert_eq!(edited.item.install_dirs, ["Local"]);
     assert_eq!(edited.item.search_subdirs, ["bin"]);
@@ -365,10 +370,13 @@ fn stale_editor_cannot_overwrite_collected_submitted_or_archived_rows() {
     let db = Database::open_in_memory().unwrap();
     let svc = CatalogService::new_empty();
     let id = "o/app";
-    let mut stale = svc.write_custom_draft(&db, item(id), Create).unwrap().item;
+    let initial = svc.write_custom_draft(&db, item(id), Create).unwrap();
+    let mut stale = initial.item;
     stale.description.clear();
     let check = || {
-        assert!(svc.write_custom_draft(&db, stale.clone(), Edit).is_err());
+        assert!(svc
+            .write_custom_draft(&db, stale.clone(), Edit(initial.version_token.clone()))
+            .is_err());
         assert!(!db
             .get_custom_app(id)
             .unwrap()
@@ -1177,9 +1185,14 @@ fn six_local_mutations_advance_db_and_index_revision_once_each() {
     svc.revert_collected_to_draft(&db, "o/revision").unwrap();
     check(5);
     assert!(!svc.is_cataloged("o/revision"));
-    assert!(svc.delete_custom_app(&db, "o/revision").unwrap());
+    let token = db
+        .get_custom_app("o/revision")
+        .unwrap()
+        .unwrap()
+        .version_token;
+    assert!(svc.delete_custom_app(&db, "o/revision", &token).unwrap());
     check(6);
-    assert!(!svc.delete_custom_app(&db, "o/revision").unwrap());
+    assert!(!svc.delete_custom_app(&db, "o/revision", &token).unwrap());
     check(6);
 }
 

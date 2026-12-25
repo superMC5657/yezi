@@ -76,6 +76,17 @@ impl Database {
         Ok(apps)
     }
 
+    /// 自行更新的链接可能暂时消失。显式取消管理前，不能用另一个扫描来源顶替。
+    pub fn reserved_import_ids(&self) -> Result<Vec<String>> {
+        let hidden = self.inventory.missing.borrow();
+        Ok(self
+            .get_managed_records()?
+            .into_iter()
+            .filter(|app| app.is_self_managed() || !hidden.contains(&app.app_id))
+            .map(|app| app.app_id)
+            .collect())
+    }
+
     /// 包括外部卸载后隐藏的记录，供重新盘点与管理记录的缓存维护使用。
     pub fn get_managed_records(&self) -> Result<Vec<InstalledApp>> {
         self.query_vec(
@@ -116,7 +127,9 @@ impl Database {
             "SELECT app_id, install_path FROM installed_apps JOIN installation_instances USING(app_id)
              WHERE shared_import_dir IS NULL AND install_method='system_import'
                AND install_scope='external_inplace' AND layout='unknown'
-               AND file_proof IS NULL AND removal_grant IS NULL",
+               AND file_proof IS NULL AND removal_grant IS NULL
+               AND NOT EXISTS (SELECT 1 FROM receipt_bindings b WHERE b.app_id=installed_apps.app_id)
+               AND NOT EXISTS (SELECT 1 FROM installer_evidence e WHERE e.app_id=installed_apps.app_id)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -125,7 +138,9 @@ impl Database {
     /// 目录只约束原位操作的范围，不授予替换或删除任何文件的权限。
     pub fn record_shared_import_dir(&self, app_id: &str, dir: &str) -> Result<()> {
         self.exec_write(
-            "UPDATE installed_apps SET shared_import_dir=?2 WHERE app_id=?1",
+            "UPDATE installed_apps SET shared_import_dir=?2 WHERE app_id=?1 AND shared_import_dir IS NULL
+             AND NOT EXISTS (SELECT 1 FROM receipt_bindings b WHERE b.app_id=installed_apps.app_id)
+             AND NOT EXISTS (SELECT 1 FROM installer_evidence e WHERE e.app_id=installed_apps.app_id)",
             rusqlite::params![app_id, dir],
         )?;
         Ok(())

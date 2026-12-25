@@ -312,6 +312,10 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
       return handleGetLatestCatalogApps(a);
     case 'scan_and_match_local_apps':
       return handleScanAndMatchLocalApps();
+    case 'list_unavailable_links':
+      return [];
+    case 'forget_unavailable_link':
+      return false;
     case 'import_matched_apps':
       return handleImportMatchedApps(a);
     case 'record_search_query':

@@ -820,6 +820,51 @@ fn v14_rollback_preserves_v13_then_backfills_before_reopen() {
 }
 
 #[test]
+fn lifecycle_guard_v15_discards_only_unverified_node_updates_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("yezi.db");
+    {
+        let db = Database::open(&path).unwrap();
+        for method in ["npm", " pnpm ", "Yarn", "bun", "portable_zip"] {
+            db.conn
+                .execute(
+                    "INSERT INTO installed_apps (app_id, app_name, version, installed_at,
+                install_method, install_path, asset_name, asset_sha256)
+                VALUES (?1, 'Tool', '1.0.0', 1, ?2, 'fixture', 'tool', '')",
+                    rusqlite::params![method.trim().to_lowercase(), method],
+                )
+                .unwrap();
+        }
+        db.conn
+            .execute_batch(
+                "INSERT INTO update_results (app_id, app_name, installed_version,
+            latest_version, has_update, checked_at)
+            SELECT app_id, app_name, version, '2.0.0', 1, 1 FROM installed_apps;
+            PRAGMA user_version = 15;",
+            )
+            .unwrap();
+    }
+    {
+        let db = Database::open(&path).unwrap();
+        let updates = db.get_cached_updates().unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].app_id, "portable_zip");
+        for id in ["npm", "pnpm", "yarn", "bun"] {
+            assert!(db.get_cached_update_version(id).unwrap().is_none());
+            assert!(db.get_managed_record(id).unwrap().is_some());
+        }
+        db.conn
+            .execute_batch(
+                "INSERT INTO update_results (app_id, app_name, installed_version,
+            latest_version, has_update, checked_at) VALUES ('npm','Tool','1.0.0','2.0.0',1,2);",
+            )
+            .unwrap();
+    }
+    let reopened = Database::open(&path).unwrap();
+    assert_eq!(reopened.get_cached_updates().unwrap().len(), 2);
+}
+
+#[test]
 fn v14_catalog_snapshots_are_refetched_once_to_gain_release_dates() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("yezi.db");

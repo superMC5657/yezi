@@ -33,10 +33,13 @@ pub fn same_version(a: &str, b: &str) -> bool {
     strip(a) == strip(b)
 }
 
-/// 比较、匹配路径用的形态：统一分隔符、去引号与末尾分隔符、忽略大小写。
+/// 绝对 POSIX 路径保留大小写和反斜线，Windows 盘符和 UNC 路径按原规则折叠。
 pub(crate) fn normalize_path(raw: &str) -> String {
-    unquote_path(raw)
-        .replace('/', "\\")
+    let path = unquote_path(raw);
+    if path.starts_with('/') && !path.starts_with("//") {
+        return path.trim_end_matches('/').to_owned();
+    }
+    path.replace('/', "\\")
         .trim_end_matches('\\')
         .to_lowercase()
 }

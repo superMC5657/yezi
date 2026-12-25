@@ -18,6 +18,7 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
     opts.data_dir = Some(dir.path().to_path_buf());
     opts.background_tasks = false;
     opts.init_logger = false;
+    opts.register_protocol = false;
     let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
     crate::test_support::use_offline_catalog_fixture(&core);
 
@@ -80,6 +81,12 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
             identifiers: Default::default(),
         });
     }
+    let mut extra = items[0].clone();
+    extra.id = "acme/example-ai".to_string();
+    extra.repo = "example-ai".to_string();
+    extra.category = "ai".to_string();
+    extra.category_name = "ai".to_string();
+    items.push(extra);
     core.state.catalog.set_collected_items(items);
 
     let ((store, view), handle) =
@@ -206,6 +213,11 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
     cx.read(|cx| {
         let sb = store.read(cx).sidebar_platform_counts();
         assert_eq!(sb.windows, expected_dev.windows);
+    });
+
+    view.update(&mut vcx, |v, cx| {
+        v.select_category(Some("ai".to_string()), cx);
+        assert_eq!(v.selected_header_count(None, cx), 1);
     });
 
     // Leaving the route drops back to the hall

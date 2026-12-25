@@ -11,11 +11,11 @@ export const PREFILL_URL_LENGTH_LIMIT = 8000;
 type Notify = ShowToast;
 
 /** 原样复制后端载荷文本至剪贴板，provider 缺席或复制失败返回 false。 */
-async function copyBackendPayload(load: () => Promise<string>): Promise<boolean> {
+async function copyBackendPayload(load: () => Promise<string>, signal?: AbortSignal): Promise<boolean> {
   try {
     const payload = await load();
-    if (typeof payload !== 'string' || !payload.trim()) return false;
-    return await copyTextToClipboard(payload);
+    if (signal?.aborted || typeof payload !== 'string' || !payload.trim()) return false;
+    return await copyTextToClipboard(payload, signal);
   } catch {
     return false;
   }
@@ -27,10 +27,12 @@ async function notifyPrefillOpenFailed(
   err: unknown,
   t: TFunction,
   notify: Notify,
+  signal?: AbortSignal,
 ): Promise<void> {
   const message = err instanceof Error ? err.message : String(err);
   const target = (url ?? '').trim();
-  const copied = /^https:\/\//i.test(target) ? await copyTextToClipboard(target) : false;
+  const copied = /^https:\/\//i.test(target) ? await copyTextToClipboard(target, signal) : false;
+  if (signal?.aborted) return;
   if (copied) {
     notify(
       t('pending.pr.open_failed_copied', {
@@ -48,6 +50,10 @@ async function notifyPrefillOpenFailed(
 
 /** 预填流参数。 */
 interface SubmitPrefillFlowArgs {
+  signal?: AbortSignal;
+  /** 离开页面后不再自动复制失败链接，但仍接收已经发出的打开请求的结果。 */
+  fallbackSignal?: AbortSignal;
+  onOpening?: () => void;
   /** 预填 URL 提供方（getCustomAppPrUrl）；缺席即预览模式硬拦。 */
   loadUrl: (() => Promise<string>) | undefined;
   /** 后端提交载荷提供方（超长时优先复制）；缺席退化为复制链接。 */
@@ -65,7 +71,12 @@ export async function runSubmitPrefillFlow(
   deps: { t: TFunction; notify: Notify },
   args: SubmitPrefillFlowArgs,
 ): Promise<void> {
-  const { t, notify } = deps;
+  const { t } = deps;
+  const { signal } = args;
+  if (signal?.aborted) return;
+  const notify: Notify = (message, type) => {
+    if (!signal?.aborted) deps.notify(message, type);
+  };
   // 先取 URL：后端门禁错直接透出 toast，中止不开页；无回调即预览模式不可提交。
   if (!args.loadUrl) {
     notify(
@@ -77,6 +88,7 @@ export async function runSubmitPrefillFlow(
   let url = '';
   try {
     url = await args.loadUrl();
+    if (signal?.aborted) return;
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error');
     return;
@@ -85,13 +97,14 @@ export async function runSubmitPrefillFlow(
   // 空值/非 https 仍 fail-closed（不尝试打开，直接失败感知）。
   const trimmedUrl = (url ?? '').trim();
   if (!trimmedUrl || !/^https:\/\//i.test(trimmedUrl)) {
-    await notifyPrefillOpenFailed(trimmedUrl || args.failLabel, new Error('invalid prefill url'), t, notify);
+    await notifyPrefillOpenFailed(trimmedUrl || args.failLabel, new Error('invalid prefill url'), t, notify, signal);
     return;
   }
   url = trimmedUrl;
   // 按编码后链接全长判断是否超过阈值
   if (url.length > PREFILL_URL_LENGTH_LIMIT) {
-    const payloadCopied = args.loadPayload ? await copyBackendPayload(args.loadPayload) : false;
+    const payloadCopied = args.loadPayload ? await copyBackendPayload(args.loadPayload, signal) : false;
+    if (signal?.aborted) return;
     if (payloadCopied) {
       notify(
         t('pending.pr.payload_copied', {
@@ -107,7 +120,7 @@ export async function runSubmitPrefillFlow(
         }),
         'warning',
       );
-      if (await copyTextToClipboard(url)) {
+      if (await copyTextToClipboard(url, signal)) {
         notify(
           t('pending.pr.url_copied_open_hint'),
           'info',
@@ -116,10 +129,14 @@ export async function runSubmitPrefillFlow(
     }
   }
   try {
+    if (signal?.aborted) return;
+    args.onOpening?.();
+    if (signal?.aborted) return;
     await tauriApi.openUrl(url);
   } catch (e) {
-    await notifyPrefillOpenFailed(url, e, t, notify);
+    if (signal?.aborted || args.fallbackSignal?.aborted) return;
+    await notifyPrefillOpenFailed(url, e, t, notify, args.fallbackSignal ?? signal);
     return;
   }
-  args.onOpened?.();
+  if (!signal?.aborted) args.onOpened?.();
 }

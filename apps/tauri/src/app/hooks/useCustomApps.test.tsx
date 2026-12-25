@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   listCustomApps: vi.fn(async (): Promise<unknown[]> => []),
   saveCustomApp: vi.fn(async () => {}),
   draftFromRepo: vi.fn(),
-  deleteCustomApp: vi.fn(async () => {}),
+  deleteCustomApp: vi.fn(async () => true),
   markCustomSubmitted: vi.fn(async (): Promise<DraftEntryWire> => ({
     id: 'acme/atlas', status: 'submitted', created_at: 0, updated_at: 0, archived: false,
     item: { id: 'acme/atlas', owner: 'acme', repo: 'atlas', platforms: ['windows'] } as DraftEntryWire['item'],
@@ -67,12 +67,8 @@ beforeEach(() => {
   mocks.collectLocalApp.mockResolvedValue(collected);
   mocks.withdrawSubmitted.mockResolvedValue(collected);
   mocks.revertCollectedApp.mockResolvedValue({ ...collected, status: 'draft' });
-  for (const fn of [
-    mocks.saveCustomApp,
-    mocks.deleteCustomApp,
-  ]) {
-    fn.mockResolvedValue(undefined);
-  }
+  mocks.saveCustomApp.mockResolvedValue(undefined);
+  mocks.deleteCustomApp.mockResolvedValue(true);
 });
 
 describe('useCustomApps：写入—重拉序列', () => {
@@ -81,10 +77,10 @@ describe('useCustomApps：写入—重拉序列', () => {
     await waitFor(() => expect(mocks.listCustomApps).toHaveBeenCalledTimes(1));
 
     await act(async () => {
-      await rendered.result.current.handleDeleteCustomApp('acme/atlas');
+      await rendered.result.current.handleDeleteCustomApp('acme/atlas', 'version');
     });
 
-    expect(mocks.deleteCustomApp).toHaveBeenCalledWith('acme/atlas');
+    expect(mocks.deleteCustomApp).toHaveBeenCalledWith('acme/atlas', 'version');
     expect(mocks.listCustomApps).toHaveBeenCalledTimes(2);
     expect(deps.showToast).not.toHaveBeenCalled();
   });
@@ -95,7 +91,7 @@ describe('useCustomApps：写入—重拉序列', () => {
     mocks.deleteCustomApp.mockRejectedValueOnce(new Error('disk full'));
 
     await act(async () => {
-      await expect(rendered.result.current.handleDeleteCustomApp('acme/atlas')).rejects.toThrow(
+      await expect(rendered.result.current.handleDeleteCustomApp('acme/atlas', 'version')).rejects.toThrow(
         'disk full',
       );
     });
@@ -126,7 +122,7 @@ type CustomAppsHook = ReturnType<typeof useCustomApps>;
 describe('useCustomApps：落盘后目录同步广播', () => {
   it.each<[string, (h: CustomAppsHook) => Promise<unknown>]>([
     ['handleRevertCollectedApp', (h) => h.handleRevertCollectedApp('acme/atlas')],
-    ['handleDeleteCustomApp', (h) => h.handleDeleteCustomApp('acme/atlas')],
+    ['handleDeleteCustomApp', (h) => h.handleDeleteCustomApp('acme/atlas', 'version')],
     ['handleCollectLocalApp', (h) => h.handleCollectLocalApp('acme/atlas')],
     ['handleWithdrawSubmitted', (h) => h.handleWithdrawSubmitted('acme/atlas')],
     [
@@ -186,7 +182,7 @@ describe('useCustomApps：落盘后目录同步广播', () => {
     window.addEventListener('yezi:catalog-synced', synced);
     try {
       await act(async () => {
-        await expect(rendered.result.current.handleDeleteCustomApp('acme/atlas')).rejects.toThrow(
+        await expect(rendered.result.current.handleDeleteCustomApp('acme/atlas', 'version')).rejects.toThrow(
           'nope',
         );
       });
@@ -249,7 +245,7 @@ describe('useCustomApps：移入抑制集 customIds', () => {
     // 删除该草稿：reloadCustomApps 返回空列表并清理 movedInIds，customIds 不再永久残留
     mocks.listCustomApps.mockResolvedValue([]);
     await act(async () => {
-      await rendered.result.current.handleDeleteCustomApp('moved/one');
+      await rendered.result.current.handleDeleteCustomApp('moved/one', 'version');
     });
     expect(rendered.result.current.customIds.has('moved/one')).toBe(false);
   });

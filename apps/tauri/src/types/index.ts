@@ -210,6 +210,7 @@ export interface DownloadTaskItem {
   requestedAsset?: string;
   /** 批量更新确认的版本，重试时仍需核对。 */
   expectedVersion?: string;
+  expectedInstallDir?: string;
   isVerifying?: boolean;
   fileVerdict?: 'verified' | 'completed_unverified';
   awaitingTransferFallback?: boolean;
@@ -551,6 +552,13 @@ export interface AppMatchResult {
   resolved_executable_path?: string;
   match_reasons?: (MatchReason | (string & {}))[];
   alternative_sources?: MatchedSourceCandidate[];
+}
+
+export interface UnavailableLink {
+  app_id: string;
+  app_name: string;
+  install_path: string;
+  installation_id: string;
 }
 
 export interface ImportAppRequest {

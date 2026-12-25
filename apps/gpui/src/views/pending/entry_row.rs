@@ -137,7 +137,7 @@ impl PendingView {
             .flex_shrink_0()
             .gap(px(6.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if let Some((action, confirm_label)) = self.confirming_action(id, cx) {
+        if let Some((action, confirm_label)) = self.confirming_action(entry, cx) {
             let confirm_id = id.clone();
             let confirm = ActionButton::new(
                 SharedString::from(format!("pending-confirm-{id}")),
@@ -146,8 +146,8 @@ impl PendingView {
             .disabled(busy)
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.cancel_confirm(cx);
                 this.run_action(action, &confirm_id, cx);
+                this.cancel_confirm(cx);
             }));
             return actions
                 .child(if action == RowAction::Delete {
@@ -174,8 +174,9 @@ impl PendingView {
             .iter()
             .map(|&action| {
                 let (view, id) = (view.clone(), id.clone());
+                let token = entry.version_token.clone();
                 let item = FlyoutMenuItem::action(t(locale, action.label()), move |_, _, cx| {
-                    let _ = view.update(cx, |this, cx| this.choose_action(action, &id, cx));
+                    let _ = view.update(cx, |this, cx| this.choose_action(action, &id, &token, cx));
                 })
                 .icon(action.icon());
                 if action == RowAction::Delete {

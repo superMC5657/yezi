@@ -27,13 +27,7 @@ impl SharedScanRoots {
 }
 
 fn shared_key(dir: &Path) -> PathBuf {
-    #[cfg(windows)]
-    if let Some(path) = dir.to_str() {
-        return yezi_model::path_utils::strip_verbatim_drive_str(path)
-            .to_lowercase()
-            .into();
-    }
-    dir.to_owned()
+    yezi_model::path_utils::shared_dir_key(dir, cfg!(windows))
 }
 
 /// 记录路径自身的父目录写法，避免 Windows 扩展盘符前缀在后续规划时失配。
@@ -45,7 +39,7 @@ pub(super) fn shared_parent<'a>(entry: &'a Path, dir: &Path) -> Option<&'a Path>
 fn stored_custom_scan_dirs(state: &AppState) -> crate::AppResult<Vec<String>> {
     let db = state.db()?;
     Ok(scan_dirs::parse_stored(
-        db.get_setting("custom_scan_dirs").ok().flatten().as_deref(),
+        db.get_setting("custom_scan_dirs")?.as_deref(),
     ))
 }
 
@@ -57,40 +51,31 @@ pub(crate) fn list_custom_scan_dirs_inner(
     )?))
 }
 
-pub(crate) fn save_custom_scan_dirs_inner(
+/// 只应用界面本次增删的路径。读取最新列表与合并写入处在同一事务内，
+/// 以免覆盖备份恢复、另一扇窗口或另一进程刚刚写入的目录。
+pub fn save_custom_scan_dirs(
     state: &AppState,
-    dirs: Vec<String>,
+    dirs: &[String],
+    previous: &[String],
 ) -> crate::AppResult<Vec<CustomScanDirEntry>> {
-    let normalized = scan_dirs::validate_and_normalize(&dirs).map_err(crate::AppError::new)?;
-    let json =
-        serde_json::to_string(&normalized).map_err(|e| crate::AppError::new(e.to_string()))?;
-    {
+    let normalized = {
         let db = state.db()?;
-        db.set_setting("custom_scan_dirs", &json)?;
-    }
+        db.with_immediate_app_transaction(|| {
+            let raw = db.get_setting("custom_scan_dirs")?;
+            let mut current: Vec<String> = serde_json::from_str(raw.as_deref().unwrap_or("[]"))?;
+            current.retain(|path| !previous.contains(path) || dirs.contains(path));
+            current.extend(dirs.iter().filter(|path| !previous.contains(path)).cloned());
+            let normalized =
+                scan_dirs::validate_and_normalize(&current).map_err(crate::AppError::new)?;
+            db.set_setting("custom_scan_dirs", &serde_json::to_string(&normalized)?)?;
+            Ok(normalized)
+        })?
+    };
     Ok(scan_dirs::entries_with_existence(&normalized))
 }
 
 pub fn list_custom_scan_dirs(state: &AppState) -> crate::AppResult<Vec<CustomScanDirEntry>> {
     list_custom_scan_dirs_inner(state)
-}
-
-pub fn save_custom_scan_dirs(
-    state: &AppState,
-    dirs: Vec<String>,
-) -> crate::AppResult<Vec<CustomScanDirEntry>> {
-    save_custom_scan_dirs_inner(state, dirs)
-}
-
-pub fn save_custom_scan_dirs_paths(
-    state: &AppState,
-    dirs: &[std::path::PathBuf],
-) -> crate::AppResult<Vec<CustomScanDirEntry>> {
-    let raw: Vec<String> = dirs
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    save_custom_scan_dirs_inner(state, raw)
 }
 
 /// 用户设置的便携根目录（未设置时为空）。
@@ -131,6 +116,71 @@ fn resolve_scan_inputs(state: &AppState) -> ScanInputs {
     }
 }
 
+/// 失效链接可单独取消管理，不进入安装列表或可勾选的扫描结果。
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct UnavailableLink {
+    pub app_id: String,
+    pub app_name: String,
+    pub install_path: String,
+    pub installation_id: String,
+}
+
+pub fn list_unavailable_links(state: &AppState) -> crate::AppResult<Vec<UnavailableLink>> {
+    let mut links = {
+        let db = state.db()?;
+        db.get_managed_records()?
+            .into_iter()
+            .filter(InstalledApp::is_self_managed)
+            .map(|app| {
+                let installation_id = db.installation(&app.app_id)?.installation_id;
+                Ok(UnavailableLink {
+                    app_id: app.app_id,
+                    app_name: app.app_name,
+                    install_path: app.install_path,
+                    installation_id,
+                })
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    links.retain(|link| !link_available(&link.install_path));
+    Ok(links)
+}
+
+fn link_available(path: &str) -> bool {
+    crate::scanner::linked::resolve(Path::new(crate::scanner::version::unquote_path(path)))
+        .is_some()
+}
+
+pub fn forget_unavailable_link(
+    state: &AppState,
+    app_id: &str,
+    installation_id: &str,
+) -> crate::AppResult<bool> {
+    let id = super::require_app_id(app_id)?;
+    let stale = "链接已恢复或管理记录已变化，请重新扫描";
+    let guard = state.install_locks.try_acquire(&id)?;
+    let app = state
+        .db()?
+        .get_managed_record(&id)?
+        .filter(InstalledApp::is_self_managed)
+        .ok_or(stale)?;
+    // 只移除这一安装实例的数据库记录。锁定链接目标会让循环链接和
+    // 不再可访问的目录永远无法取消管理。
+    if link_available(&app.install_path) {
+        return Err(stale.into());
+    }
+    let db = state.db()?;
+    db.with_immediate_app_transaction(|| {
+        if db.get_managed_record(&id)?.as_ref() != Some(&app)
+            || db.installation(&id)?.installation_id != installation_id
+        {
+            return Err(stale.into());
+        }
+        guard.invalidate()?;
+        Ok(crate::installer::managed::remove_managed(&db, &id)?)
+    })
+}
+
 pub async fn scan_and_match_local_apps(
     state: Arc<AppState>,
 ) -> crate::AppResult<Vec<crate::scanner::AppMatchResult>> {
@@ -139,14 +189,7 @@ pub async fn scan_and_match_local_apps(
         move || -> crate::AppResult<Vec<crate::scanner::AppMatchResult>> {
             let scan_start = std::time::Instant::now();
             let catalog_items = state.catalog.get_trusted_catalog_items();
-            let installed_ids: Vec<String> = {
-                let db = state.db()?;
-                db.get_installed_apps()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|a| a.app_id)
-                    .collect()
-            };
+            let installed_ids = state.db()?.reserved_import_ids()?;
             let dirs = resolve_scan_inputs(&state);
 
             let outcome = crate::scanner::AppScanner::scan_unmanaged(
@@ -157,7 +200,6 @@ pub async fn scan_and_match_local_apps(
                 &dirs.custom,
             );
 
-            #[allow(unused_mut)]
             let mut unmanaged = outcome.unmanaged;
             #[cfg(target_os = "linux")]
             for id in {
@@ -165,11 +207,22 @@ pub async fn scan_and_match_local_apps(
                 db.deb_entry_ids()?
             } {
                 unmanaged.retain(|row| row.catalog_id != id);
+                if state
+                    .db()?
+                    .get_managed_record(&id)?
+                    .is_some_and(|row| row.is_self_managed())
+                {
+                    continue;
+                }
                 // One removed/unreadable package must not hide unrelated scan results.
                 if let Ok(Some(row)) = crate::installer::deb_scanner_choices(state.as_ref(), &id) {
                     unmanaged.push(row);
                 }
             }
+            // 尚未完成核对的官方安装可能没有安装记录。此时导入同 ID
+            // 的另一来源会推进代次，导致原回执再也无法核对。
+            let pending = crate::installer::pending_inventory_ids(&*state.db()?)?;
+            unmanaged.retain(|row| !pending.contains(&row.catalog_id));
             // 汇总一行 info：只记数量，不记路径/名称原文。
             let mut ev =
                 crate::z_log::WideEvent::new("scanner", "scan done").with_started(scan_start);
@@ -414,8 +467,6 @@ fn commit_imported_with_evidence(
     evidence: &std::collections::BTreeMap<String, String>,
     after: impl Fn(&crate::db::Database, &InstalledApp) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<usize> {
-    #[cfg(not(target_os = "linux"))]
-    let _ = evidence;
     if records.is_empty() {
         return Ok(0);
     }
@@ -427,7 +478,13 @@ fn commit_imported_with_evidence(
             return Err(rusqlite::Error::QueryReturnedNoRows);
         }
         for app in records {
-            if expected.get(&app.app_id) != Some(&db.installation_revision(&app.app_id)?) {
+            let revision = db.installation_revision(&app.app_id)?;
+            if expected.get(&app.app_id) != Some(&revision)
+                || crate::installer::ensure_no_pending_external(db, &app.app_id, revision).is_err()
+                || db
+                    .get_managed_record(&app.app_id)?
+                    .is_some_and(|row| row.is_self_managed())
+            {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
             }
         }
@@ -439,6 +496,7 @@ fn commit_imported_with_evidence(
             ));
             if installed.install_method == "system_import"
                 && installed.install_scope == Some(InstallScope::ExternalInplace)
+                && !evidence.contains_key(&installed.app_id)
             {
                 if let Some(parent) = shared_parent(entry, shared_dir) {
                     // 写来源会推进安装代次，包凭据只能绑定到最终代次。
@@ -548,10 +606,19 @@ pub(crate) async fn import_matched_apps_impl(
         }
         let expected = {
             let db = state.db()?;
-            sources
-                .keys()
-                .map(|id| Ok((id.clone(), db.installation_revision(id)?)))
-                .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?
+            let mut expected = std::collections::BTreeMap::new();
+            for id in sources.keys() {
+                let revision = db.installation_revision(id)?;
+                crate::installer::ensure_no_pending_external(&db, id, revision)?;
+                if db
+                    .get_managed_record(id)?
+                    .is_some_and(|row| row.is_self_managed())
+                {
+                    return Err("已有自行更新的管理记录，请先取消管理后再重新扫描".into());
+                }
+                expected.insert(id.clone(), revision);
+            }
+            expected
         };
         let acquire = || -> Result<_, String> {
             let guard = state
@@ -937,13 +1004,14 @@ mod import_matched_apps_tests {
         let missing = temp.path().join("MissingTools");
         std::fs::create_dir_all(&present).unwrap();
 
-        let saved = super::save_custom_scan_dirs_inner(
+        let saved = super::save_custom_scan_dirs(
             &state,
-            vec![
+            &[
                 present.to_string_lossy().to_string(),
                 missing.to_string_lossy().to_string(),
                 present.to_string_lossy().to_string(),
             ],
+            &[],
         )
         .unwrap();
         assert_eq!(saved.len(), 2);
@@ -952,6 +1020,22 @@ mod import_matched_apps_tests {
 
         let listed = super::list_custom_scan_dirs_inner(&state).unwrap();
         assert_eq!(listed, saved);
+
+        let [a, b, c] = ["PresentTools", "MissingTools", "NewTools"]
+            .map(|name| temp.path().join(name).display().to_string());
+        let edit = |dirs: &[String], previous: &[String]| {
+            super::save_custom_scan_dirs(&state, dirs, previous)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.path)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            edit(&[a.clone(), c.clone()], std::slice::from_ref(&a)),
+            [a.clone(), b.clone(), c.clone()]
+        );
+        assert_eq!(edit(&[], std::slice::from_ref(&a)), [b.clone(), c.clone()]);
+        assert_eq!(edit(&[a.clone(), c.clone()], &[a, b]), [c]);
     }
 
     #[test]

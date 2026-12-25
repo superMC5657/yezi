@@ -141,6 +141,7 @@ pub struct PendingDraftDialog {
     focus: FocusHandle,
     /// 正在编辑的草稿 ID，新建时为空。
     source_id: Option<String>,
+    version_token: String,
     item: CatalogItem,
     /// 最近一次载入或保存的内容，用来判断表单有没有改动。
     saved: CatalogItem,
@@ -183,15 +184,19 @@ impl PendingDraftDialog {
         let stored = |id: &str| {
             let entries = &app_store.read(cx).library.custom_app_entries;
             let entry = entries.as_deref()?.iter().find(|entry| entry.id == id)?;
-            Some(entry.item.clone())
+            Some(entry)
         };
+        let mut version_token = String::new();
         let (source_id, item, intro) = match target {
             DraftEditorTarget::Edit { id, intro } => match stored(&id) {
-                Some(item) => (Some(id), item, intro),
-                None => (None, make_blank_draft_item(), DraftEditorIntro::None),
+                Some(entry) if !entry.archived && entry.status == "draft" => {
+                    version_token = entry.version_token.clone();
+                    (Some(id), entry.item.clone(), intro)
+                }
+                _ => (None, make_blank_draft_item(), DraftEditorIntro::None),
             },
             DraftEditorTarget::Duplicate { id } => {
-                let copy = stored(&id).map(|item| duplicate_archived_as_draft(&item));
+                let copy = stored(&id).map(|entry| duplicate_archived_as_draft(&entry.item));
                 let item = copy.unwrap_or_else(make_blank_draft_item);
                 (None, item, DraftEditorIntro::None)
             }
@@ -281,6 +286,7 @@ impl PendingDraftDialog {
             spec,
             focus: cx.focus_handle(),
             source_id,
+            version_token,
             saved: item.clone(),
             saved_identifiers_text: identifiers_text.clone(),
             identifiers_text,
@@ -479,7 +485,7 @@ impl PendingDraftDialog {
             return;
         }
         let intent = if self.source_id.as_ref() == Some(&item.id) {
-            DraftWrite::Edit
+            DraftWrite::Edit(self.version_token.clone())
         } else {
             DraftWrite::Create
         };
@@ -502,7 +508,7 @@ impl PendingDraftDialog {
     fn delete_draft(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.source_id.clone().filter(|_| !self.writing) {
             self.clear_feedback(cx);
-            self.change_entry(&id, EntryChange::Delete, cx);
+            self.change_entry(&id, EntryChange::Delete(self.version_token.clone()), cx);
         }
     }
 
@@ -531,6 +537,7 @@ impl PendingDraftDialog {
         if let Some(entry) = &write.entry {
             // 已经保存，只是没能收录。写入期间表单只读，屏幕上的内容就是刚保存的内容。
             self.source_id = Some(entry.id.clone());
+            self.version_token = entry.version_token.clone();
             self.item.identifiers = entry.item.identifiers.clone();
             self.saved_identifiers_text = self.identifiers_text.clone();
             self.saved = self.item.clone();

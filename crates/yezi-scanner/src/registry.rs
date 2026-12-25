@@ -230,7 +230,7 @@ impl CoveredPaths {
     }
 
     /// 目标路径是否已被覆盖：位于某条目的安装目录内（含等于），或等于其 DisplayIcon 主程序。
-    /// 「位于目录内」逐个检查目标在每个 `\` 处截断的祖先前缀。
+    /// 「位于目录内」逐个检查目标在每个路径分隔符处截断的祖先前缀。
     pub fn covers(&self, target: &str) -> bool {
         let t = normalize_path(target);
         if t.is_empty() {
@@ -238,7 +238,7 @@ impl CoveredPaths {
         }
         self.icons.contains(&t)
             || self.locations.contains(&t)
-            || t.match_indices('\\')
+            || t.match_indices(if t.starts_with('/') { '/' } else { '\\' })
                 .any(|(i, _)| self.locations.contains(&t[..i]))
     }
 }

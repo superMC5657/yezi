@@ -1,5 +1,6 @@
 import type { AppSummary } from '../types';
 import { createUiPreference, readLegacyPreference } from './uiPreferences';
+import { isTauri } from './api/client';
 
 const RECENT_VIEWS_MASK_KEY = 'yezi_recent_views_mask';
 
@@ -55,7 +56,24 @@ const recentViewsPreference = createUiPreference(
   },
 );
 
-export const hydrateRecentViewsMask = recentViewsPreference.hydrate;
+const pendingReopens = new Map<string, number>();
+
+function maskReady(): boolean {
+  return !isTauri || recentViewsPreference.hasSnapshot();
+}
+
+export async function hydrateRecentViewsMask(): Promise<void> {
+  // 本次会话已主动清空时，不能再用较旧的持久记录覆盖新遮罩。
+  if (!maskReady()) await recentViewsPreference.hydrate();
+  if (!maskReady() || !pendingReopens.size) return;
+  const mask = loadRecentViewsMask();
+  if (mask.clearedAtSec > 0) {
+    saveRecentViewsMask({
+      ...mask, reopenedAt: { ...mask.reopenedAt, ...Object.fromEntries(pendingReopens) },
+    });
+  }
+  pendingReopens.clear();
+}
 
 export function loadRecentViewsMask(): RecentViewsMaskState {
   return parseRecentViewsMask(recentViewsPreference.read());
@@ -67,6 +85,7 @@ function saveRecentViewsMask(state: RecentViewsMaskState): void {
 
 /** 清空最近浏览展示：仅记录前端遮罩水位，保留后端 `view_history` 供画像使用。 */
 export function maskRecentViews(items: readonly AppSummary[] = [], nowSec = Math.floor(Date.now() / 1000)): void {
+  pendingReopens.clear();
   let maxViewedAt = 0;
   for (const item of items) {
     if (typeof item.viewed_at === 'number' && Number.isFinite(item.viewed_at) && item.viewed_at > maxViewedAt) {
@@ -83,6 +102,10 @@ export function maskRecentViews(items: readonly AppSummary[] = [], nowSec = Math
 export function unmaskRecentViewApp(appId: string, nowMs = Date.now()): void {
   const cleanId = normalizeAppId(appId);
   if (!cleanId) return;
+  if (!maskReady()) {
+    pendingReopens.set(cleanId, nowMs);
+    return;
+  }
   const current = loadRecentViewsMask();
   if (current.clearedAtSec <= 0) return;
   saveRecentViewsMask({
@@ -93,6 +116,8 @@ export function unmaskRecentViewApp(appId: string, nowMs = Date.now()): void {
 
 /** 过滤被前端清空遮罩的条目；遮罩期内重开的条目按重开时间置顶（绕过 30s DB 防抖）。 */
 export function filterMaskedRecentViews<T extends AppSummary>(items: readonly T[]): T[] {
+  // 桌面偏好尚未读到或读取失败时，旧的本地缓存不能证明历史从未被清空。
+  if (!maskReady()) return [];
   const mask = loadRecentViewsMask();
   if (mask.clearedAtSec <= 0) return [...items];
 

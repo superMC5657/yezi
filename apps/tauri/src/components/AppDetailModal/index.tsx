@@ -47,7 +47,7 @@ interface AppDetailModalProps {
   onClose: () => void;
   onObservedPackageUpdate?: (id: string, asset: string, choice: string) => Promise<unknown>;
   onUpdateAsset?: (id: string, assetName: string) => Promise<unknown>;
-  onInstall: (id: string, assetName?: string, customInstallDir?: string, placement?: InstallPlacement) => Promise<any>;
+  onInstall: (id: string, assetName?: string, customInstallDir?: string, placement?: InstallPlacement, expectedInstallDir?: string) => Promise<any>;
   onLaunch: (id: string) => void;
   onPreviewUninstall?: (id: string) => Promise<void> | void;
   onToggleFavorite?: (id: string) => void;
@@ -425,7 +425,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       : undefined;
 
   const portable = isPortableAssetKind(primaryAsset?.kind || '');
-  const handleLaunchOrInstall = async (dir?: string, placement?: InstallPlacement) => {
+  const handleLaunchOrInstall = async (dir?: string, placement?: InstallPlacement, expectedInstallDir?: string) => {
     // 已纳管走启动；未纳管走安装通道。
     if (isInstalled && isManaged) {
       onLaunch(app.id);
@@ -442,7 +442,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     setInstallError(null);
     try {
       setIsInstalling(true);
-      if (placement) await onInstall(rawAppId, assetName, dir, placement);
+      if (expectedInstallDir !== undefined) await onInstall(rawAppId, assetName, dir, placement, expectedInstallDir);
       else await onInstall(rawAppId, assetName, dir);
     } catch (e) {
       if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
@@ -560,9 +560,9 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       {portable && locationAsset && locationAsset.revision === choiceRevision && primaryAsset && locationAsset.name === primaryAsset.name && !isInstalled && canInstallPrimary && (
         <InstallLocation key={locationAsset.revision} appId={app.id} asset={primaryAsset}
           close={() => setLocationAsset(undefined)}
-          install={(dir, placement) => {
+          install={(dir, placement, expectedInstallDir) => {
             setLocationAsset(undefined);
-            void handleLaunchOrInstall(dir, placement);
+            void handleLaunchOrInstall(dir, placement, expectedInstallDir);
           }} />
       )}
     </ModalShell>

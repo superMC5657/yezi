@@ -109,7 +109,7 @@ impl AppStore {
         self.install_with_destination(
             app_id,
             asset_name,
-            InstallPlacement::Portable,
+            (InstallPlacement::Portable, None),
             directory,
             is_update,
             cx,
@@ -120,7 +120,7 @@ impl AppStore {
         &mut self,
         app_id: &str,
         asset_name: Option<String>,
-        placement: InstallPlacement,
+        (placement, expected_install_dir): (InstallPlacement, Option<String>),
         directory: Option<PathBuf>,
         is_update: bool,
         cx: &mut Context<Self>,
@@ -130,6 +130,7 @@ impl AppStore {
                 app_id: app_id.into(),
                 asset_name,
                 placement,
+                expected_install_dir,
                 mode: install_mode_for_update_flag(is_update),
                 ..Default::default()
             },
@@ -608,10 +609,11 @@ impl AppStore {
             request.placement,
             meta,
         );
-        self.downloads.remember_update_request(
+        self.downloads.remember_install_request(
             &request.app_id,
             attempt_id,
             request.expected_version.as_deref(),
+            request.expected_install_dir.as_deref(),
             request
                 .binding_token
                 .as_deref()
@@ -727,6 +729,15 @@ impl AppStore {
                 self.installs.waiting_gates.push_back(gate);
                 self.show_next_gate(cx);
                 return;
+            }
+            Err(InstallFailure {
+                error: yezi_core::AppError::AlreadyCurrent,
+                ..
+            }) => {
+                self.downloads.remove_task(id);
+                self.library.remove_updates_for(id);
+                self.refresh_installed_apps(cx);
+                Outcome::Skipped
             }
             Err(InstallFailure {
                 error:

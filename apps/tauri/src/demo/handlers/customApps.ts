@@ -25,7 +25,9 @@ function isCollectedStatus(status: string): boolean {
 }
 
 function load(): DraftEntryWire[] {
-  return demoStore().customApps;
+  const rows = demoStore().customApps;
+  for (const row of rows) row.version_token ??= crypto.randomUUID();
+  return rows;
 }
 
 function persist(): void {
@@ -44,6 +46,7 @@ function snapshot(e: DraftEntryWire): DraftEntryWire {
 }
 
 function setStatus(e: DraftEntryWire, status: DraftStatus, prUrl: string | null): DraftEntryWire {
+  e.version_token = crypto.randomUUID();
   e.status = status;
   e.pr_url = prUrl;
   e.updated_at = nowSecs();
@@ -152,14 +155,19 @@ export function handleSaveCustomApp(a: InvokeArgs): DraftEntryWire {
   const item = a['item'] as DraftItemWire | undefined;
   if (!item || typeof item.id !== 'string' || !item.id) throw new Error('demo: invalid custom app payload');
   const intent = a['intent'];
-  if (intent !== undefined && intent !== null && intent !== 'create' && intent !== 'edit') {
+  if (intent == null || intent === 'create') return persistCustomApp(item, intent ?? undefined);
+  if (typeof intent !== 'object' || !('edit' in intent) || typeof intent.edit !== 'string') {
     throw new Error('demo: invalid draft write intent');
   }
-  return persistCustomApp(item, intent ?? undefined);
+  return persistCustomApp(item, 'edit', intent.edit);
 }
 
 /** 模拟持久层的编辑/创建规则；旧调用不传入意图，仍保留 upsert。 */
-function persistCustomApp(item: DraftItemWire, intent?: 'create' | 'edit' | 'move-in'): DraftEntryWire {
+function persistCustomApp(
+  item: DraftItemWire,
+  intent?: 'create' | 'edit' | 'move-in',
+  versionToken?: string,
+): DraftEntryWire {
   const key = item.id.toLowerCase();
   const list = load();
   const existing = list.find((e) => e.id.toLowerCase() === key);
@@ -168,6 +176,7 @@ function persistCustomApp(item: DraftItemWire, intent?: 'create' | 'edit' | 'mov
   if (intent === 'edit') {
     if (!existing) throw new Error(`草稿不存在: ${key}`);
     if (existing.archived || existing.status !== 'draft') throw new Error(`条目已不在草稿中，无法保存: ${key}`);
+    if (!versionToken || versionToken !== existing.version_token) throw new Error('条目已变更，请刷新后重试');
     const { install_dirs, search_subdirs, publishers, stars, forks } = existing.item;
     payload = { ...payload, install_dirs, search_subdirs, publishers, stars, forks };
   } else if (intent) {
@@ -178,6 +187,7 @@ function persistCustomApp(item: DraftItemWire, intent?: 'create' | 'edit' | 'mov
     }
   }
   if (existing) {
+    existing.version_token = crypto.randomUUID();
     existing.item = payload;
     existing.updated_at = t;
     persist();
@@ -186,6 +196,7 @@ function persistCustomApp(item: DraftItemWire, intent?: 'create' | 'edit' | 'mov
   const created: DraftEntryWire = {
     id: key,
     item: payload,
+    version_token: crypto.randomUUID(),
     status: 'draft',
     pr_url: null,
     created_at: t,
@@ -198,11 +209,11 @@ function persistCustomApp(item: DraftItemWire, intent?: 'create' | 'edit' | 'mov
 }
 
 export function handleDeleteCustomApp(a: InvokeArgs): boolean {
-  warnUnknownArgs(['id'], a, 'handleDeleteCustomApp');
+  warnUnknownArgs(['id', 'versionToken'], a, 'handleDeleteCustomApp');
   const key = argStr(a, 'id').toLowerCase();
   const list = load();
   const idx = list.findIndex((e) => e.id.toLowerCase() === key);
-  if (idx < 0) return false;
+  if (idx < 0 || list[idx].archived || list[idx].version_token !== argStr(a, 'versionToken')) return false;
   list.splice(idx, 1);
   persist();
   return true;

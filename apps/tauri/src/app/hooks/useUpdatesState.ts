@@ -10,7 +10,7 @@ import type {
   ViewType,
 } from '../../types';
 import { tauriApi } from '../../services/api';
-import { installErrorMessage, installPendingKind } from '../../services/api/installer';
+import { installErrorMessage, installPendingKind, isAlreadyCurrent } from '../../services/api/installer';
 import { normalizeId, normalizeIdLowerSet } from '../../services/normalizeId';
 import type { CatalogListsStore } from './useCatalogLists';
 import type { BatchInstallOutcome } from './useInstallState';
@@ -340,7 +340,10 @@ export function useUpdatesState({
             successCount++;
           }
         } catch (err) {
-          if (installPendingKind(err)) pending++; else failCount++;
+          if (isAlreadyCurrent(err)) {
+            skipped++;
+            updatedIds.add(normalizeId(u.app_id));
+          } else if (installPendingKind(err)) pending++; else failCount++;
         }
       }
 

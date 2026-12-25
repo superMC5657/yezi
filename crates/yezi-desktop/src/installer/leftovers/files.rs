@@ -582,7 +582,7 @@ pub(super) fn private_dir(base: &Path, create: bool) -> io::Result<Vec<File>> {
 mod tests {
     use super::*;
 
-    fn deny_write_attributes(path: &Path) {
+    fn deny_fixture_access(path: &Path, acl: &std::ffi::CStr) {
         use windows_sys::Win32::{
             Foundation::LocalFree,
             Security::{
@@ -592,9 +592,11 @@ mod tests {
                 SetKernelObjectSecurity, DACL_SECURITY_INFORMATION,
             },
         };
-        let file = File::options().access_mode(WRITE_DAC).open(path).unwrap();
-        // Deny FILE_WRITE_ATTRIBUTES (0x100) even to the owner of this fixture.
-        let acl = c"D:P(D;;0x100;;;WD)(A;;FA;;;OW)(A;;FA;;;BA)(A;;FA;;;SY)";
+        let file = File::options()
+            .access_mode(WRITE_DAC)
+            .custom_flags(FLAGS)
+            .open(path)
+            .unwrap();
         let mut descriptor = std::ptr::null_mut();
         // SAFETY: the descriptor is allocated by Windows, applied only to
         // the open fixture, and released after SetKernelObjectSecurity returns.
@@ -619,12 +621,60 @@ mod tests {
     }
 
     #[test]
+    fn lifecycle_guard_windows_preview_checks_creation_rights_without_writing() {
+        use crate::installer::single_file::check_install_dir;
+        let tmp = yezi_net::test_support::private_tempdir();
+        let dir = tmp.path().join("denied");
+        fs::create_dir(&dir).unwrap();
+        // FILE_ADD_FILE and FILE_ADD_SUBDIRECTORY are denied on this directory only.
+        deny_fixture_access(
+            &dir,
+            c"D:P(D;;0x6;;;WD)(A;;FA;;;OW)(A;;FA;;;BA)(A;;FA;;;SY)",
+        );
+        assert_eq!(
+            File::create_new(dir.join("probe")).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(check_install_dir(&dir).is_err());
+        assert!(check_install_dir(&dir.join("future")).is_err());
+        assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn lifecycle_guard_windows_portable_parent_only_needs_subdirectory_access() {
+        use crate::installer::{paths::preview_install_dir, InstallPlacement};
+        let tmp = yezi_net::test_support::private_tempdir();
+        let dir = tmp.path().join("apps");
+        fs::create_dir(&dir).unwrap();
+        deny_fixture_access(
+            &dir,
+            c"D:P(D;;0x2;;;WD)(A;;FA;;;OW)(A;;FA;;;BA)(A;;FA;;;SY)",
+        );
+        let asset = yezi_model::models::InstallLocationAsset {
+            name: "tool.zip".into(),
+            kind: "portable_zip".into(),
+            os: "windows".into(),
+        };
+        let preview =
+            |placement| preview_install_dir("owner/tool", placement, dir.to_str(), None, &asset);
+        assert!(preview(InstallPlacement::Shared).is_err());
+        assert_eq!(
+            preview(InstallPlacement::Portable).unwrap(),
+            Some(dir.join("owner-tool"))
+        );
+        assert!(fs::read_dir(dir).unwrap().next().is_none());
+    }
+
+    #[test]
     fn quarantine_and_restore_do_not_require_write_attributes_for_unchanged_times() {
         let dir = yezi_net::test_support::private_tempdir();
         let live = dir.path().join("tool.exe");
         let backup = dir.path().join("backup");
         fs::write(&live, b"program").unwrap();
-        deny_write_attributes(&live);
+        deny_fixture_access(
+            &live,
+            c"D:P(D;;0x100;;;WD)(A;;FA;;;OW)(A;;FA;;;BA)(A;;FA;;;SY)",
+        );
         // Test the fixture's ACL without the backup semantics used for directory handles.
         // Privileged Windows runners can otherwise override the denial.
         assert_eq!(

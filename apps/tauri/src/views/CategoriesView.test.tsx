@@ -287,6 +287,14 @@ describe('CategoriesView: paginated detail via get_category_apps', () => {
     expect(mockGetCategoryApps).toHaveBeenCalledWith('dev', 1, 20, ['a-dev-ios', 'a-media-ios']);
   });
 
+  it('第三方分类按当前分类显示标题、计数并允许返回大厅', async () => {
+    const { container } = renderCategories([makeApp('ai-demo', 'ai', ['windows']), DEV_WIN], { initialCategory: 'ai' });
+    expect(screen.getByText('ai')).toBeTruthy();
+    expect(container.querySelector('.count-badge')?.textContent).toBe('1');
+    fireEvent.click(screen.getByText('返回分类'));
+    expect(screen.queryByText('返回分类')).toBeNull();
+  });
+
   it('进入子页上报该分类全平台分布，返回大厅上报 null', async () => {
     const onDisplayPlatformCounts = vi.fn();
     const { container } = renderCategories([DEV_IOS], {

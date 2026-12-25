@@ -66,5 +66,5 @@ export function createUiPreference(
   }
 
   const read = (): string | null => current !== undefined ? current : readLegacy();
-  return { hydrate, write, read, isReady: () => ready };
+  return { hydrate, write, read, isReady: () => ready, hasSnapshot: () => current !== undefined };
 }

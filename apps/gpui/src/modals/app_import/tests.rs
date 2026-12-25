@@ -347,6 +347,49 @@ fn macos_import_sends_the_scanner_verified_bundle_main_entry(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn missing_links_have_a_separate_confirmation_without_any_import_candidates(
+    cx: &mut TestAppContext,
+) {
+    let store = cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::modals::init_keybindings(cx);
+        Locale::init(cx, Locale::ZhCn);
+        crate::theme::init(cx);
+        AppStore::init(cx)
+    });
+    let modal = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut m = AppImportModal::new(store, cx);
+            m.unavailable.push(yezi_core::services::UnavailableLink {
+                app_id: "acme/tool".into(),
+                app_name: "Tool".into(),
+                install_path: "Z:/fixture/bin/tool.exe".into(),
+                installation_id: "instance-1".into(),
+            });
+            m
+        })
+    });
+    let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+        Root::new(modal.clone(), window, cx)
+    });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let forget = vcx
+        .debug_bounds("forget-unavailable-0")
+        .expect("missing link must remain manageable");
+    vcx.simulate_click(forget.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    modal.update(&mut vcx, |m, _| {
+        assert_eq!(m.confirming_link.as_deref(), Some("instance-1"));
+        assert!(m.selected_ids.is_empty() && !m.is_importing);
+    });
+}
+
+#[gpui::test]
 fn import_grows_with_its_matches_and_then_scrolls_the_list(cx: &mut TestAppContext) {
     let store = cx.update(|cx| {
         gpui_component::init(cx);

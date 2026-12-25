@@ -11,6 +11,7 @@ import {
   handleGetLicenseAllowlist,
   handleListCustomApps,
   handleSaveCustomApp,
+  handleDeleteCustomApp,
   handleMoveInToDraft,
   handleMarkCustomSubmitted,
   handleRevertCollectedApp,
@@ -106,21 +107,33 @@ describe('custom apps mock', () => {
       ...byStatus('draft').item, id: 'acme/copied', owner: 'acme', repo: 'copied',
       install_dirs: ['Original'], search_subdirs: ['bin'], publishers: ['Acme'], stars: 42, forks: 7,
     };
-    expect(() => handleSaveCustomApp({ item, intent: 'edit' })).toThrow('草稿不存在');
+    expect(() => handleSaveCustomApp({ item, intent: { edit: 'missing' } })).toThrow('草稿不存在');
     expect(handleListCustomApps({ includeArchived: true }).some((e) => e.id === item.id)).toBe(false);
     expect(handleSaveCustomApp({ item, intent: 'create' }).item).toMatchObject({
       install_dirs: [], search_subdirs: [], publishers: [], stars: 0, forks: 0,
     });
     expect(() => handleSaveCustomApp({ item, intent: 'create' })).toThrow('draft-id-conflict:');
-    expect(handleSaveCustomApp({ item }).item).toMatchObject({ install_dirs: ['Original'], stars: 42 });
-    expect(handleSaveCustomApp({ item: { ...item, install_dirs: [], stars: 3 }, intent: 'edit' }).item)
+    const restored = handleSaveCustomApp({ item });
+    expect(restored.item).toMatchObject({ install_dirs: ['Original'], stars: 42 });
+    expect(handleSaveCustomApp({ item: { ...item, install_dirs: [], stars: 3 }, intent: { edit: restored.version_token } }).item)
       .toMatchObject({ install_dirs: ['Original'], stars: 42 });
+  });
+
+  it('rejects stale edits and deletes when a draft is recreated under the same id', () => {
+    const draft = byStatus('draft');
+    const item = { ...draft.item, id: 'acme/recreated', owner: 'acme', repo: 'recreated' };
+    const old = handleSaveCustomApp({ item, intent: 'create' });
+    expect(handleDeleteCustomApp({ id: item.id, versionToken: old.version_token })).toBe(true);
+    const next = handleSaveCustomApp({ item, intent: 'create' });
+    expect(handleDeleteCustomApp({ id: item.id, versionToken: old.version_token })).toBe(false);
+    expect(() => handleSaveCustomApp({ item, intent: { edit: old.version_token } })).toThrow();
+    expect(handleDeleteCustomApp({ id: item.id, versionToken: next.version_token })).toBe(true);
   });
 
   it('rejects a stale editor and a new draft for an existing catalog entry', () => {
     const draft = byStatus('draft');
     handleCollectLocalApp({ id: draft.id });
-    expect(() => handleSaveCustomApp({ item: draft.item, intent: 'edit' })).toThrow('已不在草稿中');
+    expect(() => handleSaveCustomApp({ item: draft.item, intent: { edit: draft.version_token } })).toThrow('已不在草稿中');
     const item = { ...draft.item, id: summaries[0].id };
     expect(() => handleSaveCustomApp({ item, intent: 'create' })).toThrow('draft-id-conflict:');
   });
@@ -353,15 +366,17 @@ describe('settings & icon cycle demo parity', () => {
       '\\\\attacker\\share',
       '/etc/ssh',
     ]) {
-      expect(() => handleSaveCustomScanDirs({ dirs: [bad] }), bad).toThrow();
+      expect(() => handleSaveCustomScanDirs({ dirs: [bad], previousDirs: [] }), bad).toThrow();
     }
-    const saved = handleSaveCustomScanDirs({ dirs: ['D:\\PortableApps\\', 'D:\\MissingTools'] });
+    const saved = handleSaveCustomScanDirs({ dirs: ['D:\\PortableApps\\', 'D:\\MissingTools'], previousDirs: [] });
     expect(saved).toEqual([
       { path: 'D:\\PortableApps', exists: true },
       { path: 'D:\\MissingTools', exists: false },
     ]);
     hydrateDemoStore();
     expect(handleListCustomScanDirs()).toEqual(saved);
+    expect(() => handleSaveCustomScanDirs({ dirs: [] })).toThrow();
+    expect(handleSaveCustomScanDirs({ dirs: [], previousDirs: [saved[0].path] })).toEqual([saved[1]]);
 
     const added = handleImportMatchedApps({
       apps: [

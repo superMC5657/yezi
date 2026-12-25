@@ -57,6 +57,7 @@ export async function installApp(
   placement?: InstallPlacement,
   bindingToken?: string,
   expectedVersion?: string,
+  expectedInstallDir?: string,
 ): Promise<InstalledApp> {
   return withAttempt(appId, async (attemptId) => {
     try {
@@ -68,6 +69,7 @@ export async function installApp(
       ...(placement !== undefined ? { placement } : {}),
       ...(bindingToken ? { bindingToken } : {}),
       ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      ...(expectedInstallDir !== undefined ? { expectedInstallDir } : {}),
       allowUnverified: allowUnverified ?? null,
       mode: mode ?? null,
       approval: approval ?? null,
@@ -112,11 +114,15 @@ export function installPendingKind(error: unknown): 'restart_required' | 'instal
   return undefined;
 }
 
+export function isAlreadyCurrent(error: unknown): boolean {
+  return !!error && typeof error === 'object' && 'kind' in error && error.kind === 'already_current';
+}
+
 /** IPC 文案与机器字段分离；缺失或含不安全文件名的旧回包仍拒绝放行。 */
 function normalizeInstallError(error: unknown): unknown {
   if (error instanceof UnverifiedInstallError) return error;
   if (error && typeof error === 'object' && 'kind' in error &&
-      (error.kind === 'install_needs_verification' || error.kind === 'restart_required') &&
+      (installPendingKind(error) || isAlreadyCurrent(error)) &&
       'message' in error && typeof error.message === 'string') {
     return Object.assign(new Error(error.message), {kind: error.kind});
   }

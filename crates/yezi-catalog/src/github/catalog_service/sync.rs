@@ -403,10 +403,15 @@ impl CatalogService {
     }
 
     /// 删除草稿或本地库条目（返回是否命中）。
-    pub fn delete_custom_app(&self, db: &crate::db::Database, id: &str) -> crate::AppResult<bool> {
+    pub fn delete_custom_app(
+        &self,
+        db: &crate::db::Database,
+        id: &str,
+        version_token: &str,
+    ) -> crate::AppResult<bool> {
         let key = crate::forge::canonical_lookup_id(id);
         self.mutate_local_library(db, || {
-            let hit = db.delete_custom_app(&key)?;
+            let hit = db.delete_custom_app(&key, version_token)?;
             if hit {
                 align_library_icon_cycle(db, &key, None)?;
             }

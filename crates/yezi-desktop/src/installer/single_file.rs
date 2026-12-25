@@ -134,6 +134,17 @@ fn check_name(name: &str, os: DetectedOs) -> Result<(), String> {
 /// Preview without creating directories. Even when the leaf is missing its
 /// nearest existing ancestor must be a usable directory.
 pub(super) fn check_install_dir(dir: &Path) -> Result<(), String> {
+    check_install_dir_access(dir, true)
+}
+
+/// Portable installs stage and publish a subdirectory under the selected base.
+pub(super) fn check_install_parent(dir: &Path) -> Result<(), String> {
+    check_install_dir_access(dir, false)
+}
+
+fn check_install_dir_access(dir: &Path, writes_files: bool) -> Result<(), String> {
+    #[cfg(not(windows))]
+    let _ = writes_files;
     trusted_location(dir)?;
     for parent in dir.ancestors() {
         match fs::symlink_metadata(parent) {
@@ -149,6 +160,25 @@ pub(super) fn check_install_dir(dir: &Path) -> Result<(), String> {
         {
             use rustix::fs::{access, Access};
             access(parent, Access::WRITE_OK | Access::EXEC_OK)
+                .map_err(|e| format!("不能写入 {}：{e}", parent.display()))?;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+            };
+            // Request the rights used by staging and publication without creating a probe.
+            let access = if writes_files && parent == dir {
+                FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY
+            } else {
+                FILE_ADD_SUBDIRECTORY
+            };
+            File::options()
+                .access_mode(access)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(parent)
                 .map_err(|e| format!("不能写入 {}：{e}", parent.display()))?;
         }
         return super::inplace::executable_destination(dir, TargetHost::current());
@@ -666,7 +696,7 @@ fn private_stage(parent: &Path) -> Result<tempfile::TempDir, String> {
 
 /// The directory may have acquired user files since planning. Once staging
 /// starts its private directory must be the only entry until publication.
-fn check_fresh_dir(dir: &Path, stage: Option<&Path>) -> Result<(), String> {
+pub(super) fn check_fresh_dir(dir: &Path, stage: Option<&Path>) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(reason)? {
         if Some(entry.map_err(reason)?.path().as_path()) != stage {
             return Err("目标目录已存在其他内容，请选择其他便携父目录".into());

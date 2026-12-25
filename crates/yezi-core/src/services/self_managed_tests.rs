@@ -39,6 +39,83 @@ fn request(id: &str, path: &Path) -> ImportAppRequest {
 }
 
 #[tokio::test]
+async fn an_unresolvable_link_can_be_forgotten_without_following_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("loop.exe");
+    if !link_file(&path, &path) {
+        return;
+    }
+    let state = crate::AppState::test_with_dir(
+        crate::db::Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::with_items(vec![]),
+        temp.path().join("data"),
+    );
+    let app: crate::models::InstalledApp = serde_json::from_value(serde_json::json!({
+        "app_id": ID, "app_name": "Demo", "version": "1", "installed_at": 1,
+        "install_method": "self_managed", "install_scope": "self_managed",
+        "install_path": path, "asset_name": "", "asset_sha256": ""
+    }))
+    .unwrap();
+    state.db().unwrap().save_installed_app(&app).unwrap();
+    let links = crate::services::list_unavailable_links(&state).unwrap();
+    assert!(
+        crate::services::forget_unavailable_link(&state, ID, &links[0].installation_id).unwrap()
+    );
+    assert_eq!(std::fs::read_link(&path).unwrap(), path);
+    assert!(state
+        .db()
+        .unwrap()
+        .get_managed_record(ID)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn a_hidden_link_cannot_be_replaced_by_an_import_batch() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = std::sync::Arc::new(crate::AppState::test_with_dir(
+        crate::db::Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::with_items(vec![]),
+        temp.path().join("data"),
+    ));
+    let app: crate::models::InstalledApp = serde_json::from_value(serde_json::json!({
+        "app_id": ID, "app_name": "Demo", "version": "1.0.0", "installed_at": 1,
+        "install_method": "self_managed", "install_scope": "self_managed",
+        "install_path": temp.path().join("gone.exe"), "asset_name": "", "asset_sha256": ""
+    }))
+    .unwrap();
+    let instance = {
+        let db = state.db().unwrap();
+        db.save_installed_app(&app).unwrap();
+        db.publish_inventory(&[ID.into()], &[]);
+        assert!(db.get_installed_app(ID).unwrap().is_none());
+        assert_eq!(db.reserved_import_ids().unwrap(), [ID]);
+        db.installation(ID).unwrap()
+    };
+    let replacement = temp.path().join("replacement.exe");
+    let other = temp.path().join("other.exe");
+    std::fs::write(&replacement, b"other installation").unwrap();
+    std::fs::write(&other, b"other app").unwrap();
+    let batch = vec![request("acme/other", &other), request(ID, &replacement)];
+    let err = super::scanner::import_matched_apps(state.clone(), batch.clone())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("取消管理"), "{err}");
+    {
+        let db = state.db().unwrap();
+        assert_eq!(db.get_managed_records().unwrap(), vec![app]);
+        assert_eq!(db.installation(ID).unwrap(), instance);
+    }
+    assert!(crate::services::unmanage_app(&state, ID.into()).unwrap());
+    assert_eq!(
+        super::scanner::import_matched_apps(state, batch)
+            .await
+            .unwrap(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn a_stale_shared_program_rejects_the_batch_until_rescanned() {
     let temp = tempfile::Builder::new()
         .prefix(".test_shared_import_")
@@ -290,6 +367,8 @@ async fn a_linked_program_is_read_and_forgotten_but_never_changed() {
     // Its own updater replaces the link; the next refresh reads the new version.
     let new = release("1.3.0");
     std::fs::remove_file(&link).unwrap();
+    let missing = rt.scanner().list_unavailable_links().unwrap();
+    assert_eq!(missing.len(), 1);
     assert!(rt
         .installer()
         .get_installed_apps()
@@ -327,6 +406,11 @@ async fn a_linked_program_is_read_and_forgotten_but_never_changed() {
         .is_empty());
     std::fs::remove_file(&link).unwrap();
     assert!(link_file(&new, &link));
+    assert!(rt
+        .scanner()
+        .forget_unavailable_link(ID, &missing[0].installation_id)
+        .is_err());
+    assert!(rt.scanner().list_unavailable_links().unwrap().is_empty());
     let refreshed = rt.installer().get_installed_apps().await.unwrap();
     assert_eq!(refreshed.len(), 1);
     assert!(refreshed[0].is_self_managed());

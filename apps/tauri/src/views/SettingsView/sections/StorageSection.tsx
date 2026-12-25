@@ -1,5 +1,5 @@
 import { UninstallHistoryRow } from './UninstallHistoryRow';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FolderOpen, FolderPlus, Trash2 } from 'lucide-react';
 import { InlineNotice } from '../../../components/InlineNotice';
@@ -16,34 +16,61 @@ interface DirectoryRowProps {
   onChange: (value: string) => void;
 }
 
-const DirectoryRow: React.FC<DirectoryRowProps> = ({ title, value, fallback, pickerTitle, onChange }) => (
-  <SettingsRow title={title}>
-    <div className="settings-field">
-      <input
-        type="text"
-        className="settings-input"
-        aria-label={title}
-        value={value || fallback}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={fallback}
-        spellCheck={false}
-      />
-      <SettingsIconButton
-        label={pickerTitle}
-        onClick={async () => {
-          try {
-            const picked = await tauriApi.selectFolder(value, pickerTitle);
-            if (picked) onChange(picked);
-          } catch {
-            /* 用户取消了文件夹选择器 */
-          }
+const DirectoryRow: React.FC<DirectoryRowProps> = ({ title, value, fallback, pickerTitle, onChange }) => {
+  const [draft, setDraft] = useState<string | null>(null);
+  const picking = useRef(false);
+  // 切走共享目录会给旧目录下的程序登记来源，不能让输入中的路径前缀生效。
+  const commit = (text: string | null) => {
+    if (text === null) return;
+    setDraft(null);
+    const next = text.trim();
+    if (next !== value) onChange(next);
+  };
+  return (
+    <SettingsRow title={title}>
+      <div
+        className="settings-field"
+        onBlur={(e) => {
+          if (!picking.current && !e.currentTarget.contains(e.relatedTarget)) commit(draft);
         }}
       >
-        <FolderOpen strokeWidth={1.5} />
-      </SettingsIconButton>
-    </div>
-  </SettingsRow>
-);
+        <input
+          type="text"
+          className="settings-input"
+          aria-label={title}
+          value={draft ?? (value || fallback)}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === 'Enter') commit(draft);
+            if (e.key === 'Escape') setDraft(null);
+          }}
+          placeholder={fallback}
+          spellCheck={false}
+        />
+        <SettingsIconButton
+          label={pickerTitle}
+          onMouseDown={(e) => e.currentTarget.focus()}
+          onClick={async () => {
+            // 原生选择器可能同步触发失焦，此时手输草稿还没从界面清除。
+            picking.current = true;
+            setDraft(null);
+            try {
+              const picked = await tauriApi.selectFolder(value, pickerTitle);
+              if (picked) commit(picked);
+            } catch {
+              /* 用户取消了文件夹选择器 */
+            } finally {
+              picking.current = false;
+            }
+          }}
+        >
+          <FolderOpen strokeWidth={1.5} />
+        </SettingsIconButton>
+      </div>
+    </SettingsRow>
+  );
+};
 
 interface StorageSectionProps {
   downloadDir: string;

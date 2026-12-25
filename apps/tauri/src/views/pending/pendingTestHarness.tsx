@@ -12,6 +12,7 @@ import { DRAFT_ID_CONFLICT } from '../../services/customDraftErrors';
 import type { LicenseAllowlistResult, RepoDraft } from '../../services/api/catalog';
 import { parseGithubRepo } from '../../services/normalizeId';
 import { useCustomApps, type CustomAppsStore } from '../../app/hooks/useCustomApps';
+import { usePendingRoute } from '../../app/hooks/usePendingRoute';
 import { PendingView } from '../PendingView';
 import { PENDING_EMPTY_DRAFT, type CustomDraftEntry } from './draftModel';
 
@@ -58,6 +59,7 @@ export function draftEntry(partial: Partial<CustomDraftEntry> & { id: string }):
       homepage: 'https://example.com',
     },
     status: 'draft',
+    version_token: 'original',
     pr_url: null,
     archived: false,
     ...partial,
@@ -87,6 +89,7 @@ export function chooseMenu(id: string, label: string): void {
 export function entryToWire(e: CustomDraftEntry): DraftEntryWire {
   return {
     id: e.id,
+    version_token: e.version_token,
     item: { ...itemToWire(e.item), id: e.item.id || e.id },
     status: e.status,
     pr_url: e.pr_url ?? null,
@@ -122,15 +125,18 @@ function installPendingBackend(
       const existing = rows.find((r) => r.id === item.id);
       if (existing) {
         if (intent === 'create') throw new Error(DRAFT_ID_CONFLICT);
+        if (intent && (!intent.edit || intent.edit !== existing.version_token)) throw new Error('stale draft');
+        existing.version_token = 'saved-' + existing.version_token;
         const { install_dirs, search_subdirs, publishers, stars, forks } = existing.item;
-        existing.item = intent === 'edit'
+        existing.item = intent
           ? { ...item, install_dirs, search_subdirs, publishers, stars, forks }
           : { ...item };
         return { ...existing };
       }
-      if (intent === 'edit') throw new Error('draft not found');
+      if (intent && intent !== 'create') throw new Error('draft not found');
       const created: DraftEntryWire = {
         id: item.id,
+        version_token: 'created',
         item: intent === 'create'
           ? { ...item, install_dirs: [], search_subdirs: [], publishers: [], stars: 0, forks: 0 }
           : { ...item },
@@ -151,8 +157,8 @@ function installPendingBackend(
       rows.push(entry);
       return { status: 'created', entry };
     }),
-    deleteCustomApp: vi.spyOn(tauriApi, 'deleteCustomApp').mockImplementation(async (id: string) => {
-      const idx = rows.findIndex((r) => r.id === id);
+    deleteCustomApp: vi.spyOn(tauriApi, 'deleteCustomApp').mockImplementation(async (id: string, token: string) => {
+      const idx = rows.findIndex((r) => r.id === id && !!token && token === r.version_token && !r.archived);
       if (idx >= 0) rows.splice(idx, 1);
       return idx >= 0;
     }),
@@ -213,7 +219,8 @@ export async function renderPending(options: PendingHarnessOptions = {}) {
   function Harness(props: PendingViewTestProps) {
     const store = useCustomApps({ demoMode });
     latest.current = store;
-    return <PendingView customApps={store} {...props} />;
+    const route = usePendingRoute(props.active !== false);
+    return route && <PendingView customApps={store} {...props} {...route} />;
   }
 
   const rendered = render(<Harness {...viewProps} />);

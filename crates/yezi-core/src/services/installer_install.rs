@@ -366,6 +366,7 @@ mod unverified_gate_tests {
         let mut request = crate::installer::InstallRequest {
             app_id: "acme/unverified".to_string(),
             expected_version: None,
+            expected_install_dir: None,
             asset_name: Some(asset.clone()),
             custom_install_dir: None,
             placement: crate::models::InstallPlacement::Portable,

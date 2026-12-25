@@ -39,6 +39,122 @@ const notice = () => screen.queryByTestId('pending-dialog-notice')?.textContent;
 describe('PendingView 提交 Issue', () => {
   const collected = (partial = {}) => [draftEntry({ id: 'o/a', status: 'collected', ...partial })];
 
+  it('浏览器打开请求发出后离开再返回，仍只允许回填首条 Issue', async () => {
+    let complete!: () => void;
+    const open = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined)
+      .mockImplementationOnce(() => new Promise<void>((done) => { complete = done; }));
+    const { rerenderView, backend } = await renderPending({
+      entries: [...collected(), ...collected({ id: 'o/b' })],
+    });
+    submitIssue();
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    rerenderView({ active: false });
+    expect(rowIds()).toEqual([]);
+    rerenderView({ active: true });
+    fireEvent.click(row('o/b').getByRole('button', { name: '提交 Issue' }));
+    await act(async () => { complete(); });
+    expect(open).toHaveBeenCalledTimes(1);
+    const input = issueDialog().getByLabelText('Issue 链接');
+    fireEvent.change(input, { target: { value: ISSUE_URL } });
+    rerenderView({ active: false });
+    rerenderView({ active: true });
+    expect(issueDialog().getByDisplayValue(ISSUE_URL)).toBeTruthy();
+    fireEvent.click(issueDialog().getByRole('button', { name: '标记已提交' }));
+    await waitFor(() => expect(backend.markCustomSubmitted).toHaveBeenCalledExactlyOnceWith('o/a', ISSUE_URL));
+  });
+
+  it('导航后后台打开失败不复制链接，返回后可以提交另一条', async () => {
+    const write = stubClipboard();
+    let fail!: (reason: Error) => void;
+    const open = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined)
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    const { rerenderView } = await renderPending({
+      entries: [...collected(), ...collected({ id: 'o/b' })],
+    });
+    submitIssue();
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    rerenderView({ active: false });
+    await act(async () => { fail(new Error('browser failed')); });
+    expect(write).not.toHaveBeenCalled();
+    rerenderView({ active: true });
+    fireEvent.click(row('o/b').getByRole('button', { name: '提交 Issue' }));
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+  });
+
+  it('离开收录页后迟到的预填结果不能再打开浏览器', async () => {
+    const open = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
+    let resolve!: (url: string) => void;
+    const late = new Promise<string>((done) => { resolve = done; });
+    const { rerenderView, backend } = await renderPending({
+      entries: [...collected(), ...collected({ id: 'o/b' })],
+      prUrl: BATCH_URL,
+    });
+    backend.getCustomAppPrUrl.mockImplementationOnce(() => late);
+    submitIssue();
+    rerenderView({ active: false });
+    rerenderView({ active: true });
+    fireEvent.click(row('o/b').getByRole('button', { name: '提交 Issue' }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith(BATCH_URL));
+    await act(async () => { resolve(ISSUE_URL); });
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('离开页面后迟到的超长预填载荷不能覆盖剪贴板或打开页面', async () => {
+    const write = stubClipboard();
+    const open = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
+    let resolve!: (payload: string) => void;
+    const late = new Promise<string>((done) => { resolve = done; });
+    const { backend, unmount } = await renderPending({
+      entries: collected(),
+      prUrl: BATCH_URL + 'a'.repeat(PREFILL_URL_LENGTH_LIMIT),
+      api: { getCustomAppPrPayload: () => late },
+    });
+    submitIssue();
+    await waitFor(() => expect(backend.getCustomAppPrPayload).toHaveBeenCalled());
+    unmount();
+    await act(async () => { resolve('stale'); });
+    expect(open).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('退页后打开失败不再复制链接', async () => {
+    const write = stubClipboard();
+    let reject!: (err: Error) => void;
+    const open = vi.spyOn(tauriApi, 'openUrl').mockImplementation(
+      () => new Promise<void>((_, fail) => { reject = fail; }),
+    );
+    const { unmount } = await renderPending({ entries: collected() });
+    submitIssue();
+    await waitFor(() => expect(open).toHaveBeenCalled());
+    unmount();
+    await act(async () => { reject(new Error('browser failed')); });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('退页后系统剪贴板拒绝写入，不再使用文档复制兜底', async () => {
+    let reject!: (err: Error) => void;
+    const write = stubClipboard().mockImplementation(
+      () => new Promise<void>((_, fail) => { reject = fail; }),
+    );
+    const fallback = vi.fn(() => true);
+    const original = Object.getOwnPropertyDescriptor(document, 'execCommand');
+    Object.defineProperty(document, 'execCommand', { value: fallback, configurable: true });
+    try {
+      vi.spyOn(tauriApi, 'openUrl').mockRejectedValue(new Error('browser failed'));
+      const onNotify = vi.fn();
+      const { rerenderView } = await renderPending({ entries: collected(), onNotify });
+      submitIssue();
+      await waitFor(() => expect(write).toHaveBeenCalled());
+      rerenderView({ active: false });
+      await act(async () => { reject(new Error('clipboard failed')); });
+      expect(fallback).not.toHaveBeenCalled();
+      expect(onNotify).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(document, 'execCommand', original);
+      else Reflect.deleteProperty(document, 'execCommand');
+    }
+  });
+
   it('打开预填页后请用户贴回链接，不自动标记为已提交', async () => {
     const openSpy = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
     const onNotify = vi.fn();

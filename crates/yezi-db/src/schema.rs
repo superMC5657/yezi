@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 15;
+const CURRENT_USER_VERSION: i64 = 16;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -493,6 +493,30 @@ impl Database {
         )?;
         // 幂等补列：缺列时按需执行 `ADD COLUMN`（`is_cataloged` 默认 0 fail-closed，启动回填按目录校准），
         // 列存在即跳过，保证任意版本启动均可自愈。
+        // 两个进程可能同时升级旧库。先拿写锁再查列，补列、回填和触发器一起提交。
+        self.with_immediate_transaction(|| {
+            self.ensure_column(
+                "custom_apps",
+                "version_token",
+                "ALTER TABLE custom_apps ADD COLUMN version_token TEXT NOT NULL DEFAULT ''",
+            )?;
+            // 秒级时间戳不能区分同秒修改和同 ID 重建。
+            self.conn.execute_batch(
+                r#"
+                UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE version_token = '';
+                -- 草稿保存和备份恢复随载荷一起写入版本。仅为未写版本的旧入口补发。
+                CREATE TRIGGER IF NOT EXISTS custom_apps_insert_version
+                AFTER INSERT ON custom_apps WHEN NEW.version_token = '' BEGIN
+                    UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE id = NEW.id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS custom_apps_update_version
+                AFTER UPDATE OF payload_json, status, pr_url, archived ON custom_apps
+                WHEN NEW.version_token = OLD.version_token BEGIN
+                    UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE id = NEW.id;
+                END;
+                "#,
+            )
+        })?;
         self.ensure_column(
             "catalog_apps",
             "source_url",
@@ -615,6 +639,7 @@ impl Database {
                     12 => self.migrate_v12_to_v13()?,
                     13 => self.migrate_v13_to_v14()?,
                     14 => self.migrate_v14_to_v15()?,
+                    15 => self.migrate_v15_to_v16()?,
                     other => {
                         return Err(rusqlite::Error::SqliteFailure(
                             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -937,6 +962,29 @@ impl Database {
             }
         }
         self.conn.execute_batch(include_str!("indexes_v13.sql"))
+    }
+
+    /// v15 → v16：Node 更新缓存没有可区分仓库标签与 npm 包版本的来源证据，
+    /// 即使格式为 SemVer 也需重新核实。非 Node 的缓存仍可离线使用。
+    fn migrate_v15_to_v16(&self) -> Result<()> {
+        if !self.record_exists(
+            "SELECT 1 FROM pragma_table_info('installed_apps') WHERE name='install_method'",
+            [],
+        )? {
+            return Ok(());
+        }
+        let cached: Vec<(String, String)> = self.query_vec(
+            "SELECT i.app_id, i.install_method FROM installed_apps i
+             JOIN update_results u ON u.app_id = i.app_id",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        for (id, method) in cached {
+            if yezi_model::is_node_pm_install_method(&method) {
+                self.exec_write("DELETE FROM update_results WHERE app_id = ?1", [id])?;
+            }
+        }
+        Ok(())
     }
 
     /// v14 → v15：已存的清单快照不含 `released_at`，且 304 不会补上它；

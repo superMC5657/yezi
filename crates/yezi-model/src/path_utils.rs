@@ -4,6 +4,20 @@ use std::path::Path;
 
 pub const YEZI_MANIFEST_FILE: &str = ".yezi-manifest.json";
 
+/// 共享目录只在 Windows 上折叠盘符路径的大小写和分隔符。
+pub fn shared_dir_key(dir: &Path, windows: bool) -> std::path::PathBuf {
+    if windows {
+        if let Some(raw) = dir.to_str() {
+            let path = raw.replace('/', "\\");
+            return strip_verbatim_drive_str(&path)
+                .trim_end_matches('\\')
+                .to_lowercase()
+                .into();
+        }
+    }
+    dir.to_owned()
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PortableManifest {
     pub schema: u32,

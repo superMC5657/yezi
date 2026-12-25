@@ -6,7 +6,7 @@ use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
 /// Tauri v0.2.4 (`3ce119d`) schema version; unified v11 converges v9, v10-main (`install_scope`), and v10-gpui (`ui_prefs`).
 const TAURI_V0_2_4_USER_VERSION: i64 = 9;
-const GPUI_USER_VERSION: i64 = 15;
+const GPUI_USER_VERSION: i64 = 16;
 
 fn fixture_db() -> PathBuf {
     let path =

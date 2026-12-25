@@ -395,7 +395,7 @@ fn appimage_candidate(path: &Path, source_kind: SourceKind) -> ScannedRawApp {
     }
 }
 
-fn is_usable_shared_dir(dir: &Path) -> bool {
+pub(crate) fn is_usable_shared_dir(dir: &Path) -> bool {
     let raw = dir.to_string_lossy();
     !yezi_model::path_utils::is_windows_network_path(&raw)
         && !crate::scan_dirs::is_drive_or_root_path(&raw)
@@ -403,11 +403,15 @@ fn is_usable_shared_dir(dir: &Path) -> bool {
         && dir.is_absolute()
         && crate::scan_io::plain_dir(dir)
         && !AppScanner::is_cache_or_temp_directory(dir)
+        // 便携安装的辅助程序不能因为目录设置重合而成为无归属的独立程序。
+        && dir.join(yezi_model::path_utils::YEZI_MANIFEST_FILE)
+            .symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// 确认扫描出的普通程序仍是当前共享目录的直接子文件。链接须另行核对本体。
 pub fn is_shared_program(dir: &Path, entry: &Path) -> bool {
-    entry.parent() == Some(dir)
+    let key = |dir: &Path| yezi_model::path_utils::shared_dir_key(dir, cfg!(windows));
+    entry.parent().is_some_and(|parent| key(parent) == key(dir))
         && is_usable_shared_dir(dir)
         && crate::scan_io::plain_file(entry)
         && (has_extension_ci(entry, "appimage") || is_program_file(entry))

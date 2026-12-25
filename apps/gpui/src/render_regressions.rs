@@ -73,6 +73,7 @@ fn seed_rows(store: &mut AppStore, id: &str, startup: bool) {
     item.name = format!("Fixture {id}");
     item.platforms = vec!["linux".into()];
     store.library.custom_app_entries = Some(vec![yezi_core::db::custom_apps::CustomAppEntry {
+        version_token: "version".into(),
         id: id.into(),
         item,
         status: "draft".into(),

@@ -63,6 +63,7 @@ impl Approvals {
                 if token == item.token
                     && req.mode == item.request.mode
                     && req.expected_version == item.request.expected_version
+                    && req.expected_install_dir == item.request.expected_install_dir
                     && req.asset_name == item.request.asset_name
                     && req.placement == item.request.placement
                     && req.custom_install_dir == item.request.custom_install_dir =>
@@ -288,6 +289,10 @@ mod tests {
             },
             InstallRequest {
                 expected_version: Some("another-release".into()),
+                ..retry.clone()
+            },
+            InstallRequest {
+                expected_install_dir: Some("/other".into()),
                 ..retry.clone()
             },
             InstallRequest {

@@ -20,6 +20,18 @@ fn strip_component_tag_prefix(raw: &str) -> &str {
     raw
 }
 
+/// An exact package version, optionally prefixed as a component release tag.
+/// Comparison-only aliases such as two- and four-part numbers cannot be pinned.
+pub fn exact_release_version(tag: &str) -> Option<semver::Version> {
+    let version = strip_component_tag_prefix(tag);
+    let raw = if version == tag {
+        tag.strip_prefix(['v', 'V']).unwrap_or(tag)
+    } else {
+        version
+    };
+    semver::Version::parse(raw).ok()
+}
+
 /// 判断 `latest` 是否严格高于 `current`（SemVer 优先，4 段纯数字末段为 0 视为 3 段，2 段纯数字补 `.0`）。
 /// 任一侧为空（版本未知）返回 `false`；仅两侧都不可解析为 SemVer 时退化为归一化字符串不等；
 /// 单侧不可解析返回 `false` 以防误报。

@@ -20,6 +20,9 @@ pub struct CustomAppEntry {
     pub created_at: i64,
     pub updated_at: i64,
     pub archived: bool,
+    /// 编辑与删除绑定的记录版本。缺少版本时禁止改写。
+    #[serde(default)]
+    pub version_token: String,
 }
 
 use yezi_model::{normalize_license_token, LicenseGateConfig};
@@ -42,11 +45,11 @@ pub const OFFICIAL_CATEGORIES: &[&str] = &[
 ];
 
 /// 交互式写入意图；旧接口和备份恢复仍使用完整 payload 的 upsert。
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DraftWrite {
     Create,
-    Edit,
+    Edit(String),
     /// 内部移入携带目标仓库新生成的扫描元数据，不接受 IPC 传入。
     #[serde(skip)]
     MoveIn,
@@ -228,6 +231,7 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> Result<CustomAppEntry> {
         created_at,
         updated_at: row.get(5)?,
         archived: archived_int != 0,
+        version_token: row.get(7)?,
     })
 }
 
@@ -252,9 +256,9 @@ impl Database {
     /// 草稿列表：默认仅未归档（`include_archived=true` 含转正归档行），按更新时间倒序。
     pub fn list_custom_apps(&self, include_archived: bool) -> Result<Vec<CustomAppEntry>> {
         let sql = if include_archived {
-            "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived FROM custom_apps ORDER BY updated_at DESC"
+            "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived, version_token FROM custom_apps ORDER BY updated_at DESC"
         } else {
-            "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived FROM custom_apps WHERE archived = 0 ORDER BY updated_at DESC"
+            "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived, version_token FROM custom_apps WHERE archived = 0 ORDER BY updated_at DESC"
         };
         self.query_vec(sql, [], row_to_entry)
     }
@@ -265,7 +269,7 @@ impl Database {
         if cleaned.is_empty() {
             return Ok(None);
         }
-        self.query_row_opt_cached("SELECT id, payload_json, status, pr_url, created_at, updated_at, archived FROM custom_apps WHERE id = ?1 LIMIT 1", params![cleaned], row_to_entry)
+        self.query_row_opt_cached("SELECT id, payload_json, status, pr_url, created_at, updated_at, archived, version_token FROM custom_apps WHERE id = ?1 LIMIT 1", params![cleaned], row_to_entry)
     }
 
     /// 在同一个写事务内核对身份并落盘。创建不覆盖任何状态的条目；
@@ -277,7 +281,7 @@ impl Database {
     ) -> crate::AppResult<CustomAppEntry> {
         self.scoped_write_with_error(|| {
             match intent {
-                DraftWrite::Edit => {
+                DraftWrite::Edit(version_token) => {
                     let Some(existing) = self.get_custom_app(&item.id)? else {
                         return Err(crate::AppError::invalid_input(format!(
                             "草稿不存在: {}",
@@ -289,6 +293,9 @@ impl Database {
                             "条目已不在草稿中，无法保存: {}",
                             item.id
                         )));
+                    }
+                    if version_token.is_empty() || version_token != existing.version_token {
+                        return Err(crate::AppError::invalid_input("条目已变更，请刷新后重试"));
                     }
                     item.install_dirs = existing.item.install_dirs;
                     item.search_subdirs = existing.item.search_subdirs;
@@ -335,10 +342,11 @@ impl Database {
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         self.exec_write(
             r#"
-            INSERT INTO custom_apps (id, payload_json, status, pr_url, created_at, updated_at, archived)
-            VALUES (?1, ?2, 'draft', NULL, ?3, ?3, 0)
+            INSERT INTO custom_apps (id, payload_json, status, pr_url, created_at, updated_at, archived, version_token)
+            VALUES (?1, ?2, 'draft', NULL, ?3, ?3, 0, lower(hex(randomblob(16))))
             ON CONFLICT(id) DO UPDATE SET
                 payload_json = excluded.payload_json,
+                version_token = excluded.version_token,
                 updated_at = excluded.updated_at;
             "#,
             params![item.id, payload, now],
@@ -347,11 +355,12 @@ impl Database {
             .ok_or(rusqlite::Error::QueryReturnedNoRows)
     }
 
-    /// 草稿删除（后端直接删，二次确认由前端做）：返回是否命中。
-    /// 未归档 `submitted` 可删（`status`/`pr_url` 经 `list`/`get` 透出后手动清理）；
-    /// 已归档行同样直接删（转正归档手动清理，现有语义不变）。
-    pub fn delete_custom_app(&self, id: &str) -> Result<bool> {
-        let rows = self.exec_write("DELETE FROM custom_apps WHERE id = ?1", params![clean(id)])?;
+    /// 仅删除用户确认过的未归档记录，在同一条 SQL 内检查版本。
+    pub fn delete_custom_app(&self, id: &str, version_token: &str) -> Result<bool> {
+        let rows = self.exec_write(
+            "DELETE FROM custom_apps WHERE id = ?1 AND archived = 0 AND version_token = ?2 AND version_token <> ''",
+            params![clean(id), version_token],
+        )?;
         Ok(rows > 0)
     }
 
@@ -566,7 +575,7 @@ impl Database {
     /// on-disk residual `local_collected` 字面同匹配；归档行权威交给远端，不参与）。
     pub fn list_local_library_apps(&self) -> Result<Vec<CustomAppEntry>> {
         self.query_vec(
-            "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived FROM custom_apps WHERE status IN ('collected', 'local_collected', 'submitted') AND archived = 0 ORDER BY updated_at DESC",
+            "SELECT id, payload_json, status, pr_url, created_at, updated_at, archived, version_token FROM custom_apps WHERE status IN ('collected', 'local_collected', 'submitted') AND archived = 0 ORDER BY updated_at DESC",
             [],
             row_to_entry,
         )

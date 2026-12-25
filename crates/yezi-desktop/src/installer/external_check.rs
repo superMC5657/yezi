@@ -70,8 +70,8 @@ pub(super) struct ExternalAsset {
 pub(super) struct Receipt {
     #[serde(flatten)]
     pub row: History,
-    // Older receipts intentionally deserialize without evidence. They remain
-    // pending and never inherit a replacement's identity or get relaunched.
+    // Receipts without asset metadata are display-only. A new request must
+    // retain them as history and cannot reuse their installation evidence.
     #[serde(default)]
     pub bound_before: Option<Program>,
     #[serde(default)]
@@ -85,6 +85,10 @@ pub(super) struct Receipt {
     /// recorded from a located entry instead of exact product evidence.
     #[serde(default)]
     pub exited: bool,
+    /// App Installer returned to YeZi, but Windows has not yet registered the
+    /// package. A prepared receipt alone is never enough to repeat a handoff.
+    #[serde(default)]
+    appx_handoff_returned: bool,
 }
 
 pub(super) fn key(app_id: &str, revision: i64) -> String {
@@ -92,6 +96,33 @@ pub(super) fn key(app_id: &str, revision: i64) -> String {
         "external-{:x}",
         Sha256::digest(format!("{revision}:{app_id}").as_bytes())
     )
+}
+
+/// A different strategy must not advance the installation revision under
+/// an unresolved external installer, which would orphan its recheck evidence.
+pub fn ensure_no_pending_external(db: &Database, app_id: &str, revision: i64) -> AppResult<()> {
+    if let Some(raw) = db.uninstall_detail(&key(app_id, revision), KIND)? {
+        if let Some(prior) = pending_receipt(&raw)? {
+            return Err(prior.pending_error());
+        }
+    }
+    Ok(())
+}
+
+// Reconciliation needs the original asset. Readable pre-asset history can be
+// archived, but a damaged receipt with asset metadata must not be discarded.
+fn pending_receipt(raw: &str) -> AppResult<Option<Receipt>> {
+    let value: serde_json::Value = serde_json::from_str(raw)?;
+    if value["asset"].is_null() {
+        serde_json::from_value::<History>(value)?;
+        return Ok(None);
+    }
+    let receipt: Receipt = serde_json::from_value(value)?;
+    Ok(matches!(
+        receipt.row.status.as_str(),
+        "restart_required" | "install_needs_verification"
+    )
+    .then_some(receipt))
 }
 
 impl Receipt {
@@ -120,20 +151,39 @@ impl Receipt {
         // package bindings. A failed or cancelled run is history in its own right.
         let mut archive_as = None;
         if let Some(raw) = db.uninstall_detail(&id, KIND)? {
-            if let Ok(prior) = serde_json::from_str::<Self>(&raw) {
+            if let Some(prior) = pending_receipt(&raw)? {
+                if prior.row.id != id
+                    || prior.row.app_id != app_id
+                    || prior.revision != revision
+                    || prior.row.target != target
+                    || prior.row.version.as_deref() != Some(release)
+                    || prior.asset_sha256 != asset_sha256
+                    || prior
+                        .asset
+                        .as_ref()
+                        .is_some_and(|old| old.name != asset.name || old.method != asset.method)
+                {
+                    return Err(prior.pending_error());
+                }
+                // A restart or an unobserved exit allows only a recheck. Retrying a
+                // finished installer or a manual App Installer handoff must preserve
+                // the original baseline until installation has been confirmed.
                 if prior.row.status == "restart_required"
-                    && prior.row.id == id
-                    && prior.row.app_id == app_id
-                    && prior.revision == revision
-                    && prior.row.target == target
-                    && prior.row.version.as_deref() == Some(release)
-                    && prior.asset_sha256 == asset_sha256
+                    || !(prior.exited || (prior.is_appx() && prior.appx_handoff_returned))
                 {
                     return Ok((prior, true));
                 }
+                let mut retry = prior;
+                retry.asset = Some(asset);
+                retry.exited = false;
+                retry.appx_handoff_returned = false;
+                retry.persist(&db, None)?;
+                return Ok((retry, false));
             }
-            // A readable history row need not contain the evidence needed for rechecks.
-            archive_as = Some(super::review::random_id()?);
+            archive_as = Some((
+                format!("archived-external-{}", super::review::random_id()?),
+                raw,
+            ));
         }
         let original_instance = if target.is_empty() {
             None
@@ -166,25 +216,28 @@ impl Receipt {
             revision,
             restart_code: None,
             exited: false,
+            appx_handoff_returned: false,
         };
-        receipt.persist(&db, archive_as.as_deref())?;
+        receipt.persist(&db, archive_as)?;
         Ok((receipt, false))
     }
-    fn persist(&self, db: &Database, archive_as: Option<&str>) -> AppResult<()> {
+    fn persist(&self, db: &Database, archive_as: Option<(String, String)>) -> AppResult<()> {
         let raw = serde_json::to_string(self)?;
         db.durable(|| {
             if db.installation_revision(&self.row.app_id)? != self.revision {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
             }
-            if let Some(archive_id) = archive_as {
+            if let Some((archive_id, previous)) = archive_as {
                 // Keep the original timestamp and rowid. Moving the old run and
                 // reserving its key for the new one must commit together.
-                db.exec_write(
+                let moved = db.exec_write(
                     "UPDATE uninstall_history SET id=?3,detail=json_set(detail,'$.id',?3)
-                     WHERE id=?1 AND kind=?2 AND CASE WHEN json_valid(detail)
-                         THEN json_extract(detail,'$.status') END IN ('failed','cancelled')",
-                    params![self.row.id, KIND, archive_id],
+                     WHERE id=?1 AND kind=?2 AND detail=?4",
+                    params![self.row.id, KIND, archive_id, previous],
                 )?;
+                if moved != 1 {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
             }
             db.save_uninstall_history(&self.row.id, KIND, &raw)
         })?;
@@ -197,7 +250,10 @@ impl Receipt {
                 "restart_required"
             }
             e if e.is_cancelled() => "cancelled",
-            AppError::InstallNeedsVerification => "install_needs_verification",
+            AppError::InstallNeedsVerification => {
+                self.appx_handoff_returned = self.is_appx();
+                "install_needs_verification"
+            }
             _ => "failed",
         }
         .into();
@@ -504,15 +560,14 @@ fn located_program_from(
 }
 
 /// Generic inventory repair cannot decide a pending install or retarget its old instance.
-pub(super) fn pending_inventory_ids(
-    db: &Database,
-) -> rusqlite::Result<std::collections::HashSet<String>> {
+pub fn pending_inventory_ids(db: &Database) -> rusqlite::Result<std::collections::HashSet<String>> {
     let mut pending = std::collections::HashSet::new();
     for (id, raw) in db.pending_external_installations()? {
         let Ok(check) = serde_json::from_str::<Receipt>(&raw) else {
             continue;
         };
-        if id == check.row.id
+        if check.asset.is_some()
+            && id == check.row.id
             && id == key(&check.row.app_id, check.revision)
             && db.installation_revision(&check.row.app_id)? == check.revision
         {
@@ -710,6 +765,166 @@ mod review_fix_tests {
     use crate::installer::engine::{ExpectedProduct, ProductIdentity, ProgramEvidence};
 
     #[test]
+    fn lifecycle_guard_asset_switch_preserves_pending_evidence() {
+        use crate::installer::{leftovers, TestInstallerHost};
+        for error in [
+            AppError::RestartRequired(3010),
+            AppError::InstallNeedsVerification,
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let host =
+                TestInstallerHost::new(Database::open(temp.path().join("install.db")).unwrap());
+            let id = "owner/tool";
+            let revision = host.db().unwrap().installation_revision(id).unwrap();
+            let prepare = |version: &str| {
+                Receipt::prepare(
+                    &host,
+                    id,
+                    "Tool",
+                    version,
+                    None,
+                    None,
+                    None,
+                    version,
+                    ExternalAsset {
+                        name: format!("setup-{version}.exe"),
+                        method: "setup_exe".into(),
+                        verifies_download: true,
+                        attempt: None,
+                    },
+                    revision,
+                )
+            };
+            let (mut first, _) = prepare("v1").unwrap();
+            assert!(prepare("v1").unwrap().1);
+            first.returned(&host, &error).unwrap();
+            let before = host.db().unwrap().pending_external_installations().unwrap();
+            assert!(prepare("v2").is_err());
+            assert!(prepare("v1").unwrap().1);
+            assert!(ensure_no_pending_external(&*host.db().unwrap(), id, revision).is_err());
+            let rows = leftovers::history(&host).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].status, first.row.status);
+            assert_eq!(rows[0].version.as_deref(), Some("v1"));
+            assert_eq!(rows[0].action, Some(HistoryAction::Install));
+            drop(host);
+            let reopened = Database::open(temp.path().join("install.db")).unwrap();
+            assert_eq!(reopened.pending_external_installations().unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn lifecycle_guard_appx_only_completed_handoffs_can_retry_identical_bytes() {
+        use crate::installer::TestInstallerHost;
+        let temp = tempfile::tempdir().unwrap();
+        let host = TestInstallerHost::new(Database::open(temp.path().join("install.db")).unwrap());
+        let id = "owner/tool";
+        let revision = host.db().unwrap().installation_revision(id).unwrap();
+        let prepare = |digest: &str| {
+            Receipt::prepare(
+                &host,
+                id,
+                "Tool",
+                "2.0.0",
+                None,
+                None,
+                None,
+                digest,
+                ExternalAsset {
+                    name: "tool.msix".into(),
+                    method: "setup_exe".into(),
+                    verifies_download: true,
+                    attempt: Some(1),
+                },
+                revision,
+            )
+        };
+        let (mut current, replay) = prepare("original").unwrap();
+        assert!(!replay);
+        assert!(
+            prepare("original").unwrap().1,
+            "an in-flight handoff is read-only"
+        );
+        current
+            .returned(&host, &AppError::InstallNeedsVerification)
+            .unwrap();
+        let before = host.db().unwrap().pending_external_installations().unwrap();
+        assert!(prepare("different").is_err());
+        assert_eq!(
+            host.db().unwrap().pending_external_installations().unwrap(),
+            before
+        );
+        assert!(!prepare("original").unwrap().1);
+        assert!(prepare("original").unwrap().1);
+    }
+
+    #[test]
+    fn lifecycle_guard_legacy_pending_without_asset_is_archived_without_losing_history() {
+        use crate::installer::{leftovers, TestInstallerHost};
+        for (history_only, status) in [
+            (false, "restart_required"),
+            (true, "install_needs_verification"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let host =
+                TestInstallerHost::new(Database::open(tmp.path().join("legacy.db")).unwrap());
+            let app = "owner/tool";
+            let revision = host.db().unwrap().installation_revision(app).unwrap();
+            let id = key(app, revision);
+            let mut legacy = serde_json::json!({
+                "id": id, "app_id": app, "name": "Tool", "created": 7,
+                "target": "", "backup": null, "status": status, "version": "v1",
+                "custom_evidence": {"product": "prior"}
+            });
+            if !history_only {
+                legacy["asset_sha256"] = "v1-digest".into();
+                legacy["revision"] = revision.into();
+                legacy["restart_code"] = 3010.into();
+            }
+            host.db()
+                .unwrap()
+                .save_uninstall_history(&id, KIND, &legacy.to_string())
+                .unwrap();
+            assert!(ensure_no_pending_external(&*host.db().unwrap(), app, revision).is_ok());
+            assert!(pending_inventory_ids(&*host.db().unwrap())
+                .unwrap()
+                .is_empty());
+            let (_, replay) = Receipt::prepare(
+                &host,
+                app,
+                "Tool",
+                "v2",
+                None,
+                None,
+                None,
+                "new",
+                ExternalAsset {
+                    name: "new.exe".into(),
+                    method: "setup_exe".into(),
+                    verifies_download: true,
+                    attempt: Some(2),
+                },
+                revision,
+            )
+            .unwrap();
+            assert!(!replay);
+            let history = leftovers::history(&host).unwrap();
+            assert_eq!(history.len(), 2);
+            let archived = history.iter().find(|row| row.id != id).unwrap();
+            assert_eq!(archived.status, status);
+            assert_eq!(archived.action, Some(HistoryAction::Install));
+            legacy["id"] = archived.id.clone().into();
+            let db = host.db().unwrap();
+            let saved = db.uninstall_detail(&archived.id, KIND).unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
+                legacy
+            );
+            assert_eq!(db.pending_external_installations().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
     fn a_failed_retry_reservation_keeps_the_original_receipt_and_order() {
         use crate::installer::{leftovers, TestInstallerHost};
         let temp = tempfile::tempdir().unwrap();
@@ -835,6 +1050,7 @@ mod review_fix_tests {
             revision: 1,
             restart_code: None,
             exited: true,
+            appx_handoff_returned: false,
         };
         assert!(locate(&receipt, test_reader(), true)
             .await
@@ -891,6 +1107,7 @@ mod review_fix_tests {
             revision: 1,
             restart_code: Some(3010),
             exited: false,
+            appx_handoff_returned: false,
         };
         // Unchanged binary before reboot must NOT settle.
         assert!(locate(&receipt, test_reader(), false)

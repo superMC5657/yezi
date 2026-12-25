@@ -4,7 +4,7 @@ import { AppSettings } from './types';
 import { tauriApi, DEFAULT_SETTINGS } from './services/api';
 import i18n, { changeUiLanguage, resolveLanguage } from './i18n';
 import { appZoomFactor, fontScaleFor } from './utils/density';
-import { syncWindowTheme } from './services/desktop';
+import { syncWindowTheme, watchWindowClosing } from './services/desktop';
 import { useCatalogSync } from './app/hooks/useCatalogSync';
 import { notifyToast } from './useToasts';
 
@@ -49,6 +49,13 @@ export function useAppSettings() {
   const latestWriteSeq = useRef<Partial<Record<keyof AppSettings, number>>>({});
   const writeTails = useRef(new Map<keyof AppSettings, Promise<void>>());
   const committed = useRef({ ...settings });
+
+  useEffect(() => watchWindowClosing(async () => {
+    // 后端退出等待只能覆盖已经发出的 IPC；等待期间新增的写入也需要送达。
+    while (writeTails.current.size > 0) {
+      await Promise.allSettled(writeTails.current.values());
+    }
+  }), []);
 
   const sourcesValue = useRef(DEFAULT_SETTINGS.catalog_source_urls);
   const [sourcesLoaded, setSourcesLoaded] = useState(false);

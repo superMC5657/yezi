@@ -52,7 +52,7 @@ pub enum EntryChange {
     Revert,
     /// 已提交退回本地收录。
     Withdraw,
-    Delete,
+    Delete(String),
 }
 
 impl EntryChange {
@@ -63,7 +63,12 @@ impl EntryChange {
             Self::MarkSubmitted(url) => custom.mark_submitted(id, url),
             Self::Revert => custom.revert_collected_to_draft(id),
             Self::Withdraw => custom.withdraw_submitted(id),
-            Self::Delete => return custom.delete_custom_app(id).map(|_| None),
+            Self::Delete(token) => {
+                if !custom.delete_custom_app(id, token)? {
+                    return Err(yezi_core::AppError::new("条目已变更，请刷新后重试"));
+                }
+                return Ok(None);
+            }
         }
         .map(Some)
     }
@@ -80,7 +85,7 @@ impl EntryChange {
             ),
             Self::Revert => (Info, "pending.reverted", "pending.revert_failed"),
             Self::Withdraw => (Info, "pending.withdrawn", "pending.withdraw_failed"),
-            Self::Delete => (Info, "pending.deleted", "pending.delete_failed"),
+            Self::Delete(_) => (Info, "pending.deleted", "pending.delete_failed"),
         }
     }
 }
@@ -216,6 +221,20 @@ impl AppStore {
         }
     }
 
+    pub(super) fn accept_inventory(&mut self, seq: (u64, u64), cx: &mut Context<Self>) -> bool {
+        // 盘点可以先落盘确认安装，再返回过期的列表甚至报错。
+        self.library.history_revision = self.library.history_revision.wrapping_add(1);
+        cx.notify();
+        if self.library.inventory_superseded(seq) {
+            return false;
+        }
+        if !self.library.inventory_current(seq) {
+            self.refresh_installed_apps(cx);
+            return false;
+        }
+        true
+    }
+
     pub(super) fn refresh_inventory(&mut self, check_remote: bool, cx: &mut Context<Self>) {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
             return;
@@ -233,11 +252,7 @@ impl AppStore {
             cx,
             async move { reader.installer().get_installed_apps().await },
             move |this, res, cx| {
-                if this.library.inventory_superseded(seq) {
-                    return;
-                }
-                if !this.library.inventory_current(seq) {
-                    this.refresh_installed_apps(cx);
+                if !this.accept_inventory(seq, cx) {
                     return;
                 }
                 let check_remote = std::mem::take(&mut this.library.check_after_inventory);
@@ -447,7 +462,7 @@ impl AppStore {
         .detach();
     }
 
-    fn entry_refresh_sequences(&self) -> (u64, u64) {
+    pub(crate) fn entry_refresh_sequences(&self) -> (u64, u64) {
         (self.custom_reload_seq, self.catalog_load_seq)
     }
 
@@ -704,7 +719,29 @@ impl AppStore {
         }
     }
 
-    /// 切换应用隐藏规则，成功后自动刷新更新列表、全量目录与本地库并重标最近浏览。
+    /// 隐藏规则跨越多个读取。若与收录写入或其他刷新重叠，只接受重新读取的结果。
+    pub(crate) fn apply_hidden_snapshot(
+        &mut self,
+        baseline: (u64, u64),
+        custom: Vec<CustomAppEntry>,
+        catalog: Vec<AppSummary>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.entry_refresh_sequences() != baseline {
+            self.reload_custom_apps(cx);
+            self.reload_catalog_apps(cx);
+            cx.emit(AppEvent::CatalogSynced);
+            return;
+        }
+        self.custom_reload_seq = self.custom_reload_seq.wrapping_add(1);
+        self.catalog_load_seq = self.catalog_load_seq.wrapping_add(1);
+        self.catalog.sync_local_library_from_entries(&custom);
+        self.library.set_custom_app_entries(custom);
+        self.catalog.set_full_catalog_apps(catalog);
+        self.hydrate_missing_installed_platforms(cx);
+        cx.emit(AppEvent::CatalogSynced);
+    }
+
     pub fn set_app_hidden(
         &mut self,
         app_id: &str,
@@ -717,6 +754,7 @@ impl AppStore {
         };
         let core = Arc::clone(&global.core);
         let id_owned = app_id.to_string();
+        let baseline = self.entry_refresh_sequences();
         spawn_core(
             cx,
             async move {
@@ -730,10 +768,7 @@ impl AppStore {
                     Ok((id, custom, catalog)) => {
                         this.refresh_update_rules(cx);
                         this.refresh_updates_after_rule(cx);
-                        this.library.set_custom_app_entries(custom.clone());
-                        this.catalog.sync_local_library_from_entries(&custom);
-                        this.catalog.set_full_catalog_apps(catalog);
-                        this.hydrate_missing_installed_platforms(cx);
+                        this.apply_hidden_snapshot(baseline, custom, catalog, cx);
                         if !silent_toast {
                             let locale = Locale::current(cx);
                             let key = if is_hidden {
@@ -747,7 +782,6 @@ impl AppStore {
                                 cx,
                             );
                         }
-                        cx.emit(AppEvent::CatalogSynced);
                     }
                     Err(err) => {
                         if !silent_toast {
@@ -1110,6 +1144,50 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn inventory_receipts_invalidate_history_even_if_superseded(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let store = cx.new(|cx| AppStore::new(cx));
+            store.update(cx, |s, cx| {
+                let revision = s.library.history_revision;
+                let old = s.library.begin_inventory();
+                let new = s.library.begin_inventory();
+                assert!(s.accept_inventory(new, cx));
+                assert_ne!(s.library.history_revision, revision);
+                let revision = s.library.history_revision;
+                assert!(!s.accept_inventory(old, cx));
+                assert_ne!(s.library.history_revision, revision);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn late_hidden_snapshot_cannot_restore_deleted_row(cx: &mut gpui::TestAppContext) {
+        use crate::stores::tests::make_custom_entry;
+        cx.update(|cx| {
+            Locale::init(cx, Locale::EnUs);
+            let store = cx.new(|cx| AppStore::new(cx));
+            store.update(cx, |s, cx| {
+                let old = make_custom_entry("acme/b", "draft", false, &["windows"]);
+                let baseline = s.entry_refresh_sequences();
+                let delete = EntryReceipt {
+                    baseline,
+                    id: old.id.clone(),
+                    entry: None,
+                    refresh: Ok((vec![], vec![])),
+                };
+                s.finish_entry_change(
+                    "acme/b",
+                    &EntryChange::Delete("version".into()),
+                    Ok(delete),
+                    cx,
+                );
+                s.apply_hidden_snapshot(baseline, vec![old], vec![], cx);
+                assert!(s.library.custom_app_entries.as_ref().unwrap().is_empty());
+            });
+        });
+    }
+
+    #[gpui::test]
     fn late_collect_receipt_does_not_restore_another_deleted_row(cx: &mut gpui::TestAppContext) {
         use crate::stores::tests::{make_custom_entry, make_summary};
         cx.update(|cx| {
@@ -1131,7 +1209,12 @@ mod tests {
                     entry: None,
                     refresh: Ok((vec![a], vec![make_summary("acme/a", &["windows"])])),
                 };
-                s.finish_entry_change("acme/b", &EntryChange::Delete, Ok(delete), cx);
+                s.finish_entry_change(
+                    "acme/b",
+                    &EntryChange::Delete("version".into()),
+                    Ok(delete),
+                    cx,
+                );
                 s.finish_entry_change("acme/a", &EntryChange::Collect, Ok(collect), cx);
                 let entries = s.library.custom_app_entries.as_ref().unwrap();
                 assert_eq!(entries.len(), 1);
@@ -1184,7 +1267,12 @@ mod tests {
                 assert_ne!(s.catalog_load_seq, previous.1);
 
                 // 已删除的行不会因为列表没能刷新而留在页面上。
-                let write = s.finish_entry_change(id, &EntryChange::Delete, Ok(receipt(None)), cx);
+                let write = s.finish_entry_change(
+                    id,
+                    &EntryChange::Delete("version".into()),
+                    Ok(receipt(None)),
+                    cx,
+                );
                 assert!(write.done && write.entry.is_none());
                 assert_eq!(status(s), None);
             });

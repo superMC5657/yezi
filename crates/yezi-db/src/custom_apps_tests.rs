@@ -323,8 +323,163 @@ fn mark_submitted_requires_collected_gate() {
 }
 
 #[test]
-fn submitted_deletable_and_archived_cleanup() {
-    // 未归档 submitted 可删（状态透出后手动清理）；已归档按现有语义同样直接删。
+fn legacy_draft_version_upgrade_rolls_back_if_backfill_fails() {
+    let db = Database::open_in_memory().unwrap();
+    db.upsert_custom_app_payload(&draft_item("o/r", "o", "r"))
+        .unwrap();
+    db.conn
+        .execute_batch(
+            "DROP TRIGGER custom_apps_insert_version;
+         DROP TRIGGER custom_apps_update_version;
+         ALTER TABLE custom_apps DROP COLUMN version_token;
+         CREATE TRIGGER refuse_backfill BEFORE UPDATE ON custom_apps
+         BEGIN SELECT RAISE(ABORT, 'backfill failed'); END;",
+        )
+        .unwrap();
+    assert!(db
+        .init_schema()
+        .unwrap_err()
+        .to_string()
+        .contains("backfill failed"));
+    assert!(!db
+        .record_exists(
+            "SELECT 1 FROM pragma_table_info('custom_apps') WHERE name='version_token'",
+            [],
+        )
+        .unwrap());
+    db.conn
+        .execute_batch("DROP TRIGGER refuse_backfill")
+        .unwrap();
+    db.init_schema().unwrap();
+    assert!(!db
+        .get_custom_app("o/r")
+        .unwrap()
+        .unwrap()
+        .version_token
+        .is_empty());
+}
+
+#[test]
+fn legacy_draft_version_upgrade_serializes_openers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.db");
+    {
+        let db = Database::open(&path).unwrap();
+        db.upsert_custom_app_payload(&draft_item("o/r", "o", "r"))
+            .unwrap();
+        db.conn
+            .execute_batch(
+                "DROP TRIGGER custom_apps_insert_version;
+             DROP TRIGGER custom_apps_update_version;
+             ALTER TABLE custom_apps DROP COLUMN version_token;",
+            )
+            .unwrap();
+    }
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let open = || {
+            let mut conn = rusqlite::Connection::open(&path).unwrap();
+            conn.trace(Some(|sql| {
+                // 放大检查到补列之间的并发窗口，让另一个连接也有机会检查旧表。
+                if sql.starts_with("ALTER TABLE custom_apps ADD COLUMN version_token") {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }));
+            start.wait();
+            let db = Database::open_connection(conn).unwrap();
+            db.get_custom_app("o/r").unwrap().unwrap().version_token
+        };
+        let other = scope.spawn(open);
+        let token = open();
+        assert!(!token.is_empty());
+        assert_eq!(other.join().unwrap(), token);
+    });
+}
+
+#[test]
+fn legacy_draft_gets_stable_version_until_content_or_status_changes() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE custom_apps (
+            id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, status TEXT NOT NULL, pr_url TEXT,
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived INTEGER NOT NULL
+        );",
+    )
+    .unwrap();
+    let item = draft_item("o/r", "o", "r");
+    conn.execute(
+        "INSERT INTO custom_apps VALUES ('o/r', ?1, 'draft', NULL, 1, 2, 0)",
+        [serde_json::to_string(&item).unwrap()],
+    )
+    .unwrap();
+    let db = Database::from_connection(conn);
+    db.init_schema().unwrap();
+    let old = db.get_custom_app("o/r").unwrap().unwrap();
+    assert!(!old.version_token.is_empty());
+    assert_eq!(old.updated_at, 2);
+    db.init_schema().unwrap();
+    assert_eq!(
+        db.list_custom_apps(true).unwrap()[0].version_token,
+        old.version_token
+    );
+    let updated = db.upsert_custom_app_payload(&item).unwrap();
+    assert!(!db.delete_custom_app("o/r", &old.version_token).unwrap());
+    let collected = db.mark_custom_app_collected("o/r").unwrap();
+    assert!(!db.delete_custom_app("o/r", &updated.version_token).unwrap());
+    assert!(db
+        .delete_custom_app("o/r", &collected.version_token)
+        .unwrap());
+}
+
+#[test]
+fn stale_delete_preserves_archived_draft() {
+    let db = Database::open_in_memory().unwrap();
+    let draft = db
+        .upsert_custom_app_payload(&draft_item("o/r", "o", "r"))
+        .unwrap();
+    db.retire_custom_apps_on_sync(&["o/r".to_string()]).unwrap();
+    assert!(db.get_custom_app("o/r").unwrap().unwrap().archived);
+    assert!(!db.delete_custom_app("o/r", &draft.version_token).unwrap());
+}
+
+#[test]
+fn editor_request_requires_a_version() {
+    assert!(serde_json::from_str::<DraftWrite>(r#""edit""#).is_err());
+    assert!(matches!(
+        serde_json::from_str::<DraftWrite>(r#"{"edit":"row-version"}"#).unwrap(),
+        DraftWrite::Edit(version) if version == "row-version"
+    ));
+}
+
+#[test]
+fn stale_editor_cannot_overwrite_same_id_after_recreation() {
+    let db = Database::open_in_memory().unwrap();
+    let mut item = draft_item("o/r", "o", "r");
+    let old = db.upsert_custom_app_payload(&item).unwrap();
+    assert!(db.delete_custom_app("o/r", &old.version_token).unwrap());
+    item.name = "replacement".into();
+    db.upsert_custom_app_payload(&item).unwrap();
+    assert!(db
+        .write_editor_payload(old.item, DraftWrite::Edit(old.version_token))
+        .is_err());
+    assert_eq!(
+        db.get_custom_app("o/r").unwrap().unwrap().item.name,
+        "replacement"
+    );
+}
+
+#[test]
+fn stale_delete_preserves_recreated_draft() {
+    let db = Database::open_in_memory().unwrap();
+    let item = draft_item("o/r", "o", "r");
+    let draft = db.upsert_custom_app_payload(&item).unwrap();
+    assert!(db.delete_custom_app("o/r", &draft.version_token).unwrap());
+    db.upsert_custom_app_payload(&item).unwrap();
+    assert!(!db.delete_custom_app("o/r", &draft.version_token).unwrap());
+}
+
+#[test]
+fn submitted_deletable_unless_archived() {
     let db = Database::open_in_memory().unwrap();
     db.upsert_custom_app_payload(&draft_item("o/r", "o", "r"))
         .unwrap();
@@ -340,10 +495,9 @@ fn submitted_deletable_and_archived_cleanup() {
         fetched.pr_url.as_deref(),
         Some("https://github.com/x/y/pull/1")
     );
-    assert!(db.delete_custom_app("o/r").unwrap());
+    assert!(db.delete_custom_app("o/r", &fetched.version_token).unwrap());
     assert!(db.get_custom_app("o/r").unwrap().is_none());
 
-    // 转正归档后同样可手动清理（现有语义不变）。
     db.upsert_custom_app_payload(&draft_item("o/s", "o", "s"))
         .unwrap();
     db.mark_custom_app_collected("o/s").unwrap();
@@ -353,8 +507,10 @@ fn submitted_deletable_and_archived_cleanup() {
     let archived = db.get_custom_app("o/s").unwrap().unwrap();
     assert!(archived.archived);
     assert_eq!(archived.status, CUSTOM_APP_STATUS_SUBMITTED);
-    assert!(db.delete_custom_app("o/s").unwrap());
-    assert!(db.get_custom_app("o/s").unwrap().is_none());
+    assert!(!db
+        .delete_custom_app("o/s", &archived.version_token)
+        .unwrap());
+    assert!(db.get_custom_app("o/s").unwrap().is_some());
 }
 
 #[test]
@@ -413,8 +569,8 @@ fn crud_roundtrip_keeps_status_on_resave() {
     );
     assert_eq!(resaved.item.description, "更新后的描述");
 
-    assert!(db.delete_custom_app("o/r").unwrap());
-    assert!(!db.delete_custom_app("o/r").unwrap());
+    assert!(db.delete_custom_app("o/r", &resaved.version_token).unwrap());
+    assert!(!db.delete_custom_app("o/r", &resaved.version_token).unwrap());
     assert!(db.get_custom_app("o/r").unwrap().is_none());
 }
 

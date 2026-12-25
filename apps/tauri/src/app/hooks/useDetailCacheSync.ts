@@ -10,7 +10,7 @@ import { annotateIsCataloged, buildCatalogIdSet, prepareRecentViews, selectCatal
 import { DEFAULT_ICON_BG, DEFAULT_ICON_SENTINEL } from '../../styles/tokens';
 import { arePlatformsEqual, buildAppRepoUrl, resolveExternalHomepageUrl } from '../../utils/appHelper';
 import { findInSearchListCache, patchSearchListCacheRows } from '../../services/search/searchListCache';
-import { unmaskRecentViewApp } from '../../services/recentViewsMask';
+import { hydrateRecentViewsMask, unmaskRecentViewApp } from '../../services/recentViewsMask';
 import {
   healSummaryPlaceholders,
   isPlaceholderDescription,
@@ -254,7 +254,7 @@ export function useDetailCacheSync({
   const loadRecentViews = useCallback(async () => {
     const seq = ++recentReads.started;
     try {
-      const recents = await tauriApi.getRecentlyViewedApps();
+      const [recents] = await Promise.all([tauriApi.getRecentlyViewedApps(), hydrateRecentViewsMask()]);
       if (seq < recentReads.applied) return;
       const rows = prepareRecentViews(recents, fullCatalogAppsRef?.current, appsRef.current, localAppsRef.current);
       recentReads.applied = seq;

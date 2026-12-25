@@ -1327,6 +1327,72 @@ fn scan_portable_dir_detects_owner_repo_subdirs_as_independent_source() {
 }
 
 #[test]
+fn a_shared_root_must_not_strip_the_portable_manifest_owner() {
+    let temp = temp_test_dir(".test_overlap_managed_");
+    let dir = temp.path().join("acme-tool");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("acme-tool.exe"), b"tool").unwrap();
+    std::fs::write(dir.join("other.exe"), b"related").unwrap();
+    std::fs::write(
+        dir.join(".yezi-manifest.json"),
+        r#"{"schema":1,"app_id":"acme/tool","files":["acme-tool.exe","other.exe"]}"#,
+    )
+    .unwrap();
+    let mut sources = super::SourceAccumulator::new(vec![]);
+    sources.extend_placements(Some(temp.path()), Some(&dir));
+    assert_eq!(sources.out.len(), 1);
+    assert_eq!(sources.out[0].portable_owner.as_deref(), Some("acme/tool"));
+}
+
+#[test]
+fn distinct_posix_directories_do_not_hide_shared_sources() {
+    let mut covered = super::registry::CoveredPaths::default();
+    covered.insert(&ScannedRawApp {
+        install_location: Some("/home/u/mine/tool".into()),
+        ..Default::default()
+    });
+    assert!(!covered.covers("/home/u/Mine/tool"));
+    assert!(covered.covers("/home/u/mine/tool"));
+}
+
+#[test]
+fn nested_shared_commands_are_not_merged_into_one_portable_application() {
+    let temp = temp_test_dir(".test_nested_shared_");
+    let shared = temp.path().join("commands");
+    std::fs::create_dir(&shared).unwrap();
+    for name in ["commands.exe", "second.exe"] {
+        std::fs::write(shared.join(name), b"fixture").unwrap();
+    }
+    let mut sources = super::SourceAccumulator::new(vec![]);
+    sources.extend_placements(Some(temp.path()), Some(&shared));
+    assert_eq!(sources.out.len(), 2, "{:?}", sources.out);
+    assert!(sources
+        .out
+        .iter()
+        .all(|app| app.source_kind == Some(SourceKind::SharedDir)));
+
+    let parent = temp.path().join("collection");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::write(parent.join("collection.exe"), b"other").unwrap();
+    let nested = parent.join("bin");
+    std::fs::rename(&shared, &nested).unwrap();
+    let mut sources = super::SourceAccumulator::new(vec![]);
+    sources.extend_placements(Some(temp.path()), Some(&nested));
+    assert_eq!(
+        sources
+            .out
+            .iter()
+            .filter(|app| app.source_kind == Some(SourceKind::SharedDir))
+            .count(),
+        2
+    );
+    assert!(sources
+        .out
+        .iter()
+        .any(|app| app.source_kind == Some(SourceKind::PortableDir)));
+}
+
+#[test]
 fn each_program_in_the_shared_directory_is_its_own_app() {
     let temp = temp_test_dir(".test_shared_scan_");
     let dir = temp.path().join("bin");

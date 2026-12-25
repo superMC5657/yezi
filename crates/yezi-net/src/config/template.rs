@@ -419,20 +419,32 @@ struct ConfigSnapshot {
 
 /// Windows 发布前须关闭原件和替换件的句柄，保留两个文件的身份以核验换出物。
 #[derive(PartialEq, Eq)]
-struct FileIdentity(u64, u64);
+struct FileIdentity {
+    volume: u64,
+    index: u64,
+    links: u64,
+}
 
 impl FileIdentity {
     #[cfg(windows)]
     fn read(file: &std::fs::File) -> io::Result<Self> {
         let info = winapi_util::file::information(file)?;
-        Ok(Self(info.volume_serial_number(), info.file_index()))
+        Ok(Self {
+            volume: info.volume_serial_number(),
+            index: info.file_index(),
+            links: info.number_of_links(),
+        })
     }
 
     #[cfg(unix)]
     fn read(file: &std::fs::File) -> io::Result<Self> {
         use std::os::unix::fs::MetadataExt;
         let info = file.metadata()?;
-        Ok(Self(info.dev(), info.ino()))
+        Ok(Self {
+            volume: info.dev(),
+            index: info.ino(),
+            links: info.nlink(),
+        })
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -460,6 +472,70 @@ thread_local! {
     static AFTER_CONFIG_PUBLISH: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
+/// 新文件从创建时就使用原件的访问控制，防止写完内容到发布之间继承更宽的目录权限。
+#[cfg(windows)]
+fn stage_config(dir: &Path, source: &std::fs::File) -> io::Result<tempfile::NamedTempFile> {
+    use std::os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle},
+    };
+    use windows_sys::Win32::{
+        Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+        Security::{
+            GetKernelObjectSecurity, SetSecurityDescriptorControl, DACL_SECURITY_INFORMATION,
+            SECURITY_ATTRIBUTES, SE_DACL_PROTECTED,
+        },
+        Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL},
+    };
+    let mut len = 0;
+    let handle = source.as_raw_handle();
+    // SAFETY: 原件保持打开，第一次查询长度，第二次传入足够大且对齐的自相对描述符缓冲区。
+    let mut descriptor = unsafe {
+        GetKernelObjectSecurity(
+            handle,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            0,
+            &mut len,
+        );
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut data = vec![0u64; (len as usize).div_ceil(8)];
+        let ptr = data.as_mut_ptr().cast();
+        if GetKernelObjectSecurity(handle, DACL_SECURITY_INFORMATION, ptr, len, &mut len) == 0
+            || SetSecurityDescriptorControl(ptr, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        data
+    };
+    tempfile::Builder::new().make_in(dir, |path| {
+        let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        let security = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.as_mut_ptr().cast(),
+            bInheritHandle: 0,
+        };
+        // SAFETY: 路径与描述符在同步调用期间有效，成功时仅将新句柄移交一次。
+        unsafe {
+            let file = CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                &security,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            );
+            if file == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(std::fs::File::from_raw_handle(file))
+        }
+    })
+}
+
 impl ConfigSnapshot {
     fn read(path: &Path) -> io::Result<Self> {
         let target = std::fs::canonicalize(path)?;
@@ -476,6 +552,11 @@ impl ConfigSnapshot {
 
     /// 只替换最初读到的文件。编辑器保存或同步工具切换链接后，留待下次启动再补全。
     fn replace_if_unchanged(self, path: &Path, content: &[u8]) -> io::Result<()> {
+        // 原子替换只改一个目录项，会让其他硬链接继续指向旧配置。
+        // 交换后还要通过 FileIdentity 核对临近发布时才增加的链接。
+        if self.identity.links != 1 {
+            return Ok(());
+        }
         let permissions = std::fs::metadata(&self.target)?.permissions();
         if permissions.readonly() {
             return Ok(());
@@ -488,11 +569,6 @@ impl ConfigSnapshot {
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let stage = builder.prefix(".yezi-config-").tempdir_in(dir)?;
-        let mut staged = tempfile::NamedTempFile::new_in(stage.path())?;
-        staged.write_all(content)?;
-        staged.as_file().set_permissions(permissions.clone())?;
-        staged.as_file().sync_all()?;
-
         let mut current = std::fs::File::open(&self.target)?;
         current.try_lock().map_err(io::Error::from)?;
         let mut saved = String::new();
@@ -504,6 +580,13 @@ impl ConfigSnapshot {
         {
             return Ok(());
         }
+        #[cfg(windows)]
+        let mut staged = stage_config(stage.path(), &current)?;
+        #[cfg(not(windows))]
+        let mut staged = tempfile::NamedTempFile::new_in(stage.path())?;
+        staged.write_all(content)?;
+        staged.as_file().set_permissions(permissions.clone())?;
+        staged.as_file().sync_all()?;
         drop(current);
         let staged_id = FileIdentity::read(staged.as_file())?;
         let replacement = staged.into_temp_path().keep().map_err(|e| e.error)?;
@@ -636,6 +719,143 @@ fn exchange_config(_: &Path, _: &Path, _: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn startup_preserves_shared_config_hard_links_even_at_publication() {
+        for late in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(CONFIG_FILE);
+            let master = dir.path().join("master.toml");
+            fs::write(&path, "value = 1").unwrap();
+            if late {
+                BEFORE_CONFIG_PUBLISH.set(Some(|p| {
+                    fs::hard_link(p, p.with_file_name("master.toml")).unwrap()
+                }));
+            } else {
+                fs::hard_link(&path, &master).unwrap();
+            }
+            prepare_user_config_file(dir.path());
+            assert!(BEFORE_CONFIG_PUBLISH.take().is_none());
+            fs::write(master, "value = 2").unwrap();
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                "value = 2",
+                "late={late}"
+            );
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_keeps_the_protected_file_dacl() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Security::{
+            GetFileSecurityW, GetSecurityDescriptorControl, SetFileSecurityW,
+            SetSecurityDescriptorControl, DACL_SECURITY_INFORMATION,
+            PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        fs::write(&path, "value = 1").unwrap();
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        fn security(path: &Path) -> Vec<u64> {
+            let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+            let mut len = 0;
+            // SAFETY: Query the size first, then allocate an aligned buffer for the descriptor.
+            unsafe {
+                GetFileSecurityW(
+                    wide.as_ptr(),
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut len,
+                );
+                assert!(len > 0);
+                let mut data = vec![0u64; (len as usize).div_ceil(8)];
+                assert_ne!(
+                    GetFileSecurityW(
+                        wide.as_ptr(),
+                        DACL_SECURITY_INFORMATION,
+                        data.as_mut_ptr().cast(),
+                        len,
+                        &mut len
+                    ),
+                    0
+                );
+                data
+            }
+        }
+        let mut initial = security(&path);
+        // SAFETY: The descriptor and the NUL-terminated path remain valid for the call.
+        unsafe {
+            assert_ne!(
+                SetSecurityDescriptorControl(
+                    initial.as_mut_ptr().cast(),
+                    SE_DACL_PROTECTED,
+                    SE_DACL_PROTECTED
+                ),
+                0
+            );
+            assert_ne!(
+                SetFileSecurityW(
+                    wide.as_ptr(),
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    initial.as_mut_ptr().cast()
+                ),
+                0
+            );
+        }
+        fn protected(path: &Path) -> bool {
+            let mut control = 0;
+            let mut revision = 0;
+            let mut sd = security(path);
+            // SAFETY: Read the freshly retrieved descriptor into two initialized outputs.
+            unsafe {
+                assert_ne!(
+                    GetSecurityDescriptorControl(
+                        sd.as_mut_ptr().cast(),
+                        &mut control,
+                        &mut revision
+                    ),
+                    0
+                );
+            }
+            control & SE_DACL_PROTECTED != 0
+        }
+        let inherited = dir.path().join("ordinary.toml");
+        fs::write(&inherited, "value = 3").unwrap();
+        let before = protected(&inherited);
+        ConfigSnapshot::read(&inherited)
+            .unwrap()
+            .replace_if_unchanged(&inherited, b"value = 3\n# field")
+            .unwrap();
+        assert_eq!(
+            protected(&inherited),
+            before,
+            "preserve inheritance on an ordinary config"
+        );
+        assert!(protected(&path));
+        BEFORE_CONFIG_PUBLISH.set(Some(|path| {
+            let stage = fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .find(|e| e.file_name().to_string_lossy().starts_with(".yezi-config-"))
+                .unwrap()
+                .path();
+            let staged = fs::read_dir(stage).unwrap().next().unwrap().unwrap().path();
+            assert!(
+                protected(&staged),
+                "temporary configuration must not inherit broader permissions"
+            );
+        }));
+        prepare_user_config_file(dir.path());
+        assert!(BEFORE_CONFIG_PUBLISH.take().is_none());
+        assert!(protected(&path));
+        assert!(fs::read_to_string(path)
+            .unwrap()
+            .contains("recent_view_display_limit"));
+    }
 
     #[test]
     fn startup_preserves_editor_saves_after_the_last_snapshot_check() {

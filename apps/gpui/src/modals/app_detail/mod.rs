@@ -2057,6 +2057,7 @@ mod tests {
             assert_eq!(task.requested_asset, None);
             assert!(task.custom_install_dir.is_none());
             assert_eq!(task.placement, InstallPlacement::Portable);
+            assert_eq!(task.expected_install_dir.as_deref(), Some("Portable"));
         });
     }
 
@@ -2111,6 +2112,7 @@ mod tests {
                 );
                 assert_eq!(task.placement, placement);
                 assert_eq!(task.custom_install_dir.as_deref(), Some(folder.path()));
+                assert_eq!(task.expected_install_dir.as_deref(), folder.path().to_str());
                 assert!(matches!(
                     s.navigation.top_modal(),
                     Some(OpenModal::AppDetail { .. })
@@ -2135,6 +2137,7 @@ mod tests {
         store.read_with(&vcx, |s, _| {
             let task = s.downloads.get("acme/scrollable").unwrap();
             assert_eq!(task.placement, InstallPlacement::Shared);
+            assert_eq!(task.expected_install_dir.as_deref(), Some("Shared"));
             // 没改目录时由核心取设置里的共享目录
             assert!(task.custom_install_dir.is_none());
         });

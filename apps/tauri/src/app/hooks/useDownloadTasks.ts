@@ -93,6 +93,7 @@ export function useDownloadTasks({
       placement?: InstallPlacement,
       observedPackageChoice?: string,
       expectedVersion?: string,
+      expectedInstallDir?: string,
     ) => {
       const meta = resolveTaskMeta(rawId, key);
       const item: DownloadTaskItem = {
@@ -103,6 +104,7 @@ export function useDownloadTasks({
         assetName: assetName || '',
         requestedAsset: assetName,
         expectedVersion,
+        expectedInstallDir,
         mode,
         status: 'downloading',
         downloadedBytes: 0,

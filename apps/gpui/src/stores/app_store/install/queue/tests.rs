@@ -1039,7 +1039,7 @@ fn a_shared_install_keeps_its_directory_across_approval(cx: &mut TestAppContext)
             s.install_with_destination(
                 "acme/tool",
                 Some("tool.zip".into()),
-                InstallPlacement::Shared,
+                (InstallPlacement::Shared, Some("shared".into())),
                 Some("shared".into()),
                 false,
                 cx,
@@ -1050,6 +1050,10 @@ fn a_shared_install_keeps_its_directory_across_approval(cx: &mut TestAppContext)
             let retry = Recorder::take(cx, "acme/tool", InstallMode::Install, Some("ok"));
             assert_eq!(retry.request.placement, InstallPlacement::Shared);
             assert_eq!(retry.request.custom_install_dir.as_deref(), Some("shared"));
+            assert_eq!(
+                retry.request.expected_install_dir.as_deref(),
+                Some("shared")
+            );
             assert_eq!(
                 s.downloads.get("acme/tool").unwrap().placement,
                 InstallPlacement::Shared
@@ -1436,6 +1440,26 @@ fn pkg_gui_and_cli_use_the_same_pending_and_late_confirmed_receipts(cx: &mut Tes
             );
             Recorder::idle(cx);
         }
+    });
+}
+
+#[gpui::test]
+fn lifecycle_guard_an_already_current_package_is_skipped(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        s.batch_update_all(vec![make_update("org/a")], cx)
+    });
+    cx.run_until_parked();
+    store.update(cx, |s, cx| {
+        let job = Recorder::take(cx, "org/a", InstallMode::Update, None);
+        s.receive_install(job, Err(AppError::AlreadyCurrent.into()), cx);
+        assert!(s.downloads.get("org/a").is_none());
+        summary(
+            s,
+            cx,
+            NoticeTone::Warning,
+            "Batch update: 0 succeeded · 0 failed · 1 skipped or cancelled",
+        );
     });
 }
 
@@ -1840,11 +1864,14 @@ async fn linux_portable_queue_reopens_installs_updates_and_uninstalls(cx: &mut T
             s.install_with_destination(
                 portable::APP,
                 Some(portable::ASSET.into()),
-                if i == 0 {
-                    InstallPlacement::Shared
-                } else {
-                    InstallPlacement::Portable
-                },
+                (
+                    if i == 0 {
+                        InstallPlacement::Shared
+                    } else {
+                        InstallPlacement::Portable
+                    },
+                    (i == 0).then(|| path.display().to_string()),
+                ),
                 (i == 0).then(|| path.clone()),
                 i > 0,
                 cx,

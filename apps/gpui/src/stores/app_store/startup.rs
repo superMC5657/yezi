@@ -163,7 +163,7 @@ impl AppStore {
                 if this.startup_request != request {
                     return;
                 }
-                if this.library.inventory_current(inventory_seq) {
+                if this.accept_inventory(inventory_seq, cx) {
                     match result {
                         Ok(rows) => {
                             this.library.set_installed_apps(rows);
@@ -174,8 +174,6 @@ impl AppStore {
                             this.library.install_load_error = Some(error.to_string());
                         }
                     }
-                } else if !this.library.inventory_superseded(inventory_seq) {
-                    this.refresh_installed_apps(cx);
                 }
                 this.finish_startup_lane(request, cx);
             },

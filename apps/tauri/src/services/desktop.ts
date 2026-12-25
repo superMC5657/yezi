@@ -56,6 +56,33 @@ export function closeWindow(): Promise<void> {
   return currentWindow().then((w) => w.close());
 }
 
+let flushSettings: (() => Promise<void>) | undefined;
+
+/** 更新安装和重启可直接退出进程，不一定经过原生关窗事件。 */
+export async function flushWindowWrites(): Promise<void> {
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  await flushSettings?.();
+}
+
+/** 系统关窗与标题栏关闭共用原生事件。Tauri 等待监听器返回后才销毁 WebView。 */
+export function watchWindowClosing(flush: () => Promise<void>): () => void {
+  if (!isTauri) return () => {};
+  flushSettings = flush;
+  let disposed = false;
+  let unlisten: (() => void) | undefined;
+  void currentWindow().then(async (w) => {
+    if (disposed) return;
+    const off = await w.onCloseRequested(flushWindowWrites);
+    if (disposed) off();
+    else unlisten = off;
+  }).catch(() => {});
+  return () => {
+    disposed = true;
+    if (flushSettings === flush) flushSettings = undefined;
+    unlisten?.();
+  };
+}
+
 /**
  * 让窗口外观与应用主题一致，`null` 跟随系统。系统按窗口外观给材质上色，
  * 不同步会出现深色界面配浅色材质；窗口没有材质时无需处理。

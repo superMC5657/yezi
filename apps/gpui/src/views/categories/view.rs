@@ -4,6 +4,24 @@ use super::*;
 use crate::components::app_card::CardFocus as _;
 use crate::i18n::t_static;
 
+impl CategoriesView {
+    pub(super) fn selected_header_count(&self, current_slot: Option<usize>, cx: &App) -> usize {
+        let store = self.app_store.read(cx);
+        let filter = &store.platform_filter;
+        current_slot.map_or_else(
+            || self.current_category_count(cx),
+            |slot| {
+                store.catalog.category_count(
+                    &CATEGORY_KEYS,
+                    &filter.selected_platforms,
+                    &filter.resolved_other_ids,
+                    slot,
+                )
+            },
+        )
+    }
+}
+
 impl Render for CategoriesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
@@ -20,14 +38,7 @@ impl Render for CategoriesView {
         let (platform_empty, selected_count, hall) = {
             let store = self.app_store.read(cx);
             let filter = &store.platform_filter;
-            let selected_count = current_slot.map_or(0, |slot| {
-                store.catalog.category_count(
-                    &CATEGORY_KEYS,
-                    &filter.selected_platforms,
-                    &filter.resolved_other_ids,
-                    slot,
-                )
-            });
+            let selected_count = self.selected_header_count(current_slot, cx);
             let hall = selected_cat.is_none().then(|| {
                 store.catalog.category_stats(
                     &CATEGORY_KEYS,
@@ -49,6 +60,7 @@ impl Render for CategoriesView {
         let mut header = PageHeader::new(
             current_meta
                 .map(|m| t_static(locale, m.name_key))
+                .or_else(|| selected_cat.clone().map(SharedString::from))
                 .unwrap_or_else(|| t_static(locale, "categories.title")),
         )
         .count(if selected_cat.is_some() {
@@ -57,7 +69,10 @@ impl Render for CategoriesView {
             total_count
         });
         if let Some(meta) = current_meta {
-            header = header.icon(meta.icon).actions(
+            header = header.icon(meta.icon);
+        }
+        if selected_cat.is_some() {
+            header = header.actions(
                 Button::new("categories-back-to-hall")
                     .secondary()
                     .h(theme.space(28.0))

@@ -238,7 +238,11 @@ impl InstallLocationDialog {
             return;
         }
         let placement = self.placement;
-        let directory = self.destination(placement).chosen.clone();
+        let destination = self.destination(placement);
+        let Some(Ok(Some(preview))) = &destination.preview else {
+            return;
+        };
+        let directory = destination.chosen.clone();
         let asset = if placement == InstallPlacement::Portable && directory.is_none() {
             self.selected_asset.clone()
         } else {
@@ -253,7 +257,7 @@ impl InstallLocationDialog {
                 store.install_with_destination(
                     &self.app_id,
                     asset,
-                    placement,
+                    (placement, Some(preview.path.clone())),
                     directory,
                     false,
                     cx,

@@ -1,5 +1,6 @@
 import { useHostQuotas } from './app/hooks/useHostQuotas';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePendingRoute } from './app/hooks/usePendingRoute';
 import { TitleBar } from './components/TitleBar';
 // ResizeHandles is only loaded in Tauri desktop environment; in test/web environments
 // it is skipped to avoid evaluating Tauri internals or failing on mock contracts.
@@ -98,6 +99,7 @@ interface InstallAppRequest {
 export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ startupSnapshot }) => {
   const hostQuotas = useHostQuotas(startupSnapshot);
   const [currentView, setCurrentView] = useState<ViewType>('home');
+  const pendingRoute = usePendingRoute(currentView === 'pending');
   // 集中导航入口：全部视图切换（Sidebar/搜索回跳/深链 open_view/账号设置/趋势跳转）唯一收口，
   // 合法 ViewType 校验收口于 types（非法视图拒绝，不回落 home）。
   const navigate = useMemo(
@@ -649,8 +651,8 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
               />
             )}
 
-            {currentView === 'pending' && (
-              <PendingView customApps={customAppsStore} onNotify={notifyLaunchpad} />
+            {pendingRoute && (
+              <PendingView {...pendingRoute} customApps={customAppsStore} onNotify={notifyLaunchpad} />
             )}
 
             {currentView === 'favorites' && (
@@ -815,6 +817,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
             isOpen
             onClose={() => setIsImportModalOpen(false)}
             onImportSuccess={handleImportSuccess}
+            onLinkForgotten={() => { void myApps.refreshAfterImport(); }}
           />
         </React.Suspense>
       )}

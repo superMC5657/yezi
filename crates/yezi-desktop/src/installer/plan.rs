@@ -118,7 +118,9 @@ impl LayoutProbeContext {
 
     /// `dir` 是否就是设置里的共享目录。
     pub(super) fn is_shared_dir(&self, dir: &Path) -> bool {
-        path_to_slash(dir).eq_ignore_ascii_case(&path_to_slash(&self.shared_dir))
+        let windows = self.host.os == DetectedOs::Windows;
+        let key = |dir: &Path| yezi_model::path_utils::shared_dir_key(dir, windows);
+        dir == self.shared_dir || key(dir) == key(&self.shared_dir)
     }
 
     fn is_shared_or_protected(&self, dir: &Path) -> bool {
@@ -328,7 +330,7 @@ fn dir_contains_path_cross(cand_dir: &Path, owned_dir: &Path, host_os: DetectedO
     if cand.is_empty() || owned.is_empty() {
         return false;
     }
-    if host_os == DetectedOs::Windows || cfg!(target_os = "windows") {
+    if host_os == DetectedOs::Windows {
         cand = cand.to_ascii_lowercase();
         owned = owned.to_ascii_lowercase();
     }
@@ -548,9 +550,11 @@ pub fn is_shared_or_protected_dir(
         return true;
     }
 
+    let key =
+        |path: &Path| yezi_model::path_utils::shared_dir_key(path, host_os == DetectedOs::Windows);
     if custom_scan_dirs
         .iter()
-        .any(|scan_root| path_to_slash(scan_root).eq_ignore_ascii_case(&norm))
+        .any(|scan_root| key(scan_root) == key(dir))
     {
         // custom_scan_dirs 本身视为多应用父目录；仅当目录内仅含本应用单文件时才允许退一步按单文件判定。
         if let Ok(entries) = std::fs::read_dir(dir) {
@@ -781,10 +785,27 @@ pub fn inspect_existing_layout(
         };
     }
 
-    if existing.install_scope == Some(InstallScope::YeziPortable)
-        || find_yezi_owned_app_dir(&path, ctx).is_some()
+    let portable = find_yezi_owned_app_dir(&path, ctx);
+    // 重新纳管的单文件没有目录清单。位置只提示需要核对单个程序，
+    // 不能凭目录名恢复目录权限，也不能把未知附件纳入升级。
+    if existing.install_scope == Some(InstallScope::ExternalInplace)
+        && is_system_import
+        && looks_like_file_path(&path)
+        && portable.as_ref().is_some_and(|root| {
+            path.parent() == Some(root.as_path())
+                && root
+                    .join(yezi_model::path_utils::YEZI_MANIFEST_FILE)
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
     {
-        let app_dir = find_yezi_owned_app_dir(&path, ctx).unwrap_or_else(|| {
+        return InstalledLayout::ExternalSingleBinary {
+            binary_path: path,
+            parent_is_shared: false,
+        };
+    }
+    if existing.install_scope == Some(InstallScope::YeziPortable) || portable.is_some() {
+        let app_dir = portable.unwrap_or_else(|| {
             if looks_like_file_path(&path) {
                 cross_parent(&path).unwrap_or_else(|| path.clone())
             } else {
@@ -1462,6 +1483,11 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
     let effective_base = custom_install_dir.or(portable_dir);
     let fresh_app_dir = super::paths::fresh_app_dir(app_id, effective_base);
     if effective_kind == AssetKind::AppImage {
+        if !super::paths::vacant(&fresh_app_dir) {
+            return Err(PlanError::InvalidState(
+                "目标目录已存在其他内容，请选择其他便携父目录".into(),
+            ));
+        }
         let clean_name = clean_appimage_name(&asset.name);
         return Ok(InstallPlan {
             mode: effective_mode,

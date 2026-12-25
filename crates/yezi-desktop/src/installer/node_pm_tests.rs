@@ -1,6 +1,97 @@
 use super::*;
 
 #[test]
+fn lifecycle_guard_pinned_node_update_rechecks_the_installed_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = if cfg!(windows) {
+        tmp.path().join("node_modules/demo")
+    } else {
+        tmp.path().join("lib/node_modules/demo")
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        tmp.path().join(&pm_binary_names(NodePm::Npm)[0]),
+        b"never run",
+    )
+    .unwrap();
+    let plan = || {
+        plan_pm_invocation(
+            NodePm::Npm,
+            PmOp::upgrade(Some("2.0.0")).unwrap(),
+            "demo",
+            &dir,
+        )
+    };
+    let write = |name: &str, version: &str| {
+        std::fs::write(
+            dir.join("package.json"),
+            serde_json::json!({"name":name,"version":version}).to_string(),
+        )
+        .unwrap()
+    };
+    write("demo", "1.0.0");
+    assert!(plan().is_ok());
+    let alias = dir.with_file_name("alias");
+    std::fs::create_dir(&alias).unwrap();
+    std::fs::copy(dir.join("package.json"), alias.join("package.json")).unwrap();
+    assert!(plan_pm_invocation(
+        NodePm::Npm,
+        PmOp::upgrade(Some("2.0.0")).unwrap(),
+        "demo",
+        &alias
+    )
+    .is_err());
+    for version in ["3.0.0", "2.0.0", "2.0.0+build"] {
+        write("demo", version);
+        assert!(matches!(plan(), Err(crate::AppError::AlreadyCurrent)));
+    }
+    for (name, version) in [("other", "1.0.0"), ("demo", "bad")] {
+        write(name, version);
+        assert!(plan().is_err(), "{name}@{version}");
+    }
+    std::fs::remove_file(dir.join("package.json")).unwrap();
+    assert!(plan().is_err());
+}
+
+#[test]
+fn lifecycle_guard_node_release_tags_produce_only_exact_versions() {
+    for tag in ["v2.0.0", "rust-v2.0.0", "sdk-typescript-v2.0.0"] {
+        let candidate = yezi_model::version::exact_release_version(tag)
+            .unwrap()
+            .to_string();
+        assert!(PmOp::upgrade(Some(tag)).is_err());
+        let op = PmOp::upgrade(Some(&candidate)).unwrap();
+        assert_eq!(op.args(NodePm::Npm, "tool").last().unwrap(), "tool@2.0.0");
+    }
+    for tag in ["v2.0", "v2.x", "v26.02-v1.5.7-R2", "rust-v2.0.0 --force"] {
+        assert!(yezi_model::version::exact_release_version(tag).is_none());
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_guard_node_fallback_verifies_exact_registry_identity() {
+    let srv = yezi_net::test_support::serve(|req| {
+        assert!(!req.to_ascii_lowercase().contains("authorization"));
+        if req.starts_with("GET /@org%2Ftool/2.0.0 ") {
+            yezi_net::test_support::Reply::ok(r#"{"name":"@org/tool","version":"2.0.0"}"#)
+        } else if req.starts_with("GET /@org%2Ftool/3.0.0 ") {
+            yezi_net::test_support::Reply::ok(r#"{"name":"other","version":"3.0.0"}"#)
+        } else if req.starts_with("GET /@org%2Ftool/4.0.0 ") {
+            yezi_net::test_support::Reply::ok(r#"{"name":"@org/tool","version":"5.0.0"}"#)
+        } else {
+            yezi_net::test_support::Reply::status("404 Not Found")
+        }
+    })
+    .await;
+    let confirm = |tag| confirm_npm_release_from_registry(&srv.base, "@org/tool", tag);
+    assert_eq!(confirm("rust-v2.0.0").await.unwrap(), "2.0.0");
+    assert_eq!(confirm("v2.0.0").await.unwrap(), "2.0.0");
+    for tag in ["v3.0.0", "v4.0.0", "v5.0.0", "invalid"] {
+        assert!(confirm(tag).await.is_err());
+    }
+}
+
+#[test]
 fn confirmed_node_update_uses_only_the_requested_exact_version() {
     for pm in [NodePm::Npm, NodePm::Pnpm, NodePm::Yarn, NodePm::Bun] {
         let args = PmOp::upgrade(Some("2.1.0-rc.1"))

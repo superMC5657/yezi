@@ -307,7 +307,7 @@ describe('AppDetailModal in-place app switch', () => {
     fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i }));
     await screen.findByText('~/apps/org-tool');
     fireEvent.click(screen.getByText(/确认安装|Confirm install/i));
-    expect(onInstall).toHaveBeenCalledWith('Org/Tool', undefined, undefined);
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', undefined, undefined, undefined, 'C:/apps/org-tool');
   });
 
   it('retires an open location review when the same package name points at a new release asset', async () => {
@@ -351,7 +351,7 @@ describe('AppDetailModal in-place app switch', () => {
     fireEvent.click(portable);
     expect(await screen.findByText('D:/Apps/org-tool')).toBeTruthy();
     fireEvent.click(confirm());
-    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'tool.zip', 'D:/Apps');
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'tool.zip', 'D:/Apps', undefined, 'D:/Apps/org-tool');
   });
 
   it('installs into the configured shared directory without asking for a name', async () => {
@@ -359,7 +359,7 @@ describe('AppDetailModal in-place app switch', () => {
     const confirm = await openLocation(onInstall);
     fireEvent.click(await screen.findByLabelText(/共享目录|Shared directory/i, { selector: 'input' }));
     fireEvent.click(confirm());
-    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'tool.zip', undefined, 'shared');
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'tool.zip', undefined, 'shared', 'C:/bin');
   });
 
   it('requires a successful preview before dispatching an installation', async () => {
@@ -409,7 +409,7 @@ describe('AppDetailModal in-place app switch', () => {
     fireEvent.click(change(/选择应用程序目录|Select applications folder/i));
     expect(await screen.findByText('/Users/test/Applications')).toBeTruthy();
     fireEvent.click(screen.getByText(/确认安装|Confirm install/i));
-    expect(onInstall).toHaveBeenCalledWith('Org/Tool', asset.name, '/Users/test/Applications');
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', asset.name, '/Users/test/Applications', undefined, '/Users/test/Applications');
   });
 
   it('blocks a shared directory the backend refuses and ignores a late earlier preview', async () => {
@@ -438,7 +438,7 @@ describe('AppDetailModal in-place app switch', () => {
     await act(async () => finishFirst({ path: 'D:/slow', short: 'D:/slow' }));
     expect(screen.queryByText('D:/slow')).toBeNull();
     fireEvent.click(confirm());
-    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'tool.zip', 'D:/tools', 'shared');
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'tool.zip', 'D:/tools', 'shared', 'D:/tools');
   });
 
   it('resets showAllAssets and isInstalling on app.id change and discards stale install error', async () => {

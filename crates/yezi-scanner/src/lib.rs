@@ -80,12 +80,7 @@ impl AppScanner {
         ctx: &executable::ScanContext,
     ) -> Vec<ScannedRawApp> {
         let mut sources = SourceAccumulator::new(Self::system_with(ctx));
-        if let Some(p_dir) = portable_dir {
-            sources.extend(custom_paths::scan_portable_dir(p_dir));
-        }
-        if let Some(dir) = shared_dir {
-            sources.extend(custom_paths::scan_shared_dir(dir));
-        }
+        sources.extend_placements(portable_dir, shared_dir);
         sources.extend(node_pm::scan_global_node_packages());
         for dir in custom_scan_dirs {
             sources.extend(custom_paths::scan_custom_dir(dir));
@@ -184,6 +179,34 @@ struct SourceAccumulator {
 }
 
 impl SourceAccumulator {
+    /// 共享目录的直属文件是独立候选，不能先把整个目录登记为一个便携应用。
+    fn extend_placements(
+        &mut self,
+        portable: Option<&std::path::Path>,
+        shared: Option<&std::path::Path>,
+    ) {
+        let shared = shared.filter(|dir| custom_paths::is_usable_shared_dir(dir));
+        // 共享目录也可能在某个便携应用的子目录中。先登记准确的文件，避免
+        // 祖先的覆盖索引吞掉整个子树，仍可收录父目录中另一独立的便携程序。
+        if let Some(dir) = shared {
+            self.extend(custom_paths::scan_shared_dir(dir));
+        }
+        if let Some(base) = portable {
+            let key = |dir: &std::path::Path| path_utils::shared_dir_key(dir, cfg!(windows));
+            let shared_root = shared.map(key);
+            self.extend(
+                custom_paths::scan_portable_dir(base)
+                    .into_iter()
+                    .filter(|app| {
+                        !app.install_location
+                            .as_deref()
+                            .zip(shared_root.as_ref())
+                            .is_some_and(|(dir, root)| key(std::path::Path::new(dir)) == *root)
+                    }),
+            );
+        }
+    }
+
     fn new(system_apps: Vec<ScannedRawApp>) -> Self {
         Self {
             covered: registry::CoveredPaths::from_apps(&system_apps),

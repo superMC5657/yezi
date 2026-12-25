@@ -1,6 +1,12 @@
 /** 测试 `useAppSettings` 的乐观更新回滚、镜像钳制与快照合并逻辑。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import * as client from './services/api/client';
+
+const listenClose = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({ onCloseRequested: listenClose }),
+}));
 
 const saveSettingMock = vi.fn(async () => true);
 const syncCatalogMock = vi.fn(async () => ({ updated: true, count: 0, message: '' }));
@@ -54,6 +60,39 @@ afterEach(() => {
 });
 
 describe('useAppSettings 持久化', () => {
+  it('原生关闭请求等待同键队列的最后一笔写回', async () => {
+    const native = vi.spyOn(client, 'isTauri', 'get').mockReturnValue(true);
+    const off = vi.fn();
+    listenClose.mockResolvedValue(off);
+    const { result, unmount } = renderHook(() => useAppSettings());
+    try {
+      await waitFor(() => expect(listenClose).toHaveBeenCalled());
+      let release!: () => void;
+      let finish!: () => void;
+      saveSettingMock
+        .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(true); }))
+        .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(true); }));
+      act(() => {
+        void result.current.handleUpdateSetting('shared_dir', 'D:/one');
+        void result.current.handleUpdateSetting('shared_dir', 'D:/two');
+      });
+      let closed = false;
+      const closing = Promise.resolve(listenClose.mock.calls[0][0]({ preventDefault: vi.fn() }))
+        .then(() => { closed = true; });
+      await Promise.resolve();
+      expect(closed).toBe(false);
+      await act(async () => { release(); });
+      expect(saveSettingMock).toHaveBeenLastCalledWith('shared_dir', 'D:/two');
+      expect(closed).toBe(false);
+      await act(async () => { finish(); await closing; });
+      expect(closed).toBe(true);
+    } finally {
+      unmount();
+      native.mockRestore();
+    }
+    expect(off).toHaveBeenCalled();
+  });
+
   it("快照合并保留 '0' 实时校验挡位，不再吞成默认 60", () => {
     const { result } = renderHook(() => useAppSettings());
     act(() => {

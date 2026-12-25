@@ -16,6 +16,7 @@ fn sample_entry(id: &str, status: &str, archived: bool, platforms: &[&str]) -> C
     item.repo = id.split('/').nth(1).unwrap_or("app").to_string();
     item.platforms = platforms.iter().map(|s| (*s).to_string()).collect();
     CustomAppEntry {
+        version_token: "version".into(),
         id: id.to_string(),
         item,
         status: status.to_string(),
@@ -207,6 +208,7 @@ fn test_core() -> (
     opts.data_dir = Some(dir.path().to_path_buf());
     opts.background_tasks = false;
     opts.init_logger = false;
+    opts.register_protocol = false;
     let core = bootstrap_core(&tokio, opts).unwrap();
     (dir, tokio, core)
 }
@@ -396,6 +398,40 @@ fn unfinished_identifiers_guard_closing_and_block_writes_until_corrected(cx: &mu
     let saved = core.custom().list_custom_apps(true).unwrap().remove(0);
     assert_eq!(saved.item.name, "Edited");
     assert_eq!(saved.item.identifiers["linux"], ["Tool"]);
+}
+
+#[gpui::test]
+fn old_editor_cannot_modify_recreated_draft(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_dir, tokio, core) = test_core();
+    let mut page = open_with_core(tokio, &core, cx);
+    let stored = || core.custom().list_custom_apps(true).unwrap().remove(0);
+    page.click("pending-item-acme/local");
+    let old = stored();
+    assert!(core
+        .custom()
+        .delete_custom_app(&old.id, &old.version_token)
+        .unwrap());
+    let mut item = old.item;
+    item.name = "Replacement".into();
+    let next = core
+        .custom()
+        .write_custom_draft(item, yezi_core::services::DraftWrite::Create)
+        .unwrap();
+    page.store.update(&mut page.window, |store, cx| {
+        store.library.set_custom_app_entries(vec![next]);
+        cx.notify();
+    });
+    page.fill("input:pending.fields.name", "Stale");
+    page.click("pending-save-draft");
+    page.wait_for_notice();
+    assert_eq!(stored().item.name, "Replacement");
+    page.fill("input:pending.fields.name", "Stale again");
+    page.click("pending-delete-draft");
+    page.click("pending-delete-draft");
+    page.wait_for_change();
+    page.wait_for_notice();
+    assert_eq!(stored().item.name, "Replacement");
 }
 
 #[gpui::test]

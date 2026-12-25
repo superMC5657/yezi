@@ -91,7 +91,7 @@ pub struct PendingView {
     active_bucket: PendingBucket,
     initial_bucket_picked: bool,
     /// 等待再次确认的条目与动作，超时由 `confirm` 复位。
-    confirming: Option<(String, RowAction)>,
+    confirming: Option<(String, RowAction, String)>,
     confirm: Entity<InlineConfirmState>,
     /// 一次只能回填一条链接，预填页打开前就为它留出弹窗。
     submitting: bool,
@@ -213,10 +213,16 @@ impl PendingView {
                 .contains(id)
     }
 
-    fn confirming_action(&self, id: &str, cx: &gpui::App) -> Option<(RowAction, &'static str)> {
-        let (target, action) = self.confirming.as_ref()?;
-        (target == id && self.confirm.read(cx).is_confirming())
-            .then(|| action.confirm_label().map(|label| (*action, label)))?
+    fn confirming_action(
+        &self,
+        entry: &CustomAppEntry,
+        cx: &gpui::App,
+    ) -> Option<(RowAction, &'static str)> {
+        let (target, action, token) = self.confirming.as_ref()?;
+        (target == &entry.id
+            && token == &entry.version_token
+            && self.confirm.read(cx).is_confirming())
+        .then(|| action.confirm_label().map(|label| (*action, label)))?
     }
 
     fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
@@ -256,12 +262,12 @@ impl PendingView {
     }
 
     /// 从菜单选择动作：需要确认的先在行尾换成确认按钮，其余直接执行。
-    fn choose_action(&mut self, action: RowAction, id: &str, cx: &mut Context<Self>) {
+    fn choose_action(&mut self, action: RowAction, id: &str, token: &str, cx: &mut Context<Self>) {
         if action.confirm_label().is_none() {
             self.run_action(action, id, cx);
             return;
         }
-        self.confirming = Some((id.to_string(), action));
+        self.confirming = Some((id.to_string(), action, token.to_string()));
         self.confirm.update(cx, |confirm, cx| confirm.begin(cx));
         cx.notify();
     }
@@ -284,7 +290,13 @@ impl PendingView {
                 let target = DraftEditorTarget::Duplicate { id };
                 self.open_modal(OpenModal::DraftEditor(target), cx);
             }
-            RowAction::Delete => self.change_entry(&id, EntryChange::Delete, cx),
+            RowAction::Delete => {
+                if let Some((target, RowAction::Delete, token)) = &self.confirming {
+                    if target == &id {
+                        self.change_entry(&id, EntryChange::Delete(token.clone()), cx);
+                    }
+                }
+            }
             RowAction::Revert => self.change_entry(&id, EntryChange::Revert, cx),
             RowAction::Withdraw => self.change_entry(&id, EntryChange::Withdraw, cx),
         }

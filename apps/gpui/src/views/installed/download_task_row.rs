@@ -534,6 +534,7 @@ mod tests {
             asset_name: "tool.zip".to_string(),
             requested_asset: None,
             expected_version: None,
+            expected_install_dir: None,
             observed_package_choice: None,
             mode: DownloadTaskMode::Install,
             status: DownloadTaskStatus::Downloading,

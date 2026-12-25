@@ -113,10 +113,7 @@ fn json_version_at(val: &serde_json::Value, path: &[&str]) -> Option<String> {
         .map(str::to_string)
 }
 
-pub(crate) async fn fetch_latest_npm_version_from_registry(
-    registry_base: &str,
-    pkg: &str,
-) -> Result<String, String> {
+fn package_url(registry_base: &str, pkg: &str) -> Result<String, String> {
     let pkg = validate_npm_package_name(pkg)?;
     let base = registry_base.trim_end_matches('/');
     let encoded_pkg = if let Some((scope, name)) = pkg.split_once('/') {
@@ -125,10 +122,53 @@ pub(crate) async fn fetch_latest_npm_version_from_registry(
         urlencoding::encode(pkg).into_owned()
     };
 
-    let latest_url = format!("{base}/{encoded_pkg}/latest");
+    Ok(format!("{base}/{encoded_pkg}"))
+}
+
+pub fn is_exact_npm_version(version: &str) -> bool {
+    semver::Version::parse(version).is_ok()
+}
+
+/// A release tag is only a candidate. Confirm that this exact version belongs to
+/// the selected package before offering it as an installable registry update.
+pub async fn confirm_npm_release(pkg: &str, tag: &str) -> Result<String, String> {
+    let registry = crate::installer::run_blocking(resolve_public_npm_registry)
+        .await
+        .map_err(|e| e.to_string())?;
+    confirm_npm_release_from_registry(&registry, pkg, tag).await
+}
+
+async fn confirm_npm_release_from_registry(
+    registry: &str,
+    pkg: &str,
+    tag: &str,
+) -> Result<String, String> {
+    let exact = yezi_model::version::exact_release_version(tag)
+        .ok_or("无法从发布标签确认 npm 包的精确版本")?
+        .to_string();
+    let url = format!(
+        "{}/{}",
+        package_url(registry, pkg)?,
+        urlencoding::encode(&exact)
+    );
+    match get_registry_json(&url, yezi_net::forge::http::JSON_ACCEPT_VALUE).await? {
+        Ok(value) if value["name"] == pkg && value["version"] == exact => Ok(exact),
+        _ => Err(format!("无法确认 npm 包 {pkg}@{exact}")),
+    }
+}
+
+pub(crate) async fn fetch_latest_npm_version_from_registry(
+    registry_base: &str,
+    pkg: &str,
+) -> Result<String, String> {
+    let packument_url = package_url(registry_base, pkg)?;
+    let latest_url = format!("{packument_url}/latest");
     match get_registry_json(&latest_url, yezi_net::forge::http::JSON_ACCEPT_VALUE).await? {
         Ok(val) => {
             return json_version_at(&val, &["version"])
+                .filter(|v| {
+                    is_exact_npm_version(v) && val.get("name").is_none_or(|name| name == pkg)
+                })
                 .ok_or_else(|| format!("npm registry 响应缺少 version 字段 ({pkg})"));
         }
         // 部分私有或镜像源对 scoped 包不支持 `/@scope%2Fname/latest`，改读缩写包文档 `dist-tags.latest`
@@ -136,7 +176,6 @@ pub(crate) async fn fetch_latest_npm_version_from_registry(
         Err(status) => return Err(format!("npm registry 返回错误状态码 {status} ({pkg})")),
     }
 
-    let packument_url = format!("{base}/{encoded_pkg}");
     match get_registry_json(
         &packument_url,
         "application/vnd.npm.install-v1+json, application/json",
@@ -144,6 +183,7 @@ pub(crate) async fn fetch_latest_npm_version_from_registry(
     .await?
     {
         Ok(val) => json_version_at(&val, &["dist-tags", "latest"])
+            .filter(|v| is_exact_npm_version(v) && val.get("name").is_none_or(|name| name == pkg))
             .ok_or_else(|| format!("npm registry 响应缺少 dist-tags.latest ({pkg})")),
         Err(status) => Err(format!("npm registry 返回错误状态码 {status} ({pkg})")),
     }
@@ -329,8 +369,23 @@ pub(crate) fn plan_pm_invocation(
     op: PmOp,
     pkg: &str,
     pkg_dir: &Path,
-) -> Result<PmInvocation, String> {
+) -> crate::AppResult<PmInvocation> {
     let pkg = validate_npm_package_name(pkg)?;
+    if let PmOp::Upgrade(Some(expected)) = &op {
+        let installed = read_package_meta(pkg_dir)
+            .filter(|meta| meta.name == pkg)
+            .ok_or("原 npm 包已变化，请刷新已安装列表")?;
+        let current = semver::Version::parse(&installed.version)
+            .map_err(|_| "无法核实当前 npm 包版本，请刷新已安装列表")?;
+        if !current.cmp_precedence(expected).is_lt() {
+            return Err(crate::AppError::AlreadyCurrent);
+        }
+        // npm aliases can have the same package.json name but install under a
+        // different directory. A command for the canonical name would target a sibling.
+        if !pkg_dir.ends_with(pkg) {
+            return Err("包目录与安装目标不一致，请刷新已安装列表".into());
+        }
+    }
     let base_args = op.args(pm, pkg);
     let generic_manual = format!("{} {}", pm.as_method(), base_args.join(" "));
     let target = resolve_global_target(pm, pkg, pkg_dir)
@@ -450,25 +505,18 @@ async fn plan_blocking(
     op: PmOp,
     pkg: String,
     pkg_dir: PathBuf,
-) -> Result<PmInvocation, String> {
-    crate::installer::run_blocking(move || plan_pm_invocation(pm, op, &pkg, &pkg_dir))
-        .await
-        .map_err(|e| e.to_string())?
+) -> crate::AppResult<PmInvocation> {
+    crate::installer::run_blocking(move || plan_pm_invocation(pm, op, &pkg, &pkg_dir)).await?
 }
 
 /// 原地升级纳管的 Node 全局包，并以升级后包目录内 `package.json` 的真实版本与路径更新记录。
 pub async fn upgrade_managed(
     app: &InstalledApp,
     expected_version: Option<&str>,
-) -> Result<InstalledApp, String> {
+) -> crate::AppResult<InstalledApp> {
     let (pm, pkg, pkg_dir) = managed_pm_and_pkg(app)?;
-    let inv = plan_blocking(
-        pm,
-        PmOp::upgrade(expected_version)?,
-        pkg.clone(),
-        pkg_dir.clone(),
-    )
-    .await?;
+    let op = PmOp::upgrade(expected_version)?;
+    let inv = plan_blocking(pm, op.clone(), pkg.clone(), pkg_dir.clone()).await?;
     run_pm_command(&inv, NODE_PM_CMD_TIMEOUT).await?;
 
     let dir = pkg_dir.clone();
@@ -489,6 +537,15 @@ pub async fn upgrade_managed(
             )
         })?;
 
+    if let PmOp::Upgrade(Some(expected)) = op {
+        if meta.version != expected.to_string() {
+            return Err(format!(
+                "更新后 {pkg} 的版本为 {}，与确认的 {expected} 不符，请刷新已安装列表",
+                meta.version
+            )
+            .into());
+        }
+    }
     let mut updated = app.clone();
     updated.version = meta.version;
     updated.version_source = yezi_model::models::VersionSource::Auto;

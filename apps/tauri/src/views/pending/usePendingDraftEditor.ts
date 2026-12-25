@@ -53,7 +53,10 @@ function normalizeForm({ item, text }: DraftForm): DraftItem {
     default_version: item.default_version.trim() || 'v0.1.0',
     aliases: splitCsv(text.aliases),
     platforms: splitCsv(text.platforms.toLowerCase()),
-    identifiers: parseIdentifiersText(text.identifiers) ?? item.identifiers,
+    // 导入的程序名可能自带逗号，未编辑时避免经文本格式往返。
+    identifiers: text.identifiers === stringifyIdentifiers(item.identifiers)
+      ? item.identifiers
+      : parseIdentifiersText(text.identifiers) ?? item.identifiers,
   };
 }
 

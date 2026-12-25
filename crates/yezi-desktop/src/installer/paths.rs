@@ -65,7 +65,7 @@ pub fn preview_install_dir(
         }
         (super::InstallPlacement::Portable, false) => {
             let base_dir = portable_base_dir(base);
-            super::single_file::check_install_dir(&base_dir)?;
+            super::single_file::check_install_parent(&base_dir)?;
             let dir = fresh_app_dir(app_id, base);
             if !vacant(&dir) {
                 return Err(format!(

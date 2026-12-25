@@ -1434,6 +1434,30 @@ describe('外部单文件按需确认', () => {
   const plan = { token: 'file-ticket', detail: 'Tool', target: 'D:/bin/jg.exe' };
   const id = 'acme/tool';
 
+  it('keeps the reviewed destination on both approval and task retry', async () => {
+    const { rendered: { result } } = renderInstall();
+    mocks.installApp.mockRejectedValueOnce(gateError).mockRejectedValueOnce(new Error('failed')).mockResolvedValueOnce(makeInstalled(id));
+    await act(async () => result.current.handleInstallApp(id, 'tool.zip', undefined, 'shared', 'D:/bin'));
+    act(() => result.current.confirmUnverifiedInstall());
+    await waitFor(() => expect(result.current.downloadTasksStore.getTasks()[0]?.status).toBe('error'));
+    const [task] = result.current.downloadTasksStore.getTasks();
+    expect(task.expectedInstallDir).toBe('D:/bin');
+    act(() => result.current.handleRetryDownloadTask(task));
+    await waitFor(() => expect(mocks.installApp).toHaveBeenCalledTimes(3));
+    expect(mocks.installApp.mock.calls.map((args) => args[9])).toEqual(['D:/bin', 'D:/bin', 'D:/bin']);
+  });
+
+  it('refreshes the local package and skips an already reached target without recording success', async () => {
+    const { rendered: { result } } = renderInstall();
+    mocks.installApp.mockRejectedValueOnce(Object.assign(new Error('already updated'), {kind: 'already_current'}));
+    mocks.getInstalledApps.mockResolvedValueOnce([makeInstalled(id, {install_method: 'npm', version: '3.0.0'})]);
+    await act(async () => {
+      await expect(result.current.handleBatchUpdateApp(id, '2.0.0')).resolves.toBe('skipped');
+    });
+    expect(result.current.installedApps[0].version).toBe('3.0.0');
+    expect(result.current.downloadTasksStore.getTasks()).toHaveLength(0);
+  });
+
   it('从下载任务重试失败的批量更新仍核对原版本', async () => {
     const { rendered: { result } } = renderInstall();
     mocks.installApp.mockRejectedValueOnce(new Error('version changed')).mockResolvedValueOnce(makeInstalled(id));

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import '../i18n';
 
 vi.hoisted(() => {
@@ -15,6 +15,14 @@ const core = vi.hoisted(() => ({
 
 vi.mock('../services/clientUpdate', () => core);
 
+const closeWindow = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({
+    close: closeWindow,
+    onCloseRequested: async () => () => {},
+  }),
+}));
+
 vi.mock('@tauri-apps/plugin-updater', () => ({
   // 拒绝逻辑作为原始实现传入:vi.restoreAllMocks / mockReset 后仍保持
   check: vi.fn(async () => {
@@ -24,11 +32,15 @@ vi.mock('@tauri-apps/plugin-updater', () => ({
 
 import { ClientUpdateRow } from './ClientUpdateRow';
 import { getAppRepo } from '../config/projectConfig';
+import { watchWindowClosing } from '../services/desktop';
+import { tauriApi } from '../services/api';
+import { useAppSettings } from '../useAppSettings';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
 beforeEach(() => {
   for (const mock of Object.values(core)) mock.mockReset();
+  closeWindow.mockReset().mockResolvedValue(undefined);
   core.checkClientUpdate.mockResolvedValue({ kind: 'legacy' });
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
 });
@@ -133,7 +145,8 @@ describe('ClientUpdateRow toast only when the row is gone', () => {
       currentVersion: '0.2.3',
       body: 'Release notes',
       close: vi.fn(async () => undefined),
-      downloadAndInstall: vi.fn(async () => undefined),
+      download: vi.fn(async () => undefined),
+      install: vi.fn(async () => undefined),
     };
     vi.mocked(check).mockResolvedValueOnce(fakeUpdate as unknown as Awaited<ReturnType<typeof check>>);
     const { toasts, stop } = collectToasts();
@@ -172,6 +185,78 @@ describe('Core client updater candidate', () => {
     const download = await screen.findByRole('button', { name: '下载并安装 0.3.1' });
     fireEvent.click(download);
   };
+
+  it.each(['core', 'legacy'])('%s waits for settings changed during download before exiting', async (backend) => {
+    const { result } = renderHook(() => useAppSettings());
+    let finishDownload!: () => void;
+    const download = vi.fn(() => new Promise<void>(resolve => { finishDownload = resolve; }));
+    const install = vi.fn(async () => undefined);
+    const close = vi.fn(async () => undefined);
+    if (backend === 'core') {
+      core.downloadClientUpdate.mockImplementationOnce(async () => {
+        await download();
+        return { kind: 'installer_launched' };
+      });
+      await check();
+    } else {
+      const { check: legacyCheck } = await import('@tauri-apps/plugin-updater');
+      vi.mocked(legacyCheck).mockResolvedValueOnce({
+        version: preview.version, currentVersion: preview.current_version, download, install, close,
+        downloadAndInstall: async () => { await download(); await install(); },
+      } as unknown as Awaited<ReturnType<typeof legacyCheck>>);
+      render(<ClientUpdateRow />);
+      fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+      fireEvent.click(await screen.findByRole('button', { name: '下载并安装 0.3.1' }));
+    }
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    let release!: () => void;
+    let finish!: () => void;
+    const write = vi.spyOn(tauriApi, 'saveSetting')
+      .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(true); }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(true); }));
+    act(() => {
+      void result.current.handleUpdateSetting('shared_dir', 'D:/one');
+      void result.current.handleUpdateSetting('shared_dir', 'D:/two');
+    });
+    const handoff = backend === 'core' ? closeWindow : install;
+    await act(async () => { finishDownload(); });
+    expect(handoff).not.toHaveBeenCalled();
+    await act(async () => { release(); });
+    expect(write).toHaveBeenLastCalledWith('shared_dir', 'D:/two');
+    expect(handoff).not.toHaveBeenCalled();
+    await act(async () => { finish(); });
+    await waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+    if (backend === 'legacy') expect(close).toHaveBeenCalledOnce();
+    expect(core.restartClientUpdate).not.toHaveBeenCalled();
+  });
+
+  it('does not offer a second download if closing after installer launch fails', async () => {
+    closeWindow.mockRejectedValueOnce(new Error('close refused'));
+    core.downloadClientUpdate.mockResolvedValueOnce({ kind: 'installer_launched' });
+    await check();
+    expect(await screen.findByText(/close refused/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重试下载' })).toBeNull();
+  });
+
+  it('waits for settings before the installer handoff and restart', async () => {
+    let release!: () => void;
+    const flush = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+    const stop = watchWindowClosing(flush);
+    core.downloadClientUpdate.mockResolvedValueOnce({ kind: 'ready' });
+    try {
+      await check();
+      expect(core.downloadClientUpdate).not.toHaveBeenCalled();
+      await act(async () => { release(); });
+      const restart = await screen.findByRole('button', { name: '重启生效' });
+      fireEvent.click(restart);
+      expect(core.restartClientUpdate).not.toHaveBeenCalled();
+      await act(async () => { release(); });
+      expect(core.restartClientUpdate).toHaveBeenCalledTimes(1);
+      expect(flush).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
+  });
 
   it('keeps the same offer when canceled and handles a manual deb without offering restart', async () => {
     let done!: (result: { kind: 'cancelled' }) => void;

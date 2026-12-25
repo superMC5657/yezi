@@ -120,6 +120,7 @@ impl Database {
         self.query_vec(
             "SELECT id,detail FROM uninstall_history
              WHERE kind='external_install_check'
+               AND id NOT GLOB 'archived-external-*'
                AND CASE WHEN json_valid(detail) THEN json_extract(detail,'$.status') END
                    IN ('install_needs_verification','restart_required')
              ORDER BY created,id",

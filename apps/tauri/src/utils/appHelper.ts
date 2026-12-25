@@ -60,7 +60,8 @@ export function formatBytes(bytes?: number): string {
 }
 
 /** 文本复制（剪贴板 API 优先，失败回退 textarea + execCommand；永远不抛异常）。 */
-export async function copyTextToClipboard(text: string): Promise<boolean> {
+export async function copyTextToClipboard(text: string, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false;
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
@@ -70,7 +71,7 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     // 回退 textarea 方案
   }
   try {
-    if (typeof document === 'undefined') return false;
+    if (signal?.aborted || typeof document === 'undefined') return false;
     const ta = document.createElement('textarea');
     ta.value = text;
     ta.setAttribute('readonly', '');

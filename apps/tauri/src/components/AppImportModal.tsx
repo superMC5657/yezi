@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
   AppMatchResult,
   HIGH_CONFIDENCE_THRESHOLD,
   ImportAppRequest,
+  UnavailableLink,
   MatchedSourceCandidate,
   isKnownMatchReason,
   isNodePmSource,
@@ -129,16 +130,22 @@ interface AppImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onImportSuccess: (count: number) => void;
+  onLinkForgotten?: () => void;
 }
 
 export const AppImportModal: React.FC<AppImportModalProps> = ({
   isOpen,
   onClose,
   onImportSuccess,
+  onLinkForgotten,
 }) => {
   const { t } = useTranslation();
   const [isLoading, setIsLoading] = useState(false);
   const [matches, setMatches] = useState<AppMatchResult[]>([]);
+  const [links, setLinks] = useState<UnavailableLink[]>([]);
+  const [linkError, setLinkError] = useState<string>();
+  const [confirmLink, setConfirmLink] = useState<string>();
+  const scanSeq = useRef(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [selectedSourceById, setSelectedSourceById] = useState<Record<string, number>>({});
   const [isScopeExpanded, setIsScopeExpanded] = useState(false);
@@ -146,12 +153,24 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const titleId = useId();
 
-  const runScan = useCallback(async (aliveCheck: () => boolean = () => true) => {
+  const runScan = useCallback(async () => {
+    const seq = ++scanSeq.current;
     setIsLoading(true);
+    setConfirmLink(undefined);
+    setLinks([]);
+    setLinkError(undefined);
+    setMatches([]);
+    setSelectedIds(new Set());
     setError(null);
     try {
-      const results = await tauriApi.scanAndMatchLocalApps();
-      if (!aliveCheck()) return;
+      const [found, unavailable] = await Promise.allSettled([
+        tauriApi.scanAndMatchLocalApps(), tauriApi.listUnavailableLinks(),
+      ]);
+      if (seq !== scanSeq.current) return;
+      if (unavailable.status === 'fulfilled') setLinks(unavailable.value ?? []);
+      else setLinkError(String(unavailable.reason));
+      if (found.status === 'rejected') throw found.reason;
+      const results = found.value;
       const safeResults = Array.isArray(results) ? results : [];
       setMatches(safeResults);
       setSelectedSourceById({});
@@ -160,10 +179,10 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
       );
       setSelectedIds(initialSelected);
     } catch (err) {
-      if (!aliveCheck()) return;
+      if (seq !== scanSeq.current) return;
       setError(String(err));
     } finally {
-      if (aliveCheck()) setIsLoading(false);
+      if (seq === scanSeq.current) setIsLoading(false);
     }
   }, []);
 
@@ -177,14 +196,30 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    let isMounted = true;
-    void runScan(() => isMounted);
+    void runScan();
     return () => {
-      isMounted = false;
+      ++scanSeq.current;
     };
   }, [isOpen, runScan]);
 
   if (!isOpen) return null;
+
+  const forgetLink = async (link: UnavailableLink) => {
+    if (confirmLink !== link.installation_id) {
+      setConfirmLink(link.installation_id);
+      return;
+    }
+    setConfirmLink(undefined);
+    setIsImporting(true);
+    try {
+      if (await tauriApi.forgetUnavailableLink(link.app_id, link.installation_id)) onLinkForgotten?.();
+      await runScan();
+    } catch (err) {
+      setLinkError(String(err));
+    } finally {
+      setIsImporting(false);
+    }
+  };
 
   const handleAddCustomDir = async () => {
     const result = await addViaPicker(t('custom_scan_dirs.select'));
@@ -342,6 +377,31 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
       <div
         className="modal-scroll-area import-list-area"
       >
+        {linkError && <StatusBanner tone="error" role="alert">{linkError}</StatusBanner>}
+        {links.map(link => {
+          const confirming = link.installation_id === confirmLink;
+          return (
+            <div className="fluent-list-row import-row" key={link.installation_id}>
+              <div className="import-row-info">
+                <div className="import-row-title">
+                  <span className="import-row-name">{link.app_name}</span>
+                  <span className="import-scanning-sub">{t('import_modal.link_missing')}</span>
+                </div>
+                <div className="import-row-path" title={link.install_path}>{link.install_path}</div>
+                {confirming && <div>{t('import_modal.forget_link')}</div>}
+              </div>
+              {confirming && (
+                <button type="button" className="btn-fluent btn-secondary" onClick={() => setConfirmLink(undefined)}>
+                  {t('import_modal.cancel')}
+                </button>
+              )}
+              <button type="button" className="btn-fluent btn-secondary"
+                disabled={isLoading || isImporting || isSavingPaths} onClick={() => void forgetLink(link)}>
+                {t(confirming ? 'installed.confirm_unmanage' : 'installed.unmanage')}
+              </button>
+            </div>
+          );
+        })}
         {isLoading ? (
           <div className="import-scanning">
             <div className="import-scanning-spinner" />
@@ -358,7 +418,7 @@ export const AppImportModal: React.FC<AppImportModalProps> = ({
           <StatusBanner tone="error" role="alert">
             {error}
           </StatusBanner>
-        ) : matches.length === 0 ? (
+        ) : matches.length === 0 && links.length === 0 ? (
           <EmptyState
             icon={<CheckCircle2 size={40} strokeWidth={1.5} style={{ color: 'var(--status-success)' }} />}
             title={t('import_modal.empty_title')}

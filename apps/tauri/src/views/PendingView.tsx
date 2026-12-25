@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { CountLabel } from '../components/CountBadge';
 import { EmptyState } from '../components/EmptyState';
 import { PageHeader } from '../components/PageHeader';
@@ -49,6 +50,8 @@ type PendingCustomApps = Pick<
 >;
 
 interface PendingViewProps extends AppContextProps {
+  active?: boolean;
+  onRetainChange?: (retained: boolean) => void;
   customApps: PendingCustomApps;
   /** 轻提示通道（缺席时静默）。 */
   onNotify?: ShowToast;
@@ -63,10 +66,12 @@ interface PendingViewProps extends AppContextProps {
 /** 当前打开的弹窗，同一时间只有一个。 */
 type PendingDialog =
   | { kind: 'prefill' }
+  | { kind: 'opening' }
   | { kind: 'repo' }
   | {
     kind: 'draft';
     sourceId: string | null;
+    versionToken?: string;
     item: PendingDraftItem;
     errors?: PendingDraftErrors;
     notice?: FeedbackEntry;
@@ -106,9 +111,20 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     setActiveGroupState(group);
   }, []);
   const [dialog, setDialog] = useState<PendingDialog | null>(null);
+  const { active = true, onRetainChange } = props;
+  const retained = dialog?.kind === 'draft' || dialog?.kind === 'opening' || dialog?.kind === 'issue';
+  React.useLayoutEffect(() => { onRetainChange?.(retained); }, [retained, onRetainChange]);
+  const prefill = useRef<{ request: AbortController; fallback: AbortController } | null>(null);
+  React.useLayoutEffect(() => {
+    if (!active) prefill.current?.fallback.abort();
+  }, [active]);
+  React.useLayoutEffect(() => () => {
+    prefill.current?.request.abort();
+    prefill.current?.fallback.abort();
+  }, []);
   // 切换标签或筛选会卸载行，正在写入的条目仍不能重新打开。
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
-  const preparingIssue = dialog?.kind === 'prefill';
+  const preparingIssue = dialog?.kind === 'prefill' || dialog?.kind === 'opening';
   const closeDialog = useCallback(() => setDialog(null), []);
   // 等待结果期间用户可能已经打开了别的弹窗，此时不顶掉它。
   const openIfIdle = (next: PendingDialog) => setDialog((current) => current ?? next);
@@ -154,12 +170,13 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     return out;
   }, [entries, activeGroup]);
 
-  useReportPlatformCounts(displayPlatformCounts, onDisplayPlatformCounts, { view: 'pending' });
+  useReportPlatformCounts(active ? displayPlatformCounts : null, onDisplayPlatformCounts, { view: 'pending' });
 
-  const editDraft = ({ id, item }: CustomDraftEntry) => setDialog({ kind: 'draft', sourceId: id, item });
+  const editDraft = ({ id, item, version_token }: CustomDraftEntry) =>
+    setDialog({ kind: 'draft', sourceId: id, versionToken: version_token, item });
 
   // 校验没通过时打开编辑弹窗并标出问题，通过则直接收录已保存的内容。
-  const collect = async ({ id, item }: CustomDraftEntry) => {
+  const collect = async ({ id, item, version_token }: CustomDraftEntry) => {
     let errors: PendingDraftErrors;
     try {
       errors = await validateDraft(item, true);
@@ -168,7 +185,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       return;
     }
     if (Object.keys(errors).length > 0) {
-      openIfIdle({ kind: 'draft', sourceId: id, item, errors });
+      openIfIdle({ kind: 'draft', sourceId: id, versionToken: version_token, item, errors });
       return;
     }
     try {
@@ -183,19 +200,30 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
   const submitIssue = async (entry: CustomDraftEntry) => {
     const { getPrUrl, getPrPayload } = customApps;
     // 一次只能回填一条链接，准备预填页时就占用这个弹窗位置。
+    if (prefill.current) return;
+    const request = new AbortController();
+    const fallback = new AbortController();
+    prefill.current = { request, fallback };
     setDialog({ kind: 'prefill' });
     try {
       await runSubmitPrefillFlow(
         { t, notify: (message, type) => onNotify?.(message, type) },
         {
+          signal: request.signal,
+          fallbackSignal: fallback.signal,
           loadUrl: getPrUrl ? () => getPrUrl(entry.id) : undefined,
           loadPayload: getPrPayload ? () => getPrPayload(entry.id) : undefined,
           failLabel: entry.id,
+          // 打开浏览器的调用发出后无法撤销，先同步保留回填位置。
+          onOpening: () => flushSync(() => setDialog({ kind: 'opening' })),
           onOpened: () => setDialog({ kind: 'issue', entry }),
         },
       );
     } finally {
-      setDialog((current) => current?.kind === 'prefill' ? null : current);
+      prefill.current = null;
+      if (!request.signal.aborted) {
+        setDialog((current) => current?.kind === 'prefill' || current?.kind === 'opening' ? null : current);
+      }
     }
   };
 
@@ -229,7 +257,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       case 'delete':
         return move(
           id,
-          customApps.handleDeleteCustomApp(id),
+          customApps.handleDeleteCustomApp(id, entry.version_token ?? ''),
           'pending.deleted',
           (error) => t('pending.delete_failed', { id, error }),
         );
@@ -271,6 +299,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     setDialog({
       kind: 'draft',
       sourceId: entry.id,
+      versionToken: entry.version_token,
       item: entry.item,
       notice: refreshFailure
         ? { text: t('pending.refresh_failed', { error: errorMessage(refreshFailure.error) }), tone: 'warning' }
@@ -297,7 +326,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     </button>
   ) : undefined;
 
-  return (
+  const page = active && (
     <ViewShell viewClass="pending-view manage-view">
       <PageHeader
         title={t('pending.title')}
@@ -335,7 +364,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
         <div className="manage-list">
           {visibleEntries.map((entry) => (
             <PendingRow
-              key={entry.id}
+              key={JSON.stringify([entry.id, entry.version_token])}
               entry={entry}
               busy={preparingIssue || busyIds.has(entry.id)}
               onOpen={activeGroup === 'draft' ? () => editDraft(entry) : onOpenDetail && (() => onOpenDetail(entry.id))}
@@ -358,10 +387,17 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
           onClose={closeDialog}
         />
       )}
+    </ViewShell>
+  );
+
+  return (
+    <>
+      {page}
       {dialog?.kind === 'draft' && (
         <PendingDraftDialog
           item={dialog.item}
           sourceId={dialog.sourceId}
+          versionToken={dialog.versionToken}
           errors={dialog.errors}
           notice={dialog.notice}
           customApps={customApps}
@@ -378,6 +414,6 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
           onClose={closeDialog}
         />
       )}
-    </ViewShell>
+    </>
   );
 };

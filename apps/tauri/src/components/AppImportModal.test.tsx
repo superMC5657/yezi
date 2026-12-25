@@ -7,10 +7,12 @@ import macRequest from '../../../../crates/yezi-core/tests/fixtures/048_macos_im
 import orcaRequests from '../../../../crates/yezi-core/tests/fixtures/048_orca_import_requests.json';
 
 const hooks = vi.hoisted(() => ({
+  unavailable: vi.fn(async () => [] as { app_id: string; app_name: string; install_path: string; installation_id: string }[]),
+  forget: vi.fn(async (_id: string, _instance: string) => true),
   scan: vi.fn<() => Promise<AppMatchResult[]>>(),
   importApps: vi.fn<(apps: ImportAppRequest[]) => Promise<number>>(),
   listDirs: vi.fn<() => Promise<CustomScanDirEntry[]>>(),
-  saveDirs: vi.fn<(dirs: string[]) => Promise<CustomScanDirEntry[]>>(),
+  saveDirs: vi.fn<(dirs: string[], previous: string[]) => Promise<CustomScanDirEntry[]>>(),
   selectFolder: vi.fn<() => Promise<string | null>>(),
 }));
 
@@ -20,10 +22,12 @@ vi.mock('../services/api', () => {
     {
       get(_t, prop: string) {
         if (prop === 'then') return undefined;
+        if (prop === 'listUnavailableLinks') return hooks.unavailable;
+        if (prop === 'forgetUnavailableLink') return hooks.forget;
         if (prop === 'scanAndMatchLocalApps') return () => hooks.scan();
         if (prop === 'importMatchedApps') return (apps: ImportAppRequest[]) => hooks.importApps(apps);
         if (prop === 'listCustomScanDirs') return () => hooks.listDirs();
-        if (prop === 'saveCustomScanDirs') return (dirs: string[]) => hooks.saveDirs(dirs);
+        if (prop === 'saveCustomScanDirs') return hooks.saveDirs;
         if (prop === 'selectFolder') return () => hooks.selectFolder();
         if (prop.startsWith('on')) return async () => () => {};
         return async () => undefined;
@@ -117,6 +121,21 @@ async function renderModal(
 }
 
 describe('AppImportModal', () => {
+  it('allows explicit removal of a missing link even when no imports are available', async () => {
+    const link = { app_id: 'acme/tool', app_name: 'Tool', install_path: 'Z:/fixture/bin/tool.exe', installation_id: 'instance-1' };
+    hooks.unavailable.mockResolvedValueOnce([link]);
+    await renderModal([]);
+    await screen.findByText(link.install_path);
+    const forget = () => screen.getByRole('button', { name: i18n.t('installed.unmanage') });
+    fireEvent.click(forget());
+    expect(hooks.forget).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('installed.confirm_unmanage') }));
+    await waitFor(() => expect(hooks.forget).toHaveBeenCalledWith(link.app_id, link.installation_id));
+    await waitFor(() => expect(hooks.scan).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(link.install_path)).toBeNull();
+    expect(hooks.importApps).not.toHaveBeenCalled();
+  });
+
   it('pre-checks only high-confidence matches and lets the user toggle the rest', async () => {
     await renderModal();
     expect(checkboxOf('VS Code').checked).toBe(true);
@@ -237,7 +256,7 @@ describe('AppImportModal', () => {
     await renderModal(RESULTS, [{ path: 'D:\\MissingDir', exists: false }]);
     fireEvent.click(screen.getByText(i18n.t('custom_scan_dirs.add')));
 
-    await waitFor(() => expect(hooks.saveDirs).toHaveBeenCalledWith(['D:\\MissingDir', 'D:\\PortableApps']));
+    await waitFor(() => expect(hooks.saveDirs).toHaveBeenCalledWith(['D:\\MissingDir', 'D:\\PortableApps'], ['D:\\MissingDir']));
     await waitFor(() => expect(hooks.scan).toHaveBeenCalledTimes(2));
     expect(screen.getByText('D:\\MissingDir')).toBeTruthy();
     expect(screen.getByText(new RegExp(i18n.t('custom_scan_dirs.missing')))).toBeTruthy();
@@ -245,7 +264,7 @@ describe('AppImportModal', () => {
     fireEvent.click(
       screen.getByLabelText(`${i18n.t('custom_scan_dirs.remove')} D:\\MissingDir`),
     );
-    await waitFor(() => expect(hooks.saveDirs).toHaveBeenCalledWith(['D:\\PortableApps']));
+    await waitFor(() => expect(hooks.saveDirs).toHaveBeenCalledWith(['D:\\PortableApps'], ['D:\\MissingDir', 'D:\\PortableApps']));
     await waitFor(() => expect(hooks.scan).toHaveBeenCalledTimes(3));
 
     // 校验错误展示而不清空扫描结果

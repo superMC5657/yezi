@@ -258,7 +258,7 @@ impl Render for AppImportModal {
                 .into_any_element()
         } else if let Some(err) = self.error.clone() {
             StatusBanner::new(NoticeTone::Error, err).into_any_element()
-        } else if self.matches.is_empty() {
+        } else if self.matches.is_empty() && self.unavailable.is_empty() {
             EmptyState::new()
                 .icon(YeziIcon::CheckCircle2)
                 .icon_size(px(40.0))
@@ -615,6 +615,72 @@ impl Render for AppImportModal {
         };
 
         // 固定范围条与全选工具条，仅列表区滚动
+        let unavailable_rows = self
+            .unavailable
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(ix, link)| {
+                let confirm = self.confirming_link.as_ref() == Some(&link.installation_id);
+                h_flex()
+                    .w_full()
+                    .mb(px(8.0))
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.0))
+                            .child(div().text_color(palette.text_primary).child(format!(
+                                "{} · {}",
+                                link.app_name,
+                                t(locale, "import_modal.link_missing")
+                            )))
+                            .child(
+                                div()
+                                    .text_size(theme.typography.sm)
+                                    .text_color(palette.text_secondary)
+                                    .child(link.install_path.clone()),
+                            )
+                            .when(confirm, |col| {
+                                col.child(
+                                    div()
+                                        .text_size(theme.typography.sm)
+                                        .child(t(locale, "import_modal.forget_link")),
+                                )
+                            }),
+                    )
+                    .when(confirm, |row| {
+                        row.child(
+                            Button::new(("cancel-forget-link", ix))
+                                .secondary()
+                                .label(SharedString::from(t(locale, "import_modal.cancel")))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirming_link = None;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new(("forget-unavailable", ix))
+                            .debug_selector(move || format!("forget-unavailable-{ix}"))
+                            .secondary()
+                            .label(SharedString::from(t(
+                                locale,
+                                if confirm {
+                                    "installed.confirm_unmanage"
+                                } else {
+                                    "installed.unmanage"
+                                },
+                            )))
+                            .disabled(add_disabled)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.forget_link(&link, cx)),
+                            ),
+                    )
+            })
+            .collect::<Vec<_>>();
         let body = v_flex()
             .flex_1()
             .min_h_0()
@@ -630,6 +696,7 @@ impl Render for AppImportModal {
                     .overflow_y_scrollbar()
                     .px(px(20.0))
                     .py(px(16.0))
+                    .children(unavailable_rows)
                     .child(list_body),
             )
             .into_any_element();

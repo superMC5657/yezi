@@ -547,6 +547,57 @@ describe('SettingsView startup update check', () => {
 });
 
 describe('SettingsView unified export feedback', () => {
+  it('共享目录仅在确认完整值时保存，回车后的失焦不会重复写入', async () => {
+    const { calls } = renderSettings(baseSettings());
+    await act(async () => {});
+    const field = screen.getByLabelText('共享目录');
+    fireEvent.change(field, { target: { value: 'D:\\mine' } });
+    fireEvent.change(field, { target: { value: 'D:\\mine2' } });
+    expect(calls).toEqual([]);
+    fireEvent.keyDown(field, { key: 'Enter' });
+    fireEvent.blur(field);
+    expect(calls).toEqual([{ key: 'shared_dir', value: 'D:\\mine2' }]);
+    fireEvent.change(field, { target: { value: 'D:\\another' } });
+    fireEvent.blur(field);
+    expect(calls.at(-1)).toEqual({ key: 'shared_dir', value: 'D:\\another' });
+  });
+
+  it('选择共享目录时不提交输入前缀，取消和页面卸载均不写入草稿', async () => {
+    const { calls } = renderSettings(baseSettings());
+    const field = screen.getByLabelText('共享目录');
+    const button = screen.getByLabelText('选择共享目录');
+    const select = vi.spyOn(tauriApi, 'selectFolder')
+      .mockImplementationOnce(async () => { button.blur(); return null; })
+      .mockResolvedValueOnce('D:\\picked');
+    const openPicker = async () => {
+      field.focus();
+      fireEvent.change(field, { target: { value: 'D:\\mine' } });
+      button.focus();
+      await act(async () => { fireEvent.click(button); });
+    };
+    await openPicker();
+    expect(calls).toEqual([]);
+    await openPicker();
+    expect(calls).toEqual([{ key: 'shared_dir', value: 'D:\\picked' }]);
+    fireEvent.change(field, { target: { value: 'D:\\draft' } });
+    cleanup();
+    expect(calls).toHaveLength(1);
+    select.mockRestore();
+  });
+
+  it('同页恢复备份后刷新扫描目录，过期的初始读取不能覆盖新列表', async () => {
+    let resolve!: (dirs: { path: string; exists: boolean }[]) => void;
+    vi.spyOn(tauriApi, 'listCustomScanDirs')
+      .mockReturnValueOnce(new Promise((done) => { resolve = done; }))
+      .mockResolvedValue([{ path: 'D:\\B', exists: true }]);
+    renderSettings(baseSettings());
+    fireEvent.click(within(rowOf('自定义扫描路径')).getByRole('button', { name: '展开' }));
+    await act(async () => { window.dispatchEvent(new CustomEvent('yezi:data-imported')); });
+    await act(async () => resolve([{ path: 'D:\\A', exists: true }]));
+    expect(screen.queryByText('D:\\A')).toBeNull();
+    expect(screen.getByText('D:\\B')).toBeTruthy();
+  });
+
   it('导出用户数据后展示包含目标路径的行内反馈，且不弹出 Toast', async () => {
     const toasts: unknown[] = [];
     const onToast = (e: Event): void => {
@@ -609,13 +660,13 @@ describe('SettingsView unified export feedback', () => {
 
       click('添加目录');
       await waitFor(() =>
-        expect(saveSpy).toHaveBeenCalledWith(['D:\\MissingTools', 'D:\\PortableApps']),
+        expect(saveSpy).toHaveBeenCalledWith(['D:\\MissingTools', 'D:\\PortableApps'], ['D:\\MissingTools']),
       );
       await waitFor(() => expect(screen.getByText('D:\\PortableApps')).toBeTruthy());
 
       saveSpy.mockResolvedValueOnce([{ path: 'D:\\PortableApps', exists: true }]);
       fireEvent.click(screen.getByLabelText('移除目录 D:\\MissingTools'));
-      await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(['D:\\PortableApps']));
+      await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(['D:\\PortableApps'], ['D:\\MissingTools', 'D:\\PortableApps']));
 
       expect(within(row).getByText('1')).toBeTruthy();
       fireEvent.click(within(row).getByRole('button', { name: '收起' }));
@@ -641,7 +692,7 @@ describe('SettingsView unified export feedback', () => {
       expect(screen.queryByText('D:\\PortableApps')).toBeNull();
 
       click('添加目录');
-      await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(['D:\\PortableApps']));
+      await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(['D:\\PortableApps'], []));
       await waitFor(() => expect(screen.getByText('D:\\PortableApps')).toBeTruthy());
       expect(within(rowOf('自定义扫描路径')).getByRole('button', { name: '收起' }).getAttribute('aria-expanded')).toBe('true');
     } finally {

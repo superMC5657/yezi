@@ -33,8 +33,8 @@ export async function listCustomScanDirs(): Promise<CustomScanDirEntry[]> {
   return tauriInvoke<CustomScanDirEntry[]>(CMD.listCustomScanDirs);
 }
 
-export async function saveCustomScanDirs(dirs: string[]): Promise<CustomScanDirEntry[]> {
-  return tauriInvoke<CustomScanDirEntry[]>(CMD.saveCustomScanDirs, { dirs });
+export async function saveCustomScanDirs(dirs: string[], previousDirs: string[]): Promise<CustomScanDirEntry[]> {
+  return tauriInvoke<CustomScanDirEntry[]>(CMD.saveCustomScanDirs, { dirs, previousDirs });
 }
 
 export async function handleDeepLink(url: string): Promise<DeepLinkAction> {

@@ -420,7 +420,7 @@ pub fn parse_identifiers_text(raw: &str) -> Option<HashMap<String, Vec<String>>>
         if key.is_empty() || vals.is_empty() {
             return None;
         }
-        out.insert(key, vals);
+        out.entry(key).or_default().extend(vals);
     }
     Some(out)
 }
@@ -428,6 +428,12 @@ pub fn parse_identifiers_text(raw: &str) -> Option<HashMap<String, Vec<String>>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_identifier_lines_preserve_all_programs() {
+        let map = parse_identifiers_text("Windows=app.exe\nwindows=app-x64.exe").unwrap();
+        assert_eq!(map["windows"], ["app.exe", "app-x64.exe"]);
+    }
 
     #[test]
     fn identifier_lines_require_a_platform_and_a_program() {
@@ -548,6 +554,7 @@ mod tests {
     #[test]
     fn smart_default_bucket_lands_on_first_non_empty_in_priority_order() {
         let mut e = CustomAppEntry {
+            version_token: "version".into(),
             id: "a/b".to_string(),
             item: make_blank_draft_item(),
             status: "collected".to_string(),
@@ -572,6 +579,7 @@ mod tests {
         item.id = id.to_string();
         item.platforms = platforms.iter().map(|s| (*s).to_string()).collect();
         CustomAppEntry {
+            version_token: "version".into(),
             id: id.to_string(),
             item,
             status: status.to_string(),

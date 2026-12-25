@@ -12,7 +12,7 @@ use crate::components::{
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::{ModalShell, ModalSize};
-use crate::stores::{AppEvent, AppStore};
+use crate::stores::AppStore;
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::strip_version_prefix;
 use crate::views::installed::manage_model::resolve_installed_app_name;
@@ -304,6 +304,7 @@ impl RulesManagerModal {
         let id_owned = app_id.to_string();
         self.is_submitting = true;
         cx.notify();
+        let baseline = self.app_store.read(cx).entry_refresh_sequences();
 
         spawn_core(
             cx,
@@ -327,11 +328,7 @@ impl RulesManagerModal {
                         this.app_store.update(cx, |s, cx| {
                             s.refresh_update_rules(cx);
                             s.refresh_updates_after_rule(cx);
-                            s.library.set_custom_app_entries(custom.clone());
-                            s.catalog.sync_local_library_from_entries(&custom);
-                            s.catalog.set_full_catalog_apps(catalog);
-                            s.hydrate_missing_installed_platforms(cx);
-                            cx.emit(AppEvent::CatalogSynced);
+                            s.apply_hidden_snapshot(baseline, custom, catalog, cx);
                             cx.notify();
                         });
                         if let Some(wh) = reset_form {

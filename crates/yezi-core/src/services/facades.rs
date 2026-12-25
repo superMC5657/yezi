@@ -364,8 +364,8 @@ impl CustomAppsFacade {
         super::catalog_custom::write_custom_draft(&self.state, item, intent)
     }
 
-    pub fn delete_custom_app(&self, id: &str) -> AppResult<bool> {
-        super::catalog_custom::delete_custom_app(&self.state, id.to_string())
+    pub fn delete_custom_app(&self, id: &str, version_token: &str) -> AppResult<bool> {
+        super::catalog_custom::delete_custom_app(&self.state, id, version_token)
     }
 
     pub fn collect_local_app(&self, id: &str) -> AppResult<CustomAppEntry> {
@@ -733,6 +733,14 @@ pub struct ScannerFacade {
 }
 
 impl ScannerFacade {
+    pub fn list_unavailable_links(&self) -> AppResult<Vec<super::UnavailableLink>> {
+        super::scanner::list_unavailable_links(&self.state)
+    }
+
+    pub fn forget_unavailable_link(&self, app_id: &str, installation_id: &str) -> AppResult<bool> {
+        super::scanner::forget_unavailable_link(&self.state, app_id, installation_id)
+    }
+
     pub async fn scan_and_match_local_apps(&self) -> AppResult<Vec<AppMatchResult>> {
         self.state
             .scope(super::scanner::scan_and_match_local_apps(Arc::clone(
@@ -754,8 +762,12 @@ impl ScannerFacade {
         super::scanner::list_custom_scan_dirs(&self.state)
     }
 
-    pub fn save_custom_scan_dirs(&self, dirs: &[PathBuf]) -> AppResult<Vec<CustomScanDirEntry>> {
-        super::scanner::save_custom_scan_dirs_paths(&self.state, dirs)
+    pub fn save_custom_scan_dirs(
+        &self,
+        dirs: &[String],
+        previous: &[String],
+    ) -> AppResult<Vec<CustomScanDirEntry>> {
+        super::scanner::save_custom_scan_dirs(&self.state, dirs, previous)
     }
 }
 

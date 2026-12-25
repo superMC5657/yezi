@@ -82,6 +82,27 @@ async fn latest_version_for_app(
     if force_refresh && (!rel.remote_confirmed || rel.tag.trim().is_empty()) {
         return Err("本轮未能确认远端版本".into());
     }
+    if crate::scanner::NodePm::from_method(&app.install_method).is_some() {
+        let latest_version = if force_refresh {
+            crate::installer::node_pm::confirm_npm_release(&app.asset_name, &rel.tag).await?
+        } else {
+            // Offline checks can read repository details even without a prior registry check.
+            // Only a cached package result can be used as an exact install target.
+            state
+                .db()?
+                .get_cached_update_version(&app.app_id)
+                .map_err(|e| e.to_string())?
+                .map(|(version, _)| version)
+                .filter(|version| crate::installer::node_pm::is_exact_npm_version(version))
+                .ok_or("没有已确认的 npm 包版本")?
+        };
+        return Ok(VersionCheck {
+            latest_version,
+            changelog: rel.body,
+            build_changed: None,
+            published_at: None,
+        });
+    }
     let rpm_release = if app.install_method == "rpm" {
         let proof = RpmReleaseProof::load(&*state.db()?, app).map_err(|e| e.to_string())?;
         if let Some(proof) = proof {
@@ -579,6 +600,11 @@ pub(super) fn filter_cached_updates(
         if current.trim() != item.current_version.trim() {
             continue;
         }
+        if crate::scanner::NodePm::from_method(method).is_some()
+            && !crate::installer::node_pm::is_exact_npm_version(&item.latest_version)
+        {
+            continue;
+        }
         let rule_opt = rules_map.get(item.app_id.as_str()).copied();
         if !allowed(&item.latest_version, rule_opt)
             || (!checks_build(method) && !is_version_newer(current, &item.latest_version))
@@ -891,6 +917,66 @@ mod inventory_tests {
             assert_eq!(retained.len(), 1);
             assert_eq!(retained[0].latest_version, "2.0.0");
             assert_eq!(retained[0].changelog, "known");
+        }
+    }
+
+    #[tokio::test]
+    async fn lifecycle_guard_stale_npm_batch_skips_without_success_history() {
+        let dir = tempfile::tempdir().unwrap();
+        // A bare fixture directory cannot resolve to a real global package manager.
+        let (rt, app, _) = inventory_fixture(dir.path(), dir.path(), "npm");
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"name":"widget","version":"3.0.0"}"#,
+        )
+        .unwrap();
+        let request = crate::installer::InstallRequest {
+            app_id: app.app_id.clone(),
+            mode: crate::models::InstallMode::Update,
+            expected_version: Some("2.0.0".into()),
+            ..Default::default()
+        };
+        let result = rt
+            .installer()
+            .install_app_attempt(request, None, Some(8))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(result.error, crate::AppError::AlreadyCurrent),
+            "{result:?}"
+        );
+        assert!(rt
+            .state
+            .db()
+            .unwrap()
+            .uninstall_history()
+            .unwrap()
+            .is_empty());
+        let inventory = rt.installer().get_installed_apps().await.unwrap();
+        assert_eq!(inventory[0].version, "3.0.0");
+        assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn lifecycle_guard_offline_npm_cannot_offer_unconfirmed_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, _, mut row) = inventory_fixture(dir.path(), dir.path(), "npm");
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"name":"widget","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        for tag in ["rust-v2.0.0", "v2.0.0", "2.0"] {
+            row.latest_version = tag.into();
+            rt.state.db().unwrap().save_update_check(&row).unwrap();
+            assert!(rt.updates().get_cached_updates().unwrap().is_empty());
+            assert!(rt
+                .updates()
+                .check_for_updates(false)
+                .await
+                .unwrap()
+                .items
+                .is_empty());
         }
     }
 

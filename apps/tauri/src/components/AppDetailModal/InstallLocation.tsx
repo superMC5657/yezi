@@ -13,7 +13,7 @@ interface Props {
   asset: Pick<ReleaseAsset, 'name' | 'kind' | 'os'>;
   close: () => void;
   /** `dir` 只在这一次改过目录时给出，否则由后端取设置里的目录。 */
-  install: (dir?: string, placement?: InstallPlacement) => void;
+  install: (dir: string | undefined, placement: InstallPlacement | undefined, expectedInstallDir: string) => void;
 }
 
 /** 一种放法当前会落到哪里。 */
@@ -99,7 +99,7 @@ export function InstallLocation({ appId, asset: { name, kind, os }, close, insta
     <div className="modal-footer">
       <button type="button" className="btn-fluent btn-secondary" onClick={close}>{t('install_confirm.cancel')}</button>
       <button type="button" className="btn-fluent btn-primary" disabled={choosing || !target || !!error}
-        onClick={() => (placement === 'shared' ? install(chosen, placement) : install(chosen))}>
+        onClick={() => target && install(chosen, placement === 'shared' ? placement : undefined, target.path)}>
         {t('uninstall_review.confirm_install')}
       </button>
     </div>

@@ -135,9 +135,17 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
     && existing.install_method === 'portable_binary' && !demoStore().boundFiles.has(existing)) {
     throw new Error('Binding required');
   }
-  const assetName =
-    assetArg || (isUpdate && existing ? existing.asset_name : `${hit.repo}-${hit.latest_version}-windows-x64.msi`);
+  const defaultAsset = a.expectedInstallDir !== undefined
+    ? `${hit.repo}-${hit.latest_version}-windows-x64.zip`
+    : `${hit.repo}-${hit.latest_version}-windows-x64.msi`;
+  const assetName = assetArg || (isUpdate && existing ? existing.asset_name : defaultAsset);
   const fresh = isUpdate ? undefined : demoFreshLocation(hit.id, assetName, placement, customInstallDir);
+  if (a.expectedInstallDir !== undefined) {
+    const target = demoInstallDir(hit.id, placement === 'shared' ? 'shared' : 'portable', customInstallDir, !!demoBundleName(assetName));
+    if (!fresh || existing || target !== argStr(a, 'expectedInstallDir')) {
+      throw new Error('安装位置已变化，请重新选择安装位置');
+    }
+  }
   await simulateDemoDownload(hit.id, assetName, true, argNum(a, 'attemptId'));
   const now = Math.floor(Date.now() / 1000);
   const base = summaryToInstalled(hit);

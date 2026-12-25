@@ -275,6 +275,7 @@ impl AppStore {
             }
             AppEvent::AffinityUpdated
             | AppEvent::ImportedSettingsReady
+            | AppEvent::CustomScanDirsChanged
             | AppEvent::RepositoryStar { .. } => {}
             AppEvent::ViewNearBottom { .. } => {}
         }

@@ -137,6 +137,7 @@ describe('demo install location', () => {
     expect(preview).toMatchObject({ path });
     const pending = handleInstallApp({
       appId, assetName: asset.name, customInstallDir: dir,
+      expectedInstallDir: path,
       placement: placement === 'shared' ? placement : undefined,
     });
     await vi.runAllTimersAsync();
@@ -173,6 +174,14 @@ describe('demo install location', () => {
     const pending = handleInstallApp({ appId });
     await vi.runAllTimersAsync();
     expect((await pending).install_path).toBe('C:\\Program Files\\tool');
+  });
+
+  it('refuses a changed shared destination before starting a download', async () => {
+    handleSaveSetting({ key: 'shared_dir', value: 'E:/changed' });
+    await expect(handleInstallApp({
+      appId, assetName: 'tool.zip', placement: 'shared', expectedInstallDir: 'D:/mine',
+    })).rejects.toThrow('安装位置已变化');
+    expect(demoStore().history).toHaveLength(0);
   });
 });
 
