@@ -25,6 +25,9 @@ pub struct LayoutConfig {
     pub wide_card_min_width: f32,
     pub hero_visual_min_width: f32,
     pub list_row_compact_max_window: f32,
+    pub sidebar_width: f32,
+    pub sidebar_min_width: f32,
+    pub sidebar_max_width: f32,
 }
 
 impl Default for LayoutConfig {
@@ -40,6 +43,9 @@ impl Default for LayoutConfig {
             wide_card_min_width: 392.0,
             hero_visual_min_width: 600.0,
             list_row_compact_max_window: 900.0,
+            sidebar_width: 220.0,
+            sidebar_min_width: 180.0,
+            sidebar_max_width: 280.0,
         }
     }
 }
@@ -73,6 +79,23 @@ impl LayoutConfig {
     /// 窗口宽 `window` 时内容列一侧的边距。
     pub fn gutter(&self, window: f32) -> f32 {
         (window * self.gutter_percent / 100.0).clamp(self.gutter_min, self.gutter_max)
+    }
+
+    /// 把拖出来的侧栏宽度取整并限制在上下限内。
+    pub fn clamp_sidebar_width(&self, width: f32) -> f32 {
+        if !width.is_finite() {
+            return self.sidebar_width;
+        }
+        width
+            .round()
+            .clamp(self.sidebar_min_width, self.sidebar_max_width)
+    }
+
+    /// 启动时侧栏的宽度。`saved` 是界面偏好 `ui.sidebar.width` 的 JSON 数字，没有或无效时用默认宽度。
+    pub fn saved_sidebar_width(&self, saved: Option<&str>) -> f32 {
+        saved
+            .and_then(|raw| raw.trim().parse().ok())
+            .map_or(self.sidebar_width, |width| self.clamp_sidebar_width(width))
     }
 }
 
@@ -117,5 +140,27 @@ mod tests {
         assert_eq!(layout.gutter(400.0), 16.0);
         assert_eq!(layout.gutter(1000.0), 30.0);
         assert_eq!(layout.gutter(4000.0), 56.0);
+    }
+
+    #[test]
+    fn sidebar_width_is_restored_within_its_limits() {
+        let layout = LayoutConfig::default();
+        let (min, max) = (layout.sidebar_min_width, layout.sidebar_max_width);
+        for (saved, expected) in [
+            (None, layout.sidebar_width),
+            (Some(""), layout.sidebar_width),
+            (Some("null"), layout.sidebar_width),
+            (Some("\"240\""), layout.sidebar_width),
+            (Some("NaN"), layout.sidebar_width),
+            (Some("240"), 240.0),
+            (Some(" 240.4 "), 240.0),
+            (Some("-1"), min),
+            (Some("1"), min),
+            (Some("9999"), max),
+        ] {
+            assert_eq!(layout.saved_sidebar_width(saved), expected, "{saved:?}");
+        }
+        assert_eq!(layout.clamp_sidebar_width(min - 1.0), min);
+        assert_eq!(layout.clamp_sidebar_width(max + 1.0), max);
     }
 }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { CountBadge } from './CountBadge';
 import { PanelLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -9,6 +9,8 @@ import { PLATFORM_IDS, type PlatformId } from '../lib/platformFilter';
 import { PlatformFilter } from './PlatformFilter';
 import { CachedAvatar } from './CachedAvatar';
 import { BrandLogo } from './BrandLogo';
+import { SidebarResizeHandle } from './SidebarResizeHandle';
+import { hydrateSidebarWidth, loadSidebarWidth } from '../services/sidebarWidth';
 
 interface SidebarProps {
   oauthUser?: OAuthUser | null;
@@ -166,6 +168,17 @@ export const Sidebar = React.memo(function Sidebar({
   oauthUser = null,
 }: SidebarProps) {
   const { t } = useTranslation();
+  // 宽度留在组件内部：拖动时只重绘侧栏，不带动整个 App
+  const [width, setWidth] = useState(loadSidebarWidth);
+  useEffect(() => {
+    let mounted = true;
+    void hydrateSidebarWidth().then(() => {
+      if (mounted) setWidth(loadSidebarWidth());
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
   const handleResetPlatforms = () => {
     if (onResetPlatforms) {
       onResetPlatforms();
@@ -220,8 +233,10 @@ export const Sidebar = React.memo(function Sidebar({
   };
 
   return (
+    <>
     <aside
       className={`sidebar ${isCollapsed ? 'collapsed' : ''}`}
+      style={isCollapsed ? undefined : { width }}
       role="navigation"
       aria-label={t('sidebar.main_nav_aria')}
     >
@@ -327,8 +342,6 @@ export const Sidebar = React.memo(function Sidebar({
                   >
                     {oauthUser.is_expired
                       ? t('sidebar.account_expired_tag')
-                      : oauthUser.login.length > 14
-                      ? `${oauthUser.login.slice(0, 13)}…`
                       : oauthUser.login}
                   </span>
                 )}
@@ -346,5 +359,7 @@ export const Sidebar = React.memo(function Sidebar({
         </div>
       </div>
     </aside>
+    {!isCollapsed && <SidebarResizeHandle width={width} onChange={setWidth} />}
+    </>
   );
 });

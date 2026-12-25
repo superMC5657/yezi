@@ -68,6 +68,8 @@ async function bootstrap(): Promise<void> {
     // One local IPC; locale still has its own deadline and cannot block the App indefinitely.
     const startupSnapshot = tauriApi.getStartupSnapshot();
     const settings = startupSnapshot.then(snapshot => snapshot.settings ?? {});
+    // 提前读取已保存的侧栏宽度，赶在首帧之前就绪；不阻塞渲染，读取失败时用默认宽度
+    void import('./services/sidebarWidth').then(({ hydrateSidebarWidth }) => hydrateSidebarWidth()).catch(() => {});
     const localeReady = chooseStartupLanguage(settings).then(language => initializeI18n(language));
     const [{ App }] = await Promise.all([import('./App'), localeReady]);
     ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(

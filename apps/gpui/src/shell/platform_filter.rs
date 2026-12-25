@@ -5,7 +5,7 @@
 use crate::assets::YeziIcon;
 use crate::components::{flyout_check, flyout_divider, flyout_row, CountBadge, FlyoutPopover};
 use crate::i18n::{t, t_static, Locale};
-use crate::shell::sidebar::{sidebar_row, SIDEBAR_EXPANDED_WIDTH};
+use crate::shell::sidebar::sidebar_row;
 use crate::stores::{AppStore, PlatformId, PLATFORM_IDS};
 use crate::theme::YeziTheme;
 use gpui::{
@@ -22,14 +22,22 @@ pub(super) struct PlatformFilter {
     store: Entity<AppStore>,
     collapsed: bool,
     height: f32,
+    /// 侧栏展开时的宽度（标准像素），面板据此定宽。
+    sidebar_width: f32,
 }
 
 impl PlatformFilter {
-    pub(super) fn new(store: &Entity<AppStore>, collapsed: bool, height: f32) -> Self {
+    pub(super) fn new(
+        store: &Entity<AppStore>,
+        collapsed: bool,
+        height: f32,
+        sidebar_width: f32,
+    ) -> Self {
         Self {
             store: store.clone(),
             collapsed,
             height,
+            sidebar_width,
         }
     }
 }
@@ -66,6 +74,7 @@ impl RenderOnce for PlatformFilter {
 
         let theme = YeziTheme::global(cx);
         let store = self.store;
+        let sidebar_width = self.sidebar_width;
         div()
             .map(|slot| {
                 if self.collapsed {
@@ -76,7 +85,7 @@ impl RenderOnce for PlatformFilter {
             })
             .child(
                 FlyoutPopover::new("sidebar-platform-popover", trigger, move |_, _, cx| {
-                    platform_panel(&store, cx)
+                    platform_panel(&store, sidebar_width, cx)
                 })
                 .anchor(Anchor::BottomLeft)
                 .full_width(),
@@ -163,7 +172,7 @@ impl RenderOnce for PlatformTrigger {
 }
 
 /// 展开后的面板：恢复全选，以及各平台的勾选与数量。
-fn platform_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElement {
+fn platform_panel(store: &Entity<AppStore>, sidebar_width: f32, cx: &App) -> impl IntoElement {
     let locale = Locale::current(cx);
     let theme = YeziTheme::global(cx);
     let state = store.read(cx);
@@ -206,7 +215,7 @@ fn platform_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElement {
         .role(Role::Group)
         .aria_label(t_static(locale, "nav.groups.platforms"))
         // 展开的侧栏里与触发行同宽：两侧各 8px 边距与 1px 分隔线，再减去面板自身的内边距
-        .w(theme.space(SIDEBAR_EXPANDED_WIDTH) - px(25.0))
+        .w(theme.space(sidebar_width) - px(25.0))
         .gap(px(2.0))
         .child(all)
         .child(flyout_divider(theme))

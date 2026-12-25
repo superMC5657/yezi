@@ -11,9 +11,8 @@
   container-name: app-body;
 }
 
-/* 侧边导航栏：展开 220px / 折叠 60px 图标栏 */
+/* 侧边导航栏：展开宽度由 Sidebar.tsx 写入（可拖动调整），折叠为 60px 图标栏 */
 .sidebar {
-  width: 220px;
   background: var(--bg-acrylic-thin);
   border-right: 1px solid var(--border-subtle);
   display: flex;
@@ -32,6 +31,42 @@
   width: 60px;
   padding: 0 0 8px;
   align-items: center;
+}
+
+/* 拖动时宽度直接跟手 */
+.sidebar:has(+ .sidebar-resize-handle.dragging) {
+  transition: none;
+}
+
+/* 拖动手柄：骑在侧栏右边线上，负边距使它不占布局宽度 */
+.sidebar-resize-handle {
+  flex: 0 0 8px;
+  margin: 0 -3px 0 -5px;
+  z-index: 1;
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.sidebar-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s var(--ease-smooth);
+}
+
+.sidebar-resize-handle:hover::after,
+.sidebar-resize-handle.dragging::after {
+  background: var(--text-tertiary);
+}
+
+.sidebar-resize-handle:focus-visible::after {
+  background: var(--brand-primary);
 }
 
 /* 平台面板打开时放开裁切，面板与阴影可以越过侧栏边缘 */

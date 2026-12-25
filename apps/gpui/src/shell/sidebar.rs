@@ -1,6 +1,7 @@
-//! 可折叠的全高侧边栏：品牌与折叠按钮、两组导航（严格遍历 `VIEW_TYPES`）、
+//! 可折叠、可拖动调宽的全高侧边栏：品牌与折叠按钮、两组导航（严格遍历 `VIEW_TYPES`）、
 //! 底部的平台筛选，以及共用一行的账号入口与设置。
 
+use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
 use crate::components::{CachedAvatar, CountBadge};
 use crate::i18n::{t, t_args, t_static, Locale};
@@ -17,9 +18,9 @@ use gpui::{
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon};
+use yezi_core::config::get_project_config;
+use yezi_core::db::UI_PREF_SIDEBAR_WIDTH;
 
-/// 侧栏展开宽度（px，与 Tauri `layout-sidebar.css` 220px 对齐）。
-pub const SIDEBAR_EXPANDED_WIDTH: f32 = 220.0;
 /// 侧栏折叠宽度（px，与 Tauri `layout-sidebar.css` 60px 对齐）；macOS 上加宽，使交通灯不压到右侧边线。
 pub const SIDEBAR_COLLAPSED_WIDTH: f32 = if cfg!(target_os = "macos") {
     76.0
@@ -99,20 +100,20 @@ fn nav_slot_and_icon(view: ViewType) -> (NavSlot, YeziIcon, &'static str) {
     }
 }
 
-fn truncate_login(login: &str) -> String {
-    let chars: Vec<char> = login.chars().collect();
-    if chars.len() > 14 {
-        let prefix: String = chars[..13].iter().collect();
-        format!("{prefix}…")
-    } else {
-        login.to_string()
-    }
+/// 一次拖动的起点：按下时的指针位置与侧栏宽度。
+#[derive(Clone, Copy)]
+struct ResizeStart {
+    x: gpui::Pixels,
+    width: f32,
 }
 
 /// 可折叠侧边导航栏视图。
 pub struct Sidebar {
     app_store: Entity<AppStore>,
     is_collapsed: bool,
+    /// 展开时的宽度，单位是标准像素（见 `docs/guides/layout.md`）。
+    expanded_width: f32,
+    resizing: Option<ResizeStart>,
     toggle_focus: FocusHandle,
     controls: NativeControls,
     _subscription: Subscription,
@@ -124,9 +125,15 @@ impl Sidebar {
             crate::frame_trace::count("observe.sidebar");
             cx.notify();
         });
+        let saved_width =
+            YeziGlobal::try_global(cx).and_then(|global| global.ui_pref(UI_PREF_SIDEBAR_WIDTH));
         Self {
             app_store,
             is_collapsed: false,
+            expanded_width: get_project_config()
+                .layout
+                .saved_sidebar_width(saved_width.as_deref()),
+            resizing: None,
             toggle_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             controls: NativeControls::default(),
             _subscription: subscription,
@@ -137,8 +144,72 @@ impl Sidebar {
         px(if self.is_collapsed {
             SIDEBAR_COLLAPSED_WIDTH
         } else {
-            SIDEBAR_EXPANDED_WIDTH
+            self.expanded_width
         })
+    }
+
+    pub(super) fn expanded_width(&self) -> f32 {
+        self.expanded_width
+    }
+
+    pub(super) fn is_resizing(&self) -> bool {
+        self.resizing.is_some()
+    }
+
+    pub(super) fn begin_resize(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
+        self.resizing = Some(ResizeStart {
+            x,
+            width: self.expanded_width,
+        });
+        cx.notify();
+    }
+
+    /// 宽度跟随指针；松手前不保存。
+    pub(super) fn resize_to(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
+        let Some(start) = self.resizing else {
+            return;
+        };
+        let moved = YeziTheme::global(cx).standard(x - start.x);
+        self.set_width(start.width + moved, cx);
+    }
+
+    pub(super) fn end_resize(&mut self, cx: &mut Context<Self>) {
+        let Some(start) = self.resizing.take() else {
+            return;
+        };
+        if start.width != self.expanded_width {
+            self.save_width(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reset_width(&mut self, cx: &mut Context<Self>) {
+        if self.set_width(get_project_config().layout.sidebar_width, cx) {
+            self.save_width(cx);
+        }
+    }
+
+    pub(super) fn nudge_width(&mut self, step: f32, cx: &mut Context<Self>) {
+        if self.set_width(self.expanded_width + step, cx) {
+            self.save_width(cx);
+        }
+    }
+
+    /// 限制在上下限内；返回宽度是否有变化。
+    fn set_width(&mut self, width: f32, cx: &mut Context<Self>) -> bool {
+        let width = get_project_config().layout.clamp_sidebar_width(width);
+        let changed = width != self.expanded_width;
+        if changed {
+            self.expanded_width = width;
+            cx.notify();
+        }
+        changed
+    }
+
+    fn save_width(&self, cx: &Context<Self>) {
+        if let Some(global) = YeziGlobal::try_global(cx) {
+            drop(global.set_ui_pref(cx, UI_PREF_SIDEBAR_WIDTH, self.expanded_width.to_string()));
+        }
     }
 
     /// 供主壳层每帧登记的原生控制区。
@@ -394,7 +465,7 @@ impl Sidebar {
                 let display = if user.is_expired {
                     t_static(locale, "sidebar.account_expired_tag")
                 } else {
-                    truncate_login(&user.login).into()
+                    user.login.clone().into()
                 };
                 let has_avatar = !user.avatar_url.trim().is_empty();
                 this.child(
@@ -560,7 +631,12 @@ impl Render for Sidebar {
                     .mt_auto()
                     .pt(px(8.0))
                     .gap(px(2.0))
-                    .child(PlatformFilter::new(&self.app_store, collapsed, nav_h))
+                    .child(PlatformFilter::new(
+                        &self.app_store,
+                        collapsed,
+                        nav_h,
+                        self.expanded_width,
+                    ))
                     .child(
                         div()
                             .flex()

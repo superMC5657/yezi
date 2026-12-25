@@ -42,10 +42,14 @@ Tauri 和 GPUI 的页面宽度、边距与卡片列数遵循同一套规则。�
 | `compact_card_min_width` / `wide_card_min_width` | 两种卡片的最小宽度，列数由它们算出 |
 | `hero_visual_min_width` | 精选横幅显示左侧图标区所需的宽度 |
 | `list_row_compact_max_window` | 应用行开始精简的窗口宽度 |
+| `sidebar_width` | 侧边栏展开时的默认宽度，双击边缘恢复到它 |
+| `sidebar_min_width` / `sidebar_max_width` | 拖动侧边栏边缘调宽的下限和上限 |
 
 改动后重新构建生效。Tauri 的样式在构建时生成，运行中无法替换，所以 `[layout]` 由 `[compile_locks]` 锁定，用户目录里的 `yezi.toml` 不能覆盖它。
 
-首次启动的窗口宽度也由这里算出，保证精选一行放得下 4 张。
+首次启动的窗口宽度也由这里算出，保证侧边栏为默认宽度时精选一行放得下 4 张。
+
+`sidebar_max_width` 受最小窗口限制：窗口 1120 × 720、缩放 150% 时，侧边栏拉到最宽，列表行仍要放得下名称与按钮。
 
 ## 在代码里使用
 
@@ -70,4 +74,4 @@ Tauri 和 GPUI 的页面宽度、边距与卡片列数遵循同一套规则。�
 
 - `crates/yezi-net/src/config/`：列数算法、各缩放比例下的一致性，以及 `[layout]` 的键完整有效。
 - `apps/tauri/src/styles/layout.test.ts`：各页使用共享网格，样式不含 `@media` 宽度判断和 `vw` / `vh`。
-- `apps/gpui/src/stores/tests/runtime_scenarios.rs`：真实布局在 100% / 110% / 125% / 150% 下列数与位置一致，最小窗口下列表行放得下名称与按钮。
+- `apps/gpui/src/stores/tests/runtime_scenarios.rs`：真实布局在 100% / 110% / 125% / 150% 下列数与位置一致，最小窗口下列表行放得下名称与按钮；侧边栏拖动不超出上下限。

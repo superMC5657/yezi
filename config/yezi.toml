@@ -40,6 +40,10 @@ wide_card_min_width = 392
 hero_visual_min_width = 600
 # 窗口不超过这个宽度时，列表行让出简介和平台标签，名称与按钮保持完整
 list_row_compact_max_window = 900
+# 侧栏展开时的默认宽度，以及拖动右边缘调宽的下限和上限
+sidebar_width = 220
+sidebar_min_width = 180
+sidebar_max_width = 280
 
 [runtime]
 # 运行错误策略：true 严格失败直接报错，false 本地降级保证可用

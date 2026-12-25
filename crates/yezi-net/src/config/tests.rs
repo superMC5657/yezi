@@ -825,6 +825,8 @@ fn bundled_layout_is_complete_and_usable() {
         .all(|value| value.as_f64().is_some_and(|n| n > 0.0)));
     assert!(layout.gutter_min <= layout.gutter_max);
     assert!(layout.compact_card_min_width <= layout.wide_card_min_width);
+    assert!(layout.sidebar_min_width <= layout.sidebar_width);
+    assert!(layout.sidebar_width <= layout.sidebar_max_width);
     assert!(layout.width_for_columns(CardSize::Wide, 2) <= layout.content_max_width);
 }
 

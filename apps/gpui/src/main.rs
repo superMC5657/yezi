@@ -227,7 +227,7 @@ fn prepare_startup(
 ) -> yezi_core::services::ShellStartupSettings {
     use yezi_core::db::{
         UI_PREF_PENDING_SECTIONS, UI_PREF_PLATFORM_FILTER, UI_PREF_RECENT_VIEWS_MASK,
-        UI_PREF_STARRED_OPTS, UI_PREF_TRENDS_OPTS,
+        UI_PREF_SIDEBAR_WIDTH, UI_PREF_STARRED_OPTS, UI_PREF_TRENDS_OPTS,
     };
     core.settings()
         .shell_startup_settings(&[
@@ -237,6 +237,7 @@ fn prepare_startup(
             UI_PREF_TRENDS_OPTS,
             UI_PREF_STARRED_OPTS,
             UI_PREF_PENDING_SECTIONS,
+            UI_PREF_SIDEBAR_WIDTH,
         ])
         .unwrap_or_else(|error| {
             log::warn!(target: "app", "Failed to read startup settings: {error}");

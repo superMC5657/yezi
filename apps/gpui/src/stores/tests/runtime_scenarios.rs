@@ -1399,7 +1399,122 @@ fn every_scale_is_the_same_layout_magnified(cx: &mut TestAppContext) {
     }
 }
 
-/// 最小窗口（1120 × 720）在各缩放比例下，列表行的名称与按钮都放得下。
+/// 按住侧栏右边缘的手柄，拖到横坐标 `x` 后松手。
+fn drag_sidebar(window: &mut VisualTestContext, x: f32) {
+    use gpui::{point, Modifiers, MouseButton};
+    let from = window
+        .debug_bounds("sidebar-resize-handle")
+        .unwrap()
+        .center();
+    window.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    draw(window);
+    let to = point(px(x) + from.x - sidebar_edge(window), from.y);
+    window.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    draw(window);
+    window.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    draw(window);
+}
+
+fn sidebar_edge(window: &mut VisualTestContext) -> gpui::Pixels {
+    window
+        .debug_bounds("sidebar-resize-handle")
+        .unwrap()
+        .right()
+}
+
+#[gpui::test]
+fn sidebar_resizes_within_its_limits_at_every_scale(cx: &mut TestAppContext) {
+    use crate::theme::UiScale;
+    use gpui::{Modifiers, MouseButton, MouseDownEvent};
+    let layout = &yezi_core::config::get_project_config().layout;
+    let (mut window, _, shell) = main_window(cx, ViewType::Installed);
+    for scale in [UiScale::Scale100, UiScale::Scale150] {
+        let zoom = scale.factor();
+        window.update(|w, cx| theme::set_ui_scale(scale, Some(w), cx));
+        draw(&mut window);
+        let check = |window: &mut VisualTestContext, width: f32| {
+            // 折叠与复位有滑动动画，等它到位
+            for _ in 0..60 {
+                window
+                    .executor()
+                    .advance_clock(std::time::Duration::from_millis(16));
+                draw(window);
+            }
+            assert_eq!(sidebar_edge(window), px(width * zoom), "{zoom}");
+            let content = shell.read_with(window, |s, cx| {
+                s.view_shell().read(cx).scroll_handle().bounds()
+            });
+            assert_eq!(content.left(), px(width * zoom), "{zoom}");
+            assert_eq!(content.right(), px(1280.), "{zoom}");
+        };
+        check(&mut window, layout.sidebar_width);
+        drag_sidebar(&mut window, 260. * zoom);
+        check(&mut window, 260.);
+        drag_sidebar(&mut window, 5000.);
+        check(&mut window, layout.sidebar_max_width);
+        drag_sidebar(&mut window, -50.);
+        check(&mut window, layout.sidebar_min_width);
+
+        // 折叠后没有手柄，展开恢复原来的宽度
+        drag_sidebar(&mut window, 240. * zoom);
+        for collapsed in [true, false] {
+            let toggle = window.debug_bounds("sidebar-toggle").unwrap();
+            window.simulate_click(toggle.center(), Modifiers::none());
+            draw(&mut window);
+            assert_eq!(
+                window.debug_bounds("sidebar-resize-handle").is_none(),
+                collapsed
+            );
+        }
+        check(&mut window, 240.);
+
+        let handle = window.debug_bounds("sidebar-resize-handle").unwrap();
+        window.simulate_event(MouseDownEvent {
+            position: handle.center(),
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        window.simulate_mouse_up(handle.center(), MouseButton::Left, Modifiers::none());
+        check(&mut window, layout.sidebar_width);
+    }
+}
+
+/// 拖动中宽度立即跟手，不等动画；松手后指针移动不再影响宽度，方向键可以微调。
+#[gpui::test]
+fn sidebar_follows_the_pointer_until_release_and_takes_arrow_keys(cx: &mut TestAppContext) {
+    use gpui::{point, Modifiers, MouseButton};
+    let (mut window, _, _) = main_window(cx, ViewType::Installed);
+    let start = window
+        .debug_bounds("sidebar-resize-handle")
+        .unwrap()
+        .center();
+    let at = |dx: f32| point(start.x + px(dx), start.y);
+    window.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    draw(&mut window);
+    for dx in [12., 35., -20.] {
+        window.simulate_mouse_move(at(dx), MouseButton::Left, Modifiers::none());
+        draw(&mut window);
+        assert_eq!(sidebar_edge(&mut window), px(220. + dx));
+    }
+    window.simulate_mouse_up(at(-20.), MouseButton::Left, Modifiers::none());
+    draw(&mut window);
+    window.simulate_mouse_move(at(60.), None, Modifiers::none());
+    draw(&mut window);
+    assert_eq!(sidebar_edge(&mut window), px(200.));
+
+    window.simulate_keystrokes("right right left");
+    for _ in 0..60 {
+        window
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        draw(&mut window);
+    }
+    assert_eq!(sidebar_edge(&mut window), px(210.));
+}
+
+/// 最小窗口（1120 × 720）在各缩放比例下，列表行的名称与按钮都放得下，侧栏拉到最宽时也一样。
 #[gpui::test]
 fn list_rows_keep_name_and_buttons_at_the_smallest_window(cx: &mut TestAppContext) {
     use crate::components::AppCard;
@@ -1421,19 +1536,30 @@ fn list_rows_keep_name_and_buttons_at_the_smallest_window(cx: &mut TestAppContex
         });
         s.view_shell().update(cx, |_, cx| cx.notify());
     });
-    for scale in [
+    let scales = [
         UiScale::Scale100,
         UiScale::Scale110,
         UiScale::Scale125,
         UiScale::Scale150,
-    ] {
+    ];
+    let widest = yezi_core::config::get_project_config()
+        .layout
+        .sidebar_max_width;
+    for (scale, widen) in scales
+        .into_iter()
+        .flat_map(|scale| [(scale, false), (scale, true)])
+    {
         let zoom = scale.factor();
         window.update(|w, cx| theme::set_ui_scale(scale, Some(w), cx));
         window.simulate_resize(size(px(1120.), px(720.)));
+        draw(&mut window);
+        let target = if widen { widest } else { 220. };
+        drag_sidebar(&mut window, target * zoom);
         for _ in 0..3 {
             draw(&mut window);
             window.run_until_parked();
         }
+        assert_eq!(sidebar_edge(&mut window), px(target * zoom));
         let row = window.debug_bounds("compact-row-acme/row").unwrap();
         let name = window.debug_bounds("compact-name-acme/row").unwrap();
         let actions = window.debug_bounds("compact-actions-acme/row").unwrap();

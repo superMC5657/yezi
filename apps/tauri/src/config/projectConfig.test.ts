@@ -23,6 +23,10 @@ describe('projectConfig (SSOT from config/yezi.toml)', () => {
     expect(PROJECT_CONFIG.limits.onlineSearchPageSize).toBeGreaterThanOrEqual(1);
     expect(PROJECT_CONFIG.limits.recentViewDisplayLimit).toBeGreaterThanOrEqual(1);
     expect(PROJECT_CONFIG.limits.recentViewDisplayLimit).toBeLessThanOrEqual(30);
+    const { sidebarWidth, sidebarMinWidth, sidebarMaxWidth } = PROJECT_CONFIG.layout;
+    expect(sidebarMinWidth).toBeGreaterThan(0);
+    expect(sidebarWidth).toBeGreaterThanOrEqual(sidebarMinWidth);
+    expect(sidebarWidth).toBeLessThanOrEqual(sidebarMaxWidth);
     expect(PROJECT_CONFIG.cache.detailTtlMinutes).toBeGreaterThanOrEqual(0);
     expect(PROJECT_CONFIG.catalog.submitIssueUrl).toMatch(/^https:\/\//);
     expect(PROJECT_CONFIG.launchpad.discussionsRepo).toMatch(/^[^/\s]+\/[^/\s]+$/);

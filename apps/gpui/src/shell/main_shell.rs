@@ -4,6 +4,7 @@
 use crate::components::ToastLayer;
 use crate::modals::ModalHost;
 use crate::shell::sidebar::Sidebar;
+use crate::shell::sidebar_resize::{resize_handle, resize_overlay};
 use crate::shell::titlebar::{FocusSearch, TitleBar, TITLEBAR_HEIGHT};
 use crate::shell::window_controls::NativeControls;
 use crate::stores::{AppStore, OpenModal};
@@ -14,7 +15,7 @@ use crate::views::{ViewRoute, ViewRouter, ViewShell};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnimationExt as _, AnyElement, App,
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StyleRefinement, Styled as _, Window,
+    ParentElement as _, Render, SpringPlayback, StyleRefinement, Styled as _, Window,
 };
 use gpui_component::{h_flex, v_flex};
 use std::cell::RefCell;
@@ -151,7 +152,10 @@ impl Render for MainShellView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frame_trace::count("render.shell");
         let theme = YeziTheme::global(cx);
-        let sidebar_width = self.sidebar.read(cx).width() * theme.ui_scale.factor();
+        let sidebar = self.sidebar.read(cx);
+        let sidebar_width = sidebar.width() * theme.ui_scale.factor();
+        let resizing = sidebar.is_resizing();
+        let resizable = !sidebar.is_collapsed();
         let palette = &theme.palette;
 
         v_flex()
@@ -210,9 +214,17 @@ impl Render for MainShellView {
                                     .w(px(1.0))
                                     .bg(palette.border_subtle),
                             )
+                            .when(resizable, |frame| {
+                                frame.child(resize_handle(&self.sidebar, cx))
+                            })
                             .with_spring(
                                 "yezi-sidebar-width",
-                                slide_to(sidebar_width),
+                                // 拖动时直接跟手，折叠、复位等其余变化才滑动
+                                slide_to(sidebar_width).playback(if resizing {
+                                    SpringPlayback::Completed
+                                } else {
+                                    SpringPlayback::Running
+                                }),
                                 |frame, width| frame.w(width),
                             ),
                     )
@@ -246,6 +258,7 @@ impl Render for MainShellView {
             )
             .child(self.review.clone())
             .children(self.toast_layer.clone())
+            .when(resizing, |shell| shell.child(resize_overlay(&self.sidebar)))
     }
 }
 

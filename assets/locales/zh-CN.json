@@ -55,6 +55,7 @@
   },
   "sidebar": {
     "main_nav_aria": "主要导航",
+    "resize_label": "调整侧栏宽度",
     "account_expired_tooltip": "授权已失效: {{user}} (点击重新登录)",
     "account_logged_tooltip": "已登录: {{user}} (点击管理)",
     "account_login_tooltip": "登录 GitHub",

@@ -55,6 +55,7 @@
   },
   "sidebar": {
     "main_nav_aria": "Main navigation",
+    "resize_label": "Resize sidebar",
     "account_expired_tooltip": "Authorization expired: {{user}} (click to sign in)",
     "account_logged_tooltip": "Signed in: {{user}} (click to manage)",
     "account_login_tooltip": "Sign in to GitHub",

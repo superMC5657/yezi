@@ -135,6 +135,8 @@ pub const UI_PREF_TRENDS_OPTS: &str = "ui.trends.opts";
 pub const UI_PREF_STARRED_OPTS: &str = "ui.starred.opts";
 pub const UI_PREF_RECENT_VIEWS_MASK: &str = "ui.recent.views_mask";
 pub const UI_PREF_PENDING_SECTIONS: &str = "ui.pending.section_prefs";
+/// 侧栏展开时的宽度，JSON 数字，单位是标准像素（见 `docs/guides/layout.md`）。
+pub const UI_PREF_SIDEBAR_WIDTH: &str = "ui.sidebar.width";
 
 /// 校验 `ui_prefs` 键名：必须采用 `ui.<domain>.<name>` 形态，仅允许 ASCII 字母数字与 `.`/`_`/`-`。
 pub fn validate_ui_pref_key(key: &str) -> std::result::Result<&str, String> {

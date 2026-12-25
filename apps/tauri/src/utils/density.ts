@@ -40,3 +40,9 @@ export function appZoomFactor(scaleStr: string): number | null {
   if (!Number.isFinite(factor) || factor <= 0) return null;
   return factor;
 }
+
+/** 当前生效的界面缩放倍数，用来把指针坐标换算成缩放前的像素。 */
+export function currentAppZoom(): number {
+  const factor = Number.parseFloat(document.documentElement.style.getPropertyValue('--app-zoom'));
+  return factor > 0 ? factor : 1;
+}

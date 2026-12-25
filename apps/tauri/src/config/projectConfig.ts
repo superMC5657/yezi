@@ -16,6 +16,11 @@ export interface ProjectConfigSnapshot {
     onlineSearchPageSize: number;
     recentViewDisplayLimit: number;
   };
+  layout: {
+    sidebarWidth: number;
+    sidebarMinWidth: number;
+    sidebarMaxWidth: number;
+  };
   cache: {
     detailTtlMinutes: number;
   };
@@ -44,6 +49,11 @@ const FALLBACK_CONFIG: ProjectConfigSnapshot = {
   limits: {
     onlineSearchPageSize: 20,
     recentViewDisplayLimit: 8,
+  },
+  layout: {
+    sidebarWidth: 220,
+    sidebarMinWidth: 180,
+    sidebarMaxWidth: 280,
   },
   cache: {
     detailTtlMinutes: 60,
@@ -154,6 +164,11 @@ export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
       recentViewDisplayLimit: isValidRecentViewDisplayLimit(recentViewDisplayLimit)
         ? recentViewDisplayLimit
         : FALLBACK_CONFIG.limits.recentViewDisplayLimit,
+    },
+    layout: {
+      sidebarWidth: intField(sections['layout'], 'sidebar_width', FALLBACK_CONFIG.layout.sidebarWidth),
+      sidebarMinWidth: intField(sections['layout'], 'sidebar_min_width', FALLBACK_CONFIG.layout.sidebarMinWidth),
+      sidebarMaxWidth: intField(sections['layout'], 'sidebar_max_width', FALLBACK_CONFIG.layout.sidebarMaxWidth),
     },
     cache: {
       detailTtlMinutes: intField(sections['cache'], 'detail_ttl_minutes', FALLBACK_CONFIG.cache.detailTtlMinutes),
