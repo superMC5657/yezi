@@ -217,6 +217,17 @@ async fn a_linked_program_is_read_and_forgotten_but_never_changed() {
         .is_empty());
     let err = rt.installer().launch_app(ID).await.unwrap_err();
     assert!(err.to_string().contains("失效"), "{err}");
+    let refused = rt
+        .installer()
+        .install_app(InstallRequest {
+            app_id: ID.into(),
+            mode: InstallMode::Install,
+            asset_name: Some("demo.zip".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("取消管理"), "{refused}");
     std::fs::write(&link, b"regular file").unwrap();
     assert!(rt
         .installer()
@@ -237,6 +248,7 @@ async fn a_linked_program_is_read_and_forgotten_but_never_changed() {
     assert!(link_file(&new, &link));
     let refreshed = rt.installer().get_installed_apps().await.unwrap();
     assert_eq!(refreshed.len(), 1);
+    assert!(refreshed[0].is_self_managed());
     assert_eq!(refreshed[0].version, "1.3.0");
     assert_eq!(Path::new(&refreshed[0].install_path), link);
 

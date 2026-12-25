@@ -5377,6 +5377,56 @@ async fn e2e_shared_install_refuses_archives_whose_program_cannot_stand_alone() 
 }
 
 #[tokio::test]
+async fn a_missing_self_managed_link_requires_explicit_unmanagement_before_install() {
+    const ID: &str = "acme/tool";
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, portable) = setup_state(tmp.path());
+    let state = Arc::new(state);
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    state
+        .db()
+        .unwrap()
+        .set_setting("shared_dir", &bin.to_string_lossy())
+        .unwrap();
+    // The updater has removed the old link. Exercise inventory even on hosts
+    // where tests cannot create symlinks.
+    let original: InstalledApp = serde_json::from_value(serde_json::json!({
+        "app_id": ID, "app_name": "Tool", "version": "1.0.0", "installed_at": 1,
+        "install_method": "self_managed", "install_scope": "self_managed",
+        "install_path": bin.join("tool.exe"), "asset_name": "", "asset_sha256": ""
+    }))
+    .unwrap();
+    seed_installed(&state, original.clone());
+    let instance = state.db().unwrap().installation(ID).unwrap();
+    assert!(crate::services::get_installed_apps(&state)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(state.db().unwrap().get_installed_app(ID).unwrap().is_none());
+
+    let program = synthetic_pe(3, b"tool-v2");
+    let srv = portable_release(ID, "2.0.0", &[("tool.exe", &program)]).await;
+    for mode in [InstallMode::Install, InstallMode::Auto, InstallMode::Update] {
+        let err = install_portable(&state, &srv, ID, mode).await.unwrap_err();
+        assert!(err.to_string().contains("由它自己更新"), "{mode:?}: {err}");
+        let db = state.db().unwrap();
+        assert_eq!(db.get_managed_record(ID).unwrap().as_ref(), Some(&original));
+        assert_eq!(db.installation(ID).unwrap(), instance);
+    }
+    assert!(srv.requests().is_empty());
+    assert!(!portable.exists());
+    assert!(state.db().unwrap().uninstall_history().unwrap().is_empty());
+
+    assert!(crate::services::unmanage_app(&state, ID.into()).unwrap());
+    let installed = install_portable(&state, &srv, ID, InstallMode::Install)
+        .await
+        .unwrap();
+    assert_eq!(installed.install_scope, Some(InstallScope::YeziPortable));
+    assert_eq!(std::fs::read(installed.install_path).unwrap(), program);
+}
+
+#[tokio::test]
 async fn e2e_single_file_reinstall_replaces_a_record_whose_program_was_deleted() {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _dl, _portable) = setup_state(tmp.path());
