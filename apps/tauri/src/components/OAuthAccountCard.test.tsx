@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import i18n from '../i18n';
 import type { OAuthUser } from '../types';
 
@@ -44,6 +44,24 @@ afterEach(() => {
 });
 
 describe('OAuthAccountCard banners', () => {
+  it('clears a copy failure when retrying the device code succeeds', async () => {
+    const original = navigator.clipboard;
+    const writeText = vi.fn().mockRejectedValueOnce(new Error('denied')).mockResolvedValueOnce(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      render(<OAuthAccountCard />);
+      fireEvent.click(await screen.findByText(i18n.t('oauth.login')));
+      const button = await screen.findByText(i18n.t('oauth.copy_code'));
+      fireEvent.click(button);
+      await screen.findByText(i18n.t('common.copy_failed'));
+      fireEvent.click(button);
+      await screen.findByRole('button', { name: i18n.t('common.copied') });
+      expect(screen.queryByText(i18n.t('common.copy_failed'))).toBeNull();
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: original });
+    }
+  });
+
   it('shows read:org scope warning when only has_org_scope is false', async () => {
     await renderWithUser({
       login: 'alice',

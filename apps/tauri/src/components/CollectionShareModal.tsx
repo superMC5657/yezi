@@ -77,8 +77,7 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
     }
     return initial;
   });
-  const { copiedKey, copy, reset: resetCopy } = useCopy<CopyArtifact>();
-  const [copyFailed, setCopyFailed] = useState(false);
+  const { copiedKey, failedKey, copy, reset: resetCopy } = useCopy<CopyArtifact>();
 
   const filteredCandidates = useMemo(() => {
     if (!searchQuery.trim()) return candidates;
@@ -102,7 +101,6 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
   }>();
   useEffect(() => {
     resetCopy();
-    setCopyFailed(false);
   }, [request, resetCopy]);
 
   useEffect(() => {
@@ -158,11 +156,6 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
 
   const handleClearSelection = () => {
     setSelectedIds(new Set());
-  };
-
-  const handleCopy = async (kind: CopyArtifact, value: string) => {
-    if (!value) return;
-    setCopyFailed(!(await copy(kind, value)));
   };
 
   const titleChars = charLength(title);
@@ -334,7 +327,7 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
 
       <div className="modal-footer">
         <div className="modal-footer-note">
-          {copyFailed && (
+          {failedKey && (
             <InlineNotice tone="error" size="xs" className="share-badge-feedback" role="alert">
               {t('common.copy_failed')}
             </InlineNotice>
@@ -347,7 +340,7 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
             data-testid="collection-copy-markdown"
             aria-label={copiedKey === 'markdown' ? t('common.copied') : undefined}
             disabled={!canCopyMarkdown}
-            onClick={() => { if (canCopyMarkdown) void handleCopy('markdown', markdown); }}
+            onClick={() => { if (canCopyMarkdown) void copy('markdown', markdown); }}
           >
             <CopyIcon copied={copiedKey === 'markdown'} />
             <span>{t('collection.share.copy_markdown')}</span>
@@ -358,7 +351,7 @@ export const CollectionShareModal: React.FC<CollectionShareModalProps> = ({
             data-testid="collection-copy-deeplink"
             aria-label={copiedKey === 'deeplink' ? t('common.copied') : undefined}
             disabled={!copyUrl}
-            onClick={() => void handleCopy('deeplink', copyUrl)}
+            onClick={() => { if (copyUrl) void copy('deeplink', copyUrl); }}
           >
             <CopyIcon copied={copiedKey === 'deeplink'} icon={Link2} />
             <span>{t('collection.share.copy_deeplink')}</span>

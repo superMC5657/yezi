@@ -54,6 +54,23 @@ afterEach(() => {
 });
 
 describe('CollectionShareModal', () => {
+  it('keeps a newer failure when a superseded clipboard request rejects', async () => {
+    let fail!: () => void;
+    writeTextMock
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error('late')); }))
+      .mockRejectedValueOnce(new Error('denied'));
+    render(<CollectionShareModal apps={[makeCandidate(1)]} onClose={() => {}} />);
+    const button = screen.getByTestId('collection-copy-deeplink') as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    fireEvent.click(screen.getByTestId('collection-copy-markdown'));
+    await screen.findByRole('alert');
+    await act(async () => { fail(); });
+    expect(screen.getByRole('alert').textContent).toBe(i18n.t('common.copy_failed'));
+    fireEvent.change(screen.getByLabelText('合集名称'), { target: { value: 'New' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('limits both inputs by Unicode code points, not UTF-16 units', async () => {
     render(<CollectionShareModal apps={[makeCandidate(1)]} onClose={() => {}} />);
     for (const [name, max] of [['合集名称', 60], ['一句话备注（可选）', 140]] as const) {

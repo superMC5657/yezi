@@ -332,6 +332,16 @@ mod tests {
     use gpui::{size, TestAppContext, VisualTestContext};
     use gpui_component::Root;
 
+    #[test]
+    fn history_title_in_recovery_guidance_finds_storage() {
+        for (locale, title) in [
+            (Locale::ZhCn, "记录与备份"),
+            (Locale::EnUs, "  History and backups  "),
+        ] {
+            assert!(filter_settings_sections(title, locale).storage, "{title}");
+        }
+    }
+
     #[gpui::test]
     fn round_two_settings_clear_search_returns_focus_to_the_query(cx: &mut TestAppContext) {
         use crate::components::app_card::press_card_key;

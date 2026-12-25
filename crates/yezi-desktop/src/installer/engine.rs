@@ -919,8 +919,8 @@ impl InstallEngine {
             } => Some(target_parent_dir),
             _ => None,
         })?;
-        if !matches!(&install_plan.strategy, InstallStrategy::ExternalInstaller { kind, .. } if *kind != AssetKind::Deb)
-        {
+        let external_receipt = matches!(&install_plan.strategy, InstallStrategy::ExternalInstaller { kind, .. } if *kind != AssetKind::Deb);
+        if !external_receipt {
             super::ensure_no_pending_external(&*state.db()?, &req.app_id, revision)?;
         }
         let installing_payload = DownloadProgressPayload {
@@ -1158,6 +1158,7 @@ impl InstallEngine {
                 &install_plan,
                 ExecutionOptions {
                     revision,
+                    requested_update: existing.is_some() && req.mode == InstallMode::Update,
                     sha256: &actual_sha256,
                     asset_name: &asset.name,
                     verifies_download: asset
@@ -1343,7 +1344,10 @@ impl InstallEngine {
             let db = state.db()?;
             db.durable(|| {
                 if db.installation_revision(&installed_app.app_id)?!=revision { return Err(rusqlite::Error::InvalidQuery); }
-                if matches!(install_plan.strategy,InstallStrategy::ExternalInstaller{..}) { super::external_check::complete(&db,&installed_app.app_id, revision)?; }
+                let before = super::activity::Before::new(existing.cloned(), revision);
+                if external_receipt {
+                    before.complete_external(&db, &installed_app)?;
+                }
                 if let Some(backup)=&exec_res.backup {journal.finish(&db,backup)?;}
                 if existing.is_some() && install_plan.mode==InstallMode::Update {
                     managed::record_upgrade(&db, &installed_app)?;
@@ -1376,11 +1380,9 @@ impl InstallEngine {
                 if let Some(publication) = &journal.publication {
                     publication.finish(&db, &installed_app, linked.as_ref().map(|(path, proof)| (path.as_path(), proof.as_str())))?;
                 }
-                super::activity::Before::new(existing.cloned(), revision).record(
-                    &db,
-                    &installed_app,
-                    req.mode == InstallMode::Update,
-                );
+                if !external_receipt {
+                    before.record(&db, &installed_app, req.mode == InstallMode::Update);
+                }
                 Ok(())
             })
         };
@@ -1417,6 +1419,7 @@ impl InstallEngine {
     ) -> AppResult<StrategyExecutionResult> {
         let ExecutionOptions {
             revision,
+            requested_update,
             sha256,
             asset_name,
             verifies_download,
@@ -1851,6 +1854,7 @@ impl InstallEngine {
                     &app_id,
                     &app_name,
                     release,
+                    requested_update,
                     bound,
                     bound_before,
                     fresh_before,
@@ -1988,6 +1992,7 @@ struct PlanContext<'a> {
 
 struct ExecutionOptions<'a> {
     revision: i64,
+    requested_update: bool,
     sha256: &'a str,
     asset_name: &'a str,
     verifies_download: bool,

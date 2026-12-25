@@ -311,6 +311,29 @@ pub(super) fn warn_user_config_io(op: &str, path: &Path, err: &std::io::Error) {
     ));
 }
 
+/// 允许普通文件的符号链接。检查后路径也可能被换成管道，因此以非阻塞方式
+/// 打开并复核句柄，避免启动过程等待写端。
+pub(super) fn open_config_file(path: &Path) -> io::Result<std::fs::File> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{open, Mode, OFlags};
+        std::fs::File::from(open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    };
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
 /// 创建目标时必须独占文件名，避免覆盖检查之后由其他进程写入的配置。
 pub(super) fn migrate_config_file(source: &Path, target: &Path) -> std::io::Result<()> {
     let dir = target.parent().expect("configuration directory");
@@ -319,7 +342,7 @@ pub(super) fn migrate_config_file(source: &Path, target: &Path) -> std::io::Resu
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
             let mut staged = tempfile::NamedTempFile::new_in(dir)?;
-            std::io::copy(&mut std::fs::File::open(source)?, &mut staged)?;
+            std::io::copy(&mut open_config_file(source)?, &mut staged)?;
             staged.persist_noclobber(target).map_err(|err| err.error)?;
         }
         Err(e) => return Err(e),
@@ -456,7 +479,7 @@ impl FileIdentity {
         if !std::fs::symlink_metadata(path)?.is_file() {
             return Ok(false);
         }
-        let mut file = std::fs::File::open(path)?;
+        let mut file = open_config_file(path)?;
         if Self::read(&file)? != *self {
             return Ok(false);
         }
@@ -539,7 +562,7 @@ fn stage_config(dir: &Path, source: &std::fs::File) -> io::Result<tempfile::Name
 impl ConfigSnapshot {
     fn read(path: &Path) -> io::Result<Self> {
         let target = std::fs::canonicalize(path)?;
-        let mut file = std::fs::File::open(&target)?;
+        let mut file = open_config_file(&target)?;
         let identity = FileIdentity::read(&file)?;
         let mut content = String::new();
         file.read_to_string(&mut content)?;
@@ -569,7 +592,7 @@ impl ConfigSnapshot {
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let stage = builder.prefix(".yezi-config-").tempdir_in(dir)?;
-        let mut current = std::fs::File::open(&self.target)?;
+        let mut current = open_config_file(&self.target)?;
         current.try_lock().map_err(io::Error::from)?;
         let mut saved = String::new();
         current.read_to_string(&mut saved)?;
@@ -719,6 +742,52 @@ fn exchange_config(_: &Path, _: &Path, _: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn config_snapshot_rejects_non_files_before_opening_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CONFIG_FILE);
+        fs::create_dir(&path).unwrap();
+        assert!(
+            matches!(ConfigSnapshot::read(&path), Err(e) if e.kind() == io::ErrorKind::InvalidInput)
+        );
+        prepare_user_config_file(tmp.path());
+        assert!(path.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_skips_unconnected_fifos_including_symlink_targets() {
+        use std::os::unix::fs::{symlink, FileTypeExt};
+        for linked in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join(CONFIG_FILE);
+            let fifo = if linked {
+                tmp.path().join("pipe")
+            } else {
+                path.clone()
+            };
+            assert!(std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success());
+            if linked {
+                symlink(&fifo, &path).unwrap();
+            }
+            let (send, receive) = std::sync::mpsc::channel();
+            let dir = tmp.path().to_owned();
+            std::thread::spawn(move || {
+                prepare_user_config_file(&dir);
+                send.send(()).unwrap();
+            });
+            receive
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .expect("startup waited for a FIFO writer");
+            assert!(fs::metadata(&path).unwrap().file_type().is_fifo());
+            assert_eq!(path.is_symlink(), linked);
+        }
+    }
 
     #[test]
     fn startup_preserves_shared_config_hard_links_even_at_publication() {

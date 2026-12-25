@@ -212,6 +212,26 @@ describe('PendingView 列表行', () => {
     expect([...document.querySelectorAll('.flyout-item')].map((el) => el.textContent)).toEqual(menu);
   });
 
+  it('收录行菜单按方向键循环，Esc 收起菜单并将焦点还给原行', async () => {
+    await renderPending({ entries: [draftEntry({ id: 'o/a', status: 'draft' })] });
+    const trigger = row('o/a').getByRole('button', { name: '更多操作' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const edit = row('o/a').getByRole('button', { name: '编辑' });
+    const remove = row('o/a').getByRole('button', { name: '删除' });
+    fireEvent.keyDown(trigger, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(remove);
+    fireEvent.keyDown(remove, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(edit);
+    fireEvent.pointerMove(remove);
+    expect(document.activeElement).toBe(remove);
+    fireEvent.keyDown(remove, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(edit);
+    fireEvent.keyDown(edit, { key: 'Escape' });
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('点击草稿行打开编辑弹窗，点击其他行打开应用详情', async () => {
     const onOpenDetail = vi.fn();
     await renderPending({

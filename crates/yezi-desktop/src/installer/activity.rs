@@ -40,12 +40,11 @@ impl Before {
         }
     }
 
-    fn write(
+    fn change(
         &self,
-        db: &Database,
         installed: &InstalledApp,
         requested_update: bool,
-    ) -> AppResult<()> {
+    ) -> (HistoryAction, Option<String>) {
         let previous_version = self
             .app
             .as_ref()
@@ -56,6 +55,39 @@ impl Before {
         } else {
             HistoryAction::Install
         };
+        (action, previous_version)
+    }
+
+    /// The pending receipt is also the recovery checkpoint. Failure must
+    /// roll back registration so that inventory can recheck it next time.
+    pub fn complete_external(
+        &self,
+        db: &Database,
+        installed: &InstalledApp,
+    ) -> rusqlite::Result<()> {
+        // A version change always means an update. A same-version run keeps
+        // the action stored before handoff, not the intent of a later retry.
+        let (action, previous) = self.change(installed, false);
+        if !external_check::describe(
+            db,
+            installed,
+            self.revision,
+            action,
+            previous.as_deref(),
+            true,
+        )? {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(())
+    }
+
+    fn write(
+        &self,
+        db: &Database,
+        installed: &InstalledApp,
+        requested_update: bool,
+    ) -> AppResult<()> {
+        let (action, previous_version) = self.change(installed, requested_update);
         // An external installer already owns a row for this run.
         if external_check::describe(
             db,
@@ -63,6 +95,7 @@ impl Before {
             self.revision,
             action,
             previous_version.as_deref(),
+            false,
         )? {
             return Ok(());
         }
@@ -173,6 +206,35 @@ mod tests {
         let saved = db.get_managed_record(&installed.app_id).unwrap().unwrap();
         assert_eq!(saved.version, "1");
         assert!(db.uninstall_history().unwrap().is_empty());
+    }
+
+    #[test]
+    fn same_version_recheck_uses_the_original_action_even_for_bound_programs() {
+        for action in [
+            Some(HistoryAction::Install),
+            Some(HistoryAction::Update),
+            None,
+        ] {
+            let host = TestInstallerHost::new(Database::open_in_memory().unwrap());
+            let db = host.db().unwrap();
+            receipt(&db, 4, "restart_required", "old.exe");
+            db.exec_write(
+                "UPDATE uninstall_history SET detail=json_set(detail,'$.installation_id','bound','$.action',json(?1))",
+                [serde_json::to_string(&action).unwrap()],
+            ).unwrap();
+            Before::new(Some(app("2")), 4)
+                .complete_external(&db, &app("2"))
+                .unwrap();
+            drop(db);
+            let rows = history(&host).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                rows[0].action,
+                Some(action.unwrap_or(HistoryAction::Install))
+            );
+            assert_eq!(rows[0].previous_version, None);
+            assert_eq!(rows[0].target, "tools/tool.exe");
+        }
     }
 
     #[test]

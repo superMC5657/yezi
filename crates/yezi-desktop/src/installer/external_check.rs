@@ -132,6 +132,7 @@ impl Receipt {
         app_id: &str,
         name: &str,
         release: &str,
+        requested_update: bool,
         target: Option<&Path>,
         bound_before: Option<Program>,
         fresh_before: Option<FreshBaseline>,
@@ -203,7 +204,11 @@ impl Receipt {
                 installation_id: original_instance,
                 version: Some(release.into()),
                 previous_version: None,
-                action: None,
+                action: Some(if requested_update {
+                    HistoryAction::Update
+                } else {
+                    HistoryAction::Install
+                }),
                 size_bytes: None,
                 can_restore: false,
                 can_delete: false,
@@ -710,12 +715,11 @@ async fn reconcile_one(
                 "UPDATE installation_instances SET file_proof=NULL,removal_grant=NULL WHERE app_id=?1",
                 [id],
             )?;
-            complete(&db, id, check.revision)?;
+            super::activity::Before::new(old, check.revision).complete_external(&db, &app)?;
             super::rpm_deployment::bind(&db, &app, check.revision, evidence.rpm_instance.as_deref())?;
             super::appx_receipt::bind(&db,&app,check.revision,evidence.native_stamp.as_deref().filter(|_|check.is_appx()))?;
             Ok(())
         })?;
-        super::activity::Before::new(old, check.revision).record(&db, &app, false);
     }
     state.downloads().settle_external_check(
         id,
@@ -726,35 +730,33 @@ async fn reconcile_one(
     Ok(())
 }
 
-// Called in the same transaction as normal install registration. Never stamp
-// the guessed version or change the registration just to finish a history row.
-pub(super) fn complete(db: &Database, app_id: &str, revision: i64) -> rusqlite::Result<()> {
-    db.exec_write("UPDATE uninstall_history SET detail=json_set(detail,'$.status','completed') WHERE id=?1 AND kind=?2",
-                  params![key(app_id,revision),KIND])?;
-    Ok(())
-}
-
-/// Turns the finished run's receipt into its history entry: where the program
-/// ended up and what it replaced. `false` when this run left no completed
-/// receipt. The receipt keeps the release label it was started with.
+/// Only registration may finish a pending receipt. Update the status and
+/// details together, preserving the original release label and evidence.
 pub(super) fn describe(
     db: &Database,
     installed: &InstalledApp,
     revision: i64,
     action: HistoryAction,
     previous_version: Option<&str>,
-) -> AppResult<bool> {
-    let action = serde_json::to_string(&action)?;
+    finish_pending: bool,
+) -> rusqlite::Result<bool> {
+    let action = serde_json::to_string(&action)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     Ok(db.exec_write(
-        "UPDATE uninstall_history SET detail=json_set(detail,'$.target',?3,
-           '$.previous_version',?4,'$.action',json(?5))
-         WHERE id=?1 AND kind=?2 AND json_extract(detail,'$.status')='completed'",
+        "UPDATE uninstall_history SET detail=json_set(detail,'$.status','completed','$.target',?3,
+           '$.previous_version',?4,'$.action',CASE
+             WHEN ?6 AND ?4 IS NULL AND json_extract(detail,'$.action')='update' THEN 'update'
+             ELSE json(?5) END)
+         WHERE id=?1 AND kind=?2 AND CASE WHEN ?6
+             THEN json_extract(detail,'$.status') IN ('install_needs_verification','restart_required')
+             ELSE json_extract(detail,'$.status')='completed' END",
         params![
             key(&installed.app_id, revision),
             KIND,
             installed.install_path,
             previous_version,
-            action
+            action,
+            finish_pending
         ],
     )? > 0)
 }
@@ -782,6 +784,7 @@ mod review_fix_tests {
                     id,
                     "Tool",
                     version,
+                    false,
                     None,
                     None,
                     None,
@@ -826,6 +829,7 @@ mod review_fix_tests {
                 id,
                 "Tool",
                 "2.0.0",
+                false,
                 None,
                 None,
                 None,
@@ -894,6 +898,7 @@ mod review_fix_tests {
                 app,
                 "Tool",
                 "v2",
+                false,
                 None,
                 None,
                 None,
@@ -937,6 +942,7 @@ mod review_fix_tests {
                 app_id,
                 "Tool",
                 version,
+                false,
                 None,
                 None,
                 None,

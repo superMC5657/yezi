@@ -450,7 +450,7 @@ export const InstalledView: React.FC<InstalledViewProps> = (props) => {
   };
 
   const handleCopyPath = async (id: string, path: string) => {
-    if (!(await copy(id, path))) notifyToast(t('common.copy_failed'), 'error');
+    if ((await copy(id, path)) === false) notifyToast(t('common.copy_failed'), 'error');
   };
 
   const filterTabs: ManageFilterTab<InstalledFilterTabId>[] = [

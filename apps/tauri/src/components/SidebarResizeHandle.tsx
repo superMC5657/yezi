@@ -20,7 +20,7 @@ interface SidebarResizeHandleProps {
 /** 侧栏右边缘的拖动手柄：拖动调宽，双击恢复默认宽度，左右方向键微调。松手后才保存。 */
 export function SidebarResizeHandle({ width, onChange }: SidebarResizeHandleProps): React.ReactElement {
   const { t } = useTranslation();
-  const drag = useRef<{ x: number; from: number; to: number; zoom: number } | null>(null);
+  const drag = useRef<{ x: number; from: number; to?: number; zoom: number } | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const finish = () => {
@@ -28,13 +28,14 @@ export function SidebarResizeHandle({ width, onChange }: SidebarResizeHandleProp
     if (!ended) return;
     drag.current = null;
     setDragging(false);
-    if (ended.to !== ended.from) saveSidebarWidth(ended.to);
+    if (ended.to !== undefined) saveSidebarWidth(ended.to);
   };
   const commit = (next: number) => {
     const clamped = clampSidebarWidth(next);
     if (clamped === width) return;
     onChange(clamped);
-    saveSidebarWidth(clamped);
+    if (drag.current) drag.current.to = clamped;
+    else saveSidebarWidth(clamped);
   };
 
   return (
@@ -50,15 +51,17 @@ export function SidebarResizeHandle({ width, onChange }: SidebarResizeHandleProp
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.currentTarget.setPointerCapture?.(event.pointerId);
-        drag.current = { x: event.clientX, from: width, to: width, zoom: currentAppZoom() };
+        drag.current = { x: event.clientX, from: width, zoom: currentAppZoom() };
         setDragging(true);
       }}
       onPointerMove={(event) => {
         const active = drag.current;
         if (!active) return;
         // 指针坐标是缩放后的像素，宽度是缩放前的
-        active.to = clampSidebarWidth(active.from + (event.clientX - active.x) / active.zoom);
-        onChange(active.to);
+        const next = clampSidebarWidth(active.from + (event.clientX - active.x) / active.zoom);
+        if (next === (active.to ?? active.from)) return;
+        active.to = next;
+        onChange(next);
       }}
       onPointerUp={finish}
       onPointerCancel={finish}

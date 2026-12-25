@@ -9,6 +9,8 @@ interface FlyoutMenuProps {
   align?: 'right' | 'left' | 'center';
 }
 
+const enabledAction = 'button.flyout-item:enabled:not([aria-disabled="true"])';
+
 export const FlyoutMenu: React.FC<FlyoutMenuProps> = ({
   isOpen,
   onClose,
@@ -51,9 +53,31 @@ export const FlyoutMenu: React.FC<FlyoutMenuProps> = ({
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const menu = menuRef.current;
+      if (e.defaultPrevented || !menu) return;
+      const trigger = menu.previousElementSibling;
+      const inside = e.target instanceof Node && menu.contains(e.target);
       if (e.key === 'Escape') {
+        if (inside && trigger instanceof HTMLButtonElement) trigger.focus();
         onClose();
+        return;
       }
+      if (!inside && e.target !== trigger) return;
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+      // 选择框有自己的当前值与键盘行为，确认面板不参与菜单导航。
+      if (menu.querySelector('[role="listbox"], [role="dialog"]')) return;
+      const items = [...menu.querySelectorAll<HTMLButtonElement>(enabledAction)];
+      if (!items.length) return;
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      const last = items.length - 1;
+      const targets = {
+        Home: 0,
+        End: last,
+        ArrowDown: (index + 1) % items.length,
+        ArrowUp: index <= 0 ? last : index - 1,
+      };
+      e.preventDefault();
+      items[targets[e.key]].focus();
     };
 
     document.addEventListener('mousedown', handlePointerDown);
@@ -89,6 +113,13 @@ export const FlyoutMenu: React.FC<FlyoutMenuProps> = ({
       <div
         className="popover-surface flyout-menu"
         style={{ width: '100%' }}
+        onPointerMove={(event) => {
+          if (event.pointerType === 'touch' || !(event.target instanceof Element)) return;
+          const item = event.target.closest<HTMLButtonElement>(enabledAction);
+          if (item && item !== document.activeElement && !item.closest('[role="listbox"]')) {
+            item.focus({ preventScroll: true });
+          }
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         {children}

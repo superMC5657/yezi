@@ -125,13 +125,14 @@ pub fn matches_storage_search(query: &str, locale: Locale) -> bool {
         return true;
     }
     let hay = format!(
-        "{} {} {} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {} {}",
         t(locale, "settings.storage_paths"),
         t(locale, "settings.download_dir"),
         t(locale, "settings.portable_dir"),
         t(locale, "settings.shared_dir"),
         t(locale, "settings.custom_scan_dirs"),
         t(locale, "custom_scan_dirs.add"),
+        t(locale, "uninstall_review.history"),
         "download portable shared bin storage scan dir path",
         "存储 路径 下载 目录 便携 扫描 安装 卸载 残留 注册表 备份 uninstall registry backup",
     )

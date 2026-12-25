@@ -465,6 +465,25 @@ describe('InstalledView redesigned workbench', () => {
     }
   });
 
+  it('steps through enabled row actions only and ignores arrow keys outside the menu', () => {
+    render(<InstalledView installedApps={[INSTALLED_LIST[0]]}
+      installingIds={new Set([INSTALLED_LIST[0].app_id])} onLaunch={() => {}} />);
+    const trigger = screen.getByRole('button', { name: '更多操作' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const actions = [...document.querySelectorAll<HTMLButtonElement>('button.flyout-item:enabled')];
+    expect(actions.length).toBeGreaterThan(0);
+    expect(document.querySelector('button.flyout-item:disabled')).toBeTruthy();
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(actions[0]);
+    fireEvent.keyDown(actions[0], { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(actions.at(-1));
+    const outside = screen.getByPlaceholderText('筛选应用...');
+    outside.focus();
+    fireEvent.keyDown(outside, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(outside);
+  });
+
   it('disables conflicting menu actions during an update', () => {
     render(<InstalledView installedApps={[INSTALLED_LIST[0]]}
       installingIds={new Set([INSTALLED_LIST[0].app_id])} onLaunch={() => {}} />);

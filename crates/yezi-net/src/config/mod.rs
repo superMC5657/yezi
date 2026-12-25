@@ -166,7 +166,8 @@ pub fn get_project_config() -> &'static ProjectConfig {
             if !path.is_file() {
                 continue;
             }
-            let parsed = std::fs::read_to_string(path)
+            let parsed = template::open_config_file(path)
+                .and_then(std::io::read_to_string)
                 .map_err(|e| e.to_string())
                 .and_then(|content| {
                     override_guard::load_external_config(&content, &compiled).inspect(|_| {

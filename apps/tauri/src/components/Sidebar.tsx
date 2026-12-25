@@ -169,11 +169,14 @@ export const Sidebar = React.memo(function Sidebar({
 }: SidebarProps) {
   const { t } = useTranslation();
   // 宽度留在组件内部：拖动时只重绘侧栏，不带动整个 App
-  const [width, setWidth] = useState(loadSidebarWidth);
+  const [savedWidth, setSavedWidth] = useState(loadSidebarWidth);
+  // 用户拖动中的宽度尚未写回，优先于迟到的启动偏好。
+  const [editedWidth, setEditedWidth] = useState<number>();
+  const width = editedWidth ?? savedWidth;
   useEffect(() => {
     let mounted = true;
     void hydrateSidebarWidth().then(() => {
-      if (mounted) setWidth(loadSidebarWidth());
+      if (mounted) setSavedWidth(loadSidebarWidth());
     });
     return () => {
       mounted = false;
@@ -359,7 +362,7 @@ export const Sidebar = React.memo(function Sidebar({
         </div>
       </div>
     </aside>
-    {!isCollapsed && <SidebarResizeHandle width={width} onChange={setWidth} />}
+    {!isCollapsed && <SidebarResizeHandle width={width} onChange={setEditedWidth} />}
     </>
   );
 });

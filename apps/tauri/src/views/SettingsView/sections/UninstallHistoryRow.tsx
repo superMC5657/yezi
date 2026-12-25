@@ -34,8 +34,7 @@ export function UninstallHistoryRow() {
   const [refreshError, setRefreshError] = useState('');
   const [hasKeptBackups, setHasKeptBackups] = useState(false);
   const { feedback: backupNotice, showSuccess: showBackupSuccess, showWarning: showBackupWarning, clear: clearBackupNotice } = useFeedbackState({ successDurationMs: 4000 });
-  const { copiedKey, copy, reset: resetCopy } = useCopy();
-  const [copyFailedId, setCopyFailedId] = useState<string>();
+  const { copiedKey, failedKey: copyFailedId, copy, reset: resetCopy } = useCopy();
   const request = useRef(0);
   const [revision, changed] = useReducer((n: number) => n + 1, 0);
   const readRevision = useRef(0);
@@ -76,11 +75,6 @@ export function UninstallHistoryRow() {
     // Coalesce changes during a page read or backup operation, then reload the visible page.
     if (open && !busy && revision !== readRevision.current) void refresh();
   }, [open, busy, revision, refresh]);
-
-  const copyBackup = async (id: string, path: string) => {
-    setCopyFailedId(undefined);
-    if (!(await copy(id, path))) setCopyFailedId(id);
-  };
 
   const preview = async (row: UninstallHistory, action: RowAction) => {
     if (!enqueue || busy) return;
@@ -178,7 +172,7 @@ export function UninstallHistoryRow() {
             {row.installation_id && <button type="button" className="btn-fluent btn-compact btn-ghost btn-icon-only"
               title={t('uninstall_review.copy')}
               aria-label={t(copiedKey === row.id ? 'common.copied' : 'uninstall_review.copy')}
-              onClick={() => { if (row.backup) void copyBackup(row.id, row.backup); }}>
+              onClick={() => { if (row.backup) void copy(row.id, row.backup); }}>
               <CopyIcon copied={copiedKey === row.id} size={14} />
             </button>}
             {copyFailedId === row.id && <InlineNotice tone="error" role="alert">
@@ -209,7 +203,6 @@ export function UninstallHistoryRow() {
     <SettingsDisclosure open={open} disabled={busy} onToggle={() => {
       if (open) {
         resetCopy();
-        setCopyFailedId(undefined);
         setRows(undefined);
       } else void refresh(0);
     }} />

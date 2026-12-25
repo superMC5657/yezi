@@ -39,6 +39,22 @@ afterEach(() => {
 });
 
 describe('ShareBadgeModal', () => {
+  it.each([false, true])('keeps a newer failure after a delayed copy returns %s', async (older) => {
+    let finish!: (ok: boolean) => void;
+    clipboardMock.copyTextToClipboard
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(false);
+    render(<ShareBadgeModal id="acme/tool" name="Tool" kind="launchpad" onClose={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('share-copy-deeplink'));
+    fireEvent.click(screen.getByTestId('share-copy-markdown'));
+    await screen.findByRole('alert');
+    await act(async () => { finish(older); });
+    expect(screen.getByRole('alert').textContent).toBe(i18n.t('common.copy_failed'));
+    fireEvent.click(screen.getByTestId('share-copy-html'));
+    await screen.findByRole('button', { name: '已复制' });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('toggles monochrome dark/light style and copies deep link, Markdown, and HTML snippets', async () => {
     render(
       <ShareBadgeModal
@@ -86,7 +102,7 @@ describe('ShareBadgeModal', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('share-copy-deeplink'));
     });
-    expect(clipboardMock.copyTextToClipboard).toHaveBeenCalledWith('yezi://launchpad/acme/hyper-term');
+    expect(clipboardMock.copyTextToClipboard).toHaveBeenCalledWith('yezi://launchpad/acme/hyper-term', expect.any(AbortSignal));
     expect(screen.getByTestId('share-copy-deeplink').getAttribute('aria-label')).toBe('已复制');
     expect(screen.getByTestId('share-copy-deeplink').textContent).toBe('复制');
 
@@ -96,6 +112,7 @@ describe('ShareBadgeModal', () => {
     });
     expect(clipboardMock.copyTextToClipboard).toHaveBeenLastCalledWith(
       screen.getByTestId('share-code-markdown').textContent,
+      expect.any(AbortSignal),
     );
     expect(screen.getByTestId('share-copy-deeplink').getAttribute('aria-label')).toBeNull();
 
@@ -105,6 +122,7 @@ describe('ShareBadgeModal', () => {
     });
     expect(clipboardMock.copyTextToClipboard).toHaveBeenLastCalledWith(
       screen.getByTestId('share-code-html').textContent,
+      expect.any(AbortSignal),
     );
   });
 

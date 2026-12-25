@@ -76,13 +76,15 @@
   user-select: none;
 }
 
-.flyout-item:hover:not(:disabled) {
-  background: var(--bg-fill-control-hover);
+/* 用键盘移动时，静止指针下的旧项不再高亮。 */
+:where(.flyout-menu:not(:has(.flyout-item:focus-visible))) .flyout-item:hover:not(:disabled),
+.flyout-item:focus-visible {
+  background: var(--flyout-highlight, var(--bg-fill-control-hover));
+  --flyout-icon: var(--text-primary);
 }
 
 .flyout-item:focus-visible {
   outline: none;
-  background: var(--bg-fill-control-hover);
   box-shadow: var(--shadow-focus);
 }
 
@@ -97,8 +99,8 @@
   color: var(--status-danger);
 }
 
-.flyout-item.flyout-item-danger:hover:not(:disabled) {
-  background: var(--status-danger-bg);
+.flyout-item.flyout-item-danger {
+  --flyout-highlight: var(--status-danger-bg);
 }
 
 /* 图标槽：裸线性图标，不套底色与描边，hover 随文字提亮 */
@@ -109,16 +111,12 @@
   width: 16px;
   height: 16px;
   flex-shrink: 0;
-  color: var(--text-tertiary);
+  color: var(--flyout-icon, var(--text-tertiary));
 }
 
 .flyout-item-icon svg {
   width: 14px;
   height: 14px;
-}
-
-.flyout-item:hover:not(:disabled) .flyout-item-icon {
-  color: var(--text-primary);
 }
 
 .flyout-item-content {

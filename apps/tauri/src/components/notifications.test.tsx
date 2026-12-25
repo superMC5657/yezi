@@ -248,6 +248,32 @@ describe('ToastContainer', () => {
 });
 
 describe('useCopy', () => {
+  it('过期的剪贴板请求不再回退复制，保留最新成功状态', async () => {
+    const original = navigator.clipboard;
+    let rejectOlder!: () => void;
+    const writeText = vi.fn()
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectOlder = () => reject(new Error('late')); }))
+      .mockResolvedValueOnce(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const exec = vi.fn(() => true);
+    const previous = document.execCommand;
+    document.execCommand = exec;
+    try {
+      const { result } = renderHook(() => useCopy());
+      await act(async () => {
+        const old = result.current.copy('one', 'old');
+        await result.current.copy('two', 'new');
+        rejectOlder();
+        await old;
+      });
+      expect(exec).not.toHaveBeenCalled();
+      expect(result.current.copiedKey).toBe('two');
+    } finally {
+      document.execCommand = previous;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: original });
+    }
+  });
+
   it('标记最后一次复制的那一项，1.5 秒后恢复；失败时不标记', async () => {
     vi.useFakeTimers();
     const original = navigator.clipboard;

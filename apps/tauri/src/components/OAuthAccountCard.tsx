@@ -43,7 +43,8 @@ export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser })
   const [session, setSession] = useState<DeviceSession | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { copiedKey, copy } = useCopy();
+  const { copiedKey, failedKey, copy, reset: resetCopy } = useCopy();
+  useEffect(() => { resetCopy(); }, [session, resetCopy]);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 连续轮询网络失败计数：抖动不断会话，攒够次数才停（用户码保留展示）
   const pollFailRef = useRef(0);
@@ -193,11 +194,6 @@ export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser })
     setError(null);
   };
 
-  const handleCopyCode = async () => {
-    if (!session) return;
-    if (!(await copy(session.userCode, session.userCode))) setError(t('common.copy_failed'));
-  };
-
   const handleLogout = async () => {
     try {
       if ((await tauriApi.oauthLogout()) !== true) {
@@ -269,6 +265,9 @@ export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser })
             </InlineNotice>
           )}
 
+          {session && failedKey === session.userCode && (
+            <InlineNotice tone="error" role="alert">{t('common.copy_failed')}</InlineNotice>
+          )}
           {session && (
             <div
               style={{
@@ -299,7 +298,7 @@ export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser })
                   type="button"
                   className="btn-fluent btn-fill btn-compact"
                   aria-label={copiedKey === session.userCode ? t('common.copied') : undefined}
-                  onClick={handleCopyCode}
+                  onClick={() => void copy(session.userCode, session.userCode)}
                 >
                   <CopyIcon copied={copiedKey === session.userCode} />
                   <span>{t('oauth.copy_code')}</span>

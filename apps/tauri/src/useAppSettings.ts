@@ -228,28 +228,24 @@ export function useAppSettings() {
     const tail = writeTails.current.get(key);
     const write = tail ? tail.then(save, save) : save();
     writeTails.current.set(key, write);
+    let effective = normalized;
     try {
       await write;
     } catch (e) {
-      // 该键已被后续写入接手时不回滚：回滚会把在途/已生效的新值覆盖成旧快照。
-      if (latestWriteSeq.current[key] === seq) {
-        const previous = committed.current[key];
-        setSettings((prev) => ({ ...prev, [key]: previous }));
-        applyVisualSetting(key, previous);
-      }
+      // 上一笔成功可能因后续输入跳过了界面更新。回滚也要应用它的语言和视觉设置。
+      effective = committed.current[key];
       notifyToast(i18n.t('settings.persist_failed', { error: String(e) }), 'error');
-      return;
     } finally {
       if (writeTails.current.get(key) === write) writeTails.current.delete(key);
     }
     if (latestWriteSeq.current[key] !== seq) return;
-    if (normalized !== value) {
-      setSettings((prev) => ({ ...prev, [key]: normalized }));
+    if (effective !== value) {
+      setSettings((prev) => ({ ...prev, [key]: effective }));
     }
 
     if (key === 'language') {
       try {
-        await changeUiLanguage(String(value));
+        await changeUiLanguage(String(effective));
       } catch (error) {
         if (latestWriteSeq.current.language === seq) {
           setSettings(prev => ({ ...prev, language: resolveLanguage(i18n.language) }));
@@ -257,7 +253,7 @@ export function useAppSettings() {
         }
       }
     } else {
-      applyVisualSetting(key, value);
+      applyVisualSetting(key, effective);
     }
   });
 

@@ -356,6 +356,7 @@ async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registerin
             app_id,
             "Fixture",
             "v4",
+            false,
             None,
             None,
             Some(FreshBaseline { expected, entries }),
@@ -423,6 +424,7 @@ async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registerin
                 app_id,
                 "Fixture",
                 "v5",
+                true,
                 Some(&entry),
                 program_evidence(&entry, reader),
                 Some(FreshBaseline {
@@ -582,6 +584,7 @@ async fn cli_pkg_recheck_requires_changed_exact_receipt_and_preserves_system_own
         id,
         "Fixture CLI",
         "9.0",
+        false,
         None,
         None,
         Some(FreshBaseline {
@@ -615,6 +618,7 @@ async fn cli_pkg_recheck_requires_changed_exact_receipt_and_preserves_system_own
         id,
         "Fixture CLI",
         "10.0",
+        true,
         Some(&entry),
         Some(before),
         Some(FreshBaseline {

@@ -53,6 +53,52 @@ afterEach(() => {
 });
 
 describe('SidebarResizeHandle', () => {
+  it('commits the last keyboard adjustment if the drag is still active', async () => {
+    await startApp();
+    press(220);
+    moveTo(250);
+    fireEvent.keyDown(handle(), { key: 'ArrowRight' });
+    expect(sidebar().style.width).toBe('260px');
+    release();
+    await act(async () => {});
+    expect(prefs.stored).toBe('260');
+    expect(prefs.set).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('distinguishes returning to the starting width from a click (moved=%s)', async moved => {
+    let finishRead!: (value: string) => void;
+    prefs.get.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+    await startApp();
+    press(220);
+    if (moved) moveTo(250);
+    moveTo(220);
+    await act(async () => { finishRead('264'); });
+    release();
+    await act(async () => {});
+    expect(sidebar().style.width).toBe(moved ? '220px' : '264px');
+    expect(prefs.set).toHaveBeenCalledTimes(moved ? 1 : 0);
+  });
+
+  it.each(['up', 'cancel', 'lost'] as const)('keeps the live drag when startup width arrives before %s', async (end) => {
+    let finishRead!: (value: string) => void;
+    prefs.get.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+    const { unmount } = await startApp();
+    press(220);
+    moveTo(250);
+    await act(async () => { finishRead('264'); });
+    expect(sidebar().style.width).toBe('250px');
+    expect(prefs.set).not.toHaveBeenCalled();
+    if (end === 'up') release();
+    if (end === 'cancel') fireEvent.pointerCancel(handle());
+    if (end === 'lost') fireEvent.lostPointerCapture(handle());
+    await act(async () => {});
+    expect(prefs.stored).toBe('250');
+    expect(sidebar().style.width).toBe('250px');
+    unmount();
+    await startApp();
+    expect(sidebar().style.width).toBe('250px');
+  });
+
   it('follows the pointer within the limits and saves once on release', async () => {
     await startApp();
     expect(sidebar().style.width).toBe('220px');

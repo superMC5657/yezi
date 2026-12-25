@@ -411,7 +411,16 @@ describe('SettingsView additional catalog sources', () => {
   });
 });
 
-describe('SettingsView affinity search', () => {
+describe('SettingsView search', () => {
+  it.each(['zh-CN', 'en-US'] as const)('finds the history title in recovery guidance (%s)', async (language) => {
+    await i18n.changeLanguage(language);
+    renderSettings(baseSettings({ language }));
+    const title = i18n.t('uninstall_review.history');
+    const search = screen.getByPlaceholderText(i18n.t('settings.search_placeholder'));
+    fireEvent.change(search, { target: { value: `  ${title.toUpperCase()}  ` } });
+    expect(screen.getByText(title)).toBeTruthy();
+  });
+
   it('finds Interests by the title and the existing Interest directions query', async () => {
     await i18n.changeLanguage('en-US');
     renderSettings(baseSettings({ language: 'en-US' }));

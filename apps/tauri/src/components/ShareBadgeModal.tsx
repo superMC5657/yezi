@@ -38,8 +38,7 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
   const titleId = useId();
   const [style, setStyle] = useState<ShareBadgeStyle>('dark');
   const [linkTarget, setLinkTarget] = useState<ShareBadgeLinkTarget>('landing');
-  const { copiedKey, copy } = useCopy<SnippetKey>();
-  const [copyFailed, setCopyFailed] = useState(false);
+  const { copiedKey, failedKey, copy } = useCopy<SnippetKey>();
   // 真实 Tauri 下经后端代理拉取 shields.io 预览图（禁止 WebView 直连）；未就绪或失败时显示本地仿制徽章。
   const [failedBadgeSrc, setFailedBadgeSrc] = useState<string | null>(null);
   const [resolvedBadge, setResolvedBadge] = useState<{ url: string; uri: string }>({
@@ -81,10 +80,6 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
     { value: 'landing' as const, label: t('share_badge.link_target_landing') },
     { value: 'deeplink' as const, label: t('share_badge.link_target_deeplink') },
   ];
-
-  const handleCopy = async (snippetKey: SnippetKey, value: string) => {
-    setCopyFailed(!(await copy(snippetKey, value)));
-  };
 
   const snippets: Array<{
     key: SnippetKey;
@@ -187,7 +182,7 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
                   className="btn-fluent btn-secondary btn-sm"
                   data-testid={`share-copy-${snippet.key}`}
                   aria-label={isCopied ? t('common.copied') : undefined}
-                  onClick={() => void handleCopy(snippet.key, snippet.value)}
+                  onClick={() => void copy(snippet.key, snippet.value)}
                 >
                   <CopyIcon copied={isCopied} size={12} />
                   <span>{t('share_badge.copy')}</span>
@@ -203,7 +198,7 @@ export const ShareBadgeModal: React.FC<ShareBadgeModalProps> = ({
       </div>
 
       <div className="modal-footer">
-        {copyFailed && (
+        {failedKey && (
           <InlineNotice tone="error" size="xs" className="share-badge-feedback" role="alert">
             {t('common.copy_failed')}
           </InlineNotice>

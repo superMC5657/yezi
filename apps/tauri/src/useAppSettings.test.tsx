@@ -28,6 +28,7 @@ vi.mock('./services/api', async () => {
 });
 
 import { useAppSettings } from './useAppSettings';
+import i18n, { changeUiLanguage } from './i18n';
 import { DEFAULT_SETTINGS } from './services/api';
 import type { AppSettings } from './types';
 
@@ -60,6 +61,30 @@ afterEach(() => {
 });
 
 describe('useAppSettings 持久化', () => {
+  it('后一次语言写入失败时，选项和界面都恢复到已落库的语言', async () => {
+    const initial = i18n.language;
+    await changeUiLanguage('zh-CN');
+    const { result, unmount } = renderHook(() => useAppSettings());
+    try {
+      let release!: () => void;
+      saveSettingMock
+        .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(true); }))
+        .mockRejectedValueOnce(new Error('disk full'));
+      await act(async () => {
+        const first = result.current.handleUpdateSetting('language', 'en-US');
+        const last = result.current.handleUpdateSetting('language', 'zh-CN');
+        release();
+        await Promise.all([first, last]);
+      });
+      expect(result.current.settings.language).toBe('en-US');
+      expect(i18n.language).toBe('en-US');
+      expect(document.documentElement.lang).toBe('en-US');
+    } finally {
+      unmount();
+      await changeUiLanguage(initial);
+    }
+  });
+
   it('原生关闭请求等待同键队列的最后一笔写回', async () => {
     const native = vi.spyOn(client, 'isTauri', 'get').mockReturnValue(true);
     const off = vi.fn();

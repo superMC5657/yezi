@@ -180,6 +180,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     t('settings.portable_dir'),
     t('settings.shared_dir'),
     t('settings.custom_scan_dirs'),
+    t('uninstall_review.history'),
     '存储', '安装', '下载', '便携', '路径', '目录', '浏览', '扫描', '自定义',
     'download', 'portable', 'storage', 'path', 'dir', 'browse', 'scan', 'custom',
   ]);

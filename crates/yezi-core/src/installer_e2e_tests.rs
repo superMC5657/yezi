@@ -1547,14 +1547,25 @@ mod consent_regressions {
                 .unwrap()
                 .set_setting("shared_dir", &dir.to_string_lossy())
                 .unwrap();
+            let next = tmp.path().join("new-shared");
             if backup {
-                crate::services::import_user_data(
+                let result = crate::services::import_user_data(
                     &state,
-                    r#"{"version":1,"settings":{"shared_dir":""}}"#.into(),
+                    serde_json::json!({"version":1,"settings":{"shared_dir":next}}).to_string(),
                 )
                 .unwrap();
+                assert_eq!(result.settings_applied, 1);
             } else {
                 crate::services::save_setting(&state, "shared_dir".into(), String::new()).unwrap();
+            }
+            {
+                let db = state.db().unwrap();
+                let expected = if backup { next.to_str() } else { Some("") };
+                assert_eq!(db.get_setting("shared_dir").unwrap().as_deref(), expected);
+                assert_eq!(
+                    db.shared_dir_for_install(Some(ID)).unwrap().as_deref(),
+                    dir.to_str()
+                );
             }
             assert!(preview_file_consent(&state, ID.into(), BindFile)
                 .await
@@ -4314,6 +4325,15 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
             .find(|r| r.app_id == "e2eowner/e2eexttool")
             .unwrap();
         assert_eq!(row.status, "restart_required");
+        let pending = reopened
+            .db()
+            .unwrap()
+            .pending_external_installations()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&pending[0].1).unwrap()["action"],
+            "update"
+        );
         assert!(!row.can_restore && !row.can_rescan && !row.can_delete);
         let recheck = install_or_update_with_sources(
             None,
@@ -4384,6 +4404,27 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
         // Only the native resource reader is substituted. Independent product
         // evidence, changed installed bytes and the target version must agree.
         std::fs::write(&main_exe, synthetic_pe(2, b"updated-tool")).unwrap();
+        // Interrupt the history write. The next inventory pass must still see
+        // a pending receipt and the original version, never a partial success.
+        reopened.db().unwrap().exec_write(
+            "CREATE TEMP TRIGGER interrupt_history BEFORE UPDATE OF detail ON uninstall_history
+             WHEN NEW.kind='external_install_check' AND json_extract(NEW.detail,'$.previous_version')='1.0.0'
+             BEGIN SELECT RAISE(ABORT,'history interrupted'); END",
+            [],
+        ).unwrap();
+        recheck().await.unwrap();
+        {
+            let db = reopened.db().unwrap();
+            assert_eq!(db.pending_external_installations().unwrap().len(), 1);
+            assert_eq!(
+                db.get_managed_record("e2eowner/e2eexttool")
+                    .unwrap()
+                    .unwrap()
+                    .version,
+                "1.0.0"
+            );
+            db.exec_write("DROP TRIGGER interrupt_history", []).unwrap();
+        }
         let confirmed = recheck()
             .await
             .unwrap()
@@ -4417,6 +4458,7 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
         drop(db);
         let rows = crate::installer::leftovers::history(&reopened).unwrap();
         assert_updated_once(&rows, Some("1.0.0"));
+        assert_eq!(Path::new(&rows[0].target), main_exe);
         return;
     }
     if !matches!(marker, Some(b"updated-tool" | b"unversioned")) {
