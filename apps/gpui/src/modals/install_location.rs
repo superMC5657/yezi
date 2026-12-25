@@ -21,7 +21,7 @@ use gpui_component::{
     v_flex, Disableable as _,
 };
 use std::{path::PathBuf, sync::Arc};
-use yezi_core::models::{InstallDirPreview, InstallPlacement};
+use yezi_core::models::{InstallDirPreview, InstallLocationAsset, InstallPlacement};
 
 const PLACEMENTS: [InstallPlacement; 2] = [InstallPlacement::Portable, InstallPlacement::Shared];
 
@@ -55,8 +55,8 @@ const fn labels(placement: InstallPlacement) -> Labels {
 struct Destination {
     /// 这一次改选的目录；没改时用设置里的
     chosen: Option<PathBuf>,
-    /// 核心算出的最终目录，或它不能用的原因
-    preview: Option<Result<InstallDirPreview, String>>,
+    /// None 表示等待中，Ok(None) 表示此安装包没有这个选项。
+    preview: Option<Result<Option<InstallDirPreview>, String>>,
     /// 只采纳最近一次预览的结果
     revision: u64,
 }
@@ -70,7 +70,7 @@ impl Destination {
 pub struct InstallLocationDialog {
     store: Entity<AppStore>,
     app_id: String,
-    asset: String,
+    asset: InstallLocationAsset,
     /// 用户手动点选的安装包；默认的便携版位置只在有它时指定安装包，否则由安装时的最新推荐决定。
     selected_asset: Option<String>,
     focus: FocusHandle,
@@ -93,7 +93,7 @@ impl InstallLocationDialog {
     pub(super) fn new(
         store: Entity<AppStore>,
         app_id: String,
-        asset: String,
+        asset: InstallLocationAsset,
         selected_asset: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -144,11 +144,14 @@ impl InstallLocationDialog {
         let core = Arc::clone(&global.core);
         let installer = core.installer();
         let app_id = self.app_id.clone();
+        let asset = self.asset.clone();
         spawn_core(
             cx,
             async move {
-                core.blocking(move || installer.preview_install_dir(&app_id, placement, dir))
-                    .await
+                core.blocking(move || {
+                    installer.preview_install_dir(&app_id, placement, dir, &asset)
+                })
+                .await
             },
             move |this, result, cx| {
                 let destination = this.destination_mut(placement);
@@ -205,13 +208,21 @@ impl InstallLocationDialog {
     }
 
     fn can_install(&self) -> bool {
-        !self.choosing && self.destination(self.placement).error().is_none()
+        !self.choosing && matches!(self.destination(self.placement).preview, Some(Ok(Some(_))))
+    }
+
+    fn placements(&self) -> &'static [InstallPlacement] {
+        match self.shared.preview {
+            Some(Ok(None)) => &PLACEMENTS[..1],
+            None if self.asset.os == "macos" && self.shared.chosen.is_none() => &PLACEMENTS[..1],
+            _ => &PLACEMENTS,
+        }
     }
 
     fn is_top(&self, store: &AppStore) -> bool {
         matches!(store.navigation.top_modal(),
-            Some(OpenModal::InstallLocation { app_id, asset_name, .. })
-                if app_id == &self.app_id && asset_name == &self.asset)
+            Some(OpenModal::InstallLocation { app_id, asset, .. })
+                if app_id == &self.app_id && asset == &self.asset)
     }
 
     fn close(&self, cx: &mut Context<Self>) {
@@ -231,7 +242,7 @@ impl InstallLocationDialog {
         let asset = if placement == InstallPlacement::Portable && directory.is_none() {
             self.selected_asset.clone()
         } else {
-            Some(self.asset.clone())
+            Some(self.asset.name.clone())
         };
         self.store.update(cx, |store, cx| {
             if !self.is_top(store) {
@@ -262,11 +273,15 @@ impl InstallLocationDialog {
     ) -> impl IntoElement {
         let palette = &theme.palette;
         let focused = self.radios[ix].is_focused(window) && window.last_input_was_keyboard();
-        let labels = labels(placement);
+        let mut labels = labels(placement);
+        if matches!(self.shared.preview, Some(Ok(None))) {
+            labels.title = "uninstall_review.app_folder";
+            labels.change_label = "settings.select_app_dir";
+        }
         let checked = self.placement == placement;
         let title = t(locale, labels.title);
         let (path, short) = match &self.destination(placement).preview {
-            Some(Ok(dir)) => (dir.path.clone(), dir.short.clone()),
+            Some(Ok(Some(dir))) => (dir.path.clone(), dir.short.clone()),
             // 目录不可用时仍显示是哪个目录，原因写在下方提示里
             Some(Err(_)) => {
                 let chosen = self.destination(placement).chosen.as_ref();
@@ -275,7 +290,7 @@ impl InstallLocationDialog {
                     .unwrap_or_default();
                 (path.clone(), path)
             }
-            None => Default::default(),
+            None | Some(Ok(None)) => Default::default(),
         };
         let tip = SharedString::from(path.clone());
         h_flex()
@@ -300,7 +315,7 @@ impl InstallLocationDialog {
                 Radio::new(labels.option)
                     .debug_selector(move || labels.option.into())
                     .track_focus(&self.radios[ix])
-                    .set_position(ix + 1, PLACEMENTS.len())
+                    .set_position(ix + 1, self.placements().len())
                     .accessibility_label(format!("{title} {path}"))
                     .checked(checked)
                     .disabled(self.choosing)
@@ -382,8 +397,10 @@ impl Render for InstallLocationDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
         let theme = YeziTheme::global(cx).clone();
-        let options = PLACEMENTS
-            .into_iter()
+        let options = self
+            .placements()
+            .iter()
+            .copied()
             .enumerate()
             .map(|(ix, placement)| {
                 self.render_option(ix, placement, &theme, locale, window, cx)
@@ -444,6 +461,26 @@ mod tests {
     use gpui::TestAppContext;
     use yezi_core::runtime::BootstrapOptions;
 
+    #[cfg(debug_assertions)]
+    impl InstallLocationDialog {
+        /// Simulate completed previews in detail-window tests without a core runtime.
+        pub(crate) fn finish_test_previews(&mut self, cx: &mut Context<Self>) {
+            for placement in PLACEMENTS {
+                let dest = self.destination_mut(placement);
+                let path = dest
+                    .chosen
+                    .as_deref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| format!("{placement:?}"));
+                dest.preview = Some(Ok(Some(InstallDirPreview {
+                    short: path.clone(),
+                    path,
+                })));
+            }
+            cx.notify();
+        }
+    }
+
     #[gpui::test]
     async fn both_places_come_from_settings_and_an_unusable_one_cannot_be_installed_to(
         cx: &mut TestAppContext,
@@ -473,7 +510,11 @@ mod tests {
                 InstallLocationDialog::new(
                     store,
                     "Godotengine/Godot".into(),
-                    "Godot.zip".into(),
+                    InstallLocationAsset {
+                        name: "Godot.zip".into(),
+                        kind: "portable_zip".into(),
+                        os: "all".into(),
+                    },
                     None,
                     cx,
                 )
@@ -485,7 +526,7 @@ mod tests {
         cx.condition(&dialog, settled).await;
         let path = |dir: PathBuf| Some(dir.to_string_lossy().into_owned());
         let shown = |destination: &Destination| {
-            let preview = destination.preview.as_ref()?.as_ref().ok()?;
+            let preview = destination.preview.as_ref()?.as_ref().ok()?.as_ref()?;
             Some(preview.path.clone())
         };
         dialog.update(cx, |dialog, cx| {
@@ -499,6 +540,9 @@ mod tests {
             dialog.shared.chosen = Some(root.join("scoop").join("shims"));
             dialog.refresh_preview(InstallPlacement::Shared, cx);
             assert!(dialog.shared.preview.is_none());
+            dialog.select(InstallPlacement::Shared, cx);
+            assert!(!dialog.can_install());
+            dialog.select(InstallPlacement::Portable, cx);
         });
         cx.condition(&dialog, settled).await;
         dialog.update(cx, |dialog, cx| {
@@ -518,6 +562,22 @@ mod tests {
         cx.run_until_parked();
         dialog.update(cx, |dialog, _| {
             assert_eq!(shown(&dialog.shared), path(root.join("second")));
+            assert!(dialog.can_install());
+        });
+        dialog.update(cx, |dialog, cx| {
+            dialog.asset.name = "Godot.app.zip".into();
+            dialog.asset.os = "macos".into();
+            dialog.select(InstallPlacement::Portable, cx);
+            dialog.portable.chosen = Some(root.join("Applications"));
+            for placement in PLACEMENTS {
+                dialog.refresh_preview(placement, cx);
+            }
+            assert!(!dialog.can_install());
+        });
+        cx.condition(&dialog, settled).await;
+        dialog.update(cx, |dialog, _| {
+            assert_eq!(dialog.placements(), &[InstallPlacement::Portable]);
+            assert_eq!(shown(&dialog.portable), path(root.join("Applications")));
             assert!(dialog.can_install());
         });
     }

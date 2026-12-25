@@ -324,11 +324,23 @@ fn a_fresh_install_takes_the_lower_case_id_or_the_next_free_number() {
     std::fs::write(name("-2"), b"a file, not a folder").unwrap();
     assert_eq!(paths::fresh_app_dir(id, Some(root)), name("-3"));
 
-    // Every name taken: the install fails on the first one instead of inventing another.
+    // An exhausted set of names must never be offered for installation.
     for n in 3..=9 {
         std::fs::write(name(&format!("-{n}")), b"taken").unwrap();
     }
-    assert_eq!(paths::fresh_app_dir(id, Some(root)), name(""));
+    let asset = yezi_model::models::InstallLocationAsset {
+        name: "Godot.exe".into(),
+        kind: "portable_binary".into(),
+        os: "windows".into(),
+    };
+    assert!(
+        paths::preview_install_dir(id, InstallPlacement::Portable, Some(root), None, &asset)
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read(name("").join("settings.ini")).unwrap(),
+        b"mine"
+    );
 }
 
 #[test]

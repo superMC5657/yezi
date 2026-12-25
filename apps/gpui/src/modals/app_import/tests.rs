@@ -62,6 +62,24 @@ fn sample_match(
     }
 }
 
+#[test]
+fn only_the_selected_link_carries_its_scanned_target() {
+    let link = "C:/bin/demo.exe";
+    let target = "C:/releases/1.2.3/demo.exe";
+    let mut linked = sample_candidate(SourceKind::SharedDir, 0.9, None, Some(target), Some(link));
+    linked.scanned.link_target = Some(target.into());
+    let plain = sample_candidate(SourceKind::Registry, 0.9, None, Some("C:/demo.exe"), None);
+    let item = sample_match("acme/demo", 0.9, plain, vec![linked]);
+    let items = std::slice::from_ref(&item);
+    let selected = default_selected_ids(items);
+    let ordinary = build_import_requests(items, &selected, &HashMap::new());
+    assert!(ordinary[0].expected_link_target.is_none());
+    let sources = HashMap::from([(item.catalog_id.clone(), 1)]);
+    let linked = build_import_requests(items, &selected, &sources);
+    assert_eq!(linked[0].install_path.as_deref(), Some(link));
+    assert_eq!(linked[0].expected_link_target.as_deref(), Some(target));
+}
+
 #[gpui::test]
 fn app_import_defaults_to_high_confidence_and_switches_alternative_sources(
     cx: &mut TestAppContext,

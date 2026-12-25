@@ -236,6 +236,50 @@ fn open_with_core(
 }
 
 #[gpui::test]
+fn pending_locks_survive_tab_changes_and_reserve_the_issue_dialog(cx: &mut TestAppContext) {
+    let mut page = Fixture::open(
+        vec![
+            sample_entry("acme/d1", "draft", false, &["windows"]),
+            sample_entry("acme/d2", "draft", false, &["windows"]),
+            sample_entry("acme/c1", "collected", false, &["windows"]),
+        ],
+        cx,
+    );
+    page.store.update(&mut page.window, |store, cx| {
+        store.library.changing_custom_ids.insert("acme/d1".into());
+        cx.notify();
+    });
+    page.select(PendingBucket::ToSubmit);
+    page.select(PendingBucket::Draft);
+    page.click("pending-item-acme/d1");
+    assert_eq!(page.modal(), None);
+    page.click("pending-item-acme/d2");
+    assert_eq!(page.modal(), Some(edit("acme/d2", DraftEditorIntro::None)));
+    page.keys("escape");
+    page.view.update(&mut page.window, |view, cx| {
+        view.submitting = true;
+        cx.notify();
+    });
+    page.select(PendingBucket::ToSubmit);
+    page.click("pending-item-acme/c1");
+    page.click("pending-new-draft");
+    assert_eq!(page.modal(), None);
+    page.view.update(&mut page.window, |view, cx| {
+        assert!(view.is_entry_busy("acme/c1", cx));
+        view.run_action(RowAction::Link, "acme/c1", cx);
+        assert!(!view.app_store.read(cx).navigation.has_open_modal());
+        view.submitting = false;
+        view.run_action(RowAction::Link, "acme/c1", cx);
+    });
+    assert_eq!(
+        page.modal(),
+        Some(OpenModal::IssueLink {
+            app_id: "acme/c1".into()
+        })
+    );
+}
+
+#[gpui::test]
 fn rows_open_the_editor_or_the_detail_and_confirm_in_place(cx: &mut TestAppContext) {
     let mut page = Fixture::open(
         vec![

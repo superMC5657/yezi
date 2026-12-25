@@ -1199,6 +1199,16 @@ mod tests {
             assert_eq!(history.len(), 1, "{case}");
             let row = &history[0];
             assert_eq!(row.status, expected, "{case}");
+            let verified_upgrade = !fresh && expected != "needs_review";
+            assert_eq!(
+                row.previous_version.as_deref(),
+                verified_upgrade.then_some("1"),
+                "{case}"
+            );
+            if verified_upgrade {
+                assert_eq!(row.version.as_deref(), Some("2"));
+                assert_eq!(row.action, Some(leftovers::HistoryAction::Update));
+            }
             assert_eq!(
                 row.backup.as_deref(),
                 if expected == "completed" {

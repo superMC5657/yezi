@@ -360,6 +360,33 @@ fn editor_create_is_exclusive_even_for_archived_rows_and_edits_keep_scan_metadat
 }
 
 #[test]
+fn stale_editor_cannot_overwrite_collected_submitted_or_archived_rows() {
+    use crate::db::custom_apps::DraftWrite::{Create, Edit};
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let id = "o/app";
+    let mut stale = svc.write_custom_draft(&db, item(id), Create).unwrap().item;
+    stale.description.clear();
+    let check = || {
+        assert!(svc.write_custom_draft(&db, stale.clone(), Edit).is_err());
+        assert!(!db
+            .get_custom_app(id)
+            .unwrap()
+            .unwrap()
+            .item
+            .description
+            .is_empty());
+    };
+    svc.collect_local_app(&db, id).unwrap();
+    check();
+    svc.mark_submitted(&db, id, "https://github.com/o/app/issues/1")
+        .unwrap();
+    check();
+    svc.apply_remote_manifest(&db, &[item(id)], None).unwrap();
+    check();
+}
+
+#[test]
 fn racing_creators_only_persist_the_winner() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("drafts.db");

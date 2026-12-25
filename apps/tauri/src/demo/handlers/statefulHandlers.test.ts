@@ -117,6 +117,14 @@ describe('custom apps mock', () => {
       .toMatchObject({ install_dirs: ['Original'], stars: 42 });
   });
 
+  it('rejects a stale editor and a new draft for an existing catalog entry', () => {
+    const draft = byStatus('draft');
+    handleCollectLocalApp({ id: draft.id });
+    expect(() => handleSaveCustomApp({ item: draft.item, intent: 'edit' })).toThrow('已不在草稿中');
+    const item = { ...draft.item, id: summaries[0].id };
+    expect(() => handleSaveCustomApp({ item, intent: 'create' })).toThrow('draft-id-conflict:');
+  });
+
   it('lists newest-updated first and hides archived rows by default', () => {
     const rows = handleListCustomApps({});
     expect(rows.every((r) => !r.archived)).toBe(true);

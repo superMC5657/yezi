@@ -131,15 +131,33 @@ fn check_name(name: &str, os: DetectedOs) -> Result<(), String> {
     }
 }
 
-/// Whether programs may be placed directly in `dir`. No writes; a missing
-/// directory is created when the program is placed.
+/// Preview without creating directories. Even when the leaf is missing its
+/// nearest existing ancestor must be a usable directory.
+pub(super) fn check_install_dir(dir: &Path) -> Result<(), String> {
+    trusted_location(dir)?;
+    for parent in dir.ancestors() {
+        match fs::symlink_metadata(parent) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("无法检查 {}：{e}", parent.display())),
+            Ok(_) if parent.parent().is_some() => {
+                checked_dir(parent).map_err(|e| format!("不能使用 {}：{e}", parent.display()))?;
+            }
+            Ok(meta) if !meta.is_dir() => return Err("安装路径不是目录".into()),
+            Ok(_) => {}
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use rustix::fs::{access, Access};
+            access(parent, Access::WRITE_OK | Access::EXEC_OK)
+                .map_err(|e| format!("不能写入 {}：{e}", parent.display()))?;
+        }
+        return super::inplace::executable_destination(dir, TargetHost::current());
+    }
+    Err(format!("找不到 {} 所在的目录", dir.display()))
+}
+
 pub(super) fn check_shared_dir(dir: &Path) -> Result<(), String> {
-    trusted_location(dir)
-        .and_then(|()| match fs::symlink_metadata(dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            _ => checked_dir(dir),
-        })
-        .map_err(|e| format!("不能用 {} 作共享目录：{e}", dir.display()))
+    check_install_dir(dir).map_err(|e| format!("不能用 {} 作共享目录：{e}", dir.display()))
 }
 
 /// Where `file_name` goes in a shared directory. Nothing there is replaced.
@@ -644,8 +662,19 @@ fn private_stage(parent: &Path) -> Result<tempfile::TempDir, String> {
     builder.prefix(".yezi-").tempdir_in(parent).map_err(reason)
 }
 
+/// The directory may have acquired user files since planning. Once staging
+/// starts its private directory must be the only entry until publication.
+fn check_fresh_dir(dir: &Path, stage: Option<&Path>) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(reason)? {
+        if Some(entry.map_err(reason)?.path().as_path()) != stage {
+            return Err("目标目录已存在其他内容，请选择其他便携父目录".into());
+        }
+    }
+    Ok(())
+}
+
 impl Deployment {
-    pub(super) fn deploy(mut self) -> Result<Option<InstalledApp>, String> {
+    pub(super) fn deploy(mut self, requested_update: bool) -> Result<Option<InstalledApp>, String> {
         let material = self.data_dir.join("single-file");
         ensure_dir(&material)?;
         let stage = private_stage(&material)?;
@@ -698,6 +727,7 @@ impl Deployment {
                 self.guard.invalidate()?;
                 super::inplace::executable_destination(app_dir, self.host)?;
                 ensure_dir(app_dir)?;
+                check_fresh_dir(app_dir, None)?;
                 app_dir.join(name)
             }
         };
@@ -809,8 +839,9 @@ impl Deployment {
                 .take()
                 .unwrap_or_else(|| format!("{context}：{e}"))
         };
-        {
+        let before = {
             let conn = db()?;
+            let before = super::activity::Before::read(&conn, id).map_err(reason)?;
             conn.durable(||{
                 check(&conn)?;
                 let snapshot=serde_json::json!({"app":self.app,"previous":conn.get_managed_record(id)?,"old_proof":original,"backup":backup,"stage":new,"new_proof":expected,"documents":documents}).to_string();
@@ -818,7 +849,8 @@ impl Deployment {
                     rusqlite::params![operation,id,instance,generation,kind,snapshot])?;
                 Ok(())
             }).map_err(|e| explain(e, "无法登记安装意图，存储不可用"))?;
-        }
+            before
+        };
         // Never recursively clean a stage after moving in a user's file.
         let stage = stage.keep();
         let finish = |status: &str| -> Result<(), String> {
@@ -827,13 +859,22 @@ impl Deployment {
                 conn.exec_write(
                     "UPDATE lifecycle_operations SET status=?1 WHERE id=?2",
                     [status, &operation],
-                )
+                )?;
+                // Until this transition startup owns the history via the
+                // committed operation and its snapshot.
+                if status == "done" {
+                    before.record(&conn, &self.app, requested_update);
+                }
+                Ok(())
             })
             .map_err(reason)?;
             Ok(())
         };
         let change = || -> Result<(), String> {
             checked_dir(parent)?;
+            if matches!(self.destination, Destination::Fresh { .. }) {
+                check_fresh_dir(parent, Some(&stage))?;
+            }
             if let Some(old) = original {
                 move_new(&target, &backup, old).map_err(reason)?;
             }
@@ -898,6 +939,21 @@ impl Deployment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_portable_directory_stays_private_until_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        check_fresh_dir(dir, None).unwrap();
+        let stage = private_stage(dir).unwrap();
+        check_fresh_dir(dir, Some(stage.path())).unwrap();
+        let settings = dir.join("settings.ini");
+        fs::write(&settings, b"mine").unwrap();
+        assert!(check_fresh_dir(dir, Some(stage.path())).is_err());
+        drop(stage);
+        assert!(check_fresh_dir(dir, None).is_err());
+        assert_eq!(fs::read(settings).unwrap(), b"mine");
+    }
 
     #[test]
     fn a_shared_directory_refuses_unsafe_names_and_never_replaces_a_file() {

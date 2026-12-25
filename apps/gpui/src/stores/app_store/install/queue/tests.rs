@@ -741,7 +741,8 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
     let store = setup(cx);
     cx.update(|cx| {
         store.update(cx, |s, cx| {
-            let targets = ["Acme/A", "acme/b", "acme/c"].map(make_update).to_vec();
+            let mut targets = ["Acme/A", "acme/b", "acme/c"].map(make_update).to_vec();
+            targets[0].latest_version = "v3.1".into();
             s.batch_update_all(targets.clone(), cx);
             s.batch_update_all(targets, cx);
             busy(s, cx);
@@ -750,6 +751,7 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
     cx.update(|cx| {
         store.update(cx, |s, cx| {
             let first = Recorder::take(cx, "Acme/A", InstallMode::Update, None);
+            assert_eq!(first.request.expected_version.as_deref(), Some("v3.1"));
             let gate_a = deny(s, first, "lease-a", cx);
             busy(s, cx);
             assert!(s.library.is_updating_all);
@@ -757,10 +759,12 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
             s.confirm_install_from_gate(&gate_a, cx);
             s.confirm_install_from_gate(&gate_a, cx);
             let retry = Recorder::take(cx, "Acme/A", InstallMode::Update, Some("lease-a"));
+            assert_eq!(retry.request.expected_version.as_deref(), Some("v3.1"));
             busy(s, cx);
             assert!(s.downloads.get("acme/b").is_none());
             s.receive_install(retry, Ok(make_installed("acme/a", "zip")), cx);
             let second = Recorder::take(cx, "acme/b", InstallMode::Update, None);
+            assert_eq!(second.request.expected_version.as_deref(), Some("v2.0.0"));
             let gate_b = deny(s, second, "lease-b", cx);
             s.confirm_install_from_gate(&gate_a, cx);
             Recorder::idle(cx);
@@ -1187,6 +1191,7 @@ fn update_preflight_failure_remains_locatable_without_dispatch(cx: &mut TestAppC
     store.update(cx, |s, cx| {
         let failed = s.downloads.get("org/a").unwrap();
         assert_eq!(failed.status, DownloadTaskStatus::Error);
+        assert_eq!(failed.expected_version.as_deref(), Some("v2.0.0"));
         assert_eq!(failed.mode, DownloadTaskMode::Update);
         assert_eq!(
             failed.message.as_deref(),
@@ -1201,6 +1206,12 @@ fn update_preflight_failure_remains_locatable_without_dispatch(cx: &mut TestAppC
             NoticeTone::Warning,
             "Batch update: 1 succeeded · 1 failed · 0 skipped or cancelled",
         );
+        s.retry_download_task(s.downloads.get("org/a").unwrap().clone(), cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let retry = Recorder::take(cx, "org/a", InstallMode::Update, None);
+        assert_eq!(retry.request.expected_version.as_deref(), Some("v2.0.0"));
     });
 }
 

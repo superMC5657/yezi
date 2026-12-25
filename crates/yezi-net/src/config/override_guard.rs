@@ -149,6 +149,19 @@ pub(super) fn parse_and_lock_external_config(
         }
     }
 
+    // 负数等无法反序列化为 usize 的输入也只回退这一项。
+    if let Some(limit) = merged.pointer_mut("/limits/recent_view_display_limit") {
+        if limit
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .is_none()
+        {
+            warnings.push(format!(
+                "limits.recent_view_display_limit invalid override ignored value='{limit}'"
+            ));
+            *limit = compiled.limits.recent_view_display_limit.into();
+        }
+    }
     let config = serde_json::from_value::<ProjectConfig>(merged).map_err(|e| e.to_string())?;
     Ok(ParsedExternalConfig { config, warnings })
 }

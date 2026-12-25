@@ -1,5 +1,5 @@
 use crate::installer::{InstallEngine, InstallFailure, InstallRequest};
-use crate::models::{InstallDirPreview, InstallPlacement, InstalledApp};
+use crate::models::{InstallDirPreview, InstallLocationAsset, InstallPlacement, InstalledApp};
 use crate::{AppResult, AppState};
 
 #[cfg(test)]
@@ -143,28 +143,39 @@ pub async fn install_app_attempt(
     .await
 }
 
-/// 新装会落到哪个目录：便携版是即将新建的文件夹，共享目录是程序直接放入的目录。
+/// 只读预览新装目录。当前资产不支持这种放置方式时返回 None。
 pub fn preview_install_dir(
     state: &AppState,
     app_id: &str,
     placement: InstallPlacement,
     dir: Option<String>,
-) -> AppResult<InstallDirPreview> {
+    asset: &InstallLocationAsset,
+) -> AppResult<Option<InstallDirPreview>> {
     let id = super::require_app_id(app_id)?;
     let key = match placement {
         InstallPlacement::Portable => "portable_dir",
         InstallPlacement::Shared => "shared_dir",
     };
-    let base = match dir {
-        Some(dir) => Some(dir),
-        None => state.db()?.get_setting(key)?,
+    let configured = if dir.is_none() {
+        state.db()?.get_setting(key)?
+    } else {
+        None
     };
-    let path = crate::installer::paths::preview_install_dir(&id, placement, base.as_deref())?;
+    let Some(path) = crate::installer::paths::preview_install_dir(
+        &id,
+        placement,
+        dir.as_deref(),
+        configured.as_deref(),
+        asset,
+    )?
+    else {
+        return Ok(None);
+    };
     let path = path.to_string_lossy().into_owned();
     let home = crate::installer::paths::user_home_dir();
     let home = home.as_ref().map(|home| home.to_string_lossy());
     let short = yezi_model::path_utils::short_path(&path, home.as_deref());
-    Ok(InstallDirPreview { path, short })
+    Ok(Some(InstallDirPreview { path, short }))
 }
 
 #[cfg(test)]
@@ -183,14 +194,20 @@ mod install_dir_tests {
         opts.background_tasks = false;
         opts.init_logger = false;
         let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
+        let asset = InstallLocationAsset {
+            name: "Godot.zip".into(),
+            kind: "portable_zip".into(),
+            os: "all".into(),
+        };
         let preview = |placement, dir: Option<&std::path::Path>| {
             rt.installer()
                 .preview_install_dir(
                     "Godotengine/Godot",
                     placement,
                     dir.map(|dir| dir.to_string_lossy().into_owned()),
+                    &asset,
                 )
-                .map(|preview| preview.path)
+                .map(|preview| preview.unwrap().path)
         };
         let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
 
@@ -222,11 +239,24 @@ mod install_dir_tests {
         let at_home = crate::installer::paths::user_home_dir().unwrap().join("a");
         let shown = rt
             .installer()
-            .preview_install_dir("foo/cli", InstallPlacement::Portable, Some(text(at_home)))
+            .preview_install_dir(
+                "foo/cli",
+                InstallPlacement::Portable,
+                Some(text(at_home)),
+                &asset,
+            )
+            .unwrap()
             .unwrap();
         assert_eq!(shown.short.replace('\\', "/"), "~/a/foo-cli");
         // Previewing never creates anything.
         assert!(!other.exists() && !root.join("apps").exists() && !root.join("bin").exists());
+        let file = root.join("file");
+        std::fs::write(&file, "occupied").unwrap();
+        for placement in [InstallPlacement::Portable, InstallPlacement::Shared] {
+            assert!(preview(placement, Some(&file)).is_err());
+            assert!(preview(placement, Some(&file.join("missing"))).is_err());
+            assert!(preview(placement, Some(&root.join("scoop/shims"))).is_err());
+        }
     }
 }
 
@@ -335,6 +365,7 @@ mod unverified_gate_tests {
 
         let mut request = crate::installer::InstallRequest {
             app_id: "acme/unverified".to_string(),
+            expected_version: None,
             asset_name: Some(asset.clone()),
             custom_install_dir: None,
             placement: crate::models::InstallPlacement::Portable,

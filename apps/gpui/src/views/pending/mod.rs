@@ -31,7 +31,6 @@ use gpui::{
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
 };
 use gpui_component::v_flex;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use submit_flow::run_submit_prefill_with_effects;
@@ -94,8 +93,8 @@ pub struct PendingView {
     /// 等待再次确认的条目与动作，超时由 `confirm` 复位。
     confirming: Option<(String, RowAction)>,
     confirm: Entity<InlineConfirmState>,
-    /// 正在准备 Issue 预填页的条目。
-    submitting: HashSet<String>,
+    /// 一次只能回填一条链接，预填页打开前就为它留出弹窗。
+    submitting: bool,
     last_reported_counts: Option<PlatformCounts>,
     _subscriptions: [Subscription; 2],
 }
@@ -120,7 +119,7 @@ impl PendingView {
             initial_bucket_picked: false,
             confirming: None,
             confirm,
-            submitting: HashSet::new(),
+            submitting: false,
             last_reported_counts: None,
             _subscriptions: subscriptions,
         };
@@ -205,7 +204,7 @@ impl PendingView {
     }
 
     fn is_entry_busy(&self, id: &str, cx: &gpui::App) -> bool {
-        self.submitting.contains(id)
+        self.submitting
             || self
                 .app_store
                 .read(cx)
@@ -239,6 +238,9 @@ impl PendingView {
 
     /// 点击整行：草稿打开编辑弹窗，其余打开应用详情。
     fn open_entry(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_entry_busy(id, cx) {
+            return;
+        }
         if self.active_bucket == PendingBucket::Draft {
             self.run_action(RowAction::Edit, id, cx);
             return;
@@ -265,6 +267,9 @@ impl PendingView {
     }
 
     fn run_action(&mut self, action: RowAction, id: &str, cx: &mut Context<Self>) {
+        if self.is_entry_busy(id, cx) {
+            return;
+        }
         let id = id.to_string();
         match action {
             RowAction::Collect => self.collect(id, cx),
@@ -311,9 +316,7 @@ impl PendingView {
         let Some(core) = YeziGlobal::try_global(cx).map(|global| Arc::clone(&global.core)) else {
             return;
         };
-        if !self.submitting.insert(id.clone()) {
-            return;
-        }
+        self.submitting = true;
         cx.notify();
 
         let target = id.clone();
@@ -327,7 +330,7 @@ impl PendingView {
                 Ok::<(String, Option<String>), yezi_core::error::AppError>((url, payload))
             },
             move |this, res, cx| {
-                this.submitting.remove(&id);
+                this.submitting = false;
                 let (notice, opened) = match res {
                     Ok((url, payload)) => {
                         let feedback = run_submit_prefill_with_effects(
@@ -360,6 +363,7 @@ impl PendingView {
 
     fn new_draft_button(&self, id: &'static str, cx: &Context<Self>) -> ActionButton {
         ActionButton::new(id, t(Locale::current(cx), "pending.new_draft"))
+            .disabled(self.submitting)
             .on_click(cx.listener(|this, _, _, cx| this.open_modal(OpenModal::DraftRepo, cx)))
     }
 }

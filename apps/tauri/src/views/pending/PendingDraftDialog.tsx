@@ -144,9 +144,9 @@ export const PendingDraftDialog: React.FC<PendingDraftDialogProps> = ({
 
   const remove = (id: string) => run(async () => {
     try {
-      await customApps.handleDeleteCustomApp(id);
+      const { refreshFailure } = await customApps.handleDeleteCustomApp(id);
       onClose();
-      onNotify?.(t('pending.deleted', { id }), 'info');
+      reportCommitted(t, onNotify, 'pending.deleted', id, refreshFailure);
     } catch (error) {
       show(t('pending.delete_failed', { id, error: errorMessage(error) }), 'error');
     }

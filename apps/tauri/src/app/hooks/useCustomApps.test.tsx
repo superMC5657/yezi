@@ -13,8 +13,8 @@ const mocks = vi.hoisted(() => ({
     item: { id: 'acme/atlas', owner: 'acme', repo: 'atlas', platforms: ['windows'] } as DraftEntryWire['item'],
   })),
   collectLocalApp: vi.fn(async (): Promise<DraftEntryWire> => { throw new Error("missing fixture"); }),
-  withdrawSubmitted: vi.fn(async () => {}),
-  revertCollectedApp: vi.fn(async () => {}),
+  withdrawSubmitted: vi.fn<() => Promise<DraftEntryWire>>(),
+  revertCollectedApp: vi.fn<() => Promise<DraftEntryWire>>(),
   getLicenseAllowlist: vi.fn(async (): Promise<{ enabled: boolean; allowed: string[] }> => ({
     enabled: true,
     allowed: ['MIT'],
@@ -60,15 +60,16 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.listCustomApps.mockResolvedValue([]);
   mocks.getLicenseAllowlist.mockResolvedValue({ enabled: true, allowed: ['MIT'] });
-  mocks.collectLocalApp.mockResolvedValue({
+  const collected: DraftEntryWire = {
     id: 'acme/atlas', status: 'collected', created_at: 0, updated_at: 0, archived: false,
     item: { id: 'acme/atlas', owner: 'acme', repo: 'atlas', platforms: ['windows'] } as DraftEntryWire['item'],
-  });
+  };
+  mocks.collectLocalApp.mockResolvedValue(collected);
+  mocks.withdrawSubmitted.mockResolvedValue(collected);
+  mocks.revertCollectedApp.mockResolvedValue({ ...collected, status: 'draft' });
   for (const fn of [
     mocks.saveCustomApp,
     mocks.deleteCustomApp,
-    mocks.withdrawSubmitted,
-    mocks.revertCollectedApp,
   ]) {
     fn.mockResolvedValue(undefined);
   }

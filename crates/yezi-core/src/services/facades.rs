@@ -575,8 +575,9 @@ impl InstallerFacade {
         app_id: &str,
         placement: crate::models::InstallPlacement,
         dir: Option<String>,
-    ) -> AppResult<crate::models::InstallDirPreview> {
-        super::installer_install::preview_install_dir(&self.state, app_id, placement, dir)
+        asset: &crate::models::InstallLocationAsset,
+    ) -> AppResult<Option<crate::models::InstallDirPreview>> {
+        super::installer_install::preview_install_dir(&self.state, app_id, placement, dir, asset)
     }
     pub async fn preview_file_consent(
         &self,

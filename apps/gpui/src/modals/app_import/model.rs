@@ -78,7 +78,7 @@ pub fn import_request_of(
     let kind = active.scanned.source_kind;
     let node_pm = kind.is_some_and(SourceKind::is_node_pm);
     let binding_package = desktop_binding_of(active);
-    let install_path = if node_pm {
+    let install_path = if node_pm || active.scanned.link_target.is_some() {
         active
             .scanned
             .install_location
@@ -105,6 +105,7 @@ pub fn import_request_of(
 
     ImportAppRequest {
         deb_entry_choice: desktop_binding_of(active).and(active.deb_entry_choice.clone()),
+        expected_link_target: active.scanned.link_target.clone(),
         app_id: item.catalog_id.clone(),
         app_name: item.name.clone(),
         version: active.local_version.clone(),

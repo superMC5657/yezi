@@ -861,6 +861,28 @@ fn external_installer_min_size_kb_can_override_default() {
 }
 
 #[test]
+fn invalid_recent_limit_preserves_other_overrides() {
+    let compiled = config_unlocked(&[
+        "limits.recent_view_display_limit",
+        "catalog.default_source_url",
+    ]);
+    for value in ["-1", "0.5", "\"invalid\""] {
+        let (config, warnings) = load_external_config(
+            &format!("[limits]\nrecent_view_display_limit = {value}\n[catalog]\ndefault_source_url = \"\"\n"),
+            &compiled,
+        ).unwrap();
+        assert!(config.catalog.default_source_url.is_empty());
+        assert_eq!(
+            config.limits.recent_view_display_limit,
+            compiled.limits.recent_view_display_limit
+        );
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("limits.recent_view_display_limit")));
+    }
+}
+
+#[test]
 fn external_recent_view_display_limit_applies_in_range_and_rejects_the_rest() {
     let compiled = config_unlocked(&["limits.recent_view_display_limit"]);
     let load = |value: usize| {

@@ -72,10 +72,7 @@ fn version_of(link: &Path, target: &Path) -> String {
     {
         return version;
     }
-    let command = link
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+    let command = super::custom_paths::cli_name(link).to_lowercase();
     target
         .components()
         .rev()

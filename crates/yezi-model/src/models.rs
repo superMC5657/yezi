@@ -382,6 +382,24 @@ impl InstallPlacement {
     }
 }
 
+/// 规划新装位置所需的发布资产信息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallLocationAsset {
+    pub name: String,
+    pub kind: String,
+    pub os: String,
+}
+
+impl From<&ReleaseAsset> for InstallLocationAsset {
+    fn from(asset: &ReleaseAsset) -> Self {
+        Self {
+            name: asset.name.clone(),
+            kind: asset.kind.clone(),
+            os: asset.os.clone(),
+        }
+    }
+}
+
 /// 新装会落到的目录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InstallDirPreview {

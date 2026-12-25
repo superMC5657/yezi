@@ -141,16 +141,27 @@ describe('AppImportModal', () => {
     expect(rowOf('OBS Studio').textContent).not.toContain(obsDetected);
   });
 
-  it('tells before importing that a linked program updates itself', async () => {
-    await renderModal([
+  it('sends the displayed link and its scanned target, keeping a stale selection open for rescanning', async () => {
+    const link = 'C:\\Users\\me\\.local\\bin\\codex.exe';
+    const target = 'C:\\Users\\me\\.codex\\releases\\0.180.0\\codex.exe';
+    hooks.importApps.mockRejectedValueOnce(new Error('程序链接已失效，请重新扫描'));
+    const { onImportSuccess, onClose } = await renderModal([
       match('openai/codex', 'Codex', 'codex', 1, 'high', ['executable'], {
         source_kind: 'shared_dir',
-        link_target: 'C:\\Users\\me\\.codex\\releases\\0.180.0\\codex.exe',
+        install_location: link,
+        link_target: target,
       }),
       RESULTS[1],
     ]);
     expect(rowOf('Codex').textContent).toContain('自行更新');
     expect(rowOf('OBS Studio').textContent).not.toContain('自行更新');
+    fireEvent.click(screen.getByText(i18n.t('import_modal.import_btn')));
+    await screen.findByText(/程序链接已失效/);
+    const [linked, ordinary] = hooks.importApps.mock.calls[0][0];
+    expect(linked).toMatchObject({ install_path: link, expectedLinkTarget: target });
+    expect(ordinary.expectedLinkTarget).toBeUndefined();
+    expect(onImportSuccess).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('renders known match reasons, caps them, and warns on low confidence', async () => {

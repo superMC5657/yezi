@@ -1378,6 +1378,56 @@ fn each_program_in_the_shared_directory_is_its_own_app() {
 }
 
 #[test]
+fn cli_names_strip_only_windows_command_suffixes() {
+    for (file, command) in [
+        ("python3.11", "python3.11"),
+        ("python3.12", "python3.12"),
+        ("demo.alpha.EXE", "demo.alpha"),
+        ("demo.beta.cmd", "demo.beta"),
+        ("demo.beta.ps1", "demo.beta"),
+    ] {
+        assert_eq!(super::custom_paths::cli_name(file.as_ref()), command);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_commands_keep_dotted_names_for_files_and_links() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = temp_test_dir(".test_dotted_commands_");
+    let bin = temp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let executable = |path: &std::path::Path| {
+        std::fs::write(path, b"fixture").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    for name in ["python3.11", "python3.12"] {
+        executable(&bin.join(name));
+    }
+    let programs = super::custom_paths::scan_shared_dir(&bin);
+    let names: Vec<_> = programs
+        .iter()
+        .map(|app| app.display_name.as_str())
+        .collect();
+    assert_eq!(names, ["python3.11", "python3.12"]);
+    for app in programs {
+        assert_eq!(app.cli_command.as_ref(), Some(&app.display_name));
+        assert_eq!(
+            app.install_location.as_deref(),
+            bin.join(&app.display_name).to_str()
+        );
+    }
+    let target = temp.path().join("foo.alpha-v1.2.3");
+    executable(&target);
+    assert!(link_file(&target, &bin.join("foo.alpha")));
+    let linked = super::custom_paths::scan_shared_links(&bin);
+    assert_eq!(linked.len(), 1);
+    assert_eq!(linked[0].display_name, "foo.alpha");
+    assert_eq!(linked[0].cli_command.as_deref(), Some("foo.alpha"));
+    assert_eq!(linked[0].display_version, "1.2.3");
+}
+
+#[test]
 fn unusable_shared_directories_are_not_scanned() {
     let temp = temp_test_dir(".test_shared_refused_");
     let missing = temp.path().join("missing");

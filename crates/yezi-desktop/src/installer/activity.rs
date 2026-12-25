@@ -1,6 +1,5 @@
-//! One history row per finished install or update. The engine writes it where
-//! every install path returns, and startup recovery writes it when it commits
-//! an installation that outlived the previous process.
+//! One history row per finished install or update. Publication records it in
+//! the transaction that finishes the operation, including during recovery.
 use super::{
     external_check,
     leftovers::{History, HistoryAction},
@@ -30,8 +29,8 @@ impl Before {
         ))
     }
 
-    /// Call after the installation is committed: a history row that cannot be
-    /// written is logged and never turns a finished install into a failure.
+    /// Write last in the transaction so a rollback also discards the history
+    /// row. An error writing history alone must not fail an installation.
     ///
     /// `requested_update` separates updating to a build that carries the same
     /// version label from installing that version again.
@@ -153,6 +152,27 @@ mod tests {
             );
             assert!(!row.can_restore && !row.can_delete && !row.can_rescan);
         }
+    }
+
+    #[test]
+    fn an_activity_write_failure_does_not_abort_the_install_transaction() {
+        let db = Database::open_in_memory().unwrap();
+        db.exec_write(
+            "CREATE TEMP TRIGGER refuse_activity BEFORE INSERT ON uninstall_history
+             WHEN NEW.kind='install' BEGIN SELECT RAISE(ABORT,'history unavailable'); END",
+            [],
+        )
+        .unwrap();
+        let installed = app("1");
+        db.in_write_scope(|| {
+            crate::installer::managed::record_installed(&db, &installed)?;
+            Before::new(None, 0).record(&db, &installed, false);
+            Ok(())
+        })
+        .unwrap();
+        let saved = db.get_managed_record(&installed.app_id).unwrap().unwrap();
+        assert_eq!(saved.version, "1");
+        assert!(db.uninstall_history().unwrap().is_empty());
     }
 
     #[test]

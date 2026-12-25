@@ -5,7 +5,6 @@ use rusqlite::{params, Result};
 use serde::{Deserialize, Serialize};
 use yezi_model::catalog_models::CatalogItem;
 
-#[cfg(test)]
 pub const CUSTOM_APP_STATUS_DRAFT: &str = "draft";
 pub const CUSTOM_APP_STATUS_SUBMITTED: &str = "submitted";
 /// 本地收录态：已收录进本地（可搜可装，与远端精选同行为；Issue 提交前置门禁）。
@@ -285,6 +284,12 @@ impl Database {
                             item.id
                         )));
                     };
+                    if existing.archived || existing.status != CUSTOM_APP_STATUS_DRAFT {
+                        return Err(crate::AppError::invalid_input(format!(
+                            "条目已不在草稿中，无法保存: {}",
+                            item.id
+                        )));
+                    }
                     item.install_dirs = existing.item.install_dirs;
                     item.search_subdirs = existing.item.search_subdirs;
                     item.publishers = existing.item.publishers;
@@ -300,6 +305,10 @@ impl Database {
                         .is_some();
                     if exists {
                         return Err(crate::AppError::DraftIdConflict(item.id));
+                    }
+                    // 联网补全期间清单可能已同步；检查与创建须共用同一写事务。
+                    if self.get_catalog_app(&item.id)?.is_some() {
+                        return Err(crate::AppError::DraftAlreadyCataloged(item.id));
                     }
                     if matches!(intent, DraftWrite::Create) {
                         item.install_dirs.clear();

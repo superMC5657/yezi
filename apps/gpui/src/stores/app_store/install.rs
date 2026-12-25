@@ -387,9 +387,6 @@ impl AppStore {
             self.retry_observed_package_update(&task, cx);
             return;
         }
-        if YeziGlobal::try_global(cx).is_none() {
-            return;
-        }
         let raw_id = task.raw_app_id;
         if let Some(token) = task
             .package_failure
@@ -417,12 +414,16 @@ impl AppStore {
             }
             crate::stores::DownloadTaskMode::Install | crate::stores::DownloadTaskMode::Update => {
                 let is_update = task.mode == crate::stores::DownloadTaskMode::Update;
-                self.install_with_destination(
-                    &raw_id,
-                    task.requested_asset,
-                    task.placement,
+                self.start_individual_install(
+                    yezi_core::installer::InstallRequest {
+                        app_id: raw_id,
+                        asset_name: task.requested_asset,
+                        expected_version: task.expected_version,
+                        placement: task.placement,
+                        mode: install_mode_for_update_flag(is_update),
+                        ..Default::default()
+                    },
                     task.custom_install_dir,
-                    is_update,
                     cx,
                 );
             }

@@ -307,6 +307,7 @@ mod tests {
                 DetectedOs::Linux,
                 "lazygit",
             ),
+            ("工具", "acme/tool", DetectedOs::Linux, "tool"),
             ("工具.exe", "acme/tool", DetectedOs::Windows, "tool.exe"),
             ("CON.exe", "acme/tool", DetectedOs::Windows, "tool.exe"),
         ] {

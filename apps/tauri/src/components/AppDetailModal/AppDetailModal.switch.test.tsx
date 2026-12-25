@@ -305,7 +305,8 @@ describe('AppDetailModal in-place app switch', () => {
     render(<AppDetailModal app={app} isInstalled={false} platformLoading={false}
       onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i }));
-    fireEvent.click(await screen.findByText(/确认安装|Confirm install/i));
+    await screen.findByText('~/apps/org-tool');
+    fireEvent.click(screen.getByText(/确认安装|Confirm install/i));
     expect(onInstall).toHaveBeenCalledWith('Org/Tool', undefined, undefined);
   });
 
@@ -320,7 +321,8 @@ describe('AppDetailModal in-place app switch', () => {
     expect(screen.queryByText(/确认安装|Confirm install/i)).toBeNull();
     expect(install).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:/^安装$|^Install$/i}));
-    fireEvent.click(await screen.findByText(/确认安装|Confirm install/i));
+    await screen.findByText('~/apps/org-tool');
+    fireEvent.click(screen.getByText(/确认安装|Confirm install/i));
     expect(install).toHaveBeenCalledTimes(1);
   });
 
@@ -360,6 +362,56 @@ describe('AppDetailModal in-place app switch', () => {
     expect(onInstall).toHaveBeenCalledWith('Org/Tool', 'tool.zip', undefined, 'shared');
   });
 
+  it('requires a successful preview before dispatching an installation', async () => {
+    const onInstall = vi.fn();
+    let finish!: (path: { path: string; short: string }) => void;
+    hooks.previewInstallDir.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const confirm = await openLocation(onInstall);
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(confirm());
+    expect(onInstall).not.toHaveBeenCalled();
+    await act(async () => finish({ path: 'C:/apps/org-tool', short: '~/apps/org-tool' }));
+    expect(confirm().disabled).toBe(false);
+  });
+
+  it('keeps a pending shared destination disabled until its refusal is visible', async () => {
+    const onInstall = vi.fn();
+    let refuse!: (error: Error) => void;
+    hooks.previewInstallDir.mockResolvedValueOnce({ path: 'C:/apps/org-tool', short: '~/apps/org-tool' })
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    const confirm = await openLocation(onInstall);
+    fireEvent.click(screen.getByLabelText(/共享目录|Shared directory/i, { selector: 'input' }));
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(confirm());
+    await act(async () => refuse(new Error('Invalid shared directory')));
+    expect(screen.getByRole('alert').textContent).toContain('Invalid shared directory');
+    expect(confirm().disabled).toBe(true);
+    expect(onInstall).not.toHaveBeenCalled();
+  });
+
+  it('shows only the Core-provided parent folder for a macOS application bundle', async () => {
+    userAgentSpy?.mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)');
+    const onInstall = vi.fn();
+    const asset = { name: 'Tool.app.zip', kind: 'portable_zip', os: 'macos' };
+    const app = makeApp('Org/Tool', 'Tool', [makeAsset(asset)]);
+    hooks.previewInstallDir.mockImplementation(async (_id, placement, dir) => {
+      if (placement === 'shared') return null;
+      const path = dir ?? '/Applications';
+      return { path, short: path };
+    });
+    render(<AppDetailModal app={app} isInstalled={false} platformLoading={false}
+      onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: /^安装$|^Install$/i }));
+    expect(await screen.findByText('/Applications')).toBeTruthy();
+    expect(screen.getAllByRole('radio')).toHaveLength(1);
+    expect(hooks.previewInstallDir).toHaveBeenCalledWith('Org/Tool', 'portable', undefined, asset);
+    hooks.selectFolder.mockResolvedValueOnce('/Users/test/Applications');
+    fireEvent.click(change(/选择应用程序目录|Select applications folder/i));
+    expect(await screen.findByText('/Users/test/Applications')).toBeTruthy();
+    fireEvent.click(screen.getByText(/确认安装|Confirm install/i));
+    expect(onInstall).toHaveBeenCalledWith('Org/Tool', asset.name, '/Users/test/Applications');
+  });
+
   it('blocks a shared directory the backend refuses and ignores a late earlier preview', async () => {
     const onInstall = vi.fn();
     const confirm = await openLocation(onInstall);
@@ -378,6 +430,9 @@ describe('AppDetailModal in-place app switch', () => {
     expect(confirm().disabled).toBe(false);
     await act(async () => fireEvent.click(shared));
     expect(screen.getByText('D:/slow')).toBeTruthy();
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(confirm());
+    expect(onInstall).not.toHaveBeenCalled();
     fireEvent.click(shared);
     expect(await screen.findByText('D:/tools')).toBeTruthy();
     await act(async () => finishFirst({ path: 'D:/slow', short: 'D:/slow' }));

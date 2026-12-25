@@ -38,6 +38,8 @@ pub use super::coordination::InstallLockGuard;
 #[derive(Debug, Clone, Default)]
 pub struct InstallRequest {
     pub app_id: String,
+    /// “全部更新”清单中用户确认的发布版本。
+    pub expected_version: Option<String>,
     pub asset_name: Option<String>,
     pub custom_install_dir: Option<String>,
     /// 新装放进单独的文件夹，还是共享目录；更新沿用现有位置。
@@ -300,11 +302,6 @@ impl InstallEngine {
         start_ev.field("id", &req.app_id).field("t", &trace);
         start_ev.info();
 
-        let before = {
-            let db = state.db().map_err(AppError::from)?;
-            super::activity::Before::read(&db, &req.app_id)?
-        };
-
         // Keep the large download / installation future off nested shell,
         // event and task-local frames on the default Tokio worker stack.
         let res = _lock
@@ -327,10 +324,6 @@ impl InstallEngine {
         };
         match &res {
             Ok(installed) => {
-                match state.db() {
-                    Ok(db) => before.record(&db, installed, req.mode == InstallMode::Update),
-                    Err(err) => log::warn!("安装记录未能写入历史：{err}"),
-                }
                 let mut ev = yezi_net::z_log::WideEvent::new("installer", "install done")
                     .with_started(started);
                 ev.field("id", &installed.app_id)
@@ -556,25 +549,28 @@ impl InstallEngine {
                 .as_ref()
                 .map(|app| -> AppResult<_> {
                     let identity = state.db()?.installation(&app.app_id)?;
-                    let external_dir = match &existing_layout {
+                    // Reimported directories can have a manifest but no file proof.
+                    // Lock the directory before its entry point takes a shared lock on it.
+                    let install_dir = match &existing_layout {
                         InstalledLayout::ExternalDedicatedDir { app_dir, .. }
+                        | InstalledLayout::YeziPortableDir { app_dir, .. }
                             if identity.layout != "single_file" =>
                         {
                             Some(app_dir.clone())
                         }
                         _ => None,
                     };
-                    Ok((app.clone(), identity, external_dir))
+                    Ok((app.clone(), identity, install_dir))
                 })
                 .transpose()?;
             super::run_blocking(move || -> AppResult<()> {
-                if let Some((app, identity, external_dir)) = installed {
+                if let Some((app, identity, install_dir)) = installed {
                     if identity.layout == "directory" {
                         let files =
                             super::protected::Files::listed(&app, identity.file_proof.as_deref())?;
                         guard.lock_path(&files.root)?;
                     }
-                    if let Some(path) = external_dir {
+                    if let Some(path) = install_dir {
                         guard.lock_path(&path)?;
                     }
                     guard.lock_installed(&app)?;
@@ -653,10 +649,19 @@ impl InstallEngine {
                 let Some(ref ex) = existing else {
                     return Err(crate::AppError::new("缺少既有 Node 全局包记录"));
                 };
-                let mut updated = super::node_pm::upgrade_managed(ex).await?;
+                let mut updated =
+                    super::node_pm::upgrade_managed(ex, req.expected_version.as_deref()).await?;
                 updated.install_scope = Some(early_plan.target_scope);
                 let db = state.db()?;
-                managed::record_upgrade(&db, &updated).map_err(|e| e.to_string())?;
+                db.in_write_scope(|| {
+                    managed::record_upgrade(&db, &updated)?;
+                    super::activity::Before::new(existing, revision).record(
+                        &db,
+                        &updated,
+                        req.mode == InstallMode::Update,
+                    );
+                    Ok(())
+                })?;
                 return Ok(updated);
             }
         }
@@ -674,6 +679,15 @@ impl InstallEngine {
             ))
             .await?;
 
+        if let Some(expected) = &req.expected_version {
+            if expected.trim().is_empty() || expected != &detail.core.latest_version {
+                return Err(format!(
+                    "更新版本已变化（已确认 {expected}，当前 {}），请重新检查更新",
+                    detail.core.latest_version
+                )
+                .into());
+            }
+        }
         let custom_download_dir = download::resolve_download_dir_async(state).await?;
         let shared_dir_text = shared_dir.as_ref().map(|dir| dir.to_string_lossy());
         attempt.check(
@@ -930,7 +944,10 @@ impl InstallEngine {
                 replaces_missing: stale,
                 destination,
             };
-            if let Some(app) = super::run_blocking(move || deployment.deploy()).await?? {
+            let requested_update = req.mode == InstallMode::Update;
+            if let Some(app) =
+                super::run_blocking(move || deployment.deploy(requested_update)).await??
+            {
                 return Ok(app);
             }
         }
@@ -1293,6 +1310,11 @@ impl InstallEngine {
                 if let Some(publication) = &journal.publication {
                     publication.finish(&db, &installed_app, linked.as_ref().map(|(path, proof)| (path.as_path(), proof.as_str())))?;
                 }
+                super::activity::Before::new(existing.cloned(), revision).record(
+                    &db,
+                    &installed_app,
+                    req.mode == InstallMode::Update,
+                );
                 Ok(())
             })
         };

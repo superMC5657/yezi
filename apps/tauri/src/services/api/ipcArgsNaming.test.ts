@@ -501,7 +501,8 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(installer.revokeReview('ticket'));
     await swallow(installer.toolOptions('o/r'));
     await swallow(installer.launchTerminal('o/r', '/tmp'));
-    await swallow(installer.previewInstallDir('o/r', 'shared', '/tmp'));
+    await swallow(installer.previewInstallDir('o/r', 'shared', '/tmp',
+      { name: 'tool.zip', kind: 'portable_zip', os: 'all' }));
     await swallow(installer.cleanLeftovers('token', [0]));
     await swallow(installer.openLeftoverDirectory('token', 0));
     await swallow(installer.unmanageApp('o/r'));

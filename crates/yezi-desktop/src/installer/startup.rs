@@ -182,6 +182,13 @@ fn verify_committed<'a>(
         "completed"
     }
     .into();
+    if op.kind == "single_upgrade" {
+        row.previous_version = install
+            .previous
+            .as_ref()
+            .filter(|old| old.version != install.app.version)
+            .map(|old| old.version.clone());
+    }
     row.size_bytes = previous;
     if previous.is_none() {
         row.backup = None;

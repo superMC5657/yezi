@@ -78,7 +78,11 @@ impl NodePm {
 
     /// 全局升级至 `@latest` 的参数（不含定位全局目录的附加参数）。
     pub fn upgrade_args(self, pkg: &str) -> Vec<String> {
-        let target = format!("{pkg}@latest");
+        self.upgrade_args_for(pkg, "latest")
+    }
+
+    pub fn upgrade_args_for(self, pkg: &str, version: &str) -> Vec<String> {
+        let target = format!("{pkg}@{version}");
         let head: &[&str] = match self {
             Self::Npm => &["install", "-g"],
             Self::Pnpm => &["add", "-g"],
@@ -267,6 +271,13 @@ pub struct ImportAppRequest {
     /// Opaque selector for a validated Debian launch entry, not a command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deb_entry_choice: Option<String>,
+    /// 扫描时链接指向的本体。仅用于拒绝过期选择，不作为安装路径或归属凭据。
+    #[serde(
+        rename = "expectedLinkTarget",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_link_target: Option<String>,
 
     pub app_id: String,
     pub app_name: String,

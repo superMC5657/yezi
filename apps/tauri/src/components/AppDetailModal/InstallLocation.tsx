@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FolderOpen } from 'lucide-react';
 import { tauriApi } from '../../services/api';
-import type { InstallDirPreview, InstallPlacement } from '../../types';
+import type { InstallDirPreview, InstallPlacement, ReleaseAsset } from '../../types';
 import { InlineNotice } from '../InlineNotice';
 import { ModalHeader } from '../ModalHeader';
 import { ModalShell } from '../ModalShell';
@@ -10,6 +10,7 @@ import { SettingsIconButton } from '../SettingsRow';
 
 interface Props {
   appId: string;
+  asset: Pick<ReleaseAsset, 'name' | 'kind' | 'os'>;
   close: () => void;
   /** `dir` 只在这一次改过目录时给出，否则由后端取设置里的目录。 */
   install: (dir?: string, placement?: InstallPlacement) => void;
@@ -20,13 +21,13 @@ interface Destination {
   /** 这一次改选的目录 */
   chosen?: string;
   /** 后端算出的最终目录 */
-  target?: InstallDirPreview;
+  target?: InstallDirPreview | null;
   error?: string;
 }
 
 const PLACEMENTS: readonly InstallPlacement[] = ['portable', 'shared'];
 
-export function InstallLocation({ appId, close, install }: Props) {
+export function InstallLocation({ appId, asset: { name, kind, os }, close, install }: Props) {
   const titleId = useId();
   const { t } = useTranslation();
   const [placement, setPlacement] = useState<InstallPlacement>('portable');
@@ -42,11 +43,11 @@ export function InstallLocation({ appId, close, install }: Props) {
     };
     apply({ chosen });
     try {
-      apply({ chosen, target: await tauriApi.previewInstallDir(appId, option, chosen) });
+      apply({ chosen, target: await tauriApi.previewInstallDir(appId, option, chosen, { name, kind, os }) });
     } catch (e) {
       apply({ chosen, error: e instanceof Error ? e.message : String(e) });
     }
-  }, [appId]);
+  }, [appId, name, kind, os]);
 
   useEffect(() => {
     const current = revisions.current;
@@ -68,22 +69,25 @@ export function InstallLocation({ appId, close, install }: Props) {
     }
   };
 
-  const { chosen, error } = places[placement];
+  const { chosen, error, target } = places[placement];
+  const bundle = places.shared.target === null;
+  const showShared = !bundle && (os !== 'macos' || !!(places.shared.target || places.shared.error || places.shared.chosen));
   return <ModalShell size="sm" layer="confirm" onClose={close} ariaLabelledBy={titleId}>
     <ModalHeader titleId={titleId} title={t('uninstall_review.options')}
       closeLabel={t('install_confirm.close')} onClose={close} />
     <div className="modal-body">
       <div className="install-location-options" role="radiogroup" aria-labelledby={titleId}>
         {PLACEMENTS.map((option) => {
+          if (option === 'shared' && !showShared) return null;
           const { chosen: dir, target } = places[option];
           return <div key={option} className="install-location-option">
             <label title={target?.path ?? dir}>
               <input type="radio" name={titleId} disabled={choosing} checked={placement === option}
                 onChange={() => setPlacement(option)} />
-              <span className="install-location-title">{t(`uninstall_review.${option}`)}</span>
+              <span className="install-location-title">{t(bundle ? 'uninstall_review.app_folder' : `uninstall_review.${option}`)}</span>
               <span className="install-location-path"><bdi dir="ltr">{target?.short ?? dir}</bdi></span>
             </label>
-            <SettingsIconButton label={t(`settings.select_${option}_dir`)} disabled={choosing}
+            <SettingsIconButton label={t(bundle ? 'settings.select_app_dir' : `settings.select_${option}_dir`)} disabled={choosing}
               onClick={() => void changeDir(option)}>
               <FolderOpen strokeWidth={1.5} />
             </SettingsIconButton>
@@ -94,7 +98,7 @@ export function InstallLocation({ appId, close, install }: Props) {
     </div>
     <div className="modal-footer">
       <button type="button" className="btn-fluent btn-secondary" onClick={close}>{t('install_confirm.cancel')}</button>
-      <button type="button" className="btn-fluent btn-primary" disabled={choosing || !!error}
+      <button type="button" className="btn-fluent btn-primary" disabled={choosing || !target || !!error}
         onClick={() => (placement === 'shared' ? install(chosen, placement) : install(chosen))}>
         {t('uninstall_review.confirm_install')}
       </button>

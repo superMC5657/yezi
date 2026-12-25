@@ -1434,12 +1434,25 @@ describe('外部单文件按需确认', () => {
   const plan = { token: 'file-ticket', detail: 'Tool', target: 'D:/bin/jg.exe' };
   const id = 'acme/tool';
 
+  it('从下载任务重试失败的批量更新仍核对原版本', async () => {
+    const { rendered: { result } } = renderInstall();
+    mocks.installApp.mockRejectedValueOnce(new Error('version changed')).mockResolvedValueOnce(makeInstalled(id));
+    await act(async () => {
+      await expect(result.current.handleBatchUpdateApp(id, 'v2')).rejects.toThrow('version changed');
+    });
+    const [task] = result.current.downloadTasksStore.getTasks();
+    expect(task.expectedVersion).toBe('v2');
+    act(() => result.current.handleRetryDownloadTask(task));
+    await waitFor(() => expect(mocks.installApp).toHaveBeenCalledTimes(2));
+    expect(mocks.installApp.mock.calls[1][8]).toBe('v2');
+  });
+
   it('绑定前不下载，确认后仍需独立校验安装包，批量更新只执行一次', async () => {
     const { rendered: { result } } = renderInstall();
     mocks.previewFileConsent.mockResolvedValueOnce(plan);
     mocks.installApp.mockRejectedValueOnce(gateError).mockResolvedValueOnce(makeInstalled(id));
     let pending!: Promise<string>;
-    act(() => { pending = result.current.handleBatchUpdateApp(id); });
+    act(() => { pending = result.current.handleBatchUpdateApp(id, 'v2'); });
     await waitFor(() => expect(result.current.uninstallReview?.continueWith).toBe('update'));
     expect(mocks.previewFileConsent).toHaveBeenCalledWith(id, 'bind_file');
     expect(result.current.downloadTasksStore.getTasks()).toHaveLength(0);
@@ -1458,7 +1471,8 @@ describe('外部单文件按需确认', () => {
       await expect(pending).resolves.toBe('installed');
     });
     expect(mocks.previewFileConsent).toHaveBeenCalledTimes(1);
-    expect(mocks.installApp).toHaveBeenLastCalledWith(id, undefined, undefined, true, 'update', token);
+    expect(mocks.installApp).toHaveBeenNthCalledWith(1, id, undefined, undefined, false, 'update', undefined, undefined, plan.token, 'v2');
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, undefined, undefined, true, 'update', token, undefined, undefined, 'v2');
   });
 
   it('A 的校验弹窗和 B 的迟到绑定按顺序完成，绑定凭据随更新提交一次', async () => {

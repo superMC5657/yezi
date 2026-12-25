@@ -26,6 +26,7 @@ fn link_file(target: &Path, link: &Path) -> bool {
 fn request(id: &str, path: &Path) -> ImportAppRequest {
     ImportAppRequest {
         deb_entry_choice: None,
+        expected_link_target: None,
         app_id: id.into(),
         app_name: "Demo".into(),
         version: String::new(),
@@ -35,6 +36,83 @@ fn request(id: &str, path: &Path) -> ImportAppRequest {
         install_method: None,
         package_name: None,
     }
+}
+
+#[tokio::test]
+async fn a_stale_link_rejects_the_entire_import_until_rescanned() {
+    let temp = tempfile::Builder::new()
+        .prefix(".test_link_import_")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let bin = temp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let link = bin.join("demo.exe");
+    let plain = bin.join("plain.exe");
+    std::fs::write(&plain, b"plain").unwrap();
+    let db = crate::db::Database::open_in_memory().unwrap();
+    db.set_setting("shared_dir", &bin.to_string_lossy())
+        .unwrap();
+    let state = std::sync::Arc::new(crate::AppState::test_with_dir(
+        db,
+        crate::github::CatalogService::with_items(vec![]),
+        temp.path().join("data"),
+    ));
+    let old = temp.path().join("old.exe");
+    let mut selected: ImportAppRequest = serde_json::from_value(serde_json::json!({
+        "app_id": ID,
+        "app_name": "Demo",
+        "version": "1.0.0",
+        "install_path": link,
+        "installed_at": 1_700_000_000,
+        "expectedLinkTarget": old,
+    }))
+    .unwrap();
+    let import = |selected| {
+        super::scanner::import_matched_apps(
+            state.clone(),
+            vec![request("acme/plain", &plain), selected],
+        )
+    };
+    // A missing entry or a replacement file is stale even on hosts that cannot create links.
+    for present in [false, true] {
+        if present {
+            std::fs::write(&link, b"replacement").unwrap();
+        }
+        let error = import(selected.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("重新扫描"), "{error}");
+        assert!(state
+            .db()
+            .unwrap()
+            .get_managed_records()
+            .unwrap()
+            .is_empty());
+    }
+    std::fs::remove_file(&link).unwrap();
+    if !link_file(&old, &link) {
+        return;
+    }
+    assert!(import(selected.clone()).await.is_err(), "broken link");
+    std::fs::remove_file(&link).unwrap();
+    let new = temp.path().join("new.exe");
+    std::fs::write(&new, b"new").unwrap();
+    assert!(link_file(&new, &link));
+    let error = import(selected.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("重新扫描"), "{error}");
+    assert!(state
+        .db()
+        .unwrap()
+        .get_managed_records()
+        .unwrap()
+        .is_empty());
+    selected.expected_link_target = crate::scanner::custom_paths::scan_shared_links(&bin)
+        .pop()
+        .unwrap()
+        .link_target;
+    assert!(selected.expected_link_target.is_some());
+    assert_eq!(import(selected).await.unwrap(), 2);
+    let managed = state.db().unwrap().get_managed_record(ID).unwrap().unwrap();
+    assert!(managed.is_self_managed());
+    assert_eq!(Path::new(&managed.install_path), link);
 }
 
 #[tokio::test]

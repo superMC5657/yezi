@@ -398,13 +398,13 @@ fn build_modal_entry(
         }
         OpenModal::InstallLocation {
             app_id,
-            asset_name,
+            asset,
             selected_asset,
         } => ModalViewInstance::InstallLocation(cx.new(|cx| {
             InstallLocationDialog::new(
                 app_store.clone(),
                 app_id.clone(),
-                asset_name.clone(),
+                asset.clone(),
                 selected_asset.clone(),
                 cx,
             )
@@ -893,7 +893,11 @@ mod tests {
             OpenModal::IssueLink { app_id: app() },
             OpenModal::InstallLocation {
                 app_id: app(),
-                asset_name: "tool.zip".into(),
+                asset: yezi_core::models::InstallLocationAsset {
+                    name: "tool.zip".into(),
+                    kind: "portable_zip".into(),
+                    os: "all".into(),
+                },
                 selected_asset: None,
             },
             OpenModal::ToolOptions {

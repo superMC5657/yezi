@@ -557,8 +557,8 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           onTargetAlternatives={handleTargetAlternatives}
         />
       </div>
-      {portable && locationAsset && locationAsset.revision === choiceRevision && locationAsset.name === primaryAsset?.name && !isInstalled && canInstallPrimary && (
-        <InstallLocation key={locationAsset.revision} appId={app.id}
+      {portable && locationAsset && locationAsset.revision === choiceRevision && primaryAsset && locationAsset.name === primaryAsset.name && !isInstalled && canInstallPrimary && (
+        <InstallLocation key={locationAsset.revision} appId={app.id} asset={primaryAsset}
           close={() => setLocationAsset(undefined)}
           install={(dir, placement) => {
             setLocationAsset(undefined);

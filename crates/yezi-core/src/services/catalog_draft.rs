@@ -115,12 +115,17 @@ pub(super) async fn draft_from_repo(state: &AppState, input: &str) -> AppResult<
         return Ok(RepoDraft::Cataloged { id });
     }
     let app = Box::pin(fetch_repo(state, &coord, None)).await?;
-    match Box::pin(save_with_icon(state, app)).await {
+    repo_draft_outcome(Box::pin(save_with_icon(state, app)).await)
+}
+
+fn repo_draft_outcome(result: AppResult<CustomAppEntry>) -> AppResult<RepoDraft> {
+    match result {
         Ok(entry) => Ok(RepoDraft::Created {
             entry: Box::new(entry),
         }),
         // 联网期间同一仓库可能已从别处移入。
         Err(AppError::DraftIdConflict(id)) => Ok(RepoDraft::DraftExists { id }),
+        Err(AppError::DraftAlreadyCataloged(id)) => Ok(RepoDraft::Cataloged { id }),
         Err(error) => Err(error),
     }
 }
@@ -445,6 +450,32 @@ mod tests {
             serde_json::to_value(outcome).unwrap(),
             serde_json::json!({"status": "draft_exists", "id": "acme/tool"})
         );
+    }
+
+    #[test]
+    fn repo_draft_rechecks_the_remote_manifest_when_saving() {
+        let (_temp, state) = mock_state();
+        let item = from_summary(make_summary("Acme/Tool", &["windows"]), None);
+        assert!(!state.catalog.is_cataloged(&item.id));
+        let db = state.db().unwrap();
+        db.in_write_scope(|| db.replace_catalog_apps_in_tx(std::slice::from_ref(&item)))
+            .unwrap();
+        drop(db);
+        let result = super::super::catalog_custom::write_custom_draft(
+            &state,
+            item,
+            super::super::DraftWrite::MoveIn,
+        );
+        assert!(matches!(
+            repo_draft_outcome(result).unwrap(),
+            RepoDraft::Cataloged { id } if id == "acme/tool"
+        ));
+        assert!(state
+            .db()
+            .unwrap()
+            .get_custom_app("acme/tool")
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]

@@ -31,9 +31,19 @@ fn occupied_worker_pool_keeps_storage_and_file_commands_off_the_dispatcher() {
         opts.init_logger = false;
         opts.register_protocol = false;
         let core = CoreRuntime::bootstrap(opts).unwrap();
+        let asset = yezi_core::models::InstallLocationAsset {
+            name: "tool.zip".into(),
+            kind: "portable_zip".into(),
+            os: "all".into(),
+        };
         let expected_preview = core
             .installer()
-            .preview_install_dir("acme/tool", InstallPlacement::Shared, Some("../bad".into()))
+            .preview_install_dir(
+                "acme/tool",
+                InstallPlacement::Shared,
+                Some("../bad".into()),
+                &asset,
+            )
             .unwrap_err()
             .to_string();
         let app = mock_builder()
@@ -50,6 +60,7 @@ fn occupied_worker_pool_keeps_storage_and_file_commands_off_the_dispatcher() {
             "acme/tool".into(),
             Some("shared".into()),
             Some("../bad".into()),
+            asset,
         );
         let open = commands::open_folder(state(), String::new());
         let reveal = commands::show_file_in_folder(state(), String::new());

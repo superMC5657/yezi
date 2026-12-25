@@ -315,7 +315,7 @@ describe('useUpdatesState：批量升级与手动检查', () => {
       await rendered.result.current.handleBatchUpdateAll([a]);
     });
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
-    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', undefined, undefined, undefined, 'update');
+    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', undefined, undefined, undefined, 'update', undefined, undefined, undefined, a.latest_version);
     expect(rendered.result.current.updates).toEqual([b]);
   });
 

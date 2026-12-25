@@ -132,6 +132,7 @@ impl PendingView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let id = &entry.id;
+        let busy = self.is_entry_busy(id, cx);
         let actions = h_flex()
             .flex_shrink_0()
             .gap(px(6.0))
@@ -142,6 +143,7 @@ impl PendingView {
                 SharedString::from(format!("pending-confirm-{id}")),
                 t(locale, confirm_label),
             )
+            .disabled(busy)
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.cancel_confirm(cx);
@@ -167,7 +169,6 @@ impl PendingView {
                 .into_any_element();
         }
 
-        let busy = self.is_entry_busy(id, cx);
         let view = cx.weak_entity();
         let items = menu_actions(self.active_bucket)
             .iter()

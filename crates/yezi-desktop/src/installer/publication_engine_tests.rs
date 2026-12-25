@@ -1,7 +1,11 @@
 //! Exercise the real install engine with verified archive bytes and a separate
 //! SQLite writer changing only the revision between publication and commit.
 use super::{InstallEngine, InstallMode, InstallRequest};
-use crate::installer::{InstallerHost, TestInstallerHost};
+use crate::installer::{
+    activity,
+    leftovers::{History, HistoryAction},
+    InstallerHost, TestInstallerHost,
+};
 use std::{fs, io::Write, os::unix::process::ExitStatusExt, path::Path, process::Command};
 use yezi_db::Database;
 use yezi_net::test_support::{serve, Reply};
@@ -300,11 +304,27 @@ async fn real_process_exits_survive_at_each_boundary_and_blocked_rollback_retrie
         );
         assert_eq!(fs::read(&user).unwrap(), b"user data", "{point}");
         let history = db.installation_history_page(0, 10).unwrap();
+        let activity: Vec<History> = history
+            .iter()
+            .filter(|row| row.kind == activity::KIND)
+            .map(|row| serde_json::from_str(&row.detail).unwrap())
+            .collect();
+        assert_eq!(activity.len(), if committed { 2 } else { 1 }, "{point}");
+        let initial = activity.last().unwrap();
+        assert_eq!(initial.action, Some(HistoryAction::Install));
+        assert_eq!(initial.version.as_deref(), Some("1.0.0"));
+        assert_eq!(initial.previous_version, None);
         if committed {
-            assert_eq!(history.len(), 1);
-            assert!(history[0].detail.contains("available"));
+            let update = &activity[0];
+            assert_eq!(update.action, Some(HistoryAction::Update));
+            assert_eq!(update.previous_version.as_deref(), Some("1.0.0"));
+            assert_eq!(update.version.as_deref(), Some("2.0.0"));
+            assert_eq!(history.len(), 3);
+            let previous = history.iter().find(|row| row.kind == "previous").unwrap();
+            let previous: History = serde_json::from_str(&previous.detail).unwrap();
+            assert_eq!(previous.status, "available");
         } else {
-            assert!(history.is_empty(), "{point}");
+            assert_eq!(history.len(), 1, "{point}");
             assert!(
                 root.join("portable").read_dir().unwrap().all(|e| !e
                     .unwrap()

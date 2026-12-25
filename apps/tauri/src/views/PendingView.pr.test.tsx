@@ -97,6 +97,29 @@ describe('PendingView 提交 Issue', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('预填页未打开时切换标签也不能再提交另一行，回填只对应第一行', async () => {
+    let complete!: (url: string) => void;
+    const open = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
+    const { backend } = await renderPending({
+      entries: [...collected(), ...collected({ id: 'o/b' })],
+    });
+    backend.getCustomAppPrUrl.mockReturnValueOnce(new Promise<string>((resolve) => { complete = resolve; }));
+    submitIssue();
+    fireEvent.click(screen.getByTestId('pending-tab-draft'));
+    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
+    const other = () => row('o/b').getByRole('button', { name: '提交 Issue' }) as HTMLButtonElement;
+    expect(other().disabled).toBe(true);
+    fireEvent.click(other());
+    expect(backend.getCustomAppPrUrl).toHaveBeenCalledExactlyOnceWith('o/a');
+    await act(async () => complete(BATCH_URL));
+    expect(open).toHaveBeenCalledExactlyOnceWith(BATCH_URL);
+    fireEvent.change(issueDialog().getByLabelText('Issue 链接'), { target: { value: ISSUE_URL } });
+    fireEvent.click(issueDialog().getByRole('button', { name: '标记已提交' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(backend.markCustomSubmitted).toHaveBeenCalledExactlyOnceWith('o/a', ISSUE_URL);
+    expect(other().disabled).toBe(false);
+  });
+
   it('提交期间按钮停用，打开失败后恢复且不弹出链接弹窗', async () => {
     let reject!: (error: Error) => void;
     vi.spyOn(tauriApi, 'openUrl').mockReturnValue(new Promise((_, rej) => { reject = rej; }));

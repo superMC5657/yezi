@@ -254,7 +254,7 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
     expect(result.current.isUpdatingAll).toBe(false);
     expect(result.current.updates).toHaveLength(0);
     expect(mocks.installApp).toHaveBeenCalledTimes(3);
-    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true, 'update', token);
+    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true, 'update', token, undefined, undefined, '2.0.0');
   });
 });
 
@@ -312,10 +312,10 @@ describe('批量更新逐项授权', () => {
       await pending;
     });
     expect(mocks.installApp.mock.calls).toEqual([
-      ['acme/a', undefined, undefined, false, 'update'],
-      ['acme/a', undefined, undefined, true, 'update', token],
-      ['acme/b', undefined, undefined, false, 'update'],
-      ['acme/c', undefined, undefined, false, 'update'],
+      ['acme/a', undefined, undefined, false, 'update', undefined, undefined, undefined, '2'],
+      ['acme/a', undefined, undefined, true, 'update', token, undefined, undefined, '2'],
+      ['acme/b', undefined, undefined, false, 'update', undefined, undefined, undefined, '2'],
+      ['acme/c', undefined, undefined, false, 'update', undefined, undefined, undefined, '2'],
     ]);
     expect(result.current.updates).toEqual([targets[1]]);
     expect(result.current.isUpdatingAll).toBe(false);

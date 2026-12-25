@@ -940,10 +940,12 @@ pub async fn install_app(
     mode: Option<String>,
     approval: Option<String>,
     binding_token: Option<String>,
+    expected_version: Option<String>,
     attempt_id: Option<u64>,
 ) -> Result<InstalledApp, serde_json::Value> {
     let req = InstallRequest {
         app_id,
+        expected_version,
         asset_name,
         custom_install_dir,
         placement: InstallPlacement::from_opt(placement.as_deref()),
@@ -1156,11 +1158,13 @@ pub async fn preview_install_dir(
     app_id: String,
     placement: Option<String>,
     dir: Option<String>,
-) -> AppResult<InstallDirPreview> {
+    asset: yezi_core::models::InstallLocationAsset,
+) -> AppResult<Option<InstallDirPreview>> {
     let rt = Arc::clone(rt.inner());
     blocking(move || {
         let placement = InstallPlacement::from_opt(placement.as_deref());
-        rt.installer().preview_install_dir(&app_id, placement, dir)
+        rt.installer()
+            .preview_install_dir(&app_id, placement, dir, &asset)
     })
     .await
 }

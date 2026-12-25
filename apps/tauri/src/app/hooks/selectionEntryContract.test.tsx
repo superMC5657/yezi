@@ -66,4 +66,5 @@ it('emits the shared Release intent at the real Tauri command from the card, lis
   fireEvent.click(screen.getByRole('button',{name:'全部更新'}));
   expect(wire.mock.calls.filter(([cmd])=>cmd==='install_app')).toHaveLength(1);
   await assertIntent('batch',/^开始更新$/);
+  expect(wire.mock.calls).toContainEqual(['install_app', expect.objectContaining({expectedVersion:release.tag})]);
 });

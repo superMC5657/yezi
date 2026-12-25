@@ -60,6 +60,17 @@ fn is_windows_cli_shim(path: &Path) -> bool {
     has_extension_ci(path, "cmd") || has_extension_ci(path, "ps1")
 }
 
+/// 命令名只去掉 Windows 程序和启动脚本的后缀，保留 `python3.12` 里的点。
+pub(crate) fn cli_name(path: &Path) -> String {
+    if has_extension_ci(path, "exe") || is_windows_cli_shim(path) {
+        path.file_stem()
+            .map(|name| name.to_string_lossy().trim().to_string())
+            .unwrap_or_default()
+    } else {
+        dir_name_string(path)
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 fn is_non_exec_library_or_doc(path: &Path) -> bool {
     const IGNORED_EXTS: &[&str] = &[
@@ -439,7 +450,7 @@ pub fn scan_shared_links(dir: &Path) -> Vec<ScannedRawApp> {
         .filter_map(|link| {
             let program = crate::linked::resolve(&link)?;
             let target = program.target.to_string_lossy().into_owned();
-            let name = link.file_stem()?.to_string_lossy().trim().to_string();
+            let name = cli_name(&link);
             if name.is_empty() || !seen.insert(super::version::normalize_path(&target)) {
                 return None;
             }
@@ -465,10 +476,7 @@ fn emit_bare_cli_candidates(
 ) -> Vec<ScannedRawApp> {
     let mut best_by_stem: Vec<(String, PathBuf, u8)> = Vec::new();
     for path in direct_clis {
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().trim().to_string())
-            .unwrap_or_default();
+        let stem = cli_name(path);
         if stem.is_empty() {
             continue;
         }
@@ -485,10 +493,7 @@ fn emit_bare_cli_candidates(
 
     let mut out = Vec::with_capacity(best_by_stem.len());
     for (_, path, _) in best_by_stem {
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().trim().to_string())
-            .unwrap_or_default();
+        let stem = cli_name(&path);
         let path_str = path.to_string_lossy().to_string();
         let display_version = detect_version_for_binary(&path_str);
         out.push(ScannedRawApp {

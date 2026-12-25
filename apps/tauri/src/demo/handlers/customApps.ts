@@ -167,10 +167,12 @@ function persistCustomApp(item: DraftItemWire, intent?: 'create' | 'edit' | 'mov
   let payload = { ...item, id: key, is_verified: false };
   if (intent === 'edit') {
     if (!existing) throw new Error(`草稿不存在: ${key}`);
+    if (existing.archived || existing.status !== 'draft') throw new Error(`条目已不在草稿中，无法保存: ${key}`);
     const { install_dirs, search_subdirs, publishers, stars, forks } = existing.item;
     payload = { ...payload, install_dirs, search_subdirs, publishers, stars, forks };
   } else if (intent) {
     if (existing) throw new Error(`${DRAFT_ID_CONFLICT} 已存在相同 ID：${key}`);
+    if (isCatalogedId(key)) throw new Error(`${DRAFT_ID_CONFLICT} 应用目录里已有 ${key}`);
     if (intent === 'create') {
       payload = { ...payload, install_dirs: [], search_subdirs: [], publishers: [], stars: 0, forks: 0 };
     }

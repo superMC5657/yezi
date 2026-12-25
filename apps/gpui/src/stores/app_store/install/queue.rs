@@ -23,7 +23,7 @@ struct InstallJob {
 
 struct Batch {
     collection: Option<WeakEntity<CollectionPreviewModal>>,
-    remaining: std::vec::IntoIter<(String, String)>,
+    remaining: std::vec::IntoIter<(String, String, Option<String>)>,
     success: usize,
     failed: usize,
     skipped: usize,
@@ -125,7 +125,26 @@ impl AppStore {
         is_update: bool,
         cx: &mut Context<Self>,
     ) {
-        let key = canonical_lookup_id(app_id);
+        self.start_individual_install(
+            InstallRequest {
+                app_id: app_id.into(),
+                asset_name,
+                placement,
+                mode: install_mode_for_update_flag(is_update),
+                ..Default::default()
+            },
+            directory,
+            cx,
+        );
+    }
+
+    pub(super) fn start_individual_install(
+        &mut self,
+        mut request: InstallRequest,
+        directory: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = canonical_lookup_id(&request.app_id);
         if !installer_available(cx)
             || !self.can_install(&key)
             || self.has_blocking_modal()
@@ -134,24 +153,17 @@ impl AppStore {
                     .remaining
                     .as_slice()
                     .iter()
-                    .any(|(id, _)| canonical_lookup_id(id) == key)
+                    .any(|(id, _, _)| canonical_lookup_id(id) == key)
             })
         {
             return;
         }
+        request.custom_install_dir = directory
+            .as_deref()
+            .map(|p| p.to_string_lossy().into_owned());
         self.start_install_job(
             InstallJob {
-                request: InstallRequest {
-                    app_id: app_id.to_string(),
-                    asset_name,
-                    placement,
-                    custom_install_dir: directory
-                        .as_deref()
-                        .map(|p| p.to_string_lossy().into_owned()),
-                    binding_token: None,
-                    allow_unverified: false,
-                    mode: install_mode_for_update_flag(is_update),
-                },
+                request,
                 directory,
                 in_batch: false,
             },
@@ -265,6 +277,10 @@ impl AppStore {
                 request: InstallRequest {
                     app_id: raw_id.into(),
                     asset_name: asset,
+                    expected_version: self
+                        .downloads
+                        .get(&key)
+                        .and_then(|t| t.expected_version.clone()),
                     mode,
                     binding_token: Some(token),
                     ..Default::default()
@@ -296,7 +312,7 @@ impl AppStore {
     pub fn batch_update_all(&mut self, targets: Vec<UpdateItem>, cx: &mut Context<Self>) {
         let targets = targets
             .into_iter()
-            .map(|item| (item.app_id, item.app_name))
+            .map(|item| (item.app_id, item.app_name, Some(item.latest_version)))
             .collect();
         self.start_install_batch(targets, None, cx);
     }
@@ -307,7 +323,7 @@ impl AppStore {
 
     pub(crate) fn start_install_batch(
         &mut self,
-        mut targets: Vec<(String, String)>,
+        mut targets: Vec<(String, String, Option<String>)>,
         collection: Option<WeakEntity<CollectionPreviewModal>>,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -319,7 +335,7 @@ impl AppStore {
             return false;
         }
         let mut seen = HashSet::new();
-        targets.retain(|(id, _)| seen.insert(canonical_lookup_id(id)));
+        targets.retain(|(id, _, _)| seen.insert(canonical_lookup_id(id)));
         self.library.is_updating_all = collection.is_none();
         self.installs.batch = Some(Batch {
             collection,
@@ -346,7 +362,7 @@ impl AppStore {
         if !batch.mounted() {
             return;
         }
-        while let Some((app_id, name)) = batch.remaining.next() {
+        while let Some((app_id, name, expected_version)) = batch.remaining.next() {
             let key = canonical_lookup_id(&app_id);
             if !self.can_install(&key)
                 || (batch.collection.is_some() && self.library.is_installed(&app_id))
@@ -367,6 +383,7 @@ impl AppStore {
                 InstallJob {
                     request: InstallRequest {
                         app_id,
+                        expected_version,
                         mode,
                         ..Default::default()
                     },
@@ -494,16 +511,7 @@ impl AppStore {
             Err(error) => {
                 let message = yezi_core::services::user_error_detail(&error);
                 if let Some(job) = update {
-                    let request = &job.request;
-                    let meta = self.resolve_download_meta(&key, &request.app_id);
-                    self.downloads.begin_command(
-                        &request.app_id,
-                        DownloadTaskMode::Update,
-                        request.asset_name.as_deref(),
-                        job.directory.clone(),
-                        request.placement,
-                        meta,
-                    );
+                    self.begin_install_task(&job);
                     self.downloads.mark_command_error(&key, &error);
                     if !job.in_batch && !self.detail_visible(&key) {
                         self.emit_toast(
@@ -583,6 +591,35 @@ impl AppStore {
         }
     }
 
+    fn begin_install_task(&mut self, job: &InstallJob) -> u64 {
+        let request = &job.request;
+        let mode = if request.mode == InstallMode::Update {
+            DownloadTaskMode::Update
+        } else {
+            DownloadTaskMode::Install
+        };
+        let meta =
+            self.resolve_download_meta(&canonical_lookup_id(&request.app_id), &request.app_id);
+        let attempt_id = self.downloads.begin_command(
+            &request.app_id,
+            mode,
+            request.asset_name.as_deref(),
+            job.directory.clone(),
+            request.placement,
+            meta,
+        );
+        self.downloads.remember_update_request(
+            &request.app_id,
+            attempt_id,
+            request.expected_version.as_deref(),
+            request
+                .binding_token
+                .as_deref()
+                .filter(|t| t.starts_with("appx-choice:")),
+        );
+        attempt_id
+    }
+
     fn dispatch_install(
         &mut self,
         mut job: InstallJob,
@@ -601,30 +638,8 @@ impl AppStore {
                 job.request.binding_token = None;
             }
         }
-        let request = &job.request;
-        let key = canonical_lookup_id(&request.app_id);
-        let mode = if request.mode == InstallMode::Update {
-            DownloadTaskMode::Update
-        } else {
-            DownloadTaskMode::Install
-        };
-        let meta = self.resolve_download_meta(&key, &request.app_id);
-        let attempt_id = self.downloads.begin_command(
-            &request.app_id,
-            mode,
-            request.asset_name.as_deref(),
-            job.directory.clone(),
-            request.placement,
-            meta,
-        );
-        if let Some(choice) = request
-            .binding_token
-            .as_deref()
-            .filter(|t| t.starts_with("appx-choice:"))
-        {
-            self.downloads
-                .remember_observed_package_choice(&request.app_id, attempt_id, choice);
-        }
+        let key = canonical_lookup_id(&job.request.app_id);
+        let attempt_id = self.begin_install_task(&job);
         self.library.installing_app_ids.insert(key);
         cx.notify();
 

@@ -19,7 +19,7 @@ import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 
 interface UpdateInstallExecutor {
   applyUpdate: (id: string) => Promise<void>;
-  batchApplyUpdate: (id: string) => Promise<BatchInstallOutcome>;
+  batchApplyUpdate: (id: string, expectedVersion: string) => Promise<BatchInstallOutcome>;
 }
 
 export interface RuleMutationOptions {
@@ -313,7 +313,7 @@ export function useUpdatesState({
         if (!mounted.current) return;
         try {
           if (executor) {
-            const outcome = await executor.batchApplyUpdate(u.app_id);
+            const outcome = await executor.batchApplyUpdate(u.app_id, u.latest_version);
             if (outcome === 'installed') {
               updatedIds.add(normalizeId(u.app_id));
               successCount++;
@@ -329,6 +329,10 @@ export function useUpdatesState({
               undefined,
               undefined,
               'update',
+              undefined,
+              undefined,
+              undefined,
+              u.latest_version,
             );
             const key = normalizeId(u.app_id);
             setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), updatedApp]);

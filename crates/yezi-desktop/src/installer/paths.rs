@@ -29,21 +29,55 @@ pub fn fresh_app_dir(app_id: &str, custom_base: Option<&str>) -> PathBuf {
     dirs.find(|dir| vacant(dir)).unwrap_or(first)
 }
 
-/// 新装会落到哪个目录：便携版是即将新建的文件夹，共享目录是程序直接放入的目录。
-/// `base` 为空时用平台默认位置；不写盘。
+/// 应用包直接放入所选父目录，默认位置独立于便携版设置。
+pub(super) fn macos_parent(custom: Option<&str>, default: Option<&Path>) -> PathBuf {
+    custom
+        .map(expand_env_path)
+        .or_else(|| default.map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("/Applications"))
+}
+
+/// 只读预览。应用包没有共享目录选项，返回 None；目录不可用则返回具体原因。
 pub fn preview_install_dir(
     app_id: &str,
     placement: super::InstallPlacement,
-    base: Option<&str>,
-) -> Result<PathBuf, String> {
-    match placement {
-        super::InstallPlacement::Portable => Ok(fresh_app_dir(app_id, base)),
-        super::InstallPlacement::Shared => {
+    chosen: Option<&str>,
+    configured: Option<&str>,
+    asset: &yezi_model::models::InstallLocationAsset,
+) -> Result<Option<PathBuf>, String> {
+    let bundle = super::plan::is_explicit_mac_app_archive(&asset.name, &asset.kind, &asset.os);
+    let base = chosen.or(configured);
+    let dir = match (placement, bundle) {
+        (super::InstallPlacement::Shared, true) => return Ok(None),
+        (super::InstallPlacement::Shared, false) => {
             let dir = shared_dir(base);
             super::single_file::check_shared_dir(&dir)?;
-            Ok(dir)
+            return Ok(Some(dir));
         }
-    }
+        (super::InstallPlacement::Portable, true) => {
+            #[cfg(target_os = "macos")]
+            let default = chosen
+                .is_none()
+                .then(super::platform::macos::default_fresh_macos_apps_dir);
+            #[cfg(not(target_os = "macos"))]
+            let default: Option<PathBuf> = None;
+            macos_parent(chosen, default.as_deref())
+        }
+        (super::InstallPlacement::Portable, false) => {
+            let base_dir = portable_base_dir(base);
+            super::single_file::check_install_dir(&base_dir)?;
+            let dir = fresh_app_dir(app_id, base);
+            if !vacant(&dir) {
+                return Err(format!(
+                    "{} 中的便携版目录名均已占用，请另选目录",
+                    base_dir.display()
+                ));
+            }
+            dir
+        }
+    };
+    super::single_file::check_install_dir(&dir)?;
+    Ok(Some(dir))
 }
 
 /// Missing, or a real empty directory (never a symlink or junction), such as

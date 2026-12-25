@@ -85,12 +85,13 @@ function importRequestOf(item: AppMatchResult, active: MatchedSourceCandidate): 
     app_id: item.catalog_id,
     app_name: item.name,
     version: active.local_version,
-    install_path: nodePm
+    install_path: nodePm || active.scanned.link_target
       ? active.scanned.install_location || active.resolved_executable_path || undefined
       : active.resolved_executable_path || active.scanned.install_location || undefined,
     uninstall_command: bindingPackage ? undefined : active.scanned.uninstall_string || undefined,
     installed_at: active.scanned.installed_at || undefined,
   };
+  if (active.scanned.link_target) req.expectedLinkTarget = active.scanned.link_target;
   if (nodePm) {
     req.install_method = kind;
     if (active.scanned.package_name) req.package_name = active.scanned.package_name;

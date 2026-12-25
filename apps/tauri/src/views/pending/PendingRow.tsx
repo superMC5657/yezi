@@ -61,17 +61,17 @@ interface PendingRowProps {
   entry: CustomDraftEntry;
   /** 点击整行：草稿打开编辑弹窗，其余打开应用详情。 */
   onOpen?: () => void;
-  /** 需要等待结果的动作返回 Promise，期间该行的按钮停用。 */
+  busy: boolean;
   onAction: (action: PendingRowAction, entry: CustomDraftEntry) => Promise<void> | void;
 }
 
-export const PendingRow: React.FC<PendingRowProps> = ({ entry, onOpen, onAction }) => {
+export const PendingRow: React.FC<PendingRowProps> = ({ entry, busy, onOpen: openEntry, onAction }) => {
   const { t, i18n } = useTranslation();
   const { id, item } = entry;
   const group = entryGroup(entry);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState<PendingMenuAction | null>(null);
-  const [busy, setBusy] = useState(false);
+  const onOpen = busy ? undefined : openEntry;
   const menuTrigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -80,16 +80,10 @@ export const PendingRow: React.FC<PendingRowProps> = ({ entry, onOpen, onAction 
     return () => clearTimeout(timer);
   }, [confirming]);
 
-  const run = async (action: PendingRowAction) => {
+  const run = (action: PendingRowAction) => {
+    if (busy) return;
     setConfirming(null);
-    const pending = onAction(action, entry);
-    if (!pending) return;
-    setBusy(true);
-    try {
-      await pending;
-    } finally {
-      setBusy(false);
-    }
+    void onAction(action, entry);
   };
 
   const chooseMenu = (action: PendingMenuAction) => {
@@ -128,6 +122,7 @@ export const PendingRow: React.FC<PendingRowProps> = ({ entry, onOpen, onAction 
               <button
                 type="button"
                 className={`btn-fluent btn-compact ${confirm.className}`}
+                disabled={busy}
                 onClick={() => void run(confirming)}
               >
                 {t(confirm.label)}

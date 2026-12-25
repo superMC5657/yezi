@@ -99,23 +99,20 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     return out;
   }, [customApps, movedInIds]);
 
-  // 写盘后重拉草稿列表并广播目录同步，保持合并目录同代；失败只向上抛（不重拉），由调用方提示。
-  const mutateAndReload = useCallback(
-    async (mutate: () => Promise<unknown>) => {
-      await mutate();
-      await reloadCustomApps();
-      window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
-    },
-    [reloadCustomApps],
-  );
-
-  const commitEntry = useCallback(async (wire: DraftEntryWire) => {
-    const entry = entryFromWire(wire);
-    setCustomApps((entries) => [entry, ...(entries ?? []).filter((e) => e.id !== entry.id)]);
+  // 先应用已落盘的单条回执。列表刷新失败时仍保留此次变更。
+  const commitChange = useCallback(async (id: string, entry?: DraftEntry) => {
+    setCustomApps((entries) => {
+      const rest = (entries ?? []).filter((e) => e.id !== id);
+      return entry ? [entry, ...rest] : rest;
+    });
     const refreshFailure = await reloadCustomApps();
     window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
-    return { entry, refreshFailure };
+    return { refreshFailure };
   }, [reloadCustomApps]);
+  const commitEntry = useCallback(async (wire: DraftEntryWire) => {
+    const entry = entryFromWire(wire);
+    return { entry, ...await commitChange(entry.id, entry) };
+  }, [commitChange]);
   const writeDraftAndReload = useCallback(
     async (write: () => Promise<DraftEntryWire>) => commitEntry(await write()),
     [commitEntry],
@@ -134,8 +131,11 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
       : result;
   }, [commitEntry]);
   const handleDeleteCustomApp = useCallback(
-    (id: string) => mutateAndReload(() => tauriApi.deleteCustomApp(id)),
-    [mutateAndReload],
+    async (id: string) => {
+      await tauriApi.deleteCustomApp(id);
+      return commitChange(id);
+    },
+    [commitChange],
   );
   const handleMarkCustomSubmitted = useCallback(
     (id: string, prUrl: string) => writeDraftAndReload(() => tauriApi.markCustomSubmitted(id, prUrl)),
@@ -146,12 +146,12 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
     [writeDraftAndReload],
   );
   const handleWithdrawSubmitted = useCallback(
-    (id: string) => mutateAndReload(() => tauriApi.withdrawSubmitted(id)),
-    [mutateAndReload],
+    (id: string) => writeDraftAndReload(() => tauriApi.withdrawSubmitted(id)),
+    [writeDraftAndReload],
   );
   const handleRevertCollectedApp = useCallback(
-    (id: string) => mutateAndReload(() => tauriApi.revertCollectedApp(id)),
-    [mutateAndReload],
+    (id: string) => writeDraftAndReload(() => tauriApi.revertCollectedApp(id)),
+    [writeDraftAndReload],
   );
 
   // 协议白名单单飞查询：并发调用共用一次请求；失败或无效快照返回 null（fail-closed）并允许下次重试。

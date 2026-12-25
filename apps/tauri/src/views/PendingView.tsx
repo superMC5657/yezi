@@ -62,6 +62,7 @@ interface PendingViewProps extends AppContextProps {
 
 /** 当前打开的弹窗，同一时间只有一个。 */
 type PendingDialog =
+  | { kind: 'prefill' }
   | { kind: 'repo' }
   | {
     kind: 'draft';
@@ -105,6 +106,9 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
     setActiveGroupState(group);
   }, []);
   const [dialog, setDialog] = useState<PendingDialog | null>(null);
+  // 切换标签或筛选会卸载行，正在写入的条目仍不能重新打开。
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const preparingIssue = dialog?.kind === 'prefill';
   const closeDialog = useCallback(() => setDialog(null), []);
   // 等待结果期间用户可能已经打开了别的弹窗，此时不顶掉它。
   const openIfIdle = (next: PendingDialog) => setDialog((current) => current ?? next);
@@ -176,33 +180,40 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
   };
 
   // 打开预填页后等用户贴回 Issue 链接，不自动标记为已提交。
-  const submitIssue = (entry: CustomDraftEntry) => {
+  const submitIssue = async (entry: CustomDraftEntry) => {
     const { getPrUrl, getPrPayload } = customApps;
-    return runSubmitPrefillFlow(
-      { t, notify: (message, type) => onNotify?.(message, type) },
-      {
-        loadUrl: getPrUrl ? () => getPrUrl(entry.id) : undefined,
-        loadPayload: getPrPayload ? () => getPrPayload(entry.id) : undefined,
-        failLabel: entry.id,
-        onOpened: () => openIfIdle({ kind: 'issue', entry }),
-      },
-    );
+    // 一次只能回填一条链接，准备预填页时就占用这个弹窗位置。
+    setDialog({ kind: 'prefill' });
+    try {
+      await runSubmitPrefillFlow(
+        { t, notify: (message, type) => onNotify?.(message, type) },
+        {
+          loadUrl: getPrUrl ? () => getPrUrl(entry.id) : undefined,
+          loadPayload: getPrPayload ? () => getPrPayload(entry.id) : undefined,
+          failLabel: entry.id,
+          onOpened: () => setDialog({ kind: 'issue', entry }),
+        },
+      );
+    } finally {
+      setDialog((current) => current?.kind === 'prefill' ? null : current);
+    }
   };
 
   const move = async (
-    write: Promise<unknown>,
-    done: string,
+    id: string,
+    write: Promise<{ refreshFailure: { error: unknown } | null }>,
+    done: 'pending.deleted' | 'pending.reverted' | 'pending.withdrawn',
     failed: (error: string) => string,
   ) => {
     try {
-      await write;
-      onNotify?.(done, 'info');
+      const { refreshFailure } = await write;
+      reportCommitted(t, onNotify, done, id, refreshFailure);
     } catch (error) {
       onNotify?.(failed(errorMessage(error)), 'error');
     }
   };
 
-  const handleRowAction = (action: PendingRowAction, entry: CustomDraftEntry): Promise<void> | void => {
+  const runRowAction = (action: PendingRowAction, entry: CustomDraftEntry): Promise<void> | void => {
     const { id } = entry;
     switch (action) {
       case 'collect':
@@ -217,22 +228,41 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
         return setDialog({ kind: 'draft', sourceId: null, item: { ...entry.item, id: '' } });
       case 'delete':
         return move(
+          id,
           customApps.handleDeleteCustomApp(id),
-          t('pending.deleted', { id }),
+          'pending.deleted',
           (error) => t('pending.delete_failed', { id, error }),
         );
       case 'revert':
         return move(
+          id,
           customApps.handleRevertCollectedApp(id),
-          t('pending.reverted', { id }),
+          'pending.reverted',
           (error) => t('pending.revert_failed', { id, error }),
         );
       case 'withdraw':
         return move(
+          id,
           customApps.handleWithdrawSubmitted(id),
-          t('pending.withdrawn', { id }),
+          'pending.withdrawn',
           (error) => t('pending.withdraw_failed', { id, error }),
         );
+    }
+  };
+
+  const handleRowAction = async (action: PendingRowAction, entry: CustomDraftEntry) => {
+    if (dialog || busyIds.has(entry.id)) return;
+    const write = runRowAction(action, entry);
+    if (!write) return;
+    setBusyIds((current) => new Set(current).add(entry.id));
+    try {
+      await write;
+    } finally {
+      setBusyIds((current) => {
+        const next = new Set(current);
+        next.delete(entry.id);
+        return next;
+      });
     }
   };
 
@@ -262,7 +292,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       {t('pending.platform_empty_reset')}
     </button>
   ) : !hasEntries ? (
-    <button type="button" className="btn-fluent btn-primary btn-compact" onClick={openRepoDialog}>
+    <button type="button" className="btn-fluent btn-primary btn-compact" disabled={preparingIssue} onClick={openRepoDialog}>
       {t('pending.new_draft')}
     </button>
   ) : undefined;
@@ -272,7 +302,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       <PageHeader
         title={t('pending.title')}
         actions={hasEntries && (
-          <button type="button" className="btn-fluent btn-fill btn-compact" onClick={openRepoDialog}>
+          <button type="button" className="btn-fluent btn-fill btn-compact" disabled={preparingIssue} onClick={openRepoDialog}>
             <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
             <span>{t('pending.new_draft')}</span>
           </button>
@@ -307,6 +337,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
             <PendingRow
               key={entry.id}
               entry={entry}
+              busy={preparingIssue || busyIds.has(entry.id)}
               onOpen={activeGroup === 'draft' ? () => editDraft(entry) : onOpenDetail && (() => onOpenDetail(entry.id))}
               onAction={handleRowAction}
             />

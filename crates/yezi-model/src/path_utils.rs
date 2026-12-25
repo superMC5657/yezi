@@ -228,7 +228,8 @@ pub fn clean_portable_binary_name(raw_filename: &str) -> String {
         return "app".to_string();
     }
 
-    let has_exe_ext = base.len() > 4 && base[base.len() - 4..].eq_ignore_ascii_case(".exe");
+    let has_exe_ext =
+        base.len() > 4 && base.as_bytes()[base.len() - 4..].eq_ignore_ascii_case(b".exe");
     let stem = if has_exe_ext {
         &base[..base.len() - 4]
     } else {

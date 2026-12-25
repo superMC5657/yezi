@@ -187,10 +187,28 @@ pub(crate) struct PmInvocation {
     pub manual: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PmOp {
-    Upgrade,
+    Upgrade(Option<semver::Version>),
     Uninstall,
+}
+
+impl PmOp {
+    fn upgrade(expected: Option<&str>) -> Result<Self, String> {
+        let version = expected
+            .map(semver::Version::parse)
+            .transpose()
+            .map_err(|_| "无法确认 npm 包的精确版本，请重新检查更新".to_owned())?;
+        Ok(Self::Upgrade(version))
+    }
+
+    fn args(&self, pm: NodePm, pkg: &str) -> Vec<String> {
+        match self {
+            Self::Upgrade(Some(version)) => pm.upgrade_args_for(pkg, &version.to_string()),
+            Self::Upgrade(None) => pm.upgrade_args(pkg),
+            Self::Uninstall => pm.uninstall_args(pkg),
+        }
+    }
 }
 
 /// 包所在的全局安装位置：决定附加的定位参数/环境变量与优先使用的包管理器可执行文件目录。
@@ -313,14 +331,8 @@ pub(crate) fn plan_pm_invocation(
     pkg_dir: &Path,
 ) -> Result<PmInvocation, String> {
     let pkg = validate_npm_package_name(pkg)?;
-    let base_args = match op {
-        PmOp::Upgrade => pm.upgrade_args(pkg),
-        PmOp::Uninstall => pm.uninstall_args(pkg),
-    };
-    let generic_manual = match op {
-        PmOp::Upgrade => pm.manual_upgrade_command(pkg),
-        PmOp::Uninstall => pm.manual_uninstall_command(pkg),
-    };
+    let base_args = op.args(pm, pkg);
+    let generic_manual = format!("{} {}", pm.as_method(), base_args.join(" "));
     let target = resolve_global_target(pm, pkg, pkg_dir)
         .map_err(|e| format!("{e}\n可手动运行: {generic_manual}"))?;
 
@@ -445,9 +457,18 @@ async fn plan_blocking(
 }
 
 /// 原地升级纳管的 Node 全局包，并以升级后包目录内 `package.json` 的真实版本与路径更新记录。
-pub async fn upgrade_managed(app: &InstalledApp) -> Result<InstalledApp, String> {
+pub async fn upgrade_managed(
+    app: &InstalledApp,
+    expected_version: Option<&str>,
+) -> Result<InstalledApp, String> {
     let (pm, pkg, pkg_dir) = managed_pm_and_pkg(app)?;
-    let inv = plan_blocking(pm, PmOp::Upgrade, pkg.clone(), pkg_dir.clone()).await?;
+    let inv = plan_blocking(
+        pm,
+        PmOp::upgrade(expected_version)?,
+        pkg.clone(),
+        pkg_dir.clone(),
+    )
+    .await?;
     run_pm_command(&inv, NODE_PM_CMD_TIMEOUT).await?;
 
     let dir = pkg_dir.clone();

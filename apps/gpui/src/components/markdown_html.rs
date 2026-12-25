@@ -184,10 +184,9 @@ impl ImageRow {
         let mut images = Vec::new();
         let mut link: Option<&str> = None;
         let mut cursor = opening.range.end;
-        let mut caption_start = closing.range.start;
+        let mut caption_start = cursor;
         for tag in content {
             if tag.name == "br" || !is_blank(&html[cursor..tag.range.start]) {
-                caption_start = cursor;
                 break;
             }
             let source = &html[tag.range.clone()];
@@ -207,6 +206,11 @@ impl ImageRow {
                 _ => {}
             }
             cursor = tag.range.end;
+            // Keep any opening markup belonging to the caption, but omit
+            // wrappers closed around an image (including normalize_inline's span).
+            if tag.name == "img" || tag.closing {
+                caption_start = cursor;
+            }
         }
         let caption = &html[caption_start..closing.range.start];
         // 单张撑满的图用默认排版即可；说明里还有图时交回默认排版。
@@ -813,6 +817,25 @@ mod tests {
         // 代码里的换行与空行都要保留。
         assert!(blocks[3].contains("echo 1&#10;&#10;echo 2"), "{normalized}");
         assert_eq!(normalize_blocks(&normalized), normalized);
+    }
+
+    #[test]
+    fn percent_width_image_preserves_trailing_caption() {
+        for caption in [
+            "仅支持 Linux",
+            "<sub>仅支持 Linux</sub>",
+            r#"<a href="x">仅支持 Linux</a>"#,
+        ] {
+            let html = format!(
+                r#"<p align="center"><img src="https://example.com/logo.png" width="40%">{caption}</p>"#
+            );
+            let normalized = normalize_blocks(&normalize_inline(&html));
+            let row = ImageRow::parse(normalized.trim()).unwrap();
+            assert_eq!(
+                row.caption.unwrap(),
+                format!(r#"<p align="center">{caption}</p>"#)
+            );
+        }
     }
 
     #[test]

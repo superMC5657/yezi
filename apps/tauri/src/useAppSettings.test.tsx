@@ -139,6 +139,37 @@ describe('useAppSettings 持久化', () => {
     expect(result.current.settings.detail_cache_ttl_minutes).toBe(360);
   });
 
+  it.each([
+    [true, true, 'D:/ab'],
+    [true, false, 'D:/a'],
+    [false, false, 'D:/initial'],
+    [false, true, 'D:/ab'],
+  ] as const)('同键目录按输入顺序写入，结果 %s / %s 时显示 %s', async (ok1, ok2, expected) => {
+    const { result } = renderHook(() => useAppSettings());
+    act(() => result.current.applyPersistedSettings({ shared_dir: 'D:/initial' }));
+    let finishFirst!: () => void;
+    saveSettingMock
+      .mockImplementationOnce(() => new Promise<boolean>((resolve, reject) => {
+        finishFirst = () => ok1 ? resolve(true) : reject(new Error('first'));
+      }))
+      .mockImplementationOnce(async () => {
+        if (!ok2) throw new Error('second');
+        return true;
+      });
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => { first = result.current.handleUpdateSetting('shared_dir', 'D:/a'); });
+    act(() => { second = result.current.handleUpdateSetting('shared_dir', 'D:/ab'); });
+    expect(result.current.settings.shared_dir).toBe('D:/ab');
+    expect(saveSettingMock).toHaveBeenCalledExactlyOnceWith('shared_dir', 'D:/a');
+    await act(async () => {
+      finishFirst();
+      await Promise.all([first, second]);
+    });
+    expect(saveSettingMock).toHaveBeenLastCalledWith('shared_dir', 'D:/ab');
+    expect(result.current.settings.shared_dir).toBe(expected);
+  });
+
   it('主题切换持久化失败：settings 与 data-theme 一起回滚', async () => {
     saveSettingMock.mockRejectedValueOnce(new Error('db locked'));
     const { result } = renderHook(() => useAppSettings());

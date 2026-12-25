@@ -22,12 +22,11 @@ pub struct InstalledBundleResult {
     pub proof: Option<String>,
 }
 
-/// 选择 macOS 首次安装应用目录：`/Applications` 可写优先，否则自动降级并创建 `~/Applications`。
+/// 预览与安装共用只读选址，实际放置时才创建用户目录并验证写入。
 pub fn choose_fresh_macos_apps_dir(sys_apps: &Path, user_apps: &Path) -> PathBuf {
-    if preflight_parent_writable(sys_apps).is_ok() {
+    if sys_apps.is_dir() && crate::installer::single_file::check_install_dir(sys_apps).is_ok() {
         return sys_apps.to_path_buf();
     }
-    let _ = crate::installer::single_file::ensure_dir(user_apps);
     user_apps.to_path_buf()
 }
 
@@ -550,14 +549,8 @@ pub(in crate::installer) async fn install_dmg_into(
         .to_os_string();
     let custom = target_parent_dir.map(Path::to_owned);
     let dest_parent = crate::installer::run_blocking(move || -> Result<_, String> {
-        let dest = match custom {
-            Some(dir) => {
-                crate::installer::single_file::ensure_dir(&dir)?;
-                dir
-            }
-            None => default_fresh_macos_apps_dir(),
-        };
-        crate::installer::single_file::checked_dir(&dest)?;
+        let dest = custom.unwrap_or_else(default_fresh_macos_apps_dir);
+        crate::installer::single_file::ensure_dir(&dest)?;
         preflight_parent_writable(&dest)?;
         Ok(dest)
     })
@@ -692,7 +685,7 @@ mod app_bundle_tests {
         let user_apps = dir.path().join("UsersMe").join("Applications");
         let chosen = choose_fresh_macos_apps_dir(&missing_sys, &user_apps);
         assert_eq!(chosen, user_apps);
-        assert!(user_apps.is_dir());
+        assert!(!user_apps.exists());
 
         let writable_sys = dir.path().join("SysApplications");
         std::fs::create_dir_all(&writable_sys).unwrap();

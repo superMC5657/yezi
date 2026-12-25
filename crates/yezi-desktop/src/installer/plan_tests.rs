@@ -731,6 +731,53 @@ fn flatpak_exports_and_system_import_owner_and_macos_fallbacks() {
 }
 
 #[test]
+fn macos_application_preview_matches_the_bundle_plan_and_excludes_shared() {
+    use crate::installer::{paths, InstallPlacement};
+    let temp = tempfile::tempdir().unwrap();
+    let parent = paths::canonical(temp.path()).unwrap().join("Applications");
+    let chosen = parent.to_str().unwrap();
+    for (name, kind) in [
+        ("Foo.app.zip", "portable_zip"),
+        ("Foo.app.tar.gz", "portable_tarball"),
+    ] {
+        let asset = mk_asset(name, "macos", "aarch64", kind);
+        let preview = |placement| {
+            paths::preview_install_dir(
+                "owner/foo",
+                placement,
+                Some(chosen),
+                Some("unused"),
+                &(&asset).into(),
+            )
+            .unwrap()
+        };
+        assert_eq!(preview(InstallPlacement::Shared), None);
+        let planned = build_install_plan(PlanInput {
+            app_id: "owner/foo",
+            mode: InstallMode::Install,
+            layout: &InstalledLayout::None,
+            asset: &asset,
+            exe_disposition: None,
+            host: mac_ctx("owner/foo", "foo").host,
+            custom_install_dir: Some(chosen),
+            portable_dir: Some("unused"),
+            default_macos_apps_dir: Some(Path::new("/Applications")),
+            explicit_asset_selected: true,
+        })
+        .unwrap();
+        let InstallStrategy::MacAppBundleSwap {
+            target_parent_dir, ..
+        } = planned.strategy
+        else {
+            panic!("expected a bundle install for {name}");
+        };
+        assert_eq!(target_parent_dir, parent);
+        assert_eq!(preview(InstallPlacement::Portable), Some(target_parent_dir));
+        assert!(!parent.exists());
+    }
+}
+
+#[test]
 fn automatic_update_prefers_previous_build_line_without_filtering_on_it() {
     let ctx = win_ctx("owner/toolkit", "toolkit");
     let layout = InstalledLayout::SystemInstaller {

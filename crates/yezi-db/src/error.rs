@@ -37,6 +37,9 @@ pub enum AppError {
     #[error("draft-id-conflict: 已存在相同 ID：{0}")]
     DraftIdConflict(String),
 
+    #[error("draft-id-conflict: 应用目录里已有 {0}")]
+    DraftAlreadyCataloged(String),
+
     /// 用户主动取消（下载被取消、安装/卸载向导被关闭或中止）；文案保持人类可读原样。
     #[error("{0}")]
     Cancelled(String),
@@ -107,7 +110,9 @@ impl AppError {
         match self {
             Self::UnverifiedChecksum { .. } => AppErrorKind::UnverifiedChecksum,
             Self::IntegrityMismatch(_) => AppErrorKind::IntegrityMismatch,
-            Self::DraftIdConflict(_) => AppErrorKind::DraftIdConflict,
+            Self::DraftIdConflict(_) | Self::DraftAlreadyCataloged(_) => {
+                AppErrorKind::DraftIdConflict
+            }
             Self::Cancelled(_) | Self::AuthorizationCancelled => AppErrorKind::Cancelled,
             Self::InstallNeedsVerification => AppErrorKind::InstallNeedsVerification,
             Self::RestartRequired(_) => AppErrorKind::RestartRequired,

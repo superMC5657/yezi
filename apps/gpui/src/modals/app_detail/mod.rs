@@ -543,7 +543,7 @@ impl AppDetailModal {
         };
         let dialog = OpenModal::InstallLocation {
             app_id: self.snapshot(cx).id.clone(),
-            asset_name: choice.1.name.clone(),
+            asset: (&choice.1).into(),
             selected_asset: self.selected_asset_name.clone(),
         };
         self.install_location = Some((dialog.clone(), choice));
@@ -1862,6 +1862,17 @@ mod tests {
     }
 
     fn portable_detail(cx: &mut TestAppContext) -> (VisualTestContext, Entity<AppDetailModal>) {
+        let (vcx, modal, _) = portable_detail_with_host(cx);
+        (vcx, modal)
+    }
+
+    fn portable_detail_with_host(
+        cx: &mut TestAppContext,
+    ) -> (
+        VisualTestContext,
+        Entity<AppDetailModal>,
+        Entity<crate::modals::modal_host::ModalHost>,
+    ) {
         use crate::modals::modal_host::{ModalHost, ModalViewInstance};
         use crate::stores::OpenModal;
         use gpui::size;
@@ -1926,7 +1937,21 @@ mod tests {
             assert!(m.apply_loaded_detail(seq, detail, cx));
         });
         draw_detail(&mut vcx);
-        (vcx, modal)
+        (vcx, modal, host)
+    }
+
+    #[cfg(debug_assertions)]
+    fn finish_previews(
+        vcx: &mut VisualTestContext,
+        host: &Entity<crate::modals::modal_host::ModalHost>,
+    ) {
+        use crate::modals::modal_host::ModalViewInstance;
+        let dialog = host.read_with(vcx, |h, _| match &h.stack().top().unwrap().view {
+            ModalViewInstance::InstallLocation(dialog) => dialog.clone(),
+            _ => panic!("expected install location"),
+        });
+        dialog.update(vcx, |dialog, cx| dialog.finish_test_previews(cx));
+        draw_detail(vcx);
     }
 
     #[cfg(debug_assertions)]
@@ -1992,7 +2017,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn portable_install_has_one_button_and_preserves_directory_choices(cx: &mut TestAppContext) {
-        let (mut vcx, modal) = portable_detail(cx);
+        let (mut vcx, modal, host) = portable_detail_with_host(cx);
         let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
         let row = vcx.debug_bounds("detail-install-actions").unwrap();
         let assets = vcx.debug_bounds("detail-toggle-all-assets").unwrap();
@@ -2010,6 +2035,9 @@ mod tests {
         assert!((row.size.width - assets.size.width - install.size.width - px(6.)).abs() <= px(1.));
         click_detail(&mut vcx, "detail-primary-action-btn");
         assert!(!vcx.did_prompt_for_paths());
+        click_detail(&mut vcx, "install-location-submit");
+        assert!(vcx.debug_bounds("install-location-submit").is_some());
+        finish_previews(&mut vcx, &host);
 
         // 默认就是便携版；打开目录选择又取消，不影响安装，也不带目录
         click_detail(&mut vcx, "install-location-portable-change");
@@ -2035,7 +2063,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn default_location_installs_the_package_the_user_picked(cx: &mut TestAppContext) {
-        let (mut vcx, modal) = portable_detail(cx);
+        let (mut vcx, modal, host) = portable_detail_with_host(cx);
         let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
         let picked = modal.read_with(&vcx, |m, _| {
             m.detail().unwrap().releases.last().unwrap().name.clone()
@@ -2043,6 +2071,7 @@ mod tests {
         modal.update(&mut vcx, |m, cx| m.select_asset(picked.clone(), cx));
         draw_detail(&mut vcx);
         click_detail(&mut vcx, "detail-primary-action-btn");
+        finish_previews(&mut vcx, &host);
         click_detail(&mut vcx, "install-location-submit");
         store.read_with(&vcx, |s, _| {
             let task = s.downloads.get("acme/scrollable").unwrap();
@@ -2061,14 +2090,18 @@ mod tests {
             ),
             ("install-location-shared-change", InstallPlacement::Shared),
         ] {
-            let (mut vcx, modal) = portable_detail(cx);
+            let (mut vcx, modal, host) = portable_detail_with_host(cx);
             let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
             let folder = tempfile::tempdir().unwrap();
             click_detail(&mut vcx, "detail-primary-action-btn");
+            finish_previews(&mut vcx, &host);
             // 点哪一项的「更改」就选中哪一项
             click_detail(&mut vcx, change);
             vcx.simulate_path_prompt_response(|_| Some(vec![folder.path().to_owned()]));
             draw_detail(&mut vcx);
+            click_detail(&mut vcx, "install-location-submit");
+            assert!(vcx.debug_bounds("install-location-submit").is_some());
+            finish_previews(&mut vcx, &host);
             click_detail(&mut vcx, "install-location-submit");
             store.read_with(&vcx, |s, _| {
                 let task = s.downloads.get("acme/scrollable").unwrap();
@@ -2089,9 +2122,10 @@ mod tests {
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn arrow_keys_move_between_install_choices(cx: &mut TestAppContext) {
-        let (mut vcx, modal) = portable_detail(cx);
+        let (mut vcx, modal, host) = portable_detail_with_host(cx);
         let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
         click_detail(&mut vcx, "detail-primary-action-btn");
+        finish_previews(&mut vcx, &host);
         click_detail(&mut vcx, "install-location-shared");
         vcx.simulate_keystrokes("up");
         draw_detail(&mut vcx);
@@ -2146,16 +2180,18 @@ mod tests {
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn a_folder_returned_after_dismissal_does_not_reach_the_next_dialog(cx: &mut TestAppContext) {
-        let (mut vcx, modal) = portable_detail(cx);
+        let (mut vcx, modal, host) = portable_detail_with_host(cx);
         let store = modal.read_with(&vcx, |m, _| m.app_store().clone());
         let bin = tempfile::tempdir().unwrap();
         click_detail(&mut vcx, "detail-primary-action-btn");
+        finish_previews(&mut vcx, &host);
         click_detail(&mut vcx, "install-location-shared-change");
         assert!(vcx.did_prompt_for_paths());
         vcx.simulate_keystrokes("escape");
         draw_detail(&mut vcx);
         assert!(vcx.debug_bounds("install-location-submit").is_none());
         click_detail(&mut vcx, "detail-primary-action-btn");
+        finish_previews(&mut vcx, &host);
         click_detail(&mut vcx, "install-location-shared");
         vcx.simulate_path_prompt_response(|_| Some(vec![bin.path().to_owned()]));
         draw_detail(&mut vcx);

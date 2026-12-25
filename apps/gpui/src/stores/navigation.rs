@@ -162,7 +162,7 @@ pub enum OpenModal {
     },
     InstallLocation {
         app_id: String,
-        asset_name: String,
+        asset: yezi_core::models::InstallLocationAsset,
         /// 用户手动点选的安装包，未点选时为 `None`
         selected_asset: Option<String>,
     },

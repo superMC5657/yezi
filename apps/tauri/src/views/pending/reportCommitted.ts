@@ -9,7 +9,8 @@ export function errorMessage(error: unknown): string {
 export function reportCommitted(
   t: TFunction,
   notify: ShowToast | undefined,
-  key: 'pending.saved' | 'pending.collected' | 'pending.marked_submitted' | 'custom.moved_in',
+  key: 'pending.saved' | 'pending.collected' | 'pending.marked_submitted' | 'custom.moved_in'
+    | 'pending.deleted' | 'pending.reverted' | 'pending.withdrawn',
   id: string,
   refreshFailure: { error: unknown } | null,
 ): void {
@@ -17,6 +18,7 @@ export function reportCommitted(
   if (refreshFailure) {
     notify?.(`${message} ${t('pending.refresh_failed', { error: errorMessage(refreshFailure.error) })}`, 'warning');
   } else {
-    notify?.(message, 'success');
+    const info = key === 'pending.deleted' || key === 'pending.reverted' || key === 'pending.withdrawn';
+    notify?.(message, info ? 'info' : 'success');
   }
 }

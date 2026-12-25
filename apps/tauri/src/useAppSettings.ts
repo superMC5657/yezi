@@ -47,12 +47,15 @@ export function useAppSettings() {
   }));
   // 每个设置的写入序号：只有最后一次写入才回滚 / 回放副作用，避免在途旧写覆盖新值。
   const latestWriteSeq = useRef<Partial<Record<keyof AppSettings, number>>>({});
+  const writeTails = useRef(new Map<keyof AppSettings, Promise<void>>());
+  const committed = useRef({ ...settings });
 
   const sourcesValue = useRef(DEFAULT_SETTINGS.catalog_source_urls);
   const [sourcesLoaded, setSourcesLoaded] = useState(false);
   const catalogSync = useCatalogSync(sourcesLoaded, (value) => {
     sourcesValue.current = value;
     latestWriteSeq.current.catalog_source_urls = (latestWriteSeq.current.catalog_source_urls ?? 0) + 1;
+    committed.current.catalog_source_urls = value;
     setSettings((prev) => ({ ...prev, catalog_source_urls: value }));
   });
 
@@ -121,8 +124,12 @@ export function useAppSettings() {
     merged.language = resolveLanguage(persisted.language);
     const preserve = new Set((Object.keys(merged) as (keyof AppSettings)[]).filter(key => {
       const live = latestWriteSeq.current[key] ?? 0;
-      return live !== (writesAtRead[key] ?? 0) || (source === 'startup' && live !== 0);
+      return live !== (writesAtRead[key] ?? 0) || (source === 'startup' && live !== 0)
+        || writeTails.current.has(key);
     }));
+    for (const key of Object.keys(merged) as (keyof AppSettings)[]) {
+      if (!preserve.has(key)) Object.assign(committed.current, { [key]: merged[key] });
+    }
     setSettings(prev => {
       const next = { ...merged };
       for (const key of preserve) Object.assign(next, { [key]: prev[key] });
@@ -153,6 +160,7 @@ export function useAppSettings() {
       throw new Error(i18n.t('settings.mirror_replay_rejected'));
     }
     latestWriteSeq.current.active_mirror = (latestWriteSeq.current.active_mirror ?? 0) + 1;
+    committed.current.active_mirror = mirrorId;
     setSettings((prev) => ({ ...prev, active_mirror: mirrorId }));
   });
 
@@ -201,23 +209,33 @@ export function useAppSettings() {
 
   // 仅更新单项，保留其余设置。
   const handleUpdateSetting = useLatestCallback(async <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
-    const previous = settings[key];
     const seq = (latestWriteSeq.current[key] ?? 0) + 1;
     latestWriteSeq.current[key] = seq;
     setSettings((prev) => ({ ...prev, [key]: value }));
+    // 同键按提交顺序落库。即使已有更新的输入，上一笔成功值仍是失败时的回退点。
+    const normalized = normalizeSettingLikeBackend(key, value);
+    const save = async () => {
+      if (!(await tauriApi.saveSetting(key, String(value)))) throw new Error(key);
+      committed.current[key] = normalized;
+    };
+    const tail = writeTails.current.get(key);
+    const write = tail ? tail.then(save, save) : save();
+    writeTails.current.set(key, write);
     try {
-      await tauriApi.saveSetting(key, String(value));
+      await write;
     } catch (e) {
       // 该键已被后续写入接手时不回滚：回滚会把在途/已生效的新值覆盖成旧快照。
       if (latestWriteSeq.current[key] === seq) {
+        const previous = committed.current[key];
         setSettings((prev) => ({ ...prev, [key]: previous }));
         applyVisualSetting(key, previous);
       }
       notifyToast(i18n.t('settings.persist_failed', { error: String(e) }), 'error');
       return;
+    } finally {
+      if (writeTails.current.get(key) === write) writeTails.current.delete(key);
     }
     if (latestWriteSeq.current[key] !== seq) return;
-    const normalized = normalizeSettingLikeBackend(key, value);
     if (normalized !== value) {
       setSettings((prev) => ({ ...prev, [key]: normalized }));
     }

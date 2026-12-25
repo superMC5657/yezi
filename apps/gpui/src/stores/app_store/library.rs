@@ -7,6 +7,8 @@ use yezi_core::services::DraftWrite;
 
 /// 写入回执与随后的列表刷新相互独立。刷新失败不撤销已提交的写入。
 struct EntryReceipt {
+    /// 发起写入时的草稿与目录刷新序号。
+    baseline: (u64, u64),
     id: String,
     /// 写入后的条目，删除后为空。
     entry: Option<CustomAppEntry>,
@@ -14,18 +16,28 @@ struct EntryReceipt {
 }
 
 impl EntryReceipt {
-    async fn load(core: &CoreRuntime, id: String, entry: Option<CustomAppEntry>) -> Self {
+    async fn load(
+        core: &CoreRuntime,
+        baseline: (u64, u64),
+        id: String,
+        entry: Option<CustomAppEntry>,
+    ) -> Self {
         let refresh = async {
             let custom = core.custom().list_custom_apps(true)?;
             let catalog = core.catalog().search_apps("", None, None).await?;
             Ok((custom, catalog))
         }
         .await;
-        Self { id, entry, refresh }
+        Self {
+            baseline,
+            id,
+            entry,
+            refresh,
+        }
     }
 
-    async fn saved(core: &CoreRuntime, entry: CustomAppEntry) -> Self {
-        Self::load(core, entry.id.clone(), Some(entry)).await
+    async fn saved(core: &CoreRuntime, baseline: (u64, u64), entry: CustomAppEntry) -> Self {
+        Self::load(core, baseline, entry.id.clone(), Some(entry)).await
     }
 }
 
@@ -399,11 +411,12 @@ impl AppStore {
         self.library.note_optimistic_move_in(&key);
         cx.notify();
 
+        let baseline = self.entry_refresh_sequences();
         spawn_core(
             cx,
             async move {
                 let entry = core.custom().move_in_to_draft(app).await?;
-                Ok::<_, yezi_core::AppError>(EntryReceipt::saved(&core, entry).await)
+                Ok::<_, yezi_core::AppError>(EntryReceipt::saved(&core, baseline, entry).await)
             },
             move |this, res, cx| {
                 let locale = Locale::current(cx);
@@ -434,6 +447,10 @@ impl AppStore {
         .detach();
     }
 
+    fn entry_refresh_sequences(&self) -> (u64, u64) {
+        (self.custom_reload_seq, self.catalog_load_seq)
+    }
+
     /// 应用已落盘的写入并生成提示；列表没能刷新时在提示里一并说明。
     fn commit_receipt(
         &mut self,
@@ -442,27 +459,33 @@ impl AppStore {
         mut message: String,
         cx: &mut Context<Self>,
     ) -> EntryWrite {
-        // 旧盘点可能晚于本次写入回执返回，不能把已提交条目恢复成待提交。
+        // 不同行允许并发写入。回执和其他刷新有重叠时，只合并这一行，
+        // 再从数据库取完整列表，避免旧快照复活已删除的行。
+        let overlap = receipt.baseline != self.entry_refresh_sequences();
         self.custom_reload_seq = self.custom_reload_seq.wrapping_add(1);
         self.catalog_load_seq = self.catalog_load_seq.wrapping_add(1);
-        let EntryReceipt { id, entry, refresh } = receipt;
+        let EntryReceipt {
+            id, entry, refresh, ..
+        } = receipt;
         let (entries, catalog) = match refresh {
-            Ok((entries, catalog)) => (entries, Some(catalog)),
-            Err(err) => {
+            Ok((entries, catalog)) if !overlap => (entries, Some(catalog)),
+            result => {
                 // 至少应用成功落盘的这一行，避免界面停在可重复创建/收录的旧状态。
                 let mut entries = self.library.custom_app_entries.take().unwrap_or_default();
                 entries.retain(|entry| entry.id != id);
                 if let Some(entry) = &entry {
                     entries.insert(0, entry.clone());
                 }
-                message.push(' ');
-                message.push_str(&t_args(
-                    Locale::current(cx),
-                    "pending.refresh_failed",
-                    &[("error", &err.to_string())],
-                ));
-                if tone != NoticeTone::Error {
-                    tone = NoticeTone::Warning;
+                if let Err(err) = result {
+                    message.push(' ');
+                    message.push_str(&t_args(
+                        Locale::current(cx),
+                        "pending.refresh_failed",
+                        &[("error", &err.to_string())],
+                    ));
+                    if tone != NoticeTone::Error {
+                        tone = NoticeTone::Warning;
+                    }
                 }
                 (entries, None)
             }
@@ -474,6 +497,10 @@ impl AppStore {
             self.catalog.set_full_catalog_apps(catalog);
             self.hydrate_missing_installed_platforms(cx);
             cx.emit(AppEvent::CatalogSynced);
+        }
+        if overlap {
+            self.reload_custom_apps(cx);
+            self.reload_catalog_apps(cx);
         }
         cx.notify();
         EntryWrite {
@@ -508,6 +535,7 @@ impl AppStore {
     ) {
         let core = Arc::clone(&YeziGlobal::global(cx).core);
         let id = item.id.clone();
+        let baseline = self.entry_refresh_sequences();
         spawn_core(
             cx,
             async move {
@@ -521,7 +549,7 @@ impl AppStore {
                     }
                 }
                 Ok::<_, yezi_core::AppError>((
-                    EntryReceipt::saved(&core, entry).await,
+                    EntryReceipt::saved(&core, baseline, entry).await,
                     collect_error,
                 ))
             },
@@ -572,11 +600,14 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         let core = Arc::clone(&YeziGlobal::global(cx).core);
+        let baseline = self.entry_refresh_sequences();
         spawn_core(
             cx,
             async move {
                 Ok(match core.custom().draft_from_repo(&repo).await? {
-                    RepoDraft::Created { entry } => Ok(EntryReceipt::saved(&core, *entry).await),
+                    RepoDraft::Created { entry } => {
+                        Ok(EntryReceipt::saved(&core, baseline, *entry).await)
+                    }
                     rejected => Err(rejected),
                 })
             },
@@ -636,11 +667,12 @@ impl AppStore {
         cx.notify();
         let (id, target) = (id.to_string(), id.to_string());
         let applied = change.clone();
+        let baseline = self.entry_refresh_sequences();
         spawn_core(
             cx,
             async move {
                 let entry = applied.apply(&core, &target)?;
-                Ok(EntryReceipt::load(&core, target, entry).await)
+                Ok(EntryReceipt::load(&core, baseline, target, entry).await)
             },
             move |this, result, cx| {
                 let write = this.finish_entry_change(&id, &change, result, cx);
@@ -1078,6 +1110,39 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn late_collect_receipt_does_not_restore_another_deleted_row(cx: &mut gpui::TestAppContext) {
+        use crate::stores::tests::{make_custom_entry, make_summary};
+        cx.update(|cx| {
+            Locale::init(cx, Locale::EnUs);
+            let store = cx.new(|cx| AppStore::new(cx));
+            store.update(cx, |s, cx| {
+                let a = make_custom_entry("acme/a", "collected", false, &["windows"]);
+                let b = make_custom_entry("acme/b", "draft", false, &["windows"]);
+                let baseline = s.entry_refresh_sequences();
+                let collect = EntryReceipt {
+                    baseline,
+                    id: a.id.clone(),
+                    entry: Some(a.clone()),
+                    refresh: Ok((vec![a.clone(), b.clone()], vec![])),
+                };
+                let delete = EntryReceipt {
+                    baseline,
+                    id: b.id.clone(),
+                    entry: None,
+                    refresh: Ok((vec![a], vec![make_summary("acme/a", &["windows"])])),
+                };
+                s.finish_entry_change("acme/b", &EntryChange::Delete, Ok(delete), cx);
+                s.finish_entry_change("acme/a", &EntryChange::Collect, Ok(collect), cx);
+                let entries = s.library.custom_app_entries.as_ref().unwrap();
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].id, "acme/a");
+                assert_eq!(entries[0].status, "collected");
+                assert!(s.catalog.catalog_id_set().contains("acme/a"));
+            });
+        });
+    }
+
+    #[gpui::test]
     fn entry_changes_require_a_write_receipt_and_survive_failed_refresh(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1105,6 +1170,7 @@ mod tests {
                 assert_eq!(status(s).as_deref(), Some("collected"));
 
                 let receipt = |entry| EntryReceipt {
+                    baseline: previous,
                     id: id.into(),
                     entry,
                     refresh: Err("refresh denied".into()),
@@ -1156,6 +1222,7 @@ mod tests {
 
                 let entry = crate::stores::tests::make_custom_entry(&id, "draft", false, &[]);
                 let created = EntryReceipt {
+                    baseline: s.entry_refresh_sequences(),
                     id: id.clone(),
                     entry: Some(entry),
                     refresh: Err("refresh denied".into()),

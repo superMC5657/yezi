@@ -52,6 +52,7 @@ export async function installApp(
   approval?: string,
   placement?: InstallPlacement,
   bindingToken?: string,
+  expectedVersion?: string,
 ): Promise<InstalledApp> {
   return withAttempt(appId, async (attemptId) => {
     try {
@@ -62,6 +63,7 @@ export async function installApp(
       customInstallDir: customInstallDir || null,
       ...(placement !== undefined ? { placement } : {}),
       ...(bindingToken ? { bindingToken } : {}),
+      ...(expectedVersion !== undefined ? { expectedVersion } : {}),
       allowUnverified: allowUnverified ?? null,
       mode: mode ?? null,
       approval: approval ?? null,
@@ -304,9 +306,12 @@ export async function launchTerminal(appId: string, workDir?: string): Promise<v
 }
 /** 新装会落到哪个目录；`dir` 缺省时用设置里的目录。 */
 export async function previewInstallDir(
-  appId: string, placement: InstallPlacement, dir?: string,
-): Promise<InstallDirPreview> {
-  return tauriInvoke<InstallDirPreview>(CMD.previewInstallDir, { appId, placement, dir: dir ?? null });
+  appId: string, placement: InstallPlacement, dir: string | undefined,
+  { name, kind, os }: Pick<import('../../types').ReleaseAsset, 'name' | 'kind' | 'os'>,
+): Promise<InstallDirPreview | null> {
+  return tauriInvoke<InstallDirPreview | null>(CMD.previewInstallDir, {
+    appId, placement, dir: dir ?? null, asset: { name, kind, os },
+  });
 }
 export async function revokeReview(token: string): Promise<boolean> {
   return tauriInvoke<boolean>(CMD.revokeReview, { token });

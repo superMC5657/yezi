@@ -208,6 +208,8 @@ export interface DownloadTaskItem {
   assetName: string;
   /** Requested selector, not the resolved or renamed local file. */
   requestedAsset?: string;
+  /** 批量更新确认的版本，重试时仍需核对。 */
+  expectedVersion?: string;
   isVerifying?: boolean;
   fileVerdict?: 'verified' | 'completed_unverified';
   awaitingTransferFallback?: boolean;
@@ -553,6 +555,7 @@ export interface AppMatchResult {
 
 export interface ImportAppRequest {
   deb_entry_choice?: string;
+  expectedLinkTarget?: string;
   app_id: string;
   app_name: string;
   version: string;

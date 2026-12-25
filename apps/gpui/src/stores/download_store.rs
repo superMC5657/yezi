@@ -72,6 +72,7 @@ pub struct DownloadTaskItem {
     pub asset_name: String,
     /// 发起任务时用户显式指定的资产；自动选包的任务为 `None`，安装/更新重试据此原样复现选包。
     pub requested_asset: Option<String>,
+    pub(crate) expected_version: Option<String>,
     /// Stored only on a local command, never inferred from progress or a snapshot.
     pub(crate) observed_package_choice: Option<String>,
     pub mode: DownloadTaskMode,
@@ -311,16 +312,18 @@ impl DownloadStore {
         self.next_attempt
     }
 
-    pub(crate) fn remember_observed_package_choice(
+    pub(crate) fn remember_update_request(
         &mut self,
         id: &str,
         attempt: u64,
-        choice: &str,
+        expected_version: Option<&str>,
+        choice: Option<&str>,
     ) {
         if let Some(index) = self.index_by_id.get(&canonical_lookup_id(id)).copied() {
             let task = &mut self.tasks[index];
             if task.attempt_id == Some(attempt) && task.mode == DownloadTaskMode::Update {
-                task.observed_package_choice = Some(choice.to_owned());
+                task.expected_version = expected_version.map(str::to_owned);
+                task.observed_package_choice = choice.map(str::to_owned);
             }
         }
     }
@@ -353,6 +356,7 @@ impl DownloadStore {
             requested_asset: asset_name
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string),
+            expected_version: None,
             observed_package_choice: None,
             mode,
             status: DownloadTaskStatus::Downloading,
@@ -823,6 +827,7 @@ impl DownloadStore {
                     .or_else(|| existing.as_ref().map(|e| e.asset_name.clone()))
                     .unwrap_or_default(),
                 requested_asset: existing.as_ref().and_then(|e| e.requested_asset.clone()),
+                expected_version: existing.as_ref().and_then(|e| e.expected_version.clone()),
                 observed_package_choice: None,
                 mode: existing
                     .as_ref()

@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn confirmed_node_update_uses_only_the_requested_exact_version() {
+    for pm in [NodePm::Npm, NodePm::Pnpm, NodePm::Yarn, NodePm::Bun] {
+        let args = PmOp::upgrade(Some("2.1.0-rc.1"))
+            .unwrap()
+            .args(pm, "@org/tool");
+        assert_eq!(args.last().unwrap(), "@org/tool@2.1.0-rc.1");
+        assert_eq!(
+            PmOp::upgrade(None).unwrap().args(pm, "tool"),
+            pm.upgrade_args("tool")
+        );
+    }
+    for value in ["", "latest", "^1.0.0", "1.0.0 --force", "2.x"] {
+        assert!(PmOp::upgrade(Some(value)).is_err());
+    }
+}
+
+#[test]
 fn validate_npm_package_name_strictly_filters_unsafe_inputs() {
     for ok in ["@openai/codex", "opencode-ai", "foo.bar", "my_tool-1"] {
         assert_eq!(validate_npm_package_name(ok).unwrap(), ok);

@@ -264,7 +264,7 @@ impl CollectionPreviewModal {
                 self.selected_ids.contains(&canonical_lookup_id(&a.core.id))
                     && !store.library.is_installed(&a.core.id)
             })
-            .map(|a| (a.core.id.clone(), a.core.name.clone()))
+            .map(|a| (a.core.id.clone(), a.core.name.clone(), None))
             .collect();
         let owner = cx.weak_entity();
         self.is_batch_installing = self

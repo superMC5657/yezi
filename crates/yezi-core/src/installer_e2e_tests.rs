@@ -1566,7 +1566,7 @@ mod consent_regressions {
     #[tokio::test]
     async fn an_imported_program_in_the_shared_directory_updates_only_its_own_file() {
         let tmp = yezi_net::test_support::private_tempdir();
-        let (state, path) = external(tmp.path(), "mine");
+        let (state, path) = external(tmp.path(), "yezi-apps/mine");
         let dir = path.parent().unwrap();
         let config = dir.join("settings.json");
         std::fs::write(&config, b"another program's settings").unwrap();
@@ -1594,6 +1594,7 @@ mod consent_regressions {
             uninstall_command: None,
             install_method: None,
             package_name: None,
+            expected_link_target: None,
             deb_entry_choice: None,
         };
         crate::services::import_matched_apps(state.clone(), vec![request])
@@ -2213,6 +2214,56 @@ async fn e2e_portable_apps_in_other_folder_names_keep_updating_and_uninstall_cle
 }
 
 #[tokio::test]
+async fn a_confirmed_batch_update_rechecks_the_version_before_download() {
+    const ID: &str = "e2eowner/pinned";
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let v1 = synthetic_pe(3, b"one");
+    let srv = portable_release(ID, "1.0.0", &[("pinned.exe", &v1), ("lib.dll", b"lib")]).await;
+    let installed = install_portable(&state, &srv, ID, InstallMode::Install)
+        .await
+        .unwrap();
+    let v3 = synthetic_pe(3, b"three");
+    let srv = portable_release(ID, "3.0.0", &[("pinned.exe", &v3), ("lib.dll", b"lib")]).await;
+    let update = |version: &str| {
+        install_or_update_with_sources(
+            None,
+            &state,
+            DetailSources {
+                github_api_base: Some(&srv.base),
+                forge: None,
+            },
+            InstallRequest {
+                app_id: ID.into(),
+                mode: InstallMode::Update,
+                expected_version: Some(version.into()),
+                ..Default::default()
+            },
+            win_host(),
+        )
+    };
+    let err = update("2.0.0").await.unwrap_err();
+    assert!(err.to_string().contains("更新版本已变化"), "{err}");
+    assert!(!srv
+        .requests()
+        .iter()
+        .any(|line| line.contains("/dl/pinned")));
+    assert_eq!(std::fs::read(&installed.install_path).unwrap(), v1);
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_installed_app(ID)
+            .unwrap()
+            .unwrap()
+            .version,
+        "1.0.0"
+    );
+    assert_eq!(update("3.0.0").await.unwrap().version, "3.0.0");
+    assert_eq!(std::fs::read(&installed.install_path).unwrap(), v3);
+}
+
+#[tokio::test]
 async fn e2e_reinstalling_next_to_leftover_settings_takes_the_next_number() {
     if cfg!(target_os = "macos") {
         return; // user content migration needs an ACL check there
@@ -2237,6 +2288,37 @@ async fn e2e_reinstalling_next_to_leftover_settings_takes_the_next_number() {
     assert_eq!(Path::new(&again.install_path), second.join("again.exe"));
     assert_eq!(std::fs::read(first.join("settings.ini")).unwrap(), b"mine");
 
+    let state = Arc::new(state);
+    assert!(crate::services::unmanage_app(&state, ID.into()).unwrap());
+    let imported = crate::services::import_matched_apps(
+        state.clone(),
+        vec![crate::scanner::ImportAppRequest {
+            app_id: ID.into(),
+            app_name: "Again".into(),
+            version: again.version.clone(),
+            install_path: Some(again.install_path.clone()),
+            uninstall_command: None,
+            installed_at: None,
+            install_method: Some("portable_zip".into()),
+            package_name: None,
+            expected_link_target: None,
+            deb_entry_choice: None,
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(imported, 1);
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_installed_app(ID)
+            .unwrap()
+            .unwrap()
+            .install_scope,
+        Some(InstallScope::YeziPortable)
+    );
+
     let srv = portable_release(ID, "2.0.0", files).await;
     let updated = install_portable(&state, &srv, ID, InstallMode::Update)
         .await
@@ -2244,6 +2326,7 @@ async fn e2e_reinstalling_next_to_leftover_settings_takes_the_next_number() {
     assert_eq!(updated.install_path, again.install_path);
     remove_reviewed(&state, ID).await;
     assert!(!second.join("again.exe").exists());
+    assert_eq!(std::fs::read(first.join("settings.ini")).unwrap(), b"mine");
 }
 
 #[tokio::test]
@@ -2619,6 +2702,7 @@ async fn e2e_appimage_scanner_import_in_plain_and_portable_looking_paths_stays_e
         let imported = crate::services::scanner::import_matched_apps(
             state.clone(),
             vec![crate::scanner::ImportAppRequest {
+                expected_link_target: None,
                 deb_entry_choice: None,
                 app_id: ID.into(),
                 app_name: "AppImageFixture".into(),
@@ -5110,6 +5194,33 @@ async fn install_shared(
 }
 
 #[tokio::test]
+async fn a_single_program_cannot_fall_back_to_an_occupied_portable_directory() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, base) = setup_state(tmp.path());
+    let id = "acme/tool";
+    for name in yezi_model::path_utils::fresh_dir_names(id) {
+        let dir = base.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.ini"), b"mine").unwrap();
+    }
+    let program = synthetic_pe(3, b"tool");
+    let srv = portable_release(id, "1.0.0", &[("tool.exe", &program)]).await;
+    let error = install_portable(&state, &srv, id, InstallMode::Install)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("目标目录已存在"), "{error}");
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
+    for name in yezi_model::path_utils::fresh_dir_names(id) {
+        let dir = base.join(name);
+        assert_eq!(std::fs::read(dir.join("settings.ini")).unwrap(), b"mine");
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+    let shared = tmp.path().join("separate");
+    let installed = install_shared(&state, &srv, Some(&shared)).await.unwrap();
+    assert_eq!(Path::new(&installed.install_path), shared.join("tool.exe"));
+}
+
+#[tokio::test]
 async fn e2e_shared_install_uses_the_configured_directory_and_keeps_existing_files() {
     let tmp = yezi_net::test_support::private_tempdir();
     let (state, _, _) = setup_state(tmp.path());
@@ -6235,6 +6346,7 @@ mod isolated_deb_facade {
         let data = yezi_net::test_support::private_tempdir();
         let rt = boot(data.path(), &sandbox).await;
         let import = |app: &str, name: &str, binary: &str| crate::scanner::ImportAppRequest {
+            expected_link_target: None,
             deb_entry_choice: None,
             app_id: app.into(),
             app_name: name.into(),
@@ -6718,6 +6830,7 @@ mod isolated_deb_facade {
             .unwrap()
             .is_empty());
         let req = crate::scanner::ImportAppRequest {
+            expected_link_target: None,
             deb_entry_choice: None,
             app_id: id.into(),
             app_name: "Review IDE".into(),
@@ -7307,6 +7420,7 @@ Exec=/usr/bin/picked-editor --{argv}
         assert_ne!(choices[0].deb_entry_choice, choices[1].deb_entry_choice);
         let request = |candidate: &crate::scanner::MatchedSourceCandidate, key| {
             crate::scanner::ImportAppRequest {
+                expected_link_target: None,
                 deb_entry_choice: key,
                 app_id: id.into(),
                 app_name: "Review IDE".into(),
@@ -7648,6 +7762,7 @@ Exec=/usr/bin/picked-editor --{argv}
                     .is_some_and(|p| Path::new(p).is_absolute())
         ));
         let selection = |file: &str, pkg: &str| crate::scanner::ImportAppRequest {
+            expected_link_target: None,
             deb_entry_choice: None,
             app_id: id.into(),
             app_name: "Review IDE".into(),
@@ -7916,6 +8031,7 @@ Exec=/usr/bin/picked-editor --{argv}
         independent_dpkg(&sandbox, &["-i", "--", other.to_str().unwrap()]);
         rt.scanner()
             .import_matched_apps(vec![crate::scanner::ImportAppRequest {
+                expected_link_target: None,
                 deb_entry_choice: None,
                 app_id: "studio/neighbor".into(),
                 app_name: "Neighbor Desk".into(),
@@ -8858,6 +8974,7 @@ async fn isolated_rpm_writes() {
         installed_at: None,
         install_method: None,
         package_name: None,
+        expected_link_target: None,
         deb_entry_choice: None,
     };
     let imported = crate::services::scanner::import_matched_apps_impl(

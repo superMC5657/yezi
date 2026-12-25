@@ -62,6 +62,7 @@ impl Approvals {
             (true, Some(token), Some(item))
                 if token == item.token
                     && req.mode == item.request.mode
+                    && req.expected_version == item.request.expected_version
                     && req.asset_name == item.request.asset_name
                     && req.placement == item.request.placement
                     && req.custom_install_dir == item.request.custom_install_dir =>
@@ -283,6 +284,10 @@ mod tests {
         for changed in [
             InstallRequest {
                 app_id: "owner/b".into(),
+                ..retry.clone()
+            },
+            InstallRequest {
+                expected_version: Some("another-release".into()),
                 ..retry.clone()
             },
             InstallRequest {

@@ -77,16 +77,45 @@ impl DirSetting {
     }
 
     /// 输入框里显示的值；没有设置时显示默认目录。
-    fn shown(self, settings: &AppSettings) -> String {
+    fn shown(self, settings: &AppSettings) -> &str {
         let value = match self {
             Self::Download => &settings.download_dir,
             Self::Portable => &settings.portable_dir,
             Self::Shared => &settings.shared_dir,
         };
         if value.trim().is_empty() {
-            self.placeholder().to_string()
+            self.placeholder()
         } else {
-            value.clone()
+            value
+        }
+    }
+}
+
+struct DirInput {
+    setting: DirSetting,
+    input: Entity<InputState>,
+    shown: String,
+}
+
+impl DirInput {
+    fn sync(
+        &mut self,
+        store: &Entity<AppStore>,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<StorageSection>,
+    ) {
+        let next = self.setting.shown(&store.read(cx).library.settings);
+        if !force && self.shown == next {
+            return;
+        }
+        // 写入失败会让 store 回滚。期间用户又输入了新路径时，保留正在编辑的内容。
+        let current = self.input.read(cx).value();
+        let replace = force || current.as_ref() == self.shown;
+        self.shown = next.to_owned();
+        if replace && current.as_ref() != self.shown {
+            self.input
+                .update(cx, |i, cx| i.set_value(self.shown.clone(), window, cx));
         }
     }
 }
@@ -116,7 +145,7 @@ mod uninstall_history;
 pub struct StorageSection {
     history: uninstall_history::Panel,
     app_store: Entity<AppStore>,
-    dir_inputs: Vec<(DirSetting, Entity<InputState>)>,
+    dir_inputs: [DirInput; 3],
     scan_dirs: Vec<CustomScanDirEntry>,
     loaded_dirs: bool,
     dirs_revision: u64,
@@ -130,22 +159,27 @@ pub struct StorageSection {
 impl StorageSection {
     pub fn new(app_store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = app_store.read(cx).library.settings.clone();
-        let dir_inputs: Vec<_> = DirSetting::ALL
-            .into_iter()
-            .map(|dir| {
-                let input = cx.new(|cx| {
-                    let mut input = InputState::new(window, cx).placeholder(dir.placeholder());
-                    input.set_value(dir.shown(&settings), window, cx);
-                    input
-                });
-                (dir, input)
-            })
-            .collect();
+        let dir_inputs = DirSetting::ALL.map(|dir| {
+            let shown = dir.shown(&settings).to_owned();
+            let input = cx.new(|cx| {
+                let mut input = InputState::new(window, cx).placeholder(dir.placeholder());
+                input.set_value(shown.clone(), window, cx);
+                input
+            });
+            DirInput {
+                setting: dir,
+                input,
+                shown,
+            }
+        });
 
         let notice = cx.new(|_| FeedbackState::new());
         let backup_notice = cx.new(|_| FeedbackState::new());
         let mut subs = vec![
-            cx.observe(&app_store, |this, store, cx| {
+            cx.observe_in(&app_store, window, |this, store, window, cx| {
+                for field in &mut this.dir_inputs {
+                    field.sync(&store, false, window, cx);
+                }
                 this.refresh_history(store.read(cx).library.history_revision, cx)
             }),
             cx.observe(&notice, |_, _, cx| cx.notify()),
@@ -155,10 +189,8 @@ impl StorageSection {
                 window,
                 |this, store, ev: &AppEvent, window, cx| {
                     if matches!(ev, AppEvent::ImportedSettingsReady) {
-                        let settings = store.read(cx).library.settings.clone();
-                        for (dir, input) in &this.dir_inputs {
-                            let value = dir.shown(&settings);
-                            input.update(cx, |i, cx| i.set_value(value, window, cx));
+                        for field in &mut this.dir_inputs {
+                            field.sync(store, true, window, cx);
                         }
                         this.reload_scan_dirs(cx);
                         cx.notify();
@@ -166,14 +198,19 @@ impl StorageSection {
                 },
             ),
         ];
-        subs.extend(dir_inputs.iter().map(|(dir, input)| {
-            let key = dir.key();
-            cx.subscribe(input, move |this, state, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                    let val = state.read(cx).value().trim().to_string();
-                    this.save_dir_setting(key, &val, cx);
-                }
-            })
+        subs.extend(dir_inputs.iter().enumerate().map(|(ix, field)| {
+            cx.subscribe_in(
+                &field.input,
+                window,
+                move |this, state, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                        let val = state.read(cx).value();
+                        if val.as_ref() != this.dir_inputs[ix].shown {
+                            this.save_dir_setting(ix, val.trim(), window, cx);
+                        }
+                    }
+                },
+            )
         }));
         let mut sec = Self {
             history: Default::default(),
@@ -192,11 +229,19 @@ impl StorageSection {
         sec
     }
 
-    fn save_dir_setting(&mut self, setting_key: &'static str, value: &str, cx: &mut Context<Self>) {
+    fn save_dir_setting(
+        &mut self,
+        ix: usize,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let field = &mut self.dir_inputs[ix];
         self.notice.update(cx, |n, cx| n.clear(cx));
-        let res = self
-            .app_store
-            .update(cx, |s, cx| s.save_setting(setting_key, value, None, cx));
+        let res = self.app_store.update(cx, |s, cx| {
+            s.save_setting(field.setting.key(), value, None, cx)
+        });
+        field.sync(&self.app_store, true, window, cx);
         if let Err(err) = res {
             self.show_error("settings.persist_failed", &err, cx);
         }
@@ -229,13 +274,7 @@ impl StorageSection {
         .detach();
     }
 
-    fn pick_setting_dir(
-        &mut self,
-        setting: DirSetting,
-        input: Entity<InputState>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn pick_setting_dir(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let window_handle = window.window_handle();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -249,8 +288,7 @@ impl StorageSection {
                     let dir_str = dir.display().to_string();
                     let _ = cx.update_window(window_handle, |_, window, cx| {
                         let _ = this.update(cx, |this, cx| {
-                            input.update(cx, |i, cx| i.set_value(dir_str.clone(), window, cx));
-                            this.save_dir_setting(setting.key(), &dir_str, cx);
+                            this.save_dir_setting(ix, &dir_str, window, cx);
                         });
                     });
                 }
@@ -364,8 +402,8 @@ impl Render for StorageSection {
             .dir_inputs
             .iter()
             .enumerate()
-            .map(|(ix, (dir, input))| {
-                let (dir, field) = (*dir, input.clone());
+            .map(|(ix, field)| {
+                let dir = field.setting;
                 let label = t(locale, dir.label_key());
                 let browse = ActionButton::icon_only(
                     dir.button_id(),
@@ -373,10 +411,10 @@ impl Render for StorageSection {
                     t(locale, dir.picker_key()),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.pick_setting_dir(dir, field.clone(), window, cx);
+                    this.pick_setting_dir(ix, window, cx);
                 }));
                 let row = SettingsRow::new(label)
-                    .control(SettingsField::new(input, label).action(browse));
+                    .control(SettingsField::new(&field.input, label).action(browse));
                 if ix == 0 {
                     row.first()
                 } else {
@@ -460,5 +498,119 @@ impl Render for StorageSection {
             theme,
             card_body,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use gpui_component::Root;
+
+    fn open(cx: &mut TestAppContext) -> (Entity<StorageSection>, VisualTestContext) {
+        let (section, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = cx.new(|cx| AppStore::new(cx));
+                AppStore::install_global(cx, store.clone());
+                let section = cx.new(|cx| StorageSection::new(store, window, cx));
+                (section.clone(), Root::new(section, window, cx))
+            });
+        (section, VisualTestContext::from_window(handle.into(), cx))
+    }
+
+    #[gpui::test]
+    fn rejected_directory_edit_restores_the_displayed_value_immediately(cx: &mut TestAppContext) {
+        let (section, mut vcx) = open(cx);
+        vcx.update(|window, cx| {
+            section.update(cx, |s, cx| {
+                for ix in 0..s.dir_inputs.len() {
+                    let input = s.dir_inputs[ix].input.clone();
+                    let original = input.read(cx).value();
+                    input.update(cx, |i, cx| i.set_value("rejected", window, cx));
+                    // No runtime is installed, so enqueue fails synchronously.
+                    s.save_dir_setting(ix, "rejected", window, cx);
+                    assert_eq!(input.read(cx).value(), original);
+                    assert!(s.notice.read(cx).feedback().is_some());
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn failed_shared_dir_write_rolls_back_without_overwriting_new_typing(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let tokio = crate::app_runtime::build_tokio_runtime().unwrap();
+        let mut opts = yezi_core::runtime::BootstrapOptions::new(tokio.handle().clone());
+        opts.data_dir = Some(dir.path().to_path_buf());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        crate::test_support::use_offline_catalog_fixture(&core);
+        let saved = dir.path().join("saved").display().to_string();
+        let rejected = dir.path().join("rejected").display().to_string();
+        let edited = dir.path().join("editing").display().to_string();
+        {
+            let db = core.state.db().unwrap();
+            db.set_setting("shared_dir", &saved).unwrap();
+            db.exec_write(
+                "CREATE TRIGGER reject_shared_dir BEFORE UPDATE ON user_settings
+                 WHEN NEW.key = 'shared_dir'
+                 BEGIN SELECT RAISE(ABORT, 'fixture refused directory'); END",
+                [],
+            )
+            .unwrap();
+        }
+        cx.update(|cx| YeziGlobal::init(cx, core.clone(), tokio));
+        let (section, mut vcx) = open(cx);
+        let ix = DirSetting::ALL
+            .iter()
+            .position(|d| *d == DirSetting::Shared)
+            .unwrap();
+        for typing in [false, true] {
+            vcx.update(|window, cx| {
+                section.update(cx, |s, cx| {
+                    let input = s.dir_inputs[ix].input.clone();
+                    assert_eq!(input.read(cx).value().as_ref(), saved);
+                    s.save_dir_setting(ix, &rejected, window, cx);
+                    assert_eq!(input.read(cx).value().as_ref(), rejected);
+                    if typing {
+                        input.update(cx, |i, cx| i.set_value(edited.clone(), window, cx));
+                    }
+                });
+            });
+            crate::test_support::wait_until(&vcx, |cx| {
+                section
+                    .read(cx)
+                    .app_store
+                    .read(cx)
+                    .library
+                    .settings
+                    .shared_dir
+                    == saved
+            });
+            vcx.update(|_, cx| {
+                let field = &section.read(cx).dir_inputs[ix];
+                let expected = if typing {
+                    edited.as_str()
+                } else {
+                    saved.as_str()
+                };
+                assert_eq!(field.input.read(cx).value().as_ref(), expected);
+            });
+            assert_eq!(
+                core.state
+                    .db()
+                    .unwrap()
+                    .get_setting("shared_dir")
+                    .unwrap()
+                    .as_deref(),
+                Some(saved.as_str())
+            );
+        }
     }
 }

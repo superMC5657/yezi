@@ -113,6 +113,9 @@ export async function handleInstallApp(a: InvokeArgs): Promise<InstalledApp> {
   const appId = argStr(a, 'appId');
   const hit = resolveAnyAppSummary(appId);
   if (!hit) throw new Error(`demo: unknown app "${appId}"`);
+  if (a.expectedVersion !== undefined && argStr(a, 'expectedVersion') !== hit.latest_version) {
+    throw new Error('更新版本已变化，请重新检查更新');
+  }
   const mode = argStr(a, 'mode');
   const assetArg = argStr(a, 'assetName');
   const customInstallDir = argStr(a, 'customInstallDir');
@@ -270,6 +273,15 @@ export function handleDemoLifecycle(cmd: string, a: InvokeArgs) {
   const id = argStr(a, 'id');
   switch (cmd) {
     case 'preview_install_dir': {
+      const asset = a.asset as { name?: string; kind?: string; os?: string } | undefined;
+      if (asset?.os === 'macos' && (
+        (asset.kind === 'portable_zip' && /\.app\.zip$/i.test(asset.name ?? '')) ||
+        (asset.kind === 'portable_tarball' && /\.app\.(?:tar(?:\.gz|\.xz)?|tgz)$/i.test(asset.name ?? ''))
+      )) {
+        if (argStr(a, 'placement') === 'shared') return null;
+        const path = argStr(a, 'dir') || '/Applications';
+        return { path, short: path };
+      }
       const path = demoInstallDir(argStr(a, 'appId'), argStr(a, 'placement') === 'shared' ? 'shared' : 'portable', argStr(a, 'dir'));
       return { path, short: demoShortPath(path) };
     }

@@ -874,10 +874,10 @@ fn asset_matches_host_os(asset: &ReleaseAsset, host: TargetHost) -> bool {
     )
 }
 
-fn is_explicit_mac_app_archive(asset: &ReleaseAsset) -> bool {
-    let lower = asset.name.to_ascii_lowercase();
-    asset.os == "macos"
-        && match AssetKind::from_str_opt(&asset.kind) {
+pub(super) fn is_explicit_mac_app_archive(name: &str, kind: &str, os: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    os == "macos"
+        && match AssetKind::from_str_opt(kind) {
             Some(AssetKind::PortableZip) => lower.ends_with(".app.zip"),
             Some(AssetKind::PortableTarball) => is_app_bundle_tarball(&lower),
             _ => false,
@@ -886,7 +886,7 @@ fn is_explicit_mac_app_archive(asset: &ReleaseAsset) -> bool {
 
 fn is_mac_app_archive(asset: &ReleaseAsset) -> bool {
     (AssetKind::from_str_opt(&asset.kind) == Some(AssetKind::PortableZip) && asset.os == "macos")
-        || is_explicit_mac_app_archive(asset)
+        || is_explicit_mac_app_archive(&asset.name, &asset.kind, &asset.os)
 }
 
 fn affinity_bonus_for_layout(
@@ -1442,16 +1442,11 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
     }
 
     // Fresh install (or explicit format/dir install)
-    let effective_base = custom_install_dir.or(portable_dir);
-    let fresh_app_dir = super::paths::fresh_app_dir(app_id, effective_base);
-
     if host.os == DetectedOs::MacOS
-        && (effective_kind == AssetKind::Dmg || is_explicit_mac_app_archive(asset))
+        && (effective_kind == AssetKind::Dmg
+            || is_explicit_mac_app_archive(&asset.name, &asset.kind, &asset.os))
     {
-        let parent_dir = custom_install_dir
-            .map(super::paths::expand_env_path)
-            .or_else(|| default_macos_apps_dir.map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("/Applications"));
+        let parent_dir = super::paths::macos_parent(custom_install_dir, default_macos_apps_dir);
         return Ok(InstallPlan {
             mode: effective_mode,
             strategy: InstallStrategy::MacAppBundleSwap {
@@ -1464,6 +1459,8 @@ pub fn build_install_plan(input: PlanInput<'_>) -> Result<InstallPlan, PlanError
         });
     }
 
+    let effective_base = custom_install_dir.or(portable_dir);
+    let fresh_app_dir = super::paths::fresh_app_dir(app_id, effective_base);
     if effective_kind == AssetKind::AppImage {
         let clean_name = clean_appimage_name(&asset.name);
         return Ok(InstallPlan {

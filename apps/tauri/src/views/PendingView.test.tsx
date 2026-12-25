@@ -227,6 +227,27 @@ describe('PendingView 列表行', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it.each([
+    ['draft', '删除', '确认删除', '草稿已删除', null],
+    ['collected', '退回草稿', '确认退回', '已退回草稿', 'draft'],
+    ['submitted', '退回本地', '确认退回', '已退回本地', 'collected'],
+  ] as const)('%s 行%s已落盘时，刷新失败仍按回执更新列表', async (status, action, confirm, done, next) => {
+    const onNotify = vi.fn();
+    const { backend, store } = await renderPending({
+      entries: [draftEntry({ id: 'o/a', status }), draftEntry({ id: 'o/b', status })],
+      onNotify,
+    });
+    backend.listCustomApps.mockRejectedValueOnce(new Error('offline'));
+    chooseMenu('o/a', action);
+    fireEvent.click(row('o/a').getByRole('button', { name: confirm }));
+    await waitFor(() => expect(onNotify).toHaveBeenCalledExactlyOnceWith(
+      `${done}：o/a 列表刷新失败：offline`, 'warning',
+    ));
+    expect(rowIds()).toEqual(['o/b']);
+    expect(store().customAppEntries?.find((e) => e.id === 'o/a')?.status ?? null).toBe(next);
+    expect(store().localLibrarySummaries.some((app) => app.id === 'o/a')).toBe(next === 'collected');
+  });
+
   it('删除要再次确认，取消或超时都会还原', async () => {
     const onNotify = vi.fn();
     const { backend } = await renderPending({ entries: [draftEntry({ id: 'o/a' }), draftEntry({ id: 'o/b' })], onNotify });
@@ -281,8 +302,15 @@ describe('PendingView 列表行', () => {
     fireEvent.click(collect('o/a'));
     expect(collect('o/a').disabled).toBe(true);
     expect(collect('o/b').disabled).toBe(false);
+    fireEvent.click(screen.getByTestId('pending-tab-to_submit'));
+    fireEvent.click(screen.getByTestId('pending-tab-draft'));
+    expect(collect('o/a').disabled).toBe(true);
+    fireEvent.click(row('o/a').getByText('Demo'));
+    expect(screen.queryByRole('dialog')).toBeNull();
     await act(async () => pending.reject(new Error('db locked')));
     expect(collect('o/a').disabled).toBe(false);
+    fireEvent.click(row('o/a').getByText('Demo'));
+    expect(dialog().getByLabelText('名称')).toBeTruthy();
   });
 });
 
