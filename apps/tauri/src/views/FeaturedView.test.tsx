@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import React from 'react';
 import { FeaturedView } from './FeaturedView';
 import { tauriApi } from '../services/api';
+import { PROJECT_CONFIG, applyRuntimeConfigOverride, resetRuntimeConfigOverrideForTest } from '../config/projectConfig';
 import type { AppSummary, FeaturedPage, ProfileState } from '../types';
 import { matchPlatformSet, parseSelectedPlatformArray } from '../lib/platformFilter';
 import { makeApp } from './test-utils/filterFixture';
@@ -75,6 +76,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  resetRuntimeConfigOverrideForTest();
 });
 
 describe('FeaturedView: profile states', () => {
@@ -315,6 +317,20 @@ describe('FeaturedView: recent section and backend args', () => {
     renderView();
     await screen.findByTestId('featured-hero');
     expect(screen.queryByTestId('featured-recent')).toBeNull();
+  });
+
+  it('caps the continue-browsing strip at the configured recent_view_display_limit', async () => {
+    const shownNames = () =>
+      Array.from(screen.getByTestId('featured-recent').querySelectorAll('.featured-recent-name')).map((n) => n.textContent);
+    const first = renderView({ recentlyViewedApps: APPS });
+    await screen.findByTestId('featured-hero');
+    expect(shownNames()).toHaveLength(PROJECT_CONFIG.limits.recentViewDisplayLimit);
+    first.unmount();
+
+    applyRuntimeConfigOverride({ recent_view_display_limit: 3 });
+    renderView({ recentlyViewedApps: APPS });
+    await screen.findByTestId('featured-hero');
+    expect(shownNames()).toEqual(['App0', 'App1', 'App2']);
   });
 
   it('passes the platform-filtered ids and a fresh visit seed to the backend', async () => {

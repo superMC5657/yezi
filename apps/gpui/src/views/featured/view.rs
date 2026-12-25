@@ -28,7 +28,7 @@ impl Render for FeaturedView {
                             &filter.resolved_other_ids,
                         )
                 })
-                .take(RECENT_SECTION_MAX)
+                .take(recent_view_display_limit())
                 .map(|row| {
                     let key = canonical_lookup_id(&row.core.id);
                     let base = Self::filtered_row(store, &key).unwrap_or(row);

@@ -18,6 +18,7 @@ import { handleGetInstalledApps } from './installer';
 export function handleGetRuntimeConfig(): RuntimeConfigPayload {
   return {
     online_search_page_size: PROJECT_CONFIG.limits.onlineSearchPageSize,
+    recent_view_display_limit: PROJECT_CONFIG.limits.recentViewDisplayLimit,
     web_base_url: PROJECT_CONFIG.site.webBaseUrl,
     app_repo: PROJECT_CONFIG.site.appRepo,
     launchpad_discussions_repo: PROJECT_CONFIG.launchpad.discussionsRepo,

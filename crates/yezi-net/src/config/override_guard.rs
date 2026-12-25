@@ -1,5 +1,5 @@
 use super::license_gate::validate_embedded_license_gate;
-use super::schema::ProjectConfig;
+use super::schema::{ProjectConfig, RECENT_VIEW_DISPLAY_MAX};
 
 pub(super) fn is_path_locked(locked: &[String], path: &str) -> bool {
     let target = path.trim();
@@ -307,6 +307,14 @@ pub(super) fn sanitize_external_overrides(
         "logging.rotation_keep_count",
         warnings,
     );
+
+    let recent_limit = external.limits.recent_view_display_limit;
+    if !(1..=RECENT_VIEW_DISPLAY_MAX).contains(&recent_limit) {
+        warnings.push(format!(
+            "limits.recent_view_display_limit invalid override ignored value='{recent_limit}'"
+        ));
+        external.limits.recent_view_display_limit = compiled.limits.recent_view_display_limit;
+    }
 
     sanitize_https_field(
         &mut external.trends.doforce_url,

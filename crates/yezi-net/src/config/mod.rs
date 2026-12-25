@@ -46,7 +46,7 @@ pub use schema::{
     AppConfig, CacheConfig, CatalogConfig, CompileLocksConfig, IconFetchConfig, LaunchpadConfig,
     LicenseGateConfig, LimitsConfig, LoggingConfig, NetworkConfig, OauthConfig, ProjectConfig,
     ReleaseChannel, RuntimeConfig, SiteConfig, TrendsConfig, UpdaterConfig,
-    ONLINE_SEARCH_PER_PAGE_MAX, ONLINE_SEARCH_PER_PAGE_MIN,
+    ONLINE_SEARCH_PER_PAGE_MAX, ONLINE_SEARCH_PER_PAGE_MIN, RECENT_VIEW_DISPLAY_MAX,
 };
 pub(crate) use template::migrate_config_dir;
 #[cfg(test)]

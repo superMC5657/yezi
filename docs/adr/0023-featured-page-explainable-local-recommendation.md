@@ -91,7 +91,7 @@
 
 - `UserAffinityProfile` 公开 `signal_count`，供状态分档与隐私看板使用。
 - `resolveHero` 中写死的 `rustdesk/rustdesk` 与 `home.rustdesk_*` 文案删除。
-- 「继续查看」在推荐货架下方以单行横向图标条（至多 8 个，`RecentStrip`）呈现，有浏览记录即出现。
+- 「继续查看」在推荐货架下方以单行横向图标条（数量上限由 `config/yezi.toml` `[limits].recent_view_display_limit` 配置，`RecentStrip`）呈现，有浏览记录即出现。
 - 关闭个性化时仍构建画像：已安装与「不感兴趣」的排除不受开关影响。
 - 演示站 mock（`src/demo/tauri-mock.ts`）需要新增 `get_featured_page` 与反馈相关命令，参数只认 camelCase。
 - `CONTEXT.md` 新增术语：推荐理由、推荐货架、兴趣种子、推荐负反馈、画像状态、日期种子；ADR-0013 第 1 条随之修订。

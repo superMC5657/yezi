@@ -177,15 +177,18 @@ export function useAppSubscriptions({
         .catch(() => {});
     }
 
-    void Promise.all([tauriApi.getRecentlyViewedApps(), hydrateRecentViewsMask()])
+    const runtimeConfigReady = Promise.resolve(tauriApi.getRuntimeConfig?.())
+      .then(applyRuntimeConfigOverride)
+      .catch(() => {});
+
+    // 最近浏览的展示数量取自运行期配置，配置变更不会触发重渲染，因此须先于首批数据就绪。
+    void Promise.all([tauriApi.getRecentlyViewedApps(), hydrateRecentViewsMask(), runtimeConfigReady])
       .then(([recents]) => {
         if (!startupCtx.mounted) return;
         const withLocal = prepareRecentViews(recents, catalogSnapshot, appsRef.current, localAppsRef.current);
         setRecentlyViewedApps(withLocal);
       })
       .catch(() => {});
-
-    tauriApi.getRuntimeConfig?.().then((cfg) => applyRuntimeConfigOverride(cfg)).catch(() => {});
 
     const handleCatalogSynced = () => {
       reloadCatalogApps(true, true);

@@ -50,6 +50,7 @@ fn test_embedded_config_parses_successfully() {
     assert!(conf.network.ping_timeout_ms > 0);
     assert!(conf.limits.search_history_limit > 0);
     assert!(conf.limits.view_history_limit > 0);
+    assert!((1..=RECENT_VIEW_DISPLAY_MAX).contains(&conf.limits.recent_view_display_limit));
     assert!((ONLINE_SEARCH_PER_PAGE_MIN..=ONLINE_SEARCH_PER_PAGE_MAX)
         .contains(&conf.limits.online_search_page_size));
     assert_eq!(
@@ -851,6 +852,37 @@ fn external_installer_min_size_kb_can_override_default() {
         zero_warnings.is_empty(),
         "unexpected warnings: {zero_warnings:?}"
     );
+}
+
+#[test]
+fn external_recent_view_display_limit_applies_in_range_and_rejects_the_rest() {
+    let compiled = config_unlocked(&["limits.recent_view_display_limit"]);
+    let load = |value: usize| {
+        load_external_config(
+            &format!("[limits]\nrecent_view_display_limit = {value}\n"),
+            &compiled,
+        )
+        .expect("payload must parse")
+    };
+
+    for value in [1, 12, RECENT_VIEW_DISPLAY_MAX] {
+        let (config, warnings) = load(value);
+        assert_eq!(config.limits.recent_view_display_limit, value);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    }
+    for value in [0, RECENT_VIEW_DISPLAY_MAX + 1] {
+        let (config, warnings) = load(value);
+        assert_eq!(
+            config.limits.recent_view_display_limit,
+            compiled.limits.recent_view_display_limit
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("limits.recent_view_display_limit")),
+            "missing warning for {value}: {warnings:?}"
+        );
+    }
 }
 
 #[test]

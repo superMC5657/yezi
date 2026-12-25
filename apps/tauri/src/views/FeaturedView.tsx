@@ -24,6 +24,7 @@ import { libraryFields, useAppContextProps } from '../app/AppContext';
 import { isInstalled as selectIsInstalled, selectManagedState } from '../app/selectors';
 import { normalizeId } from '../services/normalizeId';
 import { tauriApi } from '../services/api';
+import { getRecentViewDisplayLimit } from '../config/projectConfig';
 import { visitSeed } from '../services/visitSeed';
 import { notifyToast } from '../useToasts';
 import { useRowAnnotator, useRowIconBackfill } from './shared/useRowAnnotations';
@@ -33,9 +34,6 @@ import { categoryName, formatReasons, seedDisplayName, seedPhrase } from './Feat
 import { HeroBanner } from './FeaturedView/HeroBanner';
 import { SHELF_CARD_MAX, ShelfCard } from './FeaturedView/ShelfCard';
 import { RecentStrip } from './FeaturedView/RecentStrip';
-
-/** 「最近浏览 / 继续查看」区块最多展示的卡片数量。 */
-const RECENT_SECTION_MAX = 8;
 
 // 会话内记住用户关掉的提示（不落库：下次启动再出现一次）。
 let interestPickerSkipped = false;
@@ -115,12 +113,13 @@ export const FeaturedView: React.FC<FeaturedViewProps> = (props) => {
         .filter((s) => s.items.length > 0),
     [page, visible],
   );
+  const recentLimit = getRecentViewDisplayLimit();
   const recentRows = useMemo(
     () =>
       recentlyViewedApps
-        .slice(0, RECENT_SECTION_MAX)
+        .slice(0, recentLimit)
         .map((r) => annotate(appById.get(r.id.toLowerCase()) ?? r)),
-    [recentlyViewedApps, appById, annotate],
+    [recentlyViewedApps, recentLimit, appById, annotate],
   );
 
   const iconRows = useMemo(

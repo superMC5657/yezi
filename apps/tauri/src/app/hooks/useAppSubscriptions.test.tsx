@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => ({
   getUpdateRules: vi.fn(),
   getCachedUpdates: vi.fn(),
   getRecentlyViewedApps: vi.fn(),
+  getRuntimeConfig: vi.fn(),
   getSettings: vi.fn(),
   checkForUpdates: vi.fn(),
   getWatchedApps: vi.fn(),
@@ -76,6 +77,7 @@ vi.mock('../../services/api', async () => {
           getUpdateRules: mocks.getUpdateRules,
           getCachedUpdates: mocks.getCachedUpdates,
           getRecentlyViewedApps: mocks.getRecentlyViewedApps,
+          getRuntimeConfig: mocks.getRuntimeConfig,
           getSettings: mocks.getSettings,
           checkForUpdates: mocks.checkForUpdates,
           getWatchedApps: mocks.getWatchedApps,
@@ -101,6 +103,7 @@ vi.mock('../../services/api', async () => {
 });
 
 import { useAppSubscriptions } from './useAppSubscriptions';
+import { getRecentViewDisplayLimit, resetRuntimeConfigOverrideForTest } from '../../config/projectConfig';
 
 // emitters 须在 vi.mock 工厂可见（hoist 顺序），统一收进 vi.hoisted。
 const catalogSynced = subs.catalogSynced;
@@ -277,6 +280,8 @@ beforeEach(() => {
   mocks.getUpdateRules.mockResolvedValue([]);
   mocks.getCachedUpdates.mockResolvedValue([]);
   mocks.getRecentlyViewedApps.mockResolvedValue([]);
+  mocks.getRuntimeConfig.mockResolvedValue({});
+  resetRuntimeConfigOverrideForTest();
   mocks.getWatchedApps.mockResolvedValue([]);
   mocks.getFavoriteEntries.mockResolvedValue([]);
   mocks.getSettings.mockResolvedValue({ ...DEFAULT_SETTINGS, update_frequency: 'manual' });
@@ -308,6 +313,37 @@ describe('useAppSubscriptions：初始加载扇出', () => {
     expect(recents[0].source).toBe('local');
     expect(mocks.syncCatalog).not.toHaveBeenCalled();
     expect(deps.applyPersistedSettings).toHaveBeenCalled();
+  });
+
+  it('最近浏览在运行期配置就绪后才落位，首次渲染即用配置的展示数量', async () => {
+    let resolveConfig!: (cfg: { recent_view_display_limit: number }) => void;
+    mocks.getRuntimeConfig.mockReturnValue(new Promise((resolve) => { resolveConfig = resolve; }));
+    mocks.getRecentlyViewedApps.mockResolvedValue([makeRow('acme/atlas')]);
+
+    const { deps } = renderSubs();
+    await flush();
+    // 本地标记重标会先以空列表调用一次 setter，此时不应有任何浏览行。
+    expect(applySetter<AppSummary[]>(deps.setRecentlyViewedApps, [])).toEqual([]);
+
+    let limitWhenPlaced: number | undefined;
+    deps.setRecentlyViewedApps.mockImplementation(() => {
+      limitWhenPlaced = getRecentViewDisplayLimit();
+    });
+    resolveConfig({ recent_view_display_limit: 12 });
+    await flush();
+    const recents = applySetter<AppSummary[]>(deps.setRecentlyViewedApps, []);
+    expect(recents.map((r) => r.id)).toEqual(['acme/atlas']);
+    expect(limitWhenPlaced).toBe(12);
+  });
+
+  it('运行期配置读取失败时最近浏览照常落位', async () => {
+    mocks.getRuntimeConfig.mockRejectedValue(new Error('ipc down'));
+    mocks.getRecentlyViewedApps.mockResolvedValue([makeRow('acme/atlas')]);
+
+    const { deps } = renderSubs();
+    await flush();
+    const recents = applySetter<AppSummary[]>(deps.setRecentlyViewedApps, []);
+    expect(recents.map((r) => r.id)).toEqual(['acme/atlas']);
   });
 
   it('资产区门禁：startup 频率也不自动检查', async () => {

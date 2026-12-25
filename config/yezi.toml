@@ -71,6 +71,8 @@ ping_timeout_ms = 4000
 search_history_limit = 20
 # 最近浏览记录最大保留条数
 view_history_limit = 1000
+# 精选页「继续查看」最多展示的最近浏览应用数，取值 1–30，超出范围时使用内置值
+recent_view_display_limit = 8
 # 在线 GitHub 搜索单页结果数量
 online_search_page_size = 20
 # 有效安装包资产最小体积门禁（KB，按 1024 字节换算；用于过滤 0 字节或极小占位包/辅助脚本）

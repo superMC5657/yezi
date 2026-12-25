@@ -12,7 +12,7 @@ pub use feedback_menu::FeedbackMenu;
 pub use hero_banner::HeroBanner;
 pub use interest_picker::InterestPicker;
 pub use reasons::{category_name, format_reason, format_reasons, seed_display_name, seed_phrase};
-pub use recent_strip::{RecentStrip, RECENT_SECTION_MAX};
+pub use recent_strip::{recent_view_display_limit, RecentStrip};
 pub use shelf_card::{ShelfCard, SHELF_CARD_MAX};
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
@@ -334,7 +334,7 @@ impl FeaturedView {
         for recent in store
             .platform_filtered_recent_apps()
             .into_iter()
-            .take(RECENT_SECTION_MAX)
+            .take(recent_view_display_limit())
         {
             let icon = recent.core.icon.trim();
             if !icon.is_empty() {

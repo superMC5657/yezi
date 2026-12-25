@@ -73,6 +73,7 @@ fn is_managed_setting_key(key: &str) -> bool {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RuntimeConfigPayload {
     pub online_search_page_size: usize,
+    pub recent_view_display_limit: usize,
     pub web_base_url: String,
     pub app_repo: String,
     pub launchpad_discussions_repo: String,
@@ -84,6 +85,7 @@ pub fn get_runtime_config() -> RuntimeConfigPayload {
     let cfg = crate::config::get_project_config();
     RuntimeConfigPayload {
         online_search_page_size: cfg.limits.online_search_page_size,
+        recent_view_display_limit: cfg.limits.recent_view_display_limit,
         web_base_url: cfg.site.web_base_url.clone(),
         app_repo: cfg.site.app_repo.clone(),
         launchpad_discussions_repo: cfg.launchpad.discussions_repo.clone(),

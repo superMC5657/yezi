@@ -6,6 +6,7 @@ import {
   getLaunchpadDiscussionsRepo,
   getLaunchpadSubmitIssueUrl,
   getOnlineSearchPageSize,
+  getRecentViewDisplayLimit,
   getWebBaseUrl,
   parseLicenseGate,
   parseProjectConfig,
@@ -20,6 +21,8 @@ describe('projectConfig (SSOT from config/yezi.toml)', () => {
   it('parses valid structural config from embedded config/yezi.toml without hardcoding literals', () => {
     expect(Array.isArray(PROJECT_CONFIG.compileLocks)).toBe(true);
     expect(PROJECT_CONFIG.limits.onlineSearchPageSize).toBeGreaterThanOrEqual(1);
+    expect(PROJECT_CONFIG.limits.recentViewDisplayLimit).toBeGreaterThanOrEqual(1);
+    expect(PROJECT_CONFIG.limits.recentViewDisplayLimit).toBeLessThanOrEqual(30);
     expect(PROJECT_CONFIG.cache.detailTtlMinutes).toBeGreaterThanOrEqual(0);
     expect(PROJECT_CONFIG.catalog.submitIssueUrl).toMatch(/^https:\/\//);
     expect(PROJECT_CONFIG.launchpad.discussionsRepo).toMatch(/^[^/\s]+\/[^/\s]+$/);
@@ -47,6 +50,14 @@ describe('projectConfig (SSOT from config/yezi.toml)', () => {
     expect(Array.isArray(parsed.compileLocks)).toBe(true);
     expect(parsed.compileLocks.length).toBeGreaterThan(0);
     expect(parsed.site.appRepo).toMatch(/^[^/\s]+\/[^/\s]+$/);
+  });
+
+  it('accepts recent_view_display_limit only within 1–30', () => {
+    const limitOf = (value: number) =>
+      parseProjectConfig(`[limits]\nrecent_view_display_limit = ${value}\n`).limits.recentViewDisplayLimit;
+    const fallback = parseProjectConfig('').limits.recentViewDisplayLimit;
+    expect([1, 12, 30].map(limitOf)).toEqual([1, 12, 30]);
+    expect([0, 31].map(limitOf)).toEqual([fallback, fallback]);
   });
 
   it('parses explicit empty compile_locks without falling back', () => {
@@ -84,6 +95,7 @@ app_repo = "org/yezi"
   it('applies valid runtime overrides across all getters and ignores invalid values', () => {
     const expectEmbeddedDefaults = () => {
       expect(getOnlineSearchPageSize()).toBe(PROJECT_CONFIG.limits.onlineSearchPageSize);
+      expect(getRecentViewDisplayLimit()).toBe(PROJECT_CONFIG.limits.recentViewDisplayLimit);
       expect(getWebBaseUrl()).toBe(PROJECT_CONFIG.site.webBaseUrl);
       expect(getAppRepo()).toBe(PROJECT_CONFIG.site.appRepo);
       expect(getLaunchpadDiscussionsRepo()).toBe(PROJECT_CONFIG.launchpad.discussionsRepo);
@@ -94,6 +106,7 @@ app_repo = "org/yezi"
 
     applyRuntimeConfigOverride({
       online_search_page_size: 0,
+      recent_view_display_limit: 31,
       web_base_url: 'http://bad.example.com',
       app_repo: 'invalid repo',
       launchpad_discussions_repo: 'onlyone',
@@ -103,12 +116,14 @@ app_repo = "org/yezi"
 
     applyRuntimeConfigOverride({
       online_search_page_size: 30,
+      recent_view_display_limit: 12,
       web_base_url: 'https://web.example.com/',
       app_repo: 'org/yezi',
       launchpad_discussions_repo: 'org/lp',
       launchpad_submit_issue_url: 'https://github.com/org/lp/issues/new',
     });
     expect(getOnlineSearchPageSize()).toBe(30);
+    expect(getRecentViewDisplayLimit()).toBe(12);
     expect(getWebBaseUrl()).toBe('https://web.example.com');
     expect(getAppRepo()).toBe('org/yezi');
     expect(getLaunchpadDiscussionsRepo()).toBe('org/lp');

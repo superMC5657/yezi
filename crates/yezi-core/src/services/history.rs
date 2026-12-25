@@ -61,9 +61,6 @@ pub fn record_app_view(state: &AppState, app_id: String) -> crate::AppResult<()>
     Ok(db.record_app_view(&app_id)?)
 }
 
-/// 前端「最近浏览」展示条的去重上限（给平台筛选留出余量）。
-const RECENT_VIEW_DISPLAY_LIMIT: usize = 30;
-
 /// 最近浏览响应条目：在 `AppSummary` 基础上透出最近一次浏览时间戳（供前端展示遮罩比较）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RecentlyViewedApp {
@@ -73,16 +70,18 @@ pub struct RecentlyViewedApp {
 }
 
 /// 最近浏览：短锁内读浏览记录与本地详情并规划确认图标，释放锁后读图标文件并编码。
+/// 固定按上限返回，界面按平台筛选后再截到 `limits.recent_view_display_limit`。
 pub async fn get_recently_viewed_apps(
     state: &AppState,
 ) -> crate::AppResult<Vec<RecentlyViewedApp>> {
-    Ok(
-        crate::repositories::card_hydrator::recently_viewed(state, RECENT_VIEW_DISPLAY_LIMIT)
-            .await?
-            .into_iter()
-            .map(|(summary, viewed_at)| RecentlyViewedApp { summary, viewed_at })
-            .collect(),
+    Ok(crate::repositories::card_hydrator::recently_viewed(
+        state,
+        crate::config::RECENT_VIEW_DISPLAY_MAX,
     )
+    .await?
+    .into_iter()
+    .map(|(summary, viewed_at)| RecentlyViewedApp { summary, viewed_at })
+    .collect())
 }
 
 pub fn watch_app(state: &AppState, app_id: String) -> crate::AppResult<bool> {

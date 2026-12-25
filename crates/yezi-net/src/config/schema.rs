@@ -211,6 +211,9 @@ pub struct LimitsConfig {
     pub search_history_limit: usize,
     #[serde(default = "default_view_history_limit")]
     pub view_history_limit: usize,
+    /// 精选页「继续查看」最多展示的最近浏览应用数，有效范围见 [`RECENT_VIEW_DISPLAY_MAX`]。
+    #[serde(default = "default_recent_view_display_limit")]
+    pub recent_view_display_limit: usize,
     #[serde(default = "default_online_search_page_size")]
     pub online_search_page_size: usize,
     /// 有效安装包资产最小体积门禁（KB，默认 500KB，按 1024 字节换算）。
@@ -254,12 +257,19 @@ fn default_search_history_limit() -> usize {
 fn default_view_history_limit() -> usize {
     yezi_model::runtime_policy::DEFAULT_VIEW_HISTORY_LIMIT
 }
+fn default_recent_view_display_limit() -> usize {
+    8
+}
 fn default_online_search_page_size() -> usize {
     20
 }
 fn default_installer_min_size_kb() -> u64 {
     yezi_model::runtime_policy::DEFAULT_INSTALLER_MIN_SIZE_KB
 }
+
+/// `limits.recent_view_display_limit` 的上限，同时是后端每次返回的最近浏览条数。
+/// 界面按平台筛选后再截取，所以展示数不能超过返回条数。
+pub const RECENT_VIEW_DISPLAY_MAX: usize = 30;
 
 /// 在线搜索分页钳制边界：前后端统一钳制 1-50。
 pub const ONLINE_SEARCH_PER_PAGE_MIN: usize = 1;
@@ -293,6 +303,7 @@ impl Default for LimitsConfig {
         Self {
             search_history_limit: default_search_history_limit(),
             view_history_limit: default_view_history_limit(),
+            recent_view_display_limit: default_recent_view_display_limit(),
             online_search_page_size: default_online_search_page_size(),
             installer_min_size_kb: default_installer_min_size_kb(),
             icon_fetch: IconFetchConfig::default(),

@@ -571,6 +571,45 @@ fn late_discovery_results_cannot_preheat_or_restore_counts_after_leaving(cx: &mu
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn recent_strip_shows_at_most_the_configured_number_of_apps(cx: &mut TestAppContext) {
+    use yezi_core::services::RecentlyViewedApp;
+
+    let limit = recent_view_display_limit();
+    let total = limit + 2;
+    let handle = crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::EnUs);
+        theme::init(cx);
+        let store = AppStore::init(cx);
+        store.update(cx, |s, _| {
+            s.catalog.set_recently_viewed(
+                (0..total)
+                    .map(|i| RecentlyViewedApp {
+                        summary: sample_summary(&format!("acme/r{i}"), "R", "dev", vec!["windows"]),
+                        viewed_at: (total - i) as i64,
+                    })
+                    .collect(),
+            );
+        });
+        let view = cx.new(|cx| FeaturedView::new(store, window, cx));
+        ((), Root::new(view, window, cx))
+    })
+    .1;
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let shown: Vec<usize> = (0..total)
+        .filter(|i| {
+            let selector: &'static str = format!("featured-recent-item-acme/r{i}").leak();
+            vcx.debug_bounds(selector).is_some()
+        })
+        .collect();
+    assert_eq!(shown, (0..limit).collect::<Vec<_>>());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn detail_routes_home_cards_open_and_restore_the_same_trigger(cx: &mut TestAppContext) {
     use crate::components::app_card::press_card_key;
     use crate::shell::MainShellView;

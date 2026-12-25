@@ -3,6 +3,7 @@ import { parseTomlSections, unquoteTomlString } from './toml';
 
 export interface RuntimeConfigPayload {
   online_search_page_size: number;
+  recent_view_display_limit: number;
   web_base_url: string;
   app_repo: string;
   launchpad_discussions_repo: string;
@@ -13,6 +14,7 @@ export interface ProjectConfigSnapshot {
   compileLocks: string[];
   limits: {
     onlineSearchPageSize: number;
+    recentViewDisplayLimit: number;
   };
   cache: {
     detailTtlMinutes: number;
@@ -41,6 +43,7 @@ const FALLBACK_CONFIG: ProjectConfigSnapshot = {
   compileLocks: ['layout', 'license_gate', 'launchpad', 'trends', 'site'],
   limits: {
     onlineSearchPageSize: 20,
+    recentViewDisplayLimit: 8,
   },
   cache: {
     detailTtlMinutes: 60,
@@ -78,6 +81,13 @@ function intField(section: Record<string, string> | undefined, key: string, fall
   if (!raw) return fallback;
   const n = Number(raw);
   return Number.isInteger(n) && n >= 0 ? n : fallback;
+}
+
+/** `limits.recent_view_display_limit` 的上限，与后端 `RECENT_VIEW_DISPLAY_MAX` 一致。 */
+const RECENT_VIEW_DISPLAY_MAX = 30;
+
+function isValidRecentViewDisplayLimit(raw: unknown): raw is number {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= RECENT_VIEW_DISPLAY_MAX;
 }
 
 function strArrayField(
@@ -131,11 +141,19 @@ export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
     1,
     intField(sections['limits'], 'online_search_page_size', FALLBACK_CONFIG.limits.onlineSearchPageSize),
   );
+  const recentViewDisplayLimit = intField(
+    sections['limits'],
+    'recent_view_display_limit',
+    FALLBACK_CONFIG.limits.recentViewDisplayLimit,
+  );
 
   return {
     compileLocks: strArrayField(sections['compile_locks'], 'locked', FALLBACK_CONFIG.compileLocks),
     limits: {
       onlineSearchPageSize,
+      recentViewDisplayLimit: isValidRecentViewDisplayLimit(recentViewDisplayLimit)
+        ? recentViewDisplayLimit
+        : FALLBACK_CONFIG.limits.recentViewDisplayLimit,
     },
     cache: {
       detailTtlMinutes: intField(sections['cache'], 'detail_ttl_minutes', FALLBACK_CONFIG.cache.detailTtlMinutes),
@@ -162,6 +180,7 @@ export const PROJECT_CONFIG: ProjectConfigSnapshot = parseProjectConfig(backendC
 
 interface RuntimeConfigOverride {
   onlineSearchPageSize?: number;
+  recentViewDisplayLimit?: number;
   webBaseUrl?: string;
   appRepo?: string;
   launchpadDiscussionsRepo?: string;
@@ -183,6 +202,9 @@ export function applyRuntimeConfigOverride(
   ) {
     runtimeOverride.onlineSearchPageSize = payload.online_search_page_size;
   }
+  if (isValidRecentViewDisplayLimit(payload.recent_view_display_limit)) {
+    runtimeOverride.recentViewDisplayLimit = payload.recent_view_display_limit;
+  }
   if (isValidHttpsOverride(payload.web_base_url)) {
     runtimeOverride.webBaseUrl = payload.web_base_url.trim().replace(/\/+$/, '');
   }
@@ -203,6 +225,11 @@ export function resetRuntimeConfigOverrideForTest(): void {
 
 export function getOnlineSearchPageSize(): number {
   return runtimeOverride.onlineSearchPageSize ?? PROJECT_CONFIG.limits.onlineSearchPageSize;
+}
+
+/** 精选页「继续查看」最多展示的最近浏览应用数。 */
+export function getRecentViewDisplayLimit(): number {
+  return runtimeOverride.recentViewDisplayLimit ?? PROJECT_CONFIG.limits.recentViewDisplayLimit;
 }
 
 export function getWebBaseUrl(): string {

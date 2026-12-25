@@ -13,10 +13,13 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use yezi_core::config::get_project_config;
 use yezi_core::models::AppSummary;
 
-/// 最近浏览区域最多展示的卡片数。
-pub const RECENT_SECTION_MAX: usize = 8;
+/// 最近浏览区域最多展示的应用数，取自 `config/yezi.toml` 的 `limits.recent_view_display_limit`。
+pub fn recent_view_display_limit() -> usize {
+    get_project_config().limits.recent_view_display_limit
+}
 
 #[derive(IntoElement)]
 pub struct RecentStrip {
@@ -93,7 +96,7 @@ impl RenderOnce for RecentStrip {
                     .overflow_x_scroll()
                     .gap(px(4.0))
                     .p(px(2.0))
-                    .children(self.apps.into_iter().take(RECENT_SECTION_MAX).map(|app| {
+                    .children(self.apps.into_iter().map(|app| {
                         let app_id = app.core.id.clone();
                         let name: SharedString = app.core.name.clone().into();
 
