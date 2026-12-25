@@ -3,6 +3,7 @@
  * 以及收录页依赖的协议白名单单飞查询与 Issue 预填获取。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import i18n from '../../i18n';
 import type { AppSummary } from '../../types';
 import { tauriApi } from '../../services/api';
 import type { StartupSnapshot } from '../../services/api/settings';
@@ -136,11 +137,12 @@ export function useCustomApps(options: UseCustomAppsOptions = {}) {
   const handleDeleteCustomApp = useCallback(
     async (id: string, versionToken: string) => {
       if (!await tauriApi.deleteCustomApp(id, versionToken)) {
-        throw new Error('条目已变更，请刷新后重试');
+        await reloadCustomApps();
+        throw new Error(i18n.t('pending.entry_changed'));
       }
       return commitChange(id);
     },
-    [commitChange],
+    [commitChange, reloadCustomApps],
   );
   const handleMarkCustomSubmitted = useCallback(
     (id: string, prUrl: string) => writeDraftAndReload(() => tauriApi.markCustomSubmitted(id, prUrl)),

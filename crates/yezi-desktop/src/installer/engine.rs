@@ -678,7 +678,6 @@ impl InstallEngine {
                 let Some(ref ex) = existing else {
                     return Err(crate::AppError::new("缺少既有 Node 全局包记录"));
                 };
-                super::ensure_no_pending_external(&*state.db()?, &req.app_id, revision)?;
                 let mut updated =
                     super::node_pm::upgrade_managed(ex, req.expected_version.as_deref()).await?;
                 updated.install_scope = Some(early_plan.target_scope);
@@ -906,23 +905,31 @@ impl InstallEngine {
         };
 
         // Selection can change during a download, including the suffix of a vacant directory.
-        req.check_destination(match &install_plan.strategy {
-            InstallStrategy::YeziPortableDir {
-                app_dir,
-                is_upgrade: false,
+        // A portable-looking EXE can turn out to be an installer after inspecting
+        // its bytes. Only the wizard controls its destination.
+        if !matches!(
+            install_plan.strategy,
+            InstallStrategy::ExternalInstaller {
+                kind: AssetKind::SetupExe,
                 ..
-            } => Some(shared_dir.as_deref().unwrap_or(app_dir)),
-            InstallStrategy::MacAppBundleSwap {
-                target_parent_dir,
-                existing_bundle: None,
-                ..
-            } => Some(target_parent_dir),
-            _ => None,
-        })?;
-        let external_receipt = matches!(&install_plan.strategy, InstallStrategy::ExternalInstaller { kind, .. } if *kind != AssetKind::Deb);
-        if !external_receipt {
-            super::ensure_no_pending_external(&*state.db()?, &req.app_id, revision)?;
+            }
+        ) || req.is_shared()
+        {
+            req.check_destination(match &install_plan.strategy {
+                InstallStrategy::YeziPortableDir {
+                    app_dir,
+                    is_upgrade: false,
+                    ..
+                } => Some(shared_dir.as_deref().unwrap_or(app_dir)),
+                InstallStrategy::MacAppBundleSwap {
+                    target_parent_dir,
+                    existing_bundle: None,
+                    ..
+                } => Some(target_parent_dir),
+                _ => None,
+            })?;
         }
+        let external_receipt = matches!(&install_plan.strategy, InstallStrategy::ExternalInstaller { kind, .. } if *kind != AssetKind::Deb);
         let installing_payload = DownloadProgressPayload {
             attempt_id: super::downloader_http::attempt_id(),
             task_id: req.app_id.clone(),
@@ -1849,6 +1856,21 @@ impl InstallEngine {
                 } else {
                     None
                 };
+                let located_before = if appx {
+                    None
+                } else {
+                    let (name, id) = (app_name.clone(), app_id.clone());
+                    super::run_blocking(move || {
+                        let paths = (reader.located)(&name, &id)?;
+                        (paths.len() <= 128).then(|| {
+                            paths
+                                .iter()
+                                .filter_map(|p| program_entry(p, &name, &id))
+                                .collect()
+                        })
+                    })
+                    .await?
+                };
                 let (mut check, replay) = Receipt::prepare(
                     state,
                     &app_id,
@@ -1860,6 +1882,7 @@ impl InstallEngine {
                     fresh_before,
                     sha256,
                     super::external_check::ExternalAsset {
+                        located_before,
                         name: asset_name.to_owned(),
                         method: install_plan.target_method.clone(),
                         verifies_download,

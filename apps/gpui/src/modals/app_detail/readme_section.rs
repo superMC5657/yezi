@@ -672,6 +672,13 @@ mod tests {
     }
 
     #[gpui::test]
+    fn deeply_nested_open_details_stop_at_plain_text(cx: &mut TestAppContext) {
+        let source = "<details open>\n\n".repeat(150) + "deep\n\n" + &"</details>\n\n".repeat(150);
+        let (vcx, _) = fixture_with_link_recorder(cx, source);
+        assert!(vcx.debug_bounds("md-details-body").is_some());
+    }
+
+    #[gpui::test]
     fn readme_detail_details_toggle_and_keep_nested_state_apart(cx: &mut TestAppContext) {
         let (vcx, opened) = fixture_with_link_recorder(
             cx,

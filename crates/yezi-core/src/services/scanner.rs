@@ -200,7 +200,9 @@ pub async fn scan_and_match_local_apps(
                 &dirs.custom,
             );
 
-            let mut unmanaged = outcome.unmanaged;
+            let unmanaged = outcome.unmanaged;
+            #[cfg(target_os = "linux")]
+            let mut unmanaged = unmanaged;
             #[cfg(target_os = "linux")]
             for id in {
                 let db = state.db()?;
@@ -219,10 +221,6 @@ pub async fn scan_and_match_local_apps(
                     unmanaged.push(row);
                 }
             }
-            // 尚未完成核对的官方安装可能没有安装记录。此时导入同 ID
-            // 的另一来源会推进代次，导致原回执再也无法核对。
-            let pending = crate::installer::pending_inventory_ids(&*state.db()?)?;
-            unmanaged.retain(|row| !pending.contains(&row.catalog_id));
             // 汇总一行 info：只记数量，不记路径/名称原文。
             let mut ev =
                 crate::z_log::WideEvent::new("scanner", "scan done").with_started(scan_start);
@@ -480,7 +478,6 @@ fn commit_imported_with_evidence(
         for app in records {
             let revision = db.installation_revision(&app.app_id)?;
             if expected.get(&app.app_id) != Some(&revision)
-                || crate::installer::ensure_no_pending_external(db, &app.app_id, revision).is_err()
                 || db
                     .get_managed_record(&app.app_id)?
                     .is_some_and(|row| row.is_self_managed())
@@ -609,7 +606,6 @@ pub(crate) async fn import_matched_apps_impl(
             let mut expected = std::collections::BTreeMap::new();
             for id in sources.keys() {
                 let revision = db.installation_revision(id)?;
-                crate::installer::ensure_no_pending_external(&db, id, revision)?;
                 if db
                     .get_managed_record(id)?
                     .is_some_and(|row| row.is_self_managed())

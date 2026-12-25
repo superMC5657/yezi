@@ -765,6 +765,8 @@ pub fn preprocess_markdown_for_render_with_theme(
         seen_fetch: HashSet::new(),
     };
 
+    let resolved = markdown_html::resolve_references(raw_markdown);
+    let raw_markdown = resolved.as_ref();
     let mut output = String::with_capacity(raw_markdown.len());
 
     for (is_code, segment) in split_fenced_code_segments(raw_markdown) {
@@ -996,6 +998,7 @@ static HTML_ISLAND_PARSER: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
 /// 一次渲染共用的样式与资源；HTML 块里嵌套的视图复用同一份。
 #[derive(Clone)]
 struct RenderContext {
+    details_depth: usize,
     style: TextViewStyle,
     blockquote_style: StyleRefinement,
     list_style: StyleRefinement,
@@ -1133,6 +1136,15 @@ impl RenderContext {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
+        // Each expanded body builds a full TextView on the UI thread's stack.
+        if self.details_depth >= 8 {
+            return div()
+                .w_full()
+                .child(markdown_html::strip_tags(&format!("{summary}\n{body}")))
+                .into_any_element();
+        }
+        let mut nested = self.clone();
+        nested.details_depth += 1;
         let expanded = window.use_keyed_state(("md-details", key), cx, |_, _| open);
         let is_open = *expanded.read(cx);
         // 缺省标题与浏览器对无 `<summary>` 的 `<details>` 的处理一致。
@@ -1182,7 +1194,7 @@ impl RenderContext {
                         .debug_selector(|| "md-details-body".into())
                         .w_full()
                         .min_w_0()
-                        .child(self.markdown(("md-details-body", key), body.to_owned())),
+                        .child(nested.markdown(("md-details-body", key), body.to_owned())),
                 )
             })
             .into_any_element()
@@ -1319,6 +1331,7 @@ impl RenderOnce for MarkdownView {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let context = RenderContext {
+            details_depth: 0,
             style,
             blockquote_style: StyleRefinement::default()
                 .border_l_3()

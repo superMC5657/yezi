@@ -365,6 +365,7 @@ async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registerin
                 name: "Fixture.pkg".into(),
                 method: "pkg".into(),
                 verifies_download: true,
+                located_before: None,
                 attempt: None,
             },
             rev,
@@ -436,6 +437,7 @@ async fn reopened_delayed_pkg_install_checks_the_current_owner_before_registerin
                     name: "Fixture-2.pkg".into(),
                     method: "pkg".into(),
                     verifies_download: true,
+                    located_before: None,
                     attempt: Some(48),
                 },
                 rev,
@@ -548,6 +550,7 @@ async fn cli_pkg_recheck_requires_changed_exact_receipt_and_preserves_system_own
         name: name.into(),
         method: "pkg".into(),
         verifies_download: true,
+        located_before: None,
         attempt: None,
     };
     let expected = |stamp: &str| ExpectedProduct {

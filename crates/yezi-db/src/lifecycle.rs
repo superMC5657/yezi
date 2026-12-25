@@ -123,6 +123,10 @@ impl Database {
                AND id NOT GLOB 'archived-external-*'
                AND CASE WHEN json_valid(detail) THEN json_extract(detail,'$.status') END
                    IN ('install_needs_verification','restart_required')
+               AND COALESCE(json_extract(detail,'$.revision'),0) = COALESCE((
+                   SELECT revision FROM installation_revisions
+                   WHERE app_id=json_extract(detail,'$.app_id')
+               ),0)
              ORDER BY created,id",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),

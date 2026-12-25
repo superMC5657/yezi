@@ -55,6 +55,8 @@ pub enum EntryChange {
     Delete(String),
 }
 
+const ENTRY_CHANGED: &str = "pending.entry_changed";
+
 impl EntryChange {
     fn apply(&self, core: &CoreRuntime, id: &str) -> yezi_core::AppResult<Option<CustomAppEntry>> {
         let custom = core.custom();
@@ -65,7 +67,7 @@ impl EntryChange {
             Self::Withdraw => custom.withdraw_submitted(id),
             Self::Delete(token) => {
                 if !custom.delete_custom_app(id, token)? {
-                    return Err(yezi_core::AppError::new("条目已变更，请刷新后重试"));
+                    return Err(yezi_core::AppError::new(ENTRY_CHANGED));
                 }
                 return Ok(None);
             }
@@ -711,6 +713,10 @@ impl AppStore {
         match result {
             Ok(receipt) => {
                 self.commit_receipt(receipt, tone, t_args(locale, done, &[("id", id)]), cx)
+            }
+            Err(error) if error.to_string() == ENTRY_CHANGED => {
+                self.reload_custom_apps(cx);
+                EntryWrite::failed(NoticeTone::Error, t(locale, ENTRY_CHANGED).to_owned())
             }
             Err(error) => EntryWrite::failed(
                 NoticeTone::Error,

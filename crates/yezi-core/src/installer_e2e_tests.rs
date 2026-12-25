@@ -3707,11 +3707,6 @@ async fn windows_app_packages_reach_the_system_installer_and_stay_pending_until_
         Some("Packaged-2.0.0-x64.msix"),
         Some("Packaged-2.0.0.msixbundle"),
     ] {
-        let before = pending();
-        let same_asset = before.first().is_none_or(|(_, raw)| {
-            let prior: serde_json::Value = serde_json::from_str(raw).unwrap();
-            prior["asset"]["name"].as_str() == asset
-        });
         let result = install_or_update_with_sources(
             None,
             &state,
@@ -3739,22 +3734,18 @@ async fn windows_app_packages_reach_the_system_installer_and_stay_pending_until_
             matches!(result, Err(crate::AppError::InstallNeedsVerification)),
             "{asset:?}: {result:?}"
         );
-        if same_asset {
-            expected_handoffs += 1;
-        } else {
-            assert_eq!(
-                pending(),
-                before,
-                "switching assets must preserve the original evidence"
-            );
-        }
+        expected_handoffs += 1;
+        assert_eq!(
+            crate::installer::leftovers::history(&state).unwrap().len(),
+            expected_handoffs
+        );
         assert_eq!(pending().len(), 1);
         assert_eq!(
             PACKAGE_HANDOFFS.load(std::sync::atomic::Ordering::SeqCst),
             expected_handoffs
         );
     }
-    assert_eq!(expected_handoffs, 2);
+    assert_eq!(expected_handoffs, 3);
     let id = "e2eowner/packaged";
     let source = SourcesHost {
         state: &state,
@@ -3791,7 +3782,7 @@ async fn windows_app_packages_reach_the_system_installer_and_stay_pending_until_
         assert_eq!(std::fs::read(downloaded.file_path).unwrap(), bytes);
     }
     assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
-    // Another scan must not orphan the pending handoff by advancing its revision.
+    // Explicit import supersedes the handoff without deleting its history.
     let pending_rows = pending();
     let revision = state.db().unwrap().installation_revision(id).unwrap();
     let path = tmp.path().join("packaged.exe");
@@ -3809,13 +3800,12 @@ async fn windows_app_packages_reach_the_system_installer_and_stay_pending_until_
         expected_link_target: None,
         deb_entry_choice: None,
     };
-    assert!(
-        crate::services::import_matched_apps(state.clone(), vec![request])
-            .await
-            .is_err()
-    );
+    crate::services::import_matched_apps(state.clone(), vec![request])
+        .await
+        .unwrap();
     let db = state.db().unwrap();
-    assert_eq!(db.installation_revision(id).unwrap(), revision);
+    assert!(db.installation_revision(id).unwrap() > revision);
+    assert!(db.pending_external_installations().unwrap().is_empty());
     for (key, raw) in pending_rows {
         assert_eq!(
             db.uninstall_detail(&key, "external_install_check").unwrap(),
@@ -4077,7 +4067,10 @@ async fn setup_exe_without_version_info_records_a_located_install_and_retries_fr
         rows.into_iter().map(|row| row.status).collect::<Vec<_>>()
     };
     assert_eq!(statuses(), ["failed", "cancelled"]);
-    // Successful exit but no entry anywhere: pending, without a lock.
+    // An unrelated, similarly named program was already present before launch.
+    let other = tmp.path().join("T3 Code Helper.exe");
+    std::fs::write(&other, synthetic_pe(2, b"helper")).unwrap();
+    *LOOSE_ENTRY.lock().unwrap() = Some(other);
     let pending = run(|_, _, _| {
         LOOSE_LAUNCHES.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
@@ -4114,7 +4107,15 @@ async fn setup_exe_without_version_info_records_a_located_install_and_retries_fr
     .await
     .unwrap();
     assert_eq!(LOOSE_LAUNCHES.load(Ordering::SeqCst), 4);
-    assert_eq!(statuses(), ["completed", "failed", "cancelled"]);
+    assert_eq!(
+        statuses(),
+        [
+            "completed",
+            "install_needs_verification",
+            "failed",
+            "cancelled"
+        ]
+    );
     assert!(state
         .db()
         .unwrap()
@@ -5516,6 +5517,57 @@ async fn install_shared(
 }
 
 #[tokio::test]
+async fn portable_exe_with_installer_signature_reaches_wizard_after_preview() {
+    let id = "acme/tool";
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let name = "Tool-1.0.0-portable.exe";
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: vec![(name, 5_000_000, synthetic_pe(2, b"NullsoftInst"), true)],
+    })
+    .await;
+    let asset = crate::models::InstallLocationAsset {
+        name: name.into(),
+        kind: "portable_exe".into(),
+        os: "windows".into(),
+    };
+    let shown = crate::services::installer_install::preview_install_dir(
+        &state,
+        id,
+        InstallPlacement::Portable,
+        None,
+        &asset,
+    )
+    .unwrap()
+    .unwrap()
+    .path;
+    let env = recording_env(win_host(), |_, _, _| {
+        Box::pin(async { Err(crate::AppError::cancelled("wizard")) })
+    });
+    let result = install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: id.into(),
+            asset_name: Some(name.into()),
+            expected_install_dir: Some(shown),
+            ..Default::default()
+        },
+        env,
+    )
+    .await;
+    assert!(
+        result.as_ref().is_err_and(|e| e.is_cancelled()),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
 async fn lifecycle_guard_reviewed_location_cannot_drift_between_preview_and_install() {
     let id = "acme/tool";
     for (placement, manual) in [
@@ -5561,7 +5613,7 @@ async fn lifecycle_guard_reviewed_location_cannot_drift_between_preview_and_inst
                 .unwrap();
         } else {
             let occupied = Path::new(&shown);
-            std::fs::create_dir_all(&occupied).unwrap();
+            std::fs::create_dir_all(occupied).unwrap();
             std::fs::write(occupied.join("settings.ini"), b"mine").unwrap();
         }
         let program = synthetic_pe(3, b"tool");

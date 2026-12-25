@@ -342,6 +342,7 @@
     "saved_collect_failed": "Draft saved, but local collection failed for {{id}}: {{error}}",
     "refresh_failed": "Could not refresh the list: {{error}}",
     "save_failed": "Failed to save: {{id}}: {{error}}",
+    "entry_changed": "This entry has changed. Review it and try again.",
     "delete_failed": "Failed to delete: {{id}}: {{error}}",
     "mark_submitted_failed": "Failed to mark: {{id}}: {{error}}",
     "collect_local": "Collect",

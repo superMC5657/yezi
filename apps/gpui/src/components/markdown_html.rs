@@ -361,6 +361,73 @@ fn is_alone(text: &str, image: &Range<usize>) -> bool {
     true
 }
 
+/// 在拆分 HTML 区域前按全文定义解析引用，图片与链接仍走统一的安全检查。
+pub(super) fn resolve_references(source: &str) -> Cow<'_, str> {
+    use markdown::mdast::{Node, ReferenceKind};
+    if !source.contains("]:") {
+        return Cow::Borrowed(source);
+    }
+    let Ok(root) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()) else {
+        return Cow::Borrowed(source);
+    };
+    let mut defs = std::collections::HashMap::new();
+    let mut refs = Vec::new();
+    let mut stack = vec![&root];
+    while let Some(node) = stack.pop() {
+        if let Some(children) = node.children() {
+            stack.extend(children.iter().rev());
+        }
+        match node {
+            Node::Definition(d) => {
+                defs.entry(&d.identifier).or_insert(d);
+            }
+            Node::LinkReference(link) => refs.push((node, &link.identifier, link.reference_kind)),
+            Node::ImageReference(img) => refs.push((node, &img.identifier, img.reference_kind)),
+            _ => {}
+        }
+    }
+    let mut edits = Vec::new();
+    for (node, id, kind) in refs {
+        let (Some(pos), Some(def)) = (node.position(), defs.get(id)) else {
+            continue;
+        };
+        let end = pos.end.offset;
+        let start = match kind {
+            ReferenceKind::Shortcut => end,
+            ReferenceKind::Collapsed => end - 2,
+            ReferenceKind::Full => {
+                let Some(ix) = source[pos.start.offset..end].rfind("][") else {
+                    continue;
+                };
+                pos.start.offset + ix + 1
+            }
+        };
+        let url = def
+            .url
+            .replace(' ', "%20")
+            .replace('(', "%28")
+            .replace(')', "%29")
+            .replace('<', "%3C")
+            .replace('>', "%3E");
+        let title = def
+            .title
+            .as_ref()
+            .map(|t| format!(" \"{}\"", t.replace('"', "&quot;")))
+            .unwrap_or_default();
+        edits.push((start, end, format!("({url}{title})")));
+    }
+    edits.sort_by_key(|edit| edit.0);
+    let mut out = String::new();
+    let mut cursor = 0;
+    for (start, end, replacement) in edits {
+        out.push_str(&source[cursor..start]);
+        out.push_str(&replacement);
+        cursor = end;
+    }
+    out.push_str(&source[cursor..]);
+    Cow::Owned(out)
+}
+
 /// 规整整篇正文的块结构：合并被空行切断的容器，再让 `<div>` 的跨块标签各占一块。
 pub(super) fn normalize_blocks(source: &str) -> String {
     let joined = join_regions(source);
@@ -445,12 +512,23 @@ fn join_regions(source: &str) -> String {
             separate_block(&mut out);
         }
         let html = join_html(&source[region.clone()]);
+        // GFM 在闭合标签后追加脚注，另起一块以保留容器边界。
+        let (html, notes) = html
+            .split_once("<section data-footnotes")
+            .map_or((html.as_str(), None), |(body, notes)| {
+                (body.trim_end(), Some(notes))
+            });
         if html[1..].starts_with("table") {
-            out.push_str(&break_cell_blocks(&html));
+            out.push_str(&break_cell_blocks(html));
         } else {
-            out.push_str(&html);
+            out.push_str(html);
         }
         separate_block(&mut out);
+        if let Some(notes) = notes {
+            out.push_str("<section data-footnotes");
+            out.push_str(notes);
+            separate_block(&mut out);
+        }
         cursor = region.end;
     }
     push_text(&mut out, &source[cursor..]);
@@ -794,6 +872,27 @@ mod tests {
         assert_eq!(
             normalize_inline("<CENTER>hi</center> `<center>`"),
             format!("{CENTER}hi</div> `<center>`")
+        );
+    }
+
+    #[test]
+    fn references_cross_details_and_table_boundaries() {
+        let src = "<details>\n<summary>More</summary>\n\nSee [guide][g] and ![image][i].\n\n[home]: https://example.org\n\n</details>\n\n<table><tr><td>\n\n[guide][g]\n\n</td></tr></table>\n\n[home]\n\n[g]: https://example.org/guide\n[i]: https://example.org/i.png";
+        let out = normalize_blocks(&resolve_references(src));
+        assert_eq!(
+            out.matches("href=\"https://example.org/guide\"").count(),
+            2,
+            "{out}"
+        );
+        assert!(out.contains("src=\"https://example.org/i.png\""), "{out}");
+        assert!(out.contains("[home](https://example.org)"), "{out}");
+        let notes = normalize_blocks("<details>\n\nSee [^1]\n\n[^1]: Note\n\n</details>");
+        assert!(
+            matches!(
+                HtmlIsland::parse(notes.split("\n\n").next().unwrap()),
+                Some(HtmlIsland::Details { .. })
+            ),
+            "{notes}"
         );
     }
 

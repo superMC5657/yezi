@@ -60,7 +60,6 @@ pub use downloader_http::{
     with_download_attempt, DownloadRegistry, DownloadRequest, DOWNLOAD_CANCELLED_MARKER,
 };
 pub use engine::{InstallEngine, InstallLockRegistry, InstallRequest};
-pub use external_check::{ensure_no_pending_external, pending_inventory_ids};
 pub use paths::{
     default_download_dir, default_portable_base_dir, expand_env_path, portable_dir_name,
     resolve_uninstaller_command, sanitize_shortcut_name,

@@ -93,6 +93,7 @@ impl DirSetting {
 struct DirInput {
     setting: DirSetting,
     input: Entity<InputState>,
+    group: gpui::FocusHandle,
     shown: String,
 }
 
@@ -168,6 +169,7 @@ impl StorageSection {
             });
             DirInput {
                 setting: dir,
+                group: cx.focus_handle(),
                 input,
                 shown,
             }
@@ -200,20 +202,23 @@ impl StorageSection {
                 },
             ),
         ];
-        subs.extend(dir_inputs.iter().enumerate().map(|(ix, field)| {
-            cx.subscribe_in(
+        for (ix, field) in dir_inputs.iter().enumerate() {
+            // 输入框与浏览按钮共用焦点范围，切到按钮时不提交半截路径。
+            subs.push(
+                cx.on_focus_out(&field.group, window, move |this, _, window, cx| {
+                    this.commit_dir(ix, window, cx);
+                }),
+            );
+            subs.push(cx.subscribe_in(
                 &field.input,
                 window,
-                move |this, state, ev: &InputEvent, window, cx| {
-                    if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                        let val = state.read(cx).value();
-                        if val.as_ref() != this.dir_inputs[ix].shown {
-                            this.save_dir_setting(ix, val.trim(), window, cx);
-                        }
+                move |this, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.commit_dir(ix, window, cx);
                     }
                 },
-            )
-        }));
+            ));
+        }
         let mut sec = Self {
             history: Default::default(),
             app_store,
@@ -229,6 +234,14 @@ impl StorageSection {
         };
         sec.reload_scan_dirs(cx);
         sec
+    }
+
+    fn commit_dir(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let field = &self.dir_inputs[ix];
+        let val = field.input.read(cx).value();
+        if val.as_ref() != field.shown {
+            self.save_dir_setting(ix, val.trim(), window, cx);
+        }
     }
 
     fn save_dir_setting(
@@ -277,6 +290,7 @@ impl StorageSection {
     }
 
     fn pick_setting_dir(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.dir_inputs[ix].sync(&self.app_store, true, window, cx);
         let window_handle = window.window_handle();
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -414,8 +428,19 @@ impl Render for StorageSection {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.pick_setting_dir(ix, window, cx);
                 }));
-                let row = SettingsRow::new(label)
-                    .control(SettingsField::new(&field.input, label).action(browse));
+                let row = SettingsRow::new(label).control(
+                    div()
+                        .track_focus(&field.group)
+                        .capture_key_down(cx.listener(
+                            move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                                if ev.keystroke.key == "escape" {
+                                    this.dir_inputs[ix].sync(&this.app_store, true, window, cx);
+                                    cx.stop_propagation();
+                                }
+                            },
+                        ))
+                        .child(SettingsField::new(&field.input, label).action(browse)),
+                );
                 if ix == 0 {
                     row.first()
                 } else {
@@ -521,6 +546,41 @@ mod tests {
                 (section.clone(), Root::new(section, window, cx))
             });
         (section, VisualTestContext::from_window(handle.into(), cx))
+    }
+
+    #[gpui::test]
+    fn escape_and_cancelled_picker_discard_the_draft_before_blur(cx: &mut TestAppContext) {
+        let (section, mut vcx) = open(cx);
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        for picker in [false, true] {
+            vcx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let input = section.read(cx).dir_inputs[2].input.clone();
+                window.focus(&gpui::Focusable::focus_handle(input.read(cx), cx), cx);
+                input.update(cx, |i, cx| i.set_value("unfinished", window, cx));
+            });
+            if picker {
+                let at = vcx.debug_bounds("shared-dir-browse").unwrap().center();
+                vcx.simulate_click(at, gpui::Modifiers::none());
+                assert!(vcx.did_prompt_for_paths());
+                vcx.simulate_path_prompt_response(|_| None);
+            } else {
+                vcx.simulate_keystrokes("escape");
+            }
+            let at = vcx
+                .debug_bounds("settings-toggle-scan-dirs")
+                .unwrap()
+                .center();
+            vcx.simulate_click(at, gpui::Modifiers::none());
+            vcx.run_until_parked();
+            vcx.update(|_, cx| {
+                let s = section.read(cx);
+                let field = &s.dir_inputs[2];
+                assert_eq!(field.input.read(cx).value().as_ref(), field.shown);
+                assert!(s.notice.read(cx).feedback().is_none(), "unexpected save");
+            });
+        }
     }
 
     #[gpui::test]

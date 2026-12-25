@@ -85,6 +85,17 @@ describe('useCustomApps：写入—重拉序列', () => {
     expect(deps.showToast).not.toHaveBeenCalled();
   });
 
+  it('删除令牌过期时重拉列表，不自动重试删除', async () => {
+    const { rendered } = renderCustomApps();
+    await waitFor(() => expect(mocks.listCustomApps).toHaveBeenCalledTimes(1));
+    mocks.deleteCustomApp.mockResolvedValueOnce(false);
+    await act(async () => {
+      await expect(rendered.result.current.handleDeleteCustomApp('acme/atlas', 'old')).rejects.toThrow();
+    });
+    expect(mocks.deleteCustomApp).toHaveBeenCalledTimes(1);
+    expect(mocks.listCustomApps).toHaveBeenCalledTimes(2);
+  });
+
   it('写入失败：错误向上抛出且不重拉（不静默刷新）', async () => {
     const { rendered, deps } = renderCustomApps();
     await waitFor(() => expect(mocks.listCustomApps).toHaveBeenCalledTimes(1));

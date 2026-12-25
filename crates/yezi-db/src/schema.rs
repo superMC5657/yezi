@@ -509,9 +509,14 @@ impl Database {
                 AFTER INSERT ON custom_apps WHEN NEW.version_token = '' BEGIN
                     UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE id = NEW.id;
                 END;
-                CREATE TRIGGER IF NOT EXISTS custom_apps_update_version
+                -- 后台详情与平台补全只更新库内条目的载荷，不使用户操作失效。
+                DROP TRIGGER IF EXISTS custom_apps_update_version;
+                CREATE TRIGGER custom_apps_update_version
                 AFTER UPDATE OF payload_json, status, pr_url, archived ON custom_apps
-                WHEN NEW.version_token = OLD.version_token BEGIN
+                WHEN NEW.version_token = OLD.version_token AND (
+                    OLD.status = 'draft' OR NEW.status IS NOT OLD.status
+                    OR NEW.pr_url IS NOT OLD.pr_url OR NEW.archived IS NOT OLD.archived
+                ) BEGIN
                     UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE id = NEW.id;
                 END;
                 "#,

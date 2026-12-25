@@ -1060,6 +1060,7 @@ fn update_custom_app_from_detail_and_platforms_mirror_catalog_apps_rules() {
     collected.icon = String::new();
     db.upsert_custom_app_payload(&collected).unwrap();
     db.mark_custom_app_collected("o/col").unwrap();
+    let before_token = db.get_custom_app("o/col").unwrap().unwrap().version_token;
     let before_updated_at = db.get_custom_app("o/col").unwrap().unwrap().updated_at;
 
     let make_detail = |id: &str| yezi_model::models::AppDetail {
@@ -1135,6 +1136,7 @@ fn update_custom_app_from_detail_and_platforms_mirror_catalog_apps_rules() {
     stale.is_stale = Some(true);
     assert!(!db.update_custom_app_from_detail(&stale).unwrap());
     assert_eq!(db.get_custom_app("o/col").unwrap().unwrap().item.stars, 555);
+    assert!(db.delete_custom_app("o/col", &before_token).unwrap());
 }
 
 /// 草稿校验契约（parity）：与前端 `PendingView.validationParity.test.ts` 共用

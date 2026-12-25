@@ -65,6 +65,9 @@ pub(super) struct ExternalAsset {
     pub verifies_download: bool,
     #[serde(default)]
     pub attempt: Option<u64>,
+    /// None means name-only discovery was unavailable before launch.
+    #[serde(default)]
+    pub located_before: Option<Vec<PathBuf>>,
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Receipt {
@@ -85,10 +88,6 @@ pub(super) struct Receipt {
     /// recorded from a located entry instead of exact product evidence.
     #[serde(default)]
     pub exited: bool,
-    /// App Installer returned to YeZi, but Windows has not yet registered the
-    /// package. A prepared receipt alone is never enough to repeat a handoff.
-    #[serde(default)]
-    appx_handoff_returned: bool,
 }
 
 pub(super) fn key(app_id: &str, revision: i64) -> String {
@@ -96,17 +95,6 @@ pub(super) fn key(app_id: &str, revision: i64) -> String {
         "external-{:x}",
         Sha256::digest(format!("{revision}:{app_id}").as_bytes())
     )
-}
-
-/// A different strategy must not advance the installation revision under
-/// an unresolved external installer, which would orphan its recheck evidence.
-pub fn ensure_no_pending_external(db: &Database, app_id: &str, revision: i64) -> AppResult<()> {
-    if let Some(raw) = db.uninstall_detail(&key(app_id, revision), KIND)? {
-        if let Some(prior) = pending_receipt(&raw)? {
-            return Err(prior.pending_error());
-        }
-    }
-    Ok(())
 }
 
 // Reconciliation needs the original asset. Readable pre-asset history can be
@@ -153,33 +141,21 @@ impl Receipt {
         let mut archive_as = None;
         if let Some(raw) = db.uninstall_detail(&id, KIND)? {
             if let Some(prior) = pending_receipt(&raw)? {
-                if prior.row.id != id
-                    || prior.row.app_id != app_id
-                    || prior.revision != revision
-                    || prior.row.target != target
-                    || prior.row.version.as_deref() != Some(release)
-                    || prior.asset_sha256 != asset_sha256
-                    || prior
+                // Only a reboot of this exact package is a read-only retry.
+                if prior.row.status == "restart_required"
+                    && prior.row.id == id
+                    && prior.row.app_id == app_id
+                    && prior.revision == revision
+                    && prior.row.target == target
+                    && prior.row.version.as_deref() == Some(release)
+                    && prior.asset_sha256 == asset_sha256
+                    && prior
                         .asset
                         .as_ref()
-                        .is_some_and(|old| old.name != asset.name || old.method != asset.method)
-                {
-                    return Err(prior.pending_error());
-                }
-                // A restart or an unobserved exit allows only a recheck. Retrying a
-                // finished installer or a manual App Installer handoff must preserve
-                // the original baseline until installation has been confirmed.
-                if prior.row.status == "restart_required"
-                    || !(prior.exited || (prior.is_appx() && prior.appx_handoff_returned))
+                        .is_some_and(|old| old.name == asset.name && old.method == asset.method)
                 {
                     return Ok((prior, true));
                 }
-                let mut retry = prior;
-                retry.asset = Some(asset);
-                retry.exited = false;
-                retry.appx_handoff_returned = false;
-                retry.persist(&db, None)?;
-                return Ok((retry, false));
             }
             archive_as = Some((
                 format!("archived-external-{}", super::review::random_id()?),
@@ -221,7 +197,6 @@ impl Receipt {
             revision,
             restart_code: None,
             exited: false,
-            appx_handoff_returned: false,
         };
         receipt.persist(&db, archive_as)?;
         Ok((receipt, false))
@@ -255,10 +230,7 @@ impl Receipt {
                 "restart_required"
             }
             e if e.is_cancelled() => "cancelled",
-            AppError::InstallNeedsVerification => {
-                self.appx_handoff_returned = self.is_appx();
-                "install_needs_verification"
-            }
+            AppError::InstallNeedsVerification => "install_needs_verification",
             _ => "failed",
         }
         .into();
@@ -444,9 +416,8 @@ pub(super) fn same_existing_executable(old: &Path, new: &Path) -> bool {
 
 /// Exact evidence first; after a successful installer exit, any executable
 /// entry found at the original path, through the product's registry rows or
-/// by a loose name lookup. For MSIX/AppX packages (where App Installer opens
-/// asynchronously), never accept pre-existing baseline entries. For
-/// `restart_required` without exact installer metadata (`fresh_before == None`),
+/// by a loose name lookup. Discovery must not claim a pre-existing entry.
+/// After reboot without exact metadata, only
 /// accept a changed binary or newly located entry after reboot so incomplete
 /// installers never deadlock. The newest candidate wins.
 pub(super) async fn locate(
@@ -476,6 +447,7 @@ pub(super) async fn locate(
         .unwrap_or_default();
     let prior_sha256 = check.bound_before.as_ref().map(|b| b.sha256.clone());
     let prior_identity = check.bound_before.as_ref().map(|b| b.identity.clone());
+    let located_before = check.asset.as_ref().and_then(|a| a.located_before.clone());
     let appx = check.is_appx();
     super::run_blocking(move || {
         fn add(entries: &mut Vec<PathBuf>, entry: Option<PathBuf>) {
@@ -490,7 +462,7 @@ pub(super) async fn locate(
         if entries.is_empty() {
             if let Some(expected) = &expected {
                 for entry in candidate_entries(reader, expected, &name, &id).unwrap_or_default() {
-                    if appx && baseline_entries.contains(&entry) {
+                    if baseline_entries.contains(&entry) {
                         continue;
                     }
                     add(&mut entries, Some(entry));
@@ -498,8 +470,13 @@ pub(super) async fn locate(
             }
         }
         if entries.is_empty() && !appx {
-            for path in (reader.located)(&name, &id).unwrap_or_default() {
-                add(&mut entries, program_entry(&path, &name, &id));
+            let before = located_before?;
+            for path in (reader.located)(&name, &id)? {
+                let entry = program_entry(&path, &name, &id);
+                add(
+                    &mut entries,
+                    entry.filter(|e| !baseline_entries.contains(e) && !before.contains(e)),
+                );
             }
         }
         let entry = entries
@@ -793,31 +770,29 @@ mod review_fix_tests {
                         name: format!("setup-{version}.exe"),
                         method: "setup_exe".into(),
                         verifies_download: true,
+                        located_before: None,
                         attempt: None,
                     },
                     revision,
                 )
             };
             let (mut first, _) = prepare("v1").unwrap();
-            assert!(prepare("v1").unwrap().1);
             first.returned(&host, &error).unwrap();
-            let before = host.db().unwrap().pending_external_installations().unwrap();
-            assert!(prepare("v2").is_err());
-            assert!(prepare("v1").unwrap().1);
-            assert!(ensure_no_pending_external(&*host.db().unwrap(), id, revision).is_err());
+            let reboot = matches!(error, AppError::RestartRequired(_));
+            assert_eq!(prepare("v1").unwrap().1, reboot);
+            assert!(!prepare("v2").unwrap().1);
             let rows = leftovers::history(&host).unwrap();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].status, first.row.status);
-            assert_eq!(rows[0].version.as_deref(), Some("v1"));
-            assert_eq!(rows[0].action, Some(HistoryAction::Install));
+            assert_eq!(rows.len(), if reboot { 2 } else { 3 });
+            assert_eq!(rows[0].version.as_deref(), Some("v2"));
+            assert_eq!(rows.last().unwrap().status, first.row.status);
             drop(host);
             let reopened = Database::open(temp.path().join("install.db")).unwrap();
-            assert_eq!(reopened.pending_external_installations().unwrap(), before);
+            assert_eq!(reopened.pending_external_installations().unwrap().len(), 1);
         }
     }
 
     #[test]
-    fn lifecycle_guard_appx_only_completed_handoffs_can_retry_identical_bytes() {
+    fn interrupted_appx_handoff_allows_a_new_request() {
         use crate::installer::TestInstallerHost;
         let temp = tempfile::tempdir().unwrap();
         let host = TestInstallerHost::new(Database::open(temp.path().join("install.db")).unwrap());
@@ -838,28 +813,23 @@ mod review_fix_tests {
                     name: "tool.msix".into(),
                     method: "setup_exe".into(),
                     verifies_download: true,
+                    located_before: None,
                     attempt: Some(1),
                 },
                 revision,
             )
         };
-        let (mut current, replay) = prepare("original").unwrap();
-        assert!(!replay);
-        assert!(
-            prepare("original").unwrap().1,
-            "an in-flight handoff is read-only"
-        );
-        current
-            .returned(&host, &AppError::InstallNeedsVerification)
-            .unwrap();
-        let before = host.db().unwrap().pending_external_installations().unwrap();
-        assert!(prepare("different").is_err());
-        assert_eq!(
-            host.db().unwrap().pending_external_installations().unwrap(),
-            before
-        );
         assert!(!prepare("original").unwrap().1);
-        assert!(prepare("original").unwrap().1);
+        assert!(!prepare("original").unwrap().1);
+        assert!(!prepare("different").unwrap().1);
+        assert_eq!(
+            host.db()
+                .unwrap()
+                .pending_external_installations()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -889,8 +859,7 @@ mod review_fix_tests {
                 .unwrap()
                 .save_uninstall_history(&id, KIND, &legacy.to_string())
                 .unwrap();
-            assert!(ensure_no_pending_external(&*host.db().unwrap(), app, revision).is_ok());
-            assert!(pending_inventory_ids(&*host.db().unwrap())
+            assert!(pending_inventory_ids(&host.db().unwrap())
                 .unwrap()
                 .is_empty());
             let (_, replay) = Receipt::prepare(
@@ -907,6 +876,7 @@ mod review_fix_tests {
                     name: "new.exe".into(),
                     method: "setup_exe".into(),
                     verifies_download: true,
+                    located_before: None,
                     attempt: Some(2),
                 },
                 revision,
@@ -951,6 +921,7 @@ mod review_fix_tests {
                     name: format!("setup-{version}.exe"),
                     method: "setup_exe".into(),
                     verifies_download: true,
+                    located_before: None,
                     attempt: None,
                 },
                 revision,
@@ -1051,12 +1022,12 @@ mod review_fix_tests {
                 name: "App-2.0.0.msixbundle".into(),
                 method: "setup_exe".into(),
                 verifies_download: true,
+                located_before: None,
                 attempt: None,
             }),
             revision: 1,
             restart_code: None,
             exited: true,
-            appx_handoff_returned: false,
         };
         assert!(locate(&receipt, test_reader(), true)
             .await
@@ -1108,12 +1079,12 @@ mod review_fix_tests {
                 name: "Tool-2.0.0-setup.exe".into(),
                 method: "setup_exe".into(),
                 verifies_download: true,
+                located_before: None,
                 attempt: None,
             }),
             revision: 1,
             restart_code: Some(3010),
             exited: false,
-            appx_handoff_returned: false,
         };
         // Unchanged binary before reboot must NOT settle.
         assert!(locate(&receipt, test_reader(), false)

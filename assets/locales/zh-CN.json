@@ -342,6 +342,7 @@
     "saved_collect_failed": "草稿已保存，但收录进本地失败：{{id}}：{{error}}",
     "refresh_failed": "列表刷新失败：{{error}}",
     "save_failed": "保存失败：{{id}}：{{error}}",
+    "entry_changed": "条目已变更，请核对后重试",
     "delete_failed": "删除失败：{{id}}：{{error}}",
     "mark_submitted_failed": "标记失败：{{id}}：{{error}}",
     "collect_local": "收录进本地",
