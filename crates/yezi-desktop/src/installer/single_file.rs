@@ -597,7 +597,9 @@ pub(super) fn archive_entry(
             continue;
         }
         let path = item.path();
-        if super::inplace::is_document(&path) {
+        if super::inplace::is_document(&path)
+            && !program::is_program(&path, &item.file_name().to_string_lossy())?
+        {
             docs.push(path);
         } else if main.replace(path).is_some() {
             multiple = true;

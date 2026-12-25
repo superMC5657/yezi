@@ -670,6 +670,7 @@ pub fn installed_path_present(app: &InstalledApp) -> io::Result<bool> {
     if yezi_scanner::NodePm::from_method(&app.install_method).is_some() {
         return Ok(node_evidence(app)?.is_some());
     }
+    super::protected::check_entry_owner(app).map_err(io::Error::other)?;
     program_present(path, &app.app_name, &app.app_id)
 }
 
@@ -1313,6 +1314,7 @@ fn launch_installed_app_with(
     };
     if let Some(app) = &installed_app_opt {
         guard.lock_installed(app)?;
+        super::protected::check_entry_owner(app)?;
     }
     if let Some(app) = installed_app_opt.as_ref().filter(|a| a.is_self_managed()) {
         let link = Path::new(yezi_scanner::version::unquote_path(&app.install_path));

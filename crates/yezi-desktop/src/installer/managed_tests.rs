@@ -727,6 +727,31 @@ fn receiptless_files_require_the_correct_repository_even_after_a_rescan() {
 }
 
 #[test]
+fn a_portable_receipt_cannot_launch_or_inventory_a_reused_directory() {
+    use super::super::{InstallScope, TestInstallerHost};
+    let temp = yezi_net::test_support::private_tempdir();
+    let root = temp.path().join("acme-cli-motrix");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let program = root.join("bin/motrix.exe");
+    std::fs::write(&program, b"other app").unwrap();
+    std::fs::write(
+        root.join(".yezi-manifest.json"),
+        r#"{"schema":1,"app_id":"acme-cli/motrix","files":["bin/motrix.exe"]}"#,
+    )
+    .unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let mut app = sample_app("acme/cli-motrix", "1");
+    app.install_scope = Some(InstallScope::YeziPortable);
+    app.install_path = program.display().to_string();
+    record_installed(&db, &app).unwrap();
+    let host = TestInstallerHost::new(db);
+    let error = launch_installed_app_with(&host, &app.app_id, true, |_| panic!("wrong program"))
+        .unwrap_err();
+    assert!(error.to_string().contains("其他应用"), "{error}");
+    assert!(installed_path_present(&app).is_err());
+}
+
+#[test]
 fn unavailable_managed_entries_never_fall_through_to_name_discovery() {
     use super::super::{InstallScope, TestInstallerHost};
     let temp = yezi_net::test_support::private_tempdir();

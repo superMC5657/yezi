@@ -85,9 +85,11 @@ function importRequestOf(item: AppMatchResult, active: MatchedSourceCandidate): 
     app_id: item.catalog_id,
     app_name: item.name,
     version: active.local_version,
-    install_path: nodePm || active.scanned.link_target
-      ? active.scanned.install_location || active.resolved_executable_path || undefined
-      : active.resolved_executable_path || active.scanned.install_location || undefined,
+    install_path: kind === 'shared_dir'
+      ? active.scanned.install_location || undefined
+      : nodePm || active.scanned.link_target
+        ? active.scanned.install_location || active.resolved_executable_path || undefined
+        : active.resolved_executable_path || active.scanned.install_location || undefined,
     uninstall_command: bindingPackage ? undefined : active.scanned.uninstall_string || undefined,
     installed_at: active.scanned.installed_at || undefined,
   };
@@ -100,6 +102,8 @@ function importRequestOf(item: AppMatchResult, active: MatchedSourceCandidate): 
     if (active.deb_entry_choice) req.deb_entry_choice = active.deb_entry_choice;
   } else if (kind === 'portable_dir') {
     req.install_method = 'portable_zip';
+  } else if (kind === 'shared_dir') {
+    req.install_method = kind;
   }
   return req;
 }

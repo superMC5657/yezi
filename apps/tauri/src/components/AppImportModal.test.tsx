@@ -141,6 +141,23 @@ describe('AppImportModal', () => {
     expect(rowOf('OBS Studio').textContent).not.toContain(obsDetected);
   });
 
+  it('keeps the shared file location and source for ordinary programs', async () => {
+    const path = 'C:\\mine\\tool.exe';
+    const tool = match('acme/tool', 'Tool', 'tool', 1, 'high', ['executable'], {
+      source_kind: 'shared_dir',
+      install_location: path,
+    });
+    tool.resolved_executable_path = 'C:\\else\\tool.exe';
+    hooks.importApps.mockResolvedValueOnce(2);
+    const { onImportSuccess } = await renderModal([tool, RESULTS[1]]);
+    fireEvent.click(screen.getByText(i18n.t('import_modal.import_btn')));
+    await waitFor(() => expect(onImportSuccess).toHaveBeenCalledWith(2));
+    const [shared, ordinary] = hooks.importApps.mock.calls[0][0];
+    expect(shared).toMatchObject({ install_method: 'shared_dir', install_path: path });
+    expect(shared.expectedLinkTarget).toBeUndefined();
+    expect(ordinary.install_method).toBeUndefined();
+  });
+
   it('sends the displayed link and its scanned target, keeping a stale selection open for rescanning', async () => {
     const link = 'C:\\Users\\me\\.local\\bin\\codex.exe';
     const target = 'C:\\Users\\me\\.codex\\releases\\0.180.0\\codex.exe';

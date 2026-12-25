@@ -89,6 +89,7 @@ impl Files {
         }
         let data: PortableManifest =
             serde_json::from_slice(&fs::read(&manifest).map_err(failure)?).map_err(failure)?;
+        check_owner(&data, &app.app_id)?;
         if data.schema != 1
             || data.files.len() > DEFAULT_EXTRACT_LIMITS.max_entries
             || proof(&manifest)? != manifest_proof
@@ -139,9 +140,18 @@ impl Files {
         {
             return Err("无法核实便携安装目录".into());
         }
-        let owner = bound.is_none().then_some(app.app_id.as_str());
-        let listed = match (listed_files(&root, owner), &bound) {
-            (Ok(listed), None) => {
+        // A receipt survives a directory being moved away and its short name
+        // being reused by another channel. Never fall back on an owner conflict.
+        let manifest = read_manifest(&root)?;
+        if let Some(data) = &manifest {
+            check_owner(data, &app.app_id)?;
+        }
+        let listed = match (manifest, &bound) {
+            (Some(data), None) if !data.identifies(&app.app_id, &root) => {
+                return Err("便携清单无效".into());
+            }
+            (Some(data), None) => {
+                let listed = listed_files(data)?;
                 let main = Path::new(app.install_path.trim_matches('"'))
                     .strip_prefix(&root)
                     .map_err(|_| "安装清单中没有主程序")?;
@@ -158,10 +168,9 @@ impl Files {
                 }
                 listed
             }
-            (Ok(listed), Some(_)) => listed,
-            // A damaged manifest falls back to what the receipt recorded.
-            (Err(_), Some(bound)) => bound.entries.keys().cloned().collect(),
-            (Err(e), None) => return Err(e),
+            (Some(data), Some(_)) => listed_files(data)?,
+            (None, Some(bound)) => bound.entries.keys().cloned().collect(),
+            (None, None) => return Err("便携目录缺少 YeZi 清单".into()),
         };
         Ok((bound, root, listed))
     }
@@ -398,16 +407,57 @@ pub(super) fn receiptless_root(app: &InstalledApp) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// The manifest and every path it lists, relative to `root`.
-fn listed_files(root: &Path, required_owner: Option<&str>) -> AppResult<Vec<PathBuf>> {
+fn check_owner(data: &PortableManifest, app_id: &str) -> Result<(), String> {
+    if data.app_id.as_deref().is_some_and(|owner| {
+        yezi_model::canonical_lookup_id(owner) != yezi_model::canonical_lookup_id(app_id)
+    }) {
+        return Err("便携目录已属于其他应用，请核对安装位置或从列表移除旧记录".into());
+    }
+    Ok(())
+}
+
+/// A program can live below bin/ or another subdirectory. A conflicting
+/// manifest invalidates the recorded path even if the executable still exists.
+pub(super) fn check_entry_owner(app: &InstalledApp) -> Result<(), String> {
+    let entry = Path::new(yezi_scanner::version::unquote_path(&app.install_path));
+    let names = yezi_model::path_utils::placement_dir_names(&app.app_id);
+    for root in entry.ancestors() {
+        if root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+            && root.is_dir()
+        {
+            check_directory_owner(root, &app.app_id)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_directory_owner(root: &Path, id: &str) -> Result<(), String> {
+    if let Some(data) = read_manifest(root)? {
+        check_owner(&data, id)?;
+    }
+    Ok(())
+}
+
+fn read_manifest(root: &Path) -> Result<Option<PortableManifest>, String> {
     let manifest = root.join(YEZI_MANIFEST_FILE);
-    let meta = fs::symlink_metadata(&manifest).map_err(|_| "便携目录缺少 YeZi 清单")?;
+    let meta = match fs::symlink_metadata(&manifest) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other.map_err(failure)?,
+    };
     if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
         return Err("便携清单无效".into());
     }
-    let data: PortableManifest =
-        serde_json::from_slice(&fs::read(&manifest).map_err(failure)?).map_err(failure)?;
-    if data.schema != 1 || required_owner.is_some_and(|id| !data.identifies(id, root)) {
+    serde_json::from_slice(&fs::read(&manifest).map_err(failure)?)
+        .map(Some)
+        .map_err(failure)
+}
+
+/// The manifest and every path it lists, relative to the installation root.
+fn listed_files(data: PortableManifest) -> AppResult<Vec<PathBuf>> {
+    if data.schema != 1 {
         return Err("便携清单无效".into());
     }
     let mut listed = BTreeSet::from([PathBuf::from(YEZI_MANIFEST_FILE)]);

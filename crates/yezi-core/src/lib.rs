@@ -42,6 +42,7 @@ pub struct AppState {
     pub(crate) login_notice: tokio::sync::Notify,
     /// 盘点串行化，不在文件探测或网络检查期间持有数据库锁。
     pub(crate) inventory_scan: tokio::sync::Mutex<()>,
+    pub(crate) shared_scan_roots: services::scanner::SharedScanRoots,
     /// Unacknowledged startup catalog synchronization for this runtime.
     pub(crate) startup_catalog_synced: services::startup::StartupCatalogSync,
     /// 在途下载任务注册表（供 `cancel_download` 协同取消并保护安装期不误取消）。
@@ -83,6 +84,7 @@ impl AppState {
             downloads: crate::installer::DownloadRegistry::new(),
             install_locks: crate::installer::InstallLockRegistry::new(),
             inventory_scan: tokio::sync::Mutex::new(()),
+            shared_scan_roots: Default::default(),
             cache_dir: data_dir.join("cache"),
             data_dir,
             channel,

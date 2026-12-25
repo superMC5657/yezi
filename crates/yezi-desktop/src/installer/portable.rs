@@ -765,6 +765,7 @@ pub(super) fn sync_rename_parents(from: &Path, to: &Path) -> Result<(), String> 
 fn publish_directory(
     promote: &Path,
     target: &Path,
+    app_id: &str,
     destination: DirectoryDestination,
     journal: &super::review::Previous,
     program: &Path,
@@ -795,6 +796,7 @@ fn publish_directory(
     if authorized.root != target {
         return Err("原安装目录不符，未替换".into());
     }
+    super::protected::check_directory_owner(target, app_id)?;
     authorized.mark_dropped_changes(promote)?;
     let snapshot = checked_snapshot(target, &authorized)?;
     copy_unowned(target, promote, &authorized, &snapshot)?;
@@ -826,6 +828,8 @@ fn publish_directory(
     #[cfg(all(test, target_os = "linux"))]
     super::publication::test_crash_at("old-parked");
     let result = (|| {
+        // 文件快照只能确认遍历后的内容未变，归属必须以实际移走的原目录为准。
+        super::protected::check_directory_owner(&backup, app_id)?;
         if checked_snapshot(&backup, &authorized)? != snapshot {
             return Err("原目录内容已变化，未替换".to_owned());
         }
@@ -1057,6 +1061,7 @@ where
     let backup = publish_directory(
         &promote_dir,
         app_dir,
+        app_id,
         policy.destination,
         &policy.journal,
         &main_exe,
@@ -1848,6 +1853,28 @@ mod destination_tests {
         assert_eq!(fs::read(app.join("user.bin")).unwrap(), b"independent data");
         assert!(!app.join("fixture.exe").exists());
         assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn publication_cannot_replace_a_foreign_owner_even_with_matching_observations() {
+        let workspace = yezi_net::test_support::private_tempdir();
+        let app = workspace.path().join("acme-cli-fixture");
+        commit_portable_staging(&app, "fixture", "acme-cli/fixture", policy(), |dir| {
+            stage(dir, false)
+        })
+        .unwrap();
+        // 清单核验和遍历文件之间目录已被换走，元数据快照完整地对应另一个应用。
+        let upgrade = StagingPolicy {
+            destination: fixture_destination(&app).unwrap(),
+            ..policy()
+        };
+        let old = fs::read(app.join(YEZI_MANIFEST_FILE)).unwrap();
+        let result = commit_portable_staging(&app, "fixture", "acme/cli-fixture", upgrade, |dir| {
+            stage(dir, true)
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(app.join(YEZI_MANIFEST_FILE)).unwrap(), old);
+        assert!(!app.join("config.yaml").exists());
     }
 
     #[test]

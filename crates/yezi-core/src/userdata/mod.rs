@@ -162,6 +162,7 @@ pub struct ImportPlan {
 /// 导入事务提交后需同步到运行期状态的副作用项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ImportSideEffects {
+    pub previous_shared_dir: Option<std::path::PathBuf>,
     pub catalog_changed: bool,
     pub active_mirror: Option<String>,
     pub launch_on_startup: Option<bool>,
@@ -293,7 +294,9 @@ pub(crate) fn import_backup_with_effects(
                 } else {
                     crate::db::normalize_setting_value(key, value)
                 };
-                crate::services::settings::store_setting(db, key, &normalized)?;
+                if let Some(old) = crate::services::settings::store_setting(db, key, &normalized)? {
+                    effects.previous_shared_dir = Some(old);
+                }
                 if key == "active_mirror" {
                     effects.active_mirror = Some(normalized);
                 } else if key == "launch_on_startup" {

@@ -439,6 +439,7 @@ impl CoreRuntime {
             social_clock: Mutex::default(),
             github_token: Mutex::new(saved_token.clone()),
             sync_lock: tokio::sync::Mutex::new(()),
+            shared_scan_roots: Default::default(),
             startup_catalog_synced: Default::default(),
             login_notice: Default::default(),
             downloads: crate::installer::DownloadRegistry::new(),

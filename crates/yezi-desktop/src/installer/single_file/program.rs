@@ -98,26 +98,31 @@ pub(super) fn find(root: &Path, host: TargetHost) -> Result<PathBuf, String> {
             listed(&contents.needed)
         ));
     }
-    let mut usable = Vec::new();
-    let mut refused = None;
-    for path in contents.programs {
-        match validate_binary(&path, host) {
-            Ok(_) => usable.push(path),
-            Err(why) => refused = Some(why),
+    // 被拒的程序可能正是主程序，不能把余下的辅助程序当作唯一入口。
+    let mut usable = contents.programs;
+    for path in &usable {
+        validate_binary(path, host)?;
+    }
+    // 仅同目录下与主程序配对的 Godot_console.exe 这类窗口版本可省略。
+    if let [a, b] = usable.as_slice() {
+        if host.os == DetectedOs::Windows && a.parent() == b.parent() {
+            let (a, b) = (stem(a), stem(b));
+            let paired = |main: &str, console: &str| {
+                console
+                    .strip_prefix(main)
+                    .is_some_and(|suffix| matches!(suffix, "_console" | "-console" | ".console"))
+            };
+            if paired(&a, &b) {
+                return Ok(usable.remove(0));
+            }
+            if paired(&b, &a) {
+                return Ok(usable.remove(1));
+            }
         }
     }
-    let stems: Vec<String> = usable.iter().map(|path| stem(path)).collect();
-    // `Godot_console.exe` 这类只是同一程序的命令行窗口版本。
-    usable.retain(|path| {
-        let own = stem(path);
-        !["_console", "-console", ".console"]
-            .iter()
-            .filter_map(|suffix| own.strip_suffix(suffix))
-            .any(|main| stems.iter().any(|other| other == main))
-    });
     match usable.len() {
         1 => Ok(usable.remove(0)),
-        0 => Err(refused.unwrap_or_else(|| "压缩包里没有找到可以直接运行的程序".into())),
+        0 => Err("压缩包里没有找到可以直接运行的程序".into()),
         _ => {
             let mut names: Vec<String> = usable
                 .iter()
@@ -228,7 +233,7 @@ fn is_library(name: &str) -> bool {
     LIBRARY_EXTENSIONS.contains(&extension(name)) || name.contains(".so.")
 }
 
-fn is_program(path: &Path, name: &str) -> Result<bool, String> {
+pub(super) fn is_program(path: &Path, name: &str) -> Result<bool, String> {
     if name.ends_with(".exe") {
         return Ok(true);
     }
@@ -239,6 +244,7 @@ fn is_program(path: &Path, name: &str) -> Result<bool, String> {
     Ok(matches!(
         head.as_slice(),
         b"\x7fELF"
+            | [b'M', b'Z', ..]
             | [0xfe, 0xed, 0xfa, 0xce | 0xcf]
             | [0xce | 0xcf, 0xfa, 0xed, 0xfe]
             | [0xca, 0xfe, 0xba, 0xbe | 0xbf]

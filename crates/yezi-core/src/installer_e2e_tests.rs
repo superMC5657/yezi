@@ -2086,6 +2086,83 @@ async fn remove_reviewed(state: &AppState, app_id: &str) {
 }
 
 #[tokio::test]
+async fn a_portable_receipt_cannot_take_over_files_from_another_repository() {
+    let first = yezi_net::test_support::private_tempdir();
+    let second = yezi_net::test_support::private_tempdir();
+    let (a, _, root) = setup_state(first.path());
+    let (b, _, _) = setup_state(second.path());
+    b.db()
+        .unwrap()
+        .set_setting("portable_dir", root.to_str().unwrap())
+        .unwrap();
+    let old_id = "acme/cli-motrix";
+    let new_id = "acme-cli/motrix";
+    let srv = portable_release(
+        old_id,
+        "1.0.0",
+        &[
+            ("motrix.exe", &synthetic_pe(3, b"old")),
+            ("a.dll", b"only-a"),
+        ],
+    )
+    .await;
+    let old = install_portable(&a, &srv, old_id, InstallMode::Install)
+        .await
+        .unwrap();
+    let crate::installer::leftovers::Outcome::Confirm { token, .. } =
+        InstallEngine::uninstall_reviewed(&a, old_id, None, false)
+            .await
+            .unwrap()
+    else {
+        panic!("expected original uninstall preview")
+    };
+    let dir = root.join("acme-cli-motrix");
+    std::fs::rename(&dir, root.join("moved")).unwrap();
+    let image = synthetic_pe(3, b"other");
+    let srv = portable_release(
+        new_id,
+        "1.0.0",
+        &[("motrix.exe", &image), ("b.dll", b"only-b")],
+    )
+    .await;
+    let other = install_portable(&b, &srv, new_id, InstallMode::Install)
+        .await
+        .unwrap();
+    assert_eq!(other.install_path, old.install_path);
+    let registered = b.db().unwrap().get_installed_app(new_id).unwrap().unwrap();
+
+    let manifest = dir.join(".yezi-manifest.json");
+    let original = std::fs::read(&manifest).unwrap();
+    assert!(
+        InstallEngine::uninstall_reviewed(&a, old_id, Some(token), false)
+            .await
+            .is_err()
+    );
+    let preview = InstallEngine::uninstall_reviewed(&a, old_id, None, false).await;
+    assert!(preview.is_err(), "foreign uninstall preview: {preview:?}");
+    let update = portable_release(
+        old_id,
+        "2.0.0",
+        &[
+            ("motrix.exe", &synthetic_pe(3, b"update")),
+            ("a.dll", b"only-a"),
+        ],
+    )
+    .await;
+    assert!(install_portable(&a, &update, old_id, InstallMode::Update)
+        .await
+        .is_err());
+    assert!(update.requests().is_empty());
+    assert_eq!(std::fs::read(&manifest).unwrap(), original);
+    assert_eq!(std::fs::read(dir.join("motrix.exe")).unwrap(), image);
+    assert_eq!(std::fs::read(dir.join("b.dll")).unwrap(), b"only-b");
+    assert_eq!(
+        b.db().unwrap().get_installed_app(new_id).unwrap(),
+        Some(registered)
+    );
+}
+
+#[tokio::test]
 async fn e2e_yezi_portable_dir_updates_and_uninstalls_after_the_app_rewrites_its_own_files() {
     if cfg!(target_os = "macos") {
         return; // user content migration needs an ACL check there
@@ -5306,6 +5383,42 @@ async fn e2e_shared_install_uses_the_configured_directory_and_keeps_existing_fil
 }
 
 #[tokio::test]
+async fn single_file_upgrade_rejects_an_installer_with_a_runnable_helper() {
+    let temp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(temp.path());
+    let id = "acme/tool";
+    let original = synthetic_pe(3, b"tool");
+    let v1 = portable_release(id, "1.0.0", &[("tool.exe", &original)]).await;
+    let app = install_shared(&state, &v1, Some(&temp.path().join("bin")))
+        .await
+        .unwrap();
+    let receipt = state.db().unwrap().installation(id).unwrap();
+    let v2 = portable_release(
+        id,
+        "2.0.0",
+        &[
+            ("setup.exe", &synthetic_pe(2, b"NullsoftInst")),
+            ("helper.exe", &synthetic_pe(3, b"helper")),
+        ],
+    )
+    .await;
+    let result = install_portable(&state, &v2, id, InstallMode::Update).await;
+    assert!(result.is_err(), "helper was accepted as the new program");
+    assert_eq!(std::fs::read(&app.install_path).unwrap(), original);
+    assert_eq!(state.db().unwrap().installation(id).unwrap(), receipt);
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_installed_app(id)
+            .unwrap()
+            .unwrap()
+            .version,
+        "1.0.0"
+    );
+}
+
+#[tokio::test]
 async fn e2e_shared_install_refuses_archives_whose_program_cannot_stand_alone() {
     let program = synthetic_pe(3, b"tool");
     let setup = synthetic_pe(2, b"NullsoftInst");
@@ -5347,6 +5460,21 @@ async fn e2e_shared_install_refuses_archives_whose_program_cannot_stand_alone() 
             "多个程序（uv.exe、uvx.exe）",
         ),
         (vec![("setup.exe", setup.as_slice())], "安装器"),
+        (
+            vec![("helper.exe", program.as_slice()), ("setup.exe", &setup)],
+            "安装器",
+        ),
+        (
+            vec![("helper.exe", program.as_slice()), ("README", &setup)],
+            "安装器",
+        ),
+        (
+            vec![
+                ("tool.exe", program.as_slice()),
+                ("bin/tool_console.exe", &program),
+            ],
+            "多个程序",
+        ),
         (vec![("README.md", b"docs".as_slice())], "没有找到"),
     ] {
         let tmp = yezi_net::test_support::private_tempdir();

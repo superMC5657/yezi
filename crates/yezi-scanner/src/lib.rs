@@ -155,7 +155,9 @@ impl AppScanner {
             !p.is_empty() && std::path::Path::new(p).exists()
         };
         let location_exists = c.scanned.install_location.as_deref().is_some_and(exists);
-        if c.scanned.source_kind.is_some_and(SourceKind::is_node_pm) {
+        if c.scanned.source_kind == Some(SourceKind::SharedDir)
+            || c.scanned.source_kind.is_some_and(SourceKind::is_node_pm)
+        {
             return location_exists.then_some(c);
         }
         if c.resolved_executable_path.as_deref().is_some_and(exists) {

@@ -128,6 +128,7 @@ fn is_probeable_binary(path: &Path) -> bool {
 /// 解析探测目标主程序（阻塞）：记录路径是文件则直用，是目录则仅在其中解析主程序。
 fn resolve_probe_target(app: &InstalledApp) -> Result<PathBuf, String> {
     super::managed::ensure_version_editable(app, true)?;
+    super::protected::check_entry_owner(app)?;
     let raw = yezi_scanner::version::unquote_path(&app.install_path);
     if raw.is_empty() {
         return Err("该应用没有记录安装路径".into());

@@ -39,6 +39,87 @@ fn request(id: &str, path: &Path) -> ImportAppRequest {
 }
 
 #[tokio::test]
+async fn a_stale_shared_program_rejects_the_batch_until_rescanned() {
+    let temp = tempfile::Builder::new()
+        .prefix(".test_shared_import_")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let dir = temp.path().join("mine");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("tool.exe");
+    std::fs::write(&path, b"original").unwrap();
+    std::fs::write(dir.join("settings.json"), b"user").unwrap();
+    let other = temp.path().join("other.exe");
+    std::fs::write(&other, b"other").unwrap();
+    let state = std::sync::Arc::new(crate::AppState::test_with_dir(
+        crate::db::Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::with_items(vec![]),
+        temp.path().join("data"),
+    ));
+    let set = |p: &Path| {
+        crate::services::save_setting(&state, "shared_dir".into(), p.display().to_string()).unwrap()
+    };
+    set(&dir);
+    let scanned = crate::scanner::custom_paths::scan_shared_dir(&dir)
+        .pop()
+        .unwrap();
+    let mut shared = request(ID, &path);
+    shared.install_method = Some("shared_dir".into());
+    shared.install_path = scanned.install_location;
+    let import = |selected| {
+        super::scanner::import_matched_apps(
+            state.clone(),
+            vec![request("acme/other", &other), selected],
+        )
+    };
+    // 另一实例的写入不会通知当前运行实例，必须凭请求本身识别过期来源。
+    let next = temp.path().join("elsewhere");
+    state
+        .db()
+        .unwrap()
+        .set_setting("shared_dir", &next.to_string_lossy())
+        .unwrap();
+    let err = import(shared.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("重新扫描"), "{err}");
+    // 旧版弹窗没有来源标记，也不得将刚切换掉的共享目录变为独占目录。
+    set(&dir);
+    set(&next);
+    let legacy = import(request(ID, &path)).await.unwrap_err();
+    assert!(legacy.to_string().contains("重新扫描"), "{legacy}");
+    assert!(state
+        .db()
+        .unwrap()
+        .get_managed_records()
+        .unwrap()
+        .is_empty());
+    set(&dir);
+    std::fs::rename(&path, dir.join("moved.exe")).unwrap();
+    assert!(import(shared.clone()).await.is_err());
+    if link_file(&other, &path) {
+        assert!(import(shared.clone()).await.is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::rename(dir.join("moved.exe"), &path).unwrap();
+    assert_eq!(import(shared).await.unwrap(), 2);
+    state
+        .db()
+        .unwrap()
+        .set_setting("shared_dir", &next.to_string_lossy())
+        .unwrap();
+    let db = state.db().unwrap();
+    assert_eq!(
+        db.get_installed_app(ID).unwrap().unwrap().install_method,
+        "system_import"
+    );
+    assert_eq!(
+        db.shared_dir_for_install(Some(ID)).unwrap().as_deref(),
+        dir.to_str()
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"original");
+    assert_eq!(std::fs::read(dir.join("settings.json")).unwrap(), b"user");
+}
+
+#[tokio::test]
 async fn a_stale_link_rejects_the_entire_import_until_rescanned() {
     let temp = tempfile::Builder::new()
         .prefix(".test_link_import_")

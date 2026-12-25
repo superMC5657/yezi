@@ -286,6 +286,7 @@ pub struct ImportAppRequest {
     pub uninstall_command: Option<String>,
     #[serde(default)]
     pub installed_at: Option<i64>,
+    /// `shared_dir` 表示所选来源必须仍在共享目录，落库方式由核心根据文件重新判断。
     #[serde(default)]
     pub install_method: Option<String>,
     #[serde(default)]

@@ -223,7 +223,18 @@ impl Operation {
         .await?;
         self.record.size_bytes = size;
         self.save(state)?;
-        super::run_blocking(move || files.remove()).await?
+        let app_id = self.record.app_id.clone();
+        let directory = self.instance.layout == "directory"
+            || files
+                .entries
+                .contains_key(std::path::Path::new(super::portable::YEZI_MANIFEST_FILE));
+        super::run_blocking(move || {
+            if directory {
+                super::protected::check_directory_owner(&files.root, &app_id)?;
+            }
+            files.remove()
+        })
+        .await?
     }
 
     fn save(&self, state: &dyn InstallerHost) -> AppResult<()> {

@@ -405,6 +405,14 @@ fn is_usable_shared_dir(dir: &Path) -> bool {
         && !AppScanner::is_cache_or_temp_directory(dir)
 }
 
+/// 确认扫描出的普通程序仍是当前共享目录的直接子文件。链接须另行核对本体。
+pub fn is_shared_program(dir: &Path, entry: &Path) -> bool {
+    entry.parent() == Some(dir)
+        && is_usable_shared_dir(dir)
+        && crate::scan_io::plain_file(entry)
+        && (has_extension_ci(entry, "appimage") || is_program_file(entry))
+}
+
 /// 扫描 `shared_dir`：与其他程序共用的目录，每个程序文件各自是一个应用。
 /// 不进入子目录，也不收 `.cmd` / `.ps1`：它们只是启动装在别处的程序。
 /// 链接由 [`scan_shared_links`] 单独识别。

@@ -205,21 +205,23 @@ pub(crate) fn store_setting(
     db: &crate::db::Database,
     key: &str,
     value: &str,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<Option<std::path::PathBuf>> {
     if key != "shared_dir" {
-        return db.set_setting(key, value);
+        return db.set_setting(key, value).map(|()| None);
     }
     db.in_write_scope(|| {
         let old = crate::installer::paths::shared_dir(db.get_setting(key)?.as_deref());
-        if old != crate::installer::paths::shared_dir(Some(value)) {
+        let changed = old != crate::installer::paths::shared_dir(Some(value));
+        if changed {
             for (id, path) in db.unbound_import_paths()? {
                 let entry = std::path::Path::new(crate::scanner::version::unquote_path(&path));
-                if entry.parent() == Some(old.as_path()) {
-                    db.record_shared_import_dir(&id, &old.to_string_lossy())?;
+                if let Some(parent) = super::scanner::shared_parent(entry, &old) {
+                    db.record_shared_import_dir(&id, &parent.to_string_lossy())?;
                 }
             }
         }
-        db.set_setting(key, value)
+        db.set_setting(key, value)?;
+        Ok(changed.then_some(old))
     })
 }
 
@@ -252,7 +254,9 @@ pub(crate) fn save_setting_inner(
     }
     {
         let db = state.db()?;
-        store_setting(&db, key, &value)?;
+        if let Some(old) = store_setting(&db, key, &value)? {
+            state.shared_scan_roots.remember(&old);
+        }
     }
 
     if key == "launch_on_startup" {

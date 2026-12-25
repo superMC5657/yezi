@@ -2,7 +2,45 @@ use crate::models::{InstallScope, InstalledApp};
 use crate::scanner::scan_dirs::{self, CustomScanDirEntry};
 use crate::scanner::NodePm;
 use crate::AppState;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// 同一运行实例可以同时保留多轮扫描结果。旧版请求以及优先显示的系统来源
+/// 可能没有共享标记。这些目录只用于拒绝过期请求，不能授予单文件操作权限。
+#[derive(Default)]
+pub(crate) struct SharedScanRoots(std::sync::Mutex<std::collections::BTreeSet<PathBuf>>);
+
+impl SharedScanRoots {
+    pub(super) fn remember(&self, dir: &Path) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(shared_key(dir));
+    }
+
+    fn contains(&self, dir: &Path) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&shared_key(dir))
+    }
+}
+
+fn shared_key(dir: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(path) = dir.to_str() {
+        return yezi_model::path_utils::strip_verbatim_drive_str(path)
+            .to_lowercase()
+            .into();
+    }
+    dir.to_owned()
+}
+
+/// 记录路径自身的父目录写法，避免 Windows 扩展盘符前缀在后续规划时失配。
+pub(super) fn shared_parent<'a>(entry: &'a Path, dir: &Path) -> Option<&'a Path> {
+    let parent = entry.parent()?;
+    (parent == dir || shared_key(parent) == shared_key(dir)).then_some(parent)
+}
 
 fn stored_custom_scan_dirs(state: &AppState) -> crate::AppResult<Vec<String>> {
     let db = state.db()?;
@@ -80,13 +118,15 @@ struct ScanInputs {
 
 fn resolve_scan_inputs(state: &AppState) -> ScanInputs {
     let portable = configured_portable_dir(state);
-    let shared = configured_dir(state, "shared_dir");
+    let shared =
+        crate::installer::paths::shared_dir(configured_dir(state, "shared_dir").as_deref());
+    state.shared_scan_roots.remember(&shared);
     let custom = stored_custom_scan_dirs(state)
         .map(|dirs| scan_dirs::existing_scan_roots(&dirs))
         .unwrap_or_default();
     ScanInputs {
         portable: crate::installer::paths::portable_base_dir(portable.as_deref()),
-        shared: crate::installer::paths::shared_dir(shared.as_deref()),
+        shared,
         custom,
     }
 }
@@ -313,11 +353,19 @@ fn prepare_import_records(
 fn mark_self_managed(
     app: &mut InstalledApp,
     shared_dir: &std::path::Path,
+    scanned_shared: bool,
     expected_target: Option<&str>,
 ) -> Result<(), String> {
     let stale = "程序链接已失效或目标已变更，请重新扫描";
     let link = std::path::Path::new(crate::scanner::version::unquote_path(&app.install_path));
-    let shared = app.install_method == "system_import" && link.parent() == Some(shared_dir);
+    let shared = app.install_method == "system_import" && shared_parent(link, shared_dir).is_some();
+    if scanned_shared
+        && (!shared
+            || (expected_target.is_none()
+                && !crate::scanner::custom_paths::is_shared_program(shared_dir, link)))
+    {
+        return Err("共享目录或程序已变更，请重新扫描".into());
+    }
     let Some(program) = shared
         .then(|| crate::scanner::linked::resolve(link))
         .flatten()
@@ -348,12 +396,21 @@ fn commit_imported_apps(
     records: &[InstalledApp],
     expected: &std::collections::BTreeMap<String, i64>,
 ) -> rusqlite::Result<usize> {
-    commit_imported_with_evidence(db, records, expected, &Default::default(), |_, _| Ok(()))
+    let shared = crate::installer::paths::shared_dir(db.get_setting("shared_dir")?.as_deref());
+    commit_imported_with_evidence(
+        db,
+        records,
+        expected,
+        &shared,
+        &Default::default(),
+        |_, _| Ok(()),
+    )
 }
 fn commit_imported_with_evidence(
     db: &crate::db::Database,
     records: &[InstalledApp],
     expected: &std::collections::BTreeMap<String, i64>,
+    shared_dir: &std::path::Path,
     evidence: &std::collections::BTreeMap<String, String>,
     after: impl Fn(&crate::db::Database, &InstalledApp) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<usize> {
@@ -363,6 +420,12 @@ fn commit_imported_with_evidence(
         return Ok(0);
     }
     db.with_immediate_transaction(|| {
+        // 文件探测和包凭据准备在事务外完成，设置页或另一实例可能已经切换目录。
+        if crate::installer::paths::shared_dir(db.get_setting("shared_dir")?.as_deref())
+            != shared_dir
+        {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
         for app in records {
             if expected.get(&app.app_id) != Some(&db.installation_revision(&app.app_id)?) {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -371,6 +434,17 @@ fn commit_imported_with_evidence(
         let mut count = 0usize;
         for installed in records {
             crate::installer::managed::record_installed(db, installed)?;
+            let entry = std::path::Path::new(crate::scanner::version::unquote_path(
+                &installed.install_path,
+            ));
+            if installed.install_method == "system_import"
+                && installed.install_scope == Some(InstallScope::ExternalInplace)
+            {
+                if let Some(parent) = shared_parent(entry, shared_dir) {
+                    // 写来源会推进安装代次，包凭据只能绑定到最终代次。
+                    db.record_shared_import_dir(&installed.app_id, &parent.to_string_lossy())?;
+                }
+            }
             #[cfg(target_os = "linux")]
             if let Some(proof) = evidence.get(&installed.app_id) {
                 crate::installer::managed::save_receipt(db, installed, proof)?;
@@ -424,6 +498,8 @@ pub(crate) async fn import_matched_apps_impl(
         if apps.is_empty() {
             return Ok(0);
         }
+        let shared_dir =
+            crate::installer::paths::shared_dir(state.db()?.get_setting("shared_dir")?.as_deref());
         // Normalize before snapshotting and locking, so persistence and lock identity agree.
         if normalize_macos_bundles {
             for app in &mut apps {
@@ -448,14 +524,25 @@ pub(crate) async fn import_matched_apps_impl(
         let now = crate::now_secs();
         // Snapshot before any slow source/metadata lookup. A tombstone also
         // distinguishes absent -> installed -> absent in another runtime.
+        struct Source {
+            path: String,
+            shared: bool,
+            expected_target: Option<String>,
+        }
         let mut sources = std::collections::BTreeMap::new();
         for req in &apps {
             let id = super::require_app_id(&req.app_id)?;
             let path = req.install_path.clone().unwrap_or_default();
-            if sources
-                .insert(id, (path, req.expected_link_target.clone()))
-                .is_some()
-            {
+            let shared = req
+                .install_method
+                .as_deref()
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("shared_dir"));
+            let source = Source {
+                path,
+                shared,
+                expected_target: req.expected_link_target.clone(),
+            };
+            if sources.insert(id, source).is_some() {
                 return Err("不能重复导入同一应用".into());
             }
         }
@@ -470,10 +557,10 @@ pub(crate) async fn import_matched_apps_impl(
             let guard = state
                 .install_locks
                 .try_acquire(sources.keys().next().ok_or("未选择应用")?)?;
-            for (id, (path, _)) in &sources {
+            for (id, source) in &sources {
                 guard.lock_app(id)?;
                 guard.lock_path(std::path::Path::new(crate::scanner::version::unquote_path(
-                    path,
+                    &source.path,
                 )))?;
             }
             Ok(guard)
@@ -508,12 +595,25 @@ pub(crate) async fn import_matched_apps_impl(
         if guard.revision()? != before {
             return Err(stale.into());
         }
-        let shared_dir =
-            crate::installer::paths::shared_dir(state.db()?.get_setting("shared_dir")?.as_deref());
         for app in &mut records {
             guard.lock_installed(app)?;
-            let (_, expected_target) = sources.get(&app.app_id).ok_or(stale)?;
-            mark_self_managed(app, &shared_dir, expected_target.as_deref())?;
+            let source = sources.get(&app.app_id).ok_or(stale)?;
+            let entry = std::path::Path::new(crate::scanner::version::unquote_path(&source.path));
+            // 同路径的注册表等来源可能优先显示，也兼容未标记来源的旧请求。
+            if app.install_method == "system_import"
+                && shared_parent(entry, &shared_dir).is_none()
+                && entry
+                    .parent()
+                    .is_some_and(|parent| state.shared_scan_roots.contains(parent))
+            {
+                return Err("程序来自先前的共享目录，请核对共享目录设置后重新扫描".into());
+            }
+            mark_self_managed(
+                app,
+                &shared_dir,
+                source.shared,
+                source.expected_target.as_deref(),
+            )?;
         }
         guard.invalidate()?;
         #[allow(unused_mut)]
@@ -556,30 +656,28 @@ pub(crate) async fn import_matched_apps_impl(
             }
         }
         let db = state.db()?;
-        let imported_count =
-            commit_imported_with_evidence(&db, &records, &expected, &evidence, |db, app| {
-                let entry =
-                    std::path::Path::new(crate::scanner::version::unquote_path(&app.install_path));
-                if app.install_method == "system_import"
-                    && app.install_scope == Some(InstallScope::ExternalInplace)
-                    && entry.parent() == Some(shared_dir.as_path())
-                {
-                    db.record_shared_import_dir(&app.app_id, &shared_dir.to_string_lossy())?;
+        let imported_count = commit_imported_with_evidence(
+            &db,
+            &records,
+            &expected,
+            &shared_dir,
+            &evidence,
+            |_db, _app| {
+                #[cfg(target_os = "linux")]
+                if let Some(choice) = choices.get(&_app.app_id) {
+                    choice.finish(_db)?;
                 }
                 #[cfg(target_os = "linux")]
-                if let Some(choice) = choices.get(&app.app_id) {
-                    choice.finish(db)?;
-                }
-                #[cfg(target_os = "linux")]
-                if let Some(binding) = rpm_bindings.get(&app.app_id) {
-                    binding.save(db, app)?;
+                if let Some(binding) = rpm_bindings.get(&_app.app_id) {
+                    binding.save(_db, _app)?;
                 }
                 Ok(())
-            })
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => stale.to_string(),
-                _ => e.to_string(),
-            })?;
+            },
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => stale.to_string(),
+            _ => e.to_string(),
+        })?;
         Ok(imported_count)
     })
     .await
@@ -719,6 +817,86 @@ mod import_matched_apps_tests {
         assert_eq!(stored.len(), 2);
         assert!(stored.iter().any(|a| a.app_id == "owner/appone"));
         assert!(stored.iter().any(|a| a.app_id == "owner/apptwo"));
+    }
+
+    #[test]
+    fn changes_to_the_shared_directory_between_validation_and_commit_abort_the_batch() {
+        let db = Database::open_in_memory().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let original = temp.path().join("shared");
+        db.set_setting("shared_dir", &original.to_string_lossy())
+            .unwrap();
+        let mut app = sample_req("owner/tool", "Tool", Some(1));
+        app.install_path = Some(original.join("tool.exe").display().to_string());
+        let records = prepare_import_records(
+            vec![sample_req("owner/other", "Other", Some(1)), app],
+            2,
+            None,
+            |_| (None, None),
+            |_, _, _| None,
+        )
+        .unwrap();
+        let expected = records.iter().map(|app| (app.app_id.clone(), 0)).collect();
+        db.set_setting("shared_dir", "").unwrap();
+        assert!(super::commit_imported_with_evidence(
+            &db,
+            &records,
+            &expected,
+            &original,
+            &Default::default(),
+            |_, _| Ok(())
+        )
+        .is_err());
+        assert!(db.get_managed_records().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_source_without_the_shared_marker_cannot_expand_a_stale_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("mine");
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("tool.exe");
+        std::fs::write(&path, b"original").unwrap();
+        let state = std::sync::Arc::new(crate::AppState::test_with_dir(
+            Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::with_items(vec![]),
+            temp.path().join("data"),
+        ));
+        state
+            .db()
+            .unwrap()
+            .set_setting("shared_dir", &root.to_string_lossy())
+            .unwrap();
+        assert_eq!(super::resolve_scan_inputs(&state).shared, root);
+        let mut req = sample_req("acme/tool", "Tool", Some(1));
+        req.install_path = Some(path.display().to_string());
+        let next = temp.path().join("another");
+        crate::services::import_user_data(
+            &state,
+            serde_json::json!({"version": 1, "settings": {"shared_dir": next}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_setting("shared_dir")
+                .unwrap()
+                .as_deref(),
+            next.to_str()
+        );
+        // 另一轮扫描不能让尚未关闭的旧弹窗获得更大操作范围。
+        assert_eq!(super::resolve_scan_inputs(&state).shared, next);
+        let err = super::import_matched_apps(state.clone(), vec![req])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("重新扫描"), "{err}");
+        assert!(state
+            .db()
+            .unwrap()
+            .get_managed_records()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

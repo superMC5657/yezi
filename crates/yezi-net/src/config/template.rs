@@ -5,7 +5,6 @@ use super::{
     config_missing, external_config_path, override_guard, push_startup_warning, ProjectConfig,
     CONFIG_FILE, EMBEDDED_CONFIG, LEGACY_CONFIG_FILE,
 };
-use same_file::Handle;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -414,31 +413,82 @@ fn update_user_config_file_in(config_dir: &Path) {
 
 struct ConfigSnapshot {
     target: PathBuf,
-    file: Handle,
+    identity: FileIdentity,
     content: String,
+}
+
+/// Windows 发布前须关闭原件和替换件的句柄，保留两个文件的身份以核验换出物。
+#[derive(PartialEq, Eq)]
+struct FileIdentity(u64, u64);
+
+impl FileIdentity {
+    #[cfg(windows)]
+    fn read(file: &std::fs::File) -> io::Result<Self> {
+        let info = winapi_util::file::information(file)?;
+        Ok(Self(info.volume_serial_number(), info.file_index()))
+    }
+
+    #[cfg(unix)]
+    fn read(file: &std::fs::File) -> io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let info = file.metadata()?;
+        Ok(Self(info.dev(), info.ino()))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn read(_: &std::fs::File) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn matches(&self, path: &Path, content: &[u8]) -> io::Result<bool> {
+        if !std::fs::symlink_metadata(path)?.is_file() {
+            return Ok(false);
+        }
+        let mut file = std::fs::File::open(path)?;
+        if Self::read(&file)? != *self {
+            return Ok(false);
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes == content)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_CONFIG_PUBLISH: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    static AFTER_CONFIG_PUBLISH: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
 impl ConfigSnapshot {
     fn read(path: &Path) -> io::Result<Self> {
         let target = std::fs::canonicalize(path)?;
-        let mut file = Handle::from_file(std::fs::File::open(&target)?)?;
+        let mut file = std::fs::File::open(&target)?;
+        let identity = FileIdentity::read(&file)?;
         let mut content = String::new();
-        file.as_file_mut().read_to_string(&mut content)?;
+        file.read_to_string(&mut content)?;
         Ok(Self {
             target,
-            file,
+            identity,
             content,
         })
     }
 
     /// 只替换最初读到的文件。编辑器保存或同步工具切换链接后，留待下次启动再补全。
     fn replace_if_unchanged(self, path: &Path, content: &[u8]) -> io::Result<()> {
-        let permissions = self.file.as_file().metadata()?.permissions();
+        let permissions = std::fs::metadata(&self.target)?.permissions();
         if permissions.readonly() {
             return Ok(());
         }
         let dir = self.target.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let stage = builder.prefix(".yezi-config-").tempdir_in(dir)?;
+        let mut staged = tempfile::NamedTempFile::new_in(stage.path())?;
         staged.write_all(content)?;
         staged.as_file().set_permissions(permissions.clone())?;
         staged.as_file().sync_all()?;
@@ -450,25 +500,224 @@ impl ConfigSnapshot {
         if saved != self.content
             || current.metadata()?.permissions() != permissions
             || std::fs::canonicalize(path)? != self.target
-            || Handle::from_path(&self.target)? != self.file
+            || FileIdentity::read(&current)? != self.identity
         {
             return Ok(());
         }
-        // Windows 不允许原子替换仍有打开句柄的目标。
-        #[cfg(windows)]
-        {
-            drop(self.file);
-            drop(current);
+        drop(current);
+        let staged_id = FileIdentity::read(staged.as_file())?;
+        let replacement = staged.into_temp_path().keep().map_err(|e| e.error)?;
+        // 交换后目录中可能只有一份编辑器刚刚保存的文件。任何错误都不能让
+        // TempDir 的析构或下一次启动清理掉它。
+        let recovery = stage.keep();
+        #[cfg(test)]
+        if let Some(save) = BEFORE_CONFIG_PUBLISH.take() {
+            save(&self.target);
         }
-        staged.persist(&self.target).map_err(|err| err.error)?;
-        Ok(())
+        let result = self.publish(
+            path,
+            &replacement,
+            &recovery,
+            content,
+            &staged_id,
+            permissions,
+        );
+        match result {
+            Ok(()) => std::fs::remove_dir(recovery),
+            Err(err) => {
+                // 交换被拒时只清理自己写的文件，绝不递归删除恢复目录。
+                if staged_id.matches(&replacement, content).unwrap_or(false) {
+                    let _ = std::fs::remove_file(replacement);
+                }
+                if std::fs::remove_dir(&recovery).is_ok() {
+                    return Err(err);
+                }
+                Err(io::Error::new(
+                    err.kind(),
+                    format!("{err} ({})", recovery.display()),
+                ))
+            }
+        }
     }
+
+    fn publish(
+        self,
+        path: &Path,
+        replacement: &Path,
+        recovery: &Path,
+        content: &[u8],
+        staged_id: &FileIdentity,
+        permissions: std::fs::Permissions,
+    ) -> io::Result<()> {
+        let previous = exchange_config(&self.target, replacement, &recovery.join("previous"))?;
+        #[cfg(test)]
+        if let Some(save) = AFTER_CONFIG_PUBLISH.take() {
+            save(&self.target);
+        }
+        // 文件锁无法阻止编辑器通过重命名切换目录项，必须核对实际换出的文件。
+        let unchanged = std::fs::canonicalize(path).ok().as_ref() == Some(&self.target)
+            && std::fs::symlink_metadata(&previous)
+                .is_ok_and(|m| m.is_file() && m.permissions() == permissions)
+            && self
+                .identity
+                .matches(&previous, self.content.as_bytes())
+                .unwrap_or(false);
+        if unchanged {
+            return std::fs::remove_file(previous);
+        }
+        // 还原同样必须保留被换出的文件。连续保存时保留两份内容并告警。
+        if !staged_id.matches(&self.target, content)? {
+            return Err(io::Error::other(
+                "configuration changed again, previous save retained",
+            ));
+        }
+        let displaced = exchange_config(&self.target, &previous, &recovery.join("displaced"))?;
+        if !staged_id.matches(&displaced, content)? {
+            return Err(io::Error::other(
+                "configuration changed during recovery, both saves retained",
+            ));
+        }
+        std::fs::remove_file(displaced)
+    }
+}
+
+/// 成功时返回原目录项的当前位置。无法原子保留旧文件时放弃自动补全。
+#[cfg(windows)]
+fn exchange_config(target: &Path, replacement: &Path, backup: &Path) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<_>>()
+    };
+    let (to, from, old) = (wide(target), wide(replacement), wide(backup));
+    // SAFETY: 三个以 NUL 结尾的 UTF-16 缓冲区均存活至同步调用结束。
+    let ok = unsafe {
+        ReplaceFileW(
+            to.as_ptr(),
+            from.as_ptr(),
+            old.as_ptr(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok == 0 {
+        let err = io::Error::last_os_error();
+        // Windows 在移动新文件失败时，可能已经移走原件。只在原路径空缺时补回。
+        if backup.is_file() {
+            let _ = std::fs::hard_link(backup, target);
+        }
+        return Err(err);
+    }
+    Ok(backup.to_owned())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn exchange_config(target: &Path, replacement: &Path, _backup: &Path) -> io::Result<PathBuf> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    renameat_with(CWD, replacement, CWD, target, RenameFlags::EXCHANGE)?;
+    Ok(replacement.to_owned())
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple"
+)))]
+fn exchange_config(_: &Path, _: &Path, _: &Path) -> io::Result<PathBuf> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn startup_preserves_editor_saves_after_the_last_snapshot_check() {
+        let overwrite: fn(&Path) = |path| fs::write(path, "value = 9").unwrap();
+        let replace: fn(&Path) = |path| {
+            let mut edit = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+            edit.write_all(b"value = 9").unwrap();
+            edit.persist(path).unwrap();
+        };
+        for save in [overwrite, replace] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(CONFIG_FILE);
+            fs::write(&path, "value = 1").unwrap();
+            BEFORE_CONFIG_PUBLISH.set(Some(save));
+            prepare_user_config_file(dir.path());
+            assert!(BEFORE_CONFIG_PUBLISH.take().is_none());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "value = 9");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_same_content_editor_replacement_at_publication_keeps_its_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        fs::write(&path, "value = 1").unwrap();
+        let edit = dir.path().join("edited");
+        fs::write(&edit, "value = 1").unwrap();
+        let edited_id = FileIdentity::read(&fs::File::open(&edit).unwrap()).unwrap();
+        BEFORE_CONFIG_PUBLISH.set(Some(|p| fs::rename(p.with_file_name("edited"), p).unwrap()));
+        prepare_user_config_file(dir.path());
+        assert!(edited_id.matches(&path, b"value = 1").unwrap());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn consecutive_saves_keep_the_latest_live_and_the_first_recoverable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        fs::write(&path, "value = 1").unwrap();
+        let original = ConfigSnapshot::read(&path).unwrap();
+        BEFORE_CONFIG_PUBLISH.set(Some(|p| fs::write(p, "value = 2").unwrap()));
+        AFTER_CONFIG_PUBLISH.set(Some(|p| fs::write(p, "value = 3").unwrap()));
+        let err = original
+            .replace_if_unchanged(&path, b"value = 1\n# extra")
+            .unwrap_err();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "value = 3");
+        let recovery = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.is_dir())
+            .unwrap();
+        assert!(err
+            .to_string()
+            .contains(recovery.file_name().unwrap().to_str().unwrap()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&recovery).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        let saved = fs::read_dir(recovery)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read_to_string(saved).unwrap(), "value = 2");
+    }
+
+    #[test]
+    fn deleting_the_config_at_publication_does_not_recreate_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        fs::write(&path, "value = 1").unwrap();
+        let original = ConfigSnapshot::read(&path).unwrap();
+        BEFORE_CONFIG_PUBLISH.set(Some(|p| fs::remove_file(p).unwrap()));
+        assert!(original.replace_if_unchanged(&path, b"# extra").is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn config_update_does_not_overwrite_an_intervening_save() {

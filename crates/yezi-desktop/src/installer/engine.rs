@@ -567,6 +567,7 @@ impl InstallEngine {
                 .transpose()?;
             super::run_blocking(move || -> AppResult<()> {
                 if let Some((app, identity, install_dir)) = installed {
+                    super::protected::check_entry_owner(&app)?;
                     if identity.layout == "directory" {
                         let files =
                             super::protected::Files::listed(&app, identity.file_proof.as_deref())?;

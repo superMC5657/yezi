@@ -232,6 +232,9 @@ pub(crate) fn import_user_data_inner(
         let db = state.db()?;
         let (result, effects) =
             crate::userdata::import_backup_with_effects(&db, &state.catalog, json)?;
+        if let Some(old) = &effects.previous_shared_dir {
+            state.shared_scan_roots.remember(old);
+        }
         drop(db);
         if let Some(mirror_id) = effects.active_mirror.as_deref() {
             mirror.set_active_mirror(mirror_id);

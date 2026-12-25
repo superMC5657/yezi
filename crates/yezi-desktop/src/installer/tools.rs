@@ -71,6 +71,7 @@ pub(super) fn reject_package_entry(
     Ok(())
 }
 fn exact(state: &(impl FileAccess + ?Sized), app: &InstalledApp) -> AppResult<String> {
+    protected::check_entry_owner(app)?;
     reject_package_entry(state, app)?;
     let path = Path::new(&app.install_path);
     if app
@@ -123,6 +124,7 @@ pub(super) fn removal_files(
     app: &InstalledApp,
     instance: &Installation,
 ) -> AppResult<Files> {
+    protected::check_entry_owner(app)?;
     let path = Path::new(&app.install_path);
     if external_file(app, instance) {
         let expected = instance.removal_grant.as_deref().ok_or(DENIED)?;

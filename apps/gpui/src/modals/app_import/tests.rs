@@ -63,6 +63,29 @@ fn sample_match(
 }
 
 #[test]
+fn selected_shared_file_keeps_its_scanned_location_and_source() {
+    let path = "C:/mine/demo.exe";
+    let shared = sample_candidate(
+        SourceKind::SharedDir,
+        0.9,
+        None,
+        Some("C:/else/demo.exe"),
+        Some(path),
+    );
+    let plain = sample_candidate(SourceKind::Registry, 0.9, None, Some("C:/demo.exe"), None);
+    let item = sample_match("acme/demo", 0.9, plain, vec![shared]);
+    let items = std::slice::from_ref(&item);
+    let selected = default_selected_ids(items);
+    let sources = HashMap::from([(item.catalog_id.clone(), 1)]);
+    let shared = build_import_requests(items, &selected, &sources);
+    assert_eq!(shared[0].install_method.as_deref(), Some("shared_dir"));
+    assert_eq!(shared[0].install_path.as_deref(), Some(path));
+    assert!(shared[0].expected_link_target.is_none());
+    let plain = build_import_requests(items, &selected, &HashMap::new());
+    assert!(plain[0].install_method.is_none());
+}
+
+#[test]
 fn only_the_selected_link_carries_its_scanned_target() {
     let link = "C:/bin/demo.exe";
     let target = "C:/releases/1.2.3/demo.exe";

@@ -78,7 +78,9 @@ pub fn import_request_of(
     let kind = active.scanned.source_kind;
     let node_pm = kind.is_some_and(SourceKind::is_node_pm);
     let binding_package = desktop_binding_of(active);
-    let install_path = if node_pm || active.scanned.link_target.is_some() {
+    let install_path = if kind == Some(SourceKind::SharedDir) {
+        active.scanned.install_location.clone()
+    } else if node_pm || active.scanned.link_target.is_some() {
         active
             .scanned
             .install_location
@@ -95,6 +97,7 @@ pub fn import_request_of(
     let install_method = match kind {
         Some(sk) if sk.is_node_pm() => Some(sk.to_method_str().to_string()),
         Some(SourceKind::PortableDir) => Some("portable_zip".to_string()),
+        Some(SourceKind::SharedDir) => Some("shared_dir".to_string()),
         _ => None,
     };
     let package_name = if node_pm {
