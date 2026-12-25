@@ -1150,6 +1150,22 @@ fn update_custom_app_from_detail_and_platforms_mirror_catalog_apps_rules() {
     assert!(!db.update_custom_app_from_detail(&stale).unwrap());
     assert_eq!(db.get_custom_app("o/col").unwrap().unwrap().item.stars, 555);
     assert!(db.delete_custom_app("o/col", &before_token).unwrap());
+
+    let id = "o/submitted";
+    db.upsert_custom_app_payload(&draft_item(id, "o", "submitted"))
+        .unwrap();
+    db.mark_custom_app_collected(id).unwrap();
+    db.mark_custom_app_submitted(id, "https://github.com/o/catalog/issues/1")
+        .unwrap();
+    let submitted = db.get_custom_app(id).unwrap().unwrap();
+    let mut detail = make_detail(id);
+    detail.core.repo = "submitted".into();
+    assert!(db.update_custom_app_from_detail(&detail).unwrap());
+    let updated = db.get_custom_app(id).unwrap().unwrap();
+    assert_eq!(updated.status, "submitted");
+    assert_eq!(updated.item.stars, 555);
+    assert_eq!(updated.version_token, submitted.version_token);
+    assert!(db.delete_custom_app(id, &submitted.version_token).unwrap());
 }
 
 /// 草稿校验契约（parity）：与前端 `PendingView.validationParity.test.ts` 共用

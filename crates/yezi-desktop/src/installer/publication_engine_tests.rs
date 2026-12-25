@@ -83,6 +83,60 @@ fn open(root: &Path) -> TestInstallerHost {
 }
 
 #[tokio::test]
+#[ignore = "set YEZI_TEST_SMALL_TMPFS to a private, executable 1 MiB tmpfs"]
+async fn out_of_space_during_staging_preserves_running_version_and_allows_retry() {
+    use rustix::fs::{statfs, statvfs};
+    const TMPFS_MAGIC: rustix::fs::FsWord = 0x0102_1994;
+    let mount = std::path::PathBuf::from(std::env::var_os("YEZI_TEST_SMALL_TMPFS").unwrap());
+    assert_eq!(statfs(&mount).unwrap().f_type, TMPFS_MAGIC);
+    let space = statvfs(&mount).unwrap();
+    assert_eq!(space.f_blocks * space.f_frsize, 1024 * 1024);
+    let dir = tempfile::tempdir_in(mount).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let host = open(data.path());
+    host.db()
+        .unwrap()
+        .set_setting("portable_dir", dir.path().to_str().unwrap())
+        .unwrap();
+    let old = install(&host, "1.0.0", "/bin/true", InstallMode::Install)
+        .await
+        .unwrap();
+    let entry = Path::new(&old.install_path);
+    assert!(entry.starts_with(dir.path()));
+    let notes = entry.with_file_name("notes.txt");
+    fs::write(&notes, b"mine").unwrap();
+    let before = host.db().unwrap().installation(APP).unwrap();
+    let mut fill = tempfile::tempfile_in(dir.path()).unwrap();
+    let err = fill.write_all(&vec![0; 1024 * 1024]).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::StorageFull);
+    let failure = install(&host, "2.0.0", "/bin/false", InstallMode::Update)
+        .await
+        .unwrap_err();
+    assert!(
+        failure.contains("os error 28") || failure.contains("空间"),
+        "{failure}"
+    );
+    assert!(Command::new(entry).status().unwrap().success());
+    assert_eq!(fs::read(&notes).unwrap(), b"mine");
+    assert_eq!(host.db().unwrap().installation(APP).unwrap(), before);
+    assert_eq!(
+        host.db()
+            .unwrap()
+            .installation_history_page(0, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(fill);
+    let updated = install(&host, "2.0.0", "/bin/false", InstallMode::Update)
+        .await
+        .unwrap();
+    assert_eq!(updated.version, "2.0.0");
+    assert_eq!(fs::read(&notes).unwrap(), b"mine");
+    assert!(!Command::new(entry).status().unwrap().success());
+}
+
+#[tokio::test]
 async fn revision_conflict_after_real_publish_restores_runnable_old_portable() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

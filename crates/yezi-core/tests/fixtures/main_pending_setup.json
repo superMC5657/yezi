@@ -1,0 +1,27 @@
+{
+  "id": "external-03ce5455ef67debcd46c1173cddc8eecd568b60a8c1fd854c8686fa7aa9842a7",
+  "app_id": "acme/t3lock",
+  "name": "t3lock",
+  "created": 1798227511,
+  "target": "",
+  "backup": null,
+  "status": "install_needs_verification",
+  "installation_id": null,
+  "version": "v0.1.17",
+  "size_bytes": null,
+  "can_restore": false,
+  "can_delete": false,
+  "can_rescan": false,
+  "bound_before": null,
+  "fresh_before": null,
+  "asset_sha256": "4f03a4bd8b630b109faffef5d508f329be6a6bcdc5b60e825daacaad70c2b157",
+  "asset": {
+    "name": "T3-Lock-0.1.17-x64.exe",
+    "method": "setup_exe",
+    "verifies_download": true,
+    "attempt": null
+  },
+  "revision": 0,
+  "restart_code": null,
+  "exited": false
+}

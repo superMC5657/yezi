@@ -128,7 +128,9 @@ if [ "${YEZI_RUN_RPM_CORE:-0}" = 1 ]; then
 #!/bin/sh
 set -eu
 test -n "$YEZI_RPM_TEST_SCRATCH"
-exec bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --uid 0 --gid 0 --cap-add CAP_SYS_CHROOT --ro-bind / / --bind "$YEZI_RPM_TEST_SCRATCH" "$YEZI_RPM_TEST_SCRATCH" --dev /dev --proc /proc -- "$YEZI_RPM_QUERY_TOOL" --root "$YEZI_RPM_TEST_SCRATCH/core-root" --dbpath /db "$@"
+# Some rpm versions stat the query path before entering --root. Expose only
+# the fixture's /opt inside this namespace so an unowned file is still visible.
+exec bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --uid 0 --gid 0 --cap-add CAP_SYS_CHROOT --ro-bind / / --bind "$YEZI_RPM_TEST_SCRATCH" "$YEZI_RPM_TEST_SCRATCH" --ro-bind-try "$YEZI_RPM_TEST_SCRATCH/core-root/opt" /opt --dev /dev --proc /proc -- "$YEZI_RPM_QUERY_TOOL" --root "$YEZI_RPM_TEST_SCRATCH/core-root" --dbpath /db "$@"
 ENDQUERY
   chmod 700 "$t/query"
   if command -v dpkg-deb >/dev/null && [ -x /usr/bin/dpkg ] && [ -x /usr/bin/dpkg-query ]; then

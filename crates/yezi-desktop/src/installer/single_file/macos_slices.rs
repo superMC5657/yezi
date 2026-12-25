@@ -193,8 +193,14 @@ mod tests {
             let sample = temp.path().join("bin");
             let root_sub = name.strip_prefix("tool-").unwrap();
             std::fs::copy(root.join(format!("private-{root_sub}")), &sample).unwrap();
-            assert!(validate_binary(&sample, host).is_err());
-            assert!(super::super::validate_bundled_binary(&sample, temp.path(), host).is_err());
+            // dyld resolves private libraries at launch. A missing or differently
+            // built sibling is not evidence against the executable's own slice.
+            validate_binary(&sample, host).unwrap();
+            super::super::validate_bundled_binary(&sample, temp.path(), host).unwrap();
+            let other_host = TargetHost::new(O::MacOS, other);
+            assert!(
+                super::super::validate_bundled_binary(&sample, temp.path(), other_host).is_err()
+            );
             let relative = format!("lib-{root_sub}/libz048.dylib");
             let lib = temp.path().join(&relative);
             std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
@@ -204,9 +210,11 @@ mod tests {
                 "arm64"
             };
             std::fs::copy(root.join(format!("lib-{wrong}/libz048.dylib")), &lib).unwrap();
-            assert!(super::super::validate_bundled_binary(&sample, temp.path(), host).is_err());
-            std::fs::copy(root.join(relative), lib).unwrap();
             super::super::validate_bundled_binary(&sample, temp.path(), host).unwrap();
+            std::fs::copy(root.join(relative), &lib).unwrap();
+            super::super::validate_bundled_binary(&sample, temp.path(), host).unwrap();
+            assert!(validate_binary(&lib, host).is_err());
+            assert!(super::super::validate_bundled_binary(&lib, temp.path(), host).is_err());
         }
     }
 }

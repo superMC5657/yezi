@@ -817,6 +817,11 @@ pub(in crate::installer) async fn rpm_erase_preview(
     path: &str,
 ) -> crate::AppResult<RpmEraseTarget> {
     let path = std::path::PathBuf::from(path.trim_matches('"'));
+    // A package can remain installed after an upgrade removes its launcher.
+    // Never ask rpm -qf to interpret an empty or relative entry.
+    if !path.is_absolute() {
+        return Err("无法核实 RPM 程序入口，请使用系统软件包管理器".into());
+    }
     let (nevra, instance) = crate::installer::run_blocking(move || {
         let db = rpm_native::database()?;
         rpm_native::erase_target(&db, &path)

@@ -1178,6 +1178,7 @@ impl RenderContext {
         // Each expanded body builds a full TextView on the UI thread's stack.
         if self.details_depth >= 8 {
             return div()
+                .debug_selector(|| "md-details-plain".into())
                 .w_full()
                 .child(markdown_html::strip_tags(&format!("{summary}\n{body}")))
                 .into_any_element();

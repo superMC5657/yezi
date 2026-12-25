@@ -54,6 +54,13 @@ fn heal_poisoned_mac_platforms(
 
 impl Database {
     pub fn init_schema(&self) -> Result<()> {
+        // Both shells may open the same database. Acquire the write lock before
+        // checking for missing columns so two openers cannot add the same one.
+        self.with_immediate_transaction(|| self.ensure_base_schema())?;
+        self.run_migrations()
+    }
+
+    fn ensure_base_schema(&self) -> Result<()> {
         self.conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS installed_apps (
@@ -493,35 +500,32 @@ impl Database {
         )?;
         // 幂等补列：缺列时按需执行 `ADD COLUMN`（`is_cataloged` 默认 0 fail-closed，启动回填按目录校准），
         // 列存在即跳过，保证任意版本启动均可自愈。
-        // 两个进程可能同时升级旧库。先拿写锁再查列，补列、回填和触发器一起提交。
-        self.with_immediate_transaction(|| {
-            self.ensure_column(
-                "custom_apps",
-                "version_token",
-                "ALTER TABLE custom_apps ADD COLUMN version_token TEXT NOT NULL DEFAULT ''",
-            )?;
-            // 秒级时间戳不能区分同秒修改和同 ID 重建。
-            self.conn.execute_batch(
-                r#"
-                UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE version_token = '';
-                -- 草稿保存和备份恢复随载荷一起写入版本。仅为未写版本的旧入口补发。
-                CREATE TRIGGER IF NOT EXISTS custom_apps_insert_version
-                AFTER INSERT ON custom_apps WHEN NEW.version_token = '' BEGIN
-                    UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE id = NEW.id;
-                END;
-                -- 后台详情与平台补全只更新库内条目的载荷，不使用户操作失效。
-                DROP TRIGGER IF EXISTS custom_apps_update_version;
-                CREATE TRIGGER custom_apps_update_version
-                AFTER UPDATE OF payload_json, status, pr_url, archived ON custom_apps
-                WHEN NEW.version_token = OLD.version_token AND (
-                    OLD.status = 'draft' OR NEW.status IS NOT OLD.status
-                    OR NEW.pr_url IS NOT OLD.pr_url OR NEW.archived IS NOT OLD.archived
-                ) BEGIN
-                    UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE id = NEW.id;
-                END;
-                "#,
-            )
-        })?;
+        self.ensure_column(
+            "custom_apps",
+            "version_token",
+            "ALTER TABLE custom_apps ADD COLUMN version_token TEXT NOT NULL DEFAULT ''",
+        )?;
+        // 秒级时间戳不能区分同秒修改和同 ID 重建。
+        self.conn.execute_batch(
+            r#"
+            UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE version_token = '';
+            -- 草稿保存和备份恢复随载荷一起写入版本。仅为未写版本的旧入口补发。
+            CREATE TRIGGER IF NOT EXISTS custom_apps_insert_version
+            AFTER INSERT ON custom_apps WHEN NEW.version_token = '' BEGIN
+                UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE id = NEW.id;
+            END;
+            -- 后台详情与平台补全只更新库内条目的载荷，不使用户操作失效。
+            DROP TRIGGER IF EXISTS custom_apps_update_version;
+            CREATE TRIGGER custom_apps_update_version
+            AFTER UPDATE OF payload_json, status, pr_url, archived ON custom_apps
+            WHEN NEW.version_token = OLD.version_token AND (
+                OLD.status = 'draft' OR NEW.status IS NOT OLD.status
+                OR NEW.pr_url IS NOT OLD.pr_url OR NEW.archived IS NOT OLD.archived
+            ) BEGIN
+                UPDATE custom_apps SET version_token = lower(hex(randomblob(16))) WHERE id = NEW.id;
+            END;
+            "#,
+        )?;
         self.ensure_column(
             "catalog_apps",
             "source_url",
@@ -606,7 +610,7 @@ impl Database {
             "published_at",
             "ALTER TABLE update_results ADD COLUMN published_at INTEGER",
         )?;
-        self.run_migrations()
+        Ok(())
     }
 
     /// user_version 迁移链：读取当前版本并逐版执行迁移函数，完成后写入 `CURRENT_USER_VERSION`。

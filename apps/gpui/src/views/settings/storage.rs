@@ -593,33 +593,38 @@ mod tests {
         let (section, mut vcx) = open(cx);
         vcx.update(|window, _| window.activate_window());
         vcx.run_until_parked();
-        for picker in [false, true] {
-            vcx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                let input = section.read(cx).dir_inputs[2].input.clone();
-                window.focus(&gpui::Focusable::focus_handle(input.read(cx), cx), cx);
-                input.update(cx, |i, cx| i.set_value("unfinished", window, cx));
-            });
-            if picker {
-                let at = vcx.debug_bounds("shared-dir-browse").unwrap().center();
+        for (ix, button) in ["dl-dir-browse", "portable-dir-browse", "shared-dir-browse"]
+            .into_iter()
+            .enumerate()
+        {
+            for picker in [false, true] {
+                vcx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let input = section.read(cx).dir_inputs[ix].input.clone();
+                    window.focus(&gpui::Focusable::focus_handle(input.read(cx), cx), cx);
+                    input.update(cx, |i, cx| i.set_value("unfinished", window, cx));
+                });
+                if picker {
+                    let at = vcx.debug_bounds(button).unwrap().center();
+                    vcx.simulate_click(at, gpui::Modifiers::none());
+                    assert!(vcx.did_prompt_for_paths());
+                    vcx.simulate_path_prompt_response(|_| None);
+                } else {
+                    vcx.simulate_keystrokes("escape");
+                }
+                let at = vcx
+                    .debug_bounds("settings-toggle-scan-dirs")
+                    .unwrap()
+                    .center();
                 vcx.simulate_click(at, gpui::Modifiers::none());
-                assert!(vcx.did_prompt_for_paths());
-                vcx.simulate_path_prompt_response(|_| None);
-            } else {
-                vcx.simulate_keystrokes("escape");
+                vcx.run_until_parked();
+                vcx.update(|_, cx| {
+                    let s = section.read(cx);
+                    let field = &s.dir_inputs[ix];
+                    assert_eq!(field.input.read(cx).value().as_ref(), field.shown);
+                    assert!(s.notice.read(cx).feedback().is_none(), "unexpected save");
+                });
             }
-            let at = vcx
-                .debug_bounds("settings-toggle-scan-dirs")
-                .unwrap()
-                .center();
-            vcx.simulate_click(at, gpui::Modifiers::none());
-            vcx.run_until_parked();
-            vcx.update(|_, cx| {
-                let s = section.read(cx);
-                let field = &s.dir_inputs[2];
-                assert_eq!(field.input.read(cx).value().as_ref(), field.shown);
-                assert!(s.notice.read(cx).feedback().is_none(), "unexpected save");
-            });
         }
     }
 

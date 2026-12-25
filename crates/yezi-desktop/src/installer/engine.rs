@@ -907,14 +907,17 @@ impl InstallEngine {
         // Selection can change during a download, including the suffix of a vacant directory.
         // A portable-looking EXE can turn out to be an installer after inspecting
         // its bytes. Only the wizard controls its destination.
-        if !matches!(
+        if matches!(
             install_plan.strategy,
             InstallStrategy::ExternalInstaller {
                 kind: AssetKind::SetupExe,
                 ..
             }
-        ) || req.is_shared()
-        {
+        ) {
+            if req.is_shared() {
+                return Err("检测到安装程序，不能放进共享目录。请改选便携版安装包".into());
+            }
+        } else {
             req.check_destination(match &install_plan.strategy {
                 InstallStrategy::YeziPortableDir {
                     app_dir,

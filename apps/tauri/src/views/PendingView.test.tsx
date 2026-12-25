@@ -269,6 +269,25 @@ describe('PendingView 列表行', () => {
     expect(store().localLibrarySummaries.some((app) => app.id === 'o/a')).toBe(next === 'collected');
   });
 
+  it('已提交条目版本过期时重新加载，用户再次确认才按新版本删除', async () => {
+    const { backend, store } = await renderPending({
+      entries: [draftEntry({ id: 'o/a', status: 'submitted' })],
+    });
+    const remove = () => {
+      chooseMenu('o/a', '删除');
+      fireEvent.click(row('o/a').getByRole('button', { name: '确认删除' }));
+    };
+    backend.rows[0].version_token = 'replacement';
+    remove();
+    await waitFor(() => expect(store().customAppEntries?.[0].version_token).toBe('replacement'));
+    expect(backend.deleteCustomApp).toHaveBeenCalledExactlyOnceWith('o/a', 'original');
+    expect(backend.rows).toHaveLength(1);
+    expect(row('o/a').queryByRole('button', { name: '确认删除' })).toBeNull();
+    remove();
+    await waitFor(() => expect(backend.rows).toHaveLength(0));
+    expect(backend.deleteCustomApp).toHaveBeenLastCalledWith('o/a', 'replacement');
+  });
+
   it('下架后可确认删除本地归档', async () => {
     const { backend } = await renderPending({
       entries: [draftEntry({ id: 'o/a', archived: true, can_delete_archive: true })],

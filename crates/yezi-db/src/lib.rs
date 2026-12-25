@@ -331,10 +331,25 @@ impl Database {
     }
 
     fn open_connection(conn: Connection) -> Result<Self> {
+        use std::time::{Duration, Instant};
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        conn.busy_timeout(TIMEOUT)?;
+        // When two readers both upgrade the journal mode, SQLite can return
+        // BUSY without calling the busy handler. Retry only that autocommit step.
+        let start = Instant::now();
+        loop {
+            match conn.execute_batch("PRAGMA journal_mode = WAL") {
+                Err(e)
+                    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                        && start.elapsed() < TIMEOUT =>
+                {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                result => break result?,
+            }
+        }
         conn.execute_batch(
-            "PRAGMA busy_timeout = 5000;
-             PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
+            "PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              PRAGMA cache_size = -16000;
              PRAGMA temp_store = MEMORY;",

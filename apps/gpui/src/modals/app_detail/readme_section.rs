@@ -687,6 +687,7 @@ mod tests {
         let source = "<details open>\n\n".repeat(150) + "deep\n\n" + &"</details>\n\n".repeat(150);
         let (vcx, _) = fixture_with_link_recorder(cx, source);
         assert!(vcx.debug_bounds("md-details-body").is_some());
+        assert!(vcx.debug_bounds("md-details-plain").is_some());
     }
 
     #[gpui::test]

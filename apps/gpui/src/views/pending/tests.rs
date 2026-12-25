@@ -402,6 +402,61 @@ fn unfinished_identifiers_guard_closing_and_block_writes_until_corrected(cx: &mu
 }
 
 #[gpui::test]
+fn submitted_delete_requires_fresh_confirmation_after_version_conflict(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_dir, tokio, core) = test_core();
+    let mut page = open_with_core(tokio, &core, cx);
+    let id = "acme/local";
+    core.custom().collect_local_app(id).unwrap();
+    let submit = |issue: u8| {
+        core.custom()
+            .mark_submitted(
+                id,
+                &format!("https://github.com/superMC5657/yezi-catalog/issues/{issue}"),
+            )
+            .unwrap()
+    };
+    let first = submit(1);
+    page.store.update(&mut page.window, |s, cx| {
+        s.library.set_custom_app_entries(vec![first]);
+        cx.notify();
+    });
+    page.select(PendingBucket::Submitted);
+    let confirm = |page: &mut Fixture| {
+        page.view.update(&mut page.window, |v, cx| {
+            let row = v.find_entry(id, cx).unwrap();
+            v.choose_action(RowAction::Delete, id, &row.version_token, cx);
+        });
+        page.draw();
+        page.click("pending-confirm-acme/local");
+        page.wait_for_change();
+    };
+    core.custom().withdraw_submitted(id).unwrap();
+    let replacement = submit(2);
+    confirm(&mut page);
+    let store = page.store.clone();
+    page.wait(|cx| {
+        store
+            .read(cx)
+            .library
+            .custom_app_entries
+            .as_ref()
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row.id == id && row.version_token == replacement.version_token)
+            })
+    });
+    assert_eq!(core.custom().list_custom_apps(true).unwrap().len(), 1);
+    assert!(!page.shown("pending-confirm-acme/local"));
+    assert_eq!(
+        page.toast().unwrap().1,
+        t(Locale::EnUs, "pending.entry_changed")
+    );
+    confirm(&mut page);
+    assert!(core.custom().list_custom_apps(true).unwrap().is_empty());
+}
+
+#[gpui::test]
 fn old_editor_cannot_modify_recreated_draft(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (_dir, tokio, core) = test_core();

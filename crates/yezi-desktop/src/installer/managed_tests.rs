@@ -727,6 +727,37 @@ fn receiptless_files_require_the_correct_repository_even_after_a_rescan() {
 }
 
 #[test]
+fn torn_manifest_still_inventories_and_launches_the_recorded_portable_entry() {
+    use super::super::{InstallScope, TestInstallerHost};
+    let temp = yezi_net::test_support::private_tempdir();
+    let root = temp.path().join("acme-tool");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let program = root.join("bin/tool.exe");
+    std::fs::write(&program, b"original").unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let mut app = sample_app("acme/tool", "1");
+    app.install_scope = Some(InstallScope::YeziPortable);
+    app.install_path = program.display().to_string();
+    record_installed(&db, &app).unwrap();
+    let host = TestInstallerHost::new(db);
+    for torn in ["", r#"{"schema":1,"app_id":"acme/tool","files":["bin/"#] {
+        std::fs::write(root.join(".yezi-manifest.json"), torn).unwrap();
+        assert!(installed_path_present(&app).unwrap());
+        let mut calls = 0;
+        let launched = launch_installed_app_with(&host, &app.app_id, true, |cmd| {
+            calls += 1;
+            assert_eq!(
+                cmd.get_args().map(Path::new).collect::<Vec<_>>(),
+                [program.as_path()]
+            );
+            Ok(std::process::ExitStatus::default())
+        });
+        assert!(launched.unwrap());
+        assert_eq!(calls, 1);
+    }
+}
+
+#[test]
 fn a_portable_receipt_cannot_launch_or_inventory_a_reused_directory() {
     use super::super::{InstallScope, TestInstallerHost};
     let temp = yezi_net::test_support::private_tempdir();

@@ -731,6 +731,119 @@ fn fresh_and_upgraded_v13_have_same_logical_schema() {
 }
 
 #[test]
+fn v12_and_v14_user_data_survive_concurrent_opens_and_reopen() {
+    for version in [12, 14] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yezi.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(include_str!("../tests/fixtures/legacy_user_data.sql"))
+                .unwrap();
+            conn.execute_batch(include_str!("installer_v12.sql"))
+                .unwrap();
+            if version == 14 {
+                conn.execute_batch(
+                    "CREATE TABLE catalog_source_snapshots (
+                    url TEXT PRIMARY KEY NOT NULL, items_json TEXT NOT NULL, etag TEXT,
+                    trusted INTEGER NOT NULL DEFAULT 0, conditional_ready INTEGER NOT NULL DEFAULT 0
+                );",
+                )
+                .unwrap();
+            }
+            conn.pragma_update(None, "user_version", version).unwrap();
+        }
+        let verify = || {
+            let mut conn = rusqlite::Connection::open(&path).unwrap();
+            conn.trace(Some(|sql| {
+                if sql.starts_with("ALTER TABLE installed_apps ADD COLUMN shared_import_dir") {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }));
+            let db = Database::open_connection(conn).unwrap();
+            assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+            assert_eq!(
+                db.get_setting("download_dir").unwrap().as_deref(),
+                Some("private/download")
+            );
+            let app = db.get_installed_app("demo/tool").unwrap().unwrap();
+            assert_eq!(app.version, "1.0");
+            assert_eq!(app.install_path, "private/tool");
+            let draft = db.get_custom_app("demo/draft").unwrap().unwrap();
+            assert_eq!(draft.item.name, "Draft");
+            assert!(!draft.version_token.is_empty());
+            draft.version_token
+        };
+        let ready = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let readers = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        ready.wait();
+                        verify()
+                    })
+                })
+                .collect::<Vec<_>>();
+            let tokens = readers
+                .into_iter()
+                .map(|r| r.join().unwrap())
+                .collect::<Vec<_>>();
+            let reopened = verify();
+            assert!(tokens.iter().all(|t| t == &reopened));
+        });
+    }
+}
+
+#[test]
+fn disk_full_rolls_back_install_and_inventory_and_allows_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("full.db");
+    let db = Database::open(&path).unwrap();
+    let mut app = crate::tests::fixtures::sample_app();
+    app.version = "1.0".into();
+    db.save_installed_app(&app).unwrap();
+    let revision = db.inventory_revision();
+    app.version = "2.0".into();
+    let pages: u32 = db
+        .conn
+        .pragma_query_value(None, "page_count", |r| r.get(0))
+        .unwrap();
+    db.conn
+        .execute_batch(&format!("PRAGMA max_page_count={pages}"))
+        .unwrap();
+    // Exercise SQLite's own SQLITE_FULL rollback without filling the host volume.
+    let err = db
+        .with_immediate_transaction(|| {
+            db.save_installed_app(&app)?;
+            db.publish_inventory(std::slice::from_ref(&app.app_id), &[]);
+            db.conn.execute(
+                "INSERT INTO user_settings(key,value) VALUES ('large', zeroblob(1048576))",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::DiskFull));
+    assert!(db.conn.is_autocommit());
+    assert_eq!(db.inventory_revision(), revision);
+    assert_eq!(
+        db.get_installed_app(&app.app_id).unwrap().unwrap().version,
+        "1.0"
+    );
+    assert!(db.get_setting("large").unwrap().is_none());
+    db.conn
+        .execute_batch("PRAGMA max_page_count=1000000")
+        .unwrap();
+    db.with_immediate_transaction(|| db.save_installed_app(&app))
+        .unwrap();
+    drop(db);
+    let db = Database::open(path).unwrap();
+    assert_eq!(
+        db.get_installed_app(&app.app_id).unwrap().unwrap().version,
+        "2.0"
+    );
+}
+
+#[test]
 fn immediate_rollback_restores_inventory_hidden_ids_and_revision() {
     let db = Database::open_in_memory().unwrap();
     let app = crate::tests::fixtures::sample_app();

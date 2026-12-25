@@ -1585,7 +1585,6 @@ fn launch_installed_app_with(
 #[path = "managed_tests.rs"]
 mod tests;
 
-#[cfg(any(windows, target_os = "linux"))]
 pub fn save_receipt(db: &Database, app: &InstalledApp, receipt: &str) -> rusqlite::Result<()> {
     db.exec_write(
         "INSERT OR REPLACE INTO installer_evidence VALUES (?1,?2,?3,?4)",

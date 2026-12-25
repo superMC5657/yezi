@@ -1638,7 +1638,7 @@ mod batch_tests {
             let down = serve_concurrent(|_| async { Reply::status("502 Bad Gateway") }).await;
             let srv = github(|| {}).await;
             let single = |base, force| {
-                detail_service::resolve_platforms_lite(
+                Box::pin(detail_service::resolve_platforms_lite(
                     &state,
                     DetailSources {
                         github_api_base: Some(base),
@@ -1646,7 +1646,7 @@ mod batch_tests {
                     },
                     "acme/tool",
                     force,
-                )
+                ))
             };
             let page = ids(&["tool"]);
             let _ = single(&down.base, false).await;

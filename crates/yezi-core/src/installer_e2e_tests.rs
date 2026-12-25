@@ -3112,6 +3112,24 @@ async fn e2e_appimage_payload_arch_failure_preserves_managed_bytes_and_confirmed
         path.metadata().unwrap().permissions().mode() & 0o7777,
         0o755
     );
+    use crate::installer::leftovers::{history, HistoryAction};
+    let actions = || {
+        history(state.as_ref())
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                assert_eq!(r.app_id, ID);
+                assert_eq!(r.status, "completed");
+                assert!(r.backup.is_none());
+                (r.action.unwrap(), r.version.unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial_history = actions();
+    assert_eq!(
+        initial_history,
+        [(HistoryAction::Install, "1.0.0".to_string())]
+    );
     let contradictory = start_mock_github(MockReleaseSpec {
         tag_name: "2.0.0",
         assets: vec![(&asset, 5_000_000, wrong, true)],
@@ -3131,9 +3149,7 @@ async fn e2e_appimage_payload_arch_failure_preserves_managed_bytes_and_confirmed
     let still_old = state.db().unwrap().get_installed_app(ID).unwrap().unwrap();
     assert_eq!(still_old.version, "1.0.0");
     assert_eq!(still_old.asset_sha256, sha256_hex(&v1));
-    assert!(crate::installer::leftovers::history(state.as_ref())
-        .unwrap()
-        .is_empty());
+    assert_eq!(actions(), initial_history);
     let correct = start_mock_github(MockReleaseSpec {
         tag_name: "2.0.0",
         assets: vec![(&asset, 5_000_000, v2.clone(), true)],
@@ -3157,10 +3173,13 @@ async fn e2e_appimage_payload_arch_failure_preserves_managed_bytes_and_confirmed
             .installation_id,
         before.installation_id
     );
-    assert!(crate::installer::leftovers::history(state.as_ref())
-        .unwrap()
-        .iter()
-        .all(|record| record.backup.is_none()));
+    assert_eq!(
+        actions(),
+        [
+            (HistoryAction::Update, "2.0.0".to_string()),
+            (HistoryAction::Install, "1.0.0".to_string())
+        ]
+    );
     assert!(parked_slots(path.parent().unwrap()).is_empty());
     let UninstallOutcome::Confirm { token, .. } =
         uninstall_reviewed(&state, ID.into(), None, false)
@@ -3827,6 +3846,130 @@ fn recording_env(
     EngineEnv {
         run_external_installer,
         ..EngineEnv::from(host)
+    }
+}
+
+// Persisted by main after an interrupted handoff. In particular it has asset
+// metadata but predates located_before and the history action field.
+#[tokio::test]
+async fn main_pending_setup_survives_reopen_without_blocking_explicit_replacement() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    const ID: &str = "acme/t3lock";
+    const KIND: &str = "external_install_check";
+    for action in ["retry", "upgrade", "portable", "import"] {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let mut prior: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/main_pending_setup.json"))
+                .unwrap();
+        prior["exited"] = (action != "retry").into();
+        let key = prior["id"].as_str().unwrap().to_owned();
+        {
+            let db = Database::open(tmp.path().join("lifecycle.db")).unwrap();
+            db.save_uninstall_history(&key, KIND, &prior.to_string())
+                .unwrap();
+        }
+        let (state, _, _) = setup_state(tmp.path());
+        let state = Arc::new(state);
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .pending_external_installations()
+                .unwrap()
+                .len(),
+            1
+        );
+        match action {
+            "import" => {
+                let path = tmp.path().join("t3lock.exe");
+                std::fs::write(&path, synthetic_pe(3, b"import")).unwrap();
+                let request = serde_json::from_value(serde_json::json!({
+                    "app_id": ID, "app_name":"T3 Lock", "version":"2.0.0",
+                    "install_path": path, "installed_at":1
+                }))
+                .unwrap();
+                crate::services::import_matched_apps(state.clone(), vec![request])
+                    .await
+                    .unwrap();
+                let imported = state.db().unwrap().get_installed_app(ID).unwrap().unwrap();
+                assert_eq!(Path::new(&imported.install_path), path);
+            }
+            "portable" => {
+                let exe = synthetic_pe(3, b"portable");
+                let srv = portable_release(ID, "2.0.0", &[("t3lock.exe", &exe)]).await;
+                let app = install_portable(&state, &srv, ID, InstallMode::Install)
+                    .await
+                    .unwrap();
+                assert_eq!(std::fs::read(app.install_path).unwrap(), exe);
+            }
+            _ => {
+                let (tag, asset) = if action == "retry" {
+                    ("v0.1.17", "T3-Lock-0.1.17-x64.exe")
+                } else {
+                    ("v2.0.0", "T3-Lock-2.0.0-x64.exe")
+                };
+                let srv = start_mock_github(MockReleaseSpec {
+                    tag_name: tag,
+                    assets: vec![(asset, 5_000_000, synthetic_pe(2, b"NullsoftInst"), true)],
+                })
+                .await;
+                let before = RUNS.load(Ordering::SeqCst);
+                let mut env = recording_env(win_host(), |_, _, _| {
+                    RUNS.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async { Ok(()) })
+                });
+                env.external_evidence.located = |_, _| Some(vec![]);
+                env.external_evidence.installer = |_, _| None;
+                let result = install_or_update_with_sources(
+                    None,
+                    &state,
+                    DetailSources {
+                        github_api_base: Some(&srv.base),
+                        forge: None,
+                    },
+                    InstallRequest {
+                        app_id: ID.into(),
+                        ..Default::default()
+                    },
+                    env,
+                )
+                .await;
+                assert!(
+                    matches!(result, Err(crate::AppError::InstallNeedsVerification)),
+                    "{result:?}"
+                );
+                assert_eq!(RUNS.load(Ordering::SeqCst), before + 1);
+                let db = state.db().unwrap();
+                let pending = db.pending_external_installations().unwrap();
+                assert_eq!(pending.len(), 1);
+                assert_eq!(pending[0].0, key);
+                let active: serde_json::Value = serde_json::from_str(&pending[0].1).unwrap();
+                assert_eq!(active["asset"]["name"], asset);
+                assert_eq!(active["exited"], true);
+                if action == "retry" {
+                    assert_eq!(active["asset_sha256"], prior["asset_sha256"]);
+                }
+                drop(db);
+                let history = crate::installer::leftovers::history(state.as_ref()).unwrap();
+                let db = state.db().unwrap();
+                assert_eq!(history.len(), 2);
+                let archived = history.into_iter().find(|row| row.id != key).unwrap();
+                prior["id"] = archived.id.clone().into();
+                let saved = db.uninstall_detail(&archived.id, KIND).unwrap().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
+                    prior
+                );
+                continue;
+            }
+        }
+        let db = state.db().unwrap();
+        assert!(db.pending_external_installations().unwrap().is_empty());
+        assert_eq!(
+            db.uninstall_detail(&key, KIND).unwrap(),
+            Some(prior.to_string())
+        );
     }
 }
 
@@ -5519,6 +5662,100 @@ async fn install_shared(
     .await
 }
 
+/// Builds and runs only this test's silent, unprivileged marker installer.
+/// The downloaded file must reach the native runner despite its portable name.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires makensis.exe on PATH and executes a locally built NSIS fixture"]
+async fn real_nsis_portable_name_hands_off_once_after_location_confirmation() {
+    let tmp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(tmp.path());
+    let marker = tmp.path().join("handoff.txt");
+    std::fs::write(
+        tmp.path().join("marker.nsi"),
+        r#"
+        Name "YeZi isolated handoff"
+        OutFile "fixture.exe"
+        RequestExecutionLevel user
+        SilentInstall silent
+        Section
+            FileOpen $0 "${MARKER}" a
+            FileSeek $0 0 END
+            FileWrite $0 "ran"
+            FileClose $0
+        SectionEnd
+    "#,
+    )
+    .unwrap();
+    let output = std::process::Command::new("makensis.exe")
+        .current_dir(tmp.path())
+        .arg(format!("-DMARKER={}", marker.display()))
+        .arg("marker.nsi")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let name = "Fixture-portable.exe";
+    let srv = start_mock_github(MockReleaseSpec {
+        tag_name: "1.0.0",
+        assets: vec![(
+            name,
+            5_000_000,
+            std::fs::read(tmp.path().join("fixture.exe")).unwrap(),
+            true,
+        )],
+    })
+    .await;
+    let id = "acme/fixture";
+    let dir = crate::services::installer_install::preview_install_dir(
+        &state,
+        id,
+        InstallPlacement::Portable,
+        None,
+        &crate::models::InstallLocationAsset {
+            name: name.into(),
+            kind: "portable_exe".into(),
+            os: "windows".into(),
+        },
+    )
+    .unwrap()
+    .unwrap()
+    .path;
+    let mut env = EngineEnv::from(win_host());
+    env.external_evidence.located = |_, _| Some(vec![]);
+    env.external_evidence.installer = |_, _| None;
+    let result = install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: id.into(),
+            asset_name: Some(name.into()),
+            expected_install_dir: Some(dir.clone()),
+            ..Default::default()
+        },
+        env,
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(marker).unwrap_or_default(),
+        "ran",
+        "{result:?}"
+    );
+    assert!(
+        matches!(result, Err(crate::AppError::InstallNeedsVerification)),
+        "{result:?}"
+    );
+    assert!(!Path::new(&dir).exists());
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
+}
+
 #[tokio::test]
 async fn portable_exe_with_installer_signature_reaches_wizard_after_preview() {
     let id = "acme/tool";
@@ -5545,7 +5782,8 @@ async fn portable_exe_with_installer_signature_reaches_wizard_after_preview() {
     .unwrap()
     .unwrap()
     .path;
-    let env = recording_env(win_host(), |_, _, _| {
+    let env = recording_env(win_host(), |_, kind, _| {
+        assert_eq!(*kind, AssetKind::SetupExe);
         Box::pin(async { Err(crate::AppError::cancelled("wizard")) })
     });
     let result = install_or_update_with_sources(
@@ -5558,7 +5796,7 @@ async fn portable_exe_with_installer_signature_reaches_wizard_after_preview() {
         InstallRequest {
             app_id: id.into(),
             asset_name: Some(name.into()),
-            expected_install_dir: Some(shown),
+            expected_install_dir: Some(shown.clone()),
             ..Default::default()
         },
         env,
@@ -5568,6 +5806,44 @@ async fn portable_exe_with_installer_signature_reaches_wizard_after_preview() {
         result.as_ref().is_err_and(|e| e.is_cancelled()),
         "{result:?}"
     );
+    assert!(!Path::new(&shown).exists());
+    assert!(state.db().unwrap().get_installed_app(id).unwrap().is_none());
+
+    // Choosing a shared directory never authorizes a system installer.
+    let dir = tmp.path().join("shared");
+    std::fs::create_dir(&dir).unwrap();
+    let shared = dir.display().to_string();
+    let shown = crate::services::installer_install::preview_install_dir(
+        &state,
+        id,
+        InstallPlacement::Shared,
+        Some(shared.clone()),
+        &asset,
+    )
+    .unwrap()
+    .unwrap()
+    .path;
+    let error = install_or_update_with_sources(
+        None,
+        &state,
+        DetailSources {
+            github_api_base: Some(&srv.base),
+            forge: None,
+        },
+        InstallRequest {
+            app_id: id.into(),
+            placement: InstallPlacement::Shared,
+            custom_install_dir: Some(shared),
+            asset_name: Some(name.into()),
+            expected_install_dir: Some(shown),
+            ..Default::default()
+        },
+        recording_env(win_host(), |_, _, _| panic!("unexpected installer")),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("共享目录"), "{error}");
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
 #[tokio::test]
@@ -9523,7 +9799,8 @@ async fn isolated_rpm_writes() {
         .await
         .unwrap_err();
     assert!(
-        refusal.to_string().contains("RPM") && refusal.to_string().contains("系统软件包管理器")
+        refusal.to_string().contains("RPM") && refusal.to_string().contains("系统软件包管理器"),
+        "{refusal}"
     );
     assert!(!entry.exists());
     assert!(fixture()
