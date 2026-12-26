@@ -79,6 +79,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+async function openCatalogSettings() {
+  fireEvent.click(document.querySelector('[data-view-id="settings"]')!);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const catalog = (await screen.findByText('收录清单')).closest('.settings-row') as HTMLElement;
+  fireEvent.click(within(catalog).getByRole('button', { name: '展开' }));
+  return catalog;
+}
+
 describe('settings characterization (real App path)', () => {
   it('applies persisted theme/font-size snapshot to <html>', async () => {
     render(<App />);
@@ -92,9 +100,7 @@ describe('settings characterization (real App path)', () => {
     render(<App />);
     await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('light'));
 
-    fireEvent.click(document.querySelector('[data-view-id="settings"]')!);
-    const catalog = (await screen.findByText('收录清单')).closest('.settings-row') as HTMLElement;
-    fireEvent.click(within(catalog).getByRole('button', { name: '展开' }));
+    const catalog = await openCatalogSettings();
     fireEvent.click(within(catalog).getByText('添加源'));
 
     let resolveSettings!: (value: typeof startupSettings) => void;
@@ -130,9 +136,7 @@ describe('settings characterization (real App path)', () => {
     ipc.saveSetting.mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve; }));
     render(<App />);
     await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('light'));
-    fireEvent.click(document.querySelector('[data-view-id="settings"]')!);
-    const catalog = (await screen.findByText('收录清单')).closest('.settings-row') as HTMLElement;
-    fireEvent.click(within(catalog).getByRole('button', { name: '展开' }));
+    const catalog = await openCatalogSettings();
     fireEvent.click(within(catalog).getByText('添加源'));
 
     const requested = 'https://example.org/requested.json';
@@ -168,9 +172,7 @@ describe('settings characterization (real App path)', () => {
     ipc.syncCatalog.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     render(<App />);
     await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('light'));
-    fireEvent.click(document.querySelector('[data-view-id="settings"]')!);
-    const catalog = (await screen.findByText('收录清单')).closest('.settings-row') as HTMLElement;
-    fireEvent.click(within(catalog).getByRole('button', { name: '展开' }));
+    const catalog = await openCatalogSettings();
     await within(catalog).findByDisplayValue('https://example.org/a.json');
     fireEvent.click(within(catalog).getByRole('button', { name: '立即同步' }));
 
