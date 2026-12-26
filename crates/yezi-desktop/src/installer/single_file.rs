@@ -2,6 +2,8 @@
 mod elf_runtime;
 mod macos_slices;
 mod program;
+#[cfg(windows)]
+mod windows_access;
 use super::{plan, portable};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -167,7 +169,7 @@ fn check_install_dir_access(dir: &Path, writes_files: bool) -> Result<(), String
             use std::os::windows::fs::OpenOptionsExt;
             use windows_sys::Win32::Storage::FileSystem::{
                 FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-                FILE_FLAG_OPEN_REPARSE_POINT,
+                FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
             };
             // Request the rights used by staging and publication without creating a probe.
             let access = if writes_files && parent == dir {
@@ -176,9 +178,10 @@ fn check_install_dir_access(dir: &Path, writes_files: bool) -> Result<(), String
                 FILE_ADD_SUBDIRECTORY
             };
             File::options()
-                .access_mode(access)
+                .access_mode(access | READ_CONTROL)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(parent)
+                .and_then(|directory| windows_access::check_creation_rights(&directory, access))
                 .map_err(|e| format!("不能写入 {}：{e}", parent.display()))?;
         }
         return super::inplace::executable_destination(dir, TargetHost::current());
