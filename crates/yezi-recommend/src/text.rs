@@ -506,17 +506,6 @@ pub(crate) fn summary_tokens_and_chains(
     (tokens, chains)
 }
 
-/// 精选候选全文（同 [`extract_summary_tokens`] 的文本段）里的汉字双字词元链。
-pub fn summary_cjk_chains(app: &AppSummary, aliases: &[String]) -> Vec<Vec<String>> {
-    cjk_bigram_chains_from_parts(app_parts(
-        &app.core.name,
-        &app.core.repo,
-        &app.core.description,
-        app.core.description_en.as_deref(),
-        aliases,
-    ))
-}
-
 /// 应用参与画像词袋、IDF 与相似度计算的文本：名称、仓库、别名与中英简介。
 /// 目录条目、精选候选与未收录应用概要都经此拼接，保证分词口径一致。
 pub fn app_text(

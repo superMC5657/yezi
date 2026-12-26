@@ -528,16 +528,25 @@ impl Database {
 
     /// 刷新缓存命中状态并记录引用关系。
     pub fn touch_asset(&self, hash: &str, app_id: &str) -> Result<()> {
-        let h = clean(hash).to_string();
-        let a = clean(app_id).to_string();
-        if h.is_empty() || a.is_empty() {
+        self.touch_asset_with_clock(hash, app_id, now_secs)
+    }
+
+    fn touch_asset_with_clock(
+        &self,
+        hash: &str,
+        app_id: &str,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<()> {
+        let hash = clean(hash);
+        let app_id = clean(app_id);
+        if hash.is_empty() || app_id.is_empty() {
             return Ok(());
         }
         self.with_immediate_transaction(|| {
-            let now = now_secs();
+            let now = clock();
             let touched = self.exec_write(
                 "UPDATE asset_cache SET last_used = ?1, hits = hits + 1 WHERE hash = ?2",
-                params![now, h],
+                params![now, hash],
             )?;
             if touched == 0 {
                 // A delayed reader must not recreate references after quota eviction.
@@ -547,9 +556,10 @@ impl Database {
                 r#"
                 INSERT INTO asset_refs (hash, app_id, last_seen)
                 VALUES (?1, ?2, ?3)
-                ON CONFLICT(hash, app_id) DO UPDATE SET last_seen = excluded.last_seen;
+                ON CONFLICT(hash, app_id) DO UPDATE SET last_seen = excluded.last_seen
+                WHERE asset_refs.last_seen <> excluded.last_seen;
                 "#,
-                params![h, a, now],
+                params![hash, app_id, now],
             )?;
             Ok(())
         })
@@ -850,6 +860,58 @@ mod cache_quota_tests {
     use super::*;
 
     #[test]
+    fn asset_touches_count_every_hit_but_only_update_changed_references() {
+        let db = Database::open_in_memory().unwrap();
+        let url = "https://example.com/shared.png";
+        let rec = db
+            .save_asset(url, "image/png", 10, None, None, i64::MAX)
+            .unwrap();
+        let touch = |app: &str, now| {
+            db.touch_asset_with_clock(&rec.hash, app, || {
+                assert!(
+                    !db.conn().is_autocommit(),
+                    "read the clock after acquiring the write lock"
+                );
+                now
+            })
+        };
+        let refs = || {
+            db.query_vec(
+                "SELECT app_id, last_seen FROM asset_refs WHERE hash = ?1 ORDER BY app_id",
+                [&rec.hash],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+        };
+        touch("o/a", 10).unwrap();
+        assert_eq!(refs(), [("o/a".into(), 10)]);
+        let before = db.conn().total_changes();
+        touch(" o/a ", 10).unwrap();
+        assert_eq!(
+            db.conn().total_changes() - before,
+            1,
+            "only asset_cache changes"
+        );
+        touch("o/b", 10).unwrap();
+        let row = db.get_asset(url).unwrap().unwrap();
+        assert_eq!((row.hits, row.last_used), (3, 10));
+        assert_eq!(refs(), [("o/a".into(), 10), ("o/b".into(), 10)]);
+        touch("o/a", 11).unwrap();
+        assert_eq!(refs(), [("o/a".into(), 11), ("o/b".into(), 10)]);
+
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER refuse_ref_update BEFORE UPDATE ON asset_refs
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        assert!(touch("o/a", 12).is_err());
+        let row = db.get_asset(url).unwrap().unwrap();
+        assert_eq!((row.hits, row.last_used), (4, 11));
+        assert_eq!(refs(), [("o/a".into(), 11), ("o/b".into(), 10)]);
+    }
+
+    #[test]
     fn save_and_touch_asset_increments_hits_and_enforces_lru_quota() {
         let db = Database::open_in_memory().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -964,6 +1026,15 @@ mod cache_quota_tests {
         assert_eq!(plan.removed_rows, 1);
         assert_eq!(plan.files.len(), 1);
         assert!(db.get_asset(old_url).unwrap().is_none());
+        db.touch_asset(&old.hash, "o/late").unwrap();
+        assert_eq!(
+            db.query_scalar_opt::<i64, _>(
+                "SELECT count(*) FROM asset_refs WHERE hash = ?1",
+                [&old.hash]
+            )
+            .unwrap(),
+            Some(0)
+        );
         assert_eq!(scan_asset_files(&assets).len(), 2);
         assert_eq!(remove_evicted_assets(&assets, plan.files).0, 1);
         assert!(dir.path().join(new.local_path).is_file());

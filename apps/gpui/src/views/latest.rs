@@ -763,7 +763,7 @@ mod tests {
         opts.data_dir = Some(dir.path().to_path_buf());
         opts.background_tasks = false;
         opts.init_logger = false;
-        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
 
         // Populate core catalog with items dated in the 7d/30d window

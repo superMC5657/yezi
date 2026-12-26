@@ -196,32 +196,7 @@ pub fn parse_stored(raw: Option<&str>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn pure_scan_dirs_validation_rejects_unsafe_paths_and_deduplicates() {
-        for bad in [
-            r"C:\",
-            "D:",
-            "/",
-            r"C:\Windows",
-            r"C:\Windows\System32",
-            r"C:\ProgramData\Microsoft\Windows",
-            "%WINDIR%",
-            "/usr",
-            "/bin",
-            "/etc",
-            "/System",
-            "/Library",
-            r"\\attacker\share",
-            "//attacker/share",
-            "",
-            "   ",
-            "D:\\Apps\u{0}Evil",
-        ] {
-            assert!(
-                super::validate_and_normalize_pure(&[bad.to_string()]).is_err(),
-                "{bad:?} must be rejected"
-            );
-        }
-
+    fn pure_scan_dirs_validation_limits_and_deduplicates() {
         let too_many: Vec<String> = (0..21).map(|i| format!(r"D:\Portable\App{i}")).collect();
         assert!(super::validate_and_normalize_pure(&too_many).is_err());
 

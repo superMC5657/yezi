@@ -198,19 +198,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn remove_ui_pref(&self, key: &str) -> Result<()> {
-        self.exec_write("DELETE FROM ui_prefs WHERE key = ?1", params![clean(key)])?;
-        Ok(())
-    }
-
-    pub fn get_all_ui_prefs(&self) -> Result<HashMap<String, String>> {
-        let pairs: Vec<(String, String)> =
-            self.query_vec("SELECT key, value FROM ui_prefs", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
-        Ok(pairs.into_iter().collect())
-    }
-
     /// Fetch just the preference keys needed for one shell startup.
     pub fn get_ui_prefs(&self, keys: &[&str]) -> Result<HashMap<String, String>> {
         let mut result = HashMap::new();

@@ -47,8 +47,7 @@ pub fn run() {
 
             let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone())
                 .with_channel(TAURI_CHANNEL);
-            // Tauri 壳通过 `tauri-plugin-log` 接管全局日志与 WebView 转发，
-            // 先由 `yezi_core::runtime::prepare_logging_dir` 完成目录迁移与旧日志清理并挂载插件，再启动 `CoreRuntime::bootstrap`。
+            // 外部插件接管全局日志与 WebView 转发。
             opts.init_logger = false;
             #[cfg(mobile)]
             {
@@ -60,11 +59,12 @@ pub fn run() {
                 }
             }
 
-            let log_dir = yezi_core::runtime::prepare_logging_dir(&opts);
-            app.handle().plugin(z_log::init_in(log_dir))?;
+            let mut prepared = CoreRuntime::prepare(opts);
+            app.handle()
+                .plugin(z_log::init_in(prepared.prepare_logging().to_owned()))?;
 
-            let runtime =
-                CoreRuntime::bootstrap(opts).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let runtime = CoreRuntime::bootstrap_prepared(prepared)
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
 
             app.manage(std::sync::Arc::new(icon_codec::AssetRoots::new(
                 runtime.paths.data_dir.clone(),
@@ -368,7 +368,9 @@ fn issue34_tauri_mock_exit_defers_without_rejecting_the_accepted_write() {
         opts.background_tasks = false;
         opts.init_logger = false;
         opts.register_protocol = false;
-        let core = CoreRuntime::bootstrap(opts).unwrap();
+        let mut prepared = CoreRuntime::prepare(opts);
+        assert_eq!(prepared.prepare_logging(), data.path().join("logs"));
+        let core = CoreRuntime::bootstrap_prepared(prepared).unwrap();
         let (entered, ready) = std::sync::mpsc::channel();
         let (release, held) = std::sync::mpsc::channel();
         let (finished, write_settled) = std::sync::mpsc::channel();

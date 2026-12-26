@@ -276,6 +276,32 @@ fn submit_strict_rejects_opensource_accepts_mit() {
 }
 
 #[test]
+fn draft_transition_keeps_validation_and_storage_errors_distinct() {
+    let db = Database::open_in_memory().unwrap();
+    let bad_url = db
+        .mark_custom_app_submitted("", "http://example.com")
+        .unwrap_err();
+    assert!(matches!(bad_url, MarkSubmittedError::Invalid(ref reason)
+        if reason == "提交链接 pr_url 必须为 https 链接"));
+    let original = db
+        .upsert_custom_app_payload(&draft_item("o/r", "o", "r"))
+        .unwrap();
+    db.conn
+        .execute_batch(
+            "CREATE TRIGGER refuse_collect BEFORE UPDATE ON custom_apps
+             WHEN NEW.status = 'collected' BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        db.mark_custom_app_collected(" o/r "),
+        Err(MarkCollectedError::Db(_))
+    ));
+    let unchanged = db.get_custom_app("o/r").unwrap().unwrap();
+    assert_eq!(unchanged.status, CUSTOM_APP_STATUS_DRAFT);
+    assert_eq!(unchanged.version_token, original.version_token);
+}
+
+#[test]
 fn mark_submitted_enforces_submit_strict() {
     // 占位 license 草稿可暂存（lenient），但收录/提交均被拦；补真实 SPDX 后收录再提交放行。
     let db = Database::open_in_memory().unwrap();

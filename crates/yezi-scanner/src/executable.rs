@@ -152,8 +152,7 @@ impl AppScanner {
     }
 
     /// UTF-8 安全的整词边界匹配：`needle` 在 `haystack` 中命中时前后不可紧邻字母或数字。
-    #[cfg(any(target_os = "windows", test))]
-    fn contains_word_boundary(haystack: &str, needle: &str) -> bool {
+    pub fn contains_word_boundary(haystack: &str, needle: &str) -> bool {
         if needle.is_empty() || haystack.len() < needle.len() {
             return false;
         }
@@ -539,7 +538,7 @@ impl AppScanner {
         // Linux 系统级嗅探（PATH、/usr/bin、/opt、desktop Exec）。
         #[cfg(target_os = "linux")]
         {
-            if let Some(found) = Self::linux_system_with(&config, ctx).map(|(p, _)| p) {
+            if let Some(found) = Self::linux_system_with(&config, ctx) {
                 return Some(found);
             }
         }
@@ -659,7 +658,7 @@ impl AppScanner {
         // Linux 系统级嗅探与 dpkg -L 回退。
         #[cfg(target_os = "linux")]
         {
-            if let Some(found) = Self::linux_system_with(&config, ctx).map(|(p, _)| p) {
+            if let Some(found) = Self::linux_system_with(&config, ctx) {
                 return Some(found);
             }
             Self::resolve_linux_via_dpkg(&tokens, &config)
@@ -1145,22 +1144,8 @@ impl AppScanner {
     }
 
     /// Linux 系统级二进制嗅探：PATH/which → /usr/bin/<token> → /opt/<Name>/* → AppImage → desktop Exec。
-    /// 仅在 linux 编译，Windows 行为不受影响。
     #[cfg(target_os = "linux")]
-    pub fn resolve_linux_system_binary(config: &ScanConfig) -> Option<String> {
-        Self::resolve_linux_system_binary_with_source(config).map(|(p, _)| p)
-    }
-
-    /// 同上，附命中源（`which` / `snap` / `opt` / `appimage` / `desktop`，供调试命令标记）。
-    #[cfg(target_os = "linux")]
-    pub fn resolve_linux_system_binary_with_source(
-        config: &ScanConfig,
-    ) -> Option<(String, &'static str)> {
-        Self::linux_system_with(config, &ScanContext::default())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn linux_system_with(config: &ScanConfig, ctx: &ScanContext) -> Option<(String, &'static str)> {
+    fn linux_system_with(config: &ScanConfig, ctx: &ScanContext) -> Option<String> {
         // 候选裸名共享派生（与 installer_install / installer_query / via_dpkg 共用 helper）：
         // `target_executables`（原生大小写 + 小写 + `.exe` 退化裸名）+ `install_dirs` 切分 token。
         let (_, bare) =
@@ -1184,16 +1169,9 @@ impl AppScanner {
                 let out = if resolved.is_file() {
                     resolved.to_string_lossy().to_string()
                 } else {
-                    found.clone()
+                    found
                 };
-                // snap 落盘（/snap/bin/*）单独标记来源。
-                let src: &'static str = if out.starts_with("/snap/") || found.starts_with("/snap/")
-                {
-                    "snap"
-                } else {
-                    "which"
-                };
-                return Some((out, src));
+                return Some(out);
             }
         }
         // 2. /usr/bin/<token> 直接探测（PATH 缺失时的兜底，精确 join，长优先）
@@ -1204,27 +1182,24 @@ impl AppScanner {
             let cand = PathBuf::from("/usr/bin").join(name);
             if cand.is_file() {
                 let resolved = std::fs::canonicalize(&cand).unwrap_or_else(|_| cand.clone());
-                return Some((resolved.to_string_lossy().to_string(), "which"));
+                return Some(resolved.to_string_lossy().to_string());
             }
             let cand_local = PathBuf::from("/usr/local/bin").join(name);
             if cand_local.is_file() {
-                return Some((cand_local.to_string_lossy().to_string(), "which"));
+                return Some(cand_local.to_string_lossy().to_string());
             }
         }
         // 3. /opt 目录嗅探：read_dir 枚举 + 归一化比对（支持 `/opt/Clash Verge` 带空格），
         // 命中目录再 `find_exe_in_directory` 精准提取。
         if let Some(found) = Self::resolve_linux_via_opt(&bare, config) {
-            return Some((found, "opt"));
+            return Some(found);
         }
         // 3b. AppImage：~/Applications、~/AppImages、/opt/appimages/*.AppImage 按 basename==token。
         if let Some(found) = Self::resolve_linux_via_appimage(&bare) {
-            return Some((found, "appimage"));
+            return Some(found);
         }
         // 4. desktop Exec 解析（搜索目录见 `linux_desktop_dirs`）
-        if let Some(found) = Self::desktop_with(&bare, ctx) {
-            return Some((found, "desktop"));
-        }
-        None
+        Self::desktop_with(&bare, ctx)
     }
 
     /// `/opt` read_dir 枚举 + 归一化比对（解决 `/opt/Clash Verge` 带空格问题）。
@@ -1402,7 +1377,7 @@ impl AppScanner {
         Self::resolve_linux_via_dpkg_with_source(tokens, config).map(|(p, _)| p)
     }
 
-    /// 同上，附命中源（恒为 `dpkg`）。
+    /// 返回路径与命中源（恒为 `dpkg`）。
     #[cfg(target_os = "linux")]
     pub fn resolve_linux_via_dpkg_with_source(
         tokens: &[String],
@@ -1556,6 +1531,17 @@ impl AppScanner {
 #[cfg(test)]
 mod path_resolution_tests {
     use super::*;
+
+    #[test]
+    fn whole_word_checks_unicode_neighbors_and_retries_later_matches() {
+        let matches = AppScanner::contains_word_boundary;
+        assert!(!matches("工具应用", "工具"));
+        assert!(!matches("工具2", "工具"));
+        assert!(!matches("é工具", "工具"));
+        assert!(!matches("工具", ""));
+        assert!(matches("工具应用 - 工具 (x64)", "工具"));
+        assert!(matches("工具", "工具"));
+    }
 
     #[test]
     fn is_search_token_dedups_shape_condition() {

@@ -461,7 +461,7 @@ impl Render for InstallLocationDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_runtime::{bootstrap_core, build_tokio_runtime};
+    use crate::app_runtime::build_tokio_runtime;
     use gpui::TestAppContext;
     use yezi_core::runtime::BootstrapOptions;
 
@@ -500,7 +500,7 @@ mod tests {
         opts.data_dir = Some(data.path().to_path_buf());
         opts.background_tasks = false;
         opts.init_logger = false;
-        let core = bootstrap_core(&runtime, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         for (key, dir) in [("portable_dir", "apps"), ("shared_dir", "bin")] {
             core.settings()
                 .save_setting(key, &root.join(dir).to_string_lossy())

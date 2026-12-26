@@ -10,7 +10,7 @@ mod tests;
 
 pub use install::{install_verified_update, relaunch_current_app, InstallOutcome};
 pub use manifest::{
-    check_for_update, check_for_update_for_channel, check_for_update_with, current_app_version,
+    check_for_update_for_channel, check_for_update_with, current_app_version,
     endpoints_for_active_channel, endpoints_for_channel, is_newer_version, parse_semver,
     select_platform_asset, PendingClientUpdate, PlatformAsset, TargetPlatform, UpdateManifest,
 };
@@ -54,10 +54,6 @@ impl From<SelfUpdateError> for crate::AppError {
 }
 
 /// 返回配置中主仓库的 GitHub Releases 降级页地址（供检查/下载失败时展示手动下载入口）。
-pub fn fallback_releases_url() -> String {
-    fallback_releases_url_for_channel(yezi_net::config::active_process_app_config().channel)
-}
-
 pub fn fallback_releases_url_for_channel(channel: yezi_model::ReleaseChannel) -> String {
     let repo = yezi_net::config::get_project_config()
         .site

@@ -235,6 +235,10 @@ fn test_write_log_bundle_zip_redacts_logs() {
 
     let file = std::fs::File::open(&out_zip).unwrap();
     let mut archive = zip::ZipArchive::new(file).unwrap();
+    assert_eq!(
+        archive.by_name("app.log").unwrap().compression(),
+        zip::CompressionMethod::Deflated
+    );
     assert!(archive.by_name("ignored.json").is_err());
     assert!(archive.by_name("README.txt").is_ok());
     let mut log_body = String::new();

@@ -127,7 +127,7 @@ fn featured_reloads_offscreen_visits_once_on_return(cx: &mut TestAppContext) {
     opts.data_dir = Some(dir.path().to_path_buf());
     opts.background_tasks = false;
     opts.init_logger = false;
-    let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
     let ((store, _view), _) =
         crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
@@ -165,7 +165,7 @@ fn featured_view_cold_picker_filter_empty_dismiss_and_affinity_refresh(cx: &mut 
     opts.data_dir = Some(dir.path().to_path_buf());
     opts.background_tasks = false;
     opts.init_logger = false;
-    let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
     crate::test_support::use_offline_catalog_fixture(&core);
 
     let ((store, view), handle) =
@@ -551,7 +551,7 @@ fn late_discovery_results_cannot_preheat_or_restore_counts_after_leaving(cx: &mu
     opts.data_dir = Some(dir.path().to_path_buf());
     opts.background_tasks = false;
     opts.init_logger = false;
-    let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
     let ((store, featured, latest, categories), _) =
         crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |w, cx| {
             gpui_component::init(cx);

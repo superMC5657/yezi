@@ -1,13 +1,9 @@
 //! 基于 `catalog.json` 的纯打分与指派质量基准测试。
 
 use super::matcher::CatalogMatchIndex;
+use super::tests::load_test_catalog;
 use super::{ConfidenceTier, ScannedRawApp};
 use yezi_model::CatalogItem;
-
-fn real_catalog() -> Vec<CatalogItem> {
-    serde_json::from_str(include_str!("../../../assets/data/catalog.json"))
-        .expect("catalog.json parses")
-}
 
 fn app(
     name: &str,
@@ -57,7 +53,7 @@ fn assign_ids(
 
 #[test]
 fn adversarial_non_catalog_apps_produce_zero_false_positives() {
-    let catalog = real_catalog();
+    let catalog = load_test_catalog();
     let adversarial = vec![
         app(
             "Microsoft Visual Studio Code (User)",
@@ -210,7 +206,7 @@ fn adversarial_non_catalog_apps_produce_zero_false_positives() {
 
 #[test]
 fn curated_real_world_installed_variants_recall_accurately() {
-    let catalog = real_catalog();
+    let catalog = load_test_catalog();
     let local = r"C:\Users\admin\AppData\Local";
     let cases: Vec<(ScannedRawApp, &str, Option<ConfidenceTier>)> = vec![
         (
@@ -342,7 +338,7 @@ fn curated_real_world_installed_variants_recall_accurately() {
 
 #[test]
 fn inverted_index_matches_full_catalog_in_bounded_time() {
-    let catalog = real_catalog();
+    let catalog = load_test_catalog();
     let mut scanned: Vec<ScannedRawApp> = Vec::new();
     for i in 0..360 {
         scanned.push(app(
@@ -374,7 +370,7 @@ fn inverted_index_matches_full_catalog_in_bounded_time() {
 
 #[test]
 fn explicit_install_dir_recalls_legacy_clash_verge_name() {
-    let catalog = real_catalog();
+    let catalog = load_test_catalog();
     let legacy = app(
         "Clash Verge",
         "1.7.7",
@@ -389,7 +385,7 @@ fn explicit_install_dir_recalls_legacy_clash_verge_name() {
 
 #[test]
 fn variant_guard_requires_whole_token_evidence() {
-    let catalog = real_catalog();
+    let catalog = load_test_catalog();
     // 路径里 `zhang` / `trevor` 含 `ng` / `rev` 子串，但不是变体词证据
     let upstream = vec![
         app(
@@ -467,7 +463,7 @@ fn variant_guard_requires_whole_token_evidence() {
 #[test]
 fn linux_platform_index_recalls_linux_identifiers_and_windows_fallback() {
     use super::MatchReason;
-    let catalog = real_catalog();
+    let catalog = load_test_catalog();
     let index = CatalogMatchIndex::build_for_platform(&catalog, "linux");
     let scanned = vec![
         app(
@@ -549,7 +545,7 @@ fn eval_node_raw(
 
 #[test]
 fn real_catalog_node_pm_uncataloged_zero_false_positives() {
-    let catalog = real_catalog();
+    let catalog = load_test_catalog();
     let index = CatalogMatchIndex::build_for_platform(&catalog, "windows");
     let uncataloged = [
         (
@@ -620,7 +616,7 @@ fn real_catalog_node_pm_uncataloged_zero_false_positives() {
 fn real_catalog_node_pm_and_portable_dir_high_confidence_recall() {
     use super::types::{MatchReason, SourceKind};
 
-    let catalog = real_catalog();
+    let catalog = load_test_catalog();
     let index = CatalogMatchIndex::build_for_platform(&catalog, "windows");
     let scanned = [
         eval_node_raw(
@@ -688,7 +684,7 @@ fn real_catalog_node_pm_and_portable_dir_high_confidence_recall() {
 fn real_catalog_dual_install_collapses_into_primary_with_alternative_source() {
     use super::types::SourceKind;
 
-    let catalog = real_catalog();
+    let catalog = load_test_catalog();
     let index = CatalogMatchIndex::build_for_platform(&catalog, "windows");
     let scanned = vec![
         ScannedRawApp {

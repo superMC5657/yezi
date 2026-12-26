@@ -537,11 +537,6 @@ impl Default for UpdaterConfig {
     }
 }
 
-/// 编译期内置收录清单 JSON（供配置回退与 DB 迁移离线校正共用）。
-pub fn embedded_catalog_json() -> &'static str {
-    include_str!("../../../../assets/data/catalog.json")
-}
-
 impl Default for ProjectConfig {
     fn default() -> Self {
         let cfg: Self = toml::from_str(super::EMBEDDED_CONFIG).unwrap_or_else(|e| {

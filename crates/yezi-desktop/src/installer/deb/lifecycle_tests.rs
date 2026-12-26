@@ -956,7 +956,7 @@ fn non_debian_import_launches_the_selected_program_without_a_dpkg_database() {
     // dpkg tool or package configuration exists inside this disposable root.
     let id = "stablyai/orca";
     let seed: Vec<yezi_model::CatalogItem> =
-        serde_json::from_str(include_str!("../../../../../assets/data/catalog.json")).unwrap();
+        serde_json::from_str(yezi_db::catalog::embedded_catalog_json()).unwrap();
     let c = seed.into_iter().find(|c| c.id == id).unwrap();
     h.catalog_items.insert(id.into(), c);
     for key in ["orca", "orca-ide"] {

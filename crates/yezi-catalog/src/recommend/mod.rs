@@ -9,11 +9,11 @@ mod tests;
 pub use yezi_recommend::{
     assemble_featured_page, explain_similarity_reasons, extract_affinity_tokens, featured,
     feed_jitter01, feed_stars_forks_base, infer_categories_from_repo, is_github_affinity_enabled,
-    is_local_affinity_enabled, keyword_relevance, profile, score, seed_similarity_with_idf,
-    similarity, similarity_from_tokens, similarity_tokens, text, top_signal_languages,
-    AffinityCatalog, AffinitySources, CatalogIdf, FeaturedInput, FeaturedPage, FeaturedPick,
-    FeaturedShelf, ProfileState, Reason, SeedRef, SeedRelation, ShelfKind, SimilarityTokens,
-    SliceCatalog, UserAffinityProfile, FEED_JITTER_HALF, KEYWORD_RELEVANCE_MIN, MAX_REASONS,
+    is_local_affinity_enabled, profile, score, seed_similarity_with_idf, similarity,
+    similarity_from_tokens, similarity_tokens, text, top_signal_languages, AffinityCatalog,
+    AffinitySources, CatalogIdf, FeaturedInput, FeaturedPage, FeaturedPick, FeaturedShelf,
+    ProfileState, Reason, SeedRef, SeedRelation, ShelfKind, SimilarityTokens, SliceCatalog,
+    UserAffinityProfile, FEED_JITTER_HALF, KEYWORD_RELEVANCE_MIN, MAX_REASONS,
     SETTING_ENABLE_GITHUB_AFFINITY, SETTING_ENABLE_LOCAL_AFFINITY, SHELF_SIZE,
 };
 

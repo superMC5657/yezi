@@ -695,11 +695,6 @@ pub async fn probe_and_announce_rate_limit_with(
     }
 }
 
-/// 主动探测 GitHub 配额并经当前 Tokio 任务局部 [`RuntimeSignals`] 路由（DB 落库 + 事件广播）。
-pub async fn probe_and_announce_rate_limit(token: Option<&str>) -> Option<(u32, u32, Option<i64>)> {
-    probe_and_announce_rate_limit_with(None, token).await
-}
-
 #[cfg(test)]
 mod request_auth_tests {
     use super::*;

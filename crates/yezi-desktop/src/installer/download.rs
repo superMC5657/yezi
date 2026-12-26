@@ -77,12 +77,6 @@ fn download_dir_setting(state: &dyn InstallerHost) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-pub fn resolve_download_dir(state: &dyn InstallerHost) -> Option<std::path::PathBuf> {
-    download_dir_setting(state)
-        .as_deref()
-        .map(super::paths::expand_env_path)
-}
-
 pub(super) async fn resolve_download_dir_async(
     state: &dyn InstallerHost,
 ) -> AppResult<Option<std::path::PathBuf>> {
@@ -168,10 +162,10 @@ impl<'a> DownloadSession<'a> {
             mirror.rewrite_installer_asset_url_resolved(&asset.download_url)
         };
 
-        let res = super::downloader_http::download_with_progress_opt(
+        let res = super::downloader_http::download_with_event_hub(
             hub,
             Some(state.downloads()),
-            super::DownloadRequest {
+            super::downloader_http::DownloadRequest {
                 task_id: app_id,
                 download_url: &resolved.url,
                 bypass_proxy_hosts: &resolved.bypass_hosts(),
@@ -584,20 +578,8 @@ fn unknown_deb_metadata_allows_a_single_candidate_but_not_an_ambiguous_build() {
     assert!(pick(&[arm]).is_err());
 }
 
-/// 仅下载择包的字符串错误兼容入口。
-pub async fn select_download_asset(
-    state: &dyn InstallerHost,
-    app_id: &str,
-    asset_name: Option<&str>,
-    missing_asset_err: &str,
-) -> Result<(AppDetail, ReleaseAsset), String> {
-    select_download_asset_typed(state, app_id, asset_name, missing_asset_err)
-        .await
-        .map_err(String::from)
-}
-
 /// 仅下载允许显式选择其他平台的包；只有没指定文件时才按宿主择包。
-async fn select_download_asset_typed(
+pub async fn select_download_asset(
     state: &dyn InstallerHost,
     app_id: &str,
     asset_name: Option<&str>,
@@ -628,7 +610,7 @@ pub(crate) async fn prepare_and_download_asset(
 ) -> AppResult<PreparedDownload> {
     let mut session = DownloadSession::begin(hub, state, app_id);
     let (detail, asset) = session
-        .prepare(select_download_asset_typed(
+        .prepare(select_download_asset(
             state,
             app_id,
             asset_name,

@@ -465,7 +465,7 @@ pub(super) fn note_icon_write(
         };
         let Some((limits, protected)) = db.lock().ok().and_then(|db| {
             Some((
-                icon_quota_limits(Some(&db)),
+                crate::db::cache::asset_quota_limits(&db),
                 db.protected_icon_cycle_files().ok()?,
             ))
         }) else {
@@ -491,37 +491,6 @@ pub(super) async fn icon_blocking<T: Send + 'static>(
     } else {
         tokio::task::spawn_blocking(work).await.ok()
     }
-}
-
-/// 图标配额上限 `(max_files, max_bytes)`：DB 设置优先，无 DB 回退基线常量。
-fn icon_quota_limits(db_opt: Option<&crate::db::Database>) -> (u64, u64) {
-    match db_opt {
-        Some(db) => crate::db::cache::asset_quota_limits(db),
-        None => (
-            crate::db::cache::ASSET_CACHE_MAX_FILES as u64,
-            crate::db::cache::ASSET_CACHE_MAX_BYTES,
-        ),
-    }
-}
-
-fn icon_quota_protection(
-    db: Option<&crate::db::Database>,
-) -> Option<std::collections::HashSet<String>> {
-    db.map_or_else(
-        || Some(Default::default()),
-        |db| db.protected_icon_cycle_files().ok(),
-    )
-}
-
-/// Apply quota LRU without doing SQLite work in the filesystem pass.
-pub fn enforce_icon_quota_lru(db_opt: Option<&crate::db::Database>, icons_dir: &Path) {
-    if let Some(protected) = icon_quota_protection(db_opt) {
-        let _ = prune_icon_dir_with_inventory(icons_dir, icon_quota_limits(db_opt), &protected);
-    }
-}
-
-pub fn prune_icon_dir(icons_dir: &Path, limits: (u64, u64)) {
-    let _ = prune_icon_dir_with_inventory(icons_dir, limits, &Default::default());
 }
 
 /// Return the complete inventory after eviction. An unreadable entry returns

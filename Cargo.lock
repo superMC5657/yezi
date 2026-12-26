@@ -10735,7 +10735,6 @@ dependencies = [
  "icns",
  "ico 0.4.0",
  "minisign",
- "png 0.18.1",
  "resvg",
  "semver",
  "serde",
@@ -10744,11 +10743,9 @@ dependencies = [
  "tar",
  "tempfile",
  "time",
- "tiny-skia",
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "urlencoding",
- "usvg",
  "yezi-core",
  "yezi-model",
 ]
@@ -10838,7 +10835,7 @@ dependencies = [
  "sha2 0.10.9",
  "syn 2.0.119",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
  "time",
  "tokio",
  "toml 0.8.23",
@@ -10850,7 +10847,6 @@ dependencies = [
  "yezi-desktop",
  "yezi-model",
  "yezi-net",
- "yezi-recommend",
  "yezi-scanner",
  "zip 2.6.1",
 ]
@@ -10865,7 +10861,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
  "yezi-assets",
  "yezi-model",
 ]
@@ -10895,7 +10891,7 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
  "tokio",
  "urlencoding",
  "windows 0.57.0",
@@ -10959,6 +10955,7 @@ version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
+ "flate2",
  "futures-util",
  "libc",
  "log",
@@ -10971,7 +10968,7 @@ dependencies = [
  "sha1_smol",
  "sha2 0.10.9",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
  "time",
  "tokio",
  "tokio-util",
@@ -10990,7 +10987,6 @@ name = "yezi-recommend"
 version = "0.4.0"
 dependencies = [
  "serde",
- "serde_json",
  "time",
  "yezi-db",
  "yezi-model",
@@ -11430,7 +11426,6 @@ dependencies = [
  "flate2",
  "indexmap 2.15.0",
  "memchr",
- "zopfli",
 ]
 
 [[package]]
@@ -11471,18 +11466,6 @@ checksum = "5c1011bb7a399425406a26c6f596feccb54832e0aa26faec7281561a5c514cc1"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "zopfli"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
-dependencies = [
- "bumpalo",
- "crc32fast",
- "log",
- "simd-adler32",
 ]
 
 [[package]]

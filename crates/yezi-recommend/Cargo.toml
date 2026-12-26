@@ -10,5 +10,4 @@ authors = ["superMC"]
 yezi-model.workspace = true
 yezi-db.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 time.workspace = true

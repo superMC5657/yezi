@@ -106,11 +106,6 @@ impl NodePm {
             .collect()
     }
 
-    /// 可读、可复制的升级命令（展示用，从不交给 shell 执行）。
-    pub fn manual_upgrade_command(self, pkg: &str) -> String {
-        format!("{} {}", self.as_method(), self.upgrade_args(pkg).join(" "))
-    }
-
     /// 可读、可复制的卸载命令（写入 `uninstall_command`，从不交给 shell 执行）。
     pub fn manual_uninstall_command(self, pkg: &str) -> String {
         format!(

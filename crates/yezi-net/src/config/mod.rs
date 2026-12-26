@@ -41,7 +41,6 @@ pub(crate) fn external_config_path(dir: &std::path::Path) -> std::path::PathBuf 
 
 pub use layout::{CardSize, LayoutConfig, ModalSize};
 pub use license_gate::{normalize_license_token, DEFAULT_LICENSE_ALLOWLIST};
-pub use schema::embedded_catalog_json;
 pub use schema::{
     AppConfig, CacheConfig, CatalogConfig, CompileLocksConfig, IconFetchConfig, LaunchpadConfig,
     LicenseGateConfig, LimitsConfig, LoggingConfig, NetworkConfig, OauthConfig, ProjectConfig,

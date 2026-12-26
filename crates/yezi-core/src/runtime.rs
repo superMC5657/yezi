@@ -99,24 +99,17 @@ pub enum BootstrapError {
     Catalog(#[from] crate::AppError),
 }
 
-pub(crate) fn resolve_app_data_dir_with_env(
-    opts: &BootstrapOptions,
-    app: &AppConfig,
-    yezi_data_dir: Option<&OsStr>,
-) -> PathBuf {
-    if let Some(ref explicit) = opts.data_dir {
-        if !explicit.as_os_str().is_empty() {
-            return explicit.clone();
-        }
+fn data_dir_override(opts: &BootstrapOptions, env: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(dir) = opts.data_dir.as_ref().filter(|p| !p.as_os_str().is_empty()) {
+        return Some(dir.clone());
     }
-    if let Some(env_val) = yezi_data_dir {
-        let s = env_val.to_string_lossy();
-        let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    resolve_platform_app_data_dir(app)
+    env_data_dir(env)
+}
+
+pub(crate) fn env_data_dir(env: Option<&OsStr>) -> Option<PathBuf> {
+    let env = env?.to_string_lossy();
+    let trimmed = env.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
 /// 按优先级解析应用数据目录：
@@ -124,57 +117,89 @@ pub(crate) fn resolve_app_data_dir_with_env(
 pub fn resolve_app_data_dir(opts: &BootstrapOptions) -> PathBuf {
     let app = effective_app_config(opts);
     let env_dir = std::env::var_os("YEZI_DATA_DIR");
-    resolve_app_data_dir_with_env(opts, &app, env_dir.as_deref())
+    resolve_paths(opts, &app, env_dir.as_deref()).0.data_dir
 }
 
-pub(crate) fn resolve_log_dir_with_env(
-    opts: &BootstrapOptions,
-    data_dir: &std::path::Path,
-    app: &AppConfig,
-    yezi_data_dir: Option<&OsStr>,
-) -> PathBuf {
-    if let Some(ref explicit) = opts.log_dir {
-        if !explicit.as_os_str().is_empty() {
-            return explicit.clone();
+/// 目录迁移后的启动上下文。单实例锁、外部日志器和数据库都使用同一组路径。
+pub struct PreparedBootstrap {
+    opts: BootstrapOptions,
+    app: AppConfig,
+    paths: RuntimePaths,
+    use_default_data: bool,
+    logging_ready: bool,
+    startup_time: std::time::SystemTime,
+}
+
+impl PreparedBootstrap {
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.paths.data_dir
+    }
+
+    /// 仅主实例写配置和清理日志。挂载外部日志器时须在打开日志文件之前调用。
+    pub fn prepare_logging(&mut self) -> &std::path::Path {
+        if !self.logging_ready {
+            if self.use_default_data {
+                crate::config::prepare_user_config_file(&self.paths.data_dir);
+            }
+            z_log::prune(&self.paths.log_dir);
+            self.logging_ready = true;
         }
+        &self.paths.log_dir
     }
-    let data_overridden = opts
-        .data_dir
-        .as_ref()
-        .is_some_and(|p| !p.as_os_str().is_empty())
-        || crate::app_dirs::is_non_empty_os_str(yezi_data_dir);
-    if data_overridden {
-        return data_dir.join("logs");
-    }
-    z_log::resolve_default_log_dir(&app.effective_identifier())
 }
 
-/// 在外部日志插件（如 Tauri `tauri-plugin-log`）挂载前执行旧目录迁移、日志目录解析与过期日志清理，
-/// 避免在迁移前固化外部 `yezi.toml` 或删除已被活动日志器持有的文件。
-pub fn prepare_logging_dir(opts: &BootstrapOptions) -> PathBuf {
-    let app = effective_app_config(opts);
-    let _ = crate::config::set_process_channel(app.channel);
-    let env_dir = std::env::var_os("YEZI_DATA_DIR");
-    let data_dir = resolve_app_data_dir_with_env(opts, &app, env_dir.as_deref());
-    let log_dir = resolve_log_dir_with_env(opts, &data_dir, &app, env_dir.as_deref());
-    let data_overridden = opts
-        .data_dir
-        .as_ref()
-        .is_some_and(|p| !p.as_os_str().is_empty())
-        || crate::app_dirs::is_non_empty_os_str(env_dir.as_deref());
-    let log_overridden = opts
+fn resolve_paths(
+    opts: &BootstrapOptions,
+    app: &AppConfig,
+    env: Option<&OsStr>,
+) -> (RuntimePaths, bool) {
+    let explicit_data = data_dir_override(opts, env);
+    let use_default_data = explicit_data.is_none();
+    let data_dir = explicit_data.unwrap_or_else(|| resolve_platform_app_data_dir(app));
+    let log_dir = opts
         .log_dir
         .as_ref()
-        .is_some_and(|p| !p.as_os_str().is_empty());
-    if !data_overridden {
+        .filter(|p| !p.as_os_str().is_empty())
+        .cloned()
+        .unwrap_or_else(|| {
+            if use_default_data {
+                z_log::resolve_default_log_dir(&app.effective_identifier())
+            } else {
+                data_dir.join("logs")
+            }
+        });
+    let cache_dir = opts
+        .cache_dir
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty())
+        .cloned()
+        .unwrap_or_else(|| data_dir.join("cache"));
+    (
+        RuntimePaths {
+            data_dir,
+            log_dir,
+            cache_dir,
+        },
+        use_default_data,
+    )
+}
+
+fn migrate_startup_dirs(opts: &BootstrapOptions, app: &AppConfig) -> (RuntimePaths, bool) {
+    let _ = crate::config::set_process_channel(app.channel);
+    let env_dir = std::env::var_os("YEZI_DATA_DIR");
+    let (paths, use_default_data) = resolve_paths(opts, app, env_dir.as_deref());
+    if use_default_data {
+        let log_overridden = opts
+            .log_dir
+            .as_ref()
+            .is_some_and(|p| !p.as_os_str().is_empty());
         crate::app_dirs::migrate_legacy_dirs_for_identifier(
             &app.effective_identifier(),
             true,
             !log_overridden,
         );
     }
-    z_log::prune(&log_dir);
-    log_dir
+    (paths, use_default_data)
 }
 
 /// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与强类型发布通道。
@@ -310,51 +335,47 @@ impl CoreRuntime {
             .map_err(|error| crate::AppError::new(error.to_string()))?
     }
 
-    /// 引导并构造隔离的核心运行时实例。
-    pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
+    /// 在加载全局配置与打开日志文件前完成目录迁移。
+    pub fn prepare(opts: BootstrapOptions) -> PreparedBootstrap {
         let startup_time = std::time::SystemTime::now();
         z_log::install_panic_hook();
-
         let app = effective_app_config(&opts);
-        let channel = app.channel;
-        let _ = crate::config::set_process_channel(channel);
-        let env_dir = std::env::var_os("YEZI_DATA_DIR");
-        let data_dir = resolve_app_data_dir_with_env(&opts, &app, env_dir.as_deref());
-        let log_dir = resolve_log_dir_with_env(&opts, &data_dir, &app, env_dir.as_deref());
-        let cache_dir = opts
-            .cache_dir
-            .as_ref()
-            .filter(|p| !p.as_os_str().is_empty())
-            .cloned()
-            .unwrap_or_else(|| data_dir.join("cache"));
-        let paths = RuntimePaths {
-            data_dir: data_dir.clone(),
-            log_dir: log_dir.clone(),
-            cache_dir: cache_dir.clone(),
-        };
-
-        let data_overridden = opts
-            .data_dir
-            .as_ref()
-            .is_some_and(|p| !p.as_os_str().is_empty())
-            || crate::app_dirs::is_non_empty_os_str(env_dir.as_deref());
-        let log_overridden = opts
-            .log_dir
-            .as_ref()
-            .is_some_and(|p| !p.as_os_str().is_empty());
-        if !data_overridden {
-            crate::app_dirs::migrate_legacy_dirs_for_identifier(
-                &app.effective_identifier(),
-                true,
-                !log_overridden,
-            );
-            crate::config::prepare_user_config_file(&data_dir);
+        let (paths, use_default_data) = migrate_startup_dirs(&opts, &app);
+        PreparedBootstrap {
+            logging_ready: false,
+            opts,
+            app,
+            paths,
+            use_default_data,
+            startup_time,
         }
+    }
 
-        // 先清理过期日志再打开 `yezi.log`，避免删除已被日志器持有的活动文件。
-        z_log::prune(&log_dir);
+    /// 引导并构造隔离的核心运行时实例。
+    pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
+        Self::bootstrap_prepared(Self::prepare(opts))
+    }
+
+    /// 使用已准备的目录引导核心。外部日志器应在此之前挂载。
+    pub fn bootstrap_prepared(
+        mut prepared: PreparedBootstrap,
+    ) -> Result<Arc<Self>, BootstrapError> {
+        prepared.prepare_logging();
+        let PreparedBootstrap {
+            logging_ready: _,
+            opts,
+            app,
+            paths,
+            use_default_data,
+            startup_time,
+        } = prepared;
+        // 同步引导也可能由 UI 主线程调用，让两端的初始化都使用显式传入的运行时。
+        let _context = opts.tokio.enter();
+        let channel = app.channel;
+        let data_dir = paths.data_dir.clone();
+        let cache_dir = paths.cache_dir.clone();
         let logger_guard = if opts.init_logger {
-            match z_log::init_standalone(&log_dir) {
+            match z_log::init_standalone(&paths.log_dir) {
                 Ok(guard) => Some(guard),
                 Err(z_log::LogInitError::AlreadyInitialized)
                 | Err(z_log::LogInitError::Io { .. }) => None,
@@ -480,7 +501,7 @@ impl CoreRuntime {
 
         // 测试和隔离数据目录不修改宿主机协议关联。
         let protocol_registered = if opts.register_protocol
-            && !data_overridden
+            && use_default_data
             && !cfg!(any(test, feature = "test-isolated-config"))
         {
             match crate::deeplink::sync_windows_protocol(
@@ -620,7 +641,7 @@ impl CoreRuntime {
         Ok(Arc::new(Self {
             window_writes: Default::default(),
             client_update_tasks: Arc::default(),
-            tokio: opts.tokio,
+            tokio: opts.tokio.clone(),
             generation: 0.into(),
             state,
             events,
@@ -1776,6 +1797,7 @@ mod tests {
 
         let rt_env = CoreRuntime::bootstrap(env_opts).unwrap();
         assert_eq!(rt_env.paths.data_dir, override_dir.path());
+        assert_eq!(rt_env.paths.log_dir, override_dir.path().join("logs"));
         assert!(override_dir.path().join("yezi.db").is_file());
 
         // BootstrapOptions.data_dir 优先级高于 YEZI_DATA_DIR。
@@ -1799,13 +1821,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn external_logger_uses_prepared_paths_without_a_second_prune() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = opts_with_dir(dir.path(), false);
+        let logs = dir.path().join("external-logs");
+        let cache = dir.path().join("external-cache");
+        opts.log_dir = Some(logs.clone());
+        opts.cache_dir = Some(cache.clone());
+        std::fs::create_dir_all(&logs).unwrap();
+        let stale = logs.join("old.log");
+        let write_expired = || {
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 24 * 3600);
+            std::fs::File::create(&stale)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        };
+        write_expired();
+        let mut prepared = CoreRuntime::prepare(opts);
+        assert_eq!(prepared.data_dir(), dir.path());
+        assert!(
+            stale.exists(),
+            "forwarding a second instance must not prune logs"
+        );
+        assert_eq!(prepared.prepare_logging(), logs);
+        assert!(!prepared.use_default_data);
+        assert!(!stale.exists());
+        assert!(!dir.path().join("yezi.db").exists());
+        assert!(!dir.path().join("yezi.toml").exists());
+
+        // 外部插件在此期间接管日志目录。
+        write_expired();
+        let rt = CoreRuntime::bootstrap_prepared(prepared).unwrap();
+        assert!(stale.exists());
+        assert_eq!(rt.paths.log_dir, logs);
+        assert_eq!(rt.paths.cache_dir, cache);
+        assert_eq!(rt.paths.data_dir, dir.path());
+    }
+
+    #[tokio::test]
     async fn bootstrap_resolves_log_dir_and_prunes_stale_logs_in_step_one() {
         let default_opts = BootstrapOptions::new(tokio::runtime::Handle::current());
         let app = &crate::config::get_project_config().app;
-        let resolved_default =
-            resolve_log_dir_with_env(&default_opts, std::path::Path::new("unused"), app, None);
+        let mut empty_opts = default_opts.clone();
+        empty_opts.data_dir = Some(PathBuf::new());
+        empty_opts.log_dir = Some(PathBuf::new());
+        let (from_env, use_default_data) =
+            resolve_paths(&empty_opts, app, Some(OsStr::new(" sandbox ")));
+        assert!(!use_default_data);
+        assert_eq!(from_env.log_dir, PathBuf::from("sandbox").join("logs"));
+        assert_eq!(from_env.cache_dir, PathBuf::from("sandbox").join("cache"));
+        assert!(resolve_paths(&empty_opts, app, Some(OsStr::new(" "))).1);
+        let (resolved_default, use_default_data) = resolve_paths(&default_opts, app, None);
+        assert!(use_default_data);
         assert_eq!(
-            resolved_default,
+            resolved_default.log_dir,
             z_log::resolve_default_log_dir(&app.effective_identifier())
         );
 

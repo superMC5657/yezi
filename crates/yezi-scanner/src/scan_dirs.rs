@@ -72,29 +72,17 @@ pub fn existing_scan_roots(dirs: &[String]) -> Vec<PathBuf> {
 mod tests {
     #[test]
     fn custom_scan_dirs_validation_rejects_unsafe_paths_and_deduplicates() {
-        for bad in [
-            r"C:\",
-            "D:",
-            "/",
-            r"C:\Windows",
-            r"C:\Windows\System32",
-            r"C:\ProgramData\Microsoft\Windows",
-            "%WINDIR%",
-            "/usr",
-            "/bin",
-            "/etc",
-            "/System",
-            "/Library",
-            r"\\attacker\share",
-            "//attacker/share",
-            "",
-            "   ",
-            "D:\\Apps\u{0}Evil",
-        ] {
+        let invalid: Vec<String> = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/unsafe-scan-dirs.json"
+        ))
+        .unwrap();
+        for bad in invalid {
             assert!(
-                super::validate_and_normalize(&[bad.to_string()]).is_err(),
+                super::validate_and_normalize(std::slice::from_ref(&bad)).is_err(),
                 "{bad:?} must be rejected"
             );
+            let json = serde_json::to_string(&[&bad]).unwrap();
+            assert!(super::parse_and_validate_json(&json).is_err(), "{bad:?}");
         }
 
         let too_many: Vec<String> = (0..21).map(|i| format!(r"D:\Portable\App{i}")).collect();

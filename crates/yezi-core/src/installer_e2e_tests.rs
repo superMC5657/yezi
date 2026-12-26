@@ -5577,7 +5577,8 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
     };
     let err = select_download_asset(&host_fail, "acme/tool", None, "missing asset")
         .await
-        .expect_err("stale fallback behind known update_results must be rejected");
+        .expect_err("stale fallback behind known update_results must be rejected")
+        .to_string();
     assert!(err.contains("v0.2.3"), "{err}");
     assert!(err.contains("v0.2.1"), "{err}");
 }
@@ -7016,7 +7017,7 @@ mod isolated_deb_facade {
         let id = "stablyai/orca";
         if rt.state.catalog.get_catalog_item(id).is_none() {
             let seed: Vec<yezi_model::CatalogItem> =
-                serde_json::from_str(include_str!("../../../assets/data/catalog.json")).unwrap();
+                serde_json::from_str(crate::config::embedded_catalog_json()).unwrap();
             rt.state
                 .catalog
                 .set_collected_items(seed.into_iter().filter(|c| c.id == id).collect());

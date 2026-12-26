@@ -2,8 +2,7 @@
 
 use super::*;
 use crate::app_runtime::{
-    bootstrap_core, build_tokio_runtime, spawn_core_event_pump, spawn_core_event_pump_with_stream,
-    YeziGlobal,
+    build_tokio_runtime, spawn_core_event_pump, spawn_core_event_pump_with_stream, YeziGlobal,
 };
 use crate::i18n::Locale;
 use crate::test_support::wait_until;
@@ -145,7 +144,7 @@ pub(super) fn make_test_core(
     opts.background_tasks = false;
     opts.init_logger = false;
     opts.register_protocol = false;
-    let core = bootstrap_core(&tokio, opts).unwrap();
+    let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
     crate::test_support::use_offline_catalog_fixture(&core);
     (tokio, core)
 }

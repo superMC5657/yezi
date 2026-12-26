@@ -16,6 +16,7 @@ use crate::workspace::{repo_root, ReleaseChannel, ReleaseChannelPackagingExt};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use flate2::read::GzDecoder;
+use resvg::usvg;
 use std::io::Read;
 use std::path::Path;
 use tempfile::TempDir;

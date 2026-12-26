@@ -23,6 +23,8 @@ reqwest.workspace = true
 encoding_rs = "0.8"
 mime = "0.3"
 zip.workspace = true
+# zip 的 deflate-flate2 不选择编码后端，独立构建日志导出也需要 miniz_oxide。
+flate2.workspace = true
 futures-util.workspace = true
 urlencoding.workspace = true
 toml.workspace = true

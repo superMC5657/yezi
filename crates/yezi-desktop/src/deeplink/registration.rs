@@ -95,6 +95,17 @@ fn decide(
         if !is_file(path)? || (channel.is_stable() && owner.is_preview()) {
             return Ok(assign());
         }
+        // 未打包的预览版也叫 yezi-gpui.exe。以正式版安装记录消除同名歧义。
+        if channel.is_stable()
+            && path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("yezi-gpui.exe"))
+            && registry
+                .installed(channel)?
+                .is_some_and(|installed| same_exe(&installed, exe))
+        {
+            return Ok(assign());
+        }
         // 旧开发构建可能仍在 target/debug 下。允许用户将正式版安装到同名目录。
         if path
             .parent()

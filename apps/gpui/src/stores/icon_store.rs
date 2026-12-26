@@ -2882,7 +2882,7 @@ fn issue24_bounded_icon_queue_drains_sixty_retiring_old_session_permits(
     opts.data_dir = Some(dir.path().to_path_buf());
     opts.background_tasks = false;
     opts.init_logger = false;
-    let core = crate::app_runtime::bootstrap_core(&rt, opts).unwrap();
+    let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
     crate::test_support::use_offline_catalog_fixture(&core);
     let icons = cx.update(|cx| {
         YeziGlobal::init(cx, core, rt);
@@ -3053,7 +3053,7 @@ mod issue24_shared_asset_test {
         opts.data_dir = Some(temp.path().to_path_buf());
         opts.background_tasks = false;
         opts.init_logger = false;
-        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
         let first_hit = Rc::new(Cell::new(false));
         let second_hit = Rc::new(Cell::new(false));

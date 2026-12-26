@@ -1568,7 +1568,7 @@ pub(crate) mod tests {
     fn issue24_launchpad_reentry_restarts_only_the_interrupted_pulse(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::app_runtime::{bootstrap_core, build_tokio_runtime};
+        use crate::app_runtime::build_tokio_runtime;
         use crate::frame_trace;
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         use std::sync::Arc;
@@ -1610,7 +1610,7 @@ pub(crate) mod tests {
         opts.data_dir = Some(temp.path().to_path_buf());
         opts.background_tasks = false;
         opts.init_logger = false;
-        let core = bootstrap_core(&runtime, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
         // A brand-new DB has no Launchpad manifest: the real resumed Core
         // pulse returns an empty successful response without using the network.

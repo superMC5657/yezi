@@ -122,7 +122,7 @@ fn open_section(
     opts.background_tasks = false;
     opts.init_logger = false;
     opts.register_protocol = false;
-    let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
     crate::test_support::use_offline_catalog_fixture(&core);
     if let Some(raw) = sources {
         core.state

@@ -1,0 +1,19 @@
+[
+  "C:\\",
+  "D:",
+  "/",
+  "C:\\Windows",
+  "C:\\Windows\\System32",
+  "C:\\ProgramData\\Microsoft\\Windows",
+  "%WINDIR%",
+  "/usr",
+  "/bin",
+  "/etc",
+  "/System",
+  "/Library",
+  "\\\\attacker\\share",
+  "//attacker/share",
+  "",
+  "   ",
+  "D:\\Apps\u0000Evil"
+]

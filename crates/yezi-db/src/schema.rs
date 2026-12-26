@@ -814,8 +814,7 @@ impl Database {
 
         if has_catalog {
             let seed_items: Vec<yezi_model::catalog_models::CatalogItem> =
-                serde_json::from_str(include_str!("../../../assets/data/catalog.json"))
-                    .unwrap_or_default();
+                serde_json::from_str(crate::catalog::embedded_catalog_json()).unwrap_or_default();
             let seed_platforms: std::collections::HashMap<String, Vec<String>> = seed_items
                 .into_iter()
                 .filter(|item| !item.platforms.is_empty())

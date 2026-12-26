@@ -34,15 +34,6 @@ pub enum IpcEndpoint {
     UnixSocket(PathBuf),
 }
 
-impl IpcEndpoint {
-    pub fn as_str_lossy(&self) -> String {
-        match self {
-            Self::WindowsPipe(name) => name.clone(),
-            Self::UnixSocket(p) => p.to_string_lossy().into_owned(),
-        }
-    }
-}
-
 /// 根据 `[app].identifier`、`[app].channel`、用户标识与数据目录计算 Windows 命名管道名称
 /// （确保 `preview` 与 `stable` 以及不同 `YEZI_DATA_DIR` 均严格隔离）。
 pub fn windows_pipe_name_for_dir(
@@ -152,15 +143,6 @@ pub fn default_ipc_endpoint(data_dir: &Path, channel: yezi_core::ReleaseChannel)
         let _ = channel;
         IpcEndpoint::UnixSocket(unix_socket_path_for(data_dir))
     }
-}
-
-/// 从命令行参数扫描第一个 `yezi://` 深链（与 `yezi_core::services::system::get_cli_deep_link` 口径一致）。
-pub fn find_cli_deep_link_arg() -> Option<String> {
-    std::env::args().skip(1).find_map(|arg| {
-        arg.get(..7)
-            .is_some_and(|p| p.eq_ignore_ascii_case("yezi://"))
-            .then_some(arg)
-    })
 }
 
 /// 单实例守卫：持有主实例接收线程并在 Drop 时置停。

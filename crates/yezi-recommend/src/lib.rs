@@ -20,8 +20,8 @@ pub use profile::{
 };
 pub use score::{feed_jitter01, feed_stars_forks_base, FEED_JITTER_HALF};
 pub use similarity::{
-    explain_similarity_reasons, keyword_relevance, seed_similarity_with_idf,
-    similarity_from_tokens, similarity_tokens, SimilarityTokens, KEYWORD_RELEVANCE_MIN,
+    explain_similarity_reasons, seed_similarity_with_idf, similarity_from_tokens,
+    similarity_tokens, SimilarityTokens, KEYWORD_RELEVANCE_MIN,
 };
 pub use text::CatalogIdf;
 

@@ -325,14 +325,13 @@ fn forbidden_std_modules(content: &str) -> BTreeSet<&'static str> {
 /// 提取 `include_str!` / `include_bytes!` 的字面量路径参数。
 fn include_macro_paths(content: &str) -> Vec<String> {
     let mut paths = Vec::new();
-    for mac in ["include_str!(\"", "include_bytes!(\""] {
+    for mac in ["include_str!(", "include_bytes!("] {
         let mut rest = content;
         while let Some(idx) = rest.find(mac) {
-            let after = &rest[idx + mac.len()..];
-            if let Some(end) = after.find('"') {
-                paths.push(after[..end].to_string());
+            rest = rest[idx + mac.len()..].trim_start();
+            if let Some((path, _)) = rest.strip_prefix('"').and_then(|s| s.split_once('"')) {
+                paths.push(path.to_owned());
             }
-            rest = after;
         }
     }
     paths
@@ -846,6 +845,33 @@ fn misplaced_resources(root: &Path) -> BTreeSet<PathBuf> {
         }
     }
     violations
+}
+
+#[test]
+fn catalog_seed_has_a_single_rust_embedding_site() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    for dir in ["crates", "apps/gpui/src", "apps/tauri/src-tauri/src"] {
+        visit_rs_files(&root.join(dir), &mut files);
+    }
+    let seed = root.join("assets/data/catalog.json");
+    let mut sites = Vec::new();
+    for path in files {
+        let content = std::fs::read_to_string(&path).unwrap();
+        if !content.contains("catalog.json") {
+            continue;
+        }
+        for rel in include_macro_paths(&content) {
+            if normalize_lexically(&path.parent().unwrap().join(rel)) == seed {
+                sites.push(path.strip_prefix(&root).unwrap().to_owned());
+            }
+        }
+    }
+    assert_eq!(
+        sites,
+        [PathBuf::from("crates/yezi-db/src/catalog.rs")],
+        "use the shared embedded_catalog_json accessor instead of embedding another catalog"
+    );
 }
 
 #[test]

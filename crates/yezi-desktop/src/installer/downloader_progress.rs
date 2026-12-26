@@ -31,10 +31,6 @@ pub enum PersistError<E> {
 
 /// 计算已存在文件的 `(大小, SHA-256 hex)`，供“已下载跳过”校验与回填返回哈希。
 /// 在阻塞线程池中经 `BufReader` 顺序读取，避免逐块异步读调度。
-pub async fn sha256_of_file(path: &Path) -> std::io::Result<(u64, String)> {
-    sha256_of_file_cancellable(path, None).await
-}
-
 pub(super) async fn sha256_of_file_cancellable(
     path: &Path,
     cancel: Option<tokio::sync::watch::Receiver<bool>>,

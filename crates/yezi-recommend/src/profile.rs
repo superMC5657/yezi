@@ -919,22 +919,6 @@ impl UserAffinityProfile {
         similarity_from_tokens(seed, candidate, &self.idf)
     }
 
-    /// `because_you` 条目的单条理由：优先画像给出的作者 / 关键词理由，其次种子与候选
-    /// 共同的高 IDF 词元，都没有时回退到分类。
-    pub fn seed_shelf_reason(&self, seed: &AppSummary, candidate: &AppSummary) -> Reason {
-        if let Some(r) = self
-            .affinity_explain(candidate)
-            .into_iter()
-            .find(|r| matches!(r, Reason::Owner { .. } | Reason::Keywords { .. }))
-        {
-            return r;
-        }
-        self.shared_seed_reason(
-            &self.similarity_tokens(seed),
-            &self.similarity_tokens(candidate),
-        )
-    }
-
     pub(crate) fn shared_seed_reason(
         &self,
         seed: &SimilarityTokens,

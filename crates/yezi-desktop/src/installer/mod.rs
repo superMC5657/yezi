@@ -55,10 +55,7 @@ mod tests;
 
 pub use approval::InstallFailure;
 pub use download::DownloadAssetResult;
-pub use downloader_http::{
-    download_with_progress, download_with_progress_cancellable, download_with_progress_tracked,
-    with_download_attempt, DownloadRegistry, DownloadRequest, DOWNLOAD_CANCELLED_MARKER,
-};
+pub use downloader_http::{with_download_attempt, DownloadRegistry, DOWNLOAD_CANCELLED_MARKER};
 pub use engine::{InstallEngine, InstallLockRegistry, InstallRequest};
 pub use paths::{
     default_download_dir, default_portable_base_dir, expand_env_path, portable_dir_name,

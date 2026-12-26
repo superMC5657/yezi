@@ -250,7 +250,7 @@ impl CatalogService {
     /// 构建纯内存默认实例（种子夹具/单元测试用；运行时主路径请用 `new_empty` + `sync_from_db`）。
     pub fn new() -> Self {
         let items =
-            serde_json::from_str(crate::config::embedded_catalog_json()).unwrap_or_default();
+            serde_json::from_str(crate::db::catalog::embedded_catalog_json()).unwrap_or_default();
         Self::with_items(items)
     }
 

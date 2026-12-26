@@ -618,11 +618,6 @@ pub fn apply_proxy_snapshot(
     builder
 }
 
-/// 以当前快照挂载代理（一次性 Client 构建用；长生命周期连接池请用 [`crate::client_registry::HttpClientRegistry`]）。
-pub fn apply_proxy(builder: ClientBuilder, extra_hosts: &[String]) -> ClientBuilder {
-    apply_proxy_snapshot(builder, &current_proxy_snapshot(), extra_hosts)
-}
-
 /// 兜底也严格采用已选定的路由；失败时返回错误，不回退到隐式代理或直连。
 pub fn fallback_client(
     snap: &ProxySnapshot,

@@ -1389,7 +1389,7 @@ mod uninstall_tests {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
-    use crate::app_runtime::{bootstrap_core, build_tokio_runtime};
+    use crate::app_runtime::build_tokio_runtime;
     use yezi_core::runtime::BootstrapOptions;
 
     #[gpui::test]
@@ -1402,7 +1402,7 @@ mod lifecycle_tests {
         opts.init_logger = false;
         opts.register_protocol = false;
         opts.background_tasks = false;
-        let core = bootstrap_core(&runtime, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         let mut app = crate::stores::tests::make_installed("org/tool", "portable_zip");
         app.install_scope = Some(yezi_core::models::InstallScope::YeziPortable);
         let path = dir.path().join("fixture");

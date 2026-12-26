@@ -8,8 +8,8 @@ pub mod single;
 pub mod vocab;
 
 pub use checksum::{
-    checksum_asset_platform_eligible, checksum_asset_platform_eligible_for,
-    checksum_asset_platform_eligible_for_host, is_checksum_manifest_asset,
+    checksum_asset_platform_eligible_for, checksum_asset_platform_eligible_for_host,
+    is_checksum_manifest_asset,
 };
 pub use context::{size_gate_for_app, size_gate_for_forge, RawAsset, SizeGate};
 pub use rank::{
@@ -188,19 +188,6 @@ pub fn platforms_from_assets_with_gate(
 ) -> Vec<String> {
     let raw = RawAsset::from_release_assets(assets);
     platforms_from_raw_assets(&raw, size_gate)
-}
-
-/// 对一组原始/未过滤 `ReleaseAsset` 执行原地分类刷新（不过滤条目，用于多源 provider 解析与缓存刷新）。
-pub fn refresh_assets_classification(assets: &mut [ReleaseAsset]) {
-    let raw = RawAsset::from_release_assets(assets);
-    // 刷新纯分类时不因 size==0 丢弃上下文信号，允许未知零大小参与聚类
-    let refined = context::refine_release_context(&raw, SizeGate::AllowUnknownZero);
-    for (asset, ctx) in assets.iter_mut().zip(refined) {
-        let (kind, os, arch) = ctx.classification.to_fields();
-        asset.kind = kind;
-        asset.os = os;
-        asset.arch = arch;
-    }
 }
 
 /// 对已落盘/多源 `ReleaseAsset` 执行统一自愈：上下文重分类、过滤无效包、按宿主降序排列并标注 `recommended`，

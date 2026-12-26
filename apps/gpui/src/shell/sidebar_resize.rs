@@ -127,7 +127,7 @@ mod tests {
         opts.data_dir = Some(dir.path().to_path_buf());
         opts.background_tasks = false;
         opts.init_logger = false;
-        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         let saved = || core.settings().ui_prefs_get(UI_PREF_SIDEBAR_WIDTH).unwrap();
 
         let open = |cx: &mut TestAppContext| {

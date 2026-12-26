@@ -27,8 +27,7 @@ fn resolve_webview_tag_and_body(msg: &str) -> (&'static str, &'static str, &str)
     ("ui", "", msg)
 }
 
-/// 初始化 Tauri 日志插件并写入与 `CoreRuntime.paths.log_dir` 一致的目录
-/// （在 `.setup` 内、`yezi_core::runtime::prepare_logging_dir` 完成旧目录迁移与日志清理后、`CoreRuntime::bootstrap` 之前挂载）。
+/// 在核心完成目录迁移与日志清理后，将插件挂载到同一日志目录。
 pub fn init_in(log_dir: PathBuf) -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_log::{Builder, RotationStrategy, Target, TargetKind, TimezoneStrategy};
 

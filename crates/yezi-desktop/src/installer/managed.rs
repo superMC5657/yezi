@@ -695,7 +695,7 @@ pub(super) fn is_declared_entry(name: &str, id: &str, file_name: &str) -> bool {
     // 盘点在阻塞线程执行，不持有目录服务。只保留离线清单的程序名索引。
     static ENTRIES: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
         serde_json::from_str::<Vec<yezi_model::CatalogItem>>(
-            yezi_net::config::embedded_catalog_json(),
+            yezi_db::catalog::embedded_catalog_json(),
         )
         .unwrap_or_default()
         .into_iter()

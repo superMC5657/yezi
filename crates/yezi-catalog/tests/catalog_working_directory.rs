@@ -1,6 +1,7 @@
 use yezi_catalog::github::{CatalogItem, CatalogService};
+use yezi_db::catalog::embedded_catalog_json;
 use yezi_db::Database;
-use yezi_net::config::{embedded_catalog_json, ProjectConfig};
+use yezi_net::config::ProjectConfig;
 
 // 单独的集成测试进程隔离工作目录，避免影响并行运行的配置测试。
 #[test]

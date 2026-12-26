@@ -176,7 +176,7 @@ pub(crate) fn test_window<V: Render + 'static, T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_runtime::{bootstrap_core, build_tokio_runtime};
+    use crate::app_runtime::build_tokio_runtime;
     use gpui::{TestAppContext, VisualTestContext, WindowBackgroundAppearance};
     use yezi_core::runtime::BootstrapOptions;
     use yezi_core::window_size::SAVED_SIZE_KEY;
@@ -192,7 +192,7 @@ mod tests {
         opts.data_dir = Some(dir.path().to_path_buf());
         opts.background_tasks = false;
         opts.init_logger = false;
-        let core = bootstrap_core(&tokio, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
         (dir, tokio, core)
     }

@@ -543,7 +543,7 @@ mod tests {
         opts.background_tasks = false;
         opts.init_logger = false;
         opts.register_protocol = false;
-        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
         let (store, handle) =
             crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
@@ -617,7 +617,7 @@ mod tests {
         opts.background_tasks = false;
         opts.init_logger = false;
         opts.register_protocol = false;
-        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
         let previous = "https://startup.example.org";
         core.network().switch_mirror(previous).unwrap();

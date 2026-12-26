@@ -54,11 +54,6 @@ impl SimilarAppsQuery {
             ..Default::default()
         }
     }
-
-    pub fn with_limit(mut self, limit: usize) -> Self {
-        self.limit = Some(limit);
-        self
-    }
 }
 
 #[derive(Clone)]
@@ -553,9 +548,6 @@ impl InstallerFacade {
         super::uninstall_history_page(&self.state, offset, count)
     }
 
-    pub fn uninstall_history(&self) -> AppResult<Vec<super::UninstallHistory>> {
-        super::uninstall_history(&self.state)
-    }
     pub fn open_leftover_directory(&self, token: &str, id: usize) -> AppResult<bool> {
         super::open_leftover_directory(&self.state, token.into(), id)
     }

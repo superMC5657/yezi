@@ -658,7 +658,7 @@ mod tests {
         opts.background_tasks = false;
         opts.init_logger = false;
         opts.register_protocol = false;
-        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
         let [a, b, c] = ["a", "b", "c"].map(|s| temp.path().join(s).display().to_string());
         core.scanner()
@@ -712,7 +712,7 @@ mod tests {
         opts.background_tasks = false;
         opts.init_logger = false;
         opts.register_protocol = false;
-        let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
         let saved = dir.path().join("saved").display().to_string();
         let rejected = dir.path().join("rejected").display().to_string();

@@ -157,10 +157,11 @@ fn cli_priority_rank(path: &Path) -> u8 {
 }
 
 fn extract_appimage_name_version(path: &Path) -> (String, String) {
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
+    parse_appimage_stem(&path.file_stem().unwrap_or_default().to_string_lossy())
+}
+
+/// AppImage 文件名 → (名称, 版本)：`Motrix-1.8.19-x86_64` → (`Motrix`, `1.8.19`)。
+pub fn parse_appimage_stem(stem: &str) -> (String, String) {
     const ARCH: &[&str] = &[
         "x86_64", "amd64", "aarch64", "arm64", "x64", "i386", "armhf",
     ];
@@ -171,6 +172,7 @@ fn extract_appimage_name_version(path: &Path) -> (String, String) {
     while i < parts.len() {
         let p = parts[i];
         let lower = p.to_ascii_lowercase();
+        // `x86_64` 被 `_` 拆成两段，此处重新拼回识别
         let joined = parts
             .get(i + 1)
             .map(|n| format!("{lower}_{}", n.to_ascii_lowercase()));
@@ -187,11 +189,26 @@ fn extract_appimage_name_version(path: &Path) -> (String, String) {
         i += 1;
     }
     let name = if name_parts.is_empty() {
-        stem
+        stem.to_string()
     } else {
         name_parts.join(" ")
     };
     (name, version)
+}
+
+#[test]
+fn appimage_scan_paths_agree_on_version_and_architecture_suffixes() {
+    for (stem, name, version) in [
+        ("编辑器-Pro-V2.4.0-X86_64", "编辑器 Pro", "2.4.0"),
+        ("My_Tool-X86_64-1.2", "My Tool", ""),
+        ("App-arm64", "App", ""),
+        ("x64", "x64", ""),
+    ] {
+        let filename = format!("{stem}.AppImage");
+        let parsed = extract_appimage_name_version(Path::new(&filename));
+        assert_eq!(parsed, (name.to_owned(), version.to_owned()));
+        assert_eq!(parsed, crate::linux::parse_appimage_stem(stem));
+    }
 }
 
 fn extract_macos_app_bundle(bundle: &Path, source_kind: SourceKind) -> Option<ScannedRawApp> {

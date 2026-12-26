@@ -120,41 +120,7 @@ pub fn parse_dpkg_versions(out: &str) -> std::collections::HashMap<String, Strin
         .collect()
 }
 
-/// AppImage 文件名 → (名称, 版本)：`Motrix-1.8.19-x86_64` → (`Motrix`, `1.8.19`)。
-pub fn parse_appimage_stem(stem: &str) -> (String, String) {
-    const ARCH: &[&str] = &[
-        "x86_64", "amd64", "aarch64", "arm64", "x64", "i386", "armhf",
-    ];
-    let parts: Vec<&str> = stem.split(['-', '_']).filter(|p| !p.is_empty()).collect();
-    let mut name_parts: Vec<&str> = Vec::new();
-    let mut version = String::new();
-    let mut i = 0;
-    while i < parts.len() {
-        let p = parts[i];
-        let lower = p.to_lowercase();
-        // `x86_64` 被 `_` 拆成两段，此处重新拼回识别
-        let joined = parts
-            .get(i + 1)
-            .map(|n| format!("{lower}_{}", n.to_lowercase()));
-        if ARCH.contains(&lower.as_str()) || joined.as_deref().is_some_and(|j| ARCH.contains(&j)) {
-            break;
-        }
-        let v = p.strip_prefix(['v', 'V']).unwrap_or(p);
-        if v.starts_with(|c: char| c.is_ascii_digit()) && v.contains('.') && !name_parts.is_empty()
-        {
-            version = v.to_string();
-            break;
-        }
-        name_parts.push(p);
-        i += 1;
-    }
-    let name = if name_parts.is_empty() {
-        stem.to_string()
-    } else {
-        name_parts.join(" ")
-    };
-    (name, version)
-}
+pub use super::custom_paths::parse_appimage_stem;
 
 #[cfg(target_os = "linux")]
 fn rpm_batch(paths: &[String]) -> std::process::Command {
@@ -269,10 +235,6 @@ pub(super) fn read_desktop_records() -> Vec<DesktopRecord> {
 #[cfg(target_os = "linux")]
 impl AppScanner {
     /// 扫描 Linux 桌面文件与裸 AppImage，并按 dpkg/rpm 回填系统包版本。
-    pub fn scan_linux_desktop() -> Vec<super::ScannedRawApp> {
-        Self::scan_linux_with(&crate::executable::ScanContext::default())
-    }
-
     pub(super) fn scan_linux_with(
         ctx: &crate::executable::ScanContext,
     ) -> Vec<super::ScannedRawApp> {

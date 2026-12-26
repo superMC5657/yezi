@@ -49,188 +49,27 @@ pub(in crate::installer) fn rpm_erase_argv(nevra: &str, db: &Path) -> Vec<String
     ]
 }
 
-/// `dpkg -L <pkg>` 查询 argv 纯函数。
-pub fn dpkg_list_argv(pkg: &str) -> Vec<String> {
-    vec![
-        "/usr/bin/dpkg-query".to_string(),
-        "-L".to_string(),
-        "--".to_string(),
-        pkg.trim().to_string(),
-    ]
-}
-
-/// `rpm -ql <pkg>` 查询 argv 纯函数。
-pub fn rpm_list_argv(pkg: &str) -> Vec<String> {
-    vec![
-        "/usr/bin/rpm".to_string(),
-        "-ql".to_string(),
-        "--".to_string(),
-        pkg.trim().to_string(),
-    ]
-}
-
-/// `dpkg-query -W -f=${Version} <pkg>` 版本查询 argv 纯函数。
-pub fn dpkg_query_version_argv(pkg: &str) -> Vec<String> {
-    vec![
-        "/usr/bin/dpkg-query".to_string(),
-        "-W".to_string(),
-        "-f=${Version}".to_string(),
-        "--".to_string(),
-        pkg.trim().to_string(),
-    ]
-}
-
-/// `rpm -q --qf %{VERSION} <pkg>` 版本查询 argv 纯函数。
-pub fn rpm_query_version_argv(pkg: &str) -> Vec<String> {
-    vec![
-        "/usr/bin/rpm".to_string(),
-        "-q".to_string(),
-        "--qf".to_string(),
-        "%{VERSION}".to_string(),
-        "--".to_string(),
-        pkg.trim().to_string(),
-    ]
-}
-
-fn resolve_via_pkg_manager(
-    package_names: &[String],
-    candidates: &[String],
-    list_argv: fn(&str) -> Vec<String>,
-) -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        for pkg in package_names {
-            let p = pkg.trim();
-            if p.is_empty() {
-                continue;
-            }
-            let argv = list_argv(p);
-            let (prog, args) = argv.split_first()?;
-            let Some(text) = super::super::deb::package_query(
-                prog,
-                &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            ) else {
-                continue;
-            };
-            if let Some(found) =
-                yezi_scanner::AppScanner::pick_and_canonicalize_package_path(&text, candidates)
-            {
-                return Some(found);
-            }
-        }
-        None
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (package_names, candidates, list_argv);
-        None
-    }
-}
-
-pub fn resolve_deb_installed_path(
-    package_names: &[String],
-    candidates: &[String],
-) -> Option<String> {
-    resolve_via_pkg_manager(package_names, candidates, dpkg_list_argv)
-}
-
-pub fn resolve_rpm_installed_path(
-    package_names: &[String],
-    candidates: &[String],
-) -> Option<String> {
-    resolve_via_pkg_manager(package_names, candidates, rpm_list_argv)
-}
-
-fn query_pkg_version(
-    package_names: &[String],
-    ver_argv: fn(&str) -> Vec<String>,
-) -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        for pkg in package_names {
-            let p = pkg.trim();
-            if p.is_empty() {
-                continue;
-            }
-            let argv = ver_argv(p);
-            let (prog, args) = argv.split_first()?;
-            let Some(output) = super::super::deb::package_query(
-                prog,
-                &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            ) else {
-                continue;
-            };
-            let ver = output.trim().to_string();
-            if !ver.is_empty() {
-                return Some(ver);
-            }
-        }
-        None
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (package_names, ver_argv);
-        None
-    }
-}
-
-pub fn resolve_deb_installed_version(package_names: &[String]) -> Option<String> {
-    query_pkg_version(package_names, dpkg_query_version_argv)
-}
-
-pub fn resolve_rpm_installed_version(package_names: &[String]) -> Option<String> {
-    query_pkg_version(package_names, rpm_query_version_argv)
-}
-
-#[cfg(target_os = "linux")]
-type PackageOwner = Option<Option<(crate::installer::AssetKind, Option<String>)>>;
-
+/// Only two completed, negative probes allow the external single-file route.
+/// A failed lookup or conflicting owners must keep removal blocked.
 #[cfg(target_os = "linux")]
 pub(super) fn package_owner(
     path: &str,
     probe: impl Fn(&str, super::super::deb::Manager) -> super::super::deb::Ownership,
-    deb_version: impl Fn(&str) -> Option<String>,
-) -> PackageOwner {
+) -> Option<Option<crate::installer::AssetKind>> {
     use super::super::deb::{Manager, Ownership::*};
     use crate::installer::AssetKind;
     let clean = path.trim().trim_matches('"');
-    let deb = probe(clean, Manager::Deb);
-    let rpm = probe(clean, Manager::Rpm);
-    let (kind, version) = match (deb, rpm) {
-        (Unowned, Unowned) => return None,
-        (Owned(name), Unowned) => (AssetKind::Deb, deb_version(&name)),
-        (Unowned, Owned(version)) => (AssetKind::Rpm, Some(version)),
-        _ => return Some(None),
-    };
-    Some(Some((
-        kind,
-        version.map(|v| yezi_scanner::linux::clean_distro_package_version(&v)),
-    )))
+    match (probe(clean, Manager::Deb), probe(clean, Manager::Rpm)) {
+        (Unowned, Unowned) => None,
+        (Owned(_), Unowned) => Some(Some(AssetKind::Deb)),
+        (Unowned, Owned(_)) => Some(Some(AssetKind::Rpm)),
+        _ => Some(None),
+    }
 }
 
-/// Only a completed, negative search permits the external single-file route.
 #[cfg(target_os = "linux")]
 pub fn probe_package_owner_by_path(path: &str) -> Option<Option<crate::installer::AssetKind>> {
-    package_owner(path, super::super::deb::package_ownership, |_| None)
-        .map(|owner| owner.map(|(kind, _)| kind))
-}
-
-/// Package version for display, not removal authority.
-pub fn resolve_package_owner_by_path(
-    path: &str,
-) -> Option<(crate::installer::AssetKind, Option<String>)> {
-    #[cfg(target_os = "linux")]
-    {
-        package_owner(path, super::super::deb::package_ownership, |name| {
-            resolve_deb_installed_version(&[name.to_owned()])
-        })
-        .flatten()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = path;
-        None
-    }
+    package_owner(path, super::super::deb::package_ownership)
 }
 
 /// AppImage 赋权 argv 纯函数。
@@ -939,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn rpm_argvs_install_or_upgrade_and_query_argvs_match() {
+    fn rpm_argvs_distinguish_install_from_upgrade() {
         assert_eq!(
             rpm_install_argv(Path::new("/tmp/app.rpm"), Path::new("/var/lib/rpm"), "-U")[6],
             "-U"
@@ -957,20 +796,6 @@ mod tests {
                 "--",
                 "/tmp/app.rpm"
             ]
-        );
-        assert_eq!(
-            dpkg_query_version_argv("obsidian"),
-            vec![
-                "/usr/bin/dpkg-query",
-                "-W",
-                "-f=${Version}",
-                "--",
-                "obsidian"
-            ]
-        );
-        assert_eq!(
-            rpm_query_version_argv("obsidian"),
-            vec!["/usr/bin/rpm", "-q", "--qf", "%{VERSION}", "--", "obsidian"]
         );
     }
 
@@ -1176,14 +1001,10 @@ mod tests {
     #[test]
     fn package_lookup_errors_and_conflicting_owners_do_not_allow_external_removal() {
         let lookup = |deb: Ownership, rpm: Ownership| {
-            package_owner(
-                "/opt/fixture",
-                move |_, mgr| match mgr {
-                    Manager::Deb => deb.clone(),
-                    Manager::Rpm => rpm.clone(),
-                },
-                |_| Some("2.1".to_owned()),
-            )
+            package_owner("/opt/fixture", move |_, mgr| match mgr {
+                Manager::Deb => deb.clone(),
+                Manager::Rpm => rpm.clone(),
+            })
         };
         assert_eq!(lookup(Unowned, Unowned), None);
         assert_eq!(lookup(Unknown, Unowned), Some(None));
@@ -1193,11 +1014,13 @@ mod tests {
             lookup(Owned("fixture".into()), Owned("1.0".into())),
             Some(None)
         );
-        assert!(
-            matches!(lookup(Owned("fixture".into()),Unowned),Some(Some((AssetKind::Deb,Some(v)))) if v=="2.1")
+        assert_eq!(
+            lookup(Owned("fixture".into()), Unowned),
+            Some(Some(AssetKind::Deb))
         );
-        assert!(
-            matches!(lookup(Unowned,Owned("1.0".into())),Some(Some((AssetKind::Rpm,Some(v)))) if v=="1.0")
+        assert_eq!(
+            lookup(Unowned, Owned("1.0".into())),
+            Some(Some(AssetKind::Rpm))
         );
     }
 }

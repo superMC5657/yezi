@@ -139,8 +139,9 @@ fn cached_snapshot(db: &Database, url: &str) -> rusqlite::Result<Option<StoredCa
 }
 
 fn seed_snapshot() -> rusqlite::Result<StoredCatalogSnapshot> {
-    let mut items: Vec<CatalogItem> = serde_json::from_str(crate::config::embedded_catalog_json())
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let mut items: Vec<CatalogItem> =
+        serde_json::from_str(crate::db::catalog::embedded_catalog_json())
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     prepare_manifest(&mut items, true)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
     Ok(StoredCatalogSnapshot {

@@ -1,4 +1,4 @@
-//! Tokio 运行时与 GPUI 主线程执行器桥接、`CoreRuntime` 引导及 `CoreEvent` 事件泵。
+//! Tokio 运行时与 GPUI 主线程执行器桥接及 `CoreEvent` 事件泵。
 
 use crate::ordered_writes::OrderedWrites;
 use gpui::{App, AsyncApp, Context, Global, Task, WeakEntity};
@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use yezi_core::event_stream::{BridgedEvent, CoreEventStream};
 use yezi_core::events::CoreEvent;
-use yezi_core::runtime::{BootstrapError, BootstrapOptions, CoreRuntime, RuntimeSnapshot};
+#[cfg(test)]
+use yezi_core::runtime::{BootstrapError, BootstrapOptions};
+use yezi_core::runtime::{CoreRuntime, RuntimeSnapshot};
 use yezi_core::services::ShellStartupSettings;
 
 /// 挂在 GPUI 全局上下文上的核心运行时与 Tokio 线程池句柄。
@@ -136,14 +138,6 @@ pub fn build_tokio_runtime() -> std::io::Result<Arc<tokio::runtime::Runtime>> {
         .thread_name("yezi-tokio")
         .build()
         .map(Arc::new)
-}
-
-/// 在 Tokio 运行时上下文中同步引导 `CoreRuntime`。
-pub fn bootstrap_core(
-    tokio: &Arc<tokio::runtime::Runtime>,
-    opts: BootstrapOptions,
-) -> Result<Arc<CoreRuntime>, BootstrapError> {
-    tokio.block_on(async move { CoreRuntime::bootstrap(opts) })
 }
 
 /// 启动期致命错误原生提示（Release Windows 下无控制台，避免静默退出或 panic）。
@@ -553,7 +547,7 @@ mod tests {
         opts.data_dir = Some(dir.path().to_path_buf());
         opts.background_tasks = false;
         opts.init_logger = false;
-        let core = bootstrap_core(tokio, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         (dir, core)
     }
 
@@ -574,7 +568,7 @@ mod tests {
         opts.background_tasks = false;
         opts.init_logger = false;
 
-        let err = bootstrap_core(&tokio, opts)
+        let err = yezi_core::runtime::CoreRuntime::bootstrap(opts)
             .err()
             .expect("strict_errors must return Err when yezi.db cannot be opened");
         assert!(matches!(err, BootstrapError::DatabaseOpen { .. }));
@@ -1075,7 +1069,7 @@ fn issue24_slot_replacement_aborts_old_tokio_read_and_delivers_new(cx: &mut gpui
     opts.data_dir = Some(temp.path().to_path_buf());
     opts.background_tasks = false;
     opts.init_logger = false;
-    let core = bootstrap_core(&rt, opts).unwrap();
+    let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
     crate::test_support::use_offline_catalog_fixture(&core);
     let started = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicBool::new(false));

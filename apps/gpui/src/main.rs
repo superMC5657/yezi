@@ -63,25 +63,15 @@ fn main() -> ExitCode {
 
     frame_trace::milestone("tokio_ready");
     let opts = BootstrapOptions::new(tokio.handle().clone()).with_channel(channel);
-    let effective_app = yezi_core::runtime::effective_app_config(&opts);
-    let data_dir = yezi_core::runtime::resolve_app_data_dir(&opts);
+    // Unix Socket 需要迁移后的目录；只有主实例继续初始化日志和数据库。
+    let prepared = yezi_core::runtime::CoreRuntime::prepare(opts);
+    let cli_arg_link = yezi_core::services::system::get_cli_deep_link();
 
-    // 在建立单实例锁前，按本通道标识幂等迁移旧版数据目录（确保 Unix Socket 落入目标数据目录）。
-    if !yezi_core::app_dirs::is_non_empty_os_str(std::env::var_os("YEZI_DATA_DIR").as_deref()) {
-        yezi_core::app_dirs::migrate_legacy_dirs_for_identifier(
-            &effective_app.effective_identifier(),
-            true,
-            true,
-        );
-    }
-
-    let cli_arg_link = single_instance::find_cli_deep_link_arg();
-
-    // 在 CoreRuntime::bootstrap（打开 SQLite）之前抢占单实例或向首实例转发并退出。
+    // 在打开 SQLite 之前抢占单实例或向首实例转发并退出。
     let mut single_instance_warn: Option<String> = None;
     let (single_instance_guard, ipc_tx, ipc_rx) = match single_instance::acquire_or_forward(
-        &data_dir,
-        effective_app.channel,
+        prepared.data_dir(),
+        channel,
         cli_arg_link.as_deref(),
     ) {
         Ok(AcquireOutcome::ForwardedToExisting) => {
@@ -95,7 +85,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let core = match app_runtime::bootstrap_core(&tokio, opts) {
+    let core = match yezi_core::runtime::CoreRuntime::bootstrap_prepared(prepared) {
         Ok(core) => core,
         Err(err) => {
             app_runtime::show_fatal_startup_error(
@@ -191,8 +181,8 @@ fn main() -> ExitCode {
                 })
                 .detach();
 
-                // 主窗口就绪后一次性消费冷启动 CLI 深链
-                if let Some(cli_url) = core_for_run.system().get_cli_deep_link() {
+                // 只有主实例在窗口就绪后派发冷启动深链。
+                if let Some(cli_url) = cli_arg_link {
                     router.update(cx, |r, cx| r.dispatch_raw_url(&cli_url, cx));
                 }
             });
@@ -312,7 +302,7 @@ fn issue34_gpui_quit_drains_fifo_and_the_actual_window_sample(cx: &mut gpui::Tes
     opts.data_dir = Some(data.path().into());
     opts.background_tasks = false;
     opts.init_logger = false;
-    let core = app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
     let writes = ordered_writes::OrderedWrites::default();
     let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |_, _| gpui::Empty);
     cx.update(|cx| {

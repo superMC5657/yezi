@@ -24,8 +24,8 @@ pub use app_dirs::{
 };
 pub use signals::{
     check_auth_expired, check_auth_expired_with, extract_rate_limit_headers, notify_auth_expired,
-    notify_rate_limit, notify_rate_limit_with, probe_and_announce_rate_limit,
-    probe_and_announce_rate_limit_with, shared_http_client, RuntimeSignals,
+    notify_rate_limit, notify_rate_limit_with, probe_and_announce_rate_limit_with,
+    shared_http_client, RuntimeSignals,
 };
 
 pub use yezi_model::{

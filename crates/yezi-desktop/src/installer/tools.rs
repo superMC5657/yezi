@@ -742,15 +742,6 @@ fn require_no_pending_path(db: &yezi_db::Database, instance: &Installation) -> A
     Ok(())
 }
 
-pub fn require_path_detached(db: &yezi_db::Database, instance: &Installation) -> AppResult<()> {
-    if has_command(db, instance)? {
-        return Err(
-            "此程序有单独创建的命令入口，请先在程序操作中撤销用户 PATH，再移除程序。".into(),
-        );
-    }
-    Ok(())
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

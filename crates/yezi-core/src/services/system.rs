@@ -16,6 +16,17 @@ fn protocol_action(
     }
 }
 
+#[cfg(any(windows, test))]
+fn maintenance_target(
+    channel: crate::ReleaseChannel,
+    action: crate::deeplink::ProtocolAction,
+    data_dir: Option<&std::ffi::OsStr>,
+) -> Option<(crate::ReleaseChannel, crate::deeplink::ProtocolAction)> {
+    crate::runtime::env_data_dir(data_dir)
+        .is_none()
+        .then_some((channel, action))
+}
+
 /// NSIS 专用入口。只接受单个固定参数，通道和可执行文件均由本进程决定。
 /// 在单实例转发和打开数据库前返回，普通深链仍走原有 CLI 路由。
 #[cfg(windows)]
@@ -29,6 +40,10 @@ pub fn protocol_maintenance(channel: crate::ReleaseChannel) -> Option<std::proce
     )) {
         return Some(ExitCode::SUCCESS);
     }
+    let env = std::env::var_os("YEZI_DATA_DIR");
+    let Some((channel, action)) = maintenance_target(channel, action, env.as_deref()) else {
+        return Some(ExitCode::SUCCESS);
+    };
     Some(
         match crate::deeplink::sync_windows_protocol(channel, action) {
             Ok(_) => ExitCode::SUCCESS,
@@ -188,6 +203,28 @@ pub fn open_installed_apps_settings() -> crate::AppResult<bool> {
 #[cfg(test)]
 mod tests {
     use yezi_desktop::browser::validate_external_http_url as validate;
+
+    #[test]
+    fn protocol_maintenance_respects_isolated_data_for_both_channels() {
+        use crate::deeplink::ProtocolAction::{Register, Uninstall};
+        use crate::ReleaseChannel::{Preview, Stable};
+        use std::ffi::OsStr;
+
+        for channel in [Stable, Preview] {
+            for action in [Register, Uninstall] {
+                for env in [None, Some(OsStr::new("")), Some(OsStr::new("  "))] {
+                    assert_eq!(
+                        super::maintenance_target(channel, action, env),
+                        Some((channel, action))
+                    );
+                }
+                assert_eq!(
+                    super::maintenance_target(channel, action, Some(OsStr::new(" sandbox "))),
+                    None
+                );
+            }
+        }
+    }
 
     #[test]
     fn protocol_registration_requires_one_exact_maintenance_argument() {

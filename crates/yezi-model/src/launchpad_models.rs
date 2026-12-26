@@ -543,10 +543,6 @@ fn hot_score(entry: &LaunchpadEntry, launched_ms: i64, now_ms: f64) -> f64 {
     numerator / (1.0 + age_days / 7.0).powf(1.2)
 }
 
-pub fn launchpad_hot_score(entry: &LaunchpadEntry, now_ms: f64) -> f64 {
-    hot_score(entry, launch_time(entry), now_ms)
-}
-
 /// Sort a view without mutating feed metadata or reparsing dates in the comparator.
 pub fn sort_launchpad_entries(
     items: &[LaunchpadEntry],

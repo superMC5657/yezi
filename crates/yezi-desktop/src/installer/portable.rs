@@ -1,3 +1,4 @@
+#[cfg(test)]
 use super::platform::InstallOutcome;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -887,29 +888,6 @@ pub fn install_portable_zip(
     install_portable_zip_into(installer_path, app_id, &app_dir, DEFAULT_EXTRACT_LIMITS)
 }
 
-/// 便携 ZIP 解压安装体（带展示名，供桌面快捷方式统一命名）。
-pub fn install_portable_zip_with_name(
-    installer_path: &Path,
-    app_id: &str,
-    app_name: Option<&str>,
-    custom_portable_dir: Option<&str>,
-) -> Result<InstallOutcome, String> {
-    let app_dir = crate::installer::paths::portable_app_dir(app_id, custom_portable_dir);
-    let policy = if app_dir.exists() {
-        ShortcutPolicy::RefreshExistingOnly
-    } else {
-        ShortcutPolicy::CreateIfMissing
-    };
-    install_portable_zip_into_with_policy(
-        installer_path,
-        portable_shortcut_label(app_name, app_id),
-        app_id,
-        &app_dir,
-        DEFAULT_EXTRACT_LIMITS,
-        policy,
-    )
-}
-
 #[derive(Clone)]
 pub(super) enum DirectoryDestination {
     Fresh,
@@ -940,17 +918,6 @@ pub(super) fn validate_staged_program(
     super::single_file::validate_bundled_binary(path, root, host)
 }
 
-fn standalone_policy(shortcuts: ShortcutPolicy) -> StagingPolicy {
-    StagingPolicy {
-        host: super::local_target_host(),
-        shortcuts,
-        // Production upgrades need the installation's DB-bound file receipt.
-        destination: DirectoryDestination::Fresh,
-        journal: Default::default(),
-        validate: validate_staged_program,
-    }
-}
-
 #[cfg(test)]
 fn fixture_validate(_: &Path, _: &Path, _: yezi_assets::TargetHost) -> Result<(), String> {
     // Archive plumbing fixtures intentionally contain short, inert bytes.
@@ -963,7 +930,8 @@ fn fixture_policy(app_dir: &Path, shortcuts: ShortcutPolicy) -> StagingPolicy {
         destination: fixture_destination(app_dir).unwrap_or(DirectoryDestination::Fresh),
         journal: super::review::Previous::fixture(),
         validate: fixture_validate,
-        ..standalone_policy(shortcuts)
+        host: super::local_target_host(),
+        shortcuts,
     }
 }
 
@@ -1114,28 +1082,6 @@ pub(crate) fn install_portable_zip_into(
         limits,
         ShortcutPolicy::Never,
     )
-}
-
-pub fn install_portable_zip_into_with_policy(
-    installer_path: &Path,
-    shortcut_label: &str,
-    app_id: &str,
-    app_dir: &Path,
-    limits: ExtractLimits,
-    shortcut_policy: ShortcutPolicy,
-) -> Result<InstallOutcome, String> {
-    install_portable_archive_entry(
-        installer_path,
-        &super::AssetKind::PortableZip,
-        shortcut_label,
-        app_id,
-        app_dir,
-        limits,
-        standalone_policy(shortcut_policy),
-    )?;
-    Ok(InstallOutcome::Installed(format!(
-        "已解压至便携目录: {app_dir:?}"
-    )))
 }
 
 #[cfg(test)]
@@ -1536,28 +1482,6 @@ pub fn install_portable_tarball(
     install_portable_tarball_into(installer_path, app_id, &app_dir, DEFAULT_EXTRACT_LIMITS)
 }
 
-pub fn install_portable_tarball_with_name(
-    installer_path: &Path,
-    app_id: &str,
-    app_name: Option<&str>,
-    custom_portable_dir: Option<&str>,
-) -> Result<InstallOutcome, String> {
-    let app_dir = crate::installer::paths::portable_app_dir(app_id, custom_portable_dir);
-    let policy = if app_dir.exists() {
-        ShortcutPolicy::RefreshExistingOnly
-    } else {
-        ShortcutPolicy::CreateIfMissing
-    };
-    install_portable_tarball_into_with_policy(
-        installer_path,
-        portable_shortcut_label(app_name, app_id),
-        app_id,
-        &app_dir,
-        DEFAULT_EXTRACT_LIMITS,
-        policy,
-    )
-}
-
 #[cfg(test)]
 pub(crate) fn install_portable_tarball_into(
     installer_path: &Path,
@@ -1638,28 +1562,6 @@ fn unpack_tarball_checked(
     Ok(promote_dir)
 }
 
-pub fn install_portable_tarball_into_with_policy(
-    installer_path: &Path,
-    shortcut_label: &str,
-    app_id: &str,
-    app_dir: &Path,
-    limits: ExtractLimits,
-    shortcut_policy: ShortcutPolicy,
-) -> Result<InstallOutcome, String> {
-    install_portable_archive_entry(
-        installer_path,
-        &super::AssetKind::PortableTarball,
-        shortcut_label,
-        app_id,
-        app_dir,
-        limits,
-        standalone_policy(shortcut_policy),
-    )?;
-    Ok(InstallOutcome::Installed(format!(
-        "已解压至便携目录: {app_dir:?}"
-    )))
-}
-
 #[cfg(test)]
 pub(crate) fn install_portable_tarball_fixture(
     installer_path: &Path,
@@ -1685,22 +1587,6 @@ pub(crate) fn install_portable_tarball_fixture(
 
 pub use yezi_model::path_utils::clean_portable_binary_name;
 
-pub fn install_portable_binary_with_name(
-    installer_path: &Path,
-    app_id: &str,
-    app_name: Option<&str>,
-    custom_portable_dir: Option<&str>,
-) -> Result<InstallOutcome, String> {
-    let app_dir = crate::installer::paths::portable_app_dir(app_id, custom_portable_dir);
-    install_portable_binary_into_with_policy(
-        installer_path,
-        portable_shortcut_label(app_name, app_id),
-        app_id,
-        &app_dir,
-        ShortcutPolicy::Never,
-    )
-}
-
 #[cfg(test)]
 pub(crate) fn install_portable_binary_into(
     installer_path: &Path,
@@ -1713,25 +1599,6 @@ pub(crate) fn install_portable_binary_into(
         shortcut_label,
         app_dir,
         fixture_policy(app_dir, ShortcutPolicy::Never),
-    )?;
-    Ok(InstallOutcome::Installed(format!(
-        "已安装单文件便携程序至: {app_dir:?}"
-    )))
-}
-
-pub fn install_portable_binary_into_with_policy(
-    installer_path: &Path,
-    shortcut_label: &str,
-    app_id: &str,
-    app_dir: &Path,
-    shortcut_policy: ShortcutPolicy,
-) -> Result<InstallOutcome, String> {
-    install_portable_binary_entry(
-        installer_path,
-        shortcut_label,
-        app_id,
-        app_dir,
-        standalone_policy(shortcut_policy),
     )?;
     Ok(InstallOutcome::Installed(format!(
         "已安装单文件便携程序至: {app_dir:?}"

@@ -188,11 +188,6 @@ fn detect_checksum_os(lower_name: &str) -> Option<DetectedOs> {
     None
 }
 
-/// checksum 文件名平台相关性判定（按编译期当前宿主 `target_os`/`target_arch` 过滤）。
-pub fn checksum_asset_platform_eligible(lower_name: &str) -> (bool, &'static str) {
-    checksum_asset_platform_eligible_for_host(lower_name, TargetHost::current())
-}
-
 #[cfg(test)]
 mod host_facts_tests {
     use super::*;

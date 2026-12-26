@@ -120,14 +120,6 @@ impl OwnedPlatformEnv {
     }
 }
 
-pub fn is_non_empty_os_str(v: Option<&std::ffi::OsStr>) -> bool {
-    v.is_some_and(|s| !s.to_string_lossy().trim().is_empty())
-}
-
-pub(crate) fn has_custom_data_dir_env() -> bool {
-    is_non_empty_os_str(std::env::var_os("YEZI_DATA_DIR").as_deref())
-}
-
 pub(crate) fn normalize_identifier(identifier: &str) -> String {
     let trimmed = identifier.trim();
     if trimmed.is_empty() {
@@ -462,16 +454,6 @@ pub fn migrate_legacy_dirs_for_identifier(
         .then(|| resolve_legacy_log_dir_for_os(os, identifier, env))
         .flatten();
     migrate_legacy_dirs_with(legacy_data.as_deref(), legacy_logs.as_deref(), &config_dir);
-}
-
-/// 启动期幂等迁移默认配置目录下的旧版数据与日志；若设置了 `YEZI_DATA_DIR` 覆盖则跳过。
-pub fn migrate_legacy_dirs() {
-    if has_custom_data_dir_env() {
-        return;
-    }
-    // 不读取外部 `yezi.toml` 以免在迁移前固化 `GLOBAL_CONFIG`，直接以当前进程生效通道为真源。
-    let identifier = crate::config::active_process_app_config().effective_identifier();
-    migrate_legacy_dirs_for_identifier(&identifier, true, true);
 }
 
 #[cfg(test)]

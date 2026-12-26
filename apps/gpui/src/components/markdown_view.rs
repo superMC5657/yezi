@@ -28,34 +28,18 @@ use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
+use yezi_core::github::readme_document::{
+    capture_attr, escape_html_attr, html_image_candidates, unescape_basic_html_entities,
+    HTML_IMG_RE, HTML_SRC_RE,
+};
 use yezi_core::github::CatalogService;
 
 static MD_IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"!\[([^\]]*)\]\((\s*<)?([^\s\)>]+)(>)?(\s+[^\)]*)?\)"#).expect("valid MD_IMG_RE")
 });
 
-static HTML_PICTURE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<picture\b[^>]*>(.*?)</picture>"#).expect("valid HTML_PICTURE_RE")
-});
-
-static HTML_SOURCE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?is)<source\b([^>]*?)>"#).expect("valid HTML_SOURCE_RE"));
-
-static HTML_IMG_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?is)<img\b([^>]*?)/?>"#).expect("valid HTML_IMG_RE"));
-
 static HTML_A_OPEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?is)<a\b([^>]*?)>"#).expect("valid HTML_A_OPEN_RE"));
-
-static HTML_SRC_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
-        .expect("valid HTML_SRC_RE")
-});
-
-static HTML_SRCSET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
-        .expect("valid HTML_SRCSET_RE")
-});
 
 static HTML_ALT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
@@ -164,20 +148,6 @@ fn strip_edge_control_and_ws(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c.is_control())
 }
 
-fn escape_html_attr(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 fn escape_html_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -189,20 +159,6 @@ fn escape_html_text(raw: &str) -> String {
         }
     }
     out
-}
-
-fn unescape_basic_html_entities(raw: &str) -> String {
-    raw.replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-}
-
-fn capture_attr<'a>(re: &Regex, attrs: &'a str) -> Option<&'a str> {
-    re.captures(attrs)
-        .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
-        .map(|m| m.as_str())
 }
 
 fn sanitize_img_style(raw: &str) -> Option<String> {
@@ -224,14 +180,6 @@ fn sanitize_img_style(raw: &str) -> Option<String> {
         }
     }
     (!safe_decls.is_empty()).then(|| safe_decls.join("; "))
-}
-
-fn first_srcset_url(srcset: &str) -> Option<&str> {
-    srcset
-        .split(',')
-        .next()
-        .and_then(|entry| entry.split_whitespace().next())
-        .filter(|s| !s.is_empty())
 }
 
 fn extract_scheme_prefix(compact: &str) -> Option<String> {
@@ -408,29 +356,19 @@ pub fn extract_markdown_image_urls(
                 }
             }
         }
-        for caps in HTML_IMG_RE.captures_iter(segment) {
-            let attrs = &caps[1];
-            if let Some(src) = capture_attr(&HTML_SRC_RE, attrs) {
-                let unescaped = unescape_basic_html_entities(src);
-                if let Some(resolved) = resolve_markdown_image_url(&unescaped, repo_ctx) {
-                    if seen.insert(resolved.clone()) {
-                        out.push(resolved);
-                    }
-                }
+        for raw in html_image_candidates(segment) {
+            // 内联图片无需预取，避免为完整的 base64 载荷分配解码副本。
+            if raw
+                .trim_start()
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+            {
+                continue;
             }
-        }
-        for pic_caps in HTML_PICTURE_RE.captures_iter(segment) {
-            let inner = &pic_caps[1];
-            for src_caps in HTML_SOURCE_RE.captures_iter(inner) {
-                if let Some(srcset) = capture_attr(&HTML_SRCSET_RE, &src_caps[1]) {
-                    if let Some(url) = first_srcset_url(srcset) {
-                        let unescaped = unescape_basic_html_entities(url);
-                        if let Some(resolved) = resolve_markdown_image_url(&unescaped, repo_ctx) {
-                            if seen.insert(resolved.clone()) {
-                                out.push(resolved);
-                            }
-                        }
-                    }
+            let unescaped = unescape_basic_html_entities(raw);
+            if let Some(resolved) = resolve_markdown_image_url(&unescaped, repo_ctx) {
+                if seen.insert(resolved.clone()) {
+                    out.push(resolved);
                 }
             }
         }
@@ -1663,6 +1601,28 @@ mod tests {
         let mut blocks = hit.markdown.split("\n\n");
         assert!(blocks.next().unwrap().contains("\u{200B}</span></a>\n</p>"));
         assert!(!blocks.next().unwrap().contains('\u{200B}'));
+    }
+
+    #[test]
+    fn data_srcset_is_never_loaded_in_readmes_or_discussions() {
+        let html = r#"<picture><source media="(prefers-color-scheme: dark)" srcset=" DaTa:image/png;base64,AAAA 1x, hidden.png 2x"><img src="day.png" alt="Logo"></picture>"#;
+        let mut ctx = MarkdownRepoContext::new("o", "r", "github.com", None);
+        assert_eq!(
+            extract_markdown_image_urls(html, Some(&ctx)),
+            ["https://raw.githubusercontent.com/o/r/HEAD/day.png"]
+        );
+        for readme in [false, true] {
+            ctx.readme = readme;
+            let dark = preprocess_markdown_for_render_with_theme(
+                html,
+                Some(&ctx),
+                Locale::EnUs,
+                true,
+                |url| panic!("unexpected image lookup: {url}"),
+            );
+            assert!(dark.urls_to_fetch.is_empty());
+            assert_eq!(dark.markdown.trim(), "[Logo]");
+        }
     }
 
     #[test]

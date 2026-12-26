@@ -366,38 +366,6 @@ pub(super) fn create_desktop_shortcut(
     Some((link, proof))
 }
 
-/// UTF-8 安全的整词边界匹配：`needle` 在 `haystack` 中出现时，前后不能紧邻字母或数字。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn contains_word_boundary(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
-    let mut start = 0;
-    while start <= haystack.len() - needle.len() {
-        let Some(pos) = haystack[start..].find(needle) else {
-            break;
-        };
-        let s = start + pos;
-        let e = s + needle.len();
-        let before_ok = s == 0
-            || !haystack[..s]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric);
-        let after_ok = e == haystack.len()
-            || !haystack[e..]
-                .chars()
-                .next()
-                .is_some_and(char::is_alphanumeric);
-        if before_ok && after_ok {
-            return true;
-        }
-        let step = haystack[s..].chars().next().map_or(1, char::len_utf8);
-        start = s + step;
-    }
-    false
-}
-
 /// 去除 `-` / `_` / `.` / 空格后的紧凑形式（调用方需先转为小写），用于 `my-tool.app` 与 `mytoolapp` 的全等校验。
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn normalize_compact(s: &str) -> String {
@@ -485,7 +453,7 @@ fn uninstall_display_name_matches(display_name: &str, app_name: &str, app_id: &s
     for cand in [name_lower.as_str(), repo_lower.as_str()] {
         if cand.chars().count() >= UNINSTALL_WORD_MATCH_MIN_CHARS
             && !is_generic_uninstall_word(cand)
-            && contains_word_boundary(&disp_lower, cand)
+            && yezi_scanner::AppScanner::contains_word_boundary(&disp_lower, cand)
         {
             return true;
         }

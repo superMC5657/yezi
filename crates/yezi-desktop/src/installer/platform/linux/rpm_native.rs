@@ -368,41 +368,36 @@ pub mod fixture {
         ) -> Option<Option<crate::installer::AssetKind>> {
             use crate::installer::deb::{classify_ownership, Manager, Ownership};
             let logical = Path::new("/").join(entry.strip_prefix(self.root).ok()?);
-            super::super::package_owner(
-                logical.to_str()?,
-                |path, mgr| {
-                    let result = match mgr {
-                        Manager::Deb => match dpkg_db {
-                            None => return Ownership::Unowned,
-                            Some(db) => std::process::Command::new("/usr/bin/dpkg-query")
-                                .arg("--admindir")
-                                .arg(db)
-                                .args(["-S", "--", path])
-                                .env("LC_ALL", "C")
-                                .output()
-                                .ok()
-                                .and_then(|out| {
-                                    Some(QueryOutput {
-                                        code: out.status.code(),
-                                        stdout: String::from_utf8(out.stdout).ok()?,
-                                        stderr: String::from_utf8(out.stderr).ok()?,
-                                    })
-                                }),
-                        },
-                        Manager::Rpm if rpm_present => {
-                            self.run(&["-qf", "--qf", "%{VERSION}\n", "--", path])
-                        }
-                        Manager::Rpm => return Ownership::Unowned,
-                    };
-                    classify_ownership(
-                        mgr,
-                        path,
-                        result.ok_or_else(|| "fixture query failed".into()),
-                    )
-                },
-                |_| None,
-            )
-            .map(|v| v.map(|(kind, _)| kind))
+            super::super::package_owner(logical.to_str()?, |path, mgr| {
+                let result = match mgr {
+                    Manager::Deb => match dpkg_db {
+                        None => return Ownership::Unowned,
+                        Some(db) => std::process::Command::new("/usr/bin/dpkg-query")
+                            .arg("--admindir")
+                            .arg(db)
+                            .args(["-S", "--", path])
+                            .env("LC_ALL", "C")
+                            .output()
+                            .ok()
+                            .and_then(|out| {
+                                Some(QueryOutput {
+                                    code: out.status.code(),
+                                    stdout: String::from_utf8(out.stdout).ok()?,
+                                    stderr: String::from_utf8(out.stderr).ok()?,
+                                })
+                            }),
+                    },
+                    Manager::Rpm if rpm_present => {
+                        self.run(&["-qf", "--qf", "%{VERSION}\n", "--", path])
+                    }
+                    Manager::Rpm => return Ownership::Unowned,
+                };
+                classify_ownership(
+                    mgr,
+                    path,
+                    result.ok_or_else(|| "fixture query failed".into()),
+                )
+            })
         }
         pub fn archive(&self, path: &Path) -> Option<ExpectedProduct> {
             let tmp = tempfile::NamedTempFile::new_in(self.root.parent()?).ok()?;

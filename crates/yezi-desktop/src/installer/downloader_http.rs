@@ -385,7 +385,7 @@ pub(super) fn use_local_tls_fixture(host: &str, address: std::net::SocketAddr, c
 }
 
 /// 单次安装包下载请求参数包。
-pub struct DownloadRequest<'a> {
+pub(super) struct DownloadRequest<'a> {
     pub task_id: &'a str,
     pub download_url: &'a str,
     /// 仅实际生效的镜像 host（见 `mirror::ResolvedDownloadUrl`）；官方直连传空，继承系统代理。
@@ -404,8 +404,9 @@ pub(crate) enum DownloadFailure {
     Tampered(String),
 }
 
+#[cfg(test)]
 impl DownloadFailure {
-    pub(super) fn message(self) -> String {
+    fn message(self) -> String {
         match self {
             Self::Failed(msg) | Self::Cancelled(msg) | Self::Tampered(msg) => msg,
         }
@@ -418,7 +419,7 @@ impl From<String> for DownloadFailure {
     }
 }
 
-async fn download_with_event_hub(
+pub(super) async fn download_with_event_hub(
     hub: Option<&yezi_net::events::EventHub>,
     registry: Option<&DownloadRegistry>,
     req: DownloadRequest<'_>,
@@ -468,50 +469,6 @@ async fn download_with_event_hub(
         },
     )
     .await
-}
-
-/// 下载安装包并经事件总线发送流式进度事件。
-pub async fn download_with_progress(
-    hub: &yezi_net::events::EventHub,
-    req: DownloadRequest<'_>,
-) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(Some(hub), None, req, None, false)
-        .await
-        .map_err(DownloadFailure::message)
-}
-
-/// 支持协同取消的下载通道（供服务层登记句柄后调用）。
-pub async fn download_with_progress_cancellable(
-    hub: &yezi_net::events::EventHub,
-    req: DownloadRequest<'_>,
-    cancel_rx: tokio::sync::watch::Receiver<bool>,
-) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(Some(hub), None, req, Some(cancel_rx), false)
-        .await
-        .map_err(DownloadFailure::message)
-}
-
-/// 支持协同取消与 [`DownloadRegistry::snapshot`] 同步追踪的下载通道。
-pub async fn download_with_progress_tracked(
-    hub: &yezi_net::events::EventHub,
-    registry: &DownloadRegistry,
-    req: DownloadRequest<'_>,
-    cancel_rx: tokio::sync::watch::Receiver<bool>,
-) -> Result<(PathBuf, String), String> {
-    download_with_event_hub(Some(hub), Some(registry), req, Some(cancel_rx), false)
-        .await
-        .map_err(DownloadFailure::message)
-}
-
-/// 支持可选 [`EventHub`] 与 [`DownloadRegistry`] 的下载入口（供 `InstallEngine` 与无事件测试共用）。
-pub(crate) async fn download_with_progress_opt(
-    hub: Option<&yezi_net::events::EventHub>,
-    registry: Option<&DownloadRegistry>,
-    req: DownloadRequest<'_>,
-    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
-    install_after_download: bool,
-) -> Result<(PathBuf, String), DownloadFailure> {
-    download_with_event_hub(hub, registry, req, cancel_rx, install_after_download).await
 }
 
 #[cfg(test)]

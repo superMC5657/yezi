@@ -1061,7 +1061,7 @@ mod tests {
     fn issue24_modal_close_aborts_retained_read_but_commits_accepted_writes(
         cx: &mut TestAppContext,
     ) {
-        use crate::app_runtime::{bootstrap_core, build_tokio_runtime, YeziGlobal};
+        use crate::app_runtime::{build_tokio_runtime, YeziGlobal};
         use std::cell::Cell;
         use std::rc::Rc;
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -1090,7 +1090,7 @@ mod tests {
         opts.data_dir = Some(temp.path().to_path_buf());
         opts.background_tasks = false;
         opts.init_logger = false;
-        let core = bootstrap_core(&runtime, opts).unwrap();
+        let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
         crate::test_support::use_offline_catalog_fixture(&core);
         let global = vcx.update(|_, cx| {
             YeziGlobal::init(cx, core.clone(), runtime.clone());

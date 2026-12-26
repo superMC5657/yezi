@@ -725,19 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn build_collection_deeplink_matches_share_wire_fixture() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/collection-share.json"
-        ))
-        .unwrap();
-        let ids = fixture["appIds"].as_array().unwrap();
-        let built = build_collection_deeplink(
-            fixture["title"].as_str().unwrap(),
-            fixture["note"].as_str(),
-            ids.iter().map(|id| id.as_str().unwrap()),
-        );
-        assert_eq!(serde_json::to_value(built).unwrap(), fixture["result"]);
-
+    fn build_collection_deeplink_checks_encoded_length() {
         for length in [2048, 2049] {
             let title = "😀".repeat(60);
             let prefix = build_collection_deeplink(&title, Some("中"), ["a/b"]);

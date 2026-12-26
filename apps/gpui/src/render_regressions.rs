@@ -244,7 +244,7 @@ async fn probe21_appearance_save(cx: &mut TestAppContext) {
     options.background_tasks = false;
     options.init_logger = false;
     options.register_protocol = false;
-    let core = crate::app_runtime::bootstrap_core(&runtime, options).unwrap();
+    let core = yezi_core::runtime::CoreRuntime::bootstrap(options).unwrap();
     core.settings().save_setting("language", "en-US").unwrap();
     core.settings().save_setting("theme", "light").unwrap();
     core.settings()

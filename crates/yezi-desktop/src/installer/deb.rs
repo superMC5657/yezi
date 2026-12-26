@@ -397,14 +397,6 @@ pub(super) async fn execute(
     .map_err(Into::into)
 }
 
-/// Used for discovery hints only. The consent path always rechecks ownership.
-pub(super) fn package_query(tool: &str, args: &[&str]) -> Option<String> {
-    if cfg!(test) || !matches!(tool, policy::QUERY | "/usr/bin/rpm") {
-        return None;
-    }
-    Native.query(tool, args).ok()
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Ownership {
     Owned(String),

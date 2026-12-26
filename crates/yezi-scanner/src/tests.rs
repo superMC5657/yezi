@@ -13,9 +13,11 @@ fn temp_test_dir(prefix: &str) -> tempfile::TempDir {
         .expect("temp_test_dir")
 }
 
-fn load_test_catalog() -> Vec<CatalogItem> {
-    serde_json::from_str(include_str!("../../../assets/data/catalog.json"))
-        .expect("failed to parse assets/data/catalog.json")
+pub(super) fn load_test_catalog() -> Vec<CatalogItem> {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/data/catalog.json");
+    let raw = std::fs::read(path).expect("read catalog seed");
+    serde_json::from_slice(&raw).expect("parse catalog seed")
 }
 
 fn create_mock_catalog() -> Vec<CatalogItem> {

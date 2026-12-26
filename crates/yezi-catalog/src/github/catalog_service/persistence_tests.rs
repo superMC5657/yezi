@@ -697,7 +697,7 @@ fn same_url_trust_transition_discards_only_the_stale_catalog_overlay() {
 
     let official = sources::official_url();
     let official_items: Vec<CatalogItem> =
-        serde_json::from_str(crate::config::embedded_catalog_json()).unwrap();
+        serde_json::from_str(crate::db::catalog::embedded_catalog_json()).unwrap();
     let old_icon = "https://raw.githubusercontent.com/o/r/old.png";
     let fallback = "https://example.com/l2.png";
     let mut old = StoredCatalogSnapshot {

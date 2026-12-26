@@ -99,7 +99,11 @@ async fn assert_domain_data_preserved(rt: &CoreRuntime, db: &Path) {
     assert!(table_exists(db, "installer_evidence"));
     assert!(table_exists(db, "installation_instances"));
     assert!(table_exists(db, "uninstall_history"));
-    assert!(rt.installer().uninstall_history().unwrap().is_empty());
+    assert!(rt
+        .installer()
+        .uninstall_history_page(0, 1)
+        .unwrap()
+        .is_empty());
     // 1. Installed apps
     let installed = rt
         .installer()

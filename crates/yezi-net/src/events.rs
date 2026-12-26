@@ -212,27 +212,6 @@ impl DownloadProgressEventExt for DownloadProgressPayload {
     }
 }
 
-/// 便捷发送单条状态变更进度事件。
-pub fn emit_download_state(
-    hub: &EventHub,
-    task_id: &str,
-    state: yezi_model::models::DownloadState,
-    message: Option<String>,
-    file_name: Option<String>,
-) {
-    DownloadProgressPayload {
-        attempt_id: None,
-        task_id: task_id.to_string(),
-        downloaded_bytes: 0,
-        total_bytes: 0,
-        speed_bytes_per_sec: 0,
-        state,
-        message,
-        file_name,
-    }
-    .emit(hub);
-}
-
 /// 测试辅助事件记录器：构造即订阅，可非阻塞排空或按窗口收集 [`CoreEvent`]。
 #[cfg(any(test, feature = "test-support"))]
 pub struct EventRecorder {
@@ -484,6 +463,7 @@ mod tests {
         ];
         assert_eq!(got1, expected);
         assert_eq!(got2, expected);
+        assert_eq!((r1.lagged_count(), r2.lagged_count()), (0, 0));
     }
 
     #[tokio::test]

@@ -3,7 +3,11 @@ pub use yezi_db as db;
 pub use yezi_db::error;
 pub use yezi_desktop::{deeplink, installer, self_update, window_material, window_size};
 pub use yezi_model::date_utils;
-pub use yezi_net::{app_dirs, config, events, forge, log_support, mirror, proxy};
+pub use yezi_net::{app_dirs, events, forge, log_support, mirror, proxy};
+pub mod config {
+    pub use yezi_db::catalog::embedded_catalog_json;
+    pub use yezi_net::config::*;
+}
 pub mod models;
 pub use yezi_assets as release_assets;
 pub mod event_stream;
@@ -311,8 +315,8 @@ impl yezi_desktop::installer::InstallerHost for AppState {
 
 pub use yezi_net::{
     check_auth_expired, check_auth_expired_with, extract_rate_limit_headers, notify_auth_expired,
-    notify_rate_limit, notify_rate_limit_with, probe_and_announce_rate_limit,
-    probe_and_announce_rate_limit_with, resolve_default_app_data_dir, shared_http_client,
+    notify_rate_limit, notify_rate_limit_with, probe_and_announce_rate_limit_with,
+    resolve_default_app_data_dir, shared_http_client,
 };
 
 #[cfg(test)]

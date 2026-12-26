@@ -220,7 +220,7 @@ fn theme_init_reads_persisted_db_settings(cx: &mut TestAppContext) {
     opts.data_dir = Some(dir.path().to_path_buf());
     opts.background_tasks = false;
     opts.init_logger = false;
-    let core = crate::app_runtime::bootstrap_core(&tokio, opts).unwrap();
+    let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
 
     {
         let db = core.state.db().unwrap();

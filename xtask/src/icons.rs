@@ -2,6 +2,7 @@ use crate::latest_json::ChannelArg;
 use crate::workspace::{ReleaseChannel, DESKTOP_ICONS_DIR};
 use anyhow::{Context, Result};
 use clap::Args;
+use resvg::{tiny_skia, usvg};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 

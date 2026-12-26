@@ -389,211 +389,115 @@ impl Database {
         Ok(rows > 0)
     }
 
-    /// 标记为已提交并写入 `pr_url`，执行完整提交校验，已归档或已提交行拒绝操作。
+    /// 在写事务内检查草稿的当前状态，更新后重新读取数据库生成的版本令牌。
+    fn change_draft(
+        &self,
+        id: &str,
+        change: DraftChange<'_>,
+    ) -> Result<CustomAppEntry, DraftChangeError> {
+        use DraftChange::*;
+        use DraftChangeError::Invalid;
+        self.scoped_write_with_error(|| {
+            let url = match change {
+                Submit(url) => Some(validate_pr_url(url).map_err(Invalid)?),
+                _ => None,
+            };
+            let id = clean(id);
+            if id.is_empty() {
+                return Err(Invalid("应用标识不可为空".into()));
+            }
+            let entry = self.get_custom_app(id)?
+                .ok_or_else(|| Invalid(format!("草稿不存在: {id}")))?;
+            if entry.archived {
+                let reason = match change {
+                    Submit(_) => "草稿已转正归档，无需重复提交",
+                    Collect => "草稿已转正归档，无需重复收录",
+                    Revert => "草稿已转正归档，不可退回草稿",
+                    Withdraw => "已转正归档行不可标记为未提交",
+                };
+                return Err(Invalid(format!("{reason}: {id}")));
+            }
+            let submitted = entry.status == CUSTOM_APP_STATUS_SUBMITTED;
+            let refusal = match change {
+                Submit(_) if submitted => Some("已提交行不可重复提交"),
+                Collect if submitted => Some("已提交行不可重复收录"),
+                Revert if submitted => Some("已提交行不可退回草稿"),
+                Revert if !is_collected_status(&entry.status) => Some("仅已收录行可退回草稿"),
+                Withdraw if !submitted => Some("仅已提交行可标记为未提交"),
+                _ => None,
+            };
+            if let Some(reason) = refusal {
+                return Err(Invalid(format!("{reason}: {id}")));
+            }
+            match change {
+                Submit(_) => {
+                    if !is_collected_status(&entry.status) {
+                        return Err(Invalid("须先收录进本地再提交 Issue".into()));
+                    }
+                    validate_custom_item(&entry.item, ValidateMode::SubmitStrict, &resolve_license_gate())
+                        .map_err(|reason| Invalid(format!("草稿提交校验未通过：{reason}")))?;
+                    self.exec_write(
+                        "UPDATE custom_apps SET status = 'submitted', pr_url = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![url, now_secs(), id],
+                    )?;
+                }
+                Collect | Revert => {
+                    let mut item = entry.item;
+                    let sql = if matches!(change, Collect) {
+                        validate_custom_item(&item, ValidateMode::CollectStrict, &resolve_license_gate())
+                            .map_err(|reason| Invalid(format!("本地收录校验未通过：{reason}")))?;
+                        "UPDATE custom_apps SET payload_json = ?1, status = 'collected', updated_at = ?2 WHERE id = ?3"
+                    } else {
+                        "UPDATE custom_apps SET payload_json = ?1, status = 'draft', pr_url = NULL, updated_at = ?2 WHERE id = ?3"
+                    };
+                    item.is_verified = false;
+                    let payload = serde_json::to_string(&item)
+                        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                    self.exec_write(sql, params![payload, now_secs(), id])?;
+                }
+                Withdraw => {
+                    self.exec_write(
+                        "UPDATE custom_apps SET status = 'collected', pr_url = NULL, updated_at = ?1 WHERE id = ?2",
+                        params![now_secs(), id],
+                    )?;
+                }
+            }
+            self.get_custom_app(id)?.ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+        })
+    }
+
+    /// 仅接受已收录且通过完整提交校验的草稿。
     pub fn mark_custom_app_submitted(
         &self,
         id: &str,
         pr_url: &str,
     ) -> Result<CustomAppEntry, MarkSubmittedError> {
-        self.scoped_write_with_error(|| {
-        let clean_url = validate_pr_url(pr_url).map_err(MarkSubmittedError::Invalid)?;
-        let cleaned = clean(id);
-        if cleaned.is_empty() {
-            return Err(MarkSubmittedError::Invalid("应用标识不可为空".to_string()));
-        }
-        let existing = self
-            .get_custom_app(cleaned)
-            .map_err(MarkSubmittedError::Db)?;
-        let entry = existing
-            .ok_or_else(|| MarkSubmittedError::Invalid(format!("草稿不存在: {}", cleaned)))?;
-        if entry.archived {
-            return Err(MarkSubmittedError::Invalid(format!(
-                "草稿已转正归档，无需重复提交: {}",
-                cleaned
-            )));
-        }
-        if entry.status == CUSTOM_APP_STATUS_SUBMITTED {
-            return Err(MarkSubmittedError::Invalid(format!(
-                "已提交行不可重复提交: {}",
-                cleaned
-            )));
-        }
-        // Issue 提交前置门禁（与命令层 `ensure_collected_for_pr` 同口径）：仅收录行放行（with on-disk `local_collected` 字面）。
-        if !is_collected_status(&entry.status) {
-            return Err(MarkSubmittedError::Invalid(
-                "须先收录进本地再提交 Issue".to_string(),
-            ));
-        }
-        if let Err(reason) = validate_custom_item(
-            &entry.item,
-            ValidateMode::SubmitStrict,
-            &resolve_license_gate(),
-        ) {
-            return Err(MarkSubmittedError::Invalid(format!(
-                "草稿提交校验未通过：{}",
-                reason
-            )));
-        }
-        let now = now_secs();
-        self.exec_write(
-            "UPDATE custom_apps SET status = 'submitted', pr_url = ?1, updated_at = ?2 WHERE id = ?3",
-            params![clean_url, now, cleaned],
-        )
-        .map_err(MarkSubmittedError::Db)?;
-        self.get_custom_app(cleaned)
-            .map_err(MarkSubmittedError::Db)?
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)
-            .map_err(MarkSubmittedError::Db)
-        })
+        self.change_draft(id, DraftChange::Submit(pr_url))
+            .map_err(Into::into)
     }
 
-    /// 标记为本地收录（`status=collected`），执行严格收录校验并保持 `is_verified=false`。
+    /// 收录后保留本地未验证标记。
     pub fn mark_custom_app_collected(
         &self,
         id: &str,
     ) -> Result<CustomAppEntry, MarkCollectedError> {
-        self.scoped_write_with_error(|| {
-        let cleaned = clean(id);
-        if cleaned.is_empty() {
-            return Err(MarkCollectedError::Invalid("应用标识不可为空".to_string()));
-        }
-        let existing = self
-            .get_custom_app(cleaned)
-            .map_err(MarkCollectedError::Db)?;
-        let entry = existing
-            .ok_or_else(|| MarkCollectedError::Invalid(format!("草稿不存在: {}", cleaned)))?;
-        if entry.archived {
-            return Err(MarkCollectedError::Invalid(format!(
-                "草稿已转正归档，无需重复收录: {}",
-                cleaned
-            )));
-        }
-        if entry.status == CUSTOM_APP_STATUS_SUBMITTED {
-            return Err(MarkCollectedError::Invalid(format!(
-                "已提交行不可重复收录: {}",
-                cleaned
-            )));
-        }
-        if let Err(reason) = validate_custom_item(
-            &entry.item,
-            ValidateMode::CollectStrict,
-            &resolve_license_gate(),
-        ) {
-            return Err(MarkCollectedError::Invalid(format!(
-                "本地收录校验未通过：{}",
-                reason
-            )));
-        }
-        let mut item = entry.item.clone();
-        item.is_verified = false;
-        let payload = serde_json::to_string(&item).map_err(|e| {
-            MarkCollectedError::Db(rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
-        })?;
-        let now = now_secs();
-        self.exec_write(
-            "UPDATE custom_apps SET payload_json = ?1, status = 'collected', updated_at = ?2 WHERE id = ?3",
-            params![payload, now, cleaned],
-        )
-        .map_err(MarkCollectedError::Db)?;
-        self.get_custom_app(cleaned)
-            .map_err(MarkCollectedError::Db)?
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)
-            .map_err(MarkCollectedError::Db)
-        })
+        self.change_draft(id, DraftChange::Collect)
+            .map_err(Into::into)
     }
 
-    /// 退回草稿：`status=collected` → `draft`（未归档限定；已提交/已归档不退回，只读）。
-    /// `pr_url` 清空，`is_verified=false` 落盘保持（草稿永不冒充已验证）。
+    /// 仅收录行可退回草稿。
     pub fn revert_collected_to_draft(
         &self,
         id: &str,
     ) -> Result<CustomAppEntry, RevertCollectedError> {
-        self.scoped_write_with_error(|| {
-        let cleaned = clean(id);
-        if cleaned.is_empty() {
-            return Err(RevertCollectedError::Invalid(
-                "应用标识不可为空".to_string(),
-            ));
-        }
-        let existing = self
-            .get_custom_app(cleaned)
-            .map_err(RevertCollectedError::Db)?;
-        let entry = existing
-            .ok_or_else(|| RevertCollectedError::Invalid(format!("草稿不存在: {}", cleaned)))?;
-        if entry.archived {
-            return Err(RevertCollectedError::Invalid(format!(
-                "草稿已转正归档，不可退回草稿: {}",
-                cleaned
-            )));
-        }
-        if entry.status == CUSTOM_APP_STATUS_SUBMITTED {
-            return Err(RevertCollectedError::Invalid(format!(
-                "已提交行不可退回草稿: {}",
-                cleaned
-            )));
-        }
-        if !is_collected_status(&entry.status) {
-            return Err(RevertCollectedError::Invalid(format!(
-                "仅已收录行可退回草稿: {}",
-                cleaned
-            )));
-        }
-        let mut item = entry.item.clone();
-        item.is_verified = false;
-        let payload = serde_json::to_string(&item).map_err(|e| {
-            RevertCollectedError::Db(rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
-        })?;
-        let now = now_secs();
-        self.exec_write(
-            "UPDATE custom_apps SET payload_json = ?1, status = 'draft', pr_url = NULL, updated_at = ?2 WHERE id = ?3",
-            params![payload, now, cleaned],
-        )
-        .map_err(RevertCollectedError::Db)?;
-        self.get_custom_app(cleaned)
-            .map_err(RevertCollectedError::Db)?
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)
-            .map_err(RevertCollectedError::Db)
-        })
+        self.change_draft(id, DraftChange::Revert)
+            .map_err(Into::into)
     }
 
-    /// 标记为未提交：`submitted` → `collected`（未归档限定），`pr_url` 清空，payload 原样保留。
-    /// Issue 需在 GitHub 侧自行关闭（后端零网络）；撤下后可重新走收录/提交链路。
+    /// 仅撤回本地提交状态，GitHub Issue 需由用户关闭。
     pub fn withdraw_submitted(&self, id: &str) -> Result<CustomAppEntry, WithdrawSubmittedError> {
-        self.scoped_write_with_error(|| {
-        let cleaned = clean(id);
-        if cleaned.is_empty() {
-            return Err(WithdrawSubmittedError::Invalid(
-                "应用标识不可为空".to_string(),
-            ));
-        }
-        let existing = self
-            .get_custom_app(cleaned)
-            .map_err(WithdrawSubmittedError::Db)?;
-        let entry = existing
-            .ok_or_else(|| WithdrawSubmittedError::Invalid(format!("草稿不存在: {}", cleaned)))?;
-        if entry.archived {
-            return Err(WithdrawSubmittedError::Invalid(format!(
-                "已转正归档行不可标记为未提交: {}",
-                cleaned
-            )));
-        }
-        if entry.status != CUSTOM_APP_STATUS_SUBMITTED {
-            return Err(WithdrawSubmittedError::Invalid(format!(
-                "仅已提交行可标记为未提交: {}",
-                cleaned
-            )));
-        }
-        let now = now_secs();
-        self.exec_write(
-            "UPDATE custom_apps SET status = 'collected', pr_url = NULL, updated_at = ?1 WHERE id = ?2",
-            params![now, cleaned],
-        )
-        .map_err(WithdrawSubmittedError::Db)?;
-        self.get_custom_app(cleaned)
-            .map_err(WithdrawSubmittedError::Db)?
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)
-            .map_err(WithdrawSubmittedError::Db)
-        })
+        self.change_draft(id, DraftChange::Withdraw)
+            .map_err(Into::into)
     }
 
     /// 本地库列表：未归档的 collected 系 + `submitted`（overlay/发现页/搜索唯一口径，
@@ -721,129 +625,57 @@ impl Database {
     }
 }
 
-/// `mark_custom_app_submitted` 错误：校验失败与 DB 失败分层（命令层分别转中文串）。
-#[derive(Debug)]
-pub enum MarkSubmittedError {
+#[derive(Clone, Copy)]
+enum DraftChange<'a> {
+    Submit(&'a str),
+    Collect,
+    Revert,
+    Withdraw,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum DraftChangeError {
+    #[error("{0}")]
     Invalid(String),
-    Db(rusqlite::Error),
+    #[error(transparent)]
+    Db(#[from] rusqlite::Error),
 }
 
-impl From<rusqlite::Error> for MarkSubmittedError {
-    fn from(e: rusqlite::Error) -> Self {
-        Self::Db(e)
-    }
-}
-
-impl std::fmt::Display for MarkSubmittedError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Invalid(msg) => write!(f, "{}", msg),
-            Self::Db(e) => write!(f, "{}", e),
+// 各操作保留独立的公开错误类型，统一校验错误与数据库错误的转换。
+macro_rules! draft_change_error {
+    ($name:ident) => {
+        #[derive(Debug, thiserror::Error)]
+        pub enum $name {
+            #[error("{0}")]
+            Invalid(String),
+            #[error(transparent)]
+            Db(#[from] rusqlite::Error),
         }
-    }
-}
 
-impl From<MarkSubmittedError> for crate::AppError {
-    fn from(e: MarkSubmittedError) -> Self {
-        match e {
-            MarkSubmittedError::Invalid(msg) => Self::Message(msg),
-            MarkSubmittedError::Db(err) => Self::from(err),
+        impl From<DraftChangeError> for $name {
+            fn from(error: DraftChangeError) -> Self {
+                match error {
+                    DraftChangeError::Invalid(message) => Self::Invalid(message),
+                    DraftChangeError::Db(error) => Self::Db(error),
+                }
+            }
         }
-    }
-}
 
-/// `mark_custom_app_collected` 错误：校验失败与 DB 失败分层（命令层分别转中文串）。
-#[derive(Debug)]
-pub enum MarkCollectedError {
-    Invalid(String),
-    Db(rusqlite::Error),
-}
-
-impl From<rusqlite::Error> for MarkCollectedError {
-    fn from(e: rusqlite::Error) -> Self {
-        Self::Db(e)
-    }
-}
-
-impl std::fmt::Display for MarkCollectedError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Invalid(msg) => write!(f, "{}", msg),
-            Self::Db(e) => write!(f, "{}", e),
+        impl From<$name> for crate::AppError {
+            fn from(error: $name) -> Self {
+                match error {
+                    $name::Invalid(message) => Self::Message(message),
+                    $name::Db(error) => Self::from(error),
+                }
+            }
         }
-    }
+    };
 }
 
-impl From<MarkCollectedError> for crate::AppError {
-    fn from(e: MarkCollectedError) -> Self {
-        match e {
-            MarkCollectedError::Invalid(msg) => Self::Message(msg),
-            MarkCollectedError::Db(err) => Self::from(err),
-        }
-    }
-}
-
-/// `revert_collected_to_draft` 错误：校验失败与 DB 失败分层（命令层分别转中文串）。
-#[derive(Debug)]
-pub enum RevertCollectedError {
-    Invalid(String),
-    Db(rusqlite::Error),
-}
-
-impl From<rusqlite::Error> for RevertCollectedError {
-    fn from(e: rusqlite::Error) -> Self {
-        Self::Db(e)
-    }
-}
-
-impl std::fmt::Display for RevertCollectedError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Invalid(msg) => write!(f, "{}", msg),
-            Self::Db(e) => write!(f, "{}", e),
-        }
-    }
-}
-
-impl From<RevertCollectedError> for crate::AppError {
-    fn from(e: RevertCollectedError) -> Self {
-        match e {
-            RevertCollectedError::Invalid(msg) => Self::Message(msg),
-            RevertCollectedError::Db(err) => Self::from(err),
-        }
-    }
-}
-
-/// `withdraw_submitted` 错误：校验失败与 DB 失败分层（命令层分别转中文串）。
-#[derive(Debug)]
-pub enum WithdrawSubmittedError {
-    Invalid(String),
-    Db(rusqlite::Error),
-}
-
-impl From<rusqlite::Error> for WithdrawSubmittedError {
-    fn from(e: rusqlite::Error) -> Self {
-        Self::Db(e)
-    }
-}
-
-impl std::fmt::Display for WithdrawSubmittedError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Invalid(msg) => write!(f, "{}", msg),
-            Self::Db(e) => write!(f, "{}", e),
-        }
-    }
-}
-
-impl From<WithdrawSubmittedError> for crate::AppError {
-    fn from(e: WithdrawSubmittedError) -> Self {
-        match e {
-            WithdrawSubmittedError::Invalid(msg) => Self::Message(msg),
-            WithdrawSubmittedError::Db(err) => Self::from(err),
-        }
-    }
-}
+draft_change_error!(MarkSubmittedError);
+draft_change_error!(MarkCollectedError);
+draft_change_error!(RevertCollectedError);
+draft_change_error!(WithdrawSubmittedError);
 
 #[cfg(test)]
 #[path = "custom_apps_tests.rs"]

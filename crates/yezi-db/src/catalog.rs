@@ -6,6 +6,13 @@ use std::collections::{HashMap, HashSet};
 use yezi_model::catalog_models::CatalogItem;
 use yezi_model::models::AppDetail;
 
+/// 离线播种、旧库校正和安装入口匹配共用同一份种子。禁止跨 crate 内联，
+/// 避免 Thin LTO 在每个调用方的只读段中复制整个清单。
+#[inline(never)]
+pub fn embedded_catalog_json() -> &'static str {
+    include_str!("../../../assets/data/catalog.json")
+}
+
 fn parse_json_vec<T: serde::de::DeserializeOwned>(raw: &str) -> Vec<T> {
     if raw.trim().is_empty() {
         return Vec::new();
@@ -519,6 +526,57 @@ impl Database {
 mod tests {
     use super::*;
     use yezi_model::models::AppCore;
+
+    /// 校验嵌入种子 `catalog.json` 符合运行时 `CatalogItem` schema 与基本结构不变量。
+    #[test]
+    fn embedded_seed_catalog_matches_runtime_schema() {
+        let seed = embedded_catalog_json();
+        let items: Vec<yezi_model::CatalogItem> = serde_json::from_str(seed)
+            .expect("种子 catalog.json 必须能反序列化为运行时 CatalogItem 模型");
+        assert!(!items.is_empty(), "种子清单不得为空");
+
+        const PLATFORM_KEYS: [&str; 5] = ["windows", "macos", "linux", "ios", "android"];
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for item in &items {
+            let id_lower = item.id.to_lowercase();
+            assert!(seen_ids.insert(id_lower.clone()), "id 重复：{id_lower}");
+            let coord = format!("{}/{}", item.owner, item.repo).to_lowercase();
+            assert_eq!(id_lower, coord, "id 必须等于小写 owner/repo：{}", item.id);
+            for (field, v) in [
+                ("name", &item.name),
+                ("description", &item.description),
+                ("category", &item.category),
+                ("category_name", &item.category_name),
+                ("license", &item.license),
+                ("default_version", &item.default_version),
+            ] {
+                assert!(!v.trim().is_empty(), "{id_lower} 的 {field} 不得为空");
+            }
+            for p in &item.platforms {
+                assert!(
+                    PLATFORM_KEYS.contains(&p.as_str()),
+                    "{id_lower} 平台键越界：{p}"
+                );
+            }
+            for (key, values) in &item.identifiers {
+                assert!(
+                    PLATFORM_KEYS.contains(&key.as_str()),
+                    "{id_lower} identifiers 键越界：{key}"
+                );
+                assert!(
+                    values.iter().all(|v| !v.trim().is_empty()),
+                    "{id_lower} identifiers[{key}] 含空串"
+                );
+            }
+            let mut aliases: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for alias in &item.aliases {
+                let a = alias.trim().to_lowercase();
+                assert!(!a.is_empty(), "{id_lower} 存在空别名");
+                assert!(a != id_lower, "{id_lower} 别名与 id 重合：{alias}");
+                assert!(aliases.insert(a), "{id_lower} 别名条内重复：{alias}");
+            }
+        }
+    }
 
     fn sample_item(id: &str, stars: u64) -> CatalogItem {
         CatalogItem {

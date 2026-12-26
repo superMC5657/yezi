@@ -107,6 +107,28 @@ fn either_install_order_hands_off_to_the_remaining_channel_and_cleans_up_last() 
 }
 
 #[test]
+fn installed_stable_takes_over_an_unbundled_preview_with_a_stable_filename() {
+    let tmp = tempfile::tempdir().unwrap();
+    let preview = binary(tmp.path(), "target/release/yezi-gpui.exe");
+    for stable_name in ["YeZi/yezi.exe", "YeZi/yezi-gpui.exe"] {
+        let stable = binary(tmp.path(), stable_name);
+        let registry = Fake::default();
+        let lock = tmp.path().join("locks");
+        assert!(reconcile(&lock, &registry, Preview, &preview, Register).unwrap());
+        assert!(!reconcile(&lock, &registry, Stable, &stable, Register).unwrap());
+        registry
+            .0
+            .lock()
+            .unwrap()
+            .installed
+            .insert(Stable, stable.clone());
+        assert!(reconcile(&lock, &registry, Stable, &stable, Register).unwrap());
+        assert!(!reconcile(&lock, &registry, Preview, &preview, Register).unwrap());
+        assert_eq!(registry.command(true).unwrap(), Some(command(&stable)));
+    }
+}
+
+#[test]
 fn uninstall_verifies_the_other_binary_and_preserves_reassigned_commands() {
     let tmp = tempfile::tempdir().unwrap();
     let preview = binary(tmp.path(), "yezi-gpui-preview.exe");

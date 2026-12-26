@@ -14,10 +14,12 @@ static HTML_PICTURE_RE: LazyLock<Regex> = LazyLock::new(|| {
 static HTML_SOURCE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?is)<source\b([^>]*?)>"#).expect("valid HTML_SOURCE_RE"));
 
-static HTML_IMG_RE: LazyLock<Regex> =
+/// 匹配完整的 HTML 图片标签，第一组捕获属性部分。
+pub static HTML_IMG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?is)<img\b([^>]*?)/?>"#).expect("valid HTML_IMG_RE"));
 
-static HTML_SRC_RE: LazyLock<Regex> = LazyLock::new(|| {
+/// 图片源属性，未解码的值由 [`capture_attr`] 读取。
+pub static HTML_SRC_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
         .expect("valid HTML_SRC_RE")
 });
@@ -36,7 +38,8 @@ static HTML_MEDIA_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid HTML_MEDIA_RE")
 });
 
-fn escape_html_attr(raw: &str) -> String {
+/// 转义写入双引号 HTML 属性的文本。
+pub fn escape_html_attr(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
@@ -50,7 +53,8 @@ fn escape_html_attr(raw: &str) -> String {
     out
 }
 
-fn unescape_basic_html_entities(raw: &str) -> String {
+/// 解码 README 常用的 HTML 实体，不做 URL 校验。
+pub fn unescape_basic_html_entities(raw: &str) -> String {
     raw.replace("&amp;", "&")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
@@ -58,7 +62,8 @@ fn unescape_basic_html_entities(raw: &str) -> String {
         .replace("&gt;", ">")
 }
 
-fn capture_attr<'a>(re: &Regex, attrs: &'a str) -> Option<&'a str> {
+/// 提取双引号、单引号或无引号属性值。
+pub fn capture_attr<'a>(re: &Regex, attrs: &'a str) -> Option<&'a str> {
     re.captures(attrs)
         .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
         .map(|m| m.as_str())
@@ -80,6 +85,24 @@ fn first_srcset_url(srcset: &str) -> Option<&str> {
         .next()
         .and_then(|entry| entry.split_whitespace().next())
         .filter(|s| !s.is_empty())
+}
+
+fn source_url(attrs: &str) -> Option<&str> {
+    first_srcset_url(capture_attr(&HTML_SRCSET_RE, attrs)?)
+}
+
+/// 依次返回图片的 src 和每个 picture 内各 source 的首个 srcset 候选。
+/// 保留实体和 data URL 内的逗号，由调用方解码、校验并决定是否加载。
+pub fn html_image_candidates(input: &str) -> impl Iterator<Item = &str> {
+    let images = HTML_IMG_RE
+        .captures_iter(input)
+        .filter_map(|img| capture_attr(&HTML_SRC_RE, img.get(1)?.as_str()));
+    let sources = HTML_PICTURE_RE
+        .captures_iter(input)
+        .filter_map(|picture| picture.get(1).map(|m| m.as_str()))
+        .flat_map(|inner| HTML_SOURCE_RE.captures_iter(inner))
+        .filter_map(|source| source_url(source.get(1)?.as_str()));
+    images.chain(sources)
 }
 
 /// 按围栏代码块（`` ``` `` / `~~~`）切分 Markdown，返回 `(是否为代码围栏段, 文本切片)`。
@@ -149,11 +172,9 @@ pub fn resolve_html_pictures(input: &str, is_dark: bool) -> String {
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 if media.contains("prefers-color-scheme") && media.contains(desired_scheme) {
-                    if let Some(srcset) = capture_attr(&HTML_SRCSET_RE, attrs) {
-                        if let Some(url) = first_srcset_url(srcset) {
-                            matched_src = Some(unescape_basic_html_entities(url));
-                            break;
-                        }
+                    if let Some(url) = source_url(attrs) {
+                        matched_src = Some(unescape_basic_html_entities(url));
+                        break;
                     }
                 }
             }
@@ -701,6 +722,30 @@ pub fn readme_outline(source: &str) -> Vec<ReadmeHeading> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn picture_candidates_keep_data_payloads_and_attribute_entities() {
+        let html = r#"<picture>
+<source media='(prefers-color-scheme: dark)' srcset=" DaTa:image/png;base64,AAAA 1x, dark.png 2x">
+<source media='(prefers-color-scheme: light)' srcset='day.png?a=1&amp;b=2, day2.png 2x'>
+<img src=fallback.png></picture><source srcset="outside.png">"#;
+        assert_eq!(
+            html_image_candidates(html).collect::<Vec<_>>(),
+            [
+                "fallback.png",
+                "DaTa:image/png;base64,AAAA",
+                "day.png?a=1&amp;b=2"
+            ]
+        );
+        assert_eq!(
+            resolve_html_pictures(html, true),
+            r#"<img src="DaTa:image/png;base64,AAAA"><source srcset="outside.png">"#
+        );
+        assert_eq!(
+            resolve_html_pictures(html, false),
+            r#"<img src="day.png?a=1&amp;b=2"><source srcset="outside.png">"#
+        );
+    }
+
     #[test]
     fn document_handles_html_anchors_and_theme_suffixes() {
         let src = r#"<div align="center"><h1>A &amp; B</h1><h3 id="here">嵌套</h3></div>

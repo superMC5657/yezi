@@ -428,9 +428,7 @@ fn lifecycle_exception(file: &str, owner: &str, call: &str) -> bool {
     matches!(
         (file, owner, call),
         // Required initial state before starting the ordinary UI loop.
-        (TAURI_MAIN, "run", "tauri::async_runtime::block_on")
-        | (TAURI_WINDOW, "apply_startup_size", "window_size_inputs")
-        | (GPUI_RUNTIME, "bootstrap_core", "block_on")
+        (TAURI_WINDOW, "apply_startup_size", "window_size_inputs")
         | (GPUI_MAIN, "main", "prepare_startup")
         | (GPUI_MAIN, "prepare_startup", "shell_startup_settings")
         // Explicit teardown flushes, not a resize or UI command.

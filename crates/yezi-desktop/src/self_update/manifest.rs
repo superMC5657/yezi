@@ -160,12 +160,6 @@ pub async fn check_for_update_for_channel(
     check_release_update(&endpoints, current_app_version(), target, Some(channel)).await
 }
 
-/// 使用当前生效通道端点、`CARGO_PKG_VERSION` 与宿主平台检查客户端更新。
-pub async fn check_for_update() -> Result<Option<PendingClientUpdate>, SelfUpdateError> {
-    let app = yezi_net::config::active_process_app_config();
-    check_for_update_for_channel(app.channel).await
-}
-
 /// 按给定端点顺序拉取更新清单，任一端点请求或解析失败时自动回退到下一个端点。
 pub async fn check_for_update_with(
     endpoints: &[String],

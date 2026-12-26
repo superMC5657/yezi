@@ -88,13 +88,6 @@ fn shared_phrases<'a>(a: &SimilarityTokens, b: &'a SimilarityTokens) -> Vec<&'a 
         .collect()
 }
 
-/// 关键词相关度（0–1）：两侧都有策展关键词时
-/// `0.35·别名词元余弦 + 0.30·min(1, 短语命中数 / 1.5) + 0.35·全文余弦`，否则退化为全文余弦。
-/// 余弦均按目录 IDF 加权。
-pub fn keyword_relevance(a: &SimilarityTokens, b: &SimilarityTokens, idf: &CatalogIdf) -> f64 {
-    a.prepare(idf).relevance(&b.prepare(idf))
-}
-
 pub struct PreparedSimilarity<'a> {
     raw: &'a SimilarityTokens,
     text: text::PreparedTokens<'a>,
@@ -112,6 +105,9 @@ impl SimilarityTokens {
 }
 
 impl PreparedSimilarity<'_> {
+    /// 关键词相关度（0–1）：两侧都有策展关键词时
+    /// `0.35·别名词元余弦 + 0.30·min(1, 短语命中数 / 1.5) + 0.35·全文余弦`，否则退化为全文余弦。
+    /// 余弦均按目录 IDF 加权。
     fn relevance(&self, other: &Self) -> f64 {
         let text = self.text.cosine(&other.text);
         if self.raw.keywords.is_empty() || other.raw.keywords.is_empty() {
