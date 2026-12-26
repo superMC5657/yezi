@@ -1,5 +1,14 @@
 # YeZi Feature Specs & Issue Tracker 目录索引
 
+| 规划规格 | 状态与依赖 |
+| --- | --- |
+| [052 · GitHub 源码仓与安装包发布仓分离](./052-github-release-repo/spec.md) | 方案已确认，待实施 · [验收用例](./052-github-release-repo/acceptance.md) |
+| [053 · 广场第一阶段 · 作品与创作过程](./053-launchpad-creation/spec.md) | 需求待评审，UI 重构完成后启动 |
+| [054 · 广场第二阶段 · 实时交流](./054-launchpad-chat/spec.md) | 服务方案、预算和试点规模待评审，须先通过[第一阶段验收](./053-launchpad-creation/issues/05-discovery.md) |
+| [055 · 桌面插件宿主与运行时装卸](./055-plugin-runtime/spec.md) | 待评审，GUI 重构完成后实施 |
+| [056 · 插件市场与独立发布](./056-plugin-market/spec.md) | 待评审，沿用 055 的安装与信任流程 |
+| [057 · 自研基础翻译与要点提炼插件](./057-text-plugins/spec.md) | 待评审，可按 055 的协议样例独立开发，再接入 056 市场 |
+
 **部分验收：40/48；原生及条件项见记录，未发布** · [049 共享核心与双壳优化执行计划](./049-core-and-dual-shell-optimization/executor.md) · [分规格](./049-core-and-dual-shell-optimization/specs/) · [验收记录](./049-core-and-dual-shell-optimization/verification.md)
 
 > 本目录为 YeZi（原名 ZStore）项目的本地需求工单与技术规格索引（遵循 [`docs/agents/issue-tracker.md`](../docs/agents/issue-tracker.md) 与 [`AGENTS.md`](../AGENTS.md)），按执行时序汇总 **45 个特性与治理专题**及其演进取舍，另含 **GPUI 原生桌面迁移专题（6 组 + 复审）** 与 **`v0.2.7` 跨分支同步专题（`gpui-sync-01..05`）**。
@@ -25,7 +34,7 @@
 | **#03** | Phase 1: MVP 体系 | [`003-feature-app-import`](./003-feature-app-import/spec.md) | 系统存量开源软件扫描与纳管（匹配已由 #28 取代） | 2026-09-04 | `008596c` | ADR-0009 | 3 / 3 Resolved |
 | **#04** | Phase 1: MVP 体系 | [`004-feature-update-ctrl`](./004-feature-update-ctrl/spec.md) | 细粒度版本更新控制与校验（见取舍备注） | 2026-09-04 | `9caefc9` | ADR-0004 | 3 / 3 Resolved |
 | **#05** | Phase 1: MVP 体系 | [`005-feature-dev-ecosystem`](./005-feature-dev-ecosystem/spec.md) | 开发者画像与生态互动 | 2026-09-04 | `473a1c2` | ADR-0003 | 4 / 4 Resolved |
-| **#06** | Phase 1: MVP 体系 | [`006-feature-deep-link`](./006-feature-deep-link/spec.md) | 系统协议唤起与多端原生引擎（见取舍备注） | 2026-09-04 | `8ff2772` | ADR-0001, 0004 | 4 / 4 Resolved |
+| **#06** | Phase 1: MVP 体系 | [`006-feature-deep-link`](./006-feature-deep-link/spec.md) | 系统协议唤起与多端原生引擎（见取舍备注） | 2026-09-04 | `8ff2772` | ADR-0001, 0004 | 3 / 3 Resolved |
 | **#07** | Phase 1: MVP 体系 | [`007-code-review-2026-09-20`](./007-code-review-2026-09-20/code-review-report.md) | 全项目双轴代码审查与早期门禁治理 | 2026-09-20 | `de9762b` | ADR-0010 | 报告归档 |
 | **#08** | Phase 2: 趋势与图标 | [`008-feature-trends-board`](./008-feature-trends-board/spec.md) | 开源趋势榜单与 L2 缓存治理（抓源已迁至后端） | 2026-10-04 | `1b0bbe8` | ADR-0011, 0014 | 6 / 6 Resolved |
 | **#09** | Phase 2: 趋势与图标 | [`009-icon-fix`](./009-icon-fix/spec.md) | 本地图标缓存优先与打包图标退役（已由 #15/#24 演进取代） | 2026-10-10 | `a52a1d3` | ADR-0015 | 5 / 5 Resolved |
@@ -119,11 +128,9 @@
 - **交付**：开发者详情弹窗、GitHub Star 清单同步与本地浏览足迹记录。
 
 #### #06 · `006-feature-deep-link`
-- **定位**：系统协议唤起与跨端能力探索（4 / 4 Resolved）。
+- **定位**：系统协议唤起与桌面跨平台安装（3 / 3 Resolved）。
 - **交付**：注册 `yezi://`（原 `zstore://`）协议深链直达应用详情、安装确认与视图路由。
-- **取舍备注**：
-  - 早期规划的顶栏「GitHub API 速率配额胶囊（Rate Limit Pill）」已从界面退役，目前仅后端广播 `yezi://quota-updated`。
-  - Issue 04「Android Shizuku 静默安装」仅作跨平台技术预研归档，未合入桌面端生产链路。
+- **取舍备注**：早期规划的顶栏「GitHub API 速率配额胶囊（Rate Limit Pill）」已从界面退役，目前仅后端广播 `yezi://quota-updated`。
 
 #### #07 · `007-code-review-2026-09-20`
 - **定位**：早期全项目双轴代码审查与契约门禁（报告归档），规范前后端 IPC 传参约定与历史缺陷清单。
@@ -330,7 +337,6 @@
 - **精选页顶部画像状态条与未读信号计数（`d137ace`、`a39be74`）**：已从精选页移除，避免干扰货架主体浏览。
 - **旧版 `get_home_feed`、前端直连更新回退与 WebView 远程插图回退（`2477400`、`6d43083`、`7ef5f67`、`f3b4cde`）**：已全部移除，严格收口 WebView CSP `connect-src`。
 - **整包下载固定总超时截断（`#44`）**：移除 `reqwest` 整包 300s 总超时，仅保留建连超时与分片空闲超时，由协同「取消下载」代替强杀。
-- **Android Shizuku 静默安装（`#06` Issue 04）**：仅作技术预研归档，未合入桌面端生产链路。
 
 ### 3. 工程治理与审查归档（非业务特性）
 - **`#07 007-code-review-2026-09-20`**、**`#12 012-code-review-2026-10-21`** 与 **`#41 041-code-review-2026-11-25`**：分别记录早期代码审查清单、10-21 安全/工程治理工单与 11-25 全仓 Swarm 审计及六轨并行修复记录。

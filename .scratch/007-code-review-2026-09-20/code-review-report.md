@@ -101,9 +101,10 @@
    - **现状**: `src/` 下全量前端组件均为硬编码中文，未引入任何 i18n 框架（如 `react-i18next`），英文语言切换功能完全缺失。
 
 2. **Android Shizuku 静默安装预研方案缺失**
-   - **规格出处**: `.scratch/006-feature-deep-link/spec.md` L36-37
+   - **需求已取消**。本项保留审查时的结论，计入原报告统计，无需整改。
+   - **历史规格**见 `adef0398:.scratch/006-feature-deep-link/spec.md` 第 2 节第 4 项。
    > `4. Android Shizuku 静默安装预研方案: 详尽阐述 Android 11+ 架构下基于 Binder 与 Shizuku Server 提权进行 PackageInstaller.Session 静默分包安装的架构设计与实现原型。`
-   - **现状**: 文档和代码中均未包含 Shizuku 提权安装方案的可用原型设计与架构论证。
+   - **审查时的情况**：文档和代码中均未包含 Shizuku 提权安装方案的可用原型设计与架构论证。
 
 3. **历史版本 / 降级安装功能缺失**
    - **规格出处**: `docs/design/应用需求报告.md` FR-4.5
