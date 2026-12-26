@@ -1,6 +1,6 @@
 /**
  * 设备平台过滤（`Bi-dimensional Filter` 的平台维）状态域：
- * 全局平台勾选（localStorage 持久化）、已确认 other 集与列表平台懒回填、搜索世代，
+ * 全局平台勾选（Core 偏好与本地迁移）、已确认 other 集与列表平台懒回填、搜索世代，
  * 以及各视图上报的侧栏平台分布槽位与侧栏最终计数决议。
  */
 import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -9,6 +9,7 @@ import {
   PLATFORM_FILTER_STORAGE_KEY,
   PLATFORM_IDS,
   parseSelectedPlatforms,
+  parseStoredPlatforms,
   togglePlatformSet,
   type PlatformId,
 } from '../../lib/platformFilter';
@@ -18,11 +19,8 @@ import { usePlatformBackfill } from './usePlatformBackfill';
 import { createUiPreference, readLegacyPreference } from '../../services/uiPreferences';
 
 const platformPreference = createUiPreference('ui.filter.platforms', PLATFORM_FILTER_STORAGE_KEY, () => {
-  const raw = readLegacyPreference(PLATFORM_FILTER_STORAGE_KEY);
-  try {
-    if (raw !== null && Array.isArray(JSON.parse(raw))) return JSON.stringify([...parseSelectedPlatforms(raw)]);
-  } catch { /* Invalid legacy values are not migrated. */ }
-  return null;
+  const selected = parseStoredPlatforms(readLegacyPreference(PLATFORM_FILTER_STORAGE_KEY));
+  return selected === null ? null : JSON.stringify([...selected]);
 });
 
 /** 只统计自身内容的视图：未上报前侧栏沿用上次稳定计数，上报 null 即清槽（回落全库口径）。 */

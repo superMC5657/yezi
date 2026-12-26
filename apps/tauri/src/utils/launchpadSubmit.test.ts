@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPreviewLaunchpadEntry,
   LAUNCHPAD_CATEGORIES,
-  LAUNCHPAD_TIERS,
   validateCustomIconUrl,
   validateMakerNote,
   validateMakerNoteEn,
@@ -82,7 +81,6 @@ describe('launchpadSubmit helpers', () => {
       'ops',
       'games',
     ]);
-    expect(LAUNCHPAD_TIERS).toEqual(['free', 'spotlight-7d', 'spotlight-14d', 'spotlight-30d']);
 
     const urlStr = handleBuildLaunchpadIssueUrl({
       baseIssueUrl: 'https://github.com/superMC5657/yezi-launchpad/issues/new?template=submit-launchpad.yml&source=yezi',

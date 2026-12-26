@@ -2,6 +2,7 @@
 
 use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
+use crate::components::controls::selection_checkbox;
 use crate::components::{
     copy_icon, AppIconFrame, AppIconFrameSize, CopyMark, CountBadge, InlineNotice, InlineNoticeSize,
 };
@@ -404,11 +405,10 @@ impl Render for CollectionShareModal {
                                         this.toggle_app(&key_toggle, cx);
                                     }))
                             })
-                            .child(render_compact_checkbox(is_sel, theme))
+                            .child(selection_checkbox(is_sel, false, theme))
                             .child({
                                 let frame = AppIconFrame::new(item.app.core.name.clone())
                                     .app_id(item.key.clone())
-                                    .icon_bg(item.app.core.icon_bg.clone())
                                     .remote_url_hint(item.app.core.icon.clone())
                                     .size(AppIconFrameSize::Sm);
                                 match icon_store.clone() {
@@ -750,34 +750,4 @@ impl Render for CollectionShareModal {
             .body(body)
             .footer(footer)
     }
-}
-
-fn render_compact_checkbox(checked: bool, theme: &YeziTheme) -> AnyElement {
-    let palette = &theme.palette;
-    h_flex()
-        .w(px(15.0))
-        .h(px(15.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(theme.radii.xs)
-        .border_1()
-        .border_color(if checked {
-            palette.brand_primary
-        } else {
-            palette.border_default
-        })
-        .bg(if checked {
-            palette.brand_primary
-        } else {
-            palette.bg_input
-        })
-        .when(checked, |b| {
-            b.child(
-                Icon::new(YeziIcon::Check)
-                    .size(px(10.0))
-                    .text_color(palette.btn_primary_text),
-            )
-        })
-        .into_any_element()
 }

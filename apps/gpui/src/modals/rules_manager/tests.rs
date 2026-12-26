@@ -17,6 +17,35 @@ fn make_rule(app_id: &str, skip: Option<&str>, frozen: bool, hidden: bool) -> Up
 }
 
 #[test]
+fn pending_release_hides_late_dismissal_in_rules_and_counts() {
+    let mut library = crate::stores::LibraryStore::new();
+    library.push_watch_notification(yezi_core::models::WatchUpdatedPayload {
+        app_id: "acme/new".into(),
+        version: "v2".into(),
+    });
+    library.dismissed_watches = ["Acme/New", "acme/read"]
+        .into_iter()
+        .map(|id| WatchDismissedEntry {
+            app_id: id.into(),
+            version: "v1".into(),
+            dismissed_at: 1_700_000_100,
+        })
+        .collect();
+    let visible = library.active_dismissed_watches();
+    let rows = filter_rules_and_watches(
+        &[],
+        &visible,
+        RulesTab::Watch,
+        "",
+        &HashMap::new(),
+        &HashMap::new(),
+    );
+    assert_eq!((rows.counts.all, rows.counts.watch), (1, 1));
+    assert_eq!(rows.watches[0].0.app_id, "acme/read");
+    assert_eq!(library.dismissed_watches.len(), 2);
+}
+
+#[test]
 fn rules_five_tab_filtering_and_counts_close() {
     let rules = vec![
         make_rule("acme/alpha", Some("v1.2.0"), false, false),

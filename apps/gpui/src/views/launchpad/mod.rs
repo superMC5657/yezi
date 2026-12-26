@@ -17,7 +17,9 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{Disableable as _, Icon};
 use yezi_core::config::CardSize;
-use yezi_core::launchpad::{LaunchpadEntry, LaunchpadFeedResponse};
+use yezi_core::launchpad::LaunchpadEntry;
+#[cfg(test)]
+use yezi_core::launchpad::LaunchpadFeedResponse;
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
@@ -170,6 +172,7 @@ impl LaunchpadView {
     }
 
     /// 供测试注入广场响应并校验排序、高亮与 ADR-0029 隔离约束。
+    #[cfg(test)]
     pub fn set_test_feed(&mut self, feed: LaunchpadFeedResponse, cx: &mut Context<Self>) {
         self.initial_load_started = true;
         let gen = self.state.begin_load(false);
@@ -289,18 +292,22 @@ impl LaunchpadView {
         if self.state.feed.is_none() {
             return;
         }
-        let target = self
+        if self
             .app_store
             .read(cx)
             .navigation
             .launchpad_focus_id
-            .clone();
-        let Some(focus_id) = target.filter(|s| !s.trim().is_empty()) else {
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return;
+        }
+        let Some(focus_id) = self
+            .app_store
+            .update(cx, |s, _| s.navigation.consume_launchpad_focus())
+        else {
             return;
         };
-        self.app_store.update(cx, |s, _| {
-            s.navigation.launchpad_focus_id = None;
-        });
         if !self.state.contains_entry(&focus_id) {
             return;
         }

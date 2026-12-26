@@ -4,7 +4,7 @@
 //! - 登出、401 失效或切换账号时立即清空所有 `@me:` 私有内存缓存及关联卡片；
 //! - 列表选项持久化于 SQLite `ui_prefs`（`ui.starred.opts`）。
 
-use crate::stores::search_store::{SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS};
+use crate::stores::search_store::{SearchListCache, SearchPageWrite};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use yezi_core::db::UI_PREF_STARRED_OPTS;
@@ -199,13 +199,6 @@ pub struct StarredRestoredQuery {
     pub is_fresh: bool,
 }
 
-#[derive(Debug, Clone)]
-struct StarredPageEntry {
-    at_ms: u64,
-    ids: Vec<String>,
-    has_more: bool,
-}
-
 /// Star 同步会话状态与 L1 分页缓存（挂在全局 `AppStore` 上，确保视图未挂载时登出/401 也可即时清私）。
 #[derive(Debug, Clone, Default)]
 pub struct StarredSessionStore {
@@ -213,9 +206,7 @@ pub struct StarredSessionStore {
     memory_order: VecDeque<String>,
     last_query_key: Option<String>,
     network_synced_keys: HashSet<String>,
-    last_seen_login: Option<String>,
-    page_cache: HashMap<String, StarredPageEntry>,
-    cards: HashMap<String, AppSummary>,
+    page_cache: SearchListCache,
 }
 
 impl StarredSessionStore {
@@ -223,14 +214,12 @@ impl StarredSessionStore {
         Self::default()
     }
 
-    fn page_cache_key(query_key: &str, page: u32) -> String {
-        format!("{query_key}|{page}|{STARRED_PER_PAGE}")
-    }
-
+    #[cfg(test)]
     pub fn memory_count(&self) -> usize {
         self.memories.len()
     }
 
+    #[cfg(test)]
     pub fn private_memory_count(&self) -> usize {
         self.memories
             .keys()
@@ -238,11 +227,9 @@ impl StarredSessionStore {
             .count()
     }
 
+    #[cfg(test)]
     pub fn private_page_count(&self) -> usize {
-        self.page_cache
-            .keys()
-            .filter(|k| is_private_starred_key(k))
-            .count()
+        self.page_cache.private_page_count()
     }
 
     pub fn last_query_memory(&self) -> Option<&StarredQueryMemory> {
@@ -301,22 +288,17 @@ impl StarredSessionStore {
         has_more: bool,
         now_ms: u64,
     ) {
-        let mut ids = Vec::with_capacity(rows.len());
-        for row in rows {
-            let key = canonical_lookup_id(&row.core.id);
-            if !key.is_empty() {
-                ids.push(key.clone());
-                self.cards.insert(key, row.clone());
-            }
-        }
-        let cache_key = Self::page_cache_key(query_key, page);
-        self.page_cache.insert(
-            cache_key,
-            StarredPageEntry {
-                at_ms: now_ms,
-                ids,
+        self.page_cache.index_page(
+            &SearchPageWrite {
+                query: query_key,
+                page,
+                per_page: STARRED_PER_PAGE,
+                rows,
                 has_more,
+                has_private: is_private_starred_key(query_key),
+                now_ms,
             },
+            |_, _| {},
         );
     }
 
@@ -326,25 +308,10 @@ impl StarredSessionStore {
         page: u32,
         now_ms: u64,
     ) -> Option<(Vec<AppSummary>, bool, bool)> {
-        let cache_key = Self::page_cache_key(query_key, page);
-        let entry = self.page_cache.get(&cache_key)?.clone();
-        let elapsed = now_ms.checked_sub(entry.at_ms)?;
-        if elapsed >= SEARCH_LIST_TTL_MS {
-            self.page_cache.remove(&cache_key);
-            self.gc_cards();
-            return None;
-        }
-        let rows: Vec<AppSummary> = entry
-            .ids
-            .iter()
-            .filter_map(|id| self.cards.get(id).cloned())
-            .collect();
-        if rows.len() != entry.ids.len() {
-            self.page_cache.remove(&cache_key);
-            self.gc_cards();
-            return None;
-        }
-        Some((rows, entry.has_more, elapsed < SEARCH_LIST_FRESH_MS))
+        let hit = self
+            .page_cache
+            .read(query_key, page, STARRED_PER_PAGE, now_ms)?;
+        Some((hit.rows, hit.has_more, hit.is_fresh))
     }
 
     pub fn restore_query(&mut self, query_key: &str, now_ms: u64) -> Option<StarredRestoredQuery> {
@@ -383,66 +350,38 @@ impl StarredSessionStore {
     }
 
     pub(super) fn cached_card_mut(&mut self, key: &str) -> Option<&mut AppSummary> {
-        self.cards.get_mut(key)
+        self.page_cache.cached_card_mut(key)
     }
 
     pub fn patch_icon(&mut self, app_id: &str, path: &str) {
-        let key = canonical_lookup_id(app_id);
-        if let Some(card) = self.cards.get_mut(&key) {
-            card.core.icon = path.to_string();
-        }
+        self.page_cache.patch_icon(app_id, path);
     }
 
-    fn gc_cards(&mut self) {
-        if self.cards.is_empty() {
-            return;
-        }
-        let referenced: HashSet<&str> = self
-            .page_cache
-            .values()
-            .flat_map(|e| e.ids.iter().map(String::as_str))
-            .collect();
-        self.cards.retain(|k, _| referenced.contains(k.as_str()));
-    }
-
-    /// 立即清空所有 `@me:` 私有 Star 查询记忆与缓存页面/卡片。
-    pub fn forget_private_queries(&mut self) {
-        self.memories.retain(|k, _| !is_private_starred_key(k));
-        self.memory_order.retain(|k| !is_private_starred_key(k));
+    /// 一并移除转私前的公开查询，避免复用同一 ID 对应的私有卡片。
+    pub(super) fn forget_private_queries(&mut self, private_ids: &HashSet<String>) {
+        self.page_cache.clear_private_entries(private_ids);
         self.network_synced_keys
             .retain(|k| !is_private_starred_key(k));
+        self.memories.retain(|key, memory| {
+            let has_private = is_private_starred_key(key)
+                || memory
+                    .page_ids
+                    .iter()
+                    .flat_map(|p| &p.ids)
+                    .any(|id| private_ids.contains(&canonical_lookup_id(id)));
+            if has_private {
+                self.network_synced_keys.remove(key);
+            }
+            !has_private
+        });
+        self.memory_order
+            .retain(|key| self.memories.contains_key(key));
         if self
             .last_query_key
-            .as_deref()
-            .is_some_and(is_private_starred_key)
+            .as_ref()
+            .is_some_and(|key| !self.memories.contains_key(key))
         {
             self.last_query_key = None;
         }
-        self.page_cache.retain(|k, _| !is_private_starred_key(k));
-        self.gc_cards();
-    }
-
-    /// 记录当前登录用户名；若发生登出或账号切换则立即清除私有 `@me:` 缓存。
-    pub fn note_login(&mut self, login: Option<&str>) {
-        let normalized = login
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase);
-        if let Some(prev) = &self.last_seen_login {
-            if normalized.as_ref() != Some(prev) {
-                self.forget_private_queries();
-            }
-        }
-        self.last_seen_login = normalized;
-    }
-
-    pub fn reset_all(&mut self) {
-        self.memories.clear();
-        self.memory_order.clear();
-        self.last_query_key = None;
-        self.network_synced_keys.clear();
-        self.last_seen_login = None;
-        self.page_cache.clear();
-        self.cards.clear();
     }
 }

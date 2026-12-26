@@ -37,17 +37,13 @@ pub use navigation::{
     InstallConfirmRequest, NavigationStore, OpenModal, ViewFocus, ViewTarget, ViewType, VIEW_TYPES,
 };
 pub use platform_filter::{
-    format_platform_labels, is_platform_loading, is_summary_platform_loading, match_platform_set,
+    is_platform_loading, is_summary_platform_loading, match_platform_set,
     match_platform_set_with_loading, normalize_loading_key, parse_selected_platforms_json,
     platform_load_state, select_list_lite_targets, serialize_selected_platforms_json,
     toggle_platform_set, PlatformCounts, PlatformFilterStore, PlatformId, PlatformLiteTarget,
-    PlatformLoadState, LITE_TARGET_CAP, LOADING_SETTLE_MS, PLATFORM_IDS,
-    UI_PREF_PLATFORM_FILTER_KEY,
+    PlatformLoadState, LITE_TARGET_CAP, PLATFORM_IDS, UI_PREF_PLATFORM_FILTER_KEY,
 };
-pub use repo_enrich_cache::{
-    fill_missing_from_prev, strip_catalog_annotations, RepoEnrichCache,
-    REPO_ENRICH_CACHE_MAX_ENTRIES, REPO_ENRICH_CACHE_TTL_MS,
-};
+pub use repo_enrich_cache::RepoEnrichCache;
 pub use search_store::{
     build_search_list_db_key, classify_online_error, normalize_search_query, OnlineSearchErrorKind,
     SearchListCache, SearchListHit, SearchListIndexEnvelope, SearchPageWrite, SearchStore,

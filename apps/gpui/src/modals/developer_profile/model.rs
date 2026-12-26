@@ -86,35 +86,12 @@ pub fn partition_developer_repos(repos: &[DeveloperRepoItem]) -> PartitionedRepo
     PartitionedRepos { cataloged, others }
 }
 
-/// 极简 ISO-8601 UTC 时间戳解析为 epoch 天数/秒数（不引入额外依赖）。
-pub fn parse_iso_epoch_secs(iso: Option<&str>) -> i64 {
-    let Some(raw) = iso.map(str::trim).filter(|s| s.len() >= 10) else {
-        return 0;
-    };
-    let Ok(year) = raw[0..4].parse::<i64>() else {
-        return 0;
-    };
-    let Ok(month) = raw[5..7].parse::<i64>() else {
-        return 0;
-    };
-    let Ok(day) = raw[8..10].parse::<i64>() else {
-        return 0;
-    };
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return 0;
-    }
-    let (h, m, s) = if raw.len() >= 19 {
-        (
-            raw[11..13].parse::<i64>().unwrap_or(0),
-            raw[14..16].parse::<i64>().unwrap_or(0),
-            raw[17..19].parse::<i64>().unwrap_or(0),
-        )
-    } else {
-        (0, 0, 0)
-    };
-    let days = crate::utils::time::days_from_civil(year, month, day);
-    days * 86_400 + h * 3600 + m * 60 + s
+fn parse_iso_epoch_secs(iso: Option<&str>) -> i64 {
+    iso.and_then(yezi_core::date_utils::parse_iso_timestamp_ms)
+        .unwrap_or_default()
+        .div_euclid(1000)
 }
+
 /// 按关键词、语言、Fork 开关与排序方式筛选其他公开仓库。
 pub fn filter_and_sort_other_repos(
     others: &[DeveloperRepoItem],
@@ -325,6 +302,15 @@ pub fn is_repos_list_truncated(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_time_honors_timezone_and_rejects_malformed_dates() {
+        assert_eq!(parse_iso_epoch_secs(Some("1970-01-01T02:00:01+02:00")), 1);
+        assert_eq!(parse_iso_epoch_secs(Some("1970-01-02")), 86_400);
+        assert_eq!(parse_iso_epoch_secs(Some("2026-02-30T00:00:00Z")), 0);
+        assert_eq!(parse_iso_epoch_secs(Some("日期格式无效")), 0);
+        assert_eq!(parse_iso_epoch_secs(None), 0);
+    }
 
     fn make_repo(name: &str) -> DeveloperRepoItem {
         DeveloperRepoItem {

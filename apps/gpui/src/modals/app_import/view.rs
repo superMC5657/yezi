@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::components::app_card::CardFocus as _;
+use crate::components::controls::selection_checkbox;
 use crate::components::status_icon;
 use crate::components::RevealOnFocus as _;
 
@@ -203,7 +204,7 @@ impl Render for AppImportModal {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_select_all(cx);
                             }))
-                            .child(render_checkbox(all_selected, theme))
+                            .child(selection_checkbox(all_selected, false, theme))
                             .child(
                                 div()
                                     .text_size(theme.typography.base)
@@ -477,11 +478,10 @@ impl Render for AppImportModal {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_select(&toggle_id, cx);
                         }))
-                        .child(render_checkbox(is_selected, theme))
+                        .child(selection_checkbox(is_selected, false, theme))
                         .child({
                             let frame = AppIconFrame::new(item.name.clone())
                                 .app_id(item.catalog_id.clone())
-                                .icon_bg(item.icon_bg.clone())
                                 .remote_url_hint(item.icon.clone())
                                 .size(AppIconFrameSize::Md);
                             match icon_store.clone() {
@@ -773,34 +773,4 @@ impl Render for AppImportModal {
             .body(body)
             .footer(footer)
     }
-}
-
-pub(super) fn render_checkbox(checked: bool, theme: &YeziTheme) -> AnyElement {
-    let palette = &theme.palette;
-    h_flex()
-        .w(px(15.0))
-        .h(px(15.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(theme.radii.xs)
-        .border_1()
-        .border_color(if checked {
-            palette.brand_primary
-        } else {
-            palette.border_default
-        })
-        .bg(if checked {
-            palette.brand_primary
-        } else {
-            palette.bg_input
-        })
-        .when(checked, |b| {
-            b.child(
-                Icon::new(YeziIcon::Check)
-                    .size(px(10.0))
-                    .text_color(palette.btn_primary_text),
-            )
-        })
-        .into_any_element()
 }

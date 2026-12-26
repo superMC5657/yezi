@@ -401,14 +401,7 @@ impl RenderOnce for InstallActionButton {
 
 /// 判断描述字符串是否为空或占位文案。
 pub fn is_placeholder_description(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    matches!(trimmed, "..." | "-" | "暂无简介" | "暂无描述")
-        || lower.contains("no description available")
-        || lower == "no description"
+    matches!(raw.trim(), "..." | "-") || yezi_core::github::models::is_placeholder_description(raw)
 }
 
 /// 卡片展示简介：当前语言描述 -> `description_en` -> `description`，跳过占位文案，全无效时回退 `fallback`。

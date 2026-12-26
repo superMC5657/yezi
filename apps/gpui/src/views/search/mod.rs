@@ -544,7 +544,7 @@ mod tests {
             })),
         };
         let store = cx.update(AppStore::init);
-        let (seq, sid) = store.update(cx, |s, cx| {
+        let (seq, _) = store.update(cx, |s, cx| {
             s.handle_resync_snapshot(&snapshot("alice"), cx);
             s.set_search_query("demo", cx);
             let request = s.search.begin_online_search("demo", 1);
@@ -558,7 +558,7 @@ mod tests {
         store.update(cx, |s, cx| s.handle_resync_snapshot(&snapshot("bob"), cx));
         store.read_with(cx, |s, _| {
             assert!(s.catalog.online_apps.is_empty());
-            assert!(!s.search.should_accept_online_response(seq, Some(&sid)));
+            assert!(!s.search.is_seq_current(seq));
             assert!(!s.search.is_searching_online);
             assert_eq!(s.catalog.search_query, "demo");
         });
@@ -674,7 +674,7 @@ mod tests {
                 old.core.is_cataloged = Some(false);
                 old.core.latest_version = "v1".into();
                 let now = crate::utils::time::now_epoch_ms();
-                s.enrich_cache.put_card(id, old.clone(), now, false);
+                s.enrich_cache.put_card(id, old.clone(), now);
                 s.starred_session.write_page(
                     "user:alice",
                     1,
@@ -713,6 +713,43 @@ mod tests {
                     assert_eq!(result[0].core.platforms, ["linux"]);
                 }
             }
+        });
+    }
+
+    #[gpui::test]
+    fn mixed_search_page_propagates_only_private_ids_to_the_shared_pool(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        store.update(cx, |s, cx| {
+            let page = yezi_core::services::OnlineSearchResult {
+                rows: vec![
+                    make_alt_app("org/public", "Public", vec![], vec!["windows"]),
+                    make_alt_app("org/secret", "Secret", vec![], vec!["linux"]),
+                ],
+                sid: "mixed".into(),
+                has_more: false,
+                is_stale: false,
+                private_ids: vec!["Org/Secret".into()],
+                confirmed_other_ids: vec![],
+            };
+            let rows = super::search_controller::show_first_online_page(s, page, cx);
+            s.search.list_cache.write(
+                &crate::stores::SearchPageWrite {
+                    query: "mixed",
+                    page: 1,
+                    per_page: 20,
+                    rows: &rows,
+                    has_more: false,
+                    has_private: true,
+                    now_ms: 500,
+                },
+                &mut s.enrich_cache,
+            );
+            assert!(!s.enrich_cache.is_private_repo("org/public"));
+            assert!(s.enrich_cache.is_private_repo("org/secret"));
+            s.handle_core_event(&yezi_core::events::CoreEvent::OAuthExpired, cx);
+            assert!(s.search.list_cache.read("mixed", 1, 20, 501).is_none());
+            assert!(s.enrich_cache.peek_card("org/secret").is_none());
+            assert!(s.enrich_cache.peek_card("org/public").is_some());
         });
     }
 
@@ -986,6 +1023,7 @@ mod tests {
         page: u32,
         ids: &[&str],
         has_more: bool,
+        has_private: bool,
     ) {
         let (key, norm) = crate::stores::build_search_list_db_key(
             query,
@@ -998,7 +1036,7 @@ mod tests {
             has_more,
         };
         core.catalog()
-            .save_search_list_cache(&key, &norm, &env.to_json().unwrap(), false)
+            .save_search_list_cache(&key, &norm, &env.to_json().unwrap(), has_private)
             .unwrap();
     }
 
@@ -1021,8 +1059,9 @@ mod tests {
         crate::test_support::use_offline_catalog_fixture(&core);
 
         let page1 = ["acme/zeta", "acme/alpha", "acme/mid"];
-        seed_l2_page(&core, "paint", 1, &page1, true);
-        seed_l2_page(&core, "paint", 2, &["acme/next"], false);
+        seed_l2_page(&core, "paint", 1, &page1, true, false);
+        // 旧 L2 索引可能只带页级标记，目录命中时无逐仓卡片元数据。
+        seed_l2_page(&core, "paint", 2, &["acme/next"], false, true);
 
         let store = cx.update(|cx| {
             gpui_component::init(cx);
@@ -1079,6 +1118,8 @@ mod tests {
             assert!(!s.search.is_loading_online_more);
             assert!(!s.search.online_has_more);
             assert_eq!(s.search.online_page, 2);
+            assert!(s.enrich_cache.is_private_repo("acme/next"));
+            assert!(!s.enrich_cache.is_private_repo("acme/zeta"));
         });
 
         // 续页离线回退可展示，但不应重置 L1 时间或写入 L2。

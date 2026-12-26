@@ -26,8 +26,6 @@ pub fn pick_platform_filter_pref(
     }
 }
 
-/// 平台加载落定超时（毫秒）：超时后仍未获平台信息则降级为已确认 Other，避免无限 shimmer。
-pub const LOADING_SETTLE_MS: u64 = 15_000;
 /// 单次 `lazy_backfill_platforms` 目标上限。
 pub const LITE_TARGET_CAP: usize = 20;
 
@@ -102,26 +100,14 @@ impl PlatformId {
 }
 
 /// 按界面语言格式化平台展示名列表（未知平台原样保留）。
-pub fn format_platform_labels_localized(platforms: &[String], locale: Locale) -> String {
+#[cfg(test)]
+fn format_platform_labels_localized(platforms: &[String], locale: Locale) -> String {
     platforms
         .iter()
         .map(|raw| {
             PlatformId::parse(raw)
                 .map(|pid| pid.label(locale))
                 .unwrap_or_else(|| raw.clone())
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// 格式化平台品牌名列表（`Other` 为英文；界面展示应使用 [`format_platform_labels_localized`]）。
-pub fn format_platform_labels(platforms: &[String]) -> String {
-    platforms
-        .iter()
-        .map(|raw| {
-            PlatformId::parse(raw)
-                .map(PlatformId::default_label)
-                .unwrap_or(raw.as_str())
         })
         .collect::<Vec<_>>()
         .join(", ")

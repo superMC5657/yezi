@@ -27,7 +27,6 @@ const CONFIRMED_OTHER_TTL_MS = REPO_ENRICH_CACHE_TTL_MS;
 const CONFIRMED_OTHER_MAX_ENTRIES = 600;
 
 const RICH_CATEGORY_PLACEHOLDERS = new Set(['', 'external', 'dev', 'system']);
-const RICH_VERSION_PLACEHOLDERS = new Set(['latest', '...']);
 /** 简介占位文案名单（与后端 `crates/yezi-model/src/catalog_models.rs` 对齐）。 */
 const RICH_DESCRIPTION_PLACEHOLDERS: readonly string[] = [
   'GitHub 社区开源项目',
@@ -35,8 +34,6 @@ const RICH_DESCRIPTION_PLACEHOLDERS: readonly string[] = [
   '跨平台开源项目',
   '暂无简介',
   '暂无描述',
-  'No description available',
-  'No description',
 ];
 
 export function isPlaceholderDescription(v: unknown): boolean {
@@ -44,7 +41,8 @@ export function isPlaceholderDescription(v: unknown): boolean {
   const t = v.trim();
   if (t === '') return false;
   if (RICH_DESCRIPTION_PLACEHOLDERS.some((p) => t.includes(p))) return true;
-  return t.toLowerCase().includes('no description available');
+  const lower = t.toLowerCase();
+  return t === '...' || t === '-' || lower === 'no description' || lower.includes('no description available');
 }
 
 /** 具平台判定：platforms 非空数组即具平台；空/缺失一律 loading。 */
@@ -75,13 +73,20 @@ function isPlaceholderText(v: unknown): boolean {
 function isPlaceholderVersion(v: unknown): boolean {
   if (typeof v !== 'string') return true;
   const t = v.trim();
-  return t === '' || t === 'latest' || t === '...';
+  return t === '' || t.toLowerCase() === 'latest' || t === '...';
 }
 
 function isPlaceholderLicense(v: unknown): boolean {
   if (isBlank(v)) return true;
   const t = (v as string).trim();
-  return t === '...' || t === 'OpenSource' || /^(unknown|noassertion)$/i.test(t);
+  return t === '...' || /^(opensource|unknown|noassertion|other)$/i.test(t);
+}
+
+function hasPlaceholderCardLicense(row: AppSummary): boolean {
+  if (richStr(row.license) === 'OpenSource' && richStr(row.forge).toLowerCase() === 'github') {
+    return false;
+  }
+  return isPlaceholderLicense(row.license);
 }
 
 function isTransientIcon(v: unknown): boolean {
@@ -134,8 +139,9 @@ function putCard(key: string, timestamp: number, incoming: AppSummary): void {
   if (!k) return;
   if (readLoose(incoming, 'is_stale') === true) return;
   const cur = cardPool.get(k);
-  const merged = fillMissingFromPrev(cur?.data, { ...stripCatalogAnnotations(incoming) });
-  const resolved = stripCatalogAnnotations(resolveIconWithBuffer(cur?.data, merged));
+  const previous = cur && timestamp - cur.timestamp < REPO_ENRICH_CACHE_TTL_MS ? cur.data : undefined;
+  const merged = fillMissingFromPrev(previous, { ...stripCatalogAnnotations(incoming) });
+  const resolved = stripCatalogAnnotations(resolveIconWithBuffer(previous, merged));
   const data = isTransientIcon(resolved.icon) ? { ...resolved, icon: '' } : resolved;
   const ts = cur ? Math.max(cur.timestamp, timestamp) : timestamp;
   if (cur) cardPool.delete(k);
@@ -417,19 +423,10 @@ export function fillMissingFromPrev(prev: AppSummary | undefined, merged: AppSum
     const bv = richStr(readLoose(merged, f));
     if (bv === '' || isPlaceholderDescription(bv)) writeLoose(merged, f, readLoose(prev, f));
   }
-  if (richStr(merged.license) === '') {
-    merged.license = prev.license;
-  } else if (
-    richStr(merged.license) === 'OpenSource' &&
-    richStr(merged.forge).toLowerCase() !== 'github' &&
-    richStr(prev.license) !== ''
-  ) {
+  if (hasPlaceholderCardLicense(merged) && !hasPlaceholderCardLicense(prev)) {
     merged.license = prev.license;
   }
-  if (
-    richStr(merged.latest_version) === '' ||
-    RICH_VERSION_PLACEHOLDERS.has(merged.latest_version as string)
-  ) {
+  if (isPlaceholderVersion(merged.latest_version) && !isPlaceholderVersion(prev.latest_version)) {
     merged.latest_version = prev.latest_version;
   }
   const mc = richStr(merged.category);
@@ -466,18 +463,11 @@ export function diffRichSummary(prev: AppSummary, next: AppSummary): string[] {
   for (const f of ['stars', 'forks'] as const) {
     if (Number(readLoose(prev, f)) !== Number(readLoose(next, f))) dirty.push(f);
   }
-  {
-    const a = richStr(prev.license);
-    const b = richStr(next.license);
-    if (b !== '' && a !== b) {
-      const forge = richStr(next.forge).toLowerCase();
-      if (!(b === 'OpenSource' && forge !== 'github')) dirty.push('license');
-    }
+  if (richStr(prev.license) !== richStr(next.license) && !hasPlaceholderCardLicense(next)) {
+    dirty.push('license');
   }
-  {
-    const a = readLoose(prev, 'latest_version');
-    const b = readLoose(next, 'latest_version');
-    if (a !== b && !RICH_VERSION_PLACEHOLDERS.has(b as string)) dirty.push('latest_version');
+  if (prev.latest_version !== next.latest_version && !isPlaceholderVersion(next.latest_version)) {
+    dirty.push('latest_version');
   }
   {
     const a = richStr(prev.category);

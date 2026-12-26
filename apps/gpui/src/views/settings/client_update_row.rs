@@ -73,13 +73,13 @@ pub fn progress_percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
 }
 
 /// 需常驻展示的状态提示（进行中/待处理/失败）；一次性结果（已是最新、已就绪等）走 `FeedbackState` 自动消失。
-pub fn persistent_stage_notice(
+fn persistent_stage_notice(
     stage: &ClientUpdateStage,
     locale: Locale,
 ) -> Option<(NoticeTone, String)> {
     match stage {
         ClientUpdateStage::Downloading { percent } => {
-            let pct = percent.map(|p| format!(" {p}%")).unwrap_or_default();
+            let pct = percent.map(|p| format!(" ({p}%)")).unwrap_or_default();
             Some((
                 NoticeTone::Info,
                 t_args(
@@ -452,10 +452,6 @@ impl Render for ClientUpdateRow {
         let cur_ver = env!("CARGO_PKG_VERSION");
 
         let status_node: Option<AnyElement> = match &self.stage {
-            ClientUpdateStage::Idle
-            | ClientUpdateStage::Checking
-            | ClientUpdateStage::UpToDate
-            | ClientUpdateStage::ReadyToRestart => None,
             ClientUpdateStage::Available if self.feedback.read(cx).feedback().is_some() => None,
             ClientUpdateStage::Available => {
                 let ver = self
@@ -488,63 +484,37 @@ impl Render for ClientUpdateRow {
                         .into_any_element(),
                 )
             }
-            ClientUpdateStage::Downloading { percent } => {
-                let pct = percent.map(|p| format!(" ({p}%)")).unwrap_or_default();
-                Some(
-                    InlineNotice::new(
-                        NoticeTone::Info,
-                        t_args(
-                            locale,
-                            "client_update.downloading_package",
-                            &[("percent", pct.as_str())],
-                        ),
-                    )
-                    .icon(YeziIcon::RotateCcw)
-                    .into_any_element(),
-                )
-            }
-            ClientUpdateStage::ManualInstallDeb { path } => {
-                let p = path.display().to_string();
-                Some(
-                    InlineNotice::new(
-                        NoticeTone::Warning,
-                        t_args(
-                            locale,
-                            "client_update.manual_install_deb",
-                            &[("path", p.as_str())],
-                        ),
-                    )
-                    .into_any_element(),
-                )
-            }
-            ClientUpdateStage::Failed { kind, message } => {
-                let msg = t_args(locale, kind.message_key(), &[("error", message.as_str())]);
-                let link = div()
-                    .id("client-update-releases-fallback")
-                    .text_focus(
-                        palette.focus_ring,
-                        t(locale, "client_update.open_releases_page"),
-                    )
-                    .rounded(theme.radii.xs)
-                    .text_size(theme.typography.sm)
-                    .text_color(palette.brand_primary)
-                    .underline()
-                    .cursor_pointer()
-                    .on_click(|_, _, cx| {
-                        if let Some(url) = YeziGlobal::try_global(cx)
-                            .map(|global| global.core.client_update().releases_url())
-                        {
-                            crate::utils::external::open_external_url(&url, cx);
-                        }
-                    })
-                    .child(t(locale, "client_update.open_releases_page").to_string())
-                    .reveal_on_focus();
-                Some(
-                    InlineNotice::new(NoticeTone::Error, msg)
-                        .action(link)
-                        .into_any_element(),
-                )
-            }
+            stage => persistent_stage_notice(stage, locale).map(|(tone, message)| {
+                let notice = InlineNotice::new(tone, message);
+                match stage {
+                    ClientUpdateStage::Downloading { .. } => notice.icon(YeziIcon::RotateCcw),
+                    ClientUpdateStage::Failed { .. } => {
+                        let link = div()
+                            .id("client-update-releases-fallback")
+                            .text_focus(
+                                palette.focus_ring,
+                                t(locale, "client_update.open_releases_page"),
+                            )
+                            .rounded(theme.radii.xs)
+                            .text_size(theme.typography.sm)
+                            .text_color(palette.brand_primary)
+                            .underline()
+                            .cursor_pointer()
+                            .on_click(|_, _, cx| {
+                                if let Some(url) = YeziGlobal::try_global(cx)
+                                    .map(|global| global.core.client_update().releases_url())
+                                {
+                                    crate::utils::external::open_external_url(&url, cx);
+                                }
+                            })
+                            .child(t(locale, "client_update.open_releases_page").to_string())
+                            .reveal_on_focus();
+                        notice.action(link)
+                    }
+                    _ => notice,
+                }
+                .into_any_element()
+            }),
         };
 
         let status_node = status_node.or_else(|| {
@@ -683,7 +653,7 @@ mod tests {
             &ClientUpdateStage::Downloading { percent: Some(42) },
             Locale::ZhCn
         )
-        .is_some_and(|(_, msg)| msg.contains("42%")));
+        .is_some_and(|(_, msg)| msg.contains(" (42%)")));
     }
 
     #[gpui::test]

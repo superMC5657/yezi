@@ -1,5 +1,5 @@
 import { usePaginatedFeed } from './shared/usePaginatedFeed';
-import { VirtualFeed } from './shared/VirtualFeed';
+import { CatalogFeedRows, catalogFeedFields } from './shared/CatalogFeedRows';
 import { useCatalogFeedFilter } from './shared/useCatalogFeedFilter';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +7,6 @@ import type { TFunction } from 'i18next';
 import '../i18n';
 import { Calendar } from 'lucide-react';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
-import { AppCard } from '../components/AppCard';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { PageHeader } from '../components/PageHeader';
 import {
@@ -15,11 +14,9 @@ import {
   FilterEmptyState,
   ViewAppActions,
   ViewShell,
-  noopAction,
   resolvePlatformReset,
 } from './ViewShell';
-import { libraryFields, useAppContextProps } from '../app/AppContext';
-import { isPlatformLoading } from '../lib/platformFilter';
+import { useAppContextProps } from '../app/AppContext';
 import {
   LATEST_APPS_PER_PAGE,
   LatestAppsWindow,
@@ -28,13 +25,8 @@ import {
 import type { AppSummary } from '../types';
 import type { PlatformId } from '../lib/platformFilter';
 import { daysSince } from '../lib/daysSince';
-import {
-  isInstalled as selectIsInstalled,
-  selectManagedState,
-  selectPlatformCounts,
-} from '../app/selectors';
+import { selectPlatformCounts } from '../app/selectors';
 import { queueAssembledRowIcons } from '../services/iconStore';
-import { normalizeId } from '../services/normalizeId';
 
 type LatestTimeWindow = '7d' | '30d' | '90d' | 'released';
 
@@ -64,29 +56,18 @@ function releasedText(releasedAt: string | undefined, t: TFunction): string | un
   return days === 0 ? t('latest.released_today') : t('latest.released_days_ago', { count: days });
 }
 
-const appRowKey = (app: AppSummary) => app.id;
-const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'platformResolvedOtherIds', 'visibleAppsById', 'selectedPlatforms');
-
 export const LatestView: React.FC<LatestViewProps> = (props) => {
+  const view = useAppContextProps(props, catalogFeedFields);
   const {
     apps,
     visibleAppsById,
     selectedPlatforms,
     platformResolvedOtherIds = EMPTY_IDS,
-    installedIds = EMPTY_IDS,
-    installingIds,
-    favoriteIds = EMPTY_IDS,
-    managedIds = null,
-    watchedIds,
-    onOpenDetail = noopAction,
-    onQuickInstall = noopAction,
-    onToggleFavorite = noopAction,
-    onToggleWatch,
     onResetPlatformFilter,
     onNavigateCategories,
     allApps,
     onDisplayPlatformCounts,
-  } = useAppContextProps(props, viewFields);
+  } = view;
   const { t } = useTranslation();
   const [activeWindow, setActiveWindow] = useState<LatestTimeWindow>('30d');
 
@@ -239,31 +220,11 @@ export const LatestView: React.FC<LatestViewProps> = (props) => {
       ) : (
         <div className="app-grid">
           {visibleApps.length > 0 && (
-            <VirtualFeed
+            <CatalogFeedRows
               className="latest-feed-rows"
               items={visibleApps}
-              rowKey={appRowKey}
-              renderRow={(app, index) => {
-                const appKey = normalizeId(app.id);
-                return (
-                  <AppCard
-                    key={app.id}
-                    app={app}
-                    eager={index < 6}
-                    platformLoading={isPlatformLoading(app, platformResolvedOtherIds)}
-                    isInstalled={selectIsInstalled(app.id, installedIds)}
-                    isManaged={selectManagedState(app.id, managedIds)}
-                    isInstalling={installingIds?.has(appKey)}
-                    isFavorite={favoriteIds.has(appKey)}
-                    isWatched={watchedIds?.has(appKey)}
-                    releasedText={isReleased ? releasedText(app.released_at, t) : undefined}
-                    onOpenDetail={onOpenDetail}
-                    onQuickInstall={onQuickInstall}
-                    onToggleFavorite={onToggleFavorite}
-                    onToggleWatch={onToggleWatch}
-                  />
-                );
-              }}
+              view={view}
+              releasedText={isReleased ? app => releasedText(app.released_at, t) : undefined}
             />
           )}
 

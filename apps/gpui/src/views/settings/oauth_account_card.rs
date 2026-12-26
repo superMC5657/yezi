@@ -434,7 +434,6 @@ impl OAuthAccountCard {
                 } else {
                     this.app_store.update(cx, |s, cx| {
                         s.library.oauth_user = None;
-                        s.starred_session.note_login(None);
                         s.trigger_app_event(AppEvent::OAuthChanged, cx);
                     });
                 }

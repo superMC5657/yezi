@@ -1,3 +1,4 @@
+import { hasTauriBridge } from '../../services/tauriRuntime';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../../i18n';
@@ -23,7 +24,7 @@ import { SimilarAppsSection } from './SimilarAppsSection';
 import { ModalShell } from '../ModalShell';
 import { installDetailSelection } from './detailSelection';
 
-const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+const isTauri = hasTauriBridge();
 
 interface AppDetailModalProps {
   app: AppDetailViewModel;

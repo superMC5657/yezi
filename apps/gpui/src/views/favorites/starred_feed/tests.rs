@@ -54,7 +54,6 @@ fn private_me_starred_cache_clears_immediately_on_logout_and_oauth_expired(
                 is_expired: false,
             });
             let key = crate::stores::self_query_key("Alice");
-            s.starred_session.note_login(Some("Alice"));
             s.starred_session.remember_query(StarredQueryMemory {
                 target: StarredTarget {
                     username: None,
@@ -111,9 +110,38 @@ fn private_me_starred_cache_clears_immediately_on_logout_and_oauth_expired(
     });
 
     // 2. Switching account also clears old `@me:` private cache
-    store.update(cx, |s, _| {
+    store.update(cx, |s, cx| {
+        let snapshot = |generation, login: &str| yezi_core::runtime::RuntimeSnapshot {
+            downloads: vec![],
+            generation,
+            cached_updates: None,
+            quota_revision: 0,
+            host_quotas: None,
+            oauth_user: Some(Some(OAuthUser {
+                login: login.into(),
+                avatar_url: String::new(),
+                has_list_scope: true,
+                has_org_scope: true,
+                is_expired: false,
+            })),
+        };
+        s.handle_resync_snapshot(&snapshot(2, "Bob"), cx);
         let key_bob = crate::stores::self_query_key("Bob");
-        s.starred_session.note_login(Some("Bob"));
+        s.starred_session.write_page(
+            "user:bob",
+            1,
+            &[star_app("bob/secret", vec![])],
+            false,
+            1_000,
+        );
+        s.starred_session.write_page(
+            "user:other",
+            1,
+            &[star_app("org/public", vec![])],
+            false,
+            1_000,
+        );
+        s.enrich_cache.record_private_repos(&["Bob/Secret".into()]);
         s.starred_session.write_page(
             &key_bob,
             1,
@@ -123,8 +151,13 @@ fn private_me_starred_cache_clears_immediately_on_logout_and_oauth_expired(
         );
         assert_eq!(s.starred_session.private_page_count(), 1);
 
-        s.starred_session.note_login(Some("Carol"));
+        s.handle_resync_snapshot(&snapshot(3, "Carol"), cx);
         assert_eq!(s.starred_session.private_page_count(), 0);
+        assert!(s.starred_session.read_page("user:bob", 1, 2_001).is_none());
+        assert!(s
+            .starred_session
+            .read_page("user:other", 1, 2_001)
+            .is_some());
     });
 }
 

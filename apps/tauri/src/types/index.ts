@@ -745,31 +745,6 @@ export interface StarAppResult {
   warning?: string | null;
 }
 
-// 用户数据手动导出 / 导入（纯文件同步；备份覆盖除 github_token 之外的全部设置项）。
-export interface UserDataBackupSettings {
-  theme?: string;
-  language?: string;
-  ui_scale?: string;
-  font_size?: string;
-  portable_dir?: string;
-  shared_dir?: string;
-  download_dir?: string;
-  custom_scan_dirs?: string;
-  active_mirror?: string;
-  launch_on_startup?: boolean;
-  update_frequency?: string;
-  detail_cache_ttl_minutes?: number;
-  catalog_source_urls?: string;
-  watch_notify_frequency?: string;
-}
-
-export interface UserDataBackup {
-  version: 1;
-  favorites: string[];
-  watched: string[];
-  settings: UserDataBackupSettings;
-}
-
 export interface ImportUserDataCounts {
   favorites_added: number;
   watched_added: number;

@@ -1,5 +1,5 @@
 import { usePaginatedFeed } from './shared/usePaginatedFeed';
-import { VirtualFeed } from './shared/VirtualFeed';
+import { CatalogFeedRows, catalogFeedFields } from './shared/CatalogFeedRows';
 import '../styles/components-categories.css';
 import { useCatalogFeedFilter } from './shared/useCatalogFeedFilter';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -21,28 +21,20 @@ import {
   Gamepad2,
   ArrowLeft,
 } from 'lucide-react';
-import { AppCard } from '../components/AppCard';
 import { AppIconFrame } from '../components/AppIconFrame';
 import { CountBadge } from '../components/CountBadge';
 import {
   FilterEmptyState,
   EMPTY_IDS,
   ViewAppActions,
-  noopAction,
   resolvePlatformReset,
   ViewShell,
 } from './ViewShell';
-import { libraryFields, useAppContextProps } from '../app/AppContext';
-import { isPlatformLoading } from '../lib/platformFilter';
+import { useAppContextProps } from '../app/AppContext';
 import { CATEGORY_APPS_PER_PAGE, getCategoryApps } from '../services/api/catalog';
 import type { AppSummary } from '../types';
 import type { PlatformId } from '../lib/platformFilter';
-import {
-  isInstalled as selectIsInstalled,
-  selectManagedState,
-  selectPlatformCounts,
-} from '../app/selectors';
-import { normalizeId } from '../services/normalizeId';
+import { selectPlatformCounts } from '../app/selectors';
 
 interface CategoriesViewProps extends ViewAppActions {
   /** 进入视图时直接打开的分类（精选页「进入分类」），缺席时停在分类大厅。 */
@@ -78,29 +70,18 @@ const CATEGORY_DEFINITIONS = [
 
 const EMPTY_APPS: readonly AppSummary[] = [];
 const feedRowKey = (app: AppSummary) => app.id.toLowerCase();
-const appRowKey = (app: AppSummary) => app.id;
-const viewFields = libraryFields('installedIds', 'installingIds', 'managedIds', 'favoriteIds', 'watchedIds', 'platformResolvedOtherIds', 'visibleAppsById', 'selectedPlatforms');
-
 export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
+  const view = useAppContextProps(props, catalogFeedFields);
   const {
     apps,
     visibleAppsById,
     selectedPlatforms,
     platformResolvedOtherIds = EMPTY_IDS,
-    installedIds = EMPTY_IDS,
-    installingIds,
-    favoriteIds = EMPTY_IDS,
-    managedIds = null,
-    watchedIds,
-    onOpenDetail = noopAction,
-    onQuickInstall = noopAction,
-    onToggleFavorite = noopAction,
-    onToggleWatch,
     onResetPlatformFilter,
     initialCategory = null,
     allApps,
     onDisplayPlatformCounts,
-  } = useAppContextProps(props, viewFields);
+  } = view;
   const { t } = useTranslation();
   const [selectedCategory, setSelectedCategory] = useState<string | null>(initialCategory);
 
@@ -260,31 +241,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = (props) => {
       ) : (
         <div className="app-grid">
           {visibleApps.length > 0 && (
-            <VirtualFeed
-              className="category-feed-rows"
-              items={visibleApps}
-              rowKey={appRowKey}
-              renderRow={(app, index) => {
-                const appKey = normalizeId(app.id);
-                return (
-                  <AppCard
-                    key={app.id}
-                    app={app}
-                    eager={index < 6}
-                    platformLoading={isPlatformLoading(app, platformResolvedOtherIds)}
-                    isInstalled={selectIsInstalled(app.id, installedIds)}
-                    isManaged={selectManagedState(app.id, managedIds)}
-                    isInstalling={installingIds?.has(appKey)}
-                    isFavorite={favoriteIds.has(appKey)}
-                    isWatched={watchedIds?.has(appKey)}
-                    onOpenDetail={onOpenDetail}
-                    onQuickInstall={onQuickInstall}
-                    onToggleFavorite={onToggleFavorite}
-                    onToggleWatch={onToggleWatch}
-                  />
-                );
-              }}
-            />
+            <CatalogFeedRows className="category-feed-rows" items={visibleApps} view={view} />
           )}
           {catLoading && (
             <div style={{ width: '100%' }}>{t('categories.list_loading')}</div>

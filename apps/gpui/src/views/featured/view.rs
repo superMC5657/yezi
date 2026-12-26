@@ -37,7 +37,7 @@ impl Render for FeaturedView {
                     annotate_is_cataloged(
                         base,
                         store.catalog.catalog_id_set(),
-                        store.catalog.local_alias_status(),
+                        store.catalog.loaded_local_aliases(),
                     )
                 })
                 .collect();

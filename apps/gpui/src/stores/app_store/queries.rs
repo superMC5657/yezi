@@ -210,15 +210,6 @@ impl AppStore {
         self.catalog.annotate_online(&self.catalog.online_apps)
     }
 
-    pub fn platform_filtered_online_apps(&self) -> Vec<AppSummary> {
-        let annotated = self.annotated_online_apps();
-        select_platform_filtered_apps(
-            &annotated,
-            &self.platform_filter.selected_platforms,
-            &self.platform_filter.resolved_other_ids,
-        )
-    }
-
     pub fn platform_filtered_recent_apps(&self) -> Vec<AppSummary> {
         let summaries = self.catalog.recently_viewed_summaries();
         select_platform_filtered_apps(
@@ -356,16 +347,6 @@ impl AppStore {
             &self.catalog.uncataloged_extra_apps,
             &self.platform_filter.selected_platforms,
             &self.platform_filter.resolved_other_ids,
-        )
-    }
-
-    pub fn pending_group_counts(&self) -> PendingGroupCounts {
-        let Some(entries) = self.library.custom_app_entries.as_deref() else {
-            return PendingGroupCounts::default();
-        };
-        crate::stores::selectors::select_pending_group_counts(
-            entries,
-            &self.platform_filter.selected_platforms,
         )
     }
 

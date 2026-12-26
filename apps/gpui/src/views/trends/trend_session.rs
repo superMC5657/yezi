@@ -11,7 +11,7 @@ use yezi_core::trends::models::{
     TrendBoardId, TrendBoardResponse, TrendBoardStatus, TrendErrorKind, TrendRepoItem,
 };
 
-use crate::stores::platform_filter::{match_platform_set_with_loading, PlatformCounts, PlatformId};
+use crate::stores::platform_filter::{match_platform_set_with_loading, PlatformId};
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
 #[cfg(test)]
 use crate::stores::selectors::row_alias_keys;
@@ -312,12 +312,7 @@ impl TrendSessionState {
                 continue;
             }
             if repo_card_is_fresh(card.updated_at, (now_ms / 1000) as i64) {
-                cache.put_card(
-                    &lower,
-                    card.summary.clone(),
-                    card.updated_at as u64 * 1000,
-                    card.is_private,
-                );
+                cache.put_card(&lower, card.summary.clone(), card.updated_at as u64 * 1000);
             }
             // 平台确认独立于元数据的新鲜度，与 Tauri 的确认池口径一致。
             if card.confirmed_other && card.summary.core.platforms.is_empty() {
@@ -353,7 +348,7 @@ impl TrendSessionState {
                 if confirmed_other && app.core.platforms.is_empty() {
                     self.confirmed_other_ids.insert(lower.clone());
                 }
-                cache.put_card(&lower, app.clone(), updated_at as u64 * 1000, false);
+                cache.put_card(&lower, app.clone(), updated_at as u64 * 1000);
             }
             if assets_incomplete || !app.core.platforms.is_empty() {
                 self.confirmed_other_ids.remove(&lower);
@@ -480,39 +475,6 @@ pub fn trend_row_visible(
             ),
             None => is_loading || selected_platforms.contains(&PlatformId::Other),
         }
-}
-
-/// 按全局平台选择过滤展示列表，同时计算未过滤集合的各平台数量分布供侧栏展示。
-pub fn partition_trend_display(
-    display_items: Vec<DisplayTrendItem>,
-    selected_platforms: &BTreeSet<PlatformId>,
-    resolved_other_ids: &HashSet<String>,
-) -> (Vec<DisplayTrendItem>, PlatformCounts) {
-    let counts = crate::stores::selectors::count_platform_rows(
-        display_items
-            .iter()
-            .filter_map(|row| row.best_summary())
-            .map(|row| (row.core.id.as_str(), row.core.platforms.as_slice())),
-        resolved_other_ids,
-    );
-
-    if selected_platforms.is_empty() {
-        return (Vec::new(), counts);
-    }
-
-    let filtered = display_items
-        .into_iter()
-        .filter(|row| {
-            trend_row_visible(
-                row.best_summary(),
-                row.enrichment_loading,
-                selected_platforms,
-                resolved_other_ids,
-            )
-        })
-        .collect();
-
-    (filtered, counts)
 }
 
 /// 将核心错误文本归类到 [`TrendErrorKind`]。

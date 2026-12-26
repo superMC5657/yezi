@@ -242,11 +242,6 @@ pub fn rem_size_for(ui_scale: UiScale) -> Pixels {
     px(DEFAULT_REM_SIZE * ui_scale.factor())
 }
 
-/// 立即更新给定 `Window` 的 `rem_size`，驱动基于 `rems` 的控件同步无失真缩放。
-pub fn apply_window_rem_size(window: &mut Window, ui_scale: UiScale) {
-    window.set_rem_size(rem_size_for(ui_scale));
-}
-
 #[cfg(test)]
 mod font_tests {
     use super::*;

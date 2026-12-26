@@ -1,3 +1,4 @@
+import { hasTauriBridge } from '../../services/tauriRuntime';
 import React from 'react';
 import { RefreshCw } from 'lucide-react';
 
@@ -33,7 +34,7 @@ export const IconLevelBadge: React.FC<IconLevelBadgeProps> = ({
   onCycleIcon,
   isCycleReady,
 }) => {
-  const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  const isTauri = hasTauriBridge();
   // 仅未收录保留切换入口：收录（isCataloged）彻底不渲染；
   // 口径未就绪（loading/兜底态）亦不渲染，防闪出。
   if (!isTauri || isCataloged || !isCycleReady) {

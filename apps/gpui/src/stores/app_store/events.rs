@@ -106,8 +106,6 @@ impl AppStore {
                 self.oauth_load_seq = self.oauth_load_seq.wrapping_add(1);
                 // The identity snapshot is authoritative. Still evict private data if
                 // the same account logged in again, or its identity was unreadable.
-                self.starred_session.note_login(None);
-                self.starred_session.note_login(self.library.active_login());
                 self.repository_stars.reset();
                 self.clear_private_search_cache(cx);
                 cx.emit(AppEvent::OAuthChanged);
@@ -118,7 +116,6 @@ impl AppStore {
                 self.platform_filter.advance_backfill_seq();
                 changes.structural = true;
                 self.library.oauth_user = None;
-                self.starred_session.note_login(None);
                 self.repository_stars.reset();
                 self.clear_private_search_cache(cx);
                 let locale = Locale::current(cx);

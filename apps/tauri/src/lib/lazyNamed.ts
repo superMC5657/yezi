@@ -18,13 +18,3 @@ export function lazyNamed<M extends Record<K, React.ComponentType<any>>, K exten
   const component = React.lazy(() => preload().then((m) => ({ default: m[name] })));
   return Object.assign(component, { preload });
 }
-
-/** 浏览器空闲时执行（无 `requestIdleCallback` 时退化为短延时）；返回取消函数。 */
-export function whenIdle(task: () => void): () => void {
-  if (typeof window.requestIdleCallback === 'function') {
-    const handle = window.requestIdleCallback(task, { timeout: 3000 });
-    return () => window.cancelIdleCallback(handle);
-  }
-  const timer = window.setTimeout(task, 1500);
-  return () => window.clearTimeout(timer);
-}

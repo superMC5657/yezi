@@ -131,7 +131,11 @@ describe('LaunchpadSubmitModal', () => {
     // Fill maker_note and switch tier to spotlight-7d -> live LaunchpadCard shows Spotlight tag
     const noteInput = screen.getByLabelText(/一句话自荐语/);
     fireEvent.change(noteInput, { target: { value: '重写了 WebGPU 渲染管线。' } });
-    fireEvent.change(screen.getByLabelText(/上架档位/), { target: { value: 'spotlight-7d' } });
+    const tier = screen.getByLabelText<HTMLSelectElement>(/上架档位/);
+    expect(Array.from(tier.options, option => option.value)).toEqual([
+      'free', 'spotlight-7d', 'spotlight-14d', 'spotlight-30d',
+    ]);
+    fireEvent.change(tier, { target: { value: 'spotlight-7d' } });
 
     // Dropdowns share the app-wide select styles so native option lists follow the theme
     for (const select of [screen.getByLabelText(/功能分类/), screen.getByLabelText(/上架档位/)]) {

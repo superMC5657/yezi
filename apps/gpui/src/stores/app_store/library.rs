@@ -370,7 +370,6 @@ impl AppStore {
         let changed = previous
             .as_ref()
             .is_some_and(|prev| current.is_none_or(|login| !prev.eq_ignore_ascii_case(login)));
-        self.starred_session.note_login(current);
         if changed || (previous.is_none() && current.is_some()) {
             self.reload_session_notifications(cx);
             self.platform_filter.clear_failed_platforms();

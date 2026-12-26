@@ -2,7 +2,7 @@ import type { AppSummary } from '../../types';
 import { tauriApi } from '../api';
 import { utf8ByteLength } from '../../lib/utf8';
 import { normalizeId } from '../normalizeId';
-import { recordSharedRepoCards } from '../repoEnrichCache';
+import { isSharedPrivateRepo, recordSharedPrivateRepos, recordSharedRepoCards } from '../repoEnrichCache';
 import { createSerializedKeyWriter } from '../../lib/serializedKeyWriter';
 
 /**
@@ -77,7 +77,7 @@ function gcCardStore(): void {
   for (const [, entry] of allEntries()) {
     for (const id of entry.ids) referenced.add(id);
   }
-  for (const id of [...cardStore.keys()]) {
+  for (const id of cardStore.keys()) {
     if (!referenced.has(id)) cardStore.delete(id);
   }
 }
@@ -195,22 +195,25 @@ export function writeSearchListCache(
   const { norm, perPage } = sanitizeSearchListKey(key);
   if (!norm) return;
   if (!Array.isArray(rows) || rows.length === 0) return;
-  const ids: string[] = [];
-  const cards: AppSummary[] = [];
+  const unique = new Map<string, AppSummary>();
   for (const row of rows) {
     const id = normalizeId(row?.id);
-    if (!id || ids.includes(id)) continue;
-    ids.push(id);
-    cards.push(row);
+    if (id && !unique.has(id)) unique.set(id, row);
   }
-  if (ids.length === 0) return;
+  if (unique.size === 0) return;
+  const ids = [...unique.keys()];
   // 字节预检超限放弃写。
   if (utf8ByteLength(JSON.stringify(ids)) > SEARCH_LIST_DB_MAX_BYTES) return;
-  ids.forEach((id, i) => cardStore.set(id, cards[i]));
-  recordSharedRepoCards(cards, opts?.cachedAt);
+  // 旧磁盘索引可能只标记整页。没有任何逐仓信号时，退出清理须覆盖该页。
+  if (opts?.hasPrivate && opts.cachedAt !== undefined && !ids.some(isSharedPrivateRepo)) {
+    recordSharedPrivateRepos(ids);
+  }
+  for (const [id, card] of unique) cardStore.set(id, card);
+  recordSharedRepoCards([...unique.values()], opts?.cachedAt);
   const cacheKey = buildSearchListCacheKey(key);
   const bucket = bucketFor(namespaceOf(key.namespace), true)!;
-  if (bucket.has(cacheKey)) bucket.delete(cacheKey);
+  const previous = bucket.get(cacheKey);
+  if (previous) bucket.delete(cacheKey);
   bucket.set(cacheKey, {
     at: opts?.cachedAt ?? Date.now(),
     ids,
@@ -225,7 +228,7 @@ export function writeSearchListCache(
     bucket.delete(oldest);
     evicted = true;
   }
-  if (evicted) gcCardStore();
+  if (evicted || previous?.ids.some((id) => !unique.has(id))) gcCardStore();
 }
 
 /** sweep 过期。 */
@@ -264,12 +267,10 @@ export function clearSearchListCacheNamespace(namespace: string, queryPrefix?: s
   gcCardStore();
 }
 
-/** 登出：清除在线搜索命名空间中含私有仓库的条目。 */
+/** 仓库可在分页写入后转为私有。先移除所有指向私有卡片的索引，再清空私有标记。 */
 export function clearPrivateSearchListCacheEntries(): void {
-  const bucket = buckets.get(DEFAULT_NAMESPACE);
-  if (!bucket) return;
-  for (const [k, entry] of [...bucket]) {
-    if (entry.hasPrivate) bucket.delete(k);
+  for (const [k, entry, bucket] of allEntries()) {
+    if (entry.hasPrivate || entry.ids.some(isSharedPrivateRepo)) bucket.delete(k);
   }
   gcCardStore();
 }

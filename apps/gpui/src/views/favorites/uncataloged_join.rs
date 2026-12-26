@@ -167,7 +167,7 @@ fn merge_hydrated_indexed(
     repo_cards: &[Option<HydratedRepoCard>],
     record_cataloged: &HashMap<String, bool>,
     catalog_ids: &HashSet<String>,
-    local_lookup: &LocalAliasStatus,
+    local_lookup: Option<&LocalAliasStatus>,
 ) -> Vec<AppSummary> {
     let mut out = Vec::with_capacity(missing_ids.len());
     for (idx, raw_id) in missing_ids.iter().enumerate() {
@@ -214,7 +214,12 @@ fn merge_hydrated_indexed(
             (None, None) => make_favorite_placeholder_summary(raw_id, is_cataloged),
         };
 
-        let tagged = mark_favorite_row_by_record(base, is_cataloged);
+        // 本地库首读完成前，旧收藏记录不能覆盖核心刚返回的本地收录标记。
+        let tagged = if local_lookup.is_none() && base.core.source.as_deref() == Some("local") {
+            base
+        } else {
+            mark_favorite_row_by_record(base, is_cataloged)
+        };
         out.push(annotate_is_cataloged(&tagged, catalog_ids, local_lookup));
     }
     out
@@ -237,7 +242,7 @@ impl FavoriteHydration {
             &self.cards,
             &self.records,
             catalog.merged_catalog_id_set(),
-            catalog.merged_local_alias_status(),
+            catalog.loaded_local_aliases(),
         )
     }
 }
@@ -299,6 +304,61 @@ mod tests {
             platforms: vec!["windows".to_string(), "linux".to_string()],
             identifiers: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn favorite_hydration_uses_library_membership_at_delivery_even_when_hidden() {
+        let id = "acme/hidden-tool";
+        let pending = || {
+            let mut detail = make_favorite_placeholder_summary(id, true);
+            detail.core.source = Some("local".into());
+            detail.core.status = Some("collected".into());
+            FavoriteHydration {
+                ids: vec![id.into()],
+                details: vec![Some(detail)],
+                cards: Vec::new(),
+                records: HashMap::from([(id.into(), false)]),
+            }
+        };
+        let mut catalog = crate::stores::CatalogStore::new();
+        catalog.set_full_catalog_apps(Vec::new());
+        catalog.set_uncataloged_extras(pending().apply(&catalog));
+        let waiting = &catalog.favorite_by_key(id).unwrap().core;
+        assert_eq!(waiting.source.as_deref(), Some("local"));
+        assert_eq!(waiting.status.as_deref(), Some("collected"));
+        assert_eq!(waiting.is_cataloged, Some(true));
+
+        let late = pending();
+        catalog.sync_local_library_from_entries(&[]);
+        let removed = late.apply(&catalog);
+        for row in [&removed[0], catalog.favorite_by_key(id).unwrap()] {
+            assert_eq!(row.core.source, None);
+            assert_eq!(row.core.status, None);
+            assert_eq!(row.core.is_cataloged, Some(false));
+        }
+
+        let late = pending();
+        catalog.set_show_custom(false);
+        catalog.sync_local_library_from_entries(&[yezi_core::db::CustomAppEntry {
+            id: id.into(),
+            item: sample_catalog_item(id, "Hidden Tool"),
+            status: "submitted".into(),
+            pr_url: None,
+            created_at: 1,
+            updated_at: 1,
+            archived: false,
+            can_delete_archive: false,
+            version_token: "v1".into(),
+        }]);
+        let hidden = late.apply(&catalog);
+        for row in [&hidden[0], catalog.favorite_by_key(id).unwrap()] {
+            assert_eq!(row.core.source.as_deref(), Some("local"));
+            assert_eq!(row.core.status.as_deref(), Some("submitted"));
+            assert_eq!(row.core.is_cataloged, Some(true));
+        }
+
+        catalog.set_show_custom(true);
+        assert!(pending().apply(&catalog).is_empty());
     }
 
     #[tokio::test]

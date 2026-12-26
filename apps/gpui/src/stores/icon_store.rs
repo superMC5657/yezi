@@ -1761,11 +1761,6 @@ impl AssetImageCache {
         }
     }
 
-    /// 渲染阶段只读判断：该远端资产是否正在后台下载落盘中。
-    pub fn is_in_flight(&self, url: &str) -> bool {
-        self.in_flight.contains(url.trim())
-    }
-
     /// 渲染阶段只读判断：该远端资产是否近期拉取失败处于退避窗口。
     pub fn is_failed_backoff(&self, url: &str) -> bool {
         self.failed_backoff

@@ -17,12 +17,13 @@ use crate::stores::{
     ViewType,
 };
 use crate::theme::{NoticeTone, YeziTheme};
+use crate::views::categories::CATEGORY_DEFINITIONS;
 use crate::views::pending::draft_model::{
     csv_to_list, duplicate_archived_as_draft, expected_canonical_id, forge_from_item_id,
     format_identifiers_text, list_to_csv, make_blank_draft_item, parse_identifiers_text,
     parse_pending_section_prefs, serialize_pending_section_prefs, validate_for_draft,
     validate_for_submit, DraftSection, PendingSectionPrefs, ValidationErrors,
-    PENDING_SECTIONS_PREF_KEY, PRESET_CATEGORIES,
+    PENDING_SECTIONS_PREF_KEY,
 };
 use crate::views::pending::fields::{
     dialog_notice, field_group, field_pair, form_field, section_toggle,
@@ -565,10 +566,13 @@ impl PendingDraftDialog {
     }
 
     fn select_category(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, name_key)) = PRESET_CATEGORIES.iter().find(|(key, _)| *key == id) else {
+        let Some(category) = CATEGORY_DEFINITIONS
+            .iter()
+            .find(|category| category.id == id)
+        else {
             return;
         };
-        let name = t(Locale::current(cx), name_key);
+        let name = t(Locale::current(cx), category.name_key);
         self.input(DraftField::CategoryName)
             .update(cx, |input, cx| input.set_value(name, window, cx));
         self.item.category = id.to_string();
@@ -659,9 +663,9 @@ impl PendingDraftDialog {
     fn category_field(&self, locale: Locale, theme: &YeziTheme, cx: &Context<Self>) -> Div {
         let title = "pending.fields.category";
         let current = self.item.category.as_str();
-        let active = PRESET_CATEGORIES
+        let active = CATEGORY_DEFINITIONS
             .iter()
-            .map(|(id, _)| *id)
+            .map(|category| category.id)
             .find(|id| *id == current)
             .unwrap_or_default();
         let placeholder = if current.is_empty() {
@@ -669,9 +673,15 @@ impl PendingDraftDialog {
         } else {
             current
         };
-        let options = PRESET_CATEGORIES
+        let options = CATEGORY_DEFINITIONS
             .iter()
-            .map(|(id, key)| (*id, t(locale, key).to_string().into(), None))
+            .map(|category| {
+                (
+                    category.id,
+                    t(locale, category.name_key).to_string().into(),
+                    None,
+                )
+            })
             .collect();
         let control = SettingsSelect::new(
             "pending-category-select",

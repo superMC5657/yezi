@@ -4,9 +4,10 @@
 //! 3. 折叠段偏好 `ui.pending.section_prefs` 解析/序列化；
 //! 4. 仓库坐标、`identifiers`、`csv` 解析与空白/复制草稿构建。
 
+use crate::stores::selectors::count_platform_rows;
 use crate::stores::{
-    classify_pending_bucket, match_platform_set, select_pending_group_counts,
-    select_platform_counts, PendingBucket, PendingGroupCounts, PlatformCounts, PlatformId,
+    classify_pending_bucket, match_platform_set, select_pending_group_counts, PendingBucket,
+    PendingGroupCounts, PlatformCounts, PlatformId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -15,29 +16,9 @@ use yezi_core::forge::{
     canonical_app_id_from_parts, ForgeType, RepositoryUrlParser, UniversalRepoCoord,
 };
 use yezi_core::github::models::CatalogItem;
-use yezi_core::models::{AppCore, AppSummary};
 use yezi_core::services::catalog_custom::LicenseAllowlist;
 
 pub const PENDING_SECTIONS_PREF_KEY: &str = "ui.pending.section_prefs";
-
-pub const PRESET_CATEGORIES: &[(&str, &str)] = &[
-    ("dev", "categories.cat_dev_name"),
-    ("media", "categories.cat_media_name"),
-    ("office", "categories.cat_office_name"),
-    ("security", "categories.cat_security_name"),
-    ("graphics", "categories.cat_graphics_name"),
-    ("network", "categories.cat_network_name"),
-    ("system", "categories.cat_system_name"),
-    ("reading", "categories.cat_reading_name"),
-    ("ops", "categories.cat_ops_name"),
-    ("games", "categories.cat_games_name"),
-];
-
-pub const SUPPORTED_PLATFORM_CHOICES: &[(&str, &str)] = &[
-    ("windows", "Windows"),
-    ("macos", "macOS"),
-    ("linux", "Linux"),
-];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingSectionPrefs {
@@ -300,41 +281,11 @@ pub fn compute_pending_platform_counts(
     if entries.is_empty() {
         return None;
     }
-    let scope_summaries: Vec<AppSummary> = entries
+    let rows = entries
         .iter()
-        .filter(|e| classify_pending_bucket(e) == active_bucket)
-        .map(|e| AppSummary {
-            core: AppCore {
-                id: e.id.clone(),
-                name: e.item.name.clone(),
-                description_en: e.item.description_en.clone(),
-                owner: e.item.owner.clone(),
-                repo: e.item.repo.clone(),
-                icon: e.item.icon.clone(),
-                icon_bg: e.item.icon_bg.clone(),
-                description: e.item.description.clone(),
-                stars: e.item.stars,
-                forks: e.item.forks,
-                license: e.item.license.clone(),
-                latest_version: e.item.default_version.clone(),
-                is_verified: e.item.is_verified,
-                forge: None,
-                forge_host: None,
-                homepage: e.item.homepage.clone(),
-                platforms: e.item.platforms.clone(),
-                category: e.item.category.clone(),
-                category_name: e.item.category_name.clone(),
-                is_cataloged: Some(false),
-                source: None,
-                status: Some(e.status.clone()),
-                added_at: e.item.added_at.clone(),
-                released_at: e.item.released_at.clone(),
-                alternatives: e.item.alternatives.clone(),
-            },
-        })
-        .collect();
-
-    Some(select_platform_counts(&scope_summaries, resolved_other_ids))
+        .filter(|entry| classify_pending_bucket(entry) == active_bucket)
+        .map(|entry| (entry.id.as_str(), entry.item.platforms.as_slice()));
+    Some(count_platform_rows(rows, resolved_other_ids))
 }
 
 pub fn make_blank_draft_item() -> CatalogItem {
@@ -620,6 +571,19 @@ mod tests {
         assert_eq!(buckets.total_counts.draft, 1);
         assert_eq!(buckets.total_counts.to_submit, 1);
         assert_eq!(buckets.filtered_counts.unarchived_total(), 0);
+    }
+
+    #[test]
+    fn pending_counts_deduplicate_platforms_and_only_count_confirmed_other() {
+        let entries = [
+            entry("a/unknown", "draft", false, &[]),
+            entry("a/pending", "draft", false, &[]),
+            entry("a/desktop", "draft", false, &["linux", "Linux"]),
+        ];
+        let confirmed = HashSet::from(["a/unknown".to_string()]);
+        let counts =
+            compute_pending_platform_counts(&entries, PendingBucket::Draft, &confirmed).unwrap();
+        assert_eq!((counts.other, counts.linux), (1, 1));
     }
 
     #[test]

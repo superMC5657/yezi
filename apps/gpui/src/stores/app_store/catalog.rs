@@ -209,8 +209,9 @@ impl AppStore {
                 });
             }
         }
-        self.search.clear_private_cache(&mut self.enrich_cache);
-        self.starred_session.forget_private_queries();
+        let private_ids = self.enrich_cache.clear_private_repos();
+        self.search.list_cache.clear_private_entries(&private_ids);
+        self.starred_session.forget_private_queries(&private_ids);
     }
 
     pub fn set_online_apps(&mut self, apps: Vec<AppSummary>, cx: &mut Context<Self>) {

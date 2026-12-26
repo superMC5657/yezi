@@ -47,6 +47,8 @@ const subs = vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   searchApps: vi.fn(),
+  searchAppsOnline: vi.fn(),
+  saveSearchListCache: vi.fn(),
   getInstalledApps: vi.fn(),
   getFavorites: vi.fn(),
   getUpdateRules: vi.fn(),
@@ -72,6 +74,8 @@ vi.mock('../../services/api', async () => {
       get: (target, prop) => {
         const table: Record<string, unknown> = {
           searchApps: mocks.searchApps,
+          searchAppsOnline: mocks.searchAppsOnline,
+          saveSearchListCache: mocks.saveSearchListCache,
           getInstalledApps: mocks.getInstalledApps,
           getFavorites: mocks.getFavorites,
           getUpdateRules: mocks.getUpdateRules,
@@ -103,6 +107,7 @@ vi.mock('../../services/api', async () => {
 });
 
 import { useAppSubscriptions } from './useAppSubscriptions';
+import { useSearchState } from './useSearchState';
 import { useDetailCacheSync } from './useDetailCacheSync';
 import { useCatalogLists } from './useCatalogLists';
 import { getRecentViewDisplayLimit, resetRuntimeConfigOverrideForTest } from '../../config/projectConfig';
@@ -747,6 +752,61 @@ describe('useAppSubscriptions：OAuth / 导入刷新', () => {
     } finally {
       window.removeEventListener('yezi:replace-updates', updates);
     }
+  });
+
+  it.each(['bob', null])('recovery switching from Alice to %s rejects late online results without reloading identity', async (login) => {
+    resetStarredMemory();
+    clearSearchListCache();
+    clearRepoEnrichCache();
+    const alice = { login: 'Alice', has_list_scope: true, is_expired: false };
+    mocks.getOAuthUser.mockResolvedValue(alice);
+    let finish!: (response: unknown) => void;
+    mocks.searchAppsOnline.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const notify = { showToast: vi.fn(), t: vi.fn() as never };
+    const rendered = renderHook(() => {
+      const catalogLists = useCatalogLists();
+      const search = useSearchState({
+        currentView: 'home', navigate: vi.fn(), catalogLists, lazyBackfillPlatforms: vi.fn(), ...notify,
+      });
+      useAppSubscriptions({
+        catalogLists,
+        searchContext: search,
+        library: { setFavoriteIds: vi.fn(), setOAuthUser: vi.fn(), captureSettingsSnapshot: () => vi.fn() },
+        notify,
+      });
+      return search;
+    });
+    unmounts.push(rendered.unmount);
+    await flush();
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = rendered.result.current.handleSearchSubmit('recovery', { forceRefresh: true });
+    });
+    expect(mocks.searchAppsOnline).toHaveBeenCalledTimes(1);
+    act(() => {
+      subs.resync.emit({ generation: 1, oauth_user: { ...alice, login: 'alice' } });
+      subs.resync.emit({ generation: 2, pending: true });
+    });
+    expect(rendered.result.current.isSearchingOnline).toBe(true);
+    const onSessionChange = vi.fn();
+    window.addEventListener('yezi:oauth-changed', onSessionChange);
+    try {
+      await act(async () => {
+        subs.resync.emit({ generation: 2, oauth_user: login ? { ...alice, login } : null });
+        finish({ rows: [makeRow('alice/private')], private_ids: ['alice/private'], sid: 'old', has_more: false });
+        await pending;
+      });
+    } finally {
+      window.removeEventListener('yezi:oauth-changed', onSessionChange);
+    }
+    expect(onSessionChange).toHaveBeenCalledTimes(1);
+    expect(onSessionChange.mock.calls[0][0].detail.recovered).toBe(true);
+    expect(rendered.result.current.onlineApps).toEqual([]);
+    expect(rendered.result.current.isSearchingOnline).toBe(false);
+    expect(rendered.result.current.searchQuery).toBe('recovery');
+    expect(mocks.getOAuthUser).toHaveBeenCalledTimes(1);
+    expect(mocks.saveSearchListCache).not.toHaveBeenCalled();
+    expect(readSharedRepoEnrich('alice/private')).toBeUndefined();
   });
 
   it('a login refresh issued during a recovery outranks its delayed logout snapshot', async () => {

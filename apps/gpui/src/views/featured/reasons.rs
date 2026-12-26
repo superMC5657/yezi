@@ -1,7 +1,7 @@
 //! 精选页推荐理由格式化与种子名称解析。
 
 use crate::components::localized_category_label;
-use crate::i18n::{t, t_args, Locale};
+use crate::i18n::{t_args, Locale};
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
 use yezi_core::recommend::{Reason, SeedRelation};
@@ -98,9 +98,4 @@ pub fn format_reasons<'a>(
     } else {
         Some(parts.join(" · "))
     }
-}
-
-/// 返回本地化后的“未填写”或占位说明兜底文本。
-pub fn fallback_no_desc(locale: Locale) -> &'static str {
-    t(locale, "trends.no_desc")
 }

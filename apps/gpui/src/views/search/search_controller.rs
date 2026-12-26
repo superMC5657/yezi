@@ -50,6 +50,7 @@ struct L2Page {
     rows: Vec<AppSummary>,
     has_more: bool,
     has_private: bool,
+    private_ids: Vec<String>,
     complete: bool,
     cached_ms: u64,
 }
@@ -86,10 +87,14 @@ async fn read_l2_page(
         .cloned()
         .collect();
     let mut fetched: HashMap<String, AppSummary> = HashMap::new();
+    let mut private_ids = Vec::new();
     if !missing_ids.is_empty() {
         if let Ok(cards) = core.detail().get_repo_cards_batch(missing_ids).await {
             for card in cards.into_iter().flatten() {
                 let key = canonical_lookup_id(&card.summary.core.id);
+                if card.is_private {
+                    private_ids.push(key.clone());
+                }
                 fetched.insert(key, card.summary);
             }
         }
@@ -109,10 +114,15 @@ async fn read_l2_page(
         return None;
     }
     let complete = rows.len() == env.ids.len();
+    // 旧快照可能只有整页标记。没有逐仓信息时沿用保守的退出清理范围。
+    if entry.has_private && private_ids.is_empty() {
+        private_ids = env.ids;
+    }
     Some(L2Page {
         rows,
         has_more: env.has_more,
-        has_private: entry.has_private,
+        has_private: entry.has_private || !private_ids.is_empty(),
+        private_ids,
         cached_ms,
         complete,
     })
@@ -121,12 +131,13 @@ async fn read_l2_page(
 fn assemble_and_hydrate(store: &AppStore, incoming: Vec<AppSummary>) -> Vec<AppSummary> {
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(incoming.len());
+    let now = now_ms();
     for row in incoming {
         let key = canonical_lookup_id(&row.core.id);
         if key.is_empty() || !seen.insert(key) {
             continue;
         }
-        out.push(store.enrich_cache.hydrate_row(row));
+        out.push(store.enrich_cache.hydrate_row(row, now));
     }
     out
 }
@@ -142,12 +153,13 @@ fn append_unique_rows(
         .filter(|k| !k.is_empty())
         .collect();
     let mut out = existing.to_vec();
+    let now = now_ms();
     for row in incoming {
         let key = canonical_lookup_id(&row.core.id);
         if key.is_empty() || !seen.insert(key) {
             continue;
         }
-        out.push(store.enrich_cache.hydrate_row(row.clone()));
+        out.push(store.enrich_cache.hydrate_row(row.clone(), now));
     }
     out
 }
@@ -304,6 +316,7 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
                 return;
             }
             if let Some(page) = l2 {
+                store.enrich_cache.record_private_repos(&page.private_ids);
                 let fresh = page.usable_without_fetch(1, now_ms());
                 let assembled = assemble_and_hydrate(store, page.rows);
                 if !assembled.is_empty() {
@@ -537,6 +550,13 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                 return;
             }
             store.search.is_loading_online_more = false;
+            if !matches!(net_res, Some(Ok(_))) {
+                if let Some(snapshot) = &l2 {
+                    store
+                        .enrich_cache
+                        .record_private_repos(&snapshot.private_ids);
+                }
+            }
             // (页面行, has_more, has_private, 缓存来源)
             let page: Option<(Vec<AppSummary>, bool, bool, PageSource<'_>)> = match net_res {
                 None => l2.map(|p| {
@@ -625,6 +645,7 @@ fn complete_disk_page_uses_original_age_and_longer_continuation_window() {
         rows: vec![],
         has_more: false,
         has_private: false,
+        private_ids: Vec::new(),
         complete: true,
         cached_ms: 5000,
     };

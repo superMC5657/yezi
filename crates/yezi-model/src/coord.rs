@@ -201,8 +201,9 @@ pub fn is_valid_repo_segment(s: &str) -> bool {
         && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn valid_repo_segment(s: &str) -> bool {
-    is_valid_repo_segment(s)
+fn repo_name(segment: &str) -> &str {
+    let raw = segment.trim().split(['?', '#']).next().unwrap_or_default();
+    raw.strip_suffix(".git").unwrap_or(raw)
 }
 
 /// 解析出口唯一构造点：四条解析分支经此校验收敛，脏段一律 `None`。
@@ -212,7 +213,7 @@ fn checked_coord(
     owner: &str,
     repo: &str,
 ) -> Option<UniversalRepoCoord> {
-    if !valid_host_segment(host) || !valid_repo_segment(owner) || !valid_repo_segment(repo) {
+    if !valid_host_segment(host) || !is_valid_repo_segment(owner) || !is_valid_repo_segment(repo) {
         return None;
     }
     Some(UniversalRepoCoord {
@@ -251,32 +252,15 @@ impl RepositoryUrlParser {
         }
 
         // 1. 解析完整的 Web URL (例如 https://codeberg.org/FreeTube/FreeTube)
-        if s.starts_with("http://") || s.starts_with("https://") {
-            let is_https = s.starts_with("https://");
-            let without_proto = if let Some(rest) = s.strip_prefix("https://") {
-                rest
-            } else if let Some(rest) = s.strip_prefix("http://") {
-                rest
-            } else {
-                s
-            };
-
-            let parts: Vec<&str> = without_proto.split('/').filter(|p| !p.is_empty()).collect();
-            if parts.len() >= 3 {
-                let host = normalize_url_host(parts[0], is_https);
-                let owner = parts[1].trim();
-                let mut repo_part = parts[2].trim();
-                if let Some(pos) = repo_part.find('?') {
-                    repo_part = &repo_part[..pos];
-                }
-                if let Some(pos) = repo_part.find('#') {
-                    repo_part = &repo_part[..pos];
-                }
-                let mut repo = repo_part.to_string();
-                if let Some(stripped) = repo.strip_suffix(".git") {
-                    repo = stripped.to_string();
-                }
-
+        if let Some(rest) = s
+            .strip_prefix("https://")
+            .or_else(|| s.strip_prefix("http://"))
+        {
+            let mut parts = rest.split('/').filter(|p| !p.is_empty());
+            if let (Some(host), Some(owner), Some(repo)) =
+                (parts.next(), parts.next(), parts.next())
+            {
+                let host = normalize_url_host(host, s.starts_with("https://"));
                 let forge = if ForgeType::GitHub.matches_host(&host) {
                     ForgeType::GitHub
                 } else if ForgeType::Codeberg.matches_host(&host) {
@@ -288,7 +272,7 @@ impl RepositoryUrlParser {
                     ForgeType::Gitea
                 };
 
-                return checked_coord(forge, &host, owner, &repo);
+                return checked_coord(forge, &host, owner.trim(), repo_name(repo));
             }
         }
 
@@ -303,56 +287,28 @@ impl RepositoryUrlParser {
             };
 
             if let Some(forge) = forge_opt {
-                let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
-                if parts.len() == 2 {
-                    let mut repo_part = parts[1].trim();
-                    if let Some(pos) = repo_part.find('?') {
-                        repo_part = &repo_part[..pos];
+                let mut parts = rest.split('/').filter(|p| !p.is_empty());
+                let first = parts.next()?.trim();
+                let second = parts.next()?;
+                return match (parts.next(), parts.next()) {
+                    (None, _) => {
+                        checked_coord(forge, forge.default_host(), first, repo_name(second))
                     }
-                    if let Some(pos) = repo_part.find('#') {
-                        repo_part = &repo_part[..pos];
+                    (Some(repo), None) => {
+                        checked_coord(forge, first, second.trim(), repo_name(repo))
                     }
-                    let mut repo = repo_part.to_string();
-                    if let Some(stripped) = repo.strip_suffix(".git") {
-                        repo = stripped.to_string();
-                    }
-                    return checked_coord(forge, forge.default_host(), parts[0].trim(), &repo);
-                } else if parts.len() == 3 {
-                    let mut repo_part = parts[2].trim();
-                    if let Some(pos) = repo_part.find('?') {
-                        repo_part = &repo_part[..pos];
-                    }
-                    if let Some(pos) = repo_part.find('#') {
-                        repo_part = &repo_part[..pos];
-                    }
-                    let mut repo = repo_part.to_string();
-                    if let Some(stripped) = repo.strip_suffix(".git") {
-                        repo = stripped.to_string();
-                    }
-                    return checked_coord(forge, parts[0].trim(), parts[1].trim(), &repo);
-                }
+                    _ => None,
+                };
             }
         }
 
-        // 3. 经典 owner/repo 形式 (默认作为 GitHub 仓库处理)
-        if s.contains('/') && !s.contains(' ') && !s.contains(':') {
-            let parts: Vec<&str> = s.split('/').filter(|p| !p.is_empty()).collect();
-            if parts.len() == 2 {
-                let owner = parts[0].trim().to_string();
-                let mut repo_part = parts[1].trim();
-                if let Some(pos) = repo_part.find('?') {
-                    repo_part = &repo_part[..pos];
-                }
-                if let Some(pos) = repo_part.find('#') {
-                    repo_part = &repo_part[..pos];
-                }
-                let mut repo = repo_part.to_string();
-                if let Some(stripped) = repo.strip_suffix(".git") {
-                    repo = stripped.to_string();
-                }
-                if !owner.is_empty() && !repo.is_empty() {
-                    return checked_coord(ForgeType::GitHub, "github.com", &owner, &repo);
-                }
+        // 3. 经典 owner/repo 形式（默认作为 GitHub 仓库处理）
+        if s.contains('/') && !s.contains([' ', ':']) {
+            let mut parts = s.split('/').filter(|p| !p.is_empty());
+            let owner = parts.next()?.trim();
+            let repo = repo_name(parts.next()?);
+            if parts.next().is_none() {
+                return checked_coord(ForgeType::GitHub, "github.com", owner, repo);
             }
         }
 

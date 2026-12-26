@@ -12,10 +12,47 @@ use gpui::{
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, Selectable};
+use gpui_component::{h_flex, Icon, Selectable};
 
 /// 表单里输入框与下拉的统一高度，标准像素。
 pub(crate) const FORM_CONTROL_HEIGHT: f32 = 34.0;
+
+/// 勾选标记仅负责绘制，焦点、选择状态与点击事件由整行承载。
+pub(crate) fn selection_checkbox(checked: bool, disabled: bool, theme: &YeziTheme) -> AnyElement {
+    let palette = &theme.palette;
+    h_flex()
+        .w(px(15.0))
+        .h(px(15.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radii.xs)
+        .border_1()
+        .border_color(if checked && !disabled {
+            palette.brand_primary
+        } else {
+            palette.border_default
+        })
+        .bg(if checked && !disabled {
+            palette.brand_primary
+        } else if checked {
+            palette.bg_fill_control
+        } else {
+            palette.bg_input
+        })
+        .when(checked, |b| {
+            b.child(
+                Icon::new(YeziIcon::Check)
+                    .size(px(10.0))
+                    .text_color(if disabled {
+                        palette.text_tertiary
+                    } else {
+                        palette.btn_primary_text
+                    }),
+            )
+        })
+        .into_any_element()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonTone {

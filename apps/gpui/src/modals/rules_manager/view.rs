@@ -2,6 +2,68 @@
 
 use super::*;
 
+fn rule_row(
+    id: (&'static str, usize),
+    app_id: String,
+    identity: RuleIdentity,
+    badges: gpui::Div,
+    icon_store: Option<Entity<crate::stores::IconStore>>,
+    theme: &YeziTheme,
+) -> gpui::Stateful<gpui::Div> {
+    let palette = &theme.palette;
+    h_flex()
+        .id(id)
+        .w_full()
+        .p(px(12.0))
+        .gap(px(12.0))
+        .items_center()
+        .rounded(theme.radii.lg)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_card)
+        .hover(|h| h.bg(palette.bg_hover))
+        .child({
+            let frame = AppIconFrame::new(identity.display_name.clone())
+                .app_id(app_id.clone())
+                .remote_url_hint(identity.icon)
+                .size(AppIconFrameSize::Md);
+            match icon_store {
+                Some(store) => frame.icon_store(store),
+                None => frame,
+            }
+        })
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.0))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(theme.typography.base)
+                                .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .truncate()
+                                .child(identity.display_name),
+                        )
+                        .when(identity.show_id, |r| {
+                            r.child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(theme.typography.xs)
+                                    .text_color(palette.text_tertiary)
+                                    .truncate()
+                                    .child(app_id),
+                            )
+                        }),
+                )
+                .child(badges),
+        )
+}
+
 impl Render for RulesManagerModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = Locale::current(cx);
@@ -13,7 +75,7 @@ impl Render for RulesManagerModal {
             .track(crate::stores::Resource::Updates, window);
         let store_snap = self.app_store.read(cx);
         let update_rules = store_snap.library.update_rules.clone();
-        let dismissed_watches = store_snap.library.dismissed_watches.clone();
+        let dismissed_watches = store_snap.library.active_dismissed_watches();
         let installed_apps = store_snap.library.installed_apps.clone();
         let mut installed_by_id: HashMap<String, InstalledApp> = HashMap::new();
         for inst in &installed_apps {
@@ -384,165 +446,112 @@ impl Render for RulesManagerModal {
                 let next_hidden = !rule.is_hidden;
 
                 rows.push(
-                    h_flex()
-                        .id(("rules-row", ix))
-                        .w_full()
-                        .p(px(12.0))
-                        .gap(px(12.0))
-                        .items_center()
-                        .rounded(theme.radii.lg)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .bg(palette.bg_card)
-                        .hover(|h| h.bg(palette.bg_hover))
-                        .child({
-                            let frame = AppIconFrame::new(identity.display_name.clone())
-                                .app_id(app_id.clone())
-                                .icon_bg(identity.icon_bg.clone())
-                                .remote_url_hint(identity.icon.clone())
-                                .size(AppIconFrameSize::Md);
-                            match icon_store.clone() {
-                                Some(store) => frame.icon_store(store),
-                                None => frame,
-                            }
-                        })
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(4.0))
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .text_size(theme.typography.base)
-                                                .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                                .text_color(palette.text_primary)
-                                                .truncate()
-                                                .child(identity.display_name),
-                                        )
-                                        .when(identity.show_id, |r| {
-                                            r.child(
-                                                div()
-                                                    .font_family(theme.mono_font_family.clone())
-                                                    .text_size(theme.typography.xs)
-                                                    .text_color(palette.text_tertiary)
-                                                    .truncate()
-                                                    .child(app_id.clone()),
-                                            )
-                                        }),
+                    rule_row(
+                        ("rules-row", ix),
+                        app_id,
+                        identity,
+                        h_flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when_some(skip_badge, |r, lbl| {
+                                r.child(
+                                    div().max_w(px(220.0)).overflow_hidden().child(
+                                        StatusTag::new(lbl)
+                                            .tone(NoticeTone::Warning)
+                                            .icon(YeziIcon::SkipForward),
+                                    ),
                                 )
-                                .child(
-                                    h_flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .when_some(skip_badge, |r, lbl| {
-                                            r.child(
-                                                div().max_w(px(220.0)).overflow_hidden().child(
-                                                    StatusTag::new(lbl)
-                                                        .tone(NoticeTone::Warning)
-                                                        .icon(YeziIcon::SkipForward),
-                                                ),
-                                            )
-                                        })
-                                        .when(rule.is_frozen, |r| {
-                                            r.child(
-                                                StatusTag::new(t(locale, "rules.badge_frozen"))
-                                                    .brand_accent()
-                                                    .icon(YeziIcon::Lock),
-                                            )
-                                        })
-                                        .when(rule.is_hidden, |r| {
-                                            r.child(
-                                                StatusTag::new(t(locale, "rules.badge_hidden"))
-                                                    .icon(YeziIcon::EyeOff),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .text_size(theme.typography.xs)
-                                                .text_color(palette.text_tertiary)
-                                                .child(effective_label),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .flex_shrink_0()
-                                .when_some(pending_update, |btns, upd| {
-                                    let latest_v = upd.latest_version.clone();
-                                    let id_s = id_skip.clone();
-                                    btns.child(
-                                        Button::new(("rule-skip-btn", ix))
-                                            .secondary()
-                                            .xsmall()
-                                            .label(SharedString::from(t(
-                                                locale,
-                                                "rules.skip_version",
-                                            )))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_rule_skip_version(
-                                                    &id_s,
-                                                    Some(&latest_v),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                })
-                                .when(rule.skipped_version.is_some(), |btns| {
-                                    let id_s = id_clear_skip.clone();
-                                    btns.child(
-                                        Button::new(("rule-clear-skip-btn", ix))
-                                            .secondary()
-                                            .xsmall()
-                                            .label(SharedString::from(t(
-                                                locale,
-                                                "rules.restore_reminder",
-                                            )))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_rule_skip_version(&id_s, None, cx);
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    Button::new(("rule-freeze-btn", ix))
+                            })
+                            .when(rule.is_frozen, |r| {
+                                r.child(
+                                    StatusTag::new(t(locale, "rules.badge_frozen"))
+                                        .brand_accent()
+                                        .icon(YeziIcon::Lock),
+                                )
+                            })
+                            .when(rule.is_hidden, |r| {
+                                r.child(
+                                    StatusTag::new(t(locale, "rules.badge_hidden"))
+                                        .icon(YeziIcon::EyeOff),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(theme.typography.xs)
+                                    .text_color(palette.text_tertiary)
+                                    .child(effective_label),
+                            ),
+                        icon_store.clone(),
+                        theme,
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_shrink_0()
+                            .when_some(pending_update, |btns, upd| {
+                                let latest_v = upd.latest_version.clone();
+                                let id_s = id_skip.clone();
+                                btns.child(
+                                    Button::new(("rule-skip-btn", ix))
+                                        .secondary()
+                                        .xsmall()
+                                        .label(SharedString::from(t(locale, "rules.skip_version")))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_rule_skip_version(&id_s, Some(&latest_v), cx);
+                                        })),
+                                )
+                            })
+                            .when(rule.skipped_version.is_some(), |btns| {
+                                let id_s = id_clear_skip.clone();
+                                btns.child(
+                                    Button::new(("rule-clear-skip-btn", ix))
                                         .secondary()
                                         .xsmall()
                                         .label(SharedString::from(t(
                                             locale,
-                                            if rule.is_frozen {
-                                                "rules.unlock_version"
-                                            } else {
-                                                "rules.lock_version"
-                                            },
+                                            "rules.restore_reminder",
                                         )))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_rule_frozen(&id_freeze, next_frozen, cx);
+                                            this.set_rule_skip_version(&id_s, None, cx);
                                         })),
                                 )
-                                .child(
-                                    Button::new(("rule-hide-btn", ix))
-                                        .secondary()
-                                        .xsmall()
-                                        .label(SharedString::from(t(
-                                            locale,
-                                            if rule.is_hidden {
-                                                "rules.unhide_app"
-                                            } else {
-                                                "rules.hide_app"
-                                            },
-                                        )))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_rule_hidden(&id_hide, next_hidden, cx);
-                                        })),
-                                ),
-                        )
-                        .into_any_element(),
+                            })
+                            .child(
+                                Button::new(("rule-freeze-btn", ix))
+                                    .secondary()
+                                    .xsmall()
+                                    .label(SharedString::from(t(
+                                        locale,
+                                        if rule.is_frozen {
+                                            "rules.unlock_version"
+                                        } else {
+                                            "rules.lock_version"
+                                        },
+                                    )))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_rule_frozen(&id_freeze, next_frozen, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new(("rule-hide-btn", ix))
+                                    .secondary()
+                                    .xsmall()
+                                    .label(SharedString::from(t(
+                                        locale,
+                                        if rule.is_hidden {
+                                            "rules.unhide_app"
+                                        } else {
+                                            "rules.hide_app"
+                                        },
+                                    )))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_rule_hidden(&id_hide, next_hidden, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
                 );
             }
 
@@ -559,85 +568,39 @@ impl Render for RulesManagerModal {
                 let id_restore = app_id.clone();
 
                 rows.push(
-                    h_flex()
-                        .id(("rules-watch-row", wix))
-                        .w_full()
-                        .p(px(12.0))
-                        .gap(px(12.0))
-                        .items_center()
-                        .rounded(theme.radii.lg)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .bg(palette.bg_card)
-                        .hover(|h| h.bg(palette.bg_hover))
-                        .child({
-                            let frame = AppIconFrame::new(identity.display_name.clone())
-                                .app_id(app_id.clone())
-                                .icon_bg(identity.icon_bg.clone())
-                                .remote_url_hint(identity.icon.clone())
-                                .size(AppIconFrameSize::Md);
-                            match icon_store.clone() {
-                                Some(store) => frame.icon_store(store),
-                                None => frame,
-                            }
-                        })
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(4.0))
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .text_size(theme.typography.base)
-                                                .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                                .text_color(palette.text_primary)
-                                                .truncate()
-                                                .child(identity.display_name),
-                                        )
-                                        .when(identity.show_id, |r| {
-                                            r.child(
-                                                div()
-                                                    .font_family(theme.mono_font_family.clone())
-                                                    .text_size(theme.typography.xs)
-                                                    .text_color(palette.text_tertiary)
-                                                    .truncate()
-                                                    .child(app_id),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div().max_w(px(220.0)).overflow_hidden().child(
-                                                StatusTag::new(read_label)
-                                                    .tone(NoticeTone::Success)
-                                                    .icon(YeziIcon::Eye),
-                                            ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(theme.typography.xs)
-                                                .text_color(palette.text_tertiary)
-                                                .child(dismissed_label),
-                                        ),
+                    rule_row(
+                        ("rules-watch-row", wix),
+                        app_id,
+                        identity,
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div().max_w(px(220.0)).overflow_hidden().child(
+                                    StatusTag::new(read_label)
+                                        .tone(NoticeTone::Success)
+                                        .icon(YeziIcon::Eye),
                                 ),
-                        )
-                        .child(
-                            Button::new(("rule-restore-watch-btn", wix))
-                                .secondary()
-                                .xsmall()
-                                .label(SharedString::from(t(locale, "rules.restore_reminder")))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.restore_watch_alert(&id_restore, cx);
-                                })),
-                        )
-                        .into_any_element(),
+                            )
+                            .child(
+                                div()
+                                    .text_size(theme.typography.xs)
+                                    .text_color(palette.text_tertiary)
+                                    .child(dismissed_label),
+                            ),
+                        icon_store.clone(),
+                        theme,
+                    )
+                    .child(
+                        Button::new(("rule-restore-watch-btn", wix))
+                            .secondary()
+                            .xsmall()
+                            .label(SharedString::from(t(locale, "rules.restore_reminder")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.restore_watch_alert(&id_restore, cx);
+                            })),
+                    )
+                    .into_any_element(),
                 );
             }
 

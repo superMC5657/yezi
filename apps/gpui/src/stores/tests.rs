@@ -511,8 +511,27 @@ fn catalog_merge_preserves_blue_priority_local_marks_and_forge_isolation() {
     let mut codeberg_row = make_summary("codeberg:foo/bar", &["linux"]);
     codeberg_row.core.forge = Some("codeberg".to_string());
     codeberg_row.core.is_cataloged = None;
-    let annotated = annotate_is_cataloged(&codeberg_row, &catalog_ids, &HashMap::new());
+    let annotated = annotate_is_cataloged(&codeberg_row, &catalog_ids, Some(&HashMap::new()));
     assert_eq!(annotated.core.is_cataloged, Some(false));
+}
+
+#[test]
+fn online_catalog_stamp_waits_for_the_library_and_clears_stale_local_rows() {
+    let mut row = make_summary("org/app", &["linux"]);
+    row.core.source = Some("local".into());
+    row.core.status = Some("collected".into());
+    let mut catalog = CatalogStore::default();
+    let annotate = |c: &CatalogStore| c.annotate_online(std::slice::from_ref(&row)).remove(0).core;
+    assert_eq!(annotate(&catalog).source.as_deref(), Some("local"));
+    catalog.sync_local_library_from_entries(&[]);
+    let deleted = annotate(&catalog);
+    assert_eq!(deleted.is_cataloged, Some(false));
+    assert_eq!((deleted.source, deleted.status), (None, None));
+    let ids = HashSet::from([row.core.id.clone()]);
+    let remote = annotate_is_cataloged(&row, &ids, Some(&HashMap::new())).core;
+    assert_eq!(remote.source.as_deref(), Some("remote"));
+    assert_eq!(remote.status, None);
+    assert_eq!(remote.is_cataloged, Some(true));
 }
 
 #[test]

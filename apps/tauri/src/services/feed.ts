@@ -1,4 +1,4 @@
-/** 画像更新事件订阅。 */
+import { hasTauriBridge } from './tauriRuntime';
 
 /** 订阅后端 `yezi://affinity-updated` 与本地 `yezi:affinity-updated` 事件。 */
 export function subscribeAffinityUpdated(onUpdate: () => void): () => void {
@@ -12,15 +12,7 @@ export function subscribeAffinityUpdated(onUpdate: () => void): () => void {
     window.addEventListener('yezi:affinity-updated', handleDomEvent);
   }
 
-  const hasTauri = (() => {
-    try {
-      return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-    } catch {
-      return false;
-    }
-  })();
-
-  if (hasTauri) {
+  if (hasTauriBridge()) {
     import('@tauri-apps/api/event')
       .then((mod) => mod.listen('yezi://affinity-updated', () => {
         if (!disposed) onUpdate();

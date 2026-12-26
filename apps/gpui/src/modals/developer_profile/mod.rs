@@ -125,6 +125,7 @@ impl DeveloperProfileModal {
     }
 
     /// 注入档案载荷（供单测与 headless 验证离线横幅、截断提示及仓库点击切换）。
+    #[cfg(test)]
     pub fn set_profile_for_test(&mut self, profile: DeveloperProfile, cx: &mut Context<Self>) {
         self.is_loading = false;
         self.load_error = None;

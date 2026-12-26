@@ -113,14 +113,8 @@ impl SearchListCache {
         Self::default()
     }
 
-    pub fn entry_count(&self) -> usize {
-        self.entries.len()
-    }
-
     fn gc_cards(&mut self) {
-        if self.cards.is_empty() {
-            return;
-        }
+        self.order.retain(|key| self.entries.contains_key(key));
         let referenced: HashSet<&str> = self
             .entries
             .values()
@@ -137,8 +131,6 @@ impl SearchListCache {
                 .is_some_and(|elapsed| elapsed < SEARCH_LIST_TTL_MS)
         });
         if self.entries.len() != before {
-            let live: HashSet<&str> = self.entries.keys().map(String::as_str).collect();
-            self.order.retain(|k| live.contains(k.as_str()));
             self.gc_cards();
         }
     }
@@ -154,17 +146,15 @@ impl SearchListCache {
         if norm.is_empty() {
             return None;
         }
-        let entry = self.entries.get(&key)?.clone();
-        let Some(elapsed) = now_ms.checked_sub(entry.at_ms) else {
+        let entry = self.entries.get(&key)?;
+        let Some(elapsed) = now_ms
+            .checked_sub(entry.at_ms)
+            .filter(|&age| age < SEARCH_LIST_TTL_MS)
+        else {
             self.entries.remove(&key);
             self.gc_cards();
             return None;
         };
-        if elapsed >= SEARCH_LIST_TTL_MS {
-            self.entries.remove(&key);
-            self.gc_cards();
-            return None;
-        }
         let rows: Vec<AppSummary> = entry
             .ids
             .iter()
@@ -182,6 +172,18 @@ impl SearchListCache {
     }
 
     pub fn write(&mut self, entry: &SearchPageWrite<'_>, enrich_cache: &mut RepoEnrichCache) {
+        self.index_page(entry, |id, row| {
+            // 单仓标记由搜索响应或磁盘卡片提供，整页标记只控制登出清理。
+            enrich_cache.put_card(id, row.clone(), entry.now_ms);
+        });
+    }
+
+    /// 搜索与 Star 分别持有一份索引，复用分页去重、容量、生命周期和卡片回收。
+    pub(super) fn index_page(
+        &mut self,
+        entry: &SearchPageWrite<'_>,
+        mut on_card: impl FnMut(&str, &AppSummary),
+    ) {
         let SearchPageWrite {
             query,
             page,
@@ -203,7 +205,7 @@ impl SearchListCache {
                 continue;
             }
             self.cards.insert(id.clone(), row.clone());
-            enrich_cache.put_card(&id, row.clone(), now_ms, has_private);
+            on_card(&id, row);
             ids.push(id);
         }
         if ids.is_empty() {
@@ -211,7 +213,7 @@ impl SearchListCache {
         }
         self.order.retain(|k| k != &key);
         self.order.push_back(key.clone());
-        self.entries.insert(
+        let replaced = self.entries.insert(
             key.clone(),
             SearchListEntry {
                 at_ms: now_ms,
@@ -220,7 +222,7 @@ impl SearchListCache {
                 has_private,
             },
         );
-        let mut evicted = false;
+        let mut evicted = replaced.is_some_and(|old| old.ids.iter().any(|id| !seen.contains(id)));
         while self.entries.len() > SEARCH_LIST_MAX_ENTRIES {
             let Some(oldest) = self.order.pop_front() else {
                 break;
@@ -235,17 +237,25 @@ impl SearchListCache {
         }
     }
 
-    /// 登出或 401 时清除所有带 `has_private` 标记的搜索列表缓存条目。
-    pub fn clear_private_entries(&mut self) -> usize {
+    /// 旧页可能引用后来转为私有的卡片，退出时也要一起丢弃。
+    pub(super) fn clear_private_entries(&mut self, private_ids: &HashSet<String>) -> usize {
         let before = self.entries.len();
-        self.entries.retain(|_, entry| !entry.has_private);
+        self.entries.retain(|_, entry| {
+            !entry.has_private && !entry.ids.iter().any(|id| private_ids.contains(id))
+        });
         let removed = before.saturating_sub(self.entries.len());
         if removed > 0 {
-            let live: HashSet<&str> = self.entries.keys().map(String::as_str).collect();
-            self.order.retain(|k| live.contains(k.as_str()));
             self.gc_cards();
         }
         removed
+    }
+
+    #[cfg(test)]
+    pub(super) fn private_page_count(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|page| page.has_private)
+            .count()
     }
 
     pub(super) fn cached_card_mut(&mut self, key: &str) -> Option<&mut AppSummary> {
@@ -382,32 +392,11 @@ impl SearchStore {
         self.search_seq == seq
     }
 
-    /// 在线结果与回声 `search_id` 双重校验（任一过期即丢弃）。
-    pub fn should_accept_online_response(&self, seq: u64, sid: Option<&str>) -> bool {
-        if self.search_seq != seq {
-            return false;
-        }
-        if let Some(incoming) = sid.map(str::trim).filter(|s| !s.is_empty()) {
-            let expected = self.current_search_id.trim();
-            if !expected.is_empty() && !expected.eq_ignore_ascii_case(incoming) {
-                return false;
-            }
-        }
-        true
-    }
-
     pub fn settle_search_id(&mut self, sid: &str) {
         let trimmed = sid.trim();
         if !trimmed.is_empty() {
             self.current_search_id = trimmed.to_string();
         }
-    }
-
-    /// 登出或 401 时清理所有带私有仓库标记的内存搜索缓存。
-    pub fn clear_private_cache(&mut self, enrich_cache: &mut RepoEnrichCache) -> usize {
-        let list_cleared = self.list_cache.clear_private_entries();
-        let enrich_cleared = enrich_cache.clear_private_repos().len();
-        list_cleared + enrich_cleared
     }
 }
 
@@ -451,19 +440,53 @@ mod tests {
     #[test]
     fn search_generation_rejects_out_of_order_responses() {
         let mut store = SearchStore::new();
-        let (seq1, sid1) = store.begin_online_search("rust", 100);
-        let (seq2, sid2) = store.begin_online_search("gpui", 200);
+        let (seq1, _) = store.begin_online_search("rust", 100);
+        let (seq2, _) = store.begin_online_search("gpui", 200);
 
         assert!(!store.is_seq_current(seq1));
-        assert!(!store.should_accept_online_response(seq1, Some(&sid1)));
-        assert!(!store.should_accept_online_response(seq2, Some(&sid1)));
-        assert!(store.should_accept_online_response(seq2, Some(&sid2)));
+        assert!(store.is_seq_current(seq2));
+        store.settle_search_id("server-id");
+        assert_eq!(store.current_search_id, "server-id");
 
         // 查询切换后旧 search_id 被关闭
         let seq3 = store.begin_query("zed");
         assert!(!store.is_seq_current(seq2));
         assert!(store.is_seq_current(seq3));
         assert!(store.current_search_id.starts_with("local-"));
+    }
+
+    #[test]
+    fn replacing_a_page_drops_only_unreferenced_cards() {
+        let mut cache = SearchListCache::new();
+        let mut enrich = RepoEnrichCache::new();
+        let mut write = |page, rows: &[AppSummary]| {
+            cache.write(
+                &SearchPageWrite {
+                    query: "rust",
+                    page,
+                    per_page: 2,
+                    rows,
+                    has_more: false,
+                    has_private: false,
+                    now_ms: 100,
+                },
+                &mut enrich,
+            );
+        };
+        write(1, &[make_app("org/shared"), make_app("org/old")]);
+        write(2, &[make_app("org/shared")]);
+        for i in 0..100 {
+            write(1, &[make_app(&format!("org/{i}"))]);
+        }
+        assert_eq!(cache.cards.len(), 2);
+        assert!(cache.cards.contains_key("org/99"));
+        assert_eq!(
+            cache.read("rust", 2, 2, 101).unwrap().rows[0].core.id,
+            "org/shared"
+        );
+        assert!(cache.read("rust", 2, 2, 99).is_none());
+        assert_eq!(cache.cards.len(), 1);
+        assert_eq!(cache.order.len(), 1);
     }
 
     #[test]
@@ -474,10 +497,23 @@ mod tests {
 
         store.list_cache.write(
             &SearchPageWrite {
-                query: "secret",
+                query: "previously public",
                 page: 1,
                 per_page: 20,
                 rows: &[make_app("org/private-repo")],
+                has_more: false,
+                has_private: false,
+                now_ms: now - 1,
+            },
+            &mut enrich,
+        );
+        enrich.record_private_repos(&["ORG/private-repo".into()]);
+        store.list_cache.write(
+            &SearchPageWrite {
+                query: "secret",
+                page: 1,
+                per_page: 20,
+                rows: &[make_app("org/private-repo"), make_app("org/visible")],
                 has_more: false,
                 has_private: true,
                 now_ms: now,
@@ -500,8 +536,17 @@ mod tests {
         assert!(store.list_cache.read("secret", 1, 20, now + 100).is_some());
         assert!(store.list_cache.read("public", 1, 20, now + 100).is_some());
 
-        let cleared = store.clear_private_cache(&mut enrich);
-        assert!(cleared >= 2);
+        assert!(enrich.is_private_repo("org/private-repo"));
+        assert!(!enrich.is_private_repo("org/visible"));
+        let removed = enrich.clear_private_repos();
+        let cleared = store.list_cache.clear_private_entries(&removed);
+        assert!(enrich.peek_card("org/visible").is_some());
+        assert_eq!(cleared, 2);
+        assert!(store
+            .list_cache
+            .read("previously public", 1, 20, now + 200)
+            .is_none());
+        assert!(!store.list_cache.cards.contains_key("org/private-repo"));
         assert!(store.list_cache.read("secret", 1, 20, now + 200).is_none());
         assert!(enrich.peek_card("org/private-repo").is_none());
         assert!(store.list_cache.read("public", 1, 20, now + 200).is_some());

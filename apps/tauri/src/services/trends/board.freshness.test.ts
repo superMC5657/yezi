@@ -6,6 +6,7 @@ import { makeEnrichedApp, makeFreshTrendCard, makeTrendRepo } from '../../views/
 import { tauriApi } from '../api';
 import { __resetIconStoreForTests, admitIconHit, getBufferedIcon } from '../iconStore';
 import { createTrendBoardSession, type TrendBoardSession } from './boardSession';
+import { forgetPrivateStarredQueries } from '../starred/starredMemory';
 import { clearTrendEnrichCache, peekFreshRepoCard } from './enrich';
 import { recordSharedConfirmedOthers, isSharedRepoConfirmedOther, clearPrivateSharedRepoCards, putRepoCard, recordSharedPrivateRepos } from '../repoEnrichCache';
 
@@ -45,6 +46,25 @@ describe('趋势榜镜像新鲜度与切榜世代', () => {
     __resetIconStoreForTests();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each([true, false])('换号后清理已转私仓的旧搜索索引，趋势监听先注册 %s', (boardFirst) => {
+    const session = createTrendBoardSession();
+    const key = { query: 'public', page: 1, perPage: 10 };
+    const secret = makeEnrichedApp({ id: 'acme/private' });
+    writeSearchListCache(key, [secret]);
+    recordSharedPrivateRepos([secret.id]);
+    if (boardFirst) session.start();
+    window.addEventListener('yezi:oauth-changed', forgetPrivateStarredQueries);
+    if (!boardFirst) session.start();
+    try {
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+      expect(readSearchListCacheEntry(key)).toBeUndefined();
+      expect(peekFreshRepoCard(secret.id)).toBeUndefined();
+    } finally {
+      window.removeEventListener('yezi:oauth-changed', forgetPrivateStarredQueries);
+      session.dispose();
+    }
   });
 
   it('超时生成的展示卡不入富卡池；当前循环不重试，下次榜单请求仍可充实', async () => {

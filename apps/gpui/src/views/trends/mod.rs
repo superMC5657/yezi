@@ -14,7 +14,9 @@ use gpui_component::Icon;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::icons::IconLane;
 use yezi_core::models::AppSummary;
-use yezi_core::trends::models::{TrendBoardId, TrendBoardResponse, TrendErrorKind};
+#[cfg(test)]
+use yezi_core::trends::models::TrendBoardResponse;
+use yezi_core::trends::models::{TrendBoardId, TrendErrorKind};
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
@@ -176,7 +178,8 @@ impl TrendsView {
         self.was_active = active;
     }
 
-    /// 供测试或外部显式注入榜单会话（如测试 `stale` / `error_kind` / 排序渲染）。
+    /// 注入榜单会话以测试过期、失败和排序状态。
+    #[cfg(test)]
     pub fn set_test_response(&mut self, response: TrendBoardResponse, cx: &mut Context<Self>) {
         self.initial_load_started = true;
         let (gen, key) = self.session.begin_fetch(false);

@@ -268,10 +268,6 @@ impl NavigationStore {
         self.scroll_offsets.get(&view).copied().unwrap_or(0.0)
     }
 
-    pub fn clear_scroll_offset(&mut self, view: ViewType) {
-        self.scroll_offsets.remove(&view);
-    }
-
     pub fn push_modal(&mut self, modal: OpenModal) {
         self.modal_stack.push(modal);
     }

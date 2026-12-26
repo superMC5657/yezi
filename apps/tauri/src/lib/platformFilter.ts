@@ -85,19 +85,19 @@ export function matchPlatformSetWithLoading(
   return matchPlatformSet(app, selected);
 }
 
-/** 从传入的选择集合中仅保留已知的规范化平台 ID。 */
-function knownSelected(selected: ReadonlySet<string>): Set<string> {
-  const out = new Set<string>();
+function knownSelected(selected: Iterable<unknown>): Set<PlatformId> {
+  const out = new Set<PlatformId>();
   for (const id of selected) {
-    const n = normalizePlatform(id);
-    if (KNOWN_PLATFORMS.has(n)) out.add(n);
+    if (typeof id !== 'string') continue;
+    const normalized = normalizePlatform(id);
+    if (isPlatformId(normalized)) out.add(normalized);
   }
   return out;
 }
 
 /** 应用支持至少一个已选平台时返回 true；空 `platforms` 仅匹配 `other` 桶。 */
 export function matchPlatformSet(app: LoadingRow, selected: ReadonlySet<string>): boolean {
-  const wanted = knownSelected(selected);
+  const wanted: ReadonlySet<string> = knownSelected(selected);
   if (wanted.size === 0) return false;
   if (!app.platforms || app.platforms.length === 0) return wanted.has('other');
   return app.platforms.some((p) => wanted.has(normalizePlatform(p)));
@@ -106,11 +106,7 @@ export function matchPlatformSet(app: LoadingRow, selected: ReadonlySet<string>)
 /** 切换平台选中状态；未知平台 ID 时返回原集合副本。 */
 export function togglePlatformSet(prev: ReadonlySet<PlatformId>, id: string): Set<PlatformId> {
   const n = normalizePlatform(id);
-  const next = new Set<PlatformId>();
-  for (const entry of prev) {
-    const normalized = normalizePlatform(entry);
-    if (isPlatformId(normalized)) next.add(normalized);
-  }
+  const next = knownSelected(prev);
   if (!isPlatformId(n)) return next;
   if (next.has(n)) {
     next.delete(n);
@@ -122,13 +118,7 @@ export function togglePlatformSet(prev: ReadonlySet<PlatformId>, id: string): Se
 
 /** 将字符串数组解析为已知平台集合；null/undefined 或空数组均返回空 Set（不回退全选）。 */
 export function parseSelectedPlatformArray(input: readonly string[] | null | undefined): Set<PlatformId> {
-  const out = new Set<PlatformId>();
-  if (input === null || input === undefined) return out;
-  for (const raw of input) {
-    const n = normalizePlatform(raw);
-    if (isPlatformId(n)) out.add(n);
-  }
-  return out;
+  return knownSelected(input ?? []);
 }
 
 /** 趋势榜缺少富卡时生成展示占位的等待时间。 */
@@ -306,39 +296,19 @@ export function selectListLiteTargets(
 export const PLATFORM_FILTER_STORAGE_KEY = 'yezi:platform-filter:v2';
 const PLATFORM_RESET_EVENT = 'yezi:reset-platform-filter';
 
-/** 解析 localStorage 字符串为平台集合；仅在缺失或无效 JSON 时回退全选（有效 `[]` 保持为空）。 */
-export function parseSelectedPlatforms(raw: string | null | undefined): Set<PlatformId> {
-  const full = new Set<PlatformId>(PLATFORM_IDS);
-  if (!raw) return full;
-  let parsed: unknown;
+// 无效旧偏好不应写入 Core，有效的空数组表示不选任何平台。
+export function parseStoredPlatforms(raw: string | null | undefined): Set<PlatformId> | null {
+  if (!raw) return null;
   try {
-    parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parseSelectedPlatformArray(parsed) : null;
   } catch {
-    return full;
+    return null;
   }
-  if (!Array.isArray(parsed)) return full;
-  const known = new Set<PlatformId>();
-  for (const id of parsed) {
-    if (typeof id !== 'string') continue;
-    const n = normalizePlatform(id);
-    if ((PLATFORM_IDS as readonly string[]).includes(n)) known.add(n as PlatformId);
-  }
-  return known;
 }
 
-/**
- * 首次渲染时读取持久化的平台选择（保证不抛错：缺失/损坏/存储异常回退至全选集合，有效空数组保持为空）。
- */
-export function loadSelectedPlatforms(): Set<PlatformId> {
-  const full = new Set<PlatformId>(PLATFORM_IDS);
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return full;
-    const current = window.localStorage.getItem(PLATFORM_FILTER_STORAGE_KEY);
-    if (current !== null) return parseSelectedPlatforms(current);
-    return full;
-  } catch {
-    return full;
-  }
+export function parseSelectedPlatforms(raw: string | null | undefined): Set<PlatformId> {
+  return parseStoredPlatforms(raw) ?? new Set(PLATFORM_IDS);
 }
 
 /** 清理持久化存储并广播平台过滤器重置事件。 */

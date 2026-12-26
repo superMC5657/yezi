@@ -1,0 +1,12 @@
+[
+  {"input": "https://github.com:443/o/r", "expected": "o/r"},
+  {"input": "https://github.com./o/r", "expected": "o/r"},
+  {"input": "https://api.github.com:443/o/r", "expected": "github:api.github.com/o/r"},
+  {"input": "https://github.com:8443/o/r", "expected": "github:github.com:8443/o/r"},
+  {"input": "https://Git.Example.Com.:443/Org/Repo.git", "expected": "gitea:git.example.com/org/repo"},
+  {"input": "http://git.example.com:80/o/r", "expected": "gitea:git.example.com/o/r"},
+  {"input": "https://git.example.com:8443/o/r", "expected": "gitea:git.example.com:8443/o/r"},
+  {"input": "http://git.example.com:443/o/r", "expected": "gitea:git.example.com:443/o/r"},
+  {"input": "https://git.example.com:80/o/r", "expected": "gitea:git.example.com:80/o/r"},
+  {"input": "gt:git.example.com:443/o/r", "expected": "gitea:git.example.com:443/o/r"}
+]

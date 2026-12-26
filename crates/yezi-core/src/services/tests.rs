@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn app_id_matches_shell_url_fixtures() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        input: String,
+        expected: String,
+    }
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/canonical-repo-urls.json"
+    ))
+    .unwrap();
+    for case in cases {
+        assert_eq!(
+            require_app_id(&case.input).unwrap(),
+            case.expected,
+            "{}",
+            case.input
+        );
+    }
+}
+
+#[test]
 fn test_select_best_asset() {
     let assets = vec![
         crate::models::ReleaseAsset {

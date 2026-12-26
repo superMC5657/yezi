@@ -1,5 +1,6 @@
 /** Canonical App Id 归一与 `canonicalAppId` 对齐测试。 */
 import { describe, expect, it } from 'vitest';
+import canonicalUrls from '../../../../tests/fixtures/canonical-repo-urls.json';
 import {
   canonicalAppId,
   normalizeId,
@@ -40,13 +41,9 @@ describe('normalizeId（canonical 深度，与后端 canonical_lookup_id 同值�
     expect(normalizeId('https://xx-github.com/o/r')).toBe('gitea:xx-github.com/o/r');
   });
 
-  it('宿主端口/尾点在白名单匹配前剥离（后端 matches_host 同口径）', () => {
-    expect(normalizeId('https://github.com:443/o/r')).toBe('o/r');
-    expect(normalizeId('https://github.com./o/r')).toBe('o/r');
-    expect(normalizeId('https://api.github.com:443/o/r')).toBe('github:api.github.com:443/o/r');
-    expect(normalizeId('https://git.example.com:8443/o/r')).toBe(
-      'gitea:git.example.com:8443/o/r',
-    );
+  it.each(canonicalUrls)('只折叠 URL 对应协议的默认端口 $input', ({ input, expected }) => {
+    expect(normalizeId(input)).toBe(expected);
+    expect(parseCanonicalCoord(input)?.id).toBe(expected);
   });
 
   it('不可解析回退小写（total 不断路由，同 canonical_lookup_id）', () => {
@@ -71,6 +68,18 @@ describe('normalizeId（canonical 深度，与后端 canonical_lookup_id 同值�
 });
 
 describe('canonicalAppId（Option 形态，门禁用）', () => {
+  it.each([
+    'gitea:attacker@internal:8080/o/r', 'https://user:pass@github.com/o/r',
+    'https://github.com../o/r', 'https://-git.example.com/o/r',
+    'https://example.com:0/o/r', 'https://example.com:65536/o/r',
+    'https://example.com:abc/o/r', 'gitea:example.com:/o/r',
+    '../..', './foo', 'foo/.', 'foo/..', 'github:../emails', 'codeberg:./repo',
+    'o\x00/r', 'o/r\x07', 'o/r\n', 'o@x/r', 'o/r%2f',
+  ])('与 Rust 解析器一致拒绝无效坐标 %j', (input) => {
+    expect(canonicalAppId(input)).toBeNull();
+    expect(parseCanonicalCoord(input)).toBeNull();
+  });
+
   it('可解析返回 canonical，不可解析返回 null', () => {
     expect(canonicalAppId('gh:Owner/Repo')).toBe('owner/repo');
     expect(canonicalAppId('codeberg:O/R')).toBe('codeberg:o/r');

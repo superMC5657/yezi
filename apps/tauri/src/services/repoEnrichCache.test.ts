@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSummary } from '../types';
+import cardMergeCases from '../../../../tests/fixtures/repo-card-merge.json';
 
 vi.mock('./api', () => ({
   tauriApi: {},
@@ -11,6 +12,7 @@ vi.mock('./api/catalog', () => ({
 
 import {
   REPO_ENRICH_CACHE_TTL_MS,
+  fillMissingFromPrev,
   clearPrivateSharedRepoCards,
   healSummaryPlaceholders,
   hydrateCardsByIds,
@@ -63,6 +65,18 @@ beforeEach(() => {
 });
 
 describe('repoEnrichCache', () => {
+  it.each(cardMergeCases)('两端富卡合并规则 $description / $version / $license', (item) => {
+    const old = row('org/app', { description: '已有简介', latest_version: 'v1', license: item.previousLicense ?? 'MIT' });
+    const next = row(old.id, {
+      description: item.description,
+      latest_version: item.version,
+      license: item.license,
+      forge: item.forge,
+    });
+    const result = fillMissingFromPrev(old, next);
+    expect([result.description, result.latest_version, result.license]).toEqual(item.expected);
+  });
+
   it('趋势写入的具平台摘要首帧回填搜索/Star 行，并剥离 data: 与收录标注', () => {
     putTrendEnrichMemory({
       'acme/tool': row('acme/tool', {
@@ -173,6 +187,14 @@ describe('三态单仓富卡镜像', () => {
     expect(card?.description).toBe('Real desc');
     expect(card?.license).toBe('MIT');
     expect(card?.stars).toBe(99);
+  });
+
+  it('新搜索的空字段不续期已过期的版本和平台', () => {
+    const now = Date.now();
+    const id = 'org/stale';
+    recordSharedRepoCards([row(id, { platforms: ['linux'], latest_version: 'v1' })], now - REPO_ENRICH_CACHE_TTL_MS);
+    recordSharedRepoCards([row(id)], now);
+    expect(peekFreshRepoCard(id, now)).toMatchObject({ platforms: [], latest_version: 'latest' });
   });
 
   it('收录卡不入池', () => {

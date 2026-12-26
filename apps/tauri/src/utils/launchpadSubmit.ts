@@ -23,13 +23,6 @@ export const LAUNCHPAD_CATEGORIES = [
 
 export type LaunchpadCategoryKey = (typeof LAUNCHPAD_CATEGORIES)[number];
 
-export const LAUNCHPAD_TIERS: readonly LaunchpadTier[] = [
-  'free',
-  'spotlight-7d',
-  'spotlight-14d',
-  'spotlight-30d',
-] as const;
-
 const CATEGORY_ZH_NAMES: Readonly<Record<LaunchpadCategoryKey, string>> = {
   dev: '开发编程',
   system: '系统实用',

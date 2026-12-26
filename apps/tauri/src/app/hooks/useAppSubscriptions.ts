@@ -10,7 +10,7 @@ import {
   subscribeIconWrites,
 } from '../../services/iconStore';
 import { patchSearchListCacheIcon } from '../../services/search/searchListCache';
-import { forgetPrivateStarredQueries } from '../../services/starred/starredMemory';
+import { forgetPrivateStarredQueries, noteStarredLogin } from '../../services/starred/starredMemory';
 import { hydrateRecentViewsMask } from '../../services/recentViewsMask';
 import { normalizeIdLowerSet } from '../../services/normalizeId';
 import { annotateIsCataloged, buildCatalogIdSet, prepareRecentViews, restampLocalMarks } from '../selectors';
@@ -260,12 +260,21 @@ export function useAppSubscriptions({
     let authRead = 0;
     let lastGeneration = 0;
     let pendingAuth: { generation: number; read: number } | undefined;
+    const notifyRecoveredSession = () => {
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed', { detail: { recovered: true } }));
+    };
+    const applyOAuthUser = (user: OAuthUser | null, recovered = false) => {
+      const changed = noteStarredLogin(user && !user.is_expired ? user.login : undefined);
+      // 快照也能单独带来换号。同步作废搜索、趋势、图标等在途请求，沿用已恢复的身份。
+      if (recovered && changed) notifyRecoveredSession();
+      setOAuthUser(user);
+    };
     const loadOAuthUser = (startup = false) => {
       const read = ++authRead;
       const request = (startup && startupAuthRead.current) || tauriApi.getOAuthUser();
       if (startup) startupAuthRead.current = request;
       request.then((user) => {
-        if (ctx.mounted && read === authRead) setOAuthUser(user);
+        if (ctx.mounted && read === authRead) applyOAuthUser(user);
       }).catch(() => {}).finally(() => {
         if (startupAuthRead.current === request) startupAuthRead.current = undefined;
       });
@@ -275,7 +284,7 @@ export function useAppSubscriptions({
       void startupSnapshot.then(snapshot => {
         if (!ctx.mounted || authRead !== read
           || snapshot.generation < Math.max(lastGeneration, pendingAuth?.generation ?? 0)) return;
-        if (snapshot.oauth_user !== undefined) setOAuthUser(snapshot.oauth_user);
+        if (snapshot.oauth_user !== undefined) applyOAuthUser(snapshot.oauth_user);
         if (snapshot.oauth_refresh_needed) loadOAuthUser();
       }).catch(() => {});
     } else {
@@ -291,7 +300,7 @@ export function useAppSubscriptions({
         if (!ctx.mounted) return;
         if (recovered) {
           // Even when the account has logged in again, forget caches from the old session.
-          window.dispatchEvent(new CustomEvent('yezi:oauth-changed', { detail: { recovered: true } }));
+          notifyRecoveredSession();
           return;
         }
         if (ctx.mounted) {
@@ -311,7 +320,7 @@ export function useAppSubscriptions({
       lastGeneration = snap.generation;
       if ((pendingAuth?.generation !== snap.generation || pendingAuth.read === authRead) && snap.oauth_user !== undefined) {
         ++authRead;
-        setOAuthUser(snap.oauth_user);
+        applyOAuthUser(snap.oauth_user, true);
       }
       if (Array.isArray(snap.cached_updates)) {
         window.dispatchEvent(new CustomEvent('yezi:replace-updates', { detail: { generation: snap.generation, rows: snap.cached_updates } }));

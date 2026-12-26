@@ -255,6 +255,7 @@ impl StarredFeed {
         &self.rows
     }
 
+    #[cfg(test)]
     pub fn set_test_rows(
         &mut self,
         query_key: impl Into<String>,
@@ -537,6 +538,9 @@ impl StarredFeed {
                     this.app_store.update(cx, |s, _| {
                         s.update_enrich_cache(|cache| {
                             for (id, card) in &by_id {
+                                if card.is_private {
+                                    cache.record_private_repos(std::slice::from_ref(id));
+                                }
                                 if card.summary.core.is_cataloged != Some(true)
                                     && yezi_core::models::repo_card_is_fresh(
                                         card.updated_at,
@@ -548,7 +552,6 @@ impl StarredFeed {
                                         id,
                                         card.summary.clone(),
                                         card.updated_at as u64 * 1000,
-                                        card.is_private,
                                     );
                                 }
                             }

@@ -12,12 +12,12 @@ use yezi_core::models::{AppCore, AppSummary, InstalledApp, UpdateItem, UpdateRul
 
 /// 自维护本地收录状态判定（`collected` 与磁盘残留 `local_collected` 同义）。
 pub fn is_collected_status(status: Option<&str>) -> bool {
-    matches!(status, Some("collected" | "local_collected"))
+    status.is_some_and(yezi_core::db::custom_apps::is_collected_status)
 }
 
 /// 判定状态是否属于本地库成员（已收录或已提交）。
 pub fn is_local_library_status(status: Option<&str>) -> bool {
-    is_collected_status(status) || matches!(status, Some("submitted"))
+    status.is_some_and(yezi_core::db::custom_apps::is_local_library_status)
 }
 
 /// 为行生成全部别名键（`canonical_lookup_id` 及 GitHub 兼容 `owner/repo` 键；非 GitHub Forge 不与 GitHub 碰撞）。
@@ -69,31 +69,10 @@ pub fn has_id_alias_match(
         .any(|k| set.contains(&k))
 }
 
-fn format_utc_ymd(epoch_secs: i64) -> Option<String> {
-    if epoch_secs <= 0 {
-        return None;
-    }
-    let days = epoch_secs.div_euclid(86_400);
-    // Howard Hinnant civil-from-days algorithm
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
-    Some(format!("{year:04}-{m:02}-{d:02}"))
-}
-
 /// 将未归档本地库 `CustomAppEntry` 投影为 `AppSummary`（`source="local"`，`is_cataloged=true`，`is_verified=false`）。
 pub fn custom_entry_to_summary(entry: &CustomAppEntry) -> AppSummary {
     let status = if is_collected_status(Some(entry.status.as_str())) {
         "collected".to_string()
-    } else if entry.status == "submitted" {
-        "submitted".to_string()
     } else {
         entry.status.clone()
     };
@@ -104,7 +83,10 @@ pub fn custom_entry_to_summary(entry: &CustomAppEntry) -> AppSummary {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| format_utc_ymd(entry.created_at));
+        .or_else(|| {
+            (entry.created_at > 0)
+                .then(|| yezi_core::date_utils::format_epoch_secs_ymd(entry.created_at))
+        });
 
     AppSummary {
         core: AppCore {
@@ -324,38 +306,33 @@ fn local_hit_status<'a>(row: &AppSummary, index: &'a LocalAliasStatus) -> Option
 pub fn annotate_is_cataloged(
     row: &AppSummary,
     catalog_ids: &HashSet<String>,
-    local_lookup: &LocalAliasStatus,
+    local_lookup: Option<&LocalAliasStatus>,
 ) -> AppSummary {
-    if row.core.source.as_deref() == Some("custom") {
+    let core = &row.core;
+    let stale_local =
+        core.source.as_deref() == Some("local") || is_collected_status(core.status.as_deref());
+    if core.source.as_deref() == Some("custom") || (local_lookup.is_none() && stale_local) {
         return row.clone();
     }
-    if row.core.is_verified {
-        let mut next = row.clone();
-        next.core.is_cataloged = Some(
-            has_id_alias_match(
-                &row.core.id,
-                Some(row.core.owner.as_str()),
-                Some(row.core.repo.as_str()),
-                row.core.forge.as_deref(),
-                catalog_ids,
-            ) || row.core.is_cataloged == Some(true),
+    if !core.is_verified {
+        if let Some(status) = local_lookup.and_then(|lookup| local_hit_status(row, lookup)) {
+            return mark_local_source(row, Some(status));
+        }
+    }
+    let in_catalog = (core.is_verified && core.is_cataloged == Some(true))
+        || has_id_alias_match(
+            &core.id,
+            Some(&core.owner),
+            Some(&core.repo),
+            core.forge.as_deref(),
+            catalog_ids,
         );
-        return next;
-    }
-
-    if let Some(status) = local_hit_status(row, local_lookup) {
-        return mark_local_source(row, Some(status));
-    }
-
-    let in_catalog = has_id_alias_match(
-        &row.core.id,
-        Some(row.core.owner.as_str()),
-        Some(row.core.repo.as_str()),
-        row.core.forge.as_deref(),
-        catalog_ids,
-    );
     let mut next = row.clone();
     next.core.is_cataloged = Some(in_catalog);
+    if stale_local {
+        next.core.source = in_catalog.then(|| "remote".to_string());
+        next.core.status = None;
+    }
     next
 }
 
@@ -363,7 +340,7 @@ pub fn annotate_is_cataloged(
 pub fn annotate_online_cataloged(
     online_apps: &[AppSummary],
     catalog_ids: &HashSet<String>,
-    local_lookup: &LocalAliasStatus,
+    local_lookup: Option<&LocalAliasStatus>,
 ) -> Vec<AppSummary> {
     online_apps
         .iter()
@@ -377,33 +354,10 @@ pub fn restamp_local_marks(
     catalog_ids: &HashSet<String>,
     local_apps: Option<&LocalAliasStatus>,
 ) -> Vec<AppSummary> {
-    let Some(locals) = local_apps else {
-        return rows.to_vec();
-    };
-    rows.iter()
-        .map(|row| {
-            if row.core.is_verified || row.core.source.as_deref() == Some("custom") {
-                return row.clone();
-            }
-            if let Some(status) = local_hit_status(row, locals) {
-                return mark_local_source(row, Some(status));
-            }
-            let in_catalog = has_id_alias_match(
-                &row.core.id,
-                Some(row.core.owner.as_str()),
-                Some(row.core.repo.as_str()),
-                row.core.forge.as_deref(),
-                catalog_ids,
-            );
-            let mut next = row.clone();
-            if next.core.source.as_deref() == Some("local") {
-                next.core.source = None;
-                next.core.status = None;
-            }
-            next.core.is_cataloged = Some(in_catalog);
-            next
-        })
-        .collect()
+    match local_apps {
+        Some(_) => annotate_online_cataloged(rows, catalog_ids, local_apps),
+        None => rows.to_vec(),
+    }
 }
 
 /// 按当前设备平台选择过滤应用列表（加载中行在非空选择下保持可见，空选择 `∅` 恒返回空）。

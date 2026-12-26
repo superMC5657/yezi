@@ -1,0 +1,8 @@
+[
+  {"description":"GitHub 社区开源项目","version":"LATEST","license":"OTHER","forge":"github","expected":["已有简介","v1","MIT"]},
+  {"description":"跨平台开源项目（示例）","version":"...","license":"NOASSERTION","forge":"github","expected":["已有简介","v1","MIT"]},
+  {"description":"No Description","version":"  latest ","license":"OpenSource","forge":"gitea","expected":["已有简介","v1","MIT"]},
+  {"description":"...","version":"","license":"OpenSource","forge":"github","expected":["已有简介","v1","OpenSource"]},
+  {"description":"-","version":"latest","license":"UNKNOWN","previousLicense":"OpenSource","forge":"github","expected":["已有简介","v1","OpenSource"]},
+  {"description":"No description needed tool","version":"latest-beta","license":"Apache-2.0","forge":"github","expected":["No description needed tool","latest-beta","Apache-2.0"]}
+]

@@ -167,13 +167,6 @@ impl AppIcon {
         self
     }
 
-    pub fn maybe_local_path(mut self, path: Option<PathBuf>) -> Self {
-        if let Some(p) = path.filter(|p| is_local_image_path(p)) {
-            self.local_path = Some(p);
-        }
-        self
-    }
-
     pub fn override_path(mut self, path: Option<PathBuf>) -> Self {
         if let Some(p) = path.filter(|p| is_local_image_path(p)) {
             self.override_path = Some(p);

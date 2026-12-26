@@ -6,6 +6,7 @@
 use crate::app_runtime::{spawn_core, YeziGlobal};
 use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
+use crate::components::controls::selection_checkbox;
 use crate::components::{
     status_icon, AppIconFrame, AppIconFrameSize, CountBadge, EmptyState, StatusTag,
 };
@@ -500,15 +501,10 @@ impl Render for CollectionPreviewModal {
                                     this.toggle_select(&toggle_id, cx);
                                 }))
                         })
-                        .child(render_preview_checkbox(
-                            installed || is_sel,
-                            installed,
-                            theme,
-                        ))
+                        .child(selection_checkbox(installed || is_sel, installed, theme))
                         .child({
                             let frame = AppIconFrame::new(app.core.name.clone())
                                 .app_id(app.core.id.clone())
-                                .icon_bg(app.core.icon_bg.clone())
                                 .remote_url_hint(app.core.icon.clone())
                                 .size(AppIconFrameSize::Sm);
                             match icon_store.clone() {
@@ -743,42 +739,6 @@ impl Render for CollectionPreviewModal {
             .body(body)
             .footer(footer)
     }
-}
-
-fn render_preview_checkbox(checked: bool, disabled: bool, theme: &YeziTheme) -> AnyElement {
-    let palette = &theme.palette;
-    h_flex()
-        .w(px(15.0))
-        .h(px(15.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(theme.radii.xs)
-        .border_1()
-        .border_color(if checked && !disabled {
-            palette.brand_primary
-        } else {
-            palette.border_default
-        })
-        .bg(if checked && !disabled {
-            palette.brand_primary
-        } else if checked {
-            palette.bg_fill_control
-        } else {
-            palette.bg_input
-        })
-        .when(checked, |b| {
-            b.child(
-                Icon::new(YeziIcon::Check)
-                    .size(px(10.0))
-                    .text_color(if disabled {
-                        palette.text_tertiary
-                    } else {
-                        palette.btn_primary_text
-                    }),
-            )
-        })
-        .into_any_element()
 }
 
 #[cfg(test)]

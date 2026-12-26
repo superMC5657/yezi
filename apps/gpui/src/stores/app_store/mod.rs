@@ -46,7 +46,7 @@ use crate::stores::search_store::SearchStore;
 use crate::stores::selectors::{
     host_platform, merge_apps_for_platform_counts, select_favorites_view_apps,
     select_platform_counts, select_platform_filtered_apps, sidebar_favorites_count,
-    sidebar_pending_count, PendingGroupCounts,
+    sidebar_pending_count,
 };
 use crate::stores::starred_store::StarredSessionStore;
 use crate::theme::{apply_theme_settings, NoticeTone, YeziTheme};

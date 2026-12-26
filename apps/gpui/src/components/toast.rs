@@ -177,10 +177,6 @@ impl ToastStore {
         self.show(text, NoticeTone::Success, cx)
     }
 
-    pub fn show_warning(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> u64 {
-        self.show(text, NoticeTone::Warning, cx)
-    }
-
     pub fn show_error(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> u64 {
         self.show(text, NoticeTone::Error, cx)
     }

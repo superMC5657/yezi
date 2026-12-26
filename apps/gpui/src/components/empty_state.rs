@@ -15,7 +15,6 @@ use std::rc::Rc;
 enum EmptyIconTone {
     #[default]
     Muted,
-    Warning,
     Danger,
     Success,
 }
@@ -50,14 +49,6 @@ impl EmptyState {
 
     pub fn icon_size(mut self, size: Pixels) -> Self {
         self.icon_size = size;
-        self
-    }
-
-    /// 错误/降级态时用警示色渲染图标以区分普通空态。
-    pub fn warning_icon(mut self, warning: bool) -> Self {
-        if warning {
-            self.icon_tone = EmptyIconTone::Warning;
-        }
         self
     }
 
@@ -105,7 +96,6 @@ impl RenderOnce for EmptyState {
         let palette = &theme.palette;
         let icon_color = match self.icon_tone {
             EmptyIconTone::Muted => palette.text_tertiary,
-            EmptyIconTone::Warning => palette.status_warning,
             EmptyIconTone::Danger => palette.status_danger,
             EmptyIconTone::Success => palette.status_success,
         };

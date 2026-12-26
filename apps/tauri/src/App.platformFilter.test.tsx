@@ -1,6 +1,6 @@
 /** 测试 App 级平台筛选状态、localStorage 持久化与跨视图计数一致性。 */
 import { describe, expect, it, afterEach, onTestFinished, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { memo, type NamedExoticComponent } from 'react';
 import type { AppSummary, DownloadAssetResult, DownloadProgressPayload, UpdateCheckProgressPayload, UpdateItem } from './types';
 import type { MyAppsState } from './app/hooks/useMyAppsState';
@@ -8,7 +8,6 @@ import { openPlatformFilter } from './test-utils/platformFilter';
 import {
   PLATFORM_FILTER_STORAGE_KEY,
   PLATFORM_IDS,
-  loadSelectedPlatforms,
   matchPlatformSet,
   parseSelectedPlatformArray as parsePersistedSelection,
   parseSelectedPlatforms,
@@ -55,7 +54,7 @@ describe('task3: platform-filter persistence (Decision B select-nothing)', () =>
     expect(PLATFORM_FILTER_STORAGE_KEY).toBe('yezi:platform-filter:v2');
   });
 
-  it('no key (null) → full 5-platform set', () => {
+  it('no key (null) → full platform set', () => {
     expect(parseSelectedPlatforms(null)).toEqual(new Set(PLATFORM_IDS));
     expect(parseSelectedPlatforms(undefined)).toEqual(new Set(PLATFORM_IDS));
     expect(parseSelectedPlatforms('')).toEqual(new Set(PLATFORM_IDS));
@@ -93,56 +92,33 @@ describe('task3: platform-filter persistence (Decision B select-nothing)', () =>
     );
   });
 
-  it('throwing storage → still renders (loader never throws, yields full set)', () => {
-    const g = globalThis as Record<string, unknown>;
-    const prevWindow = g['window'];
-    g['window'] = {
-      localStorage: {
-        getItem: () => {
-          throw new Error('denied');
-        },
-      },
-    };
+  function initialSelection() {
+    const catalogLists = { apps: [], patchPlatforms: vi.fn() };
+    const hook = renderHook(() => usePlatformFilter({ currentView: 'home', catalogLists }));
+    hook.unmount();
+    return hook.result.current.selectedPlatforms;
+  }
+
+  it('falls back to all platforms if local storage is unavailable', () => {
+    const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied'); });
     try {
-      expect(() => loadSelectedPlatforms()).not.toThrow();
-      expect(loadSelectedPlatforms()).toEqual(new Set(PLATFORM_IDS));
+      expect(initialSelection()).toEqual(new Set(PLATFORM_IDS));
+      expect(read).toHaveBeenCalledWith(PLATFORM_FILTER_STORAGE_KEY);
     } finally {
-      if (prevWindow === undefined) delete g['window'];
-      else g['window'] = prevWindow;
+      read.mockRestore();
     }
   });
 
-  it('loadSelectedPlatforms honors a stored empty array (no full-set fallback on reload)', () => {
-    window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify([]));
-    expect(loadSelectedPlatforms()).toEqual(new Set<string>([]));
-  });
-
-  it('loadSelectedPlatforms restores a stored subset exactly', () => {
-    window.localStorage.setItem(
-      PLATFORM_FILTER_STORAGE_KEY,
-      JSON.stringify(['windows', 'ios'])
-    );
-    expect(loadSelectedPlatforms()).toEqual(new Set(['windows', 'ios']));
-  });
-
-  it('loadSelectedPlatforms yields the full set when nothing is stored', () => {
-    expect(loadSelectedPlatforms()).toEqual(new Set(PLATFORM_IDS));
-  });
-
-  it('v2 key absent while a foreign key exists → full set (only v2 is read)', () => {
-    window.localStorage.setItem('yezi:platform-filter:v1', JSON.stringify(['windows', 'ios']));
-    expect(loadSelectedPlatforms()).toEqual(new Set(PLATFORM_IDS));
-  });
-
-  it('v2 key present → read as-is, ignoring any foreign key', () => {
-    window.localStorage.setItem('yezi:platform-filter:v1', JSON.stringify(['windows']));
-    window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, JSON.stringify(['ios']));
-    expect(loadSelectedPlatforms()).toEqual(new Set(['ios']));
-  });
-
-  it('v2 corrupt payload falls back to full set', () => {
-    window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, '{bad');
-    expect(loadSelectedPlatforms()).toEqual(new Set(PLATFORM_IDS));
+  it.each([
+    [null, PLATFORM_IDS],
+    ['{bad', PLATFORM_IDS],
+    ['[]', []],
+    ['["windows","ios"]', ['windows', 'ios']],
+    ['[null,12,"iOS","amigaos"]', ['ios']],
+  ] as const)('restores the v2 selection %s and ignores unrelated keys', (raw, expected) => {
+    window.localStorage.setItem('yezi:platform-filter:v1', '["linux"]');
+    if (raw !== null) window.localStorage.setItem(PLATFORM_FILTER_STORAGE_KEY, raw);
+    expect(initialSelection()).toEqual(new Set(expected));
   });
 
   it('filtering derivation: empty selection keeps nothing, full keeps all, partial keeps its subset', () => {
@@ -548,6 +524,7 @@ vi.mock('./services/api', () => {
 });
 
 const { App } = await import('./App');
+const { usePlatformFilter } = await import('./app/hooks/usePlatformFilter');
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 

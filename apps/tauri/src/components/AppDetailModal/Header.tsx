@@ -1,3 +1,4 @@
+import { hasTauriBridge } from '../../services/tauriRuntime';
 import { isResolvedLocalAssetUrl, isVersionedAssetUrl } from '../../services/localAssetUrl';
 import { lazyNamed } from '../../lib/lazyNamed';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -36,7 +37,7 @@ import { BookmarkGlyph, StarGlyph } from '../icons/AccentGlyphs';
 
 const ShareBadgeModal = lazyNamed(() => import('../ShareBadgeModal'), 'ShareBadgeModal');
 
-const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+const isTauri = hasTauriBridge();
 
 /** 外链经系统浏览器打开：阻止默认跳转与事件冒泡，避免触发外层卡片/弹层点击。 */
 export function handleOpenExternal(e: React.MouseEvent, url: string): void {

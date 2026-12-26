@@ -69,6 +69,7 @@ pub struct FeaturedView {
     interest_saving: bool,
     debounce_task: Option<Task<()>>,
     fetch_pending: bool,
+    #[cfg(test)]
     fetch_count_for_test: usize,
     _subscriptions: Vec<Subscription>,
 }
@@ -107,6 +108,7 @@ impl FeaturedView {
             interest_saving: false,
             debounce_task: None,
             fetch_pending: false,
+            #[cfg(test)]
             fetch_count_for_test: 0,
             _subscriptions: vec![sub_store, sub_events],
         };
@@ -123,6 +125,7 @@ impl FeaturedView {
         self.page.as_ref()
     }
 
+    #[cfg(test)]
     pub fn fetch_count(&self) -> usize {
         self.fetch_count_for_test
     }
@@ -265,7 +268,10 @@ impl FeaturedView {
         }
         crate::frame_trace::count("request.featured");
         let seq = self.issued_seq;
-        self.fetch_count_for_test += 1;
+        #[cfg(test)]
+        {
+            self.fetch_count_for_test += 1;
+        }
         self.loading = true;
         self.failed = false;
         cx.notify();
@@ -429,7 +435,7 @@ impl FeaturedView {
         let row = annotate_is_cataloged(
             base,
             store.catalog.catalog_id_set(),
-            store.catalog.local_alias_status(),
+            store.catalog.loaded_local_aliases(),
         );
         let reason = format_reasons(locale, &pick.reasons, &|key| Self::filtered_row(store, key));
         (row, reason)

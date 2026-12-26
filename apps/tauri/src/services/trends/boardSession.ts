@@ -6,7 +6,6 @@ import { isResolvedLocalAssetUrl } from '../localAssetUrl';
 import type { AppSummary, TrendBoardId, TrendRepo, TrendsResult } from '../../types';
 import { tauriApi } from '../api';
 import {
-  clearPrivateSharedRepoCards,
   detailHealKeysFor,
   hydrateCardsByIds,
   isSharedPrivateRepo,
@@ -428,7 +427,7 @@ export function createTrendBoardSession(
         }
         privateKeys.clear();
         privateInlineIcons.clear();
-        clearPrivateSharedRepoCards();
+        // 应用级订阅先按私有标记清理分页索引，再释放共享富卡。这里只清榜单镜像。
         updateEnrichedApps(next);
         updateConfirmedOtherIds(confirmed);
       };

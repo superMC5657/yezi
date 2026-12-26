@@ -33,7 +33,6 @@ pub struct RulesTabCounts {
 pub struct RuleIdentity {
     pub display_name: String,
     pub icon: String,
-    pub icon_bg: String,
     pub show_id: bool,
 }
 
@@ -58,15 +57,12 @@ pub fn resolve_rule_identity(
         app_id.to_string()
     };
 
-    let (icon, icon_bg) = summary
-        .map(|s| (s.core.icon.clone(), s.core.icon_bg.clone()))
-        .unwrap_or_default();
+    let icon = summary.map(|s| s.core.icon.clone()).unwrap_or_default();
     let show_id = installed.is_some() || display_name != app_id;
 
     RuleIdentity {
         display_name,
         icon,
-        icon_bg,
         show_id,
     }
 }

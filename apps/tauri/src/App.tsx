@@ -1,10 +1,11 @@
+import { hasTauriBridge } from './services/tauriRuntime';
 import { useHostQuotas } from './app/hooks/useHostQuotas';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePendingRoute } from './app/hooks/usePendingRoute';
 import { TitleBar } from './components/TitleBar';
 // ResizeHandles is only loaded in Tauri desktop environment; in test/web environments
 // it is skipped to avoid evaluating Tauri internals or failing on mock contracts.
-const isTauriEnv = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+const isTauriEnv = hasTauriBridge();
 const ResizeHandles = isTauriEnv
   ? React.lazy(() => import('./components/ResizeHandles').then((m) => ({ default: m.ResizeHandles })))
   : () => null;
@@ -42,7 +43,6 @@ import { CardTaskProvider } from './app/CardTaskStatus';
 import { AppContextProvider, type AppActions, type LibraryState } from './app/AppContext';
 import { useToasts } from './useToasts';
 import { useAppSettings } from './useAppSettings';
-import { noteStarredLogin } from './services/starred/starredMemory';
 import { useTranslation } from 'react-i18next';
 import { lazyNamed } from './lib/lazyNamed';
 import { scrollBehavior } from './lib/motion';
@@ -143,11 +143,6 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
   } = useAppSettings();
   // OAuth 登录态（详情弹窗标星门控）
   const [oauthUser, setOAuthUser] = useState<OAuthUser | null>(null);
-  // 登出/401 失效/换账号即清内存里的 `@me:` 私有 Star 缓存，不论收藏页是否挂载。
-  const oauthLogin = oauthUser && !oauthUser.is_expired ? oauthUser.login || undefined : undefined;
-  useEffect(() => {
-    noteStarredLogin(oauthLogin);
-  }, [oauthLogin]);
 
   // 应用内通知通道（关注提醒 / 自更新 / OAuth / 导入导出共用）
   const { toasts, showToast, handleDismissToast, holdToasts } = useToasts();

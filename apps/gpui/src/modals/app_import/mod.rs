@@ -8,7 +8,7 @@ use crate::components::{
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::{ModalShell, ModalSize};
-use crate::stores::{AppEvent, AppStore, ViewType};
+use crate::stores::{AppEvent, AppStore};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
 use crate::utils::app_helper::strip_version_prefix;
 use gpui::{
@@ -257,11 +257,6 @@ impl AppImportModal {
         cx.notify();
     }
 
-    pub fn select_high_confidence_only(&mut self, cx: &mut Context<Self>) {
-        self.selected_ids = default_selected_ids(&self.matches);
-        cx.notify();
-    }
-
     pub fn select_source(&mut self, catalog_id: &str, index: usize, cx: &mut Context<Self>) {
         self.selected_source_by_id
             .insert(catalog_id.to_string(), index);
@@ -356,16 +351,6 @@ impl AppImportModal {
             });
         })
         .detach();
-    }
-
-    pub fn open_custom_scan_settings(&mut self, cx: &mut Context<Self>) {
-        if self.is_importing {
-            return;
-        }
-        self.app_store.update(cx, |s, cx| {
-            s.close_top_modal(cx);
-            s.navigate(ViewType::Settings, cx);
-        });
     }
 
     pub fn start_import(&mut self, cx: &mut Context<Self>) {

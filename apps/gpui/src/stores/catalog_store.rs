@@ -212,7 +212,6 @@ pub struct CatalogStore {
     catalog_ids: OnceCell<HashSet<String>>,
     merged_catalog_ids: OnceCell<HashSet<String>>,
     explicit_local_aliases: OnceCell<LocalAliasStatus>,
-    merged_local_aliases: OnceCell<LocalAliasStatus>,
     online_local_aliases: OnceCell<LocalAliasStatus>,
     extra_positions: OnceCell<HashMap<String, usize>>,
     categories: RefCell<Option<CategoryProjection>>,
@@ -255,7 +254,6 @@ impl CatalogStore {
             catalog_ids: Default::default(),
             merged_catalog_ids: Default::default(),
             explicit_local_aliases: Default::default(),
-            merged_local_aliases: Default::default(),
             online_local_aliases: Default::default(),
             extra_positions: Default::default(),
             categories: Default::default(),
@@ -363,15 +361,14 @@ impl CatalogStore {
             .get_or_init(|| build_local_alias_status(&self.local_library_summaries))
     }
 
+    pub(crate) fn loaded_local_aliases(&self) -> Option<&LocalAliasStatus> {
+        self.local_library_loaded.then(|| self.local_alias_status())
+    }
+
     fn merged_local_rows(&self) -> impl Iterator<Item = &AppSummary> {
         self.full_merged_catalog_apps
             .iter()
             .filter(|a| a.core.source.as_deref() == Some("local"))
-    }
-
-    pub(crate) fn merged_local_alias_status(&self) -> &LocalAliasStatus {
-        self.merged_local_aliases
-            .get_or_init(|| build_local_alias_status(self.merged_local_rows()))
     }
 
     pub(crate) fn annotate_online(&self, rows: &[AppSummary]) -> Vec<AppSummary> {
@@ -384,6 +381,7 @@ impl CatalogStore {
                     .chain(&self.local_library_summaries),
             )
         });
+        let local = (self.local_library_loaded || !local.is_empty()).then_some(local);
         annotate_online_cataloged(rows, self.merged_catalog_id_set(), local)
     }
 
@@ -541,7 +539,6 @@ impl CatalogStore {
         self.icon_indexes.merged_duplicates.take();
         self.trend_positions.take();
         self.merged_catalog_ids.take();
-        self.merged_local_aliases.take();
         self.online_local_aliases.take();
         self.merged_revision = self.merged_revision.wrapping_add(1);
         self.full_merged_catalog_apps = select_merged_catalog_apps(
@@ -605,6 +602,15 @@ impl CatalogStore {
             .collect();
         self.recompute_merged();
         self.restamp_recent_views();
+        // 收藏或关注详情可能先于本地库返回，首读和后续变更都要修正已缓存的标记。
+        if !self.uncataloged_extra_apps.is_empty() {
+            let rows = restamp_local_marks(
+                &self.uncataloged_extra_apps,
+                self.merged_catalog_id_set(),
+                self.loaded_local_aliases(),
+            );
+            self.set_uncataloged_extras(rows);
+        }
     }
 
     pub fn set_show_custom(&mut self, show: bool) {
@@ -620,7 +626,7 @@ impl CatalogStore {
             return;
         }
         let catalog_ids = self.catalog_id_set();
-        let local_opt = self.local_library_loaded.then(|| self.local_alias_status());
+        let local_opt = self.loaded_local_aliases();
         let mut raw_summaries: Vec<AppSummary> = self
             .recently_viewed
             .iter()

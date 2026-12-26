@@ -91,11 +91,13 @@ export function forgetPrivateStarredQueries(): void {
   if (lastQueryKey !== null && isPrivateKey(lastQueryKey)) lastQueryKey = null;
 }
 
-/** App 报告当前登录名：与上次见到的已登录账号不同（登出或换账号）即清私有查询；重复报告同一值无副作用。 */
-export function noteStarredLogin(login: string | undefined): void {
+/** 退出或切换账号时清理私有缓存并返回 true，首次登录和同账号刷新不影响在途请求。 */
+export function noteStarredLogin(login: string | undefined): boolean {
   const prev = lastSeenLogin;
-  lastSeenLogin = login;
-  if (prev && prev !== login) forgetPrivateStarredQueries();
+  lastSeenLogin = login?.trim().toLowerCase() || undefined;
+  if (!prev || prev === lastSeenLogin) return false;
+  forgetPrivateStarredQueries();
+  return true;
 }
 
 /** 测试用：清掉全部会话内存。 */

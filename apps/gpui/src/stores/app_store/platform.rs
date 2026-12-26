@@ -143,13 +143,8 @@ impl AppStore {
         if !stale {
             for row in &result.rows {
                 if row.core.is_cataloged != Some(true) {
-                    let id = &row.core.id;
-                    self.enrich_cache.put_card(
-                        id,
-                        row.clone(),
-                        now_ms,
-                        self.enrich_cache.is_private_repo(id),
-                    );
+                    self.enrich_cache
+                        .put_card(&row.core.id, row.clone(), now_ms);
                 }
             }
         }

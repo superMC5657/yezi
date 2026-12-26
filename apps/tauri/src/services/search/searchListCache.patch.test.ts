@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSummary } from '../../types';
 import { tauriApi } from '../api';
-import { peekFreshRepoCard } from '../repoEnrichCache';
+import { clearPrivateSharedRepoCards, peekFreshRepoCard, recordSharedPrivateRepos } from '../repoEnrichCache';
 import { clearTrendEnrichCache } from '../trends/enrich';
 import {
   buildSearchListDbKey,
@@ -110,6 +110,21 @@ describe('patchSearchListCacheIcon', () => {
 });
 
 describe('namespace buckets and freshness tiers', () => {
+  it('覆盖同一页时回收旧卡，保留其他命名空间仍引用的卡片', () => {
+    const key = { query: 'rust', page: 1, perPage: 2 };
+    const other = { ...key, namespace: 'starred' };
+    writeSearchListCache(key, [row('org/shared', ''), row('org/old', '')]);
+    writeSearchListCache(other, [row('org/shared', '')]);
+    for (let i = 0; i < 100; i++) writeSearchListCache(key, [row('org/' + i, '')]);
+    const live: string[] = [];
+    patchSearchListCacheRows((cards) => {
+      live.push(...cards.map((card) => card.id));
+      return cards;
+    });
+    expect(live.sort()).toEqual(['org/99', 'org/shared']);
+    expect(readSearchListCacheEntry(other)?.ids).toEqual(['org/shared']);
+  });
+
   it('starred 写满 60 条只淘汰 starred 自身，search 条目完整保留', () => {
     for (let p = 1; p <= 5; p += 1) {
       writeSearchListCache({ query: 'q', page: p, perPage: 20 }, [row(`s/${p}`, '')]);
@@ -206,6 +221,36 @@ describe('slim id index', () => {
     expect(p2?.hasMore).toBe(false);
     expect(p1?.rows[0]).toBe(p2?.rows[0]);
     expect(peekFreshRepoCard('o/r')).toBeDefined();
+  });
+
+  it('仓库转为私有后，退出时旧分页不能继续读取同一张卡片', () => {
+    const old = { query: 'old', page: 1, perPage: 12 };
+    const starred = { ...old, namespace: 'starred' };
+    const visible = { ...old, query: 'public' };
+    writeSearchListCache(old, [row('org/repo', '')]);
+    writeSearchListCache(starred, [row('org/repo', '')]);
+    writeSearchListCache(visible, [row('org/public', '')]);
+    recordSharedPrivateRepos(['Org/Repo']);
+    writeSearchListCache({ ...old, query: 'mine' }, [row('org/repo', REAL), row('org/public', '')], {
+      hasPrivate: true,
+    });
+    clearPrivateSearchListCacheEntries();
+    clearPrivateSharedRepoCards();
+    expect(readSearchListCacheEntry(old)).toBeUndefined();
+    expect(readSearchListCacheEntry(starred)).toBeUndefined();
+    expect(findInSearchListCache('org/repo')).toBeUndefined();
+    expect(readSearchListCacheEntry(visible)?.ids).toEqual(['org/public']);
+    expect(peekFreshRepoCard('org/public')).toBeDefined();
+  });
+
+  it('恢复仅有页级标记的旧快照时，退出也会清掉缺少逐仓标记的卡片', () => {
+    const key = { query: 'legacy', page: 1, perPage: 12 };
+    writeSearchListCache(key, [row('me/legacy', '')], { hasPrivate: true, cachedAt: Date.now() });
+    expect(peekFreshRepoCard('me/legacy')).toBeDefined();
+    clearPrivateSearchListCacheEntries();
+    clearPrivateSharedRepoCards();
+    expect(readSearchListCacheEntry(key)).toBeUndefined();
+    expect(peekFreshRepoCard('me/legacy')).toBeUndefined();
   });
 
   it('clearPrivateSearchListCacheEntries 只清含私有仓的搜索分页', () => {

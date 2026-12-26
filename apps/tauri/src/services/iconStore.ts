@@ -2,6 +2,7 @@
  * 前端运行时图标状态管理：统一接收 `admitIconHit` 写入，按世代门控与优先级单调规则过滤后
  * 更新内存缓冲、触发远端图标预热并向订阅方广播变更。
  */
+import { canInvokeTauri, hasTauriBridge } from './tauriRuntime';
 import type { AppSummary } from '../types';
 import { normalizeId, normalizeIdSet } from './normalizeId';
 import { isReservedAssetOrigin, isResolvedLocalAssetUrl, isVersionedAssetUrl } from './localAssetUrl';
@@ -653,12 +654,9 @@ export function isIconInPreloadBackoff(url: string): boolean {
   return false;
 }
 
-/** `<AppIcon>` 挂载时按需入队读取本地磁盘缓存（仅在真实 Tauri IPC 且内存未命中时入队）。 */
+/** `<AppIcon>` 挂载时按需入队读取本地磁盘缓存（仅在 IPC 可用且内存未命中时入队）。 */
 export function requestIconLocalCache(appId: string | undefined, iconUrl: string): void {
-  if (typeof window === 'undefined') return;
-  const tauriInternals = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: unknown } })
-    .__TAURI_INTERNALS__;
-  if (typeof tauriInternals?.invoke !== 'function') return;
+  if (!canInvokeTauri()) return;
   if (!isRemoteHttpIconUrl(iconUrl)) return;
   if (getCachedIconDataUri(iconUrl) || (appId && getCachedIconDataUri(appId))) return;
   queueIconFetches([appId ? { id: appId, icon: iconUrl } : iconUrl]);
@@ -692,15 +690,6 @@ export function preloadTop30Icons(items: readonly (string | { id?: string; icon:
   queueIconFetches(items.slice(0, 30) as (string | { id?: string; icon: string })[]);
 }
 
-function isTauriAvailable(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return '__TAURI_INTERNALS__' in window;
-  } catch {
-    return false;
-  }
-}
-
 function schedulePreloadDrain(): void {
   if (iconPreloadScheduled) return;
   if (iconPreloadQueue.size === 0 || activeIconFetches.size >= MAX_ICON_FETCHES) return;
@@ -723,7 +712,7 @@ function schedulePreloadDrain(): void {
 function drainIconPreloadQueue(): void {
   iconPreloadScheduled = false;
   if (iconPreloadQueue.size === 0) return;
-  if (!isTauriAvailable()) {
+  if (!hasTauriBridge()) {
     // 非 Tauri 只收队（单测/jsdom 不产生 IPC/拒绝，展示回落 URL 直显）。
     iconPreloadQueue.clear();
     return;

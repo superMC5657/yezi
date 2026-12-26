@@ -1,3 +1,4 @@
+import { hasTauriBridge } from '../../services/tauriRuntime';
 import React, { useEffect, useState } from 'react';
 import { CountBadge } from '../CountBadge';
 import { RotateCcw, CheckCircle2 } from 'lucide-react';
@@ -12,7 +13,7 @@ import { formatBytes } from '../../utils/appHelper';
 import { InlineNotice } from '../InlineNotice';
 import { PLATFORM_META, PlatformId } from '../../lib/platformFilter';
 
-const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+const isTauri = hasTauriBridge();
 
 interface InstallActionsProps {
   app: AppDetailViewModel;
