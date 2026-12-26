@@ -87,9 +87,6 @@ ${UnStrLoc}
 !ifndef STARTMENUFOLDER
   !define STARTMENUFOLDER ""
 !endif
-!ifndef REGISTER_DEEPLINK
-  !define REGISTER_DEEPLINK "0"
-!endif
 
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define MANUKEY "Software\${MANUFACTURER}"
@@ -461,14 +458,6 @@ Section Install
   File "/oname=LICENSE-APACHE" "${PACKAGING_WIN_DIR}\..\..\apps\gpui\vendor\gpui_platform_windows\LICENSE-APACHE"
   File "/oname=${MAINBINARYNAME}.exe" "${MAINBINARYSRCPATH}"
 
-  ; Register yezi:// protocol for stable channel builds
-  !if "${REGISTER_DEEPLINK}" == "1"
-    WriteRegStr SHCTX "Software\Classes\yezi" "URL Protocol" ""
-    WriteRegStr SHCTX "Software\Classes\yezi" "" "URL:${BUNDLEID} protocol"
-    WriteRegStr SHCTX "Software\Classes\yezi\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
-    WriteRegStr SHCTX "Software\Classes\yezi\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
-  !endif
-
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
   !if "${MANUFACTURER}" != "superMC"
@@ -493,6 +482,14 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
+
+  ClearErrors
+  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --yezi-protocol-install' $R7
+  ${If} ${Errors}
+  ${OrIf} $R7 != 0
+    DetailPrint "Could not register yezi://. YeZi will retry on startup."
+  ${EndIf}
+  ClearErrors
 
   ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $0 $1 $2
   IntOp $0 $0 + ${ESTIMATEDSIZE}
@@ -555,14 +552,16 @@ Section Uninstall
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\LICENSE-APACHE"
+  ; Concurrent uninstalls must not select a departing binary for handoff.
+  DeleteRegValue SHCTX "${UNINSTKEY}" "MainBinaryName"
+  ClearErrors
+  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --yezi-protocol-uninstall' $R7
+  ${If} ${Errors}
+  ${OrIf} $R7 != 0
+    DetailPrint "Could not update the yezi:// association."
+  ${EndIf}
+  ClearErrors
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
-
-  !if "${REGISTER_DEEPLINK}" == "1"
-    ReadRegStr $R7 SHCTX "Software\Classes\yezi\shell\open\command" ""
-    ${If} $R7 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
-      DeleteRegKey SHCTX "Software\Classes\yezi"
-    ${EndIf}
-  !endif
 
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

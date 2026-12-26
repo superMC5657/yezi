@@ -187,7 +187,7 @@ fn sign_produces_signature_verified_by_yezi_core_self_update() {
 }
 
 #[test]
-fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isolation() {
+fn macos_and_linux_bundles_share_deeplinks_with_separate_channel_identities() {
     let root = repo_root().expect("repo root");
     let tmp = TempDir::new().expect("temp dir");
     let dummy_bin = tmp.path().join("yezi-gpui");
@@ -200,7 +200,8 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     assert!(preview_plist.contains("<string>com.yezi.app.preview</string>"));
     assert!(preview_plist.contains("<string>YeZi Preview</string>"));
     assert!(preview_plist.contains("<string>yezi-gpui</string>"));
-    assert!(!preview_plist.contains("CFBundleURLTypes"));
+    assert!(preview_plist.contains("CFBundleURLTypes"));
+    assert!(preview_plist.contains("<string>yezi</string>"));
 
     let stable_plist = render_macos_info_plist(&plist_tpl, "0.2.4", ReleaseChannel::Stable);
     assert!(stable_plist.contains("<string>com.yezi.app</string>"));
@@ -248,7 +249,7 @@ fn macos_and_linux_bundle_assembly_preserves_identity_and_channel_deeplink_isola
     let desktop_tpl =
         std::fs::read_to_string(root.join("packaging/linux/yezi.desktop")).expect("read desktop");
     let preview_desktop = render_linux_desktop(&desktop_tpl, ReleaseChannel::Preview);
-    assert!(!preview_desktop.contains("MimeType="));
+    assert!(preview_desktop.contains("MimeType=x-scheme-handler/yezi;"));
     assert!(preview_desktop.contains("Name=YeZi Preview"));
     assert!(preview_desktop.contains("Icon=yezi-preview"));
     assert!(preview_desktop.contains("Exec=yezi-gpui-preview %u"));
@@ -676,6 +677,51 @@ fn gpui_shell_embeds_marker_prefix_verified_by_bundle() {
         main_rs.contains(&format!("\"{GPUI_CHANNEL_MARKER_PREFIX}\"")),
         "yezi-gpui main.rs must embed the marker prefix checked by verify_binary_channel"
     );
+}
+
+#[test]
+fn windows_deeplink_maintenance_runs_before_shell_startup_and_binary_removal() {
+    let root = repo_root().unwrap();
+    for (template, shell, startup) in [
+        (
+            "packaging/windows/installer.nsi",
+            "apps/gpui/src/main.rs",
+            "single_instance::acquire_or_forward(",
+        ),
+        (
+            "apps/tauri/src-tauri/nsis/installer.nsi",
+            "apps/tauri/src-tauri/src/main.rs",
+            "yezi_lib::run()",
+        ),
+    ] {
+        let script = std::fs::read_to_string(root.join(template)).unwrap();
+        let main = std::fs::read_to_string(root.join(shell)).unwrap();
+        assert!(main.find("protocol_maintenance(").unwrap() < main.find(startup).unwrap());
+        assert!(!script.contains(r"Software\Classes\yezi"));
+        let (install, uninstall) = script.split_once("Section Uninstall").unwrap();
+        let hook = |action: &str| {
+            format!(r#"ExecWait '"$INSTDIR\${{MAINBINARYNAME}}.exe" --yezi-protocol-{action}'"#)
+        };
+        assert!(
+            install
+                .find(r#"WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation""#)
+                .unwrap()
+                < install.find(&hook("install")).unwrap()
+        );
+        let handoff = uninstall.find(&hook("uninstall")).unwrap();
+        assert!(
+            uninstall
+                .find(r#"DeleteRegValue SHCTX "${UNINSTKEY}" "MainBinaryName""#)
+                .unwrap()
+                < handoff
+        );
+        assert!(
+            handoff
+                < uninstall
+                    .find(r#"Delete "$INSTDIR\${MAINBINARYNAME}.exe""#)
+                    .unwrap()
+        );
+    }
 }
 
 #[test]

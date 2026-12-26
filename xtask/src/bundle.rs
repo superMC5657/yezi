@@ -148,11 +148,6 @@ fn bundle_windows(
 
     let binary_size_kb = std::fs::metadata(&binary_path)?.len().div_ceil(1024).max(1);
     let version_with_build = numeric_version_with_build(version);
-    let register_deeplink = if identity.channel.is_stable() {
-        "1"
-    } else {
-        "0"
-    };
 
     let mut cmd = Command::new(&makensis);
     cmd.current_dir(&win_pkg_dir);
@@ -180,7 +175,6 @@ fn bundle_windows(
     cmd.arg("-DDISPLAYLANGUAGESELECTOR=false");
     cmd.arg(format!("-DESTIMATEDSIZE={binary_size_kb}"));
     cmd.arg("-DSTARTMENUFOLDER=");
-    cmd.arg(format!("-DREGISTER_DEEPLINK={register_deeplink}"));
     cmd.arg(&nsi_script);
 
     run_checked(&mut cmd, "makensis")?;
@@ -261,7 +255,6 @@ fn bundle_macos(
         let plist = render_macos_info_plist_for(
             &plist_template,
             version,
-            channel,
             identity.product_name(),
             &identity.effective_identifier(),
         );
@@ -310,25 +303,17 @@ pub fn render_macos_info_plist(template: &str, version: &str, channel: ReleaseCh
         ReleaseChannel::Preview => format!("{}.preview", crate::workspace::DEFAULT_IDENTIFIER),
         ReleaseChannel::Stable => crate::workspace::DEFAULT_IDENTIFIER.to_string(),
     };
-    render_macos_info_plist_for(template, version, channel, product_name, &bundle_id)
+    render_macos_info_plist_for(template, version, product_name, &bundle_id)
 }
 
 /// Render `Info.plist` with explicit channel product name and effective bundle identifier.
 pub fn render_macos_info_plist_for(
     template: &str,
     version: &str,
-    channel: ReleaseChannel,
     product_name: &str,
     bundle_id: &str,
 ) -> String {
     let short_version = version.split('-').next().unwrap_or(version);
-    let url_types = if channel.is_stable() {
-        format!(
-            "<key>CFBundleURLTypes</key>\n  <array>\n    <dict>\n      <key>CFBundleURLName</key>\n      <string>{bundle_id}</string>\n      <key>CFBundleURLSchemes</key>\n      <array>\n        <string>yezi</string>\n      </array>\n    </dict>\n  </array>"
-        )
-    } else {
-        String::new()
-    };
 
     template
         .replace("@PRODUCT_NAME@", product_name)
@@ -336,7 +321,6 @@ pub fn render_macos_info_plist_for(
         .replace("@BUNDLE_ID@", bundle_id)
         .replace("@SHORT_VERSION@", short_version)
         .replace("@VERSION@", version)
-        .replace("@URL_TYPES@", &url_types)
 }
 
 /// Assemble a `.app` bundle whose `Info.plist` uses the default bundle identifier.
@@ -592,18 +576,11 @@ fn bundle_linux(
 }
 
 pub fn render_linux_desktop(template: &str, channel: ReleaseChannel) -> String {
-    let mime = if channel.is_stable() {
-        "MimeType=x-scheme-handler/yezi;\n"
-    } else {
-        ""
-    };
     template
         .replace("@PRODUCT_NAME@", channel.product_name())
         .replace("@EXECUTABLE@", channel.installed_binary_name())
         .replace("@ICON_NAME@", channel.linux_icon_name())
         .replace("@WM_CLASS@", MAIN_BINARY_NAME)
-        .replace("@MIME_TYPE@\n", mime)
-        .replace("@MIME_TYPE@", mime.trim_end())
 }
 
 pub fn assemble_linux_appdir(

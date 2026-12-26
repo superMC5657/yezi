@@ -4,9 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-/// 应用发布通道：
-/// - `Stable`：正式通道（数据目录无后缀，允许注册 `yezi://` 深链协议，使用正式版自更新端点）；
-/// - `Preview`：预览通道（数据目录带 `.preview` 后缀，隔离注册表/单实例/自更新，不注册 `yezi://` 协议）。
+/// 应用发布通道共享 `yezi://` 深链协议，分别使用独立的数据目录、单实例和自更新端点。
+/// 预览通道的数据目录带 `.preview` 后缀。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReleaseChannel {

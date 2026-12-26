@@ -46,12 +46,12 @@ fn default_app_identifier() -> String {
 }
 
 impl AppConfig {
-    /// 是否处于预览通道（数据目录带 `.preview` 后缀且不注册 `yezi://` 协议）。
+    /// 是否处于预览通道（数据目录带 `.preview` 后缀）。
     pub fn is_preview(&self) -> bool {
         self.channel.is_preview()
     }
 
-    /// 是否处于正式通道（与稳定版共用数据目录并允许注册 `yezi://` 协议）。
+    /// 是否处于正式通道（数据目录无通道后缀）。
     pub fn is_stable(&self) -> bool {
         self.channel.is_stable()
     }

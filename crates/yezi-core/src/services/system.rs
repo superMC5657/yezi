@@ -1,5 +1,42 @@
 use crate::models::DeepLinkAction;
 
+#[cfg(any(windows, test))]
+fn protocol_action(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<crate::deeplink::ProtocolAction> {
+    use crate::deeplink::ProtocolAction;
+    let flag = args.next()?;
+    if args.next().is_some() {
+        return None;
+    }
+    match flag.to_str()? {
+        "--yezi-protocol-install" => Some(ProtocolAction::Register),
+        "--yezi-protocol-uninstall" => Some(ProtocolAction::Uninstall),
+        _ => None,
+    }
+}
+
+/// NSIS 专用入口。只接受单个固定参数，通道和可执行文件均由本进程决定。
+/// 在单实例转发和打开数据库前返回，普通深链仍走原有 CLI 路由。
+#[cfg(windows)]
+pub fn protocol_maintenance(channel: crate::ReleaseChannel) -> Option<std::process::ExitCode> {
+    use std::process::ExitCode;
+    let action = protocol_action(std::env::args_os().skip(1))?;
+    if cfg!(any(
+        test,
+        debug_assertions,
+        feature = "test-isolated-config"
+    )) {
+        return Some(ExitCode::SUCCESS);
+    }
+    Some(
+        match crate::deeplink::sync_windows_protocol(channel, action) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+    )
+}
+
 pub fn handle_deep_link(url: String) -> crate::AppResult<DeepLinkAction> {
     crate::deeplink::DeepLinkParser::parse(&url).ok_or_else(|| {
         // 失败 warn：只记首行短原因，不记完整 query / token。
@@ -151,6 +188,25 @@ pub fn open_installed_apps_settings() -> crate::AppResult<bool> {
 #[cfg(test)]
 mod tests {
     use yezi_desktop::browser::validate_external_http_url as validate;
+
+    #[test]
+    fn protocol_registration_requires_one_exact_maintenance_argument() {
+        use crate::deeplink::ProtocolAction::*;
+        let parse =
+            |args: &[&str]| super::protocol_action(args.iter().map(std::ffi::OsString::from));
+        assert_eq!(parse(&["--yezi-protocol-install"]), Some(Register));
+        assert_eq!(parse(&["--yezi-protocol-uninstall"]), Some(Uninstall));
+        assert_eq!(parse(&[]), None);
+        assert_eq!(parse(&["yezi://app/acme/tool"]), None);
+        assert_eq!(
+            parse(&["--yezi-protocol-uninstall", "yezi://app/acme/tool"]),
+            None
+        );
+        assert_eq!(
+            parse(&["yezi://view/installed", "--yezi-protocol-install"]),
+            None
+        );
+    }
 
     #[test]
     fn network_paths_are_detected() {

@@ -106,7 +106,13 @@ impl Coordinator {
     }
 }
 
-fn open_lock(root: &Path, key: &str) -> io::Result<File> {
+pub fn default_lock_directory() -> PathBuf {
+    std::env::home_dir()
+        .unwrap_or_default()
+        .join(".yezi-operation-locks")
+}
+
+pub(crate) fn open_lock(root: &Path, key: &str) -> io::Result<File> {
     if !root.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }

@@ -1971,6 +1971,7 @@ mod shared_data_tests {
         let app = mock_builder()
             .manage(rt.clone())
             .invoke_handler(tauri::generate_handler![
+                handle_deep_link,
                 export_backup_to,
                 import_user_data,
                 validate_custom_draft,
@@ -1999,6 +2000,20 @@ mod shared_data_tests {
                 },
             )
             .map(|reply| reply.deserialize::<Value>().unwrap())
+        });
+    }
+
+    #[test]
+    fn deep_link_ipc_uses_the_shared_scheme_and_rejects_unknown_protocols() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let rt = core(dir.path(), &runtime);
+        with_ipc(&rt, |invoke| {
+            assert_eq!(
+                invoke("handle_deep_link", json!({"url": "yezi://app/Acme/Tool"})).unwrap(),
+                json!({"action":"app_detail","payload":{"app_id":"acme/tool"}})
+            );
+            assert!(invoke("handle_deep_link", json!({"url": "https://app/Acme/Tool"})).is_err());
         });
     }
 

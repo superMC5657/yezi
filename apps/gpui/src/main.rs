@@ -34,16 +34,20 @@ const GPUI_CHANNEL_MARKER: &str = concat!(
 #[used]
 static GPUI_CHANNEL_MARKER_BYTES: &[u8] = GPUI_CHANNEL_MARKER.as_bytes();
 
-/// GPUI 原生壳默认运行通道：缺省为 `preview`（与 Tauri `stable` 数据目录、协议与单实例严格隔离），
+/// GPUI 原生壳默认运行通道：缺省为 `preview`（与 Tauri `stable` 共享深链协议，隔离数据目录与单实例），
 /// 发布正式版时可在编译期设置 `YEZI_GPUI_CHANNEL=stable` 切换，无需改动共享后端。
 pub fn default_gpui_channel() -> ReleaseChannel {
     ReleaseChannel::parse(env!("YEZI_GPUI_RESOLVED_CHANNEL")).unwrap_or(ReleaseChannel::Preview)
 }
 
 fn main() -> ExitCode {
+    let channel = default_gpui_channel();
+    #[cfg(windows)]
+    if let Some(code) = yezi_core::services::system::protocol_maintenance(channel) {
+        return code;
+    }
     frame_trace::init();
     std::hint::black_box(GPUI_CHANNEL_MARKER);
-    let channel = default_gpui_channel();
     let _ = yezi_core::config::set_process_channel(channel);
 
     let tokio = match app_runtime::build_tokio_runtime() {
@@ -290,7 +294,7 @@ mod tests {
         if option_env!("YEZI_GPUI_CHANNEL").is_none() {
             assert_eq!(gpui_app.channel, ReleaseChannel::Preview);
             assert_eq!(gpui_app.effective_identifier(), "com.yezi.app.preview");
-            assert!(!gpui_opts.register_protocol);
+            assert_eq!(gpui_opts.register_protocol, !cfg!(debug_assertions));
         }
     }
 }

@@ -29,24 +29,23 @@ pub struct BootstrapOptions {
     /// 显式覆写日志目录（缺省为 `<data_dir>/logs`）。
     pub log_dir: Option<PathBuf>,
     /// 显式覆写运行通道（[`ReleaseChannel::Stable`] 或 [`ReleaseChannel::Preview`]；缺省沿用内置 `config/yezi.toml` 的 `[app].channel`）。
-    /// 仅影响数据/日志目录后缀、协议注册开关与自更新通道，不改变任何业务语义。
+    /// 仅影响数据/日志目录后缀、协议注册优先级与自更新通道，不改变任何业务语义。
     pub channel: Option<ReleaseChannel>,
     /// 派生后台工作协程所使用的 Tokio 运行时句柄。
     pub tokio: tokio::runtime::Handle,
     /// 是否启动延迟缓存维护与联网后台协程（静默清单同步、限额探针与画像同步）。
     /// 配额落库与 401 吊销信号协程不受此开关影响，始终随运行时启动，避免信号静默空转。
     pub background_tasks: bool,
-    /// 是否在启动期尝试注册 `yezi://` 深链协议（默认仅 `channel == "stable"` 为 `true`）。
+    /// 是否在启动期尝试注册共享的 `yezi://` 深链协议。
     pub register_protocol: bool,
     /// 是否在引导第一步初始化全局独立滚动日志器（测试进程多次 bootstrap 时可置 `false` 跳过）。
     pub init_logger: bool,
 }
 
 impl BootstrapOptions {
-    /// 构造默认引导选项：`background_tasks = true`，`init_logger = true`，`register_protocol` 仅在 `stable` 通道启用。
+    /// 默认开启后台任务和日志，发布构建还会尝试注册协议。
     /// 不提前读取外部 `yezi.toml`，避免在通道注入或旧目录迁移前冻结全局配置。
     pub fn new(tokio: tokio::runtime::Handle) -> Self {
-        let app = crate::config::active_process_app_config();
         Self {
             data_dir: None,
             cache_dir: None,
@@ -54,14 +53,13 @@ impl BootstrapOptions {
             channel: None,
             tokio,
             background_tasks: true,
-            register_protocol: app.is_stable(),
+            register_protocol: !cfg!(debug_assertions),
             init_logger: true,
         }
     }
 
-    /// 指定本实例强类型运行通道，同步联动默认 `register_protocol` 开关。
+    /// 指定本实例运行通道，保留调用方的协议注册设置。
     pub fn with_channel(mut self, channel: ReleaseChannel) -> Self {
-        self.register_protocol = channel.is_stable();
         self.channel = Some(channel);
         self
     }
@@ -449,9 +447,7 @@ impl CoreRuntime {
                 if cfg!(any(test, feature = "test-isolated-config")) {
                     data_dir.join(".operation-locks")
                 } else {
-                    std::env::home_dir()
-                        .unwrap_or_default()
-                        .join(".yezi-operation-locks")
+                    crate::installer::coordination::default_lock_directory()
                 },
             ),
             inventory_scan: tokio::sync::Mutex::new(()),
@@ -482,14 +478,15 @@ impl CoreRuntime {
             log::warn!(target: "app", "{}", warn_msg);
         }
 
-        // 仅在非测试、非数据目录覆写的稳定通道且显式开启时注册 yezi:// 深链协议，
-        // 避免测试进程、隔离沙盒或预览通道抢占正式版协议。
+        // 测试和隔离数据目录不修改宿主机协议关联。
         let protocol_registered = if opts.register_protocol
-            && app.is_stable()
             && !data_overridden
             && !cfg!(any(test, feature = "test-isolated-config"))
         {
-            match crate::deeplink::register_windows_protocol() {
+            match crate::deeplink::sync_windows_protocol(
+                channel,
+                crate::deeplink::ProtocolAction::Register,
+            ) {
                 Ok(registered) => registered,
                 Err(err) => {
                     log::warn!(target: "app", "register yezi:// protocol failed: {err}");
@@ -1686,11 +1683,16 @@ mod tests {
 
         let cfg = crate::config::get_project_config();
         let opts = BootstrapOptions::new(tokio::runtime::Handle::current());
-        assert_eq!(
-            opts.register_protocol,
-            cfg.app.is_stable(),
-            "register_protocol default must match active channel stability"
-        );
+        assert_eq!(opts.register_protocol, !cfg!(debug_assertions));
+        for channel in [ReleaseChannel::Stable, ReleaseChannel::Preview] {
+            assert_eq!(
+                opts.clone().with_channel(channel).register_protocol,
+                opts.register_protocol
+            );
+            let mut disabled = opts.clone();
+            disabled.register_protocol = false;
+            assert!(!disabled.with_channel(channel).register_protocol);
+        }
         let default_dir = resolve_app_data_dir(&opts);
         let s = default_dir.to_string_lossy();
         if cfg.app.is_preview() {
@@ -1739,7 +1741,6 @@ mod tests {
         // 壳层通过 BootstrapOptions::with_channel(ReleaseChannel::Preview) 可独立注入预览通道，不改内置 config/yezi.toml。
         let preview_opts = BootstrapOptions::new(tokio::runtime::Handle::current())
             .with_channel(ReleaseChannel::Preview);
-        assert!(!preview_opts.register_protocol);
         let preview_resolved = resolve_app_data_dir(&preview_opts)
             .to_string_lossy()
             .into_owned();
@@ -1751,7 +1752,7 @@ mod tests {
         let preview_dir_tmp = tempfile::tempdir().unwrap();
         let mut preview_rt_opts =
             opts_with_dir(preview_dir_tmp.path(), false).with_channel(ReleaseChannel::Preview);
-        preview_rt_opts.register_protocol = true; // 即使外部误置 true，preview 通道仍强制跳过协议注册
+        preview_rt_opts.register_protocol = true; // 隔离数据目录仍跳过协议注册。
         let preview_rt = CoreRuntime::bootstrap(preview_rt_opts).unwrap();
         assert_eq!(preview_rt.channel, ReleaseChannel::Preview);
         assert!(!preview_rt.protocol_registered());

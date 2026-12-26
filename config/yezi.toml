@@ -14,7 +14,7 @@ locked = [
 ]
 
 [app]
-# 应用唯一标识与发布通道（默认由 [compile_locks] 锁定，preview 通道使用独立数据目录并跳过协议注册）
+# 应用唯一标识与发布通道（默认由 [compile_locks] 锁定，两个通道共享 yezi://，数据目录独立）
 identifier = "com.yezi.app"
 channel = "stable"
 

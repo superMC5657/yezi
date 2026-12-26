@@ -671,14 +671,6 @@ Section Install
     {{/each}}
   {{/each}}
 
-  ; Register deep links
-  {{#each deep_link_protocols as |protocol| ~}}
-    WriteRegStr SHCTX "Software\Classes\\{{protocol}}" "URL Protocol" ""
-    WriteRegStr SHCTX "Software\Classes\\{{protocol}}" "" "URL:${BUNDLEID} protocol"
-    WriteRegStr SHCTX "Software\Classes\\{{protocol}}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
-    WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
-  {{/each}}
-
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -710,6 +702,14 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
+
+  ClearErrors
+  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --yezi-protocol-install' $R7
+  ${If} ${Errors}
+  ${OrIf} $R7 != 0
+    DetailPrint "Could not register yezi://. YeZi will retry on startup."
+  ${EndIf}
+  ClearErrors
 
   ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $0 $1 $2
   IntOp $0 $0 + ${ESTIMATEDSIZE}
@@ -785,8 +785,15 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  ; Delete the app directory and its content from disk
-  ; Delete main executable
+  ; Concurrent uninstalls must not select a departing binary for handoff.
+  DeleteRegValue SHCTX "${UNINSTKEY}" "MainBinaryName"
+  ClearErrors
+  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --yezi-protocol-uninstall' $R7
+  ${If} ${Errors}
+  ${OrIf} $R7 != 0
+    DetailPrint "Could not update the yezi:// association."
+  ${EndIf}
+  ClearErrors
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Delete resources
@@ -805,15 +812,6 @@ Section Uninstall
       !insertmacro APP_UNASSOCIATE "{{ext}}" "{{or association.name ext}}"
     {{/each}}
   {{/each}}
-
-  ; Delete deep links
-  {{#each deep_link_protocols as |protocol| ~}}
-    ReadRegStr $R7 SHCTX "Software\Classes\\{{protocol}}\shell\open\command" ""
-    ${If} $R7 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
-      DeleteRegKey SHCTX "Software\Classes\\{{protocol}}"
-    ${EndIf}
-  {{/each}}
-
 
   ; Delete uninstaller
   Delete "$INSTDIR\uninstall.exe"
