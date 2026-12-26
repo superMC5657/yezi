@@ -376,13 +376,17 @@ fn only_confirmed_corrupt_state_offers_reset_and_recovery_syncs(cx: &mut gpui::T
     draw(&mut v);
     assert!(v.debug_bounds(RESET).is_some());
     let (send, recv) = tokio::sync::oneshot::channel();
+    let (started, mut syncing) = tokio::sync::oneshot::channel();
     v.update(|window, cx| {
         section.update(cx, |s, cx| {
             s.run_catalog_action(CatalogAction::Recover, window, cx, async move {
+                started.send(()).unwrap();
                 recv.await.unwrap()
             });
         });
     });
+    // Recovery must commit before the sync future is polled.
+    wait_until(cx, |_| syncing.try_recv().is_ok());
     assert_eq!(persisted(), "[]");
     assert_eq!(
         core.state

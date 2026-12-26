@@ -40,7 +40,7 @@ fn clipboard_image(image: Arc<RenderImage>) -> Option<gpui::Image> {
     use image::ImageEncoder;
     let size = image.size(0);
     let mut pixels = image.as_bytes(0)?.to_vec();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let mut png = Vec::new();

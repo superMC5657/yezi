@@ -363,7 +363,7 @@ pub async fn prepare_readme(
     dark: bool,
 ) -> AppResult<services::ReadmeDocument> {
     blocking(move || {
-        Ok(services::prepare_readme(
+        Ok(CoreRuntime::prepare_readme(
             &markdown,
             &owner,
             &repo,

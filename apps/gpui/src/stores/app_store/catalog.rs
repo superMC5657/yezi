@@ -135,22 +135,30 @@ impl AppStore {
     /// 读取搜索历史的后台任务（无核心运行时返回 `None`）。
     pub fn search_history_future(
         cx: &App,
-    ) -> Option<impl std::future::Future<Output = Vec<String>> + Send + 'static> {
+    ) -> Option<impl std::future::Future<Output = Option<Vec<String>>> + Send + 'static> {
         let core = Arc::clone(&YeziGlobal::try_global(cx)?.core);
-        Some(async move { load_search_history(&core) })
+        Some(async move {
+            core.social()
+                .get_search_history()
+                .inspect_err(|err| {
+                    log::warn!(target: "app", "Failed to load search history: {err}");
+                })
+                .ok()
+        })
     }
 
-    /// 记录一条搜索历史并返回最新历史列表的后台任务。
+    /// 记录一条搜索历史，成功后由标题栏刷新列表。
     pub fn record_search_query_future(
         query: String,
         cx: &App,
-    ) -> Option<impl std::future::Future<Output = Vec<String>> + Send + 'static> {
+    ) -> Option<impl std::future::Future<Output = bool> + Send + 'static> {
         let core = Arc::clone(&YeziGlobal::try_global(cx)?.core);
         Some(async move {
             if let Err(err) = core.social().record_search_query(&query) {
                 log::warn!(target: "app", "Failed to record search history: {err}");
+                return false;
             }
-            load_search_history(&core)
+            true
         })
     }
 

@@ -97,6 +97,7 @@ pub struct TitleBar {
     history_focus: gpui::FocusHandle,
     is_dropdown_open: bool,
     search_history: Vec<String>,
+    history_revision: u64,
     draft_query: String,
     last_synced_query: String,
     last_locale: Locale,
@@ -179,6 +180,7 @@ impl TitleBar {
             history_focus,
             is_dropdown_open: false,
             search_history: Vec::new(),
+            history_revision: 0,
             draft_query: initial_query.clone(),
             last_synced_query: initial_query,
             last_locale: locale,
@@ -305,11 +307,28 @@ impl TitleBar {
         let Some(fut) = AppStore::search_history_future(cx) else {
             return;
         };
-        spawn_core(cx, fut, |this, history, cx| {
-            this.search_history = history;
-            cx.notify();
+        self.history_revision += 1;
+        let revision = self.history_revision;
+        spawn_core(cx, fut, move |this, history, cx| {
+            this.apply_search_history(revision, history, cx);
         })
         .detach();
+    }
+
+    fn apply_search_history(
+        &mut self,
+        revision: u64,
+        history: Option<Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        // 初始化和聚焦触发的读取可能晚于一次新的搜索或删除返回。
+        if revision != self.history_revision {
+            return;
+        }
+        if let Some(history) = history {
+            self.search_history = history;
+            cx.notify();
+        }
     }
 
     fn record_search_query(&mut self, query: &str, cx: &mut Context<Self>) {
@@ -320,14 +339,17 @@ impl TitleBar {
         let Some(fut) = AppStore::record_search_query_future(trimmed, cx) else {
             return;
         };
-        spawn_core(cx, fut, |this, history, cx| {
-            this.search_history = history;
-            cx.notify();
+        self.history_revision += 1;
+        spawn_core(cx, fut, |this, recorded, cx| {
+            if recorded {
+                this.load_search_history(cx);
+            }
         })
         .detach();
     }
 
     fn remove_history_item(&mut self, item: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_revision += 1;
         let was_last = self.search_history.last().is_some_and(|x| x == item);
         self.search_history.retain(|x| x != item);
         // 用键盘删除时，焦点留在顶替上来的下一项；删的是最后一项就退到前一项，删空则回搜索框。
@@ -347,6 +369,7 @@ impl TitleBar {
     }
 
     fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_revision += 1;
         self.search_history.clear();
         if self.history_focus.contains_focused(window, cx) {
             self.focus_input(window, cx);
@@ -1480,6 +1503,7 @@ mod tests {
         });
 
         // 2. Enter records history; remove_history_item & clear_history mutate core + state.
+        let before_enter = titlebar.read_with(&vcx, |tb, _| tb.history_revision);
         vcx.update(|window, cx| {
             input_entity.update(cx, |state, cx| {
                 state.focus(window, cx);
@@ -1502,7 +1526,12 @@ mod tests {
         });
 
         titlebar.update_in(&mut vcx, |tb, window, cx| {
+            tb.apply_search_history(before_enter, Some(Vec::new()), cx);
+            tb.apply_search_history(tb.history_revision, None, cx);
+            assert_eq!(tb.search_history(), &["localsend"]);
+            let before_remove = tb.history_revision;
             tb.remove_history_item("localsend", window, cx);
+            tb.apply_search_history(before_remove, Some(vec!["localsend".into()]), cx);
         });
         cx.run_until_parked();
         titlebar.read_with(&vcx, |tb, _| {
@@ -1511,7 +1540,9 @@ mod tests {
 
         titlebar.update_in(&mut vcx, |tb, window, cx| {
             tb.set_search_history_for_test(vec!["alpha".into(), "beta".into()], cx);
+            let before_clear = tb.history_revision;
             tb.clear_history(window, cx);
+            tb.apply_search_history(before_clear, Some(vec!["alpha".into()]), cx);
         });
         cx.run_until_parked();
         titlebar.read_with(&vcx, |tb, _| {

@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { AppDetailViewModel } from '../../types';
 import { AppDetailModal } from './index';
@@ -106,6 +106,9 @@ function selectText(node: Node) {
 
 describe('AppDetailModal self-managed program', () => {
   it('can only be started: no uninstall, and picking a file does not turn into an update', () => {
+    // The fixture only ships Windows packages. Keep host compatibility fixed as management changes.
+    const host = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    onTestFinished(() => { host.mockRestore(); });
     const onUpdateAsset = vi.fn(async () => {});
     const view = (isSelfManaged: boolean) => (
       <AppDetailModal

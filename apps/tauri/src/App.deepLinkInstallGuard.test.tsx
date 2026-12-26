@@ -228,6 +228,7 @@ describe('deeplink install guard (real App path)', () => {
     await act(async () => {
       dispatchDeepLink('yezi://developer/testowner');
     });
+    await act(async () => { await vi.dynamicImportSettled(); });
     await waitFor(() => {
       expect(screen.getByLabelText('关闭开发者详情')).toBeTruthy();
     });
