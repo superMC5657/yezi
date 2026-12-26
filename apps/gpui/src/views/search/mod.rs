@@ -688,6 +688,7 @@ mod tests {
                 let result = super::search_controller::show_first_online_page(
                     s,
                     yezi_core::services::OnlineSearchResult {
+                        auth_generation: 0,
                         rows: vec![row],
                         sid: "list".into(),
                         has_more: false,
@@ -721,6 +722,7 @@ mod tests {
         let store = init_online_page_one(cx);
         store.update(cx, |s, cx| {
             let page = yezi_core::services::OnlineSearchResult {
+                auth_generation: 0,
                 rows: vec![
                     make_alt_app("org/public", "Public", vec![], vec!["windows"]),
                     make_alt_app("org/secret", "Secret", vec![], vec!["linux"]),
@@ -731,7 +733,10 @@ mod tests {
                 private_ids: vec!["Org/Secret".into()],
                 confirmed_other_ids: vec![],
             };
-            let rows = super::search_controller::show_first_online_page(s, page, cx);
+            let mut rows = super::search_controller::show_first_online_page(s, page, cx);
+            for row in &mut rows {
+                row.core.is_cataloged = Some(false);
+            }
             s.search.list_cache.write(
                 &crate::stores::SearchPageWrite {
                     query: "mixed",
@@ -793,6 +798,7 @@ mod tests {
             super::search_controller::show_first_online_page(
                 s,
                 yezi_core::services::OnlineSearchResult {
+                    auth_generation: 0,
                     rows: Vec::new(),
                     sid: "filtered".into(),
                     has_more: true,
@@ -1036,7 +1042,7 @@ mod tests {
             has_more,
         };
         core.catalog()
-            .save_search_list_cache(&key, &norm, &env.to_json().unwrap(), has_private)
+            .save_search_list_cache(&key, &norm, &env.to_json().unwrap(), has_private, None)
             .unwrap();
     }
 
@@ -1144,6 +1150,7 @@ mod tests {
                     PageSource::Network {
                         core: &core,
                         stale: true,
+                        auth_generation: 0,
                     },
                 ] {
                     cache_online_page(s, source, page());
@@ -1154,6 +1161,7 @@ mod tests {
                         .is_none());
                 }
                 cache_online_page(s, PageSource::Disk(1), page());
+                assert!(s.enrich_cache.peek_card("acme/old").is_none());
                 assert!(
                     !s.search
                         .list_cache

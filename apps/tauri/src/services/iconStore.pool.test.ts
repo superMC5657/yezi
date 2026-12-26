@@ -3,7 +3,7 @@ import { getOrFetchIcon } from './api/catalog';
 import {
   ICON_STORE_MAX_ENTRIES, __flushIconPreloadsForTests, __getIconStoreSizesForTests,
   __resetIconStoreForTests, __setIconDataCacheForTests, admitIconHit,
-  getCachedIconDataUri, requestIconLocalCache, subscribeIconDataReady,
+  clearPrivateIcons, getCachedIconDataUri, requestIconLocalCache, subscribeIconDataReady,
 } from './iconStore';
 
 vi.mock('./api/catalog', () => ({ getOrFetchIcon: vi.fn() }));
@@ -89,6 +89,20 @@ it('does not let an obsolete IPC regain its publication right or free its slot e
   expect(getCachedIconDataUri('o/r0')).toBeUndefined();
   for (const resolve of finish.slice(1)) resolve(DATA);
   await __flushIconPreloadsForTests();
+});
+
+it('discards in-flight private aliases and queued preloads on logout', async () => {
+  let finish!: (value: string) => void;
+  mocked.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  requestIconLocalCache('https://github.com/Me/Private.git', url(0));
+  await tick();
+  requestIconLocalCache('me/private', url(1));
+  clearPrivateIcons(new Set(['me/private']));
+  finish(DATA);
+  await __flushIconPreloadsForTests();
+  expect(mocked).toHaveBeenCalledTimes(1);
+  expect(getCachedIconDataUri('me/private')).toBeUndefined();
+  expect(getCachedIconDataUri(url(0))).toBeUndefined();
 });
 
 it('uses exact mixed-case URL requests for distinct asset paths', async () => {

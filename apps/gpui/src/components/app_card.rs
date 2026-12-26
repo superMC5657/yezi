@@ -399,10 +399,7 @@ impl RenderOnce for InstallActionButton {
     }
 }
 
-/// 判断描述字符串是否为空或占位文案。
-pub fn is_placeholder_description(raw: &str) -> bool {
-    matches!(raw.trim(), "..." | "-") || yezi_core::github::models::is_placeholder_description(raw)
-}
+pub use yezi_core::github::models::is_placeholder_description;
 
 /// 卡片展示简介：当前语言描述 -> `description_en` -> `description`，跳过占位文案，全无效时回退 `fallback`。
 pub fn card_description(app: &AppSummary, locale: Locale, fallback: &str) -> String {

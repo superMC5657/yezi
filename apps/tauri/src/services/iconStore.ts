@@ -4,7 +4,7 @@
  */
 import { canInvokeTauri, hasTauriBridge } from './tauriRuntime';
 import type { AppSummary } from '../types';
-import { normalizeId, normalizeIdSet } from './normalizeId';
+import { coordKeyOf, normalizeId, normalizeIdSet } from './normalizeId';
 import { isReservedAssetOrigin, isResolvedLocalAssetUrl, isVersionedAssetUrl } from './localAssetUrl';
 import { getOrFetchIcon } from './api/catalog';
 
@@ -221,11 +221,8 @@ function preferNonEmptyIcon(
 
 /** 合并图标：保留已有非空图标并回读 M1 缓冲；若已切为 L5 显式空徽章则保持空串。 */
 export function resolveIconWithBuffer(cur: AppSummary | undefined, incoming: AppSummary): AppSummary {
-  const coordKey =
-    incoming.owner && incoming.repo
-      ? `${normalizeId(incoming.owner)}/${normalizeId(incoming.repo)}`
-      : '';
   const idKey = typeof incoming.id === 'string' ? normalizeId(incoming.id) : '';
+  const coordKey = coordKeyOf(incoming, idKey);
   // L5 显式空徽章保护：若该应用已切至 L5 空徽章且 incoming 为空，直接保留空串，不从旧 cur 复活旧图
   if (
     isEmptyIcon(incoming.icon) &&
@@ -569,6 +566,28 @@ function invalidateIconCache(id: string): void {
 
 export function getCachedIconDataUri(key: string): string | undefined {
   return readIconData(key)?.data;
+}
+
+/** 登出时撤销私有图标的缓存与发布权限。预热可以只携带别名，尚未写入 iconById。 */
+export function clearPrivateIcons(privateIds: ReadonlySet<string>): void {
+  const hasPrivate = (ids: Set<string>) => {
+    for (const id of ids) if (privateIds.has(normalizeId(id))) return true;
+    return false;
+  };
+  for (const [url, job] of iconFetchJobs) {
+    if (hasPrivate(job.ids)) iconFetchJobs.delete(url);
+  }
+  for (const [url, ids] of iconPreloadQueue) {
+    if (hasPrivate(ids)) iconPreloadQueue.delete(url);
+  }
+  for (const [url, entry] of iconDataCache) {
+    if (hasPrivate(entry.aliases)) deleteIconData(url);
+  }
+  for (const id of privateIds) {
+    invalidateIconCache(id);
+    iconById.delete(id);
+    iconLevelById.delete(id);
+  }
 }
 
 /** Stable primitive revision for tone measurements; doesn't retain the image string. */

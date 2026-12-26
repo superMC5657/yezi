@@ -410,6 +410,9 @@ describe('历史行重标（最近浏览去黄成对）', () => {
     ]);
 
     const catalogIds = buildCatalogIdSet([app('foo/bar')]);
+    const repo = { owner: 'foo', repo: 'bar', forge: 'github' };
+    expect(hasIdAliasMatch({ ...repo, id: 'github:github.com:8443/foo/bar' }, catalogIds)).toBe(false);
+    expect(hasIdAliasMatch({ ...repo, id: 'gh:foo/bar' }, catalogIds)).toBe(true);
     const codebergRow = {
       ...app('codeberg:foo/bar', { owner: 'foo', repo: 'bar' }),
       forge: 'codeberg',

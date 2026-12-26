@@ -3,11 +3,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// 简介占位判断（未收录仓 external_synth / search 回退占位）。
-/// 空白视为占位（前端渲染兜底）；命中任一已知占位子串或整串 `no description` 即视为占位。
+/// 空白、占位标点、已知占位子串或整串 `no description` 均视为占位。
 /// 已收录仓人工精校简介优先，调用方需以 `catalog_item.is_none()` 门控后再回填。
 pub fn is_placeholder_description(s: &str) -> bool {
     let t = s.trim();
-    if t.is_empty() {
+    if matches!(t, "" | "..." | "-") {
         return true;
     }
     const PLACEHOLDERS: &[&str] = &[
@@ -39,6 +39,12 @@ pub fn is_placeholder_license(l: &str) -> bool {
         || t.eq_ignore_ascii_case("noassertion")
         || t.eq_ignore_ascii_case("other")
         || t.eq_ignore_ascii_case("opensource")
+}
+
+/// 富卡写入时，GitHub 明确返回的 OpenSource 是有效协议值。
+pub fn is_placeholder_card_license(license: &str, forge: &str) -> bool {
+    is_placeholder_license(license)
+        && !(license.trim() == "OpenSource" && forge.trim().eq_ignore_ascii_case("github"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

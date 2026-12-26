@@ -11,6 +11,8 @@ use crate::AppState;
 /// 前端以此 sid 为准做图标门控（以后端为准，后端说什么前端认什么）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct OnlineSearchResult {
+    /// 仅用于校验异步索引写入，不持久化到快照。
+    pub auth_generation: u64,
     pub has_more: bool,
     pub rows: Vec<AppSummary>,
     pub sid: String,
@@ -26,8 +28,9 @@ pub struct OnlineSearchResult {
 }
 
 impl OnlineSearchResult {
-    fn rows_only(rows: Vec<AppSummary>, sid: String) -> Self {
+    fn rows_only(rows: Vec<AppSummary>, sid: String, auth_generation: u64) -> Self {
         Self {
+            auth_generation,
             has_more: false,
             rows,
             sid,
@@ -304,16 +307,16 @@ async fn search_apps_online_inner(
     let actual_search_id = search_id.unwrap_or_else(|| current_gen.to_string());
     let eff_page = crate::config::LimitsConfig::normalize_online_search_page(page);
     let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
+    let auth_generation = state.signals.auth_generation();
     let auth = yezi_catalog::RequestCredential::github(state)?;
+    let rows_only =
+        |rows| OnlineSearchResult::rows_only(rows, actual_search_id.clone(), auth_generation);
     // 优先检查是否为多源或单仓仓库直查坐标
     if let Some(coord) = crate::forge::RepositoryUrlParser::parse(&query) {
         if coord.forge != crate::forge::ForgeType::GitHub {
             // 单仓直查在 page > 1 时返回空页。
             if eff_page > 1 {
-                return Ok(OnlineSearchResult::rows_only(
-                    Vec::new(),
-                    actual_search_id.clone(),
-                ));
+                return Ok(rows_only(Vec::new()));
             }
             let host_token = state.db().ok().and_then(|db| {
                 crate::oauth::resolve_host_token(&db, coord.forge, &coord.host, &state.github_token)
@@ -347,10 +350,7 @@ async fn search_apps_online_inner(
                 ev.info();
                 let app_id = coord.to_app_id();
                 if hidden_ids.contains(&app_id) {
-                    return Ok(OnlineSearchResult::rows_only(
-                        Vec::new(),
-                        actual_search_id.clone(),
-                    ));
+                    return Ok(rows_only(Vec::new()));
                 }
                 let icon_coord = RepoCoord {
                     id: app_id.clone(),
@@ -395,7 +395,7 @@ async fn search_apps_online_inner(
                 let written = card_hydrator::upsert_repo_card(state, &row, confirmed_other, None);
                 state.catalog.stamp_summary(&mut row);
                 let id = row.core.id.to_lowercase();
-                let mut result = OnlineSearchResult::rows_only(vec![row], actual_search_id.clone());
+                let mut result = rows_only(vec![row]);
                 if confirmed_other && written {
                     result.confirmed_other_ids.push(id);
                 }
@@ -408,20 +408,14 @@ async fn search_apps_online_inner(
         {
             // 单仓直查在 page > 1 时返回空页。
             if eff_page > 1 {
-                return Ok(OnlineSearchResult::rows_only(
-                    Vec::new(),
-                    actual_search_id.clone(),
-                ));
+                return Ok(rows_only(Vec::new()));
             }
             let direct = direct_github_lookup(state, &coord, is_force, &auth, None);
             let hit = auth.scope(&state.signals, Scene::Repo.track(direct)).await;
             auth.check_current(state)?;
             if let Some(hit) = hit {
                 if hidden_ids.contains(&hit.item.core.id) {
-                    return Ok(OnlineSearchResult::rows_only(
-                        Vec::new(),
-                        actual_search_id.clone(),
-                    ));
+                    return Ok(rows_only(Vec::new()));
                 }
                 let mut ev =
                     crate::z_log::WideEvent::new("search", "online ok").with_started(search_start);
@@ -449,8 +443,7 @@ async fn search_apps_online_inner(
                     .await;
                 }
                 let id = hit.item.core.id.to_lowercase();
-                let mut result =
-                    OnlineSearchResult::rows_only(vec![hit.item], actual_search_id.clone());
+                let mut result = rows_only(vec![hit.item]);
                 result.is_stale = hit.is_stale;
                 if hit.confirmed_other {
                     result.confirmed_other_ids.push(id.clone());
@@ -616,6 +609,7 @@ async fn search_apps_online_inner(
         .map(|r| r.core.id.to_lowercase())
         .collect();
     Ok(OnlineSearchResult {
+        auth_generation,
         has_more: fetched.has_more,
         confirmed_other_ids: row_ids
             .iter()

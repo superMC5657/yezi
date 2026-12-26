@@ -50,6 +50,7 @@ interface SearchListCacheHit {
 const buckets = new Map<string, Map<string, SearchListIndexEntry>>();
 /** 归一 id → 卡片（全部命名空间共享一份；无条目引用的 id 随 GC 移除）。 */
 const cardStore = new Map<string, AppSummary>();
+let sessionGeneration = 0;
 
 function namespaceOf(ns: string | undefined): string {
   return typeof ns === 'string' && ns.trim() ? ns.trim() : DEFAULT_NAMESPACE;
@@ -209,7 +210,8 @@ export function writeSearchListCache(
     recordSharedPrivateRepos(ids);
   }
   for (const [id, card] of unique) cardStore.set(id, card);
-  recordSharedRepoCards([...unique.values()], opts?.cachedAt);
+  // 磁盘页只恢复索引。卡片按自身 updated_at 在 hydrateCardsByIds 中独立入池。
+  if (opts?.cachedAt === undefined) recordSharedRepoCards([...unique.values()]);
   const cacheKey = buildSearchListCacheKey(key);
   const bucket = bucketFor(namespaceOf(key.namespace), true)!;
   const previous = bucket.get(cacheKey);
@@ -269,6 +271,7 @@ export function clearSearchListCacheNamespace(namespace: string, queryPrefix?: s
 
 /** 仓库可在分页写入后转为私有。先移除所有指向私有卡片的索引，再清空私有标记。 */
 export function clearPrivateSearchListCacheEntries(): void {
+  sessionGeneration++;
   for (const [k, entry, bucket] of allEntries()) {
     if (entry.hasPrivate || entry.ids.some(isSharedPrivateRepo)) bucket.delete(k);
   }
@@ -417,6 +420,7 @@ export function saveDbSearchListCache(
   ids: readonly string[],
   hasMore: boolean,
   hasPrivate = false,
+  authGeneration?: number,
 ): Promise<void> {
   const { cacheKey, normQuery } = buildSearchListDbKey(key.query, key.page, key.perPage);
   const clean: string[] = [];
@@ -428,7 +432,9 @@ export function saveDbSearchListCache(
   const envelope: SearchListIndexEnvelope = { v: 2, ids: clean, hasMore: hasMore === true };
   const payloadJson = JSON.stringify(envelope);
   if (utf8ByteLength(payloadJson) > SEARCH_LIST_DB_MAX_BYTES) return Promise.resolve();
-  return writeDbSerialized(cacheKey, () =>
-    tauriApi.saveSearchListCache(cacheKey, normQuery, payloadJson, hasPrivate),
-  );
+  const generation = sessionGeneration;
+  return writeDbSerialized(cacheKey, async () => {
+    if (generation !== sessionGeneration) return;
+    await tauriApi.saveSearchListCache(cacheKey, normQuery, payloadJson, hasPrivate, authGeneration);
+  });
 }

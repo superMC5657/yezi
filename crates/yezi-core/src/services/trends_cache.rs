@@ -44,7 +44,46 @@ pub fn save_search_list_cache(
     norm_query: String,
     payload_json: String,
     has_private: bool,
+    auth_generation: Option<u64>,
 ) -> crate::AppResult<()> {
     let db = state.db()?;
+    // 切换凭据和清理索引也持有此锁。旧版调用方可能没有传递会话序号。
+    if auth_generation.is_some_and(|generation| !state.signals.is_auth_generation(generation)) {
+        return Ok(());
+    }
     Ok(db.save_search_list_cache(&cache_key, &norm_query, &payload_json, has_private)?)
+}
+
+#[test]
+fn delayed_index_cannot_reappear_after_logout_or_same_user_relogin() {
+    let state = AppState::test_with(
+        crate::db::Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+    );
+    let key = "mine|1|20";
+    let save = |generation| {
+        save_search_list_cache(
+            &state,
+            key.into(),
+            "mine".into(),
+            "{}".into(),
+            true,
+            Some(generation),
+        )
+        .unwrap()
+    };
+    state.signals.replace_oauth_session(Some("same"));
+    let old = state.signals.auth_generation();
+    for token in [None, Some("same"), Some("other")] {
+        state.signals.replace_oauth_session(token);
+        save(old);
+        assert!(get_search_list_cache(&state, key.into()).unwrap().is_none());
+    }
+    save(state.signals.auth_generation());
+    assert!(
+        get_search_list_cache(&state, key.into())
+            .unwrap()
+            .unwrap()
+            .has_private
+    );
 }

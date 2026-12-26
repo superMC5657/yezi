@@ -303,24 +303,12 @@ impl TrendSessionState {
         }
         for card in cards {
             let lower = normalize_id(&card.summary.core.id);
-            if card.is_private {
-                cache.record_private_repos(std::slice::from_ref(&lower));
-            }
-            // 等待 L2 时其他视图可能已写入了新鲜卡。
-            if let Some(current) = cache.fresh_card(&lower, now_ms) {
-                self.enriched_by_id.insert(lower, current.clone());
-                continue;
-            }
-            if repo_card_is_fresh(card.updated_at, (now_ms / 1000) as i64) {
-                cache.put_card(&lower, card.summary.clone(), card.updated_at as u64 * 1000);
-            }
-            // 平台确认独立于元数据的新鲜度，与 Tauri 的确认池口径一致。
-            if card.confirmed_other && card.summary.core.platforms.is_empty() {
-                cache.mark_confirmed_other(&lower, now_ms);
+            let (summary, other) = cache.restore_card(card, now_ms);
+            if other {
                 self.confirmed_other_ids.insert(lower.clone());
                 confirmed.push(lower.clone());
             }
-            self.enriched_by_id.insert(lower, card.summary);
+            self.enriched_by_id.insert(lower, summary);
         }
         confirmed
     }
@@ -348,7 +336,12 @@ impl TrendSessionState {
                 if confirmed_other && app.core.platforms.is_empty() {
                     self.confirmed_other_ids.insert(lower.clone());
                 }
-                cache.put_card(&lower, app.clone(), updated_at as u64 * 1000);
+                // 接口只给出整秒，同秒内的在线刷新沿用已有毫秒时间。
+                let timestamp = updated_at as u64 * 1000;
+                let current = cache.fresh_timestamp(&lower, now_ms).unwrap_or_default();
+                if current / 1000 <= timestamp / 1000 {
+                    cache.put_card(&lower, app.clone(), timestamp.max(current));
+                }
             }
             if assets_incomplete || !app.core.platforms.is_empty() {
                 self.confirmed_other_ids.remove(&lower);
@@ -564,13 +557,15 @@ mod tests {
             .zip([now - 43_199, now - 43_200, 0])
             .map(|(row, updated_at)| HydratedRepoCard {
                 summary: bare_trend_to_summary(row),
-                confirmed_other: false,
+                confirmed_other: true,
                 is_private: false,
                 updated_at,
             })
             .collect();
         session.enriching = true;
-        session.apply_hydrated_cards(gen, cards.clone(), &mut cache, now_ms);
+        let confirmed = session.apply_hydrated_cards(gen, cards.clone(), &mut cache, now_ms);
+        assert_eq!(confirmed, ["acme/atlas"]);
+        assert!(!cache.confirmed_other_fresh("acme/atlas", now_ms + 1000));
         assert!(session
             .build_display_items(&[])
             .iter()

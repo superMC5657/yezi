@@ -9,8 +9,10 @@ use crate::stores::icon_store::is_local_image_path;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::github::models::{is_placeholder_license, is_placeholder_version};
-use yezi_core::models::AppSummary;
+use yezi_core::github::models::{
+    is_placeholder_card_license, is_placeholder_license, is_placeholder_version,
+};
+use yezi_core::models::{AppSummary, HydratedRepoCard};
 
 /// 富卡池 TTL：12 小时。
 const REPO_ENRICH_CACHE_TTL_MS: u64 = yezi_core::models::REPO_CARD_FRESH_TTL_SECS as u64 * 1000;
@@ -38,13 +40,10 @@ fn strip_catalog_annotations(mut summary: AppSummary) -> AppSummary {
 
 // 写入时保留 GitHub 详情明确返回的 OpenSource，首绘时仍可用已知协议补全裸卡。
 fn has_placeholder_card_license(row: &AppSummary) -> bool {
-    let github_open_source = row.core.license.trim() == "OpenSource"
-        && row
-            .core
-            .forge
-            .as_deref()
-            .is_some_and(|f| f.trim().eq_ignore_ascii_case("github"));
-    !github_open_source && is_placeholder_license(&row.core.license)
+    is_placeholder_card_license(
+        &row.core.license,
+        row.core.forge.as_deref().unwrap_or_default(),
+    )
 }
 
 /// 非破坏字段合并：优先保留新值中的有效字段，新值为空或占位时沿用旧缓存有效字段。
@@ -154,8 +153,13 @@ impl RepoEnrichCache {
         let clean_incoming = strip_catalog_annotations(incoming);
         let current = self.cards.get(&norm);
         // 旧页不能刷新已过期的字段。延迟到达的磁盘时间戳也不能让新鲜卡片倒退。
+        if current.is_some_and(|c| {
+            c.timestamp_ms > now_ms && c.timestamp_ms <= crate::utils::time::now_epoch_ms()
+        }) {
+            return;
+        }
         let prev = current
-            .filter(|c| now_ms.saturating_sub(c.timestamp_ms) < REPO_ENRICH_CACHE_TTL_MS)
+            .filter(|c| is_fresh(c.timestamp_ms, now_ms, REPO_ENRICH_CACHE_TTL_MS))
             .map(|c| &c.summary);
         let mut merged = fill_missing_from_prev(prev, clean_incoming, has_placeholder_card_license);
         if merged
@@ -167,7 +171,6 @@ impl RepoEnrichCache {
         {
             merged.core.icon.clear();
         }
-        let ts = current.map_or(now_ms, |c| c.timestamp_ms.max(now_ms));
         if current.is_some() {
             self.card_order.retain(|key| key != &norm);
         }
@@ -178,7 +181,7 @@ impl RepoEnrichCache {
         self.cards.insert(
             norm,
             CachedRepoCard {
-                timestamp_ms: ts,
+                timestamp_ms: now_ms,
                 summary: merged,
             },
         );
@@ -188,6 +191,37 @@ impl RepoEnrichCache {
             };
             self.cards.remove(&oldest);
         }
+    }
+
+    /// 磁盘页的时间只适用于索引。富卡和已确认 Other 各自沿用仓库的更新时间。
+    /// 返回供列表展示和分页缓存使用的同一份摘要，避免迟到的磁盘行覆盖更新的发布。
+    pub(crate) fn restore_card(
+        &mut self,
+        card: HydratedRepoCard,
+        now_ms: u64,
+    ) -> (AppSummary, bool) {
+        let id = &card.summary.core.id;
+        if card.is_private {
+            self.record_private_repos(std::slice::from_ref(id));
+        }
+        if card.summary.core.is_cataloged == Some(true) {
+            return (card.summary, false);
+        }
+        if yezi_core::models::repo_card_is_fresh(card.updated_at, (now_ms / 1000) as i64) {
+            let timestamp = card.updated_at as u64 * 1000;
+            if self
+                .fresh_timestamp(id, now_ms)
+                .is_none_or(|ts| ts <= timestamp)
+            {
+                self.put_card(id, card.summary.clone(), timestamp);
+                if card.confirmed_other && card.summary.core.platforms.is_empty() {
+                    self.mark_confirmed_other(id, timestamp);
+                }
+            }
+        }
+        let confirmed = self.confirmed_other_fresh(id, now_ms);
+        let summary = self.fresh_card(id, now_ms).cloned().unwrap_or(card.summary);
+        (summary, confirmed)
     }
 
     pub(super) fn cached_card_mut(&mut self, key: &str) -> Option<&mut AppSummary> {
@@ -203,14 +237,18 @@ impl RepoEnrichCache {
     }
 
     pub fn fresh_card(&self, key: &str, now_ms: u64) -> Option<&AppSummary> {
-        let norm = canonical_lookup_id(key);
-        if norm.is_empty() {
-            return None;
-        }
+        self.fresh_entry(key, now_ms).map(|entry| &entry.summary)
+    }
+
+    pub(crate) fn fresh_timestamp(&self, key: &str, now_ms: u64) -> Option<u64> {
+        self.fresh_entry(key, now_ms)
+            .map(|entry| entry.timestamp_ms)
+    }
+
+    fn fresh_entry(&self, key: &str, now_ms: u64) -> Option<&CachedRepoCard> {
         self.cards
-            .get(&norm)
+            .get(&canonical_lookup_id(key))
             .filter(|entry| is_fresh(entry.timestamp_ms, now_ms, REPO_ENRICH_CACHE_TTL_MS))
-            .map(|entry| &entry.summary)
     }
 
     pub fn mark_confirmed_other(&mut self, key: &str, now_ms: u64) {
@@ -356,12 +394,25 @@ mod tests {
         old.core.latest_version = "v1".into();
         for case in cases {
             old.core.license = case.previous_license.unwrap_or_else(|| "MIT".into());
+            old.core.stars = 12;
+            old.core.forks = 3;
+            old.core.category = "media".into();
+            old.core.category_name = "影音".into();
             let mut next = old.clone();
+            next.core.stars = 0;
+            next.core.forks = 0;
+            next.core.category = "external".into();
+            next.core.category_name = "未分类".into();
             next.core.description = case.description;
             next.core.latest_version = case.version;
             next.core.license = case.license;
             next.core.forge = Some(case.forge);
             let row = fill_missing_from_prev(Some(&old), next, has_placeholder_card_license).core;
+            assert_eq!((row.stars, row.forks), (12, 3));
+            assert_eq!(
+                (row.category.as_str(), row.category_name.as_str()),
+                ("media", "影音")
+            );
             assert_eq!(
                 [row.description, row.latest_version, row.license],
                 case.expected
@@ -376,6 +427,93 @@ mod tests {
         cache.put_card("org/project", row.clone(), 1);
         row.core.license = "OpenSource".into();
         assert_eq!(cache.hydrate_row(row, 2).core.license, "MIT");
+    }
+
+    #[test]
+    fn disk_cards_and_confirmations_keep_their_own_expiry() {
+        let mut cache = RepoEnrichCache::new();
+        let id = "org/disk";
+        let mut card = HydratedRepoCard {
+            summary: sample_repo(id, vec![]),
+            updated_at: 0,
+            is_private: true,
+            confirmed_other: true,
+        };
+        card.summary.core.is_cataloged = Some(false);
+        let now = REPO_ENRICH_CACHE_TTL_MS + 1000;
+        for time in [0, 1, (now / 1000 + 1) as i64] {
+            card.updated_at = time;
+            assert!(!cache.restore_card(card.clone(), now).1);
+            assert!(cache.peek_card(id).is_none());
+            assert!(cache.is_private_repo(id));
+        }
+        card.updated_at = 2;
+        assert!(cache.restore_card(card, now).1);
+        assert!(cache.fresh_card(id, now).is_some());
+        assert!(cache.fresh_card(id, now + 1000).is_none());
+        assert!(!cache.confirmed_other_fresh(id, now + 1000));
+    }
+
+    #[test]
+    fn late_disk_rows_use_the_new_release_for_display_and_keep_private_flags() {
+        let mut cache = RepoEnrichCache::new();
+        let id = "org/late";
+        let mut latest = sample_repo(id, vec![]);
+        latest.core.latest_version = "v2".into();
+        cache.put_card(id, latest, 2500);
+        cache.mark_confirmed_other(id, 2500);
+        for updated_at in [0, 1, 2] {
+            let mut old = sample_repo(id, vec!["linux"]);
+            old.core.is_cataloged = Some(false);
+            let (row, other) = cache.restore_card(
+                HydratedRepoCard {
+                    summary: old,
+                    updated_at,
+                    confirmed_other: false,
+                    is_private: true,
+                },
+                3000,
+            );
+            assert!(other && row.core.platforms.is_empty());
+            assert_eq!(row.core.latest_version, "v2");
+            assert!(cache.is_private_repo(id));
+        }
+        let (catalog, other) = cache.restore_card(
+            HydratedRepoCard {
+                summary: sample_repo(id, vec!["macos"]),
+                updated_at: 0,
+                confirmed_other: false,
+                is_private: false,
+            },
+            3000,
+        );
+        assert_eq!(catalog.core.platforms, ["macos"]);
+        assert!(!other);
+    }
+
+    #[test]
+    fn a_future_card_does_not_block_online_writes_after_clock_rollback() {
+        let mut cache = RepoEnrichCache::new();
+        let id = "org/rollback";
+        let now = crate::utils::time::now_epoch_ms();
+        cache.put_card(id, sample_repo(id, vec!["linux"]), now + 60_000);
+        cache.put_card(id, sample_repo(id, vec![]), now);
+        assert!(cache.fresh_card(id, now).unwrap().core.platforms.is_empty());
+    }
+
+    #[test]
+    fn older_card_cannot_restore_a_withdrawn_release() {
+        let mut cache = RepoEnrichCache::new();
+        let id = "org/release";
+        let mut latest = sample_repo(id, vec![]);
+        latest.core.latest_version = "v2".into();
+        cache.put_card(id, latest, 200);
+        cache.mark_confirmed_other(id, 200);
+        cache.put_card(id, sample_repo(id, vec!["linux"]), 100);
+        let stored = cache.fresh_card(id, 201).unwrap();
+        assert_eq!(stored.core.latest_version, "v2");
+        assert!(stored.core.platforms.is_empty());
+        assert!(cache.confirmed_other_fresh(id, 201));
     }
 
     #[test]

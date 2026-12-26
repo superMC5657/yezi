@@ -1,4 +1,7 @@
 [
+  {"input": "gh:GITHUB.COM/Org/Repo", "expected": "org/repo"},
+  {"input": "gl:GitLab.COM/Org/Repo.git", "expected": "gitlab:org/repo"},
+  {"input": "gt:Git.Example.Com:443/O/R", "expected": "gitea:git.example.com:443/o/r"},
   {"input": "https://github.com:443/o/r", "expected": "o/r"},
   {"input": "https://github.com./o/r", "expected": "o/r"},
   {"input": "https://api.github.com:443/o/r", "expected": "github:api.github.com/o/r"},

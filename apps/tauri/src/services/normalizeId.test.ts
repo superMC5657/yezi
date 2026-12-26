@@ -43,6 +43,7 @@ describe('normalizeId（canonical 深度，与后端 canonical_lookup_id 同值�
 
   it.each(canonicalUrls)('只折叠 URL 对应协议的默认端口 $input', ({ input, expected }) => {
     expect(normalizeId(input)).toBe(expected);
+    expect(normalizeId(expected)).toBe(expected);
     expect(parseCanonicalCoord(input)?.id).toBe(expected);
   });
 

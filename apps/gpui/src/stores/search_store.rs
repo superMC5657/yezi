@@ -174,12 +174,14 @@ impl SearchListCache {
     pub fn write(&mut self, entry: &SearchPageWrite<'_>, enrich_cache: &mut RepoEnrichCache) {
         self.index_page(entry, |id, row| {
             // 单仓标记由搜索响应或磁盘卡片提供，整页标记只控制登出清理。
-            enrich_cache.put_card(id, row.clone(), entry.now_ms);
+            if row.core.is_cataloged != Some(true) {
+                enrich_cache.put_card(id, row.clone(), entry.now_ms);
+            }
         });
     }
 
     /// 搜索与 Star 分别持有一份索引，复用分页去重、容量、生命周期和卡片回收。
-    pub(super) fn index_page(
+    pub(crate) fn index_page(
         &mut self,
         entry: &SearchPageWrite<'_>,
         mut on_card: impl FnMut(&str, &AppSummary),

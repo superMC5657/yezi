@@ -11,8 +11,8 @@ import { isReservedAssetOrigin, isResolvedLocalAssetUrl } from './localAssetUrl'
  */
 import type { AppDetail, AppSummary, HydratedRepoCard, TrendRepo } from '../types';
 import { tauriApi } from './api';
-import { admitIconHit, resolveIconWithBuffer } from './iconStore';
-import { normalizeId } from './normalizeId';
+import { admitIconHit, clearPrivateIcons, resolveIconWithBuffer } from './iconStore';
+import { coordKeyOf, normalizeId } from './normalizeId';
 
 /* A. 容量、口径与字段判定 */
 
@@ -93,13 +93,6 @@ function isTransientIcon(v: unknown): boolean {
   return typeof v === 'string' && (isResolvedLocalAssetUrl(v) || isReservedAssetOrigin(v));
 }
 
-function coordKeyOf(owner: unknown, repo: unknown): string {
-  if (typeof owner !== 'string' || typeof repo !== 'string') return '';
-  const o = owner.trim();
-  const r = repo.trim();
-  return o && r ? `${normalizeId(o)}/${normalizeId(r)}` : '';
-}
-
 function isFresh(timestamp: number, now: number, ttl: number): boolean {
   const elapsed = now - timestamp;
   return elapsed >= 0 && elapsed < ttl;
@@ -139,13 +132,13 @@ function putCard(key: string, timestamp: number, incoming: AppSummary): void {
   if (!k) return;
   if (readLoose(incoming, 'is_stale') === true) return;
   const cur = cardPool.get(k);
-  const previous = cur && timestamp - cur.timestamp < REPO_ENRICH_CACHE_TTL_MS ? cur.data : undefined;
+  if (cur && cur.timestamp > timestamp && cur.timestamp <= Date.now()) return;
+  const previous = cur && isFresh(cur.timestamp, timestamp, REPO_ENRICH_CACHE_TTL_MS) ? cur.data : undefined;
   const merged = fillMissingFromPrev(previous, { ...stripCatalogAnnotations(incoming) });
   const resolved = stripCatalogAnnotations(resolveIconWithBuffer(previous, merged));
   const data = isTransientIcon(resolved.icon) ? { ...resolved, icon: '' } : resolved;
-  const ts = cur ? Math.max(cur.timestamp, timestamp) : timestamp;
   if (cur) cardPool.delete(k);
-  cardPool.set(k, { timestamp: ts, data });
+  cardPool.set(k, { timestamp, data });
   if (hasConcretePlatforms(data.platforms)) confirmedOtherPool.delete(k);
   while (cardPool.size > REPO_ENRICH_CACHE_MAX_ENTRIES) {
     const oldest = cardPool.keys().next().value as string | undefined;
@@ -247,7 +240,7 @@ export function snapshotRepoConfirmedOthers(repos?: TrendRepo[]): string[] {
   if (!repos || repos.length === 0) return fresh;
   const wanted = new Set<string>();
   for (const r of repos) {
-    const ck = coordKeyOf(r.owner, r.repo);
+    const ck = coordKeyOf(r);
     if (ck) wanted.add(ck);
     if (r.id) wanted.add(normalizeId(r.id));
   }
@@ -309,7 +302,7 @@ export function putRepoEnrichMemory(
       admitIconHit({ id: key, icon: summary.icon, via: 'm2' });
     }
     putCard(key, at, summary);
-    const ck = coordKeyOf(summary.owner, summary.repo);
+    const ck = coordKeyOf(summary);
     if (ck && ck !== key) putCard(ck, at, summary);
   }
 }
@@ -321,6 +314,12 @@ export function peekFreshRepoCard(key: string, now = Date.now()): AppSummary | u
   const hit = cardPool.get(k);
   if (!hit || readLoose(hit.data, 'is_stale') === true) return undefined;
   return isFresh(hit.timestamp, now, REPO_ENRICH_CACHE_TTL_MS) ? hit.data : undefined;
+}
+
+/** 趋势接口给出整秒，同秒在线结果可以更新已有卡片，较早的发布不能回写。 */
+export function freshRepoCardTimestamp(key: string, now: number): number | undefined {
+  const entry = cardPool.get(normalizeId(key));
+  return entry && isFresh(entry.timestamp, now, REPO_ENRICH_CACHE_TTL_MS) ? entry.timestamp : undefined;
 }
 
 /** 读新鲜且平台已落定的富卡：具平台，或空平台且已确认 Other。 */
@@ -362,7 +361,7 @@ export function snapshotSettledRepoCards(repos?: TrendRepo[]): Record<string, Ap
     !isTransientIcon(hit.data.icon);
   if (repos && repos.length > 0) {
     for (const r of repos) {
-      const ck = coordKeyOf(r.owner, r.repo);
+      const ck = coordKeyOf(r);
       const idKey = r.id ? normalizeId(r.id) : '';
       const coordHit = ck ? cardPool.get(ck) : undefined;
       const hit = coordHit ?? (idKey ? cardPool.get(idKey) : undefined);
@@ -389,7 +388,7 @@ export function snapshotRepoCardsForRepos(repos: readonly TrendRepo[]): Record<s
   const now = Date.now();
   const out: Record<string, AppSummary> = {};
   for (const r of repos ?? []) {
-    const ck = coordKeyOf(r.owner, r.repo);
+    const ck = coordKeyOf(r);
     const idKey = r.id ? normalizeId(r.id) : '';
     const targetKey = ck || idKey;
     if (!targetKey) continue;
@@ -434,11 +433,14 @@ export function fillMissingFromPrev(prev: AppSummary | undefined, merged: AppSum
     const pc = richStr(prev.category);
     if ((pc !== '' && !RICH_CATEGORY_PLACEHOLDERS.has(pc.toLowerCase())) || mc === '') {
       merged.category = prev.category;
+      merged.category_name = prev.category_name;
     }
   }
   for (const f of ['category_name', 'forge', 'forge_host', 'owner', 'repo'] as const) {
     if (richStr(readLoose(merged, f)) === '') writeLoose(merged, f, readLoose(prev, f));
   }
+  if (merged.stars === 0 && prev.stars > 0) merged.stars = prev.stars;
+  if (merged.forks === 0 && prev.forks > 0) merged.forks = prev.forks;
   if (isBlank(merged.homepage)) merged.homepage = prev.homepage;
   if (!hasConcretePlatforms(merged.platforms) && hasConcretePlatforms(prev.platforms)) {
     merged.platforms = [...prev.platforms];
@@ -531,7 +533,7 @@ function rowKeys(
   };
   for (const k of extraKeys ?? []) push(typeof k === 'string' ? normalizeId(k) : '');
   push(typeof row.id === 'string' ? normalizeId(row.id) : '');
-  push(coordKeyOf(row.owner, row.repo));
+  push(coordKeyOf(row));
   return out;
 }
 
@@ -702,6 +704,7 @@ export function isSharedPrivateRepo(id: string): boolean {
 export function clearPrivateSharedRepoCards(): void {
   if (privateRepoIds.size === 0) return;
   evictRepoEnrichKeys(privateRepoIds);
+  clearPrivateIcons(privateRepoIds);
   privateRepoIds.clear();
 }
 
@@ -711,7 +714,7 @@ export function clearPrivateSharedRepoCards(): void {
 export function detailHealKeysFor(id: string, owner: string, repo: string): string[] {
   const out = new Set<string>();
   if (id) out.add(normalizeId(id));
-  const ck = coordKeyOf(owner, repo);
+  const ck = coordKeyOf({ id, owner, repo });
   if (ck) out.add(ck);
   return [...out].filter((k) => k.length > 0);
 }
@@ -792,9 +795,10 @@ export function upsertRepoCardFromDetail(
     const k = typeof raw === 'string' ? normalizeId(raw) : '';
     if (k && !keys.includes(k)) keys.push(k);
   }
+  const at = Date.now();
   let prev: AppSummary | undefined;
   for (const k of keys) {
-    prev = cardPool.get(k)?.data;
+    prev = peekFreshRepoCard(k, at);
     if (prev) break;
   }
   if (!prev && typeof opts?.prevLookup === 'function') {
@@ -809,7 +813,6 @@ export function upsertRepoCardFromDetail(
   }
   const merged = fillMissingFromPrev(prev, appSummaryFromDetail(detail));
   if (isTransientIcon(merged.icon)) merged.icon = '';
-  const at = Date.now();
   for (const k of keys) putCard(k, at, merged);
   if (detail.is_private === true) recordSharedPrivateRepos(keys);
   const concrete = hasConcretePlatforms(merged.platforms);
@@ -868,7 +871,7 @@ function buildCatalogIndex(opts: HydrateCardsOptions | undefined): Map<string, A
       if (!app || typeof app.id !== 'string') continue;
       const k = normalizeId(app.id);
       if (k && !index.has(k)) index.set(k, app);
-      const ck = coordKeyOf(app.owner, app.repo);
+      const ck = coordKeyOf(app);
       if (ck && !index.has(ck)) index.set(ck, app);
     }
   }
@@ -894,7 +897,6 @@ export async function hydrateCardsByIds(
   const freshCardIds = new Set<string>();
   const catalogIndex = buildCatalogIndex(opts);
   const missing: string[] = [];
-  const now = Date.now();
 
   for (const id of order) {
     const inlineOnly = opts?.privateIconsInline && isSharedPrivateRepo(id);
@@ -923,25 +925,39 @@ export async function hydrateCardsByIds(
     if (opts?.isCurrent?.() === false) {
       return { rows: [], byId: new Map(), privateInlineIcons, confirmedOtherIds: [], freshCardIds: new Set() };
     }
+    const now = Date.now();
     missing.forEach((id, i) => {
       const card = Array.isArray(cards) ? cards[i] : null;
-      const summary = card?.summary;
+      let summary = card?.summary;
       if (!card || !summary || typeof summary !== 'object') return;
-      const inlineOnly = opts?.privateIconsInline && (card.is_private === true || isSharedPrivateRepo(id));
+      if (card.is_private === true) recordSharedPrivateRepos([id]);
+      const inlineOnly = opts?.privateIconsInline && isSharedPrivateRepo(id);
+      // 等待批量读取时，详情或其他列表可能已经写入了更新的版本。
+      const current = peekFreshRepoCard(id, now);
+      if (!summary.is_cataloged && current && (cardPool.get(id)?.timestamp ?? 0) > card.updated_at * 1000) {
+        byId.set(id, inlineOnly ? inlinePrivateRepoIcon(current) : resolveIconWithBuffer(undefined, current));
+        freshCardIds.add(id);
+        if (isRepoConfirmedOtherFresh(id)) confirmedOther.add(id);
+        return;
+      }
       if (!inlineOnly) {
         const icon = richStr(summary.icon);
         if (icon !== '') admitIconHit({ id, icon, via: 'm2' });
       }
       if (summary.is_cataloged !== true) {
-        if (card.is_private === true) recordSharedPrivateRepos([id]);
-        if (card.confirmed_other === true && !hasConcretePlatforms(summary.platforms)) {
-          if (!inlineOnly) markConfirmedOthersFreshNow([id]);
-          confirmedOther.add(id);
-        }
         const updatedAt = card.updated_at;
         if (isRepoCardSourceFresh(updatedAt, now)) {
-          if (!inlineOnly) putRepoEnrichMemory(new Map([[id, summary]]), { timestamp: updatedAt * 1000 });
+          const timestamp = updatedAt * 1000;
+          if (!inlineOnly) putRepoEnrichMemory(new Map([[id, summary]]), { timestamp });
+          if (card.confirmed_other === true && !hasConcretePlatforms(summary.platforms)
+            && !hasConcretePlatforms(peekFreshRepoCard(id, now)?.platforms)) {
+            if (!inlineOnly) putConfirmedOtherEntry(id, timestamp);
+            confirmedOther.add(id);
+          }
           freshCardIds.add(id);
+        } else {
+          // 旧卡可供首绘，随后到达的平台补丁不能使整卡重新获得 12h 有效期。
+          summary = { ...summary, is_stale: true };
         }
       }
       if (inlineOnly) {

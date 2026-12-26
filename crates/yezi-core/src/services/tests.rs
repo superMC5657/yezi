@@ -43,6 +43,7 @@ fn app_id_matches_shell_url_fixtures() {
     ))
     .unwrap();
     for case in cases {
+        assert_eq!(require_app_id(&case.expected).unwrap(), case.expected);
         assert_eq!(
             require_app_id(&case.input).unwrap(),
             case.expected,

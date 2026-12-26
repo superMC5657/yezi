@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSummary } from '../../types';
 import { tauriApi } from '../api';
-import { clearPrivateSharedRepoCards, peekFreshRepoCard, recordSharedPrivateRepos } from '../repoEnrichCache';
+import { clearPrivateSharedRepoCards, peekFreshRepoCard, recordSharedPrivateRepos, recordSharedRepoCards } from '../repoEnrichCache';
 import { clearTrendEnrichCache } from '../trends/enrich';
 import {
   buildSearchListDbKey,
@@ -245,6 +245,9 @@ describe('slim id index', () => {
 
   it('恢复仅有页级标记的旧快照时，退出也会清掉缺少逐仓标记的卡片', () => {
     const key = { query: 'legacy', page: 1, perPage: 12 };
+    writeSearchListCache(key, [row('old/app', '')], { cachedAt: Date.now() });
+    expect(peekFreshRepoCard('old/app')).toBeUndefined();
+    recordSharedRepoCards([row('me/legacy', '')]);
     writeSearchListCache(key, [row('me/legacy', '')], { hasPrivate: true, cachedAt: Date.now() });
     expect(peekFreshRepoCard('me/legacy')).toBeDefined();
     clearPrivateSearchListCacheEntries();
@@ -276,6 +279,22 @@ describe('L2 search_list_cache', () => {
     });
   });
 
+  it('换号后丢弃仍在排队的旧页，新账号的同键写入继续执行', async () => {
+    let finish!: () => void;
+    const save = vi.spyOn(api, 'saveSearchListCache').mockResolvedValue()
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const key = { query: 'session', page: 1, perPage: 20 };
+    const pending = saveDbSearchListCache(key, ['org/public'], true);
+    const old = saveDbSearchListCache(key, ['alice/private'], false, true);
+    await Promise.resolve();
+    clearPrivateSearchListCacheEntries();
+    const next = saveDbSearchListCache(key, ['bob/new'], false, true);
+    finish();
+    await Promise.all([pending, old, next]);
+    expect(save.mock.calls.map(call => JSON.parse(call[2]).ids)).toEqual([['org/public'], ['bob/new']]);
+    save.mockRestore();
+  });
+
   it('saveDbSearchListCache 写 { v: 2, ids, hasMore } 并可往返读出', async () => {
     const store = new Map<string, { payload_json: string; cached_at: number }>();
     const save = vi
@@ -286,7 +305,7 @@ describe('L2 search_list_cache', () => {
     vi.spyOn(api, 'getSearchListCache').mockImplementation(async (k: string) => store.get(k) ?? null);
     const key = { query: 'Rust', page: 1, perPage: 20 };
     await saveDbSearchListCache(key, ['A/B', 'a/b', 'c/d'], true, true);
-    expect(save).toHaveBeenCalledWith('rust|1|20', 'rust', expect.any(String), true);
+    expect(save).toHaveBeenCalledWith('rust|1|20', 'rust', expect.any(String), true, undefined);
     const payload = JSON.parse(save.mock.calls[0][2]);
     expect(payload).toEqual({ v: 2, ids: ['a/b', 'c/d'], hasMore: true });
     const hit = await readDbSearchListCache(key);

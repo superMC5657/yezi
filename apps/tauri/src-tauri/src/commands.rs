@@ -1731,6 +1731,7 @@ pub async fn save_search_list_cache(
     norm_query: String,
     payload_json: String,
     has_private: Option<bool>,
+    auth_generation: Option<u64>,
 ) -> AppResult<()> {
     let rt = Arc::clone(rt.inner());
     blocking(move || {
@@ -1739,6 +1740,7 @@ pub async fn save_search_list_cache(
             &norm_query,
             &payload_json,
             has_private.unwrap_or(false),
+            auth_generation,
         )
     })
     .await

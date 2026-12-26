@@ -402,14 +402,28 @@ impl TrendsView {
     fn apply_enrichment(
         &mut self,
         gen: u64,
-        results: Vec<Option<yezi_core::services::TrendEnrichedCard>>,
+        mut results: Vec<Option<yezi_core::services::TrendEnrichedCard>>,
         cx: &mut Context<Self>,
     ) {
         if self.session.board_gen != gen {
             return;
         }
         self.app_store.update(cx, |store, cx| {
-            for card in results.iter().flatten() {
+            let now = now_epoch_ms();
+            // 撤版和资产截断会修改搜索和 Star，必须先排除旧响应。
+            results.retain(|result| {
+                let Some(card) = result else { return false };
+                let key = canonical_lookup_id(&card.summary.core.id);
+                if let Some(ts) = store.enrich_cache().fresh_timestamp(&key, now) {
+                    if !yezi_core::models::repo_card_is_fresh(card.updated_at, (now / 1000) as i64)
+                        || (ts / 1000) as i64 > card.updated_at
+                    {
+                        if let Some(row) = store.enrich_cache().fresh_card(&key, now) {
+                            self.session.enriched_by_id.insert(key, row.clone());
+                        }
+                        return false;
+                    }
+                }
                 if card.assets_incomplete {
                     store.reset_repo_release(&card.summary);
                 } else if card.confirmed_other {
@@ -421,14 +435,11 @@ impl TrendsView {
                         cx,
                     );
                 }
-            }
+                true
+            });
             store.update_enrich_cache(|cache| {
-                self.session.apply_online_summaries(
-                    gen,
-                    results.into_iter().flatten(),
-                    cache,
-                    now_epoch_ms(),
-                );
+                self.session
+                    .apply_online_summaries(gen, results.into_iter().flatten(), cache, now);
             });
         });
     }
@@ -940,6 +951,7 @@ mod tests {
                 });
                 app.core.platforms.clear();
                 app.core.latest_version = "v7".into();
+                app.core.description = "fresh description".into();
                 view.apply_enrichment(
                     gen,
                     vec![Some(yezi_core::services::TrendEnrichedCard {
@@ -951,6 +963,19 @@ mod tests {
                     cx,
                 );
                 assert!(!view.session.confirmed_other_ids.contains(id));
+                let mut delayed = view.session.enriched_by_id[id].clone();
+                delayed.core.latest_version = "old".into();
+                view.apply_enrichment(
+                    gen,
+                    vec![Some(yezi_core::services::TrendEnrichedCard {
+                        summary: delayed,
+                        updated_at: (now / 1000) as i64 - 1,
+                        confirmed_other: true,
+                        assets_incomplete: false,
+                    })],
+                    cx,
+                );
+                assert_eq!(view.session.enriched_by_id[id].core.latest_version, "v7");
                 store.update(cx, |s, _| {
                     let search = s.search.list_cache.read(id, 1, 20, now).unwrap();
                     let (stars, _, _) = s.starred_session.read_page("user:alice", 1, now).unwrap();
@@ -961,6 +986,7 @@ mod tests {
                 });
                 let s = store.read(cx);
                 let row = s.enrich_cache().fresh_card(id, now).unwrap();
+                assert_eq!(row.core.description, "fresh description");
                 assert!(row.core.platforms.is_empty());
                 assert_eq!(row.core.latest_version, "v7");
                 assert!(!s.enrich_cache().confirmed_other_fresh(id, now));

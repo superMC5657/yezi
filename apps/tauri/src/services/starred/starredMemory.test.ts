@@ -27,6 +27,13 @@ beforeEach(() => {
   clearSearchListCache();
 });
 
+it('查询被淘汰时也丢弃网络同步标记', () => {
+  for (let i = 0; i < 16; i++) seed('user:' + i);
+  expect(getQueryMemory('user:0')).toBeUndefined();
+  expect(isNetworkSynced('user:0')).toBe(false);
+  expect(isNetworkSynced('user:1')).toBe(true);
+});
+
 describe('noteStarredLogin', () => {
   it('first login and repeated reports keep private entries', () => {
     noteStarredLogin(undefined);

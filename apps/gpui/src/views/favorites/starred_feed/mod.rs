@@ -34,6 +34,11 @@ mod tests;
 
 pub use model::*;
 
+fn snapshot_time(cached_at: i64, now: u64) -> Option<(u64, bool)> {
+    let cached_ms = u64::try_from(cached_at).ok()?.checked_mul(1000)?;
+    Some((cached_ms, now.checked_sub(cached_ms)? < STARRED_L2_TTL_MS))
+}
+
 pub struct StarredFeed {
     app_store: Entity<AppStore>,
     username_input: Entity<InputState>,
@@ -92,10 +97,22 @@ impl StarredFeed {
         let sub_events = cx.subscribe(&app_store, |this, _, ev: &AppEvent, cx| match ev {
             AppEvent::OAuthChanged => {
                 // 同名重登也要丢弃旧会话的在途快照和分页。
+                if this.query_key.as_ref().is_some_and(|key| {
+                    is_private_starred_key(key)
+                        || (!this.rows.is_empty()
+                            && this
+                                .app_store
+                                .read(cx)
+                                .starred_session
+                                .get_query_memory(key)
+                                .is_none())
+                }) {
+                    this.clear_active_private_view(cx);
+                    return;
+                }
                 this.query_gen = this.query_gen.wrapping_add(1);
                 this.loading = false;
                 this.loading_more = false;
-                this.check_private_owner(cx);
                 cx.notify();
             }
             AppEvent::ViewNearBottom { view }
@@ -497,38 +514,33 @@ impl StarredFeed {
                     .await
                     .ok()
                     .flatten();
-                let Some(entry) = cache else {
-                    return (None, Vec::new(), false);
-                };
-                let Some(env) = StarredCacheEnvelope::parse(&entry.payload_json) else {
-                    return (None, Vec::new(), false);
-                };
-                let elapsed_ms =
-                    now_epoch_ms().saturating_sub((entry.cached_at.max(0) as u64) * 1000);
-                let is_fresh = elapsed_ms < STARRED_L2_TTL_MS;
+                let entry = cache?;
+                let env = StarredCacheEnvelope::parse(&entry.payload_json)?;
+                let (cached_ms, is_fresh) = snapshot_time(entry.cached_at, now_epoch_ms())?;
                 let all_ids: Vec<String> = env
                     .pages
                     .iter()
                     .flat_map(|p| p.ids.iter().cloned())
                     .collect();
+                let expected = all_ids.len();
                 let hydrated: Vec<Option<HydratedRepoCard>> = core
                     .detail()
                     .get_repo_cards_batch(all_ids)
                     .await
                     .unwrap_or_default();
-                (Some(env), hydrated, is_fresh)
+                let complete = expected > 0
+                    && hydrated.len() == expected
+                    && hydrated.iter().all(Option::is_some);
+                Some((env, hydrated, cached_ms, is_fresh && complete))
             },
-            move |this, (env_opt, hydrated, is_fresh), cx| {
+            move |this, snapshot, cx| {
                 if !this.accepts_page(gen, &target, cx) {
                     return;
                 }
                 let mut restored_any = false;
-                if let Some(env) = env_opt {
-                    let by_id: HashMap<String, HydratedRepoCard> = hydrated
-                        .into_iter()
-                        .flatten()
-                        .map(|c| (canonical_lookup_id(&c.summary.core.id), c))
-                        .collect();
+                let mut restored_fresh = false;
+                if let Some((env, hydrated, cached_ms, is_fresh)) = snapshot {
+                    let mut by_id = HashMap::new();
                     let mut restored_rows = Vec::new();
                     let mut confirmed_other = Vec::new();
                     let mut page_ids = Vec::new();
@@ -536,24 +548,15 @@ impl StarredFeed {
                     let max_page = env.pages.iter().map(|p| p.page).max().unwrap_or(0);
                     let now = now_epoch_ms();
                     this.app_store.update(cx, |s, _| {
+                        s.starred_session.invalidate_network_sync(&target.key);
                         s.update_enrich_cache(|cache| {
-                            for (id, card) in &by_id {
-                                if card.is_private {
-                                    cache.record_private_repos(std::slice::from_ref(id));
+                            for card in hydrated.into_iter().flatten() {
+                                let (row, other) = cache.restore_card(card, now);
+                                let id = canonical_lookup_id(&row.core.id);
+                                if other {
+                                    confirmed_other.push(id.clone());
                                 }
-                                if card.summary.core.is_cataloged != Some(true)
-                                    && yezi_core::models::repo_card_is_fresh(
-                                        card.updated_at,
-                                        (now / 1000) as i64,
-                                    )
-                                    && cache.fresh_card(id, now).is_none()
-                                {
-                                    cache.put_card(
-                                        id,
-                                        card.summary.clone(),
-                                        card.updated_at as u64 * 1000,
-                                    );
-                                }
+                                by_id.insert(id, row);
                             }
                         });
                     });
@@ -561,27 +564,27 @@ impl StarredFeed {
                         let mut p_rows = Vec::new();
                         let mut p_ids = Vec::new();
                         for id in p.ids {
-                            if let Some(card) = by_id.get(&canonical_lookup_id(&id)) {
-                                if card.confirmed_other {
-                                    confirmed_other.push(card.summary.core.id.clone());
-                                }
-                                p_ids.push(canonical_lookup_id(&card.summary.core.id));
-                                p_rows.push(card.summary.clone());
+                            let key = canonical_lookup_id(&id);
+                            if let Some(row) = by_id.get(&key) {
+                                p_ids.push(key);
+                                p_rows.push(row.clone());
                             }
                         }
                         if p_rows.is_empty() {
                             empty_pages.push(p.page);
                         } else {
-                            let p_more = l2_page_has_more(p.page, max_page, env.has_more);
-                            this.app_store.update(cx, |s, _| {
-                                s.starred_session.write_page(
-                                    &target.key,
-                                    p.page,
-                                    &p_rows,
-                                    p_more,
-                                    now,
-                                );
-                            });
+                            if is_fresh {
+                                let p_more = l2_page_has_more(p.page, max_page, env.has_more);
+                                this.app_store.update(cx, |s, _| {
+                                    s.starred_session.write_page(
+                                        &target.key,
+                                        p.page,
+                                        &p_rows,
+                                        p_more,
+                                        cached_ms,
+                                    );
+                                });
+                            }
                             restored_rows = append_unique_starred_rows(&restored_rows, &p_rows);
                             page_ids.push(StarredPageIds {
                                 page: p.page,
@@ -596,6 +599,7 @@ impl StarredFeed {
                     }
                     if !restored_rows.is_empty() {
                         restored_any = true;
+                        restored_fresh = is_fresh;
                         this.visible = None;
                         this.rows = restored_rows;
                         this.pages = max_page.max(1);
@@ -606,7 +610,7 @@ impl StarredFeed {
                         this.queue_icons_and_backfill(&this.rows.clone(), false, cx);
                     }
                 }
-                if sync_when_stale && !(restored_any && is_fresh) {
+                if sync_when_stale && !restored_fresh {
                     this.fetch_first_page_from_network(target, gen, false, cx);
                     return;
                 }

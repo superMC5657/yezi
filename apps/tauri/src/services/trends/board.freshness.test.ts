@@ -7,7 +7,7 @@ import { tauriApi } from '../api';
 import { __resetIconStoreForTests, admitIconHit, getBufferedIcon } from '../iconStore';
 import { createTrendBoardSession, type TrendBoardSession } from './boardSession';
 import { forgetPrivateStarredQueries } from '../starred/starredMemory';
-import { clearTrendEnrichCache, peekFreshRepoCard } from './enrich';
+import { clearTrendEnrichCache, enrichTrendRepos, peekFreshRepoCard } from './enrich';
 import { recordSharedConfirmedOthers, isSharedRepoConfirmedOther, clearPrivateSharedRepoCards, putRepoCard, recordSharedPrivateRepos } from '../repoEnrichCache';
 
 const NOW = 1_700_000_000;
@@ -133,6 +133,21 @@ describe('趋势榜镜像新鲜度与切榜世代', () => {
       expect(isSharedRepoConfirmedOther(id)).toBe(!incomplete);
     } finally {
       session.dispose();
+    }
+  });
+
+  it('同秒内的趋势强刷可更新搜索卡，迟到的旧秒回包不可撤销新平台', async () => {
+    vi.useFakeTimers({ now: NOW * 1000 + 500 });
+    const id = 'acme/same';
+    putRepoCard(id, makeEnrichedApp({ id, latest_version: 'v1', platforms: ['linux'] }));
+    vi.spyOn(tauriApi, 'enrichTrendRepos')
+      .mockResolvedValueOnce([{ ...makeFreshTrendCard({ id, latest_version: 'v2', platforms: ['windows'] }), updated_at: NOW }])
+      .mockResolvedValueOnce([{ ...makeFreshTrendCard({ id, latest_version: '', platforms: [] }), updated_at: NOW - 1, confirmed_other: true }]);
+    for (let i = 0; i < 2; i++) {
+      const result = await enrichTrendRepos(board(id).repos, { forceRefresh: true });
+      const expected = { latest_version: 'v2', platforms: ['windows'] };
+      expect(result.get(id)).toMatchObject(expected);
+      expect(peekFreshRepoCard(id)).toMatchObject(expected);
     }
   });
 

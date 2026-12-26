@@ -103,6 +103,7 @@ export async function syncAffinitySignals(): Promise<number> {
 
 /** 在线搜索一页：`sid` 为后端回声；`is_stale` 为联网失败回退的旧载荷，不应作为新鲜结果缓存。 */
 export interface OnlineSearchPage {
+  auth_generation?: number;
   rows: AppSummary[];
   has_more?: boolean;
   sid: string;
@@ -138,6 +139,7 @@ export async function searchAppsOnline(
     return {
       rows: Array.isArray(res.rows) ? res.rows : [],
       sid: typeof res.sid === 'string' ? res.sid : '',
+      ...(typeof res.auth_generation === 'number' ? { auth_generation: res.auth_generation } : {}),
       ...(typeof res.has_more === 'boolean' ? { has_more: res.has_more } : {}),
       ...(res.is_stale === true ? { is_stale: true } : {}),
       ...(confirmedOtherIds ? { confirmed_other_ids: confirmedOtherIds } : {}),
@@ -320,8 +322,9 @@ export async function saveSearchListCache(
   normQuery: string,
   payloadJson: string,
   hasPrivate = false,
+  authGeneration?: number,
 ): Promise<void> {
-  await tauriInvoke(CMD.saveSearchListCache, { cacheKey, normQuery, payloadJson, hasPrivate });
+  await tauriInvoke(CMD.saveSearchListCache, { cacheKey, normQuery, payloadJson, hasPrivate, authGeneration });
 }
 
 export function getPlatformsLiteBatch(ids: string[], forceRefresh = false) {

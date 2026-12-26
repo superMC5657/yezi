@@ -218,7 +218,7 @@ fn checked_coord(
     }
     Some(UniversalRepoCoord {
         forge,
-        host: host.to_string(),
+        host: host.to_ascii_lowercase(),
         owner: owner.to_string(),
         repo: repo.to_string(),
     })

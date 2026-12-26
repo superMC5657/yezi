@@ -9,6 +9,7 @@ import { normalizeId } from '../normalizeId';
 import { patchSearchListCacheRows } from '../search/searchListCache';
 import {
   mergeIconSticky,
+  freshRepoCardTimestamp,
   isRepoCardSourceFresh,
   peekRepoCardEntry,
   recordListPageSignals,
@@ -96,6 +97,11 @@ async function enrichTrendReposCore(
     const { updated_at, confirmed_other, assets_incomplete, ...summary } = row;
     const isFresh = isRepoCardSourceFresh(updated_at, at);
     const key = trendEnrichKey(r.owner, r.repo);
+    const current = freshRepoCardTimestamp(key, at);
+    if (current !== undefined && (!isFresh || Math.floor(current / 1000) > updated_at)) {
+      out.set(key, peekRepoCardEntry(key)!);
+      return;
+    }
     // 确认图标（含 data: 与远端 URL）注入 iconStore M1 缓冲（via=m2），
     // 池内 data: 剥空后 resolveIconWithBuffer 仍能从 M1 回读直显。
     const rawIcon = typeof summary.icon === 'string' ? summary.icon.trim() : '';
@@ -117,7 +123,7 @@ async function enrichTrendReposCore(
         recordListPageSignals({ rows: [s], confirmed_other_ids: [key] });
       }
     }
-    putRepoCard(key, s, updated_at * 1000);
+    putRepoCard(key, s, Math.max(updated_at * 1000, current ?? 0));
   });
   if (resetVersions.size) {
     // 搜索和 Star 共享分页卡片，撤版或资产不完整时只替换发布字段，保留列表时间。

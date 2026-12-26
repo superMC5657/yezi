@@ -86,7 +86,7 @@ function buildParsedCoord(
   return {
     id: toAppId(forge, host, owner, repo).toLowerCase(),
     forge,
-    forge_host: host.toLowerCase(),
+    forge_host: host,
     owner,
     repo,
   };
@@ -112,7 +112,7 @@ function parseRepoCoord(input: unknown): ParsedCanonicalCoord | null {
   const parts = s.slice(colon + 1).split('/').filter(Boolean);
   const customHost = colon >= 0 && parts.length === 3;
   if (!customHost && parts.length !== 2) return null;
-  const host = customHost ? parts[0].trim() : FORGE_DEFAULT_HOSTS[forge];
+  const host = customHost ? parts[0].trim().toLowerCase() : FORGE_DEFAULT_HOSTS[forge];
   if (customHost && !hostnameOf(host)) return null;
   return buildParsedCoord(forge, host, parts[parts.length - 2].trim(), cleanRepoPart(parts[parts.length - 1].trim()));
 }
@@ -142,6 +142,20 @@ export function normalizeId(id: unknown): string {
   const trimmed = id.trim();
   if (!trimmed) return '';
   return canonicalAppId(trimmed) ?? trimmed.toLowerCase();
+}
+
+/** 裸 owner/repo 仅表示默认 GitHub 宿主，非默认端口也有独立的规范键。 */
+export function coordKeyOf(
+  { id, owner, repo, forge }: { id?: unknown; owner?: unknown; repo?: unknown; forge?: unknown },
+  idKey = normalizeId(id),
+): string {
+  const source = typeof forge === 'string' ? forge.trim().toLowerCase() : '';
+  // local: 等内部标识可能仍需按所属 GitHub 坐标识别私有仓库。
+  if ((idKey.includes(':') && canonicalAppId(idKey)?.includes(':')) || (source && source !== 'github')) return '';
+  if (typeof owner !== 'string' || typeof repo !== 'string') return '';
+  const o = owner.trim();
+  const r = repo.trim();
+  return o && r ? normalizeId(`${o}/${r}`) : '';
 }
 
 /** 归一去重保序：去空 + 按小写去重。 */

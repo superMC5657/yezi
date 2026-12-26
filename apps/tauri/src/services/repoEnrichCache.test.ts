@@ -29,7 +29,7 @@ import {
   type RepoCardHeal,
 } from './repoEnrichCache';
 import { tauriApi } from './api';
-import { getBufferedIcon } from './iconStore';
+import { admitIconHit, getBufferedIcon, getCachedIconDataUri } from './iconStore';
 import { clearTrendEnrichCache, putTrendEnrichMemory } from './trends/enrich';
 import type { AppDetail, HydratedRepoCard } from '../types';
 import { assembleOnlineRowsWithIcons } from './search/onlineRows';
@@ -66,14 +66,16 @@ beforeEach(() => {
 
 describe('repoEnrichCache', () => {
   it.each(cardMergeCases)('两端富卡合并规则 $description / $version / $license', (item) => {
-    const old = row('org/app', { description: '已有简介', latest_version: 'v1', license: item.previousLicense ?? 'MIT' });
+    const old = row('org/app', { description: '已有简介', latest_version: 'v1', stars: 12, forks: 3, category: 'media', category_name: '影音', license: item.previousLicense ?? 'MIT' });
     const next = row(old.id, {
       description: item.description,
       latest_version: item.version,
       license: item.license,
       forge: item.forge,
+      category_name: '未分类',
     });
     const result = fillMissingFromPrev(old, next);
+    expect(result).toMatchObject({ stars: 12, forks: 3, category: 'media', category_name: '影音' });
     expect([result.description, result.latest_version, result.license]).toEqual(item.expected);
   });
 
@@ -189,6 +191,39 @@ describe('三态单仓富卡镜像', () => {
     expect(card?.stars).toBe(99);
   });
 
+  it('迟到的旧卡不能覆盖已确认的新发布和空平台', () => {
+    const id = 'org/release';
+    const now = Date.now();
+    recordSharedRepoCards([row(id, { latest_version: 'v2' })], now);
+    recordSharedConfirmedOthers([id]);
+    recordSharedRepoCards([row(id, { latest_version: 'v1', platforms: ['linux'] })], now - 1000);
+    expect(peekFreshRepoCard(id, now)).toMatchObject({ latest_version: 'v2', platforms: [] });
+    expect(isSharedRepoConfirmedOther(id)).toBe(true);
+  });
+
+  it('自建站私有仓库不读写同名 GitHub 仓库的裸键', () => {
+    const id = 'gitea:git.example.com:8443/org/repo';
+    const github = row('org/repo', { description: 'public' });
+    const custom = row(id, { owner: 'org', repo: 'repo', forge: 'gitea', forge_host: 'git.example.com:8443' });
+    admitIconHit({ id: github.id, icon: 'data:image/png;base64,QQ==', via: 'm2' });
+    expect(assembleOnlineRowsWithIcons([], [github, custom]).map(r => r.icon)).toEqual(['data:image/png;base64,QQ==', '']);
+    recordSharedRepoCards([github]);
+    expect(hydrateRowFromSharedEnrich(custom).description).toBe('');
+    recordSharedPrivateRepos([id]);
+    recordSharedRepoCards([{ ...custom, description: 'secret' }]);
+    clearPrivateSharedRepoCards();
+    expect(peekFreshRepoCard(id)).toBeUndefined();
+    expect(peekFreshRepoCard(github.id)?.description).toBe('public');
+  });
+
+  it('时钟回拨后的新结果可替换未来卡片，且不继承旧字段', () => {
+    const now = Date.now();
+    const id = 'org/rollback';
+    recordSharedRepoCards([row(id, { platforms: ['linux'] })], now + 60_000);
+    recordSharedRepoCards([row(id, { latest_version: 'v2' })], now);
+    expect(peekFreshRepoCard(id, now)).toMatchObject({ platforms: [], latest_version: 'v2' });
+  });
+
   it('新搜索的空字段不续期已过期的版本和平台', () => {
     const now = Date.now();
     const id = 'org/stale';
@@ -277,7 +312,7 @@ describe('hydrateCardsByIds', () => {
         if (id === 'acme/icon') return card(id, {}, { icon: 'data:image/png;base64,ZZ' });
         if (id === 'acme/other') return card(id, { confirmed_other: true });
         if (id === 'me/secret') return card(id, { is_private: true });
-        if (id === 'acme/old') return card(id, { updated_at: staleSecs });
+        if (id === 'acme/old') return card(id, { updated_at: staleSecs, confirmed_other: true });
         return null;
       }),
     );
@@ -313,10 +348,29 @@ describe('hydrateCardsByIds', () => {
     expect([...out.freshCardIds].sort()).toEqual(['acme/icon', 'acme/other', 'acme/warm', 'me/secret']);
     // 超 12h 的卡片仍可展示，但不进 M1、不计新鲜。
     expect(peekFreshRepoCard('acme/old')).toBeUndefined();
+    recordSharedRepoPlatforms(out.rows, new Map([['acme/old', ['windows']]]));
+    expect(peekFreshRepoCard('acme/old')).toBeUndefined();
 
+    admitIconHit({ id: 'me/secret', icon: 'data:image/png;base64,QQ==', via: 'm2' });
     clearPrivateSharedRepoCards();
+    expect(getBufferedIcon('me/secret')).toBeUndefined();
+    expect(getCachedIconDataUri('me/secret')).toBeUndefined();
+    expect(getBufferedIcon('acme/icon')).toBe('data:image/png;base64,ZZ');
     expect(peekFreshRepoCard('me/secret')).toBeUndefined();
     expect(peekFreshRepoCard('acme/icon')).toBeDefined();
+  });
+
+  it('磁盘批量读取期间发布变更时，展示新版本并保留旧回包的私有标记', async () => {
+    const id = 'org/late';
+    api.getRepoCardsBatch = vi.fn(async () => {
+      recordSharedRepoCards([row(id, { latest_version: 'v2', platforms: ['windows'] })]);
+      return [card(id, { updated_at: Math.floor(Date.now() / 1000) - 10, confirmed_other: true, is_private: true })];
+    });
+    const result = await hydrateCardsByIds([id]);
+    expect(result.rows[0]).toMatchObject({ latest_version: 'v2', platforms: ['windows'] });
+    expect(result.confirmedOtherIds).toEqual([]);
+    clearPrivateSharedRepoCards();
+    expect(peekFreshRepoCard(id)).toBeUndefined();
   });
 
   it('IPC 失败按全部缺失计，不抛错', async () => {
@@ -400,6 +454,14 @@ describe('upsertRepoCardFromDetail', () => {
     } finally {
       stopMonotonic();
     }
+  });
+
+  it('详情回填不复活过期平台', () => {
+    const id = 'org/detail';
+    recordSharedRepoCards([row(id, { platforms: ['linux'] })], Date.now() - REPO_ENRICH_CACHE_TTL_MS);
+    const heal = upsertRepoCardFromDetail(detail(id, { platforms: [] }));
+    expect(heal?.summary.platforms).toEqual([]);
+    expect(peekFreshRepoCard(id)?.platforms).toEqual([]);
   });
 
   it('is_stale 详情不写池、不扇出', () => {

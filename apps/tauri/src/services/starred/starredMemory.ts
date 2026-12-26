@@ -52,6 +52,7 @@ export function rememberQuery(memory: StarredQueryMemory): void {
     const oldest = queryMemories.keys().next().value as string | undefined;
     if (oldest === undefined || oldest === key) break;
     queryMemories.delete(oldest);
+    networkSyncedKeys.delete(oldest);
   }
   lastQueryKey = key;
 }
@@ -77,8 +78,17 @@ export function isNetworkSynced(key: string): boolean {
   return networkSyncedKeys.has(key);
 }
 
+const privateClearListeners = new Set<() => void>();
+
+/** 在私有标记被清空之前，让可见的公开查询也能清除后来转私的仓库。 */
+export function subscribePrivateStarredClear(listener: () => void): () => void {
+  privateClearListeners.add(listener);
+  return () => { privateClearListeners.delete(listener); };
+}
+
 /** 清除所有 `@me:` 私有查询记忆及关联的私有缓存条目。 */
 export function forgetPrivateStarredQueries(): void {
+  for (const listener of privateClearListeners) listener();
   clearSearchListCacheNamespace(STARRED_CACHE_NAMESPACE, PRIVATE_QUERY_PREFIX);
   clearPrivateSearchListCacheEntries();
   clearPrivateSharedRepoCards();

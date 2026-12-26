@@ -254,6 +254,7 @@ impl StarredSessionStore {
                     break;
                 }
                 self.memories.remove(&oldest);
+                self.network_synced_keys.remove(&oldest);
             }
         }
         self.last_query_key = Some(key);
@@ -269,7 +270,7 @@ impl StarredSessionStore {
     ) {
         if result.is_stale == Some(true) {
             // 任何一页回退都禁止续期整份快照，直到下一轮首页同步。
-            self.network_synced_keys.remove(key);
+            self.invalidate_network_sync(key);
             return;
         }
         if page == 1 {
@@ -339,6 +340,10 @@ impl StarredSessionStore {
             rows,
             is_fresh,
         })
+    }
+
+    pub fn invalidate_network_sync(&mut self, key: &str) {
+        self.network_synced_keys.remove(key);
     }
 
     pub fn mark_network_synced(&mut self, key: &str) {

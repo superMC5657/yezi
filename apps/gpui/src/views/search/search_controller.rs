@@ -11,7 +11,7 @@ use gpui::{App, Context, Entity, WeakEntity};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::models::AppSummary;
+use yezi_core::models::{AppSummary, HydratedRepoCard};
 use yezi_core::runtime::CoreRuntime;
 
 /// 本地结果每次展开的条数。
@@ -45,9 +45,14 @@ fn sync_icon_search_gate(store: &AppStore, sid: &str, cx: &mut Context<AppStore>
     }
 }
 
+enum L2Row {
+    Catalog(AppSummary),
+    Cached(HydratedRepoCard),
+}
+
 /// L2 SQLite 列表索引水合结果。
 struct L2Page {
-    rows: Vec<AppSummary>,
+    rows: Vec<L2Row>,
     has_more: bool,
     has_private: bool,
     private_ids: Vec<String>,
@@ -56,6 +61,32 @@ struct L2Page {
 }
 
 impl L2Page {
+    fn restore_cards(
+        &mut self,
+        store: &mut AppStore,
+        cx: &mut Context<AppStore>,
+    ) -> Vec<AppSummary> {
+        store.enrich_cache.record_private_repos(&self.private_ids);
+        let now = now_ms();
+        let mut confirmed = Vec::new();
+        let rows = self
+            .rows
+            .drain(..)
+            .map(|row| match row {
+                L2Row::Catalog(row) => row,
+                L2Row::Cached(card) => {
+                    let (row, other) = store.enrich_cache.restore_card(card, now);
+                    if other {
+                        confirmed.push(row.core.id.clone());
+                    }
+                    row
+                }
+            })
+            .collect();
+        store.confirm_platform_other_ids(&confirmed, cx);
+        rows
+    }
+
     /// 首页在短窗口外需要后台重验，续页在列表 TTL 内可直接追加。
     fn usable_without_fetch(&self, page: u32, now: u64) -> bool {
         let ttl = if page == 1 {
@@ -86,7 +117,7 @@ async fn read_l2_page(
         .filter(|id| !catalog_by_id.contains_key(&canonical_lookup_id(id)))
         .cloned()
         .collect();
-    let mut fetched: HashMap<String, AppSummary> = HashMap::new();
+    let mut fetched = HashMap::new();
     let mut private_ids = Vec::new();
     if !missing_ids.is_empty() {
         if let Ok(cards) = core.detail().get_repo_cards_batch(missing_ids).await {
@@ -95,11 +126,11 @@ async fn read_l2_page(
                 if card.is_private {
                     private_ids.push(key.clone());
                 }
-                fetched.insert(key, card.summary);
+                fetched.insert(key, card);
             }
         }
     }
-    let rows: Vec<AppSummary> = env
+    let rows: Vec<L2Row> = env
         .ids
         .iter()
         .filter_map(|id| {
@@ -107,7 +138,8 @@ async fn read_l2_page(
             catalog_by_id
                 .get(&key)
                 .cloned()
-                .or_else(|| fetched.remove(&key))
+                .map(L2Row::Catalog)
+                .or_else(|| fetched.remove(&key).map(L2Row::Cached))
         })
         .collect();
     if rows.is_empty() {
@@ -167,7 +199,11 @@ fn append_unique_rows(
 #[derive(Clone, Copy)]
 pub(super) enum PageSource<'a> {
     Disk(u64),
-    Network { core: &'a CoreRuntime, stale: bool },
+    Network {
+        core: &'a CoreRuntime,
+        stale: bool,
+        auth_generation: u64,
+    },
     Fallback,
 }
 
@@ -176,19 +212,23 @@ pub(super) fn cache_online_page(
     source: PageSource<'_>,
     mut page: SearchPageWrite<'_>,
 ) {
-    let core = match source {
+    let (core, auth_generation) = match source {
         PageSource::Disk(cached_ms) => {
             page.now_ms = cached_ms;
-            None
+            store.search.list_cache.index_page(&page, |_, _| {});
+            return;
         }
-        PageSource::Network { core, stale: false } => Some(core),
+        PageSource::Network {
+            core,
+            stale: false,
+            auth_generation,
+        } => (core, auth_generation),
         PageSource::Fallback | PageSource::Network { stale: true, .. } => return,
     };
-    let entry = &page;
     store
         .search
         .list_cache
-        .write(entry, &mut store.enrich_cache);
+        .write(&page, &mut store.enrich_cache);
     let SearchPageWrite {
         query,
         page,
@@ -197,28 +237,27 @@ pub(super) fn cache_online_page(
         has_more,
         has_private,
         ..
-    } = *entry;
-    if let Some(core) = core {
-        let (cache_key, norm_query) = build_search_list_db_key(query, page, per_page);
-        let ids: Vec<String> = rows
-            .iter()
-            .map(|r| canonical_lookup_id(&r.core.id))
-            .filter(|id| !id.is_empty())
-            .collect();
-        if !norm_query.is_empty() && !ids.is_empty() {
-            let env = SearchListIndexEnvelope {
-                v: 2,
-                ids,
-                has_more,
-            };
-            if let Some(payload) = env.to_json() {
-                let _ = core.catalog().save_search_list_cache(
-                    &cache_key,
-                    &norm_query,
-                    &payload,
-                    has_private,
-                );
-            }
+    } = page;
+    let (cache_key, norm_query) = build_search_list_db_key(query, page, per_page);
+    let ids: Vec<String> = rows
+        .iter()
+        .map(|r| canonical_lookup_id(&r.core.id))
+        .filter(|id| !id.is_empty())
+        .collect();
+    if !norm_query.is_empty() && !ids.is_empty() {
+        let env = SearchListIndexEnvelope {
+            v: 2,
+            ids,
+            has_more,
+        };
+        if let Some(payload) = env.to_json() {
+            let _ = core.catalog().save_search_list_cache(
+                &cache_key,
+                &norm_query,
+                &payload,
+                has_private,
+                Some(auth_generation),
+            );
         }
     }
 }
@@ -315,10 +354,10 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
             {
                 return;
             }
-            if let Some(page) = l2 {
-                store.enrich_cache.record_private_repos(&page.private_ids);
+            if let Some(mut page) = l2 {
+                let rows = page.restore_cards(store, cx);
                 let fresh = page.usable_without_fetch(1, now_ms());
-                let assembled = assemble_and_hydrate(store, page.rows);
+                let assembled = assemble_and_hydrate(store, rows);
                 if !assembled.is_empty() {
                     if page.complete {
                         cache_online_page(
@@ -427,12 +466,17 @@ fn spawn_online_first_page(
                     let has_private = !res.private_ids.is_empty();
                     let has_more = res.has_more;
                     let stale = res.is_stale;
+                    let auth_generation = res.auth_generation;
                     let assembled = show_first_online_page(store, res, cx);
                     if !assembled.is_empty() {
                         store.lazy_backfill_platforms(&assembled, req.force_refresh, cx);
                         cache_online_page(
                             store,
-                            PageSource::Network { core: &core, stale },
+                            PageSource::Network {
+                                core: &core,
+                                stale,
+                                auth_generation,
+                            },
                             SearchPageWrite {
                                 query: &req.query,
                                 page: 1,
@@ -550,18 +594,11 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                 return;
             }
             store.search.is_loading_online_more = false;
-            if !matches!(net_res, Some(Ok(_))) {
-                if let Some(snapshot) = &l2 {
-                    store
-                        .enrich_cache
-                        .record_private_repos(&snapshot.private_ids);
-                }
-            }
             // (页面行, has_more, has_private, 缓存来源)
             let page: Option<(Vec<AppSummary>, bool, bool, PageSource<'_>)> = match net_res {
-                None => l2.map(|p| {
+                None => l2.map(|mut p| {
                     (
-                        p.rows,
+                        p.restore_cards(store, cx),
                         p.has_more,
                         p.has_private,
                         PageSource::Disk(p.cached_ms),
@@ -588,6 +625,7 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                         PageSource::Network {
                             core: &core,
                             stale: page_res.is_stale,
+                            auth_generation: page_res.auth_generation,
                         },
                     ))
                 }
@@ -599,7 +637,14 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                     } else {
                         store.search.online_more_error = Some(kind);
                     }
-                    l2.map(|p| (p.rows, p.has_more, p.has_private, PageSource::Fallback))
+                    l2.map(|mut p| {
+                        (
+                            p.restore_cards(store, cx),
+                            p.has_more,
+                            p.has_private,
+                            PageSource::Fallback,
+                        )
+                    })
                 }
             };
             match page {

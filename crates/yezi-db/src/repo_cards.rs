@@ -4,7 +4,7 @@ use super::{clean, now_secs, Database, BATCH_CHUNK};
 use rusqlite::{params, Result};
 use std::collections::{HashMap, HashSet};
 use yezi_model::catalog_models::{
-    is_placeholder_description, is_placeholder_license, is_placeholder_version,
+    is_placeholder_card_license, is_placeholder_description, is_placeholder_version,
 };
 use yezi_model::models::{AppCore, AppSummary};
 
@@ -157,7 +157,7 @@ fn sanitize_description(s: &str) -> String {
 /// 协议占位归一为空串；GitHub 源保留搜索回退写入的 `OpenSource` 原值。
 fn sanitize_license(s: &str, forge: &str) -> String {
     let t = s.trim();
-    if is_placeholder_license(t) && !(forge == "github" && t == "OpenSource") {
+    if is_placeholder_card_license(t, forge) {
         String::new()
     } else {
         t.to_string()

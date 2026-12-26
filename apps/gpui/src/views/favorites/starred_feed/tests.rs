@@ -191,17 +191,18 @@ fn expired_login_cannot_restore_or_request_private_stars(cx: &mut TestAppContext
         )
     });
     // A late continuation must lose its write authority even on same-login recovery.
-    let pending = feed.update(cx, |feed, _| {
+    let (pending, target) = feed.update(cx, |feed, _| {
         feed.loading_more = true;
-        feed.query_gen
+        (feed.query_gen, feed.active_target.clone().unwrap())
     });
     store.update(cx, |s, cx| {
         s.handle_pumped_event(&CoreEvent::OAuthExpired, true, cx)
     });
     feed.update(cx, |feed, cx| {
-        let target = feed.active_target.as_ref().unwrap();
-        assert!(!feed.accepts_page(pending, target, cx));
-        assert!(feed.accepts_page(feed.query_gen, target, cx));
+        assert!(!feed.accepts_page(pending, &target, cx));
+        assert!(feed.accepts_page(feed.query_gen, &target, cx));
+        assert!(feed.rows().is_empty());
+        assert!(feed.active_target.is_none());
         assert!(!feed.loading_more);
     });
     store.update(cx, |s, cx| {
@@ -342,6 +343,40 @@ fn starred_feed_footer_count_uses_filtered_rows_length() {
     ];
     assert_eq!(starred_footer_count(&rows), 2);
     assert_eq!(starred_footer_count(&[]), 0);
+}
+
+#[test]
+fn snapshot_age_rejects_clock_rollback_and_preserves_expiry() {
+    assert_eq!(snapshot_time(1, 999), None);
+    assert_eq!(snapshot_time(i64::MAX, 999), None);
+    assert_eq!(
+        snapshot_time(1, STARRED_L2_TTL_MS + 999),
+        Some((1000, true))
+    );
+    assert_eq!(
+        snapshot_time(1, STARRED_L2_TTL_MS + 1000),
+        Some((1000, false))
+    );
+}
+
+#[test]
+fn sync_markers_expire_with_query_memory_and_disk_restore() {
+    let mut session = crate::stores::StarredSessionStore::new();
+    for i in 0..16 {
+        let target = StarredTarget::resolve(&format!("owner{i}"), None).unwrap();
+        session.mark_network_synced(&target.key);
+        session.remember_query(StarredQueryMemory {
+            target,
+            pages: 1,
+            has_more: false,
+            empty_pages: vec![],
+            page_ids: vec![],
+        });
+    }
+    assert!(!session.is_network_synced("user:owner0"));
+    assert!(session.is_network_synced("user:owner1"));
+    session.invalidate_network_sync("user:owner1");
+    assert!(!session.is_network_synced("user:owner1"));
 }
 
 #[test]

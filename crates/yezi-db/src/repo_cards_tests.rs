@@ -101,6 +101,8 @@ fn placeholders_never_overwrite_real_values() {
         "开源软件项目",
         "GitHub 社区开源项目",
         "No description available",
+        "...",
+        " - ",
         "  ",
     ] {
         let mut s = summary("acme/tool");

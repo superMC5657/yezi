@@ -182,6 +182,7 @@ impl CatalogFacade {
         norm_query: &str,
         payload_json: &str,
         has_private: bool,
+        auth_generation: Option<u64>,
     ) -> AppResult<()> {
         super::trends_cache::save_search_list_cache(
             &self.state,
@@ -189,6 +190,7 @@ impl CatalogFacade {
             norm_query.to_string(),
             payload_json.to_string(),
             has_private,
+            auth_generation,
         )
     }
 }

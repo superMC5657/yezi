@@ -832,6 +832,7 @@ describe('useSearchState：L2 search_list_cache 冷启动水合与写盘', () =>
       rows,
       sid: 's1',
       private_ids: ['acme/r0'],
+      auth_generation: 13,
       confirmed_other_ids: ['acme/r1'],
     });
     const { rendered } = renderSearch('home');
@@ -839,7 +840,8 @@ describe('useSearchState：L2 search_list_cache 冷启动水合与写盘', () =>
       await rendered.result.current.handleSearchSubmit('private');
     });
     await vi.waitFor(() => expect(mocks.saveSearchListCache).toHaveBeenCalledTimes(1));
-    const [cacheKey, normQuery, payload, hasPrivate] = mocks.saveSearchListCache.mock.calls[0];
+    const [cacheKey, normQuery, payload, hasPrivate, generation] = mocks.saveSearchListCache.mock.calls[0];
+    expect(generation).toBe(13);
     expect(cacheKey).toBe(`private|1|${ONLINE_SEARCH_PER_PAGE}`);
     expect(normQuery).toBe('private');
     expect(JSON.parse(payload)).toEqual({ v: 2, ids: rows.map((r) => r.id), hasMore: true });

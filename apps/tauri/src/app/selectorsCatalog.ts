@@ -4,7 +4,7 @@
 
 import type { AppSummary } from '../types';
 import { healSummaryPlaceholders } from '../services/repoEnrichCache';
-import { normalizeId } from '../services/normalizeId';
+import { coordKeyOf, normalizeId } from '../services/normalizeId';
 import { filterMaskedRecentViews } from '../services/recentViewsMask';
 import { isCollectedStatus, itemToSummary, type DraftItem, type DraftStatus } from '../services/custom';
 
@@ -315,10 +315,7 @@ export function rowAliasKeys(row: RowIdentity): string[] {
     push(idKey);
   }
   const forgeRaw = typeof row?.forge === 'string' ? row.forge.trim().toLowerCase() : '';
-  const isNonGithubForge =
-    (idKey.includes(':') && !idKey.startsWith('github:')) ||
-    (forgeRaw !== '' && forgeRaw !== 'github');
-  if (!isNonGithubForge) {
+  if (!forgeRaw || forgeRaw === 'github') {
     const raw = String(row?.id ?? '').trim().toLowerCase();
     if (raw.startsWith('github.com/')) {
       const segs = raw.slice('github.com/'.length).split('/').filter(Boolean);
@@ -327,10 +324,7 @@ export function rowAliasKeys(row: RowIdentity): string[] {
         if (shortKey) push(shortKey);
       }
     }
-    if (typeof row?.owner === 'string' && typeof row?.repo === 'string') {
-      const coord = normalizeId(`${row.owner.trim()}/${row.repo.trim()}`);
-      if (coord && coord !== '/') push(coord);
-    }
+    if (row) push(coordKeyOf(row, idKey));
   }
   return out;
 }

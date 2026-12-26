@@ -16,6 +16,7 @@ import { normalizeId } from '../../services/normalizeId';
 import { advanceStarredIconGateOnNewQuery, patchAppIconList, subscribeIconWrites } from '../../services/iconStore';
 import {
   hydrateCardsByIds,
+  isSharedPrivateRepo,
   recordListPageSignals,
 } from '../../services/repoEnrichCache';
 import {
@@ -39,6 +40,7 @@ import {
   rememberQuery,
   resetStarredMemory,
   selfQueryKey,
+  subscribePrivateStarredClear,
   type StarredQueryMemory,
   type StarredTarget,
 } from '../../services/starred/starredMemory';
@@ -156,11 +158,7 @@ export function useStarredFeed({
   const rowsRef = useRef<AppSummary[]>(rows);
   rowsRef.current = rows;
   const [pages, setPages] = useState(() => initial?.memory.pages ?? 0);
-  const pagesRef = useRef(pages);
-  pagesRef.current = pages;
   const [hasMore, setHasMore] = useState(() => initial?.memory.hasMore ?? false);
-  const hasMoreRef = useRef(hasMore);
-  hasMoreRef.current = hasMore;
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -179,9 +177,32 @@ export function useStarredFeed({
   const catalogRef = useRef({ catalogApps, localApps });
   catalogRef.current = { catalogApps, localApps };
 
+  const clearResults = useCallback(() => {
+    queryGenRef.current++;
+    advanceStarredIconGateOnNewQuery();
+    targetRef.current = null;
+    emptyPagesRef.current = [];
+    pageIdsRef.current = [];
+    rowsRef.current = [];
+    setQueryKey(null);
+    setRows([]);
+    setPages(0);
+    setHasMore(false);
+    setLoading(false);
+    setLoadingMore(false);
+    setError(null);
+  }, []);
+
   // 同名重登也会更换凭据。失效的回包不得重新填充共享卡片或分页缓存。
   useLayoutEffect(() => {
+    const unsubscribe = subscribePrivateStarredClear(() => {
+      if (rowsRef.current.some(row => isSharedPrivateRepo(row.id))) clearResults();
+    });
     const invalidate = () => {
+      if (targetRef.current && targetRef.current.username === undefined) {
+        clearResults();
+        return;
+      }
       queryGenRef.current++;
       setLoading(false);
       setLoadingMore(false);
@@ -189,9 +210,10 @@ export function useStarredFeed({
     window.addEventListener('yezi:oauth-changed', invalidate);
     return () => {
       queryGenRef.current++;
+      unsubscribe();
       window.removeEventListener('yezi:oauth-changed', invalidate);
     };
-  }, []);
+  }, [clearResults]);
 
   const isCurrent = (target: StarredTarget, gen: number) =>
     gen === queryGenRef.current && belongsToLogin(target, loginRef.current);
@@ -207,7 +229,7 @@ export function useStarredFeed({
     rememberQuery({ ...memory, emptyPages: [...memory.emptyPages] });
   };
 
-  /** 按页 id 批量水合快照首绘，命中新鲜快照时同步填充 L1 分页缓存；查询已变更则返回 false。 */
+  /** 按页 id 批量水合快照首绘，命中新鲜快照时同步填充 L1 分页缓存；查询已变更或水合不完整时返回 false。 */
   const hydrateSnapshot = async (target: StarredTarget, hit: StarredL2Hit, gen: number): Promise<boolean> => {
     const env = hit.envelope;
     const allIds = env.pages.flatMap((p) => p.ids);
@@ -218,19 +240,23 @@ export function useStarredFeed({
     if (!isCurrent(target, gen)) return false;
     if (hydrated.confirmedOtherIds.length > 0) onConfirmPlatformOtherIds?.(hydrated.confirmedOtherIds);
     const memory = memoryFromPages(target, env.pages, env.hasMore);
-    if (hit.isFresh) {
+    invalidateNetworkSync(target.key);
+    const complete = allIds.length > 0 && allIds.every(id => hydrated.byId.has(id));
+    if (hit.isFresh && complete) {
       for (const p of env.pages) {
         const slice = p.ids.map((id) => hydrated.byId.get(id)).filter((r): r is AppSummary => !!r);
         if (slice.length > 0) {
           writeSearchListCache(cacheKey(target.key, p.page), slice, {
+            cachedAt: hit.cachedAt,
             hasMore: p.page < memory.pages || env.hasMore,
           });
         }
       }
     }
+    if (hydrated.rows.length === 0) return false;
     pageIdsRef.current = env.pages.map((p) => ({ page: p.page, ids: [...p.ids] }));
     showQuery(memory, assembleOnlineRowsWithIcons([], hydrated.rows));
-    return true;
+    return complete;
   };
 
   /** 与 GitHub 同步过的当前目标：把前 3 页有序 id 直接写快照（登出后的 `@me:` 永不写回）。 */
@@ -259,18 +285,7 @@ export function useStarredFeed({
     if (prevLogin && prevLogin !== login) forgetPrivateStarredQueries();
     const current = targetRef.current;
     if (current && !belongsToLogin(current, login)) {
-      queryGenRef.current++;
-      advanceStarredIconGateOnNewQuery();
-      targetRef.current = null;
-      emptyPagesRef.current = [];
-      pageIdsRef.current = [];
-      setQueryKey(null);
-      setRows([]);
-      setPages(0);
-      setHasMore(false);
-      setLoading(false);
-      setLoadingMore(false);
-      setError(null);
+      clearResults();
       setInput(login ?? '');
       return;
     }
@@ -352,29 +367,15 @@ export function useStarredFeed({
     return { ...res, rows: assembled };
   };
 
-  /** 同步第 1 页并更新列表；前缀一致时保留已加载的后续页。 */
+  /** 成功同步首页后，续页需要重新获取才能纳入新快照。 */
   const syncFirstPage = async (target: StarredTarget, gen: number, forceRefresh: boolean) => {
     const res = await fetchPage(target, gen, 1, forceRefresh);
     if (!res || !isCurrent(target, gen)) return;
     if (forceRefresh) setManualPlatformGen(gen);
     if (res.is_stale && rowsRef.current.length > 0) return;
-    const wasSynced = isNetworkSynced(target.key);
     if (!res.is_stale) markNetworkSynced(target.key);
     else invalidateNetworkSync(target.key);
     const firstIds = res.rows.map((r) => normalizeId(r.id)).filter(Boolean);
-    const current = rowsRef.current;
-    const samePrefix =
-      wasSynced && pagesRef.current > 1 &&
-      res.rows.length > 0 &&
-      current.length >= res.rows.length &&
-      res.rows.every((r, i) => normalizeId(current[i]?.id) === normalizeId(r.id));
-    if (samePrefix) {
-      setRows((prev) => [...res.rows, ...prev.slice(res.rows.length)]);
-      setPageIds(1, firstIds);
-      remember(target, pagesRef.current, hasMoreRef.current);
-      if (res.is_stale !== true) persistPageIds(target, hasMoreRef.current);
-      return;
-    }
     emptyPagesRef.current = res.rows.length === 0 ? [1] : [];
     pageIdsRef.current = [{ page: 1, ids: firstIds }];
     setRows(res.rows);

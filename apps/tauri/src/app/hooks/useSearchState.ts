@@ -45,6 +45,7 @@ function persistOnlinePage(
   rows: AppSummary[],
   hasMore: boolean,
   hasPrivate: boolean,
+  authGeneration?: number,
 ): void {
   const key = { query: q, page, perPage };
   writeSearchListCache(key, rows, { hasMore, hasPrivate });
@@ -53,6 +54,7 @@ function persistOnlinePage(
     rows.map((r) => normalizeId(r.id)),
     hasMore,
     hasPrivate,
+    authGeneration,
   );
 }
 
@@ -377,7 +379,7 @@ export function useSearchState({
           // 搜索列表缓存 L1 + L2（只存有序 id；卡片在共享富卡池与 `repo_card_cache`）；
           // 联网失败回退的旧载荷不入缓存，下次仍联网重试。
           if (!pageRes.is_stale && deduped.length > 0) {
-            persistOnlinePage(q, 1, perPage, deduped, hasMore, hasPrivate);
+            persistOnlinePage(q, 1, perPage, deduped, hasMore, hasPrivate, pageRes.auth_generation);
           }
         } else {
           // 同词缓存已直展时不清空。
@@ -495,7 +497,7 @@ export function useSearchState({
         onlineHasMoreRef.current = hasMore;
         // 搜索列表缓存 L1 + L2（与首屏同口径）；联网失败回退的旧载荷不入缓存。
         if (!moreRes.is_stale && assembledMore.length > 0) {
-          persistOnlinePage(q, nextPage, perPage, assembledMore, hasMore, morePrivate);
+          persistOnlinePage(q, nextPage, perPage, assembledMore, hasMore, morePrivate, moreRes.auth_generation);
         }
       } else {
         setOnlineHasMore(false);

@@ -13,6 +13,7 @@ import {
 import { __resetIconStoreForTests, admitIconHit } from '../../services/iconStore';
 import { clearTrendEnrichCache } from '../../services/trends/enrich';
 import { isSharedRepoConfirmedOther, peekFreshRepoCard, putRepoCard } from '../../services/repoEnrichCache';
+import { forgetPrivateStarredQueries, isNetworkSynced, markNetworkSynced } from '../../services/starred/starredMemory';
 import { STARRED_OPTS_STORAGE_KEY } from '../../services/starred/starredCache';
 import { LOADING_SETTLE_MS } from '../../lib/platformFilter';
 import { makeApp } from '../test-utils/filterFixture';
@@ -525,6 +526,7 @@ describe('StarredFeed', () => {
       const getSpy = vi
         .spyOn(tauriApi, 'getStarredFeedCache')
         .mockResolvedValue(snapshot([{ page: 1, ids: ['snap/app-0', 'snap/app-1'] }]));
+      markNetworkSynced('torvalds');
       const [card0, card1] = pageOf('snap', 2, false);
       const nowSecs = Math.floor(Date.now() / 1000);
       const batchSpy = vi.spyOn(tauriApi, 'getRepoCardsBatch').mockResolvedValue([
@@ -542,6 +544,10 @@ describe('StarredFeed', () => {
       const view = render(<StarredFeed {...baseProps} onConfirmPlatformOtherIds={onConfirm} />);
       await screen.findByText('snap-0');
       expect(getSpy).toHaveBeenCalledWith('torvalds');
+      expect(isNetworkSynced('torvalds')).toBe(false);
+      expect(readSearchListCacheEntry({
+        namespace: 'starred', query: 'torvalds', page: 1, perPage: STARRED_PER_PAGE,
+      })?.at).toBeLessThanOrEqual(Date.now() - 60_000);
       expect((screen.getByPlaceholderText('GitHub 用户名') as HTMLInputElement).value).toBe('Torvalds');
       expect(batchSpy).toHaveBeenCalledTimes(1);
       expect(batchSpy).toHaveBeenCalledWith(['snap/app-0', 'snap/app-1']);
@@ -626,6 +632,26 @@ describe('StarredFeed', () => {
         hasMore: false,
       });
       expect(payload).not.toContain('is_cataloged');
+    });
+
+    it('a shorter first page discards the old suffix and continuation on re-sync', async () => {
+      vi.spyOn(tauriApi, 'getStarredFeedCache').mockResolvedValue(null);
+      const save = vi.spyOn(tauriApi, 'saveStarredFeedCache').mockResolvedValue();
+      vi.spyOn(tauriApi, 'listGithubStarred')
+        .mockResolvedValueOnce({ rows: pageOf('first', 2), has_more: true })
+        .mockResolvedValueOnce({ rows: pageOf('next', 1), has_more: false })
+        .mockResolvedValueOnce({ rows: pageOf('first', 1), has_more: false });
+      render(<StarredFeed {...baseProps} />);
+      await queryAs('octocat');
+      await screen.findByText('first-1');
+      fireEvent.click(screen.getByTestId('starred-load-more'));
+      await screen.findByText('next-0');
+      await act(async () => { fireEvent.click(syncButton()); });
+      expect(screen.queryByText('first-1')).toBeNull();
+      expect(screen.queryByText('next-0')).toBeNull();
+      expect(JSON.parse(save.mock.calls.at(-1)![2])).toEqual({
+        v: 2, pages: [{ page: 1, ids: ['first/app-0'] }], hasMore: false,
+      });
     });
 
     it('a fresh third page cannot renew a stale second page', async () => {
@@ -735,6 +761,21 @@ describe('StarredFeed', () => {
       })).toBeUndefined();
       expect(save).not.toHaveBeenCalled();
       expect(screen.queryByText('late-0')).toBeNull();
+    });
+
+    it.each(['', 'other'])('clears visible private rows on credential replacement for %s', async (input) => {
+      vi.spyOn(tauriApi, 'getStarredFeedCache').mockResolvedValue(null);
+      vi.spyOn(tauriApi, 'listGithubStarred').mockResolvedValue({
+        rows: pageOf('mine', 1, false), has_more: false, private_ids: ['mine/app-0'],
+      });
+      render(<StarredFeed {...baseProps} oauthUser={user('alice')} />);
+      await queryAs(input);
+      await screen.findByText('mine-0');
+      act(() => {
+        forgetPrivateStarredQueries();
+        window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+      });
+      expect(screen.queryByText('mine-0')).toBeNull();
     });
 
     it('logging out clears the @me state, its memory cache and private repo cards', async () => {
