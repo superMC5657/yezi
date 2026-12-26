@@ -1911,17 +1911,31 @@ pub async fn set_app_hidden(rt: Rt<'_>, app_id: String, is_hidden: bool) -> AppR
 }
 
 #[test]
-fn icon_cycle_commands_keep_small_futures() {
-    // IPC 多层包装会放大 Future 的栈占用，给 Windows 默认 1 MiB 栈留出余量。
-    fn check<F>(
-        name: &str,
-        _: impl FnOnce(Rt<'static>, tauri::AppHandle<tauri::test::MockRuntime>, String) -> F,
-    ) {
-        let size = std::mem::size_of::<F>();
-        assert!(size < 16 * 1024, "{name} future uses {size} bytes");
+fn async_command_future_sizes() {
+    // 只推导返回类型，不执行命令。IPC 包装和任务调度会进一步放大栈占用。
+    macro_rules! check {
+        ($($arg:ident),+; $($cmd:path),+ $(,)?) => {{
+            fn bytes<$($arg,)+ Fut: std::future::Future>(_: impl FnOnce($($arg),+) -> Fut) -> usize {
+                std::mem::size_of::<Fut>()
+            }
+            $(
+                let size = bytes($cmd);
+                assert!(size < 8 * 1024, "{} future uses {size} bytes", stringify!($cmd));
+            )+
+        }};
     }
-    check("cycle_app_icon", cycle_app_icon);
-    check("restore_or_fetch_icon_cycle", restore_or_fetch_icon_cycle);
+
+    check!(A, B; move_in_to_draft, sync_catalog, check_watched_updates);
+    check!(A, B, C;
+        cycle_app_icon::<tauri::Wry>, restore_or_fetch_icon_cycle::<tauri::Wry>,
+        get_launchpad_feed::<tauri::Wry>,
+    );
+    check!(A, B, C, D;
+        get_app_details::<tauri::Wry>, get_or_fetch_icon::<tauri::Wry>,
+        check_for_updates::<tauri::Wry>, uninstall_app,
+    );
+    check!(A, B, C, D, E; get_trend_board);
+    check!(A, B, C, D, E, F, G, H, I, J, K, L; install_app);
 }
 
 #[cfg(test)]

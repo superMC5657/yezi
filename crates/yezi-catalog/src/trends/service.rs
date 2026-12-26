@@ -570,7 +570,17 @@ pub async fn get_trend_board(
         (board == TrendBoardId::New).then(crate::date_utils::today_days),
     );
     auth.scope(state.signals(), async {
-        let run = || get_trend_board_once(state, board, language, category, force_refresh, &auth);
+        // 避免榜单抓取的完整 Future 嵌入单飞等待和凭据作用域，放大桌面端分发栈。
+        let run = || {
+            Box::pin(get_trend_board_once(
+                state,
+                board,
+                language,
+                category,
+                force_refresh,
+                &auth,
+            ))
+        };
         let result = if matches!(
             board,
             TrendBoardId::Daily | TrendBoardId::Weekly | TrendBoardId::Monthly | TrendBoardId::New

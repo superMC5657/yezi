@@ -17,15 +17,17 @@ pub const CHECKSUM_NETWORK_LIMIT: usize = 6;
 pub struct TaskAdmission(TaskTrackerToken);
 
 impl TaskAdmission {
+    async fn track<T>(self, work: impl Future<Output = T>) -> T {
+        let _hold = self.0;
+        work.await
+    }
+
     pub fn spawn<T: Send + 'static>(
         self,
         handle: &Handle,
         work: impl Future<Output = T> + Send + 'static,
     ) -> JoinHandle<T> {
-        handle.spawn(async move {
-            let _hold = self.0;
-            work.await
-        })
+        handle.spawn(self.track(work))
     }
 
     pub fn spawn_blocking<T: Send + 'static>(
@@ -43,6 +45,8 @@ impl TaskAdmission {
 /// Never rely on TaskTracker::close for admission: tokio-util expressly
 /// permits spawning into a closed tracker.
 pub struct RuntimeTasks {
+    #[cfg(feature = "test-support")]
+    max_background_task_bytes: std::sync::atomic::AtomicUsize,
     stopping: Mutex<bool>,
     background: TaskTracker,
     durable: TaskTracker,
@@ -57,6 +61,8 @@ pub struct RuntimeTasks {
 impl Default for RuntimeTasks {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "test-support")]
+            max_background_task_bytes: Default::default(),
             stopping: Mutex::new(false),
             background: TaskTracker::new(),
             durable: TaskTracker::new(),
@@ -99,13 +105,22 @@ impl RuntimeTasks {
     ) -> Option<JoinHandle<()>> {
         let admission = self.admit(&self.background)?;
         let cancel = self.cancellation();
-        Some(admission.spawn(handle, async move {
+        let task = admission.track(async move {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {}
                 _ = work => {}
             }
-        }))
+        });
+        #[cfg(feature = "test-support")]
+        self.max_background_task_bytes
+            .fetch_max(std::mem::size_of_val(&task), Ordering::Relaxed);
+        Some(handle.spawn(task))
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn max_background_task_bytes(&self) -> usize {
+        self.max_background_task_bytes.load(Ordering::Relaxed)
     }
 
     pub fn spawn_blocking_background<T: Send + 'static>(

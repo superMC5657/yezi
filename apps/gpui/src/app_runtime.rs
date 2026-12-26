@@ -260,10 +260,28 @@ where
     let global = YeziGlobal::global(cx);
     let core = Arc::clone(&global.core);
     let (tx, rx) = tokio::sync::oneshot::channel::<R>();
-    let join_handle = global.tokio.spawn(async move {
+    let task = async move {
         let result = core.scope(fut).await;
         let _ = tx.send(result);
-    });
+    };
+    // UI 线程按值传递原始 Future 和包含作用域、结果回传的最终任务。
+    #[cfg(test)]
+    {
+        fn check_dispatch_size<Input, Task>(_: &Task) {
+            const {
+                assert!(
+                    std::mem::size_of::<Input>() < 8 * 1024,
+                    "GPUI core future must be smaller than 8 KiB"
+                );
+                assert!(
+                    std::mem::size_of::<Task>() < 16 * 1024,
+                    "GPUI dispatch task must be smaller than 16 KiB"
+                );
+            }
+        }
+        check_dispatch_size::<Fut, _>(&task);
+    }
+    let join_handle = global.tokio.spawn(task);
     let mut abort_guard = AbortOnDrop(Some(join_handle.abort_handle()));
 
     cx.spawn(async move |cx: &mut AsyncApp| {

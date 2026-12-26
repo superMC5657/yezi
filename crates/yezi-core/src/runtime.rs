@@ -568,7 +568,8 @@ impl CoreRuntime {
 
             let sync_hub = Arc::clone(&events);
             let state_for_sync = Arc::clone(&state);
-            signals.spawn_managed(&opts.tokio, async move {
+            // 在信号作用域和取消逻辑包装前装箱，限制启动线程按值传递的任务大小。
+            let catalog_sync = Box::pin(async move {
                 let notify = || {
                     state_for_sync.startup_catalog_synced.mark();
                     sync_hub.emit(CoreEvent::CatalogSynced);
@@ -588,11 +589,12 @@ impl CoreRuntime {
                 )
                 .await;
             });
+            signals.spawn_managed(&opts.tokio, catalog_sync);
 
             let init_token = saved_token;
             let db_for_startup_affinity = Arc::clone(&db_arc);
             let signals_for_probe = signals.clone();
-            signals.spawn_managed(&opts.tokio, async move {
+            let startup_probe = Box::pin(async move {
                 crate::probe_and_announce_rate_limit_with(
                     Some(&signals_for_probe),
                     init_token.as_deref(),
@@ -615,6 +617,7 @@ impl CoreRuntime {
                     }
                 }
             });
+            signals.spawn_managed(&opts.tokio, startup_probe);
         }
 
         Ok(Arc::new(Self {
@@ -1561,6 +1564,11 @@ mod tests {
     async fn dropping_core_runtime_stops_background_tasks_and_releases_sqlite() {
         let dir = tempfile::tempdir().unwrap();
         let rt = CoreRuntime::bootstrap(opts_with_dir(dir.path(), true)).unwrap();
+        let bytes = rt.signals.tasks().max_background_task_bytes();
+        assert!(
+            (1..16 * 1024).contains(&bytes),
+            "largest startup background task uses {bytes} bytes"
+        );
         let weak_state = Arc::downgrade(&rt.state);
         let weak_db = Arc::downgrade(&rt.state.db);
         let weak_events = Arc::downgrade(&rt.events);

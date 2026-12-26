@@ -682,6 +682,9 @@ impl Drop for WindowsWindow {
         // the GPUI window is gone.
         self.inner.state.callbacks.active_status_change.take();
         self.inner.state.callbacks.visibility_change.take();
+        // Retire AccessKit's weak UIA providers while the HWND is still valid.
+        // The deferred destruction task keeps the window state alive past DestroyWindow.
+        self.inner.state.a11y.take();
         self.inner.dialog_owner.close();
         unsafe { ShowWindowAsync(self.inner.hwnd, SW_HIDE).ok().log_err() };
         // clone this `Rc` to prevent early release of the pointer

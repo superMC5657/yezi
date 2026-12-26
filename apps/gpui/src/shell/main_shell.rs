@@ -327,9 +327,9 @@ mod tests {
     }
 
     #[test]
-    fn main_shell_navigating_to_installed_view_fits_1mb_stack() {
+    fn main_shell_navigation_search_and_detail_fit_1mb_stack() {
         std::thread::Builder::new()
-            .name("installed-1mb-stack".to_string())
+            .name("shell-1mb-stack".to_string())
             .stack_size(1024 * 1024)
             .spawn(|| {
                 let mut cx = TestAppContext::build(gpui::TestDispatcher::new(0), None);
@@ -378,21 +378,40 @@ mod tests {
 
                 let mut vcx = VisualTestContext::from_window(handle.into(), &cx);
                 vcx.simulate_resize(size(px(1280.0), px(860.0)));
+                for view in crate::stores::VIEW_TYPES {
+                    store.update(&mut vcx, |s, cx| s.navigate(view, cx));
+                    vcx.update(|window, cx| {
+                        assert_eq!(store.read(cx).current_view(), view);
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+                }
+                store.update(&mut vcx, |s, cx| {
+                    s.navigate(crate::stores::ViewType::Home, cx);
+                    s.set_search_query("tool", cx);
+                });
                 vcx.update(|window, cx| {
+                    assert_eq!(ViewRoute::from_store(store.read(cx)), ViewRoute::HomeSearch);
                     window.refresh();
                     window.draw(cx).clear(cx);
                 });
-
                 store.update(&mut vcx, |s, cx| {
-                    s.navigate(crate::stores::ViewType::Installed, cx);
+                    s.open_modal(
+                        OpenModal::AppDetail {
+                            app_id: "acme/tool".into(),
+                            force_refresh: false,
+                        },
+                        cx,
+                    );
                 });
                 vcx.update(|window, cx| {
+                    assert_eq!(store.read(cx).navigation.modal_stack.len(), 1);
                     window.refresh();
                     window.draw(cx).clear(cx);
                 });
             })
             .expect("spawn 1 MiB stack thread")
             .join()
-            .expect("InstalledView should render within a 1 MiB stack");
+            .expect("shell should render within a 1 MiB stack");
     }
 }

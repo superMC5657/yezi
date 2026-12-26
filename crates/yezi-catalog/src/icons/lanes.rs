@@ -394,6 +394,8 @@ where
         },
         jobs,
     );
+    // 在目录作用域、代际取消和后台任务包装前固定抓取任务，避免各层内联整份 Future。
+    let work = Box::pin(work);
     spawn_for_generation(host.signals(), lanes, &ctx, async move {
         context.scope(work).await
     })

@@ -163,7 +163,10 @@ impl CatalogFacade {
 
     pub async fn sync_catalog(&self, force: bool) -> AppResult<SyncCatalogResult> {
         self.state
-            .scope(super::catalog_sync::sync_catalog(&self.state, force))
+            .scope(Box::pin(super::catalog_sync::sync_catalog(
+                &self.state,
+                force,
+            )))
             .await
     }
 
@@ -529,12 +532,12 @@ impl InstallerFacade {
         purge: bool,
     ) -> AppResult<super::UninstallOutcome> {
         self.state
-            .scope(super::uninstall_reviewed(
+            .scope(Box::pin(super::uninstall_reviewed(
                 &self.state,
                 app_id.to_string(),
                 token,
                 purge,
-            ))
+            )))
             .await
     }
 
@@ -683,10 +686,10 @@ impl UpdatesFacade {
         force_refresh: bool,
     ) -> AppResult<super::CheckReport<UpdateItem>> {
         self.state
-            .scope(super::updates_check::check_for_updates(
+            .scope(Box::pin(super::updates_check::check_for_updates(
                 &self.state,
                 force_refresh,
-            ))
+            )))
             .await
     }
 
@@ -695,10 +698,10 @@ impl UpdatesFacade {
         force_refresh: bool,
     ) -> AppResult<super::CheckReport<UpdateItem>> {
         self.state
-            .scope(super::updates_check::check_inventory_updates(
+            .scope(Box::pin(super::updates_check::check_inventory_updates(
                 &self.state,
                 force_refresh,
-            ))
+            )))
             .await
     }
 
@@ -845,10 +848,10 @@ impl SocialFacade {
         force_refresh: bool,
     ) -> AppResult<super::CheckReport<WatchUpdatedPayload>> {
         self.state
-            .scope(super::updates_check::check_watched_updates(
+            .scope(Box::pin(super::updates_check::check_watched_updates(
                 &self.state,
                 force_refresh,
-            ))
+            )))
             .await
     }
 
@@ -1004,10 +1007,10 @@ impl LaunchpadFacade {
         force_refresh: bool,
     ) -> AppResult<LaunchpadFeedResponse> {
         self.state
-            .scope(super::launchpad::get_launchpad_feed(
+            .scope(Box::pin(super::launchpad::get_launchpad_feed(
                 &self.state,
                 force_refresh,
-            ))
+            )))
             .await
     }
 
@@ -1253,11 +1256,11 @@ impl IconsFacade {
         app_id: Option<&str>,
         remote_url: &str,
     ) -> AppResult<IconHit> {
-        self.get_or_fetch_icon_with(crate::icons::get_or_fetch_icon(
+        self.get_or_fetch_icon_with(Box::pin(crate::icons::get_or_fetch_icon(
             self.state.as_ref(),
             app_id.map(str::to_string),
             remote_url.to_string(),
-        ))
+        )))
         .await
     }
 
@@ -1489,7 +1492,17 @@ mod facade_tests {
         }
         let custom = rt.custom();
         let detail = rt.detail();
+        let trends = rt.trends();
         for (name, bytes) in [
+            (
+                "trends",
+                std::mem::size_of_val(&trends.get_trend_board(
+                    super::TrendBoardId::Daily,
+                    None,
+                    None,
+                    false,
+                )),
+            ),
             ("download", std::mem::size_of_val(&download)),
             ("install", std::mem::size_of_val(&install)),
             (
