@@ -339,7 +339,7 @@ pub fn assemble_featured_page(input: FeaturedInput<'_>) -> FeaturedPage {
                 .filter_map(|(idx, s)| {
                     let sim = similarity(p, &seed_ref.id, idx)?;
                     (sim >= SEED_SIMILARITY_MIN)
-                        .then(|| (0.6 * sim + 0.4 * s.score / max_score, idx))
+                        .then_some((0.6 * sim + 0.4 * s.score / max_score, idx))
                 })
                 .collect();
             cands.sort_by(|a, b| {
