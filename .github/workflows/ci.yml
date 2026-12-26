@@ -44,7 +44,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
-      - run: node --test scripts/release-ci.test.mjs
+      - run: node --test scripts/release-ci.test.mjs scripts/bump-version.test.mjs scripts/build-latest-json.test.mjs
       - run: pnpm build
       - uses: actions/upload-artifact@v7
         with:

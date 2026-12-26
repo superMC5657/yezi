@@ -150,6 +150,7 @@ jobs:
         run: |
           set -e
           if [ "${{ runner.os }}" = "Windows" ]; then
+            python .github/scripts/check_catalog.py target/release/yezi.exe
             EXE=$(ls target/release/bundle/nsis/*.exe 2>/dev/null | head -1)
             if [ -z "$EXE" ]; then
               echo "::error::未找到 windows-x86_64 安装包"

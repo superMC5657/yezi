@@ -162,6 +162,7 @@ jobs:
         run: |
           set -e
           if [ "${{ runner.os }}" = "Windows" ]; then
+            python .github/scripts/check_catalog.py target/release/yezi-gpui.exe
             EXE=$(ls "target/release/bundle-gpui/$CHANNEL/nsis/"*.exe 2>/dev/null | head -1)
             if [ -z "$EXE" ] || [ ! -f "$EXE.sig" ]; then
               echo "::error::Missing Windows NSIS installer or signature"

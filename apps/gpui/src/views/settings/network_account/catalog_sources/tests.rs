@@ -23,6 +23,19 @@ fn click(v: &mut VisualTestContext, id: &'static str) {
     draw(v);
 }
 
+// 清单源在写入回执返回后才投影到共享设置，不能用按钮回调返回代替提交。
+fn wait_for_sources(cx: &gpui::TestAppContext, store: &Entity<AppStore>, expected: &[&str]) {
+    wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .library
+            .settings
+            .catalog_source_urls
+            .as_deref()
+            .is_some_and(|saved| saved == expected)
+    });
+}
+
 fn report(failed_sources: usize) -> SyncCatalogResult {
     SyncCatalogResult {
         updated: true,
@@ -219,10 +232,7 @@ fn edit_confirm_cancel_and_remove_with_delayed_sync(cx: &mut gpui::TestAppContex
             });
         })
     });
-    crate::test_support::wait_until(cx, |cx| {
-        store.read(cx).library.settings.catalog_source_urls.as_ref()
-            == Some(&vec![A.to_string(), B.to_string()])
-    });
+    wait_for_sources(cx, &store, &[A, B]);
     assert_eq!(persisted(), serde_json::json!([A, B]).to_string());
     draw(&mut v);
     click(&mut v, "settings-remove-source-0");
@@ -302,9 +312,7 @@ fn edit_confirm_cancel_and_remove_with_delayed_sync(cx: &mut gpui::TestAppContex
     store.update(&mut v, |s, cx| {
         s.trigger_app_event(AppEvent::DataImported, cx)
     });
-    crate::test_support::wait_until(cx, |cx| {
-        store.read(cx).library.settings.catalog_source_urls.as_ref() == Some(&vec![C.to_string()])
-    });
+    wait_for_sources(cx, &store, &[C]);
     assert_eq!(draft(), [C]);
     send.send(Ok(report(0))).unwrap();
     wait_for_sync();

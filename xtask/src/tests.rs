@@ -361,6 +361,21 @@ fn macos_and_linux_bundles_share_deeplinks_with_separate_channel_identities() {
 }
 
 #[test]
+fn packaging_uses_only_numeric_components_for_short_versions() {
+    for version in ["1.2.3+build.5", "1.2.3-beta.2+build.05"] {
+        assert_eq!(numeric_version_with_build(version), "1.2.3.0");
+        assert_eq!(
+            render_macos_info_plist(
+                "@SHORT_VERSION@ / @VERSION@",
+                version,
+                ReleaseChannel::Preview
+            ),
+            format!("1.2.3 / {version}")
+        );
+    }
+}
+
+#[test]
 fn verify_binary_channel_enforces_compile_time_marker_parity() {
     let tmp = TempDir::new().expect("temp dir");
 
@@ -412,118 +427,27 @@ fn latest_json_matches_baseline_node_schema_and_channel_filenames() {
     assert_eq!(normalize_tag_version("v0.2.4"), "0.2.4");
 
     let tmp = TempDir::new().expect("temp dir");
-    let files = [
-        (
-            "windows-x86_64",
-            "YeZi_0.2.4_x64-setup.exe",
-            "win-bytes",
-            "SIG_WIN",
-        ),
-        (
-            "linux-x86_64-deb",
-            "YeZi_0.2.4_amd64.deb",
-            "deb-bytes",
-            "SIG_DEB",
-        ),
-        (
-            "linux-x86_64",
-            "YeZi_0.2.4_amd64.AppImage",
-            "appimage-bytes",
-            "SIG_APPIMG",
-        ),
-        (
-            "darwin-aarch64",
-            "YeZi_0.2.4_aarch64.app.tar.gz",
-            "mac-arm-bytes",
-            "SIG_ARM",
-        ),
-        (
-            "darwin-x86_64",
-            "YeZi_0.2.4_x64.app.tar.gz",
-            "mac-x64-bytes",
-            "SIG_X64",
-        ),
-        ("dmg", "YeZi_0.2.4_aarch64.dmg", "dmg-arm-bytes", ""),
-        ("dmg", "YeZi_0.2.4_x64.dmg", "dmg-x64-bytes", ""),
-    ];
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        files: Vec<(String, String, String, String)>,
+        assets: Vec<AssetInput>,
+        downloads: Vec<DownloadInput>,
+        windows: serde_json::Value,
+    }
+    let Fixture {
+        files,
+        assets,
+        downloads,
+        windows,
+    } = serde_json::from_str(include_str!("../../tests/fixtures/latest-json.json")).unwrap();
     for (dir, file, content, sig) in files {
         let sub = tmp.path().join(dir);
         std::fs::create_dir_all(&sub).expect("mkdir");
-        std::fs::write(sub.join(file), content).expect("write bin");
+        std::fs::write(sub.join(&file), content).expect("write bin");
         if !sig.is_empty() {
             std::fs::write(sub.join(format!("{file}.sig")), format!("{sig}\n")).expect("write sig");
         }
     }
-
-    let assets = vec![
-        AssetInput {
-            target: "windows-x86_64".into(),
-            file: "YeZi_0.2.4_x64-setup.exe".into(),
-            dir: None,
-        },
-        AssetInput {
-            target: "linux-x86_64-deb".into(),
-            file: "YeZi_0.2.4_amd64.deb".into(),
-            dir: None,
-        },
-        AssetInput {
-            target: "linux-x86_64-appimage".into(),
-            file: "YeZi_0.2.4_amd64.AppImage".into(),
-            dir: Some("linux-x86_64".into()),
-        },
-        AssetInput {
-            target: "linux-x86_64".into(),
-            file: "YeZi_0.2.4_amd64.AppImage".into(),
-            dir: None,
-        },
-        AssetInput {
-            target: "darwin-aarch64".into(),
-            file: "YeZi_0.2.4_aarch64.app.tar.gz".into(),
-            dir: None,
-        },
-        AssetInput {
-            target: "darwin-x86_64".into(),
-            file: "YeZi_0.2.4_x64.app.tar.gz".into(),
-            dir: None,
-        },
-    ];
-    let downloads = vec![
-        DownloadInput {
-            platform: "windows".into(),
-            arch: "x64".into(),
-            kind: "exe".into(),
-            file: "YeZi_0.2.4_x64-setup.exe".into(),
-            dir: Some("windows-x86_64".into()),
-        },
-        DownloadInput {
-            platform: "linux".into(),
-            arch: "x64".into(),
-            kind: "appimage".into(),
-            file: "YeZi_0.2.4_amd64.AppImage".into(),
-            dir: Some("linux-x86_64".into()),
-        },
-        DownloadInput {
-            platform: "linux".into(),
-            arch: "x64".into(),
-            kind: "deb".into(),
-            file: "YeZi_0.2.4_amd64.deb".into(),
-            dir: Some("linux-x86_64-deb".into()),
-        },
-        DownloadInput {
-            platform: "macos".into(),
-            arch: "arm64".into(),
-            kind: "dmg".into(),
-            file: "YeZi_0.2.4_aarch64.dmg".into(),
-            dir: Some("dmg".into()),
-        },
-        DownloadInput {
-            platform: "macos".into(),
-            arch: "x64".into(),
-            kind: "dmg".into(),
-            file: "YeZi_0.2.4_x64.dmg".into(),
-            dir: Some("dmg".into()),
-        },
-    ];
 
     let manifest = build_manifest(
         "YeZi",
@@ -541,12 +465,7 @@ fn latest_json_matches_baseline_node_schema_and_channel_filenames() {
     assert_eq!(manifest.notes, "YeZi v0.2.4");
     assert_eq!(manifest.platforms.len(), 6);
     let win = &manifest.platforms["windows-x86_64"];
-    assert_eq!(win.signature, "SIG_WIN");
-    assert_eq!(
-        win.url,
-        "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_x64-setup.exe"
-    );
-    assert_eq!(win.size, Some(9));
+    assert_eq!(serde_json::to_value(win).unwrap(), windows);
     assert_eq!(manifest.downloads.as_ref().map(|d| d.len()), Some(5));
 
     // Also parse via yezi_core::self_update::UpdateManifest to verify runtime compatibility
@@ -703,12 +622,13 @@ fn windows_deeplink_maintenance_runs_before_shell_startup_and_binary_removal() {
         let hook = |action: &str| {
             format!(r#"ExecWait '"$INSTDIR\${{MAINBINARYNAME}}.exe" --yezi-protocol-{action}'"#)
         };
-        assert!(
-            install
-                .find(r#"WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation""#)
-                .unwrap()
-                < install.find(&hook("install")).unwrap()
-        );
+        let location = install
+            .find(r#"WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation""#)
+            .unwrap();
+        let published = install
+            .find(r#"WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName""#)
+            .unwrap();
+        assert!(location < published && published < install.find(&hook("install")).unwrap());
         let handoff = uninstall.find(&hook("uninstall")).unwrap();
         assert!(
             uninstall

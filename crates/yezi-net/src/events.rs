@@ -375,6 +375,7 @@ mod tests {
     #[test]
     fn subscribe_with_marks_replays_only_signals_evicted_by_lag() {
         let hub = EventHub::new(2);
+        let mut recorder = EventRecorder::new(&hub);
         let (mut rx, mut seen) = hub.subscribe_with_marks();
         assert_eq!(seen, SignalMarks::default());
 
@@ -392,8 +393,10 @@ mod tests {
 
         assert!(matches!(
             rx.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(3))
         ));
+        assert_eq!(recorder.drain().len(), 2);
+        assert_eq!(recorder.lagged_count(), 3);
         // 滞后点之后仍在缓冲中的事件由新接收端起点之前的账本覆盖，旧接收端直接丢弃。
         let (mut fresh_rx, current) = hub.subscribe_with_marks();
         let names: Vec<&str> = current

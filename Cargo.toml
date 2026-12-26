@@ -92,3 +92,23 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# 应用层的泛型界面代码占用较大，默认只对这一包优化体积。
+[profile.release.package.yezi-gpui]
+opt-level = "s"
+
+# 显式选择 gpui-compact 时再缩小框架代码，共享后端仍沿用发布配置。
+[profile.gpui-compact]
+inherits = "release"
+
+[profile.gpui-compact.package.gpui]
+opt-level = "s"
+
+[profile.gpui-compact.package.gpui-base]
+opt-level = "s"
+
+[profile.gpui-compact.package.gpui-component]
+opt-level = "s"
+
+[profile.gpui-compact.package.gpui_platform_windows]
+opt-level = "s"

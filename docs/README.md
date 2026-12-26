@@ -4,6 +4,7 @@
 
 ## 开发指南
 
+- [GPUI 的 Windows 构建](guides/gpui-build.md) 说明如何选择发布配置、核验离线清单和打包预览版。
 - [卸载、残留与恢复](guides/uninstall.md) 说明双端的单文件管理、用户 PATH、卸载与恢复。外部程序的授权例外见 [ADR-0039](adr/0039-external-single-file-consent.md)。
 - [页面布局](guides/layout.md) 规定双端共用的内容宽度、边距、卡片列数与弹窗尺寸，以及界面缩放如何换算。
 - [数量显示](guides/count-display.md) 规定 Tauri 和 GPUI 如何展示计数。

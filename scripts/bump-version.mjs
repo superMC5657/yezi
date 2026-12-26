@@ -11,7 +11,19 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
+// 与 xtask 的 semver::Version 一致，核心版本号使用无符号 64 位整数。
+const MAX_COMPONENT = (1n << 64n) - 1n
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([\dA-Za-z-]+(?:\.[\dA-Za-z-]+)*))?(?:\+[\dA-Za-z-]+(?:\.[\dA-Za-z-]+)*)?$/
+
+function parseVersion(value) {
+  const parts = value.match(SEMVER)
+  if (!parts || parts.slice(1, 4).some(n => /^0\d/.test(n) || n.length > 20 || BigInt(n) > MAX_COMPONENT)
+    || parts[4]?.split('.').some(id => /^0\d+$/.test(id))) {
+    console.error('错误: 非法版本号 "' + value + '",需符合 semver(如 1.2.3 或 1.2.3-rc.1)')
+    process.exit(1)
+  }
+  return parts.slice(1, 4).map(BigInt)
+}
 
 // JSON 顶层 "version": "x.y.z"(取文件中第一个匹配,即根节点 version)
 const jsonGet = (s) => s.match(/^(\s*"version":\s*")([^"]+)(")/m)?.[2]
@@ -78,14 +90,17 @@ function parseArgs(argv) {
   const args = { version: null, bump: null, dryRun: false, help: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--version') args.version = argv[++i]
-    else if (a === '--patch' || a === '--minor' || a === '--major') args.bump = a.slice(2)
-    else if (a === '--dry-run') args.dryRun = true
+    if (a === '--dry-run') args.dryRun = true
     else if (a === '--help' || a === '-h') args.help = true
-    else if (a.startsWith('-')) {
-      console.error(`未知参数: ${a}\n\n${usage()}`)
+    else if (args.version !== null || args.bump !== null) {
+      console.error('错误: 版本号、--patch、--minor 和 --major 只能选择一项。')
       process.exit(1)
-    } else args.version = a
+    } else if (a === '--patch' || a === '--minor' || a === '--major') args.bump = a.slice(2)
+    else if (a === '--version') args.version = argv[++i]?.trim()
+    else if (a.startsWith('-')) {
+      console.error('未知参数: ' + a + '\n\n' + usage())
+      process.exit(1)
+    } else args.version = a.trim()
   }
   return args
 }
@@ -104,21 +119,14 @@ function loadTargets() {
 }
 
 function bump(current, type) {
-  const m = current.match(/^(\d+)\.(\d+)\.(\d+)/)
-  if (!m) {
-    console.error(`错误: 无法解析当前版本 "${current}",无法自动递增`)
+  const parts = parseVersion(current.trim())
+  const index = ['major', 'minor', 'patch'].indexOf(type)
+  if (parts[index] === MAX_COMPONENT) {
+    console.error('错误: 版本号递增超出范围')
     process.exit(1)
   }
-  let [, major, minor, patch] = m.map(Number)
-  if (type === 'major') {
-    major += 1
-    minor = 0
-    patch = 0
-  } else if (type === 'minor') {
-    minor += 1
-    patch = 0
-  } else patch += 1
-  return `${major}.${minor}.${patch}`
+  parts[index]++
+  return parts.fill(0n, index + 1).join('.')
 }
 
 const args = parseArgs(process.argv.slice(2))
@@ -133,14 +141,12 @@ if (workspacePackages.length === 0) {
 }
 
 const targets = loadTargets()
-const current = targets[0].current
+// 两个发布工具都从 workspace.package.version 递增。
+const current = targets.find(t => t.file === 'Cargo.toml').current
 
 let next
 if (args.version) {
-  if (!SEMVER.test(args.version)) {
-    console.error(`错误: 非法版本号 "${args.version}",需符合 semver(如 1.2.3 或 1.2.3-rc.1)`)
-    process.exit(1)
-  }
+  parseVersion(args.version)
   next = args.version
 } else if (args.bump) {
   next = bump(current, args.bump)
@@ -149,10 +155,10 @@ if (args.version) {
   process.exit(1)
 }
 
-// 写前校验:各文件当前版本是否与 package.json 一致
+// 写前校验各文件与工作区版本是否一致。
 const outOfSync = targets.filter((t) => t.current !== current)
 if (outOfSync.length) {
-  console.warn(`警告: 以下文件当前版本与 package.json(${current})不一致,将一并修正为 ${next}:`)
+  console.warn(`警告: 以下文件当前版本与 Cargo.toml(${current})不一致,将一并修正为 ${next}:`)
   for (const t of outOfSync) console.warn(`  - ${t.label}: ${t.current}`)
 }
 

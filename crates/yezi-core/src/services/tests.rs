@@ -1,5 +1,36 @@
 use super::*;
 
+pub(super) fn sample_item(id: &str) -> crate::github::CatalogItem {
+    let (owner, repo) = id.split_once('/').unwrap_or(("o", id));
+    crate::github::CatalogItem {
+        id: id.to_string(),
+        name: "Feed App".to_string(),
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        icon: String::new(),
+        icon_bg: String::new(),
+        description: String::new(),
+        description_en: None,
+        category: "dev".to_string(),
+        category_name: "开发工具".to_string(),
+        aliases: vec![],
+        alternatives: Vec::new(),
+        default_version: "v1.0.0".to_string(),
+        added_at: None,
+        released_at: None,
+        license: "MIT".to_string(),
+        stars: 0,
+        forks: 0,
+        is_verified: false,
+        homepage: None,
+        identifiers: std::collections::HashMap::new(),
+        install_dirs: vec![],
+        search_subdirs: vec![],
+        publishers: vec![],
+        platforms: Vec::new(),
+    }
+}
+
 #[test]
 fn app_id_matches_shell_url_fixtures() {
     #[derive(serde::Deserialize)]

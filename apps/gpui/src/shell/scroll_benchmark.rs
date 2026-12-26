@@ -30,6 +30,12 @@ use std::{
 };
 
 const PHASE: Duration = Duration::from_secs(30);
+const TEST_WIDTH: f64 = 1280.;
+const TEST_HEIGHT: f64 = 860.;
+
+fn test_viewport() -> gpui::Size<gpui::Pixels> {
+    size(px(TEST_WIDTH as f32), px(TEST_HEIGHT as f32))
+}
 
 #[test]
 #[ignore = "native 1280×860 S4 benchmark, run alone"]
@@ -38,13 +44,19 @@ fn s4_scroll_and_idle() {
     assert_eq!(phases, 12);
 }
 
-fn native_shell(cx: &mut gpui::App) -> gpui::Task<gpui::Result<WindowHandle<Root>>> {
+fn native_shell(
+    cx: &mut gpui::App,
+    min_size: Option<gpui::Size<gpui::Pixels>>,
+) -> gpui::Task<gpui::Result<WindowHandle<Root>>> {
     window::init_components(cx);
     Locale::init(cx, Locale::EnUs);
     theme::init(cx);
     let store = AppStore::init(cx);
-    let mut options = window::build_main_window_options(1280., 860., cx);
+    let mut options = window::build_main_window_options(TEST_WIDTH, TEST_HEIGHT, cx);
     options.focus = false;
+    // A small test desktop clamps initial and requested sizes to its work area.
+    // Only the fixed-size S4 runs require a minimum matching the measured viewport.
+    options.window_min_size = min_size.or(options.window_min_size);
     options.inactive_frame_interval = None;
     let handle = cx.open_window(options, |window, cx| {
         let shell = cx.new(|cx| MainShellView::with_router(store, ViewRouter::new(), window, cx));
@@ -104,7 +116,7 @@ fn native_maximize_and_restore() {
         gpui_platform::application()
             .with_assets(YeziAssets)
             .run(move |cx| {
-                let opening = native_shell(cx);
+                let opening = native_shell(cx, None);
                 cx.spawn(async move |cx| {
                     let handle = opening.await.unwrap();
                     let initial = check_titlebar(handle, false, cx).await;
@@ -176,7 +188,7 @@ fn native_edges_resize_over_content_that_consumes_presses() {
         gpui_platform::application().run(move |cx| {
             let presses = Arc::new(AtomicUsize::new(0));
             let sink = PressSink(presses.clone());
-            let mut options = window::build_main_window_options(1280., 860., cx);
+            let mut options = window::build_main_window_options(TEST_WIDTH, TEST_HEIGHT, cx);
             options.focus = false;
             let opening = cx.open_window(options, |_, cx| cx.new(|_| sink));
             cx.spawn(async move |cx| {
@@ -355,7 +367,7 @@ fn run_benchmark() -> usize {
     gpui_platform::application()
         .with_assets(YeziAssets)
         .run(move |cx| {
-            let opening = native_shell(cx);
+            let opening = native_shell(cx, Some(test_viewport()));
             cx.spawn(async move |cx| {
                 let handle = opening.await.unwrap();
                 for rows in [400, 1000] {
@@ -375,7 +387,9 @@ fn run_benchmark() -> usize {
                             );
                         }
                         assert_s4_window(handle, cx);
-                        println!("S4 rows={rows} round={round} viewport=1280x860");
+                        println!(
+                            "S4 rows={rows} round={round} viewport={TEST_WIDTH}x{TEST_HEIGHT}"
+                        );
                         frame_trace::reset();
                         let inputs = sweep(&view, &scroll, cx).await;
                         assert_eq!(scroll.is_scrolled_to_end(), Some(true));
@@ -412,7 +426,7 @@ fn run_benchmark() -> usize {
 fn assert_s4_window(handle: WindowHandle<Root>, cx: &mut AsyncApp) {
     handle
         .update(cx, |root, window, cx| {
-            assert_eq!(window.viewport_size(), size(px(1280.), px(860.)));
+            assert_eq!(window.viewport_size(), test_viewport());
             let shell = root.view().clone().downcast::<MainShellView>().unwrap();
             let store = shell.read(cx).app_store().read(cx);
             assert_eq!(ViewRoute::from_store(store), ViewRoute::Featured);

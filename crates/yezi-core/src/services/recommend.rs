@@ -255,37 +255,7 @@ pub async fn sync_affinity_signals(state: &AppState) -> crate::AppResult<usize> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::models::CatalogItem;
-
-    fn sample_item(id: &str, owner: &str, repo: &str) -> CatalogItem {
-        CatalogItem {
-            id: id.to_string(),
-            name: "Feed App".to_string(),
-            owner: owner.to_string(),
-            repo: repo.to_string(),
-            icon: String::new(),
-            icon_bg: String::new(),
-            description: String::new(),
-            description_en: None,
-            category: "dev".to_string(),
-            category_name: "开发工具".to_string(),
-            aliases: vec![],
-            alternatives: Vec::new(),
-            default_version: "v1.0.0".to_string(),
-            added_at: None,
-            released_at: None,
-            license: "MIT".to_string(),
-            stars: 0,
-            forks: 0,
-            is_verified: false,
-            homepage: None,
-            identifiers: std::collections::HashMap::new(),
-            install_dirs: vec![],
-            search_subdirs: vec![],
-            publishers: vec![],
-            platforms: Vec::new(),
-        }
-    }
+    use crate::services::tests::sample_item;
 
     #[test]
     fn category_dismissal_with_app_id_records_category_and_card() {
@@ -331,7 +301,7 @@ mod tests {
     #[test]
     fn test_affinity_profile_summary_and_clear_account_signals() {
         let db = crate::db::Database::open_in_memory().expect("open in memory db");
-        let mut sec_item = sample_item("bitwarden/clients", "bitwarden", "clients");
+        let mut sec_item = sample_item("bitwarden/clients");
         sec_item.category = "security".to_string();
         sec_item.stars = 12000;
         sec_item.forks = 1500;

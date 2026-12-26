@@ -487,37 +487,17 @@ mod tests {
     }
 
     fn entry_with_license(id: &str, license: &str) -> CustomAppEntry {
-        let (owner, repo) = id.split_once('/').unwrap_or(("o", id));
         CustomAppEntry {
             can_delete_archive: false,
             version_token: "version".into(),
             id: id.to_string(),
             item: CatalogItem {
-                id: id.to_string(),
                 name: "Demo".to_string(),
-                owner: owner.to_string(),
-                repo: repo.to_string(),
-                icon: String::new(),
-                icon_bg: String::new(),
                 description: "demo".to_string(),
-                description_en: None,
-                category: "dev".to_string(),
-                category_name: "开发工具".to_string(),
-                aliases: vec![],
-                alternatives: Vec::new(),
                 default_version: "v0.1.0".to_string(),
-                added_at: None,
-                released_at: None,
                 license: license.to_string(),
-                stars: 0,
-                forks: 0,
-                is_verified: false,
                 homepage: Some("https://example.com".to_string()),
-                install_dirs: vec![],
-                search_subdirs: vec![],
-                publishers: vec![],
-                platforms: Vec::new(),
-                identifiers: HashMap::new(),
+                ..crate::services::tests::sample_item(id)
             },
             status: "draft".to_string(),
             pr_url: None,

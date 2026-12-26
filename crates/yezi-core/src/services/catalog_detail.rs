@@ -716,33 +716,16 @@ mod repo_card_hydration_tests {
     }
 
     pub(super) fn curated(id: &str) -> crate::github::CatalogItem {
-        let (owner, repo) = id.split_once('/').unwrap();
         crate::github::CatalogItem {
-            id: id.to_string(),
             name: "精选".to_string(),
-            owner: owner.to_string(),
-            repo: repo.to_string(),
             icon: "https://official.example/logo.png".to_string(),
-            icon_bg: String::new(),
             description: "精选简介".to_string(),
-            description_en: None,
-            category: "dev".to_string(),
-            category_name: "开发工具".to_string(),
-            aliases: vec![],
-            alternatives: Vec::new(),
             default_version: "v9".to_string(),
-            added_at: None,
-            released_at: None,
-            license: "MIT".to_string(),
             stars: 1,
             forks: 1,
             is_verified: true,
-            homepage: None,
             platforms: vec!["windows".to_string()],
-            identifiers: Default::default(),
-            install_dirs: vec![],
-            search_subdirs: vec![],
-            publishers: vec![],
+            ..crate::services::tests::sample_item(id)
         }
     }
 

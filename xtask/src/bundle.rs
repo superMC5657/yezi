@@ -313,7 +313,7 @@ pub fn render_macos_info_plist_for(
     product_name: &str,
     bundle_id: &str,
 ) -> String {
-    let short_version = version.split('-').next().unwrap_or(version);
+    let short_version = numeric_version(version);
 
     template
         .replace("@PRODUCT_NAME@", product_name)
@@ -875,8 +875,12 @@ pub fn verify_binary_channel(binary_path: &Path, expected: ReleaseChannel) -> Re
     }
 }
 
+fn numeric_version(version: &str) -> &str {
+    version.split(['-', '+']).next().unwrap_or(version)
+}
+
 pub fn numeric_version_with_build(version: &str) -> String {
-    let core = version.split('-').next().unwrap_or(version);
+    let core = numeric_version(version);
     let mut parts: Vec<&str> = core.split('.').collect();
     while parts.len() < 3 {
         parts.push("0");

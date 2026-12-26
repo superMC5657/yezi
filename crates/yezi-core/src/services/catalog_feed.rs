@@ -233,7 +233,7 @@ fn category_page_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::models::CatalogItem;
+    use crate::services::tests::sample_item;
 
     /// 与 `get_latest_catalog_apps` 相同的窗口过滤 + 排序（按收录日期）。
     fn rank_and_filter_latest_apps(
@@ -301,48 +301,17 @@ mod tests {
         assert_eq!((offset, limit), (1, 1));
     }
 
-    fn feed_item(id: &str, owner: &str, repo: &str) -> CatalogItem {
-        CatalogItem {
-            id: id.to_string(),
-            name: "Feed App".to_string(),
-            owner: owner.to_string(),
-            repo: repo.to_string(),
-            icon: String::new(),
-            icon_bg: String::new(),
-            description: String::new(),
-            description_en: None,
-            category: "dev".to_string(),
-            category_name: "开发工具".to_string(),
-            aliases: vec![],
-            alternatives: Vec::new(),
-            default_version: "v1.0.0".to_string(),
-            added_at: None,
-            released_at: None,
-            license: "MIT".to_string(),
-            stars: 0,
-            forks: 0,
-            is_verified: false,
-            homepage: None,
-            identifiers: std::collections::HashMap::new(),
-            install_dirs: vec![],
-            search_subdirs: vec![],
-            publishers: vec![],
-            platforms: Vec::new(),
-        }
-    }
-
     #[test]
     fn feed_merge_includes_local_collected() {
         // 发现页合并含本地收录：远端 1 + 收录 1 = 2，远端优先去重，来源已盖章。
-        let catalog =
-            crate::github::CatalogService::with_items(vec![feed_item("o/remote", "o", "remote")]);
+        let catalog = crate::github::CatalogService::with_items(vec![sample_item("o/remote")]);
         // 空收录退化为纯远端。
         let remote_only = catalog.merged_summaries();
         assert_eq!(remote_only.len(), 1);
         assert_eq!(remote_only[0].core.source.as_deref(), Some("remote"));
         assert_eq!(remote_only[0].core.is_cataloged, Some(true));
 
-        catalog.set_collected_items(vec![feed_item("o/local", "o", "local")]);
+        catalog.set_collected_items(vec![sample_item("o/local")]);
         let merged = catalog.merged_summaries();
         assert_eq!(merged.len(), 2);
         let local = merged
@@ -358,7 +327,7 @@ mod tests {
     fn latest_continuation_keeps_the_first_pages_order_when_stars_cross_the_boundary() {
         let mut items: Vec<_> = (0..21)
             .map(|i| {
-                let mut item = feed_item(&format!("o/r{i}"), "o", &format!("r{i}"));
+                let mut item = sample_item(&format!("o/r{i}"));
                 item.stars = 100 - i;
                 item
             })
@@ -381,19 +350,19 @@ mod tests {
 
     #[test]
     fn test_rank_and_filter_latest_apps_ordering() {
-        let mut app1 = feed_item("o/app1", "o", "app1").to_summary();
+        let mut app1 = sample_item("o/app1").to_summary();
         app1.core.added_at = Some("2026-09-10".to_string());
         app1.core.stars = 1000;
 
-        let mut app2 = feed_item("o/app2", "o", "app2").to_summary();
+        let mut app2 = sample_item("o/app2").to_summary();
         app2.core.added_at = Some("2026-10-16".to_string());
         app2.core.stars = 50;
 
-        let mut app3 = feed_item("o/app3", "o", "app3").to_summary();
+        let mut app3 = sample_item("o/app3").to_summary();
         app3.core.added_at = Some("2026-10-16".to_string());
         app3.core.stars = 200; // 同一天，Star 更高
 
-        let mut app_nodate = feed_item("o/nodate", "o", "nodate").to_summary();
+        let mut app_nodate = sample_item("o/nodate").to_summary();
         app_nodate.core.added_at = None;
         app_nodate.core.stars = 99999;
 
@@ -415,13 +384,13 @@ mod tests {
         let twenty_days_ago_str =
             crate::date_utils::format_epoch_secs_ymd((today_days - 20) * 86400);
 
-        let mut app_today = feed_item("o/today", "o", "today").to_summary();
+        let mut app_today = sample_item("o/today").to_summary();
         app_today.core.added_at = Some(today_str);
 
-        let mut app_5d = feed_item("o/5d", "o", "5d").to_summary();
+        let mut app_5d = sample_item("o/5d").to_summary();
         app_5d.core.added_at = Some(five_days_ago_str);
 
-        let mut app_20d = feed_item("o/20d", "o", "20d").to_summary();
+        let mut app_20d = sample_item("o/20d").to_summary();
         app_20d.core.added_at = Some(twenty_days_ago_str);
 
         let list = vec![app_today, app_5d, app_20d];
@@ -444,10 +413,7 @@ mod tests {
 
     fn thirty_matched() -> Vec<AppSummary> {
         (0..30)
-            .map(|i| {
-                let id = format!("o/app{i:02}");
-                feed_item(&id, "o", &format!("app{i:02}")).to_summary()
-            })
+            .map(|i| sample_item(&format!("o/app{i:02}")).to_summary())
             .collect()
     }
 
@@ -494,7 +460,8 @@ mod tests {
             ))
         };
         let app = |id: &str, added: i64, released: Option<i64>, stars: u64| {
-            let mut app = feed_item(id, "a", "app").to_summary();
+            let mut app = sample_item("a/app").to_summary();
+            app.core.id = id.to_string();
             app.core.added_at = day(added);
             app.core.released_at = released.and_then(day);
             app.core.stars = stars;

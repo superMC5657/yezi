@@ -622,31 +622,11 @@ mod tests {
 
         // 有目录数据时，同周期日跳过，进入下一周期或切源均放行
         let sample = crate::github::CatalogItem {
-            id: "o/r".to_string(),
             name: "r".to_string(),
-            owner: "o".to_string(),
-            repo: "r".to_string(),
-            icon: String::new(),
-            icon_bg: String::new(),
             description: "desc".to_string(),
-            description_en: None,
-            category: "dev".to_string(),
-            category_name: "开发工具".to_string(),
-            aliases: vec![],
-            alternatives: Vec::new(),
-            default_version: "v1.0.0".to_string(),
-            added_at: None,
-            released_at: None,
-            license: "MIT".to_string(),
             stars: 1,
-            forks: 0,
             is_verified: true,
-            homepage: None,
-            platforms: vec![],
-            identifiers: std::collections::HashMap::new(),
-            install_dirs: vec![],
-            search_subdirs: vec![],
-            publishers: vec![],
+            ..crate::services::tests::sample_item("o/r")
         };
         db.seed_catalog_apps_if_empty(&[sample]).unwrap();
         assert!(super::should_skip_daily_auto_sync(&db, url, "2026-11-12"));

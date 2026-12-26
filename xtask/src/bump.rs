@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use clap::Args;
 use semver::Version;
 use std::path::Path;
-use toml_edit::DocumentMut;
+use toml_edit::ImDocument;
 
 const TAURI_CONFIG: &str = "apps/tauri/src-tauri/tauri.conf.json";
 
@@ -182,12 +182,13 @@ pub fn resolve_next_version(current: &str, args: &BumpArgs) -> Result<String> {
 
     let parsed = Version::parse(current.trim())
         .with_context(|| format!("cannot parse current workspace version '{current}'"))?;
+    let increment = |value: u64| value.checked_add(1).context("version component overflow");
     let next = if args.major {
-        Version::new(parsed.major + 1, 0, 0)
+        Version::new(increment(parsed.major)?, 0, 0)
     } else if args.minor {
-        Version::new(parsed.major, parsed.minor + 1, 0)
+        Version::new(parsed.major, increment(parsed.minor)?, 0)
     } else if args.patch {
-        Version::new(parsed.major, parsed.minor, parsed.patch + 1)
+        Version::new(parsed.major, parsed.minor, increment(parsed.patch)?)
     } else {
         bail!("specify a version or one of --patch / --minor / --major");
     };
@@ -195,18 +196,20 @@ pub fn resolve_next_version(current: &str, args: &BumpArgs) -> Result<String> {
 }
 
 pub fn update_workspace_cargo_toml(raw: &str, next: &str) -> Result<String> {
-    let mut doc: DocumentMut = raw.parse().context("parse Cargo.toml with toml_edit")?;
-    let pkg = doc
-        .get_mut("workspace")
-        .and_then(|w| w.get_mut("package"))
-        .and_then(|p| p.as_table_mut())
-        .context("missing [workspace.package] table in Cargo.toml")?;
-    pkg["version"] = toml_edit::value(next);
-    Ok(doc.to_string())
+    // Replace the literal only: serializing the entire document normalizes CRLF and comments.
+    let doc = ImDocument::parse(raw).context("parse Cargo.toml with toml_edit")?;
+    let span = doc
+        .get("workspace")
+        .and_then(|w| w.get("package"))
+        .and_then(|p| p.get("version"))
+        .and_then(|v| v.span())
+        .context("missing [workspace.package].version in Cargo.toml")?;
+    let mut out = raw.to_owned();
+    out.replace_range(span, &format!("\"{next}\""));
+    Ok(out)
 }
 
 pub fn update_cargo_lock(raw: &str, next: &str, packages: &[&str]) -> Result<String> {
-    let line_ending = if raw.contains("\r\n") { "\r\n" } else { "\n" };
     let mut out = String::with_capacity(raw.len());
     let mut in_target_pkg = false;
     let mut updated_count = 0usize;
@@ -226,11 +229,8 @@ pub fn update_cargo_lock(raw: &str, next: &str, packages: &[&str]) -> Result<Str
             continue;
         }
         if in_target_pkg && trimmed.starts_with("version = \"") {
-            let has_newline = segment.ends_with('\n');
             out.push_str(&format!("version = \"{next}\""));
-            if has_newline {
-                out.push_str(line_ending);
-            }
+            out.push_str(&segment[trimmed.len()..]);
             in_target_pkg = false;
             updated_count += 1;
             continue;

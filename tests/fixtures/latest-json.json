@@ -1,0 +1,33 @@
+{
+  "files": [
+    ["windows-x86_64", "YeZi_0.2.4_x64-setup.exe", "win-bytes", "SIG_WIN"],
+    ["linux-x86_64-deb", "YeZi_0.2.4_amd64.deb", "deb-bytes", "SIG_DEB"],
+    ["linux-x86_64", "YeZi_0.2.4_amd64.AppImage", "appimage-bytes", "SIG_APPIMG"],
+    ["darwin-aarch64", "YeZi_0.2.4_aarch64.app.tar.gz", "mac-arm-bytes", "SIG_ARM"],
+    ["darwin-x86_64", "YeZi_0.2.4_x64.app.tar.gz", "mac-x64-bytes", "SIG_X64"],
+    ["dmg", "YeZi_0.2.4_aarch64.dmg", "dmg-arm-bytes", ""],
+    ["dmg", "YeZi_0.2.4_x64.dmg", "dmg-x64-bytes", ""]
+  ],
+  "assets": [
+    {"target": "windows-x86_64", "file": "YeZi_0.2.4_x64-setup.exe"},
+    {"target": "linux-x86_64-deb", "file": "YeZi_0.2.4_amd64.deb"},
+    {"target": "linux-x86_64-appimage", "file": "YeZi_0.2.4_amd64.AppImage", "dir": "linux-x86_64"},
+    {"target": "linux-x86_64", "file": "YeZi_0.2.4_amd64.AppImage"},
+    {"target": "darwin-aarch64", "file": "YeZi_0.2.4_aarch64.app.tar.gz"},
+    {"target": "darwin-x86_64", "file": "YeZi_0.2.4_x64.app.tar.gz"}
+  ],
+  "downloads": [
+    {"platform": "windows", "arch": "x64", "kind": "exe", "file": "YeZi_0.2.4_x64-setup.exe", "dir": "windows-x86_64"},
+    {"platform": "linux", "arch": "x64", "kind": "appimage", "file": "YeZi_0.2.4_amd64.AppImage", "dir": "linux-x86_64"},
+    {"platform": "linux", "arch": "x64", "kind": "deb", "file": "YeZi_0.2.4_amd64.deb", "dir": "linux-x86_64-deb"},
+    {"platform": "macos", "arch": "arm64", "kind": "dmg", "file": "YeZi_0.2.4_aarch64.dmg", "dir": "dmg"},
+    {"platform": "macos", "arch": "x64", "kind": "dmg", "file": "YeZi_0.2.4_x64.dmg", "dir": "dmg"}
+  ],
+  "windows": {
+    "signature": "SIG_WIN",
+    "url": "https://github.com/superMC5657/yezi/releases/download/v0.2.4/YeZi_0.2.4_x64-setup.exe",
+    "name": "YeZi_0.2.4_x64-setup.exe",
+    "size": 9,
+    "sha256": "178ed8b6329d27f975e0f095ccbb31bc244efbf892dbaff1ba7b5fc0b847caf9"
+  }
+}
