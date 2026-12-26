@@ -721,6 +721,7 @@ const SHARED_RESOURCES: &[&str] = &[
     "assets/locales/zh-CN.json",
     "config/yezi.toml",
     "crates/yezi-model/data/builtin-alternatives.json",
+    "crates/yezi-model/data/description-placeholders.txt",
 ];
 
 fn scan_resource_dir(relative: &Path, name: &str) -> bool {

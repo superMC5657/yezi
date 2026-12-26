@@ -1376,6 +1376,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn logout_clears_other_learned_only_from_private_detail(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        store.update(cx, |store, cx| {
+            let id = "acme/private";
+            let mut detail = make_detail(id, true, None);
+            detail.core.is_cataloged = Some(false);
+            detail.core.platforms.clear();
+            store.apply_detail_write_through(&detail, cx);
+            assert!(store.platform_filter.resolved_other_ids.contains(id));
+            store.handle_core_event(&yezi_core::events::CoreEvent::OAuthExpired, cx);
+            assert!(!store.platform_filter.resolved_other_ids.contains(id));
+        });
+    }
+
+    #[gpui::test]
     fn empty_variants_and_cross_events_isolate_and_clear_stale_state(cx: &mut TestAppContext) {
         let store = cx.update(|cx| {
             gpui_component::init(cx);

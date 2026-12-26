@@ -34,6 +34,7 @@ export interface ReadmeVariantsResult {
 /** 平台轻量回填结果；`is_stale` 为 true 时视为降级数据，不能确认 Other。 */
 export interface PlatformsLiteResult {
   id: string;
+  is_private?: boolean;
   platforms: string[];
   from_cache?: boolean;
   is_stale?: boolean | null;

@@ -294,8 +294,7 @@ impl TrendSessionState {
         &mut self,
         gen: u64,
         cards: impl IntoIterator<Item = HydratedRepoCard>,
-        cache: &mut RepoEnrichCache,
-        now_ms: u64,
+        mut restore: impl FnMut(HydratedRepoCard) -> (AppSummary, bool),
     ) -> Vec<String> {
         let mut confirmed = Vec::new();
         if gen != self.board_gen {
@@ -303,7 +302,7 @@ impl TrendSessionState {
         }
         for card in cards {
             let lower = normalize_id(&card.summary.core.id);
-            let (summary, other) = cache.restore_card(card, now_ms);
+            let (summary, other) = restore(card);
             if other {
                 self.confirmed_other_ids.insert(lower.clone());
                 confirmed.push(lower.clone());
@@ -563,7 +562,8 @@ mod tests {
             })
             .collect();
         session.enriching = true;
-        let confirmed = session.apply_hydrated_cards(gen, cards.clone(), &mut cache, now_ms);
+        let confirmed = session
+            .apply_hydrated_cards(gen, cards.clone(), |card| cache.restore_card(card, now_ms));
         assert_eq!(confirmed, ["acme/atlas"]);
         assert!(!cache.confirmed_other_fresh("acme/atlas", now_ms + 1000));
         assert!(session

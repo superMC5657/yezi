@@ -213,8 +213,14 @@ impl RepoEnrichCache {
                 .fresh_timestamp(id, now_ms)
                 .is_none_or(|ts| ts <= timestamp)
             {
+                // Core 确认的空发布必须先替换旧发布字段，其他元数据仍可补全。
+                if card.confirmed_other {
+                    if let Some(previous) = self.cached_card_mut(&canonical_lookup_id(id)) {
+                        Self::reset_release_fields(previous, &card.summary);
+                    }
+                }
                 self.put_card(id, card.summary.clone(), timestamp);
-                if card.confirmed_other && card.summary.core.platforms.is_empty() {
+                if card.confirmed_other {
                     self.mark_confirmed_other(id, timestamp);
                 }
             }
@@ -222,6 +228,14 @@ impl RepoEnrichCache {
         let confirmed = self.confirmed_other_fresh(id, now_ms);
         let summary = self.fresh_card(id, now_ms).cloned().unwrap_or(card.summary);
         (summary, confirmed)
+    }
+
+    pub(super) fn reset_release_fields(cached: &mut AppSummary, row: &AppSummary) {
+        cached.core.platforms.clear();
+        cached
+            .core
+            .latest_version
+            .clone_from(&row.core.latest_version);
     }
 
     pub(super) fn cached_card_mut(&mut self, key: &str) -> Option<&mut AppSummary> {
@@ -452,6 +466,32 @@ mod tests {
         assert!(cache.fresh_card(id, now).is_some());
         assert!(cache.fresh_card(id, now + 1000).is_none());
         assert!(!cache.confirmed_other_fresh(id, now + 1000));
+    }
+
+    #[test]
+    fn newer_disk_withdrawal_replaces_the_cached_release() {
+        let mut cache = RepoEnrichCache::new();
+        let id = "org/withdrawn";
+        let mut old = sample_repo(id, vec!["linux"]);
+        old.core.is_cataloged = Some(false);
+        old.core.latest_version = "v1".into();
+        cache.put_card(id, old.clone(), 1000);
+        old.core.platforms.clear();
+        old.core.latest_version = "latest".into();
+        let (row, confirmed) = cache.restore_card(
+            HydratedRepoCard {
+                summary: old,
+                updated_at: 2,
+                confirmed_other: true,
+                is_private: false,
+            },
+            3000,
+        );
+        assert!(confirmed);
+        for card in [&row, cache.fresh_card(id, 3000).unwrap()] {
+            assert!(card.core.platforms.is_empty());
+            assert_eq!(card.core.latest_version, "latest");
+        }
     }
 
     #[test]

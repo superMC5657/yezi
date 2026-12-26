@@ -325,14 +325,12 @@ impl TrendsView {
                 }
                 if let Ok(cards) = res {
                     this.app_store.update(cx, |s, _| {
-                        let confirmed = s.update_enrich_cache(|cache| {
-                            this.session.apply_hydrated_cards(
-                                gen,
-                                cards.into_iter().flatten(),
-                                cache,
-                                now_epoch_ms(),
-                            )
-                        });
+                        let now = now_epoch_ms();
+                        let confirmed = this.session.apply_hydrated_cards(
+                            gen,
+                            cards.into_iter().flatten(),
+                            |card| s.restore_repo_card(card, now),
+                        );
                         s.mark_platform_other_ids(&confirmed);
                     });
                     this.report_counts_if_needed(cx);
@@ -1043,10 +1041,9 @@ mod tests {
                 })
                 .collect();
             store.update(cx, |s, _| {
-                s.update_enrich_cache(|cache| {
-                    v.session
-                        .apply_hydrated_cards(gen, cards.clone(), cache, now);
-                })
+                v.session.apply_hydrated_cards(gen, cards.clone(), |card| {
+                    s.restore_repo_card(card, now)
+                });
             });
             assert_eq!(v.session.enriched_by_id.len(), 2);
             v.session.enriching = true;
@@ -1062,9 +1059,10 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |v, cx| {
             store.update(cx, |s, _| {
+                v.session.apply_hydrated_cards(gen, cards.clone(), |card| {
+                    s.restore_repo_card(card, now)
+                });
                 s.update_enrich_cache(|cache| {
-                    v.session
-                        .apply_hydrated_cards(gen, cards.clone(), cache, now);
                     v.session.apply_online_summaries(
                         gen,
                         [TrendEnrichedCard {

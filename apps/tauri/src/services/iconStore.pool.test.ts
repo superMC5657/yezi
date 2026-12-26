@@ -105,6 +105,53 @@ it('discards in-flight private aliases and queued preloads on logout', async () 
   expect(getCachedIconDataUri(url(0))).toBeUndefined();
 });
 
+it.each([
+  ['me/private', 'org/public', false],
+  ['me/private', 'org/public', true],
+  ['org/public', 'me/private', true],
+] as const)('restores public waiters on logout (%s then %s, in flight %s)', async (first, second, inFlight) => {
+  const finish: Array<(value: string) => void> = [];
+  mocked.mockImplementation(() => new Promise(resolve => finish.push(resolve)));
+  const ready = vi.fn();
+  const unsubscribe = subscribeIconDataReady(['org/public'], ready);
+  requestIconLocalCache(first, url(0));
+  if (inFlight) await tick();
+  requestIconLocalCache(second, url(0));
+  clearPrivateIcons(new Set(['me/private']));
+  await tick();
+  expect(mocked).toHaveBeenCalledTimes(inFlight ? 2 : 1);
+  expect(mocked).toHaveBeenLastCalledWith('org/public', url(0));
+  finish.at(-1)!(DATA);
+  if (inFlight) finish[0]('data:image/png;base64,Ag==');
+  await __flushIconPreloadsForTests();
+  expect(ready).toHaveBeenCalledOnce();
+  expect(getCachedIconDataUri('org/public')).toBe(DATA);
+  expect(getCachedIconDataUri('me/private')).toBeUndefined();
+  unsubscribe();
+});
+
+it('wakes only public waiters when the replacement fetch fails and the old fetch finishes late', async () => {
+  let finish!: (value: string) => void;
+  mocked.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce(new Error('unavailable'));
+  const ready = vi.fn();
+  const privateReady = vi.fn();
+  const unsubscribe = subscribeIconDataReady(['org/public'], ready);
+  const privateUnsubscribe = subscribeIconDataReady(['me/private'], privateReady);
+  admitIconHit({ id: 'me/private', icon: url(2), level: 2 });
+  await tick();
+  requestIconLocalCache('org/public', url(2));
+  clearPrivateIcons(new Set(['me/private']));
+  await tick();
+  finish(DATA);
+  await __flushIconPreloadsForTests();
+  expect(ready).toHaveBeenCalledOnce();
+  expect(privateReady).not.toHaveBeenCalled();
+  expect(getCachedIconDataUri(url(2))).toBeUndefined();
+  unsubscribe();
+  privateUnsubscribe();
+});
+
 it('uses exact mixed-case URL requests for distinct asset paths', async () => {
   const a = 'https://example.invalid/icons/X.png';
   const b = 'https://example.invalid/icons/x.png';

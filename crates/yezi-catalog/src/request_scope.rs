@@ -48,6 +48,14 @@ impl RequestCredential {
         Self::capture(state, ForgeType::GitHub, "github.com")
     }
 
+    /// Resolve the coordinate's host and session together before a direct lookup.
+    pub fn for_repository(
+        state: &dyn CatalogHost,
+        coord: &crate::forge::UniversalRepoCoord,
+    ) -> crate::AppResult<Self> {
+        Self::capture(state, coord.forge, &coord.host)
+    }
+
     pub(crate) fn capture(
         state: &dyn CatalogHost,
         forge: ForgeType,
@@ -67,6 +75,11 @@ impl RequestCredential {
 
     pub fn token(&self) -> Option<&str> {
         self.token.as_deref()
+    }
+
+    /// Generation captured with the token under the host's database lock.
+    pub fn auth_generation(&self) -> u64 {
+        self.key.scope.expect("captured from a host").1
     }
 
     pub(crate) fn key(&self) -> CredentialKey {

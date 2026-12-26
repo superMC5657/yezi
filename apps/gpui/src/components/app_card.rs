@@ -403,19 +403,20 @@ pub use yezi_core::github::models::is_placeholder_description;
 
 /// 卡片展示简介：当前语言描述 -> `description_en` -> `description`，跳过占位文案，全无效时回退 `fallback`。
 pub fn card_description(app: &AppSummary, locale: Locale, fallback: &str) -> String {
-    let lang_desc = get_app_description(app, locale);
-    if !is_placeholder_description(lang_desc) {
-        return lang_desc.trim().to_string();
-    }
-    if let Some(desc_en) = app.core.description_en.as_deref() {
-        if !is_placeholder_description(desc_en) {
-            return desc_en.trim().to_string();
-        }
-    }
-    if !is_placeholder_description(&app.core.description) {
-        return app.core.description.trim().to_string();
-    }
-    fallback.to_string()
+    use yezi_core::github::models::is_card_description_placeholder;
+
+    let cataloged = is_app_cataloged(app);
+    [
+        Some(get_app_description(app, locale)),
+        app.core.description_en.as_deref(),
+        Some(app.core.description.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|text| !is_card_description_placeholder(text, cataloged))
+    .unwrap_or(fallback)
+    .to_owned()
 }
 
 /// 翻译分类名（匹配 `categories.cat_{category}_name`，未命中回退 `default_name`）。
@@ -1614,6 +1615,26 @@ mod tests {
             resolve_install_action(&with_plat, InstallStatus::new(true, Some(false), false)),
             InstallActionKind::Get
         );
+    }
+
+    #[test]
+    fn card_description_keeps_curated_text_containing_a_placeholder_phrase() {
+        let mut app = sample_app("acme/tool", "acme", "Tool", vec![]);
+        let description = "用于管理开源软件项目的工具";
+        app.core.description = description.into();
+        app.core.description_en = None;
+        for cataloged in [Some(true), None] {
+            app.core.is_cataloged = cataloged;
+            assert_eq!(
+                card_description(&app, Locale::ZhCn, "fallback"),
+                description
+            );
+        }
+        let english = "Shows “No description available” for missing entries";
+        app.core.description_en = Some(english.into());
+        assert_eq!(card_description(&app, Locale::EnUs, "fallback"), english);
+        app.core.is_cataloged = Some(false);
+        assert_eq!(card_description(&app, Locale::ZhCn, "fallback"), "fallback");
     }
 
     #[test]

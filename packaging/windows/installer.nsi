@@ -102,6 +102,7 @@ Var WixMode
 Var OldMainBinaryName
 
 !include "${PACKAGING_WIN_DIR}\utils.nsh"
+!include "${PACKAGING_WIN_DIR}\protocol-recovery.nsh"
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -550,18 +551,10 @@ FunctionEnd
 Section Uninstall
   !insertmacro un_CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
+  !insertmacro YeZiUninstallProtocol
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\LICENSE-APACHE"
-  ; Concurrent uninstalls must not select a departing binary for handoff.
-  DeleteRegValue SHCTX "${UNINSTKEY}" "MainBinaryName"
-  ClearErrors
-  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --yezi-protocol-uninstall' $R7
-  ${If} ${Errors}
-  ${OrIf} $R7 != 0
-    DetailPrint "Could not update the yezi:// association."
-  ${EndIf}
-  ClearErrors
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 
   Delete "$INSTDIR\uninstall.exe"

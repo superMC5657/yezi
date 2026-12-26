@@ -549,16 +549,14 @@ impl StarredFeed {
                     let now = now_epoch_ms();
                     this.app_store.update(cx, |s, _| {
                         s.starred_session.invalidate_network_sync(&target.key);
-                        s.update_enrich_cache(|cache| {
-                            for card in hydrated.into_iter().flatten() {
-                                let (row, other) = cache.restore_card(card, now);
-                                let id = canonical_lookup_id(&row.core.id);
-                                if other {
-                                    confirmed_other.push(id.clone());
-                                }
-                                by_id.insert(id, row);
+                        for card in hydrated.into_iter().flatten() {
+                            let (row, other) = s.restore_repo_card(card, now);
+                            let id = canonical_lookup_id(&row.core.id);
+                            if other {
+                                confirmed_other.push(id.clone());
                             }
-                        });
+                            by_id.insert(id, row);
+                        }
                     });
                     for p in env.pages {
                         let mut p_rows = Vec::new();

@@ -602,6 +602,20 @@ fn gpui_shell_embeds_marker_prefix_verified_by_bundle() {
 #[test]
 fn windows_deeplink_maintenance_runs_before_shell_startup_and_binary_removal() {
     let root = repo_root().unwrap();
+    let tauri = root.join("apps/tauri/src-tauri");
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(tauri.join("tauri.conf.json")).unwrap()).unwrap();
+    let recovery_script =
+        std::fs::read_to_string(root.join("packaging/windows/protocol-recovery.nsh")).unwrap();
+    let hooks = config["bundle"]["windows"]["nsis"]["installerHooks"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        tauri.join(hooks).canonicalize().unwrap(),
+        root.join("packaging/windows/protocol-recovery.nsh")
+            .canonicalize()
+            .unwrap()
+    );
     for (template, shell, startup) in [
         (
             "packaging/windows/installer.nsi",
@@ -619,6 +633,12 @@ fn windows_deeplink_maintenance_runs_before_shell_startup_and_binary_removal() {
         assert!(main.find("protocol_maintenance(").unwrap() < main.find(startup).unwrap());
         assert!(!script.contains(r"Software\Classes\yezi"));
         let (install, uninstall) = script.split_once("Section Uninstall").unwrap();
+        let recovery = if template.starts_with("packaging/") {
+            r#"!include "${PACKAGING_WIN_DIR}\protocol-recovery.nsh""#
+        } else {
+            r#"!include "{{installer_hooks}}""#
+        };
+        assert!(install.contains(recovery));
         let hook = |action: &str| {
             format!(r#"ExecWait '"$INSTDIR\${{MAINBINARYNAME}}.exe" --yezi-protocol-{action}'"#)
         };
@@ -629,15 +649,27 @@ fn windows_deeplink_maintenance_runs_before_shell_startup_and_binary_removal() {
             .find(r#"WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName""#)
             .unwrap();
         assert!(location < published && published < install.find(&hook("install")).unwrap());
-        let handoff = uninstall.find(&hook("uninstall")).unwrap();
+        let pre_remove = uninstall
+            .find("!insertmacro YeZiUninstallProtocol")
+            .unwrap();
+        let handoff = recovery_script.find(&hook("uninstall")).unwrap();
+        let fallback = recovery_script
+            .find("!insertmacro YeZiRecoverProtocol")
+            .unwrap();
+        let failure = &recovery_script[handoff..fallback];
+        assert!(failure.contains("${If} ${Errors}"));
+        assert!(failure.contains("${OrIf} $R7 != 0"));
         assert!(
-            uninstall
+            recovery_script
                 .find(r#"DeleteRegValue SHCTX "${UNINSTKEY}" "MainBinaryName""#)
                 .unwrap()
                 < handoff
         );
+        let failed_recovery = &recovery_script[fallback..];
+        assert!(failed_recovery.contains("SetErrorLevel 1"));
+        assert!(failed_recovery.contains("Abort "));
         assert!(
-            handoff
+            pre_remove
                 < uninstall
                     .find(r#"Delete "$INSTDIR\${MAINBINARYNAME}.exe""#)
                     .unwrap()

@@ -8,7 +8,7 @@ import { clearReadmeVariantsCache } from '../../services/readmeVariantsCache';
 import type { CatalogListsStore } from './useCatalogLists';
 import { annotateIsCataloged, buildCatalogIdSet, prepareRecentViews, selectCatalogBase } from '../selectors';
 import { DEFAULT_ICON_BG, DEFAULT_ICON_SENTINEL } from '../../styles/tokens';
-import { arePlatformsEqual, buildAppRepoUrl, resolveExternalHomepageUrl } from '../../utils/appHelper';
+import { arePlatformsEqual, buildAppRepoUrl, isAppCataloged, resolveExternalHomepageUrl } from '../../utils/appHelper';
 import { findInSearchListCache, patchSearchListCacheRows } from '../../services/search/searchListCache';
 import { hydrateRecentViewsMask, unmaskRecentViewApp } from '../../services/recentViewsMask';
 import {
@@ -394,15 +394,19 @@ export function useDetailCacheSync({
     const isStaleDetail = Boolean(detail.is_stale);
     const detailPlatforms = !isStaleDetail && detail.platforms && detail.platforms.length > 0 ? detail.platforms : undefined;
 
+    // 非 stale 详情合入共享富卡池，并经 subscribeRepoCardHeals 扇出至趋势镜像等订阅方
+    const heal = isStaleDetail
+      ? null
+      : upsertRepoCardFromDetail(detail, { prevLookup: findById, aliases: [idClean] });
+
     const patchSummary = (app: AppSummary): AppSummary => {
       const isTarget =
         app.id.toLowerCase() === idClean ||
         (detail.id && app.id.toLowerCase() === detail.id.toLowerCase());
       if (!isTarget || (isStaleDetail && app.source === 'local')) return app;
       const nextIcon = patchedIcon ? patchedIcon : app.icon;
-      const nextPlatforms = detailPlatforms
-        ? (arePlatformsEqual(app.platforms, detailPlatforms) ? app.platforms : detailPlatforms)
-        : app.platforms;
+      const platforms = detailPlatforms ?? (app.is_stale || !isAppCataloged(app) ? heal?.summary.platforms : undefined);
+      const nextPlatforms = platforms && !arePlatformsEqual(app.platforms, platforms) ? platforms : app.platforms;
       // 占位简介优先用富卡非占位值替换，否则保留列表现有值
       const nextDescription = isPlaceholderDescription(detail.description)
         ? (enrichDesc ?? app.description)
@@ -482,10 +486,6 @@ export function useDetailCacheSync({
     patchAllLists(patchList);
     // 搜索列表 M1 缓存全字段写透：翻页/重搜回访时立即呈现详情更新后的最新数据
     patchSearchListCacheRows(patchList);
-    // 非 stale 详情合入共享富卡池，并经 subscribeRepoCardHeals 扇出至趋势镜像等订阅方
-    const heal = isStaleDetail
-      ? null
-      : upsertRepoCardFromDetail(detail, { prevLookup: findById, aliases: [idClean] });
     const resolvedConcrete = Boolean(detailPlatforms || (heal?.platforms && heal.platforms.length > 0));
     const resolvedConfirmedEmpty = !isStaleDetail && !resolvedConcrete;
     // 详情已取回仍为空（非 stale）：记为已确认 other，徽标/统计/过滤一次落定

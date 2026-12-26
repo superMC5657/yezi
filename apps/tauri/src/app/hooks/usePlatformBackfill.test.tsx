@@ -35,11 +35,14 @@ import {
   readSearchListCacheEntry,
   writeSearchListCache,
 } from '../../services/search/searchListCache';
+import { forgetPrivateStarredQueries } from '../../services/starred/starredMemory';
 import { clearTrendEnrichCache } from '../../services/trends/enrich';
 import {
+  isSharedPrivateRepo,
   isSharedRepoConfirmedOther,
   readSharedRepoEnrich,
   recordSharedConfirmedOthers,
+  recordSharedPrivateRepos,
 } from '../../services/repoEnrichCache';
 
 function makeRow(id: string, platforms: string[] = []): AppSummary {
@@ -132,6 +135,37 @@ afterEach(() => {
 });
 
 describe('usePlatformBackfill：lazyBackfillPlatforms', () => {
+  it('换号后只允许重新查询私有仓库的已确认空平台', async () => {
+    const { rendered } = renderBackfill();
+    const ids = ['me/hidden', 'org/public'];
+    recordSharedPrivateRepos(['Me/Hidden']);
+    recordSharedConfirmedOthers(ids);
+    act(() => rendered.result.current.confirmPlatformOtherIds(ids));
+    act(() => forgetPrivateStarredQueries());
+    expect(rendered.result.current.platformResolvedOtherIds).toEqual(new Set(['org/public']));
+    mocks.getPlatformsLite.mockResolvedValue({ platforms: ['linux'], is_stale: false });
+    await act(async () => {
+      rendered.result.current.lazyBackfillPlatforms(ids.map(id => makeRow(id)), 0, true);
+    });
+    expect(mocks.batchIds).toHaveBeenCalledWith(['me/hidden'], true);
+  });
+
+  it('回填才发现仓库已转私时，换号清除 Other 并允许新账户回填', async () => {
+    const rows = [makeRow('me/hidden'), makeRow('org/public')];
+    const { rendered } = renderBackfill();
+    mocks.getPlatformsLite.mockImplementation(async (id: string) => ({
+      id, platforms: [], is_private: id === 'me/hidden',
+    }));
+    await act(async () => rendered.result.current.lazyBackfillPlatforms(rows, 0));
+    expect(isSharedPrivateRepo('me/hidden')).toBe(true);
+    expect(rendered.result.current.platformResolvedOtherIds).toEqual(new Set(['me/hidden', 'org/public']));
+    act(() => forgetPrivateStarredQueries());
+    expect(isSharedRepoConfirmedOther('me/hidden')).toBe(false);
+    mocks.getPlatformsLite.mockResolvedValue({ platforms: ['linux'] });
+    await act(async () => rendered.result.current.lazyBackfillPlatforms(rows, 0, true));
+    expect(mocks.batchIds).toHaveBeenLastCalledWith(['me/hidden'], true);
+  });
+
   it('具平台行与已确认行不进 lite 通道；空平台行发起 lite', async () => {
     const rows = [
       makeRow('acme/has', ['windows']),

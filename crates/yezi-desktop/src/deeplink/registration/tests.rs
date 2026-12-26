@@ -152,6 +152,8 @@ fn uninstall_verifies_the_other_binary_and_preserves_reassigned_commands() {
     assert_eq!(remove().unwrap(), Some(Change::Assign(stable.clone())));
     std::fs::remove_file(&stable).unwrap();
     assert_eq!(remove().unwrap(), Some(Change::Remove));
+    std::fs::create_dir(&stable).unwrap();
+    assert_eq!(remove().unwrap(), Some(Change::Remove));
     registry.0.lock().unwrap().command = Some("custom launcher".into());
     assert_eq!(remove().unwrap(), None);
 }

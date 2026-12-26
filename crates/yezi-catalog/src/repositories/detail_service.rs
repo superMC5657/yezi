@@ -1571,7 +1571,7 @@ fn local_platforms(
         .and_then(|i| crate::github::detail_assets::clean_catalog_platforms(&i.platforms))
     {
         Scene::Platforms.record(Sample::Local);
-        return Some(lite_result(clean_id, clean_plats, true, None));
+        return Some(lite_result(clean_id, clean_plats, true, None, false));
     }
     if Resource::Platforms.mode(force_refresh).use_local() {
         if let Some(lite) = platforms_lite_from_cache(state, clean_id) {
@@ -1716,9 +1716,10 @@ pub async fn resolve_platforms_lite_batch(
                 db.mark_repo_card_private(id)?;
                 db.mark_release_private(id)?;
             }
-            settled
-                .settled
-                .insert(id.to_string(), Ok(lite_result(id, platforms, false, None)));
+            settled.settled.insert(
+                id.to_string(),
+                Ok(lite_result(id, platforms, false, None, !public)),
+            );
         }
         Ok(())
     })?;
@@ -1730,9 +1731,11 @@ fn lite_result(
     platforms: Vec<String>,
     from_cache: bool,
     is_stale: Option<bool>,
+    is_private: bool,
 ) -> PlatformsLiteResult {
     PlatformsLiteResult {
         id: clean_id.to_string(),
+        is_private,
         platforms,
         from_cache,
         is_stale,
@@ -1769,7 +1772,13 @@ fn platforms_lite_from_cache(
                 cat_plats.as_deref(),
             )
         };
-        return Some(lite_result(clean_id, platforms, true, cached.is_stale));
+        return Some(lite_result(
+            clean_id,
+            platforms,
+            true,
+            cached.is_stale,
+            cached.is_private,
+        ));
     }
     let card = db.get_repo_card_platform_state(clean_id).ok().flatten()?;
     let age = crate::now_secs().saturating_sub(card.fresh_at);
@@ -1777,7 +1786,13 @@ fn platforms_lite_from_cache(
     if !settled || !(0..crate::db::REPO_CARD_FRESH_TTL_SECS).contains(&age) {
         return None;
     }
-    Some(lite_result(clean_id, card.platforms, true, None))
+    Some(lite_result(
+        clean_id,
+        card.platforms,
+        true,
+        None,
+        card.is_private,
+    ))
 }
 
 /// 非 stale 平台决议写回：目录库补平台（非空时）+ 未收录应用单仓富卡（平台为空即确认 Other）。
@@ -1865,7 +1880,7 @@ async fn platforms_lite_from_forge(
             Err(err) => log::warn!(target: "detail", "platform cache backfill failed: {err}"),
         }
     }
-    Ok(lite_result(clean_id, platforms, false, None))
+    Ok(lite_result(clean_id, platforms, false, None, false))
 }
 
 /// 从浅层发布结果解析平台列表；`StaleRow` 兜底先重分类资产并保持收录库优先。
@@ -1909,7 +1924,7 @@ async fn platforms_lite_from_github(
     if visibility.is_some() {
         Scene::Platforms.record(Sample::Probe);
     }
-    let private = matches!(
+    let private_probe = matches!(
         visibility,
         Some(crate::github::repo_batch::ProbeVisibility::PrivateOrUnknown)
     );
@@ -1930,6 +1945,7 @@ async fn platforms_lite_from_github(
                         fallback.core.platforms,
                         true,
                         Some(true),
+                        private_probe || fallback.is_private,
                     ));
                 }
             }
@@ -1937,6 +1953,12 @@ async fn platforms_lite_from_github(
             return Err(e.into());
         }
     };
+    let private = private_probe
+        || probe.platform_before.as_ref().is_some_and(|p| p.is_private)
+        || probe
+            .stale_row
+            .as_ref()
+            .is_some_and(|detail| detail.is_private);
     let fail = |reason: &str| warn_platforms_lite_failed(reason, probe.diag.status, start);
     match decide_shallow_release(
         &probe.outcome,
@@ -1955,7 +1977,7 @@ async fn platforms_lite_from_github(
             if !rel.remote_confirmed() {
                 probe.auth.check_current(state)?;
                 warn_platforms_lite_stale("stale", "cache:stale", Some(&probe), start);
-                return Ok(lite_result(clean_id, platforms, true, Some(true)));
+                return Ok(lite_result(clean_id, platforms, true, Some(true), private));
             }
             let from_cache = rel.source != ShallowSource::Fresh;
             if let Ok(db) = state.db() {
@@ -1996,7 +2018,9 @@ async fn platforms_lite_from_github(
                     state.signals().notify_catalog_synced();
                 }
             }
-            Ok(lite_result(clean_id, platforms, from_cache, rel.stale))
+            Ok(lite_result(
+                clean_id, platforms, from_cache, rel.stale, private,
+            ))
         }
         Err(ShallowError::Parse(e)) => {
             fail("parse_error");
@@ -2046,12 +2070,18 @@ async fn platforms_lite_from_github(
                         Ok(exists)
                     })?;
                     if exists {
-                        return Ok(lite_result(clean_id, Vec::new(), false, None));
+                        return Ok(lite_result(clean_id, Vec::new(), false, None, private));
                     }
                 }
             }
             warn_platforms_lite_stale("offline", "empty:stale", Some(&probe), start);
-            Ok(lite_result(clean_id, Vec::new(), false, Some(true)))
+            Ok(lite_result(
+                clean_id,
+                Vec::new(),
+                false,
+                Some(true),
+                private,
+            ))
         }
     }
 }

@@ -718,6 +718,63 @@ mod tests {
     }
 
     #[gpui::test]
+    fn disk_withdrawal_updates_both_warm_lists_without_extending_page_age(cx: &mut TestAppContext) {
+        let store = init_online_page_one(cx);
+        store.update(cx, |s, _| {
+            let id = "acme/tool";
+            let mut old = make_alt_app(id, "Tool", vec![], vec!["linux"]);
+            old.core.is_cataloged = Some(false);
+            old.core.latest_version = "v1".into();
+            s.search.list_cache.write(
+                &crate::stores::SearchPageWrite {
+                    query: "tools",
+                    page: 1,
+                    per_page: 20,
+                    rows: std::slice::from_ref(&old),
+                    has_more: false,
+                    has_private: false,
+                    now_ms: 1000,
+                },
+                &mut s.enrich_cache,
+            );
+            s.starred_session
+                .write_page("user:alice", 1, std::slice::from_ref(&old), false, 1000);
+            let mut withdrawn = old.clone();
+            withdrawn.core.platforms.clear();
+            withdrawn.core.latest_version = "latest".into();
+            let disk = |summary, updated_at, confirmed_other| yezi_core::models::HydratedRepoCard {
+                summary,
+                updated_at,
+                confirmed_other,
+                is_private: false,
+            };
+            s.restore_repo_card(disk(withdrawn, 2, true), 3000);
+            s.restore_repo_card(disk(old, 1, false), 3000);
+            let search = s.search.list_cache.read("tools", 1, 20, 3000).unwrap();
+            let (stars, _, _) = s.starred_session.read_page("user:alice", 1, 3000).unwrap();
+            for row in [&search.rows[0], &stars[0]] {
+                assert_eq!(row.core.latest_version, "latest");
+                assert!(row.core.platforms.is_empty());
+            }
+            assert!(s.enrich_cache.confirmed_other_fresh(id, 3000));
+            let later = 1000 + crate::stores::SEARCH_LIST_FRESH_MS;
+            assert!(
+                !s.search
+                    .list_cache
+                    .read("tools", 1, 20, later)
+                    .unwrap()
+                    .is_fresh
+            );
+            assert!(
+                !s.starred_session
+                    .read_page("user:alice", 1, later)
+                    .unwrap()
+                    .2
+            );
+        });
+    }
+
+    #[gpui::test]
     fn mixed_search_page_propagates_only_private_ids_to_the_shared_pool(cx: &mut TestAppContext) {
         let store = init_online_page_one(cx);
         store.update(cx, |s, cx| {
@@ -755,6 +812,38 @@ mod tests {
             assert!(s.search.list_cache.read("mixed", 1, 20, 501).is_none());
             assert!(s.enrich_cache.peek_card("org/secret").is_none());
             assert!(s.enrich_cache.peek_card("org/public").is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn logout_allows_backfill_of_private_other_but_keeps_public_confirmation(
+        cx: &mut TestAppContext,
+    ) {
+        let store = init_online_page_one(cx);
+        store.update(cx, |s, cx| {
+            let secret = "org/secret";
+            let public = "org/public";
+            let mut rows = [secret, public].map(|id| make_alt_app(id, "App", vec![], vec![]));
+            for row in &mut rows {
+                row.core.is_cataloged = Some(false);
+            }
+            s.apply_list_signals(
+                &rows,
+                &[secret.into()],
+                &[secret.into(), public.into()],
+                false,
+                cx,
+            );
+            assert!(s.platform_filter.resolved_other_ids.contains(secret));
+            s.handle_core_event(&yezi_core::events::CoreEvent::OAuthExpired, cx);
+            let targets = crate::stores::platform_filter::select_list_lite_targets(
+                &rows,
+                &s.platform_filter.resolved_other_ids,
+                &s.platform_filter.inflight_backfill,
+                20,
+            );
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].lite_id, secret);
         });
     }
 

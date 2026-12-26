@@ -360,6 +360,19 @@ describe('hydrateCardsByIds', () => {
     expect(peekFreshRepoCard('acme/icon')).toBeDefined();
   });
 
+  it('较新的磁盘撤版结论覆盖读取期间写入的旧发布', async () => {
+    const id = 'org/withdrawn';
+    const now = Math.floor(Date.now() / 1000);
+    api.getRepoCardsBatch = vi.fn(async () => {
+      recordSharedRepoCards([row(id, { latest_version: 'v1', platforms: ['linux'] })], (now - 1) * 1000);
+      return [card(id, { updated_at: now, confirmed_other: true }, { latest_version: 'latest' })];
+    });
+    const result = await hydrateCardsByIds([id]);
+    expect(result.confirmedOtherIds).toEqual([id]);
+    expect(peekFreshRepoCard(id)).toMatchObject({ latest_version: 'latest', platforms: [] });
+    expect(isSharedRepoConfirmedOther(id)).toBe(true);
+  });
+
   it('磁盘批量读取期间发布变更时，展示新版本并保留旧回包的私有标记', async () => {
     const id = 'org/late';
     api.getRepoCardsBatch = vi.fn(async () => {
@@ -462,6 +475,32 @@ describe('upsertRepoCardFromDetail', () => {
     const heal = upsertRepoCardFromDetail(detail(id, { platforms: [] }));
     expect(heal?.summary.platforms).toEqual([]);
     expect(peekFreshRepoCard(id)?.platforms).toEqual([]);
+  });
+
+  it('在线列表常驻超过富卡 TTL 后，列表引用不能为旧平台续期', () => {
+    const id = 'org/retained';
+    const old = row(id, { platforms: ['linux'], latest_version: 'v1' });
+    recordSharedRepoCards([old], Date.now() - REPO_ENRICH_CACHE_TTL_MS);
+    const heal = upsertRepoCardFromDetail(detail(id, { platforms: [], latest_version: 'latest' }), {
+      prevLookup: () => old,
+    });
+    expect(heal?.confirmedOther).toBe(true);
+    expect(peekFreshRepoCard(id)).toMatchObject({ platforms: [], latest_version: 'latest' });
+  });
+
+  it('详情回填跳过列表中的 stale 行，并继续查找新鲜别名', () => {
+    const id = 'org/stale';
+    const stale = row(id, { platforms: ['linux'], is_stale: true });
+    const heal = upsertRepoCardFromDetail(detail(id, { platforms: [] }), { prevLookup: () => stale });
+    expect(heal?.confirmedOther).toBe(true);
+    expect(peekFreshRepoCard(id)?.platforms).toEqual([]);
+
+    const fresh = row('org/alias', { platforms: ['windows'], is_cataloged: true });
+    const aliased = upsertRepoCardFromDetail(detail('org/second', { platforms: [] }), {
+      aliases: [fresh.id],
+      prevLookup: key => key === fresh.id ? fresh : stale,
+    });
+    expect(aliased?.platforms).toEqual(['windows']);
   });
 
   it('is_stale 详情不写池、不扇出', () => {

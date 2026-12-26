@@ -180,6 +180,9 @@ export function useStarredFeed({
   const clearResults = useCallback(() => {
     queryGenRef.current++;
     advanceStarredIconGateOnNewQuery();
+    if (targetRef.current && targetRef.current.username === undefined && !editedInput.current) {
+      setInput('');
+    }
     targetRef.current = null;
     emptyPagesRef.current = [];
     pageIdsRef.current = [];
@@ -286,10 +289,11 @@ export function useStarredFeed({
     const current = targetRef.current;
     if (current && !belongsToLogin(current, login)) {
       clearResults();
-      setInput(login ?? '');
+      if (!editedInput.current) setInput(login ?? '');
       return;
     }
     if (!current) {
+      if (editedInput.current) return;
       const restored = restoreLastQuery(login);
       if (restored) {
         setInput(restored.memory.target.input);
@@ -391,6 +395,8 @@ export function useStarredFeed({
       setError(t('favorites.username_required'));
       return;
     }
+    // 输入自己的用户名等同于“查本人”，换号时继续跟随登录名。
+    editedInput.current = target.username !== undefined;
     persistStarredOpts(
       target.username !== undefined ? { mode: 'user', username: target.username } : { mode: 'self' },
     );

@@ -12,6 +12,7 @@ import {
   isSharedRepoConfirmedOther,
   patchFreshRepoCard,
   peekFreshRepoCard,
+  recordSharedPrivateRepos,
   subscribeRepoCardHeals,
 } from '../repoEnrichCache';
 import {
@@ -420,8 +421,8 @@ export function createTrendBoardSession(
         attemptedEnrichKeys.clear();
         const next = { ...enrichedApps };
         const confirmed = new Set(confirmedOtherIds);
-        for (const k of Object.keys(next)) {
-          if (!privateKeys.has(k) && !isSharedPrivateRepo(k)) continue;
+        for (const k of new Set([...Object.keys(next), ...confirmed])) {
+          if (!isPrivateKey(k)) continue;
           delete next[k];
           confirmed.delete(k);
         }
@@ -585,6 +586,8 @@ export function createTrendBoardSession(
             () => epochAtStart !== sessionEpoch || liteSeqGuard.isStale(seq),
           );
           if (epochAtStart !== sessionEpoch || liteSeqGuard.isStale(seq)) return;
+          recordSharedPrivateRepos([...outcome.privateIds]);
+          for (const key of outcome.privateIds) privateKeys.add(normalizeId(key));
           const preLiteSnapshot = enrichedApps;
           const { patched, confirmedEmpty, failed } = outcome;
           failedPlatforms = updateTemporaryOther(failedPlatforms, outcome);

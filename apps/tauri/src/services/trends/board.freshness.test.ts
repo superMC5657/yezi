@@ -151,6 +151,32 @@ describe('趋势榜镜像新鲜度与切榜世代', () => {
     }
   });
 
+  it('平台补查发现转私后，先清共享池再清榜单也不会留下 Other', async () => {
+    const id = 'acme/hidden';
+    const session = createTrendBoardSession({
+      initialEnrichedApps: { [id]: makeEnrichedApp({ id, platforms: [] }) },
+    });
+    const trendResult = board(id);
+    const fetchBatch = vi.fn().mockResolvedValue([{
+      id, input_ids: [id], outcome: 'confirmed_other', result: { id, platforms: [], is_private: true },
+    }]);
+    window.addEventListener('yezi:oauth-changed', forgetPrivateStarredQueries);
+    session.start();
+    try {
+      session.resetLoadingBoard('weekly', trendResult);
+      session.syncLiteVerify({ activeBoard: 'weekly', trendResult, rawItems: rows(trendResult),
+        globalConfirmed: new Set(), fetchBatch });
+      await vi.waitFor(() => expect(session.getSnapshot().confirmedOtherIds.has(id)).toBe(true));
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+      expect(session.getSnapshot().confirmedOtherIds.has(id)).toBe(false);
+      expect(session.getSnapshot().enrichedApps[id]).toBeUndefined();
+      expect(isSharedRepoConfirmedOther(id)).toBe(false);
+    } finally {
+      window.removeEventListener('yezi:oauth-changed', forgetPrivateStarredQueries);
+      session.dispose();
+    }
+  });
+
   it('在途补查不阻塞另一榜单的同一仓库，旧回复不得覆盖新结果', async () => {
     const id = 'acme/both';
     const session = createTrendBoardSession({

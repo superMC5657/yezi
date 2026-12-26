@@ -75,7 +75,7 @@ impl L2Page {
             .map(|row| match row {
                 L2Row::Catalog(row) => row,
                 L2Row::Cached(card) => {
-                    let (row, other) = store.enrich_cache.restore_card(card, now);
+                    let (row, other) = store.restore_repo_card(card, now);
                     if other {
                         confirmed.push(row.core.id.clone());
                     }

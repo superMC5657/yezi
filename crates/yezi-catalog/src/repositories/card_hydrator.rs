@@ -464,7 +464,10 @@ fn hydrate_repo_cards_deferred(
             let hydrated = match cards.get(&id) {
                 Some(card) => Some(HydratedRepoCard {
                     summary: card.summary.clone(),
-                    confirmed_other: card.confirmed_other,
+                    // 只有当前有效的明确空发布才能覆盖列表缓存中的旧版本与平台。
+                    confirmed_other: card.confirmed_other
+                        && card.summary.core.platforms.is_empty()
+                        && crate::models::repo_card_is_fresh(card.updated_at, now),
                     is_private: card.is_private,
                     updated_at: card.updated_at,
                 }),
@@ -1633,18 +1636,17 @@ pub async fn confirmed_icon(state: &dyn CatalogHost, coord: &RepoCoord) -> Optio
 
 /// 未收录行直接写入 `repo_card_cache`（不回填，已收录返回 `false`）。
 pub fn upsert_repo_card(
-    state: &dyn CatalogHost,
+    catalog: &crate::github::CatalogService,
+    db: &crate::db::Database,
     item: &AppSummary,
     confirmed_other: bool,
     is_private: Option<bool>,
 ) -> bool {
-    let Some(up) = stage_repo_card(state.catalog(), item, confirmed_other, is_private) else {
+    let Some(up) = stage_repo_card(catalog, item, confirmed_other, is_private) else {
         return false;
     };
-    if let Ok(db) = state.db() {
-        flush_repo_cards(&db, std::slice::from_ref(&up));
-    }
-    true
+    db.upsert_uncataloged_repo_cards_batch(std::slice::from_ref(&up))
+        .is_ok()
 }
 
 /// Star 列表单页组卡结果。

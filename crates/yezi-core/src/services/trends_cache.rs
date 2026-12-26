@@ -73,13 +73,14 @@ fn delayed_index_cannot_reappear_after_logout_or_same_user_relogin() {
         .unwrap()
     };
     state.signals.replace_oauth_session(Some("same"));
-    let old = state.signals.auth_generation();
+    let old = yezi_catalog::RequestCredential::github(&state).unwrap();
     for token in [None, Some("same"), Some("other")] {
         state.signals.replace_oauth_session(token);
-        save(old);
+        save(old.auth_generation());
         assert!(get_search_list_cache(&state, key.into()).unwrap().is_none());
     }
-    save(state.signals.auth_generation());
+    let current = yezi_catalog::RequestCredential::github(&state).unwrap();
+    save(current.auth_generation());
     assert!(
         get_search_list_cache(&state, key.into())
             .unwrap()

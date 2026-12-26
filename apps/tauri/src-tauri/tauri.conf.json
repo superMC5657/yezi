@@ -55,6 +55,7 @@
     "windows": {
       "nsis": {
         "template": "./nsis/installer.nsi",
+        "installerHooks": "../../../packaging/windows/protocol-recovery.nsh",
         "installMode": "currentUser",
         "languages": ["English", "SimpChinese"]
       }

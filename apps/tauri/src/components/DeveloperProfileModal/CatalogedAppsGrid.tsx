@@ -56,6 +56,7 @@ export const CatalogedAppsGrid: React.FC<CatalogedAppsGridProps> = ({
           const visiblePlatforms = platforms.slice(0, 4);
           const desc = cardDescription(
             {
+              is_cataloged: true,
               description: repo.description ?? '',
               description_en: repo.description_en ?? undefined,
             },

@@ -235,6 +235,65 @@ describe('StarredFeed', () => {
     expect(screen.getByText('查看 GitHub Star')).toBeTruthy();
   });
 
+  it.each([true, false])('tracks the new login after a typed self query is cleared (private row %s)', async privateRow => {
+    const spy = vi.spyOn(tauriApi, 'listGithubStarred').mockResolvedValue({
+      rows: pageOf('mine', 1), has_more: false, private_ids: privateRow ? ['mine/app-0'] : [],
+    });
+    const view = render(<StarredFeed {...baseProps} oauthUser={user('alice')} />);
+    await queryAs('Alice');
+    await screen.findByText('mine-0');
+    act(() => {
+      forgetPrivateStarredQueries();
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+    });
+    view.rerender(<StarredFeed {...baseProps} oauthUser={user('bob')} />);
+    await waitFor(() => expect((screen.getByPlaceholderText('GitHub 用户名') as HTMLInputElement).value).toBe('bob'));
+    fireEvent.click(syncButton());
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+    expect(spy.mock.calls[1][0]).toBeUndefined();
+  });
+
+  it('keeps a new public username typed after the self query when credentials change', async () => {
+    vi.spyOn(tauriApi, 'listGithubStarred').mockResolvedValue({ rows: pageOf('mine', 1), has_more: false });
+    const view = render(<StarredFeed {...baseProps} oauthUser={user('alice')} />);
+    await queryAs('Alice');
+    await screen.findByText('mine-0');
+    const input = screen.getByPlaceholderText('GitHub 用户名') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'octocat' } });
+    act(() => { window.dispatchEvent(new CustomEvent('yezi:oauth-changed')); });
+    view.rerender(<StarredFeed {...baseProps} oauthUser={user('bob')} />);
+    expect(input.value).toBe('octocat');
+  });
+
+  it('keeps a draft when switching login during a pending self query with an older public result', async () => {
+    let finish!: () => void;
+    const spy = vi.spyOn(tauriApi, 'listGithubStarred')
+      .mockResolvedValueOnce({ rows: pageOf('older', 1), has_more: false })
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ rows: pageOf('late', 1), has_more: false });
+      }))
+      .mockResolvedValueOnce({ rows: pageOf('draft', 1), has_more: false });
+    const view = render(<StarredFeed {...baseProps} oauthUser={user('alice')} />);
+    await queryAs('old-public');
+    await screen.findByText('older-0');
+    await queryAs('Alice');
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+    const input = screen.getByPlaceholderText('GitHub 用户名') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'new-public' } });
+    act(() => {
+      forgetPrivateStarredQueries();
+      window.dispatchEvent(new CustomEvent('yezi:oauth-changed'));
+    });
+    view.rerender(<StarredFeed {...baseProps} oauthUser={user('bob')} />);
+    await act(async () => { finish(); });
+    expect(input.value).toBe('new-public');
+    expect(screen.queryByText('older-0')).toBeNull();
+    expect(screen.queryByText('late-0')).toBeNull();
+    fireEvent.click(syncButton());
+    await screen.findByText('draft-0');
+    expect(spy.mock.calls[2][0]).toBe('new-public');
+  });
+
   it('own stars restore once the login arrives and keep querying the signed-in account', async () => {
     const spy = vi
       .spyOn(tauriApi, 'listGithubStarred')

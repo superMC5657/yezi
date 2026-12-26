@@ -1291,14 +1291,40 @@ mod repo_card_hydration_tests {
     }
 
     #[test]
+    fn hydrate_repo_cards_only_confirms_current_withdrawals() {
+        let state = test_state();
+        let db = state.db().unwrap();
+        let id = "acme/withdrawn";
+        db.upsert_repo_cards_batch(&[card(id, &["linux"], false)])
+            .unwrap();
+        db.reconcile_repo_release_in_tx(id, None, &[], true)
+            .unwrap();
+        let updated = db.get_repo_card(id).unwrap().unwrap().updated_at;
+        let read = |now| {
+            hydrate_repo_cards(&db, &state.catalog, &[id.into()], now)
+                .remove(0)
+                .unwrap()
+        };
+        let current = read(updated);
+        assert!(current.confirmed_other);
+        assert!(current.summary.core.platforms.is_empty());
+        assert_eq!(current.summary.core.latest_version, "latest");
+        assert!(!read(updated - 1).confirmed_other);
+        assert!(!read(updated + crate::models::REPO_CARD_FRESH_TTL_SECS).confirmed_other);
+    }
+
+    #[test]
     fn hydrate_repo_cards_keeps_order_prefers_catalog_and_touches_rows() {
         let state = test_state();
         state.catalog.update_items(vec![curated("acme/curated")]);
         let db = state.db().unwrap();
         db.upsert_repo_cards_batch(&[card("acme/a", &["linux"], false), card("acme/b", &[], true)])
             .unwrap();
-        db.exec_write("UPDATE repo_card_cache SET last_accessed_at = 5", [])
-            .unwrap();
+        db.exec_write(
+            "UPDATE repo_card_cache SET last_accessed_at = 5, updated_at = 900",
+            [],
+        )
+        .unwrap();
         let mut cycle = crate::db::AppIconCycle::new("acme/b", "acme", "b");
         cycle.level = 2;
         cycle.l2_url = "https://cdn.simpleicons.org/b".to_string();

@@ -28,9 +28,13 @@ pub struct OnlineSearchResult {
 }
 
 impl OnlineSearchResult {
-    fn rows_only(rows: Vec<AppSummary>, sid: String, auth_generation: u64) -> Self {
+    fn rows_only(
+        rows: Vec<AppSummary>,
+        sid: String,
+        auth: &yezi_catalog::RequestCredential,
+    ) -> Self {
         Self {
-            auth_generation,
+            auth_generation: auth.auth_generation(),
             has_more: false,
             rows,
             sid,
@@ -293,6 +297,29 @@ pub async fn search_apps_online(
         .await
 }
 
+fn finish_forge_lookup(
+    state: &AppState,
+    auth: &yezi_catalog::RequestCredential,
+    mut row: AppSummary,
+    confirmed_other: bool,
+    sid: String,
+) -> crate::AppResult<OnlineSearchResult> {
+    // 验证凭据与更新富卡共用数据库锁，避免迟到回包在换号后写入。
+    let written = {
+        let db = state.db()?;
+        auth.check(state, &db)?;
+        card_hydrator::upsert_repo_card(&state.catalog, &db, &row, confirmed_other, None)
+    };
+    state.catalog.stamp_summary(&mut row);
+    let mut result = OnlineSearchResult::rows_only(vec![row], sid, auth);
+    if confirmed_other && written {
+        result
+            .confirmed_other_ids
+            .push(result.rows[0].core.id.to_lowercase());
+    }
+    Ok(result)
+}
+
 async fn search_apps_online_inner(
     state: &AppState,
     query: String,
@@ -307,28 +334,30 @@ async fn search_apps_online_inner(
     let actual_search_id = search_id.unwrap_or_else(|| current_gen.to_string());
     let eff_page = crate::config::LimitsConfig::normalize_online_search_page(page);
     let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
-    let auth_generation = state.signals.auth_generation();
-    let auth = yezi_catalog::RequestCredential::github(state)?;
-    let rows_only =
-        |rows| OnlineSearchResult::rows_only(rows, actual_search_id.clone(), auth_generation);
-    // 优先检查是否为多源或单仓仓库直查坐标
-    if let Some(coord) = crate::forge::RepositoryUrlParser::parse(&query) {
+    let coordinate = crate::forge::RepositoryUrlParser::parse(&query);
+    let mut auth = match &coordinate {
+        Some(coord) if coord.forge != crate::forge::ForgeType::GitHub => {
+            yezi_catalog::RequestCredential::for_repository(state, coord)?
+        }
+        _ => yezi_catalog::RequestCredential::github(state)?,
+    };
+    let rows_only = |rows, auth: &yezi_catalog::RequestCredential| {
+        OnlineSearchResult::rows_only(rows, actual_search_id.clone(), auth)
+    };
+    if let Some(coord) = coordinate {
         if coord.forge != crate::forge::ForgeType::GitHub {
             // 单仓直查在 page > 1 时返回空页。
             if eff_page > 1 {
-                return Ok(rows_only(Vec::new()));
+                return Ok(rows_only(Vec::new(), &auth));
             }
-            let host_token = state.db().ok().and_then(|db| {
-                crate::oauth::resolve_host_token(&db, coord.forge, &coord.host, &state.github_token)
-            });
-            if let Ok(repo_info) =
-                crate::forge::ForgeRegistry::fetch_repo(&coord, host_token.as_deref()).await
-            {
-                let release_res = crate::forge::ForgeRegistry::fetch_latest_release(
-                    &coord,
-                    host_token.as_deref(),
-                )
-                .await;
+            let repo = crate::forge::ForgeRegistry::fetch_repo(&coord, auth.token());
+            let hit = auth.scope(&state.signals, repo).await;
+            auth.check_current(state)?;
+            if let Ok(repo_info) = hit {
+                let release =
+                    crate::forge::ForgeRegistry::fetch_latest_release(&coord, auth.token());
+                let release_res = auth.scope(&state.signals, release).await;
+                auth.check_current(state)?;
                 let release_ok = release_res.is_ok();
                 let (latest_ver, platforms) = match release_res {
                     Ok(r) => {
@@ -350,7 +379,7 @@ async fn search_apps_online_inner(
                 ev.info();
                 let app_id = coord.to_app_id();
                 if hidden_ids.contains(&app_id) {
-                    return Ok(rows_only(Vec::new()));
+                    return Ok(rows_only(Vec::new(), &auth));
                 }
                 let icon_coord = RepoCoord {
                     id: app_id.clone(),
@@ -360,7 +389,7 @@ async fn search_apps_online_inner(
                 let icon = card_hydrator::confirmed_icon(state, &icon_coord)
                     .await
                     .unwrap_or_default();
-                let mut row = AppSummary {
+                let row = AppSummary {
                     core: AppCore {
                         id: app_id,
                         name: repo_info.name,
@@ -392,15 +421,10 @@ async fn search_apps_online_inner(
                     },
                 };
                 let confirmed_other = release_ok && row.core.platforms.is_empty();
-                let written = card_hydrator::upsert_repo_card(state, &row, confirmed_other, None);
-                state.catalog.stamp_summary(&mut row);
-                let id = row.core.id.to_lowercase();
-                let mut result = rows_only(vec![row]);
-                if confirmed_other && written {
-                    result.confirmed_other_ids.push(id);
-                }
-                return Ok(result);
+                return finish_forge_lookup(state, &auth, row, confirmed_other, actual_search_id);
             }
+            // 多源直查未命中时按 GitHub 关键词搜索，不向 GitHub 发送其他主机的凭据。
+            auth = yezi_catalog::RequestCredential::github(state)?;
         } else if query.contains('/')
             || query.starts_with("https://")
             || query.starts_with("gh:")
@@ -408,14 +432,14 @@ async fn search_apps_online_inner(
         {
             // 单仓直查在 page > 1 时返回空页。
             if eff_page > 1 {
-                return Ok(rows_only(Vec::new()));
+                return Ok(rows_only(Vec::new(), &auth));
             }
             let direct = direct_github_lookup(state, &coord, is_force, &auth, None);
             let hit = auth.scope(&state.signals, Scene::Repo.track(direct)).await;
             auth.check_current(state)?;
             if let Some(hit) = hit {
                 if hidden_ids.contains(&hit.item.core.id) {
-                    return Ok(rows_only(Vec::new()));
+                    return Ok(rows_only(Vec::new(), &auth));
                 }
                 let mut ev =
                     crate::z_log::WideEvent::new("search", "online ok").with_started(search_start);
@@ -443,7 +467,7 @@ async fn search_apps_online_inner(
                     .await;
                 }
                 let id = hit.item.core.id.to_lowercase();
-                let mut result = rows_only(vec![hit.item]);
+                let mut result = rows_only(vec![hit.item], &auth);
                 result.is_stale = hit.is_stale;
                 if hit.confirmed_other {
                     result.confirmed_other_ids.push(id.clone());
@@ -609,7 +633,7 @@ async fn search_apps_online_inner(
         .map(|r| r.core.id.to_lowercase())
         .collect();
     Ok(OnlineSearchResult {
-        auth_generation,
+        auth_generation: auth.auth_generation(),
         has_more: fetched.has_more,
         confirmed_other_ids: row_ids
             .iter()
@@ -1348,6 +1372,59 @@ mod tests {
         (temp, state)
     }
 
+    #[test]
+    fn forge_search_binds_the_host_token_to_its_generation_and_rejects_late_writes() {
+        let (_temp, state) = mock_state(Some("github-fixture"));
+        let coord =
+            crate::forge::RepositoryUrlParser::parse("https://gitlab.com/acme/tool").unwrap();
+        state.db().unwrap().exec_write(
+            "INSERT INTO host_tokens (host, token, updated_at) VALUES ('gitlab.com', 'host-fixture', 1)", [],
+        ).unwrap();
+        let capture = || yezi_catalog::RequestCredential::for_repository(&state, &coord).unwrap();
+        let old = capture();
+        assert_eq!(old.token(), Some("host-fixture"));
+        let mut row = synthetic_summary("tool");
+        row.core.id = coord.to_app_id();
+        row.core.forge = Some("gitlab".into());
+        row.core.forge_host = Some(coord.host.clone());
+        let finish = |auth| finish_forge_lookup(&state, auth, row.clone(), true, "sid".into());
+        state.signals.replace_oauth_session(Some("replacement"));
+        assert!(finish(&old).is_err());
+        assert!(state
+            .db()
+            .unwrap()
+            .get_repo_card(&row.core.id)
+            .unwrap()
+            .is_none());
+
+        let current = capture();
+        let result = finish(&current).unwrap();
+        assert_ne!(result.auth_generation, old.auth_generation());
+        assert_eq!(result.auth_generation, current.auth_generation());
+        assert_eq!(result.confirmed_other_ids, [row.core.id.clone()]);
+        state
+            .db()
+            .unwrap()
+            .exec_write(
+                "UPDATE host_tokens SET token = 'new-host' WHERE host = 'gitlab.com'",
+                [],
+            )
+            .unwrap();
+        assert!(finish(&current).is_err());
+    }
+
+    #[tokio::test]
+    async fn direct_empty_page_carries_the_active_credential_generation() {
+        let (_temp, state) = mock_state(Some("same"));
+        for token in [Some("same"), None, Some("same")] {
+            state.signals.replace_oauth_session(token);
+            let result = search_apps_online(&state, "acme/tool".into(), None, Some(2), None, false)
+                .await
+                .unwrap();
+            assert_eq!(result.auth_generation, state.signals.auth_generation());
+        }
+    }
+
     #[tokio::test]
     async fn direct_private_search_rejects_delayed_responses_after_session_change() {
         use crate::test_support::{serve, Reply};
@@ -1605,7 +1682,8 @@ mod tests {
                 old.core.platforms.clear();
             }
             assert!(card_hydrator::upsert_repo_card(
-                &state,
+                &state.catalog,
+                &state.db().unwrap(),
                 &old,
                 other,
                 Some(false)
@@ -1632,7 +1710,8 @@ mod tests {
         let mut old = synthetic_summary("withdrawn");
         old.core.latest_version = "v1".into();
         assert!(card_hydrator::upsert_repo_card(
-            &state,
+            &state.catalog,
+            &state.db().unwrap(),
             &old,
             false,
             Some(false)
@@ -1650,7 +1729,8 @@ mod tests {
     async fn review_probe_stale_card_without_detail_or_etag_survives_transient_failure() {
         let (_t, state) = mock_state(Some("synthetic"));
         assert!(card_hydrator::upsert_repo_card(
-            &state,
+            &state.catalog,
+            &state.db().unwrap(),
             &synthetic_summary("stale"),
             false,
             Some(false)

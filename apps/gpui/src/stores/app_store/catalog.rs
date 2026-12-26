@@ -210,6 +210,9 @@ impl AppStore {
             }
         }
         let private_ids = self.enrich_cache.clear_private_repos();
+        for id in &private_ids {
+            self.set_platform_other(id, false);
+        }
         self.search.list_cache.clear_private_entries(&private_ids);
         self.starred_session.forget_private_queries(&private_ids);
     }
@@ -265,6 +268,10 @@ impl AppStore {
                 .is_some_and(|row| row.core.source.as_deref() == Some("local"))
         {
             return;
+        }
+        if detail.is_private {
+            self.enrich_cache
+                .record_private_repos(std::slice::from_ref(&key));
         }
         self.catalog.patch_detail_summary(detail);
         if let Some(hydrated) = self.library.installed_hydrated_by_id.get_mut(&key) {

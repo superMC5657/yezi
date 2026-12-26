@@ -1,5 +1,5 @@
 /** Star 同步会话内存：记录查询进度、本会话网络同步状态，并在登出/换号时清理私有条目。 */
-import { clearPrivateSharedRepoCards } from '../repoEnrichCache';
+import { clearPrivateSharedRepoCards, snapshotSharedPrivateRepoIds } from '../repoEnrichCache';
 import {
   clearPrivateSearchListCacheEntries,
   clearSearchListCacheNamespace,
@@ -78,17 +78,19 @@ export function isNetworkSynced(key: string): boolean {
   return networkSyncedKeys.has(key);
 }
 
-const privateClearListeners = new Set<() => void>();
+type PrivateClearListener = (ids: ReadonlySet<string>) => void;
+const privateClearListeners = new Set<PrivateClearListener>();
 
 /** 在私有标记被清空之前，让可见的公开查询也能清除后来转私的仓库。 */
-export function subscribePrivateStarredClear(listener: () => void): () => void {
+export function subscribePrivateStarredClear(listener: PrivateClearListener): () => void {
   privateClearListeners.add(listener);
   return () => { privateClearListeners.delete(listener); };
 }
 
 /** 清除所有 `@me:` 私有查询记忆及关联的私有缓存条目。 */
 export function forgetPrivateStarredQueries(): void {
-  for (const listener of privateClearListeners) listener();
+  const privateIds = snapshotSharedPrivateRepoIds();
+  for (const listener of privateClearListeners) listener(privateIds);
   clearSearchListCacheNamespace(STARRED_CACHE_NAMESPACE, PRIVATE_QUERY_PREFIX);
   clearPrivateSearchListCacheEntries();
   clearPrivateSharedRepoCards();

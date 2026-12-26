@@ -14,7 +14,7 @@ import {
   snapshotTrendEnrichCache,
 } from '../../services/trends';
 import { __resetIconStoreForTests, patchAppIconList } from '../../services/iconStore';
-import { subscribeRepoCardHeals, type RepoCardHeal } from '../../services/repoEnrichCache';
+import { recordSharedRepoCards, REPO_ENRICH_CACHE_TTL_MS, subscribeRepoCardHeals, type RepoCardHeal } from '../../services/repoEnrichCache';
 import * as readmeCache from '../../services/readmeVariantsCache';
 
 const mocks = vi.hoisted(() => ({
@@ -394,6 +394,26 @@ describe('useDetailCacheSync：平台确认/治愈与 stale 语义', () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it('新详情确认空平台后，清除 stale 列表行的旧平台', () => {
+    const apps = [makeApp({ id: 'acme/atlas', platforms: ['linux'], is_stale: true })];
+    const { result, params } = renderSync({ appsRef: { current: apps } });
+    act(() => {
+      result.current.patchDetailMemoryAndLists('acme/atlas', makeDetail({ platforms: [] }));
+    });
+    expect(applyListSetter(params.setApps, apps)[0].platforms).toEqual([]);
+    expect(resolveSetter<Set<string>>(params.setPlatformResolvedOtherIds, new Set())).toContain('acme/atlas');
+  });
+
+  it('未标 stale 的常驻在线行不能在富卡过期后恢复旧平台', () => {
+    const id = 'acme/atlas';
+    const rows = [makeApp({ id, platforms: ['linux'], is_cataloged: false })];
+    recordSharedRepoCards(rows, Date.now() - REPO_ENRICH_CACHE_TTL_MS);
+    const { result, params } = renderSync({ onlineAppsRef: { current: rows } });
+    act(() => result.current.patchDetailMemoryAndLists(id, makeDetail({ platforms: [], is_cataloged: false })));
+    expect(applyListSetter(params.setOnlineApps, rows)[0].platforms).toEqual([]);
+    expect(resolveSetter<Set<string>>(params.setPlatformResolvedOtherIds, new Set())).toContain(id);
   });
 
   it('真实平台治愈：列表空平台行回填、other 集解除、平台补丁扇出', async () => {

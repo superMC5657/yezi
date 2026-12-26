@@ -570,24 +570,43 @@ export function getCachedIconDataUri(key: string): string | undefined {
 
 /** 登出时撤销私有图标的缓存与发布权限。预热可以只携带别名，尚未写入 iconById。 */
 export function clearPrivateIcons(privateIds: ReadonlySet<string>): void {
-  const hasPrivate = (ids: Set<string>) => {
-    for (const id of ids) if (privateIds.has(normalizeId(id))) return true;
-    return false;
+  const affected = new Set<string>();
+  for (const id of privateIds) {
+    const url = iconById.get(id);
+    if (url && isRemoteHttpIconUrl(url)) affected.add(url);
+  }
+  const isPrivate = (id: string) => privateIds.has(normalizeId(id));
+  const collect = (url: string, ids: Set<string>) => {
+    for (const id of ids) {
+      if (isPrivate(id)) {
+        affected.add(url);
+        break;
+      }
+    }
   };
-  for (const [url, job] of iconFetchJobs) {
-    if (hasPrivate(job.ids)) iconFetchJobs.delete(url);
-  }
-  for (const [url, ids] of iconPreloadQueue) {
-    if (hasPrivate(ids)) iconPreloadQueue.delete(url);
-  }
-  for (const [url, entry] of iconDataCache) {
-    if (hasPrivate(entry.aliases)) deleteIconData(url);
+  for (const [url, job] of iconFetchJobs) collect(url, job.ids);
+  for (const [url, ids] of iconPreloadQueue) collect(url, ids);
+  for (const [url, entry] of iconDataCache) collect(url, entry.aliases);
+
+  // 旧请求可能携带私有仓库身份。公开别名必须重新排队，不能复用旧响应。
+  const retry: { id: string; icon: string }[] = [];
+  for (const url of affected) {
+    const ids = iconFetchJobs.get(url)?.ids ?? iconPreloadQueue.get(url) ?? iconDataCache.get(url)?.aliases;
+    if (ids) {
+      for (const id of liveAliases(url, ids)) {
+        if (!isPrivate(id)) retry.push({ id, icon: url });
+      }
+    }
+    iconFetchJobs.delete(url);
+    iconPreloadQueue.delete(url);
+    deleteIconData(url);
   }
   for (const id of privateIds) {
     invalidateIconCache(id);
     iconById.delete(id);
     iconLevelById.delete(id);
   }
+  if (retry.length) queueIconFetches(retry);
 }
 
 /** Stable primitive revision for tone measurements; doesn't retain the image string. */

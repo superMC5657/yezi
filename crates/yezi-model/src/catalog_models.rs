@@ -6,22 +6,21 @@ use std::collections::HashMap;
 /// 空白、占位标点、已知占位子串或整串 `no description` 均视为占位。
 /// 已收录仓人工精校简介优先，调用方需以 `catalog_item.is_none()` 门控后再回填。
 pub fn is_placeholder_description(s: &str) -> bool {
+    is_card_description_placeholder(s, false)
+}
+
+/// 收录简介只过滤空值与明确的占位文案，合成简介的短语匹配仅适用于未收录仓。
+pub fn is_card_description_placeholder(s: &str, cataloged: bool) -> bool {
     let t = s.trim();
-    if matches!(t, "" | "..." | "-") {
+    if matches!(t, "" | "..." | "-") || t.eq_ignore_ascii_case("no description") {
         return true;
     }
-    const PLACEHOLDERS: &[&str] = &[
-        "GitHub 社区开源项目",
-        "开源软件项目",
-        "跨平台开源项目",
-        "暂无简介",
-        "暂无描述",
-    ];
-    if PLACEHOLDERS.iter().any(|p| t.contains(p)) {
-        return true;
+    const MARKERS: &str = include_str!("../data/description-placeholders.txt");
+    if cataloged {
+        return MARKERS.lines().any(|marker| t.eq_ignore_ascii_case(marker));
     }
-    t.eq_ignore_ascii_case("no description")
-        || t.to_ascii_lowercase().contains("no description available")
+    let lower = t.to_ascii_lowercase();
+    MARKERS.lines().any(|marker| lower.contains(marker))
 }
 
 /// 版本号占位判断：空串、`...` 或 `latest`（大小写不敏感）。
@@ -503,6 +502,20 @@ mod tests {
             "no description needed tool",
         ] {
             assert!(!is_placeholder_description(real), "{real:?}");
+        }
+    }
+
+    #[test]
+    fn curated_descriptions_allow_phrases_from_synthetic_fallbacks() {
+        for text in [
+            "用于管理开源软件项目的工具",
+            "Shows “No description available” for missing entries",
+        ] {
+            assert!(is_placeholder_description(text));
+            assert!(!is_card_description_placeholder(text, true));
+        }
+        for marker in ["...", "暂无描述", "暂无简介", "No description available"] {
+            assert!(is_card_description_placeholder(marker, true));
         }
     }
 

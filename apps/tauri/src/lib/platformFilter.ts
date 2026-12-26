@@ -232,7 +232,8 @@ export async function runLiteBatch(
   const patched = new Map<string, string[]>();
   const confirmedEmpty: string[] = [];
   const failed: string[] = [];
-  const outcome = { patched, confirmedEmpty, failed };
+  const privateIds = new Set<string>();
+  const outcome = { patched, confirmedEmpty, failed, privateIds };
   if (!targets.length || shouldAbort?.()) return outcome;
   const visible = targets.slice(0, LITE_TARGET_CAP);
   let sessionChanged = false;
@@ -253,6 +254,10 @@ export async function runLiteBatch(
   if (sessionChanged || shouldAbort?.()) return outcome;
   for (const target of visible) {
     const item = lookup.get(normalizeLoadingKey(target.liteId));
+    if (item?.result?.is_private) {
+      privateIds.add(item.id);
+      privateIds.add(target.key);
+    }
     if (item?.outcome === 'confirmed_other') confirmedEmpty.push(target.key);
     else if (item?.outcome === 'known' && item.result?.platforms.length) {
       patched.set(target.key, item.result.platforms);

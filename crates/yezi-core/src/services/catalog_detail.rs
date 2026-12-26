@@ -961,6 +961,7 @@ mod batch_tests {
                     return Err(crate::AppError::new("offline fixture"));
                 }
                 Ok(PlatformsLiteResult {
+                    is_private: false,
                     platforms: if id.ends_with("-0") {
                         vec![]
                     } else {
@@ -1007,6 +1008,7 @@ mod batch_tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
             active.fetch_sub(1, Ordering::SeqCst);
             Ok(PlatformsLiteResult {
+                is_private: false,
                 id,
                 platforms: vec![],
                 from_cache: false,
@@ -1032,6 +1034,7 @@ mod batch_tests {
         signals.replace_oauth_session(Some("synthetic-only"));
         let fixture = |id: String| async move {
             Ok(PlatformsLiteResult {
+                is_private: false,
                 id,
                 platforms: vec!["linux".into()],
                 from_cache: true,
@@ -1975,6 +1978,31 @@ mod batch_tests {
         }
 
         #[tokio::test]
+        async fn platform_batch_private_other_survives_the_ipc_and_cache_read() {
+            let (_temp, state) = mock_state(Some("synthetic-lite"));
+            let srv = serve_concurrent(|_| async move {
+                Reply::ok(
+                    json!({"data":{
+                        "r0":{"isPrivate":true,"visibility":"PRIVATE","latestRelease":null},
+                        "r1":{"isPrivate":false,"visibility":"PUBLIC","latestRelease":null}
+                    }})
+                    .to_string(),
+                )
+            })
+            .await;
+            let ids = ids(&["secret", "public"]);
+            for cached in [false, true] {
+                let rows = lookup(&state, &srv, &ids, false).await;
+                for (row, private) in rows.iter().zip([true, false]) {
+                    let wire = serde_json::to_value(row).unwrap();
+                    assert_eq!(wire["outcome"], "confirmed_other");
+                    assert_eq!(wire["result"]["is_private"], private);
+                    assert_eq!(wire["result"]["from_cache"], cached);
+                }
+            }
+        }
+
+        #[tokio::test]
         async fn review_probe_logout_removes_private_platforms() {
             let (_temp, state) = mock_state(Some("synthetic-lite"));
             let srv = serve_concurrent(|raw| async move {
@@ -2044,6 +2072,10 @@ mod batch_tests {
             .await;
             let rows = lookup(&state, &srv, &ids(&["one"]), false).await;
             assert_eq!(platforms(&rows), [r#"["macos"]"#]);
+            assert_eq!(
+                serde_json::to_value(&rows[0]).unwrap()["result"]["is_private"],
+                true
+            );
             let db = state.db().unwrap();
             crate::oauth::revoke_oauth_session(
                 &state.catalog.context,

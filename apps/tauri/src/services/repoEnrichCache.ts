@@ -10,6 +10,8 @@ import { isReservedAssetOrigin, isResolvedLocalAssetUrl } from './localAssetUrl'
  * - 登出时按记录的私有仓库 id 清池。
  */
 import type { AppDetail, AppSummary, HydratedRepoCard, TrendRepo } from '../types';
+import descriptionMarkers from '../../../../crates/yezi-model/data/description-placeholders.txt?raw';
+import { isAppCataloged } from '../utils/appHelper';
 import { tauriApi } from './api';
 import { admitIconHit, clearPrivateIcons, resolveIconWithBuffer } from './iconStore';
 import { coordKeyOf, normalizeId } from './normalizeId';
@@ -27,22 +29,14 @@ const CONFIRMED_OTHER_TTL_MS = REPO_ENRICH_CACHE_TTL_MS;
 const CONFIRMED_OTHER_MAX_ENTRIES = 600;
 
 const RICH_CATEGORY_PLACEHOLDERS = new Set(['', 'external', 'dev', 'system']);
-/** 简介占位文案名单（与后端 `crates/yezi-model/src/catalog_models.rs` 对齐）。 */
-const RICH_DESCRIPTION_PLACEHOLDERS: readonly string[] = [
-  'GitHub 社区开源项目',
-  '开源软件项目',
-  '跨平台开源项目',
-  '暂无简介',
-  '暂无描述',
-];
+/** 卡片渲染与 Core 共用同一份合成简介文案。 */
+const RICH_DESCRIPTION_PLACEHOLDERS = descriptionMarkers.trim().split(/\r?\n/);
 
-export function isPlaceholderDescription(v: unknown): boolean {
+export function isPlaceholderDescription(v: unknown, cataloged = false): boolean {
   if (typeof v !== 'string') return false;
-  const t = v.trim();
-  if (t === '') return false;
-  if (RICH_DESCRIPTION_PLACEHOLDERS.some((p) => t.includes(p))) return true;
-  const lower = t.toLowerCase();
-  return t === '...' || t === '-' || lower === 'no description' || lower.includes('no description available');
+  const text = v.trim().toLowerCase();
+  if (text === '...' || text === '-' || text === 'no description') return true;
+  return RICH_DESCRIPTION_PLACEHOLDERS.some(marker => cataloged ? text === marker : text.includes(marker));
 }
 
 /** 具平台判定：platforms 非空数组即具平台；空/缺失一律 loading。 */
@@ -696,6 +690,10 @@ export function recordSharedPrivateRepos(ids: readonly string[]): void {
   }
 }
 
+export function snapshotSharedPrivateRepoIds(): ReadonlySet<string> {
+  return new Set(privateRepoIds);
+}
+
 export function isSharedPrivateRepo(id: string): boolean {
   return privateRepoIds.has(normalizeId(id));
 }
@@ -804,7 +802,10 @@ export function upsertRepoCardFromDetail(
   if (!prev && typeof opts?.prevLookup === 'function') {
     for (const k of keys) {
       try {
-        prev = opts.prevLookup(k);
+        const candidate = opts.prevLookup(k);
+        // 未收录行的 is_stale 只描述取回时的状态。常驻列表不能替已过期的富卡续期。
+        if (!candidate || candidate.is_stale) continue;
+        prev = isAppCataloged(candidate) ? candidate : peekFreshRepoCard(candidate.id, at);
       } catch {
         prev = undefined;
       }
@@ -948,9 +949,11 @@ export async function hydrateCardsByIds(
         const updatedAt = card.updated_at;
         if (isRepoCardSourceFresh(updatedAt, now)) {
           const timestamp = updatedAt * 1000;
-          if (!inlineOnly) putRepoEnrichMemory(new Map([[id, summary]]), { timestamp });
-          if (card.confirmed_other === true && !hasConcretePlatforms(summary.platforms)
-            && !hasConcretePlatforms(peekFreshRepoCard(id, now)?.platforms)) {
+          if (!inlineOnly) {
+            if (card.confirmed_other) resetRepoRelease(id, summary.latest_version);
+            putRepoEnrichMemory(new Map([[id, summary]]), { timestamp });
+          }
+          if (card.confirmed_other === true && !hasConcretePlatforms(summary.platforms)) {
             if (!inlineOnly) putConfirmedOtherEntry(id, timestamp);
             confirmedOther.add(id);
           }

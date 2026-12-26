@@ -80,16 +80,32 @@ impl AppStore {
         .filter(|card| card.core.is_cataloged != Some(true))
     }
 
+    /// 磁盘与网络共用分页镜像。只传播富卡池按时间选定的结论，不延长分页或确认的有效期。
+    pub(crate) fn restore_repo_card(
+        &mut self,
+        card: yezi_core::models::HydratedRepoCard,
+        now_ms: u64,
+    ) -> (AppSummary, bool) {
+        let (row, other) = self.enrich_cache.restore_card(card, now_ms);
+        if other
+            && row.core.platforms.is_empty()
+            && self.enrich_cache.fresh_card(&row.core.id, now_ms).is_some()
+        {
+            self.sync_empty_release(&canonical_lookup_id(&row.core.id), &row);
+        }
+        (row, other)
+    }
+
     pub(crate) fn reset_repo_release(&mut self, row: &AppSummary) {
         let key = canonical_lookup_id(&row.core.id);
         self.set_platform_other(&key, false);
         self.enrich_cache.unmark_confirmed_other(&key);
-        for cached in self.cached_repo_cards_mut(&key) {
-            cached.core.platforms.clear();
-            cached
-                .core
-                .latest_version
-                .clone_from(&row.core.latest_version);
+        self.sync_empty_release(&key, row);
+    }
+
+    fn sync_empty_release(&mut self, key: &str, row: &AppSummary) {
+        for cached in self.cached_repo_cards_mut(key) {
+            RepoEnrichCache::reset_release_fields(cached, row);
         }
     }
 
@@ -240,6 +256,7 @@ impl AppStore {
                 for key in claimed {
                     this.platform_filter.inflight_backfill.remove(&key);
                 }
+                this.enrich_cache.record_private_repos(&outcome.private_ids);
                 let mut changed = false;
                 if !outcome.patched.is_empty() {
                     this.catalog.patch_platforms(&outcome.patched);
@@ -289,6 +306,7 @@ pub struct PlatformBackfillOutcome {
     /// 确认无平台信息、归入 `Other` 的 canonical id。
     pub confirmed_other: Vec<String>,
     pub failed: Vec<String>,
+    private_ids: Vec<String>,
     /// 回填期间搜索世代已变化，结果未写回目录。
     pub stale: bool,
 }
@@ -298,6 +316,10 @@ impl PlatformBackfillOutcome {
         let mut outcome = Self::default();
         for item in items {
             use yezi_core::models::PlatformOutcome;
+            if item.result.as_ref().is_some_and(|result| result.is_private) {
+                outcome.private_ids.push(item.id.clone());
+                outcome.private_ids.extend(item.input_ids.iter().cloned());
+            }
             match item.outcome() {
                 PlatformOutcome::Known => {
                     if let Some(result) = item.result {
@@ -338,6 +360,7 @@ mod tests {
                         "stale-mac" => vec!["macos".into()],
                         _ => vec![],
                     },
+                    is_private: name == "empty",
                     is_stale: name.starts_with("stale").then_some(true),
                     from_cache: name.starts_with("stale"),
                 }),
@@ -350,6 +373,8 @@ mod tests {
         assert_eq!(outcome.patched.len(), 1);
         assert_eq!(outcome.patched["org/app"], ["linux"]);
         assert_eq!(outcome.confirmed_other, ["org/empty"]);
+        assert!(outcome.private_ids.contains(&"org/empty".to_string()));
+        assert!(!outcome.private_ids.contains(&"org/app".to_string()));
         assert_eq!(
             outcome.failed,
             [
@@ -428,6 +453,41 @@ mod tests {
         assert!(request(true, cx));
         crate::test_support::wait_until(cx, |cx| {
             store.read(cx).platform_filter.inflight_backfill.is_empty()
+        });
+    }
+
+    #[gpui::test]
+    fn private_other_from_platform_batch_is_forgotten_on_logout(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (tokio, core) = crate::stores::tests::make_test_core(dir.path());
+        let id = "startup-lane/private-fixture";
+        let mut row = crate::stores::tests::make_summary(id, &[]);
+        row.core.is_cataloged = Some(false);
+        {
+            let db = core.state.db().unwrap();
+            db.patch_repo_card_platforms(id, "startup-lane", "private-fixture", &[], None, true)
+                .unwrap();
+            db.mark_repo_card_private(id).unwrap();
+        }
+        let store = cx.update(|cx| {
+            crate::window::init_components(cx);
+            Locale::init(cx, Locale::EnUs);
+            YeziGlobal::init(cx, core, tokio);
+            crate::theme::init(cx);
+            AppStore::init(cx)
+        });
+        crate::test_support::wait_until(cx, |cx| store.read(cx).is_startup_loaded());
+        store.update(cx, |s, cx| s.lazy_backfill_platforms(&[row], false, cx));
+        crate::test_support::wait_until(cx, |cx| {
+            store.read(cx).platform_filter.inflight_backfill.is_empty()
+        });
+        store.update(cx, |s, cx| {
+            assert!(s.platform_filter.resolved_other_ids.contains(id));
+            assert!(s.enrich_cache.is_private_repo(id));
+            s.handle_core_event(&CoreEvent::OAuthExpired, cx);
+            assert!(!s.platform_filter.resolved_other_ids.contains(id));
+            assert!(!s.enrich_cache.is_private_repo(id));
         });
     }
 

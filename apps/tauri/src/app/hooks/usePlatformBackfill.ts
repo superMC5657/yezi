@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppSummary } from '../../types';
 import { tauriApi } from '../../services/api';
+import { subscribePrivateStarredClear } from '../../services/starred/starredMemory';
 import { patchRowsPlatforms } from '../../services/search/onlineRows';
 import { patchSearchListCacheRows } from '../../services/search/searchListCache';
 import {
   isSharedRepoConfirmedOther,
   recordSharedConfirmedOthers,
+  recordSharedPrivateRepos,
   recordSharedRepoPlatforms,
 } from '../../services/repoEnrichCache';
 import {
@@ -49,7 +51,10 @@ function isUncatalogedRow(s: AppSummary): boolean {
 }
 
 /** 失败行仅参与展示和筛选，手动刷新时只跳过已确认的空结果。 */
-function usePlatformFallback(confirmed: ReadonlySet<string>) {
+function usePlatformFallback(
+  confirmed: ReadonlySet<string>,
+  setConfirmed: React.Dispatch<React.SetStateAction<Set<string>>>,
+) {
   const cycleRef = useRef<ReturnType<typeof backfillCycle> | null>(null);
   const [failed, setFailed] = useState(new Set<string>());
   useEffect(() => {
@@ -60,6 +65,15 @@ function usePlatformFallback(confirmed: ReadonlySet<string>) {
     window.addEventListener('yezi:oauth-changed', clear);
     return () => window.removeEventListener('yezi:oauth-changed', clear);
   }, []);
+  useEffect(() => subscribePrivateStarredClear(ids => {
+    if (!ids.size) return;
+    cycleRef.current = null;
+    setConfirmed(prev => {
+      const next = new Set(prev);
+      for (const id of ids) next.delete(id);
+      return next.size === prev.size ? prev : next;
+    });
+  }), [setConfirmed]);
   const displayed = useMemo(() => unionConfirmedSets(confirmed, failed), [confirmed, failed]);
   const settle = useCallback((outcome: Awaited<ReturnType<typeof runLiteBatch>>) => {
     setFailed(prev => updateTemporaryOther(prev, outcome));
@@ -126,6 +140,7 @@ async function executeLiteBackfillBatch(opts: {
       () => opts.seqGuard.isStale(opts.seq),
     );
     if (opts.seqGuard.isStale(opts.seq)) return;
+    recordSharedPrivateRepos([...outcome.privateIds]);
     opts.settle(outcome);
     const { patched, confirmedEmpty } = outcome;
     const uncatalogedKeys = new Set(
@@ -157,7 +172,7 @@ export function usePlatformBackfill({
 }: UsePlatformBackfillParams) {
   const { apps, patchPlatforms } = catalogLists;
   const [confirmed, setPlatformResolvedOtherIds] = useState<Set<string>>(() => new Set());
-  const { displayed: platformResolvedOtherIds, settle, cycleRef } = usePlatformFallback(confirmed);
+  const { displayed: platformResolvedOtherIds, settle, cycleRef } = usePlatformFallback(confirmed, setPlatformResolvedOtherIds);
   const resolvedRef = useRef({ confirmed, platformResolvedOtherIds });
   resolvedRef.current = { confirmed, platformResolvedOtherIds };
   const seqGuardRef = useRef<SeqGuard | null>(null);
@@ -242,7 +257,7 @@ export function useListPlatformBackfill({
         : unionConfirmedSets(sharedResolvedOtherIds, localResolvedOtherIds),
     [sharedResolvedOtherIds, localResolvedOtherIds],
   );
-  const { displayed: resolvedOtherIds, settle, cycleRef } = usePlatformFallback(confirmed);
+  const { displayed: resolvedOtherIds, settle, cycleRef } = usePlatformFallback(confirmed, setLocalResolvedOtherIds);
   const resolvedOtherRef = useRef<ReadonlySet<string>>(resolvedOtherIds);
   resolvedOtherRef.current = resolvedOtherIds;
 

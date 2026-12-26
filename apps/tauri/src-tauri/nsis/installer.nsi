@@ -784,15 +784,7 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
-  ; Concurrent uninstalls must not select a departing binary for handoff.
-  DeleteRegValue SHCTX "${UNINSTKEY}" "MainBinaryName"
-  ClearErrors
-  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --yezi-protocol-uninstall' $R7
-  ${If} ${Errors}
-  ${OrIf} $R7 != 0
-    DetailPrint "Could not update the yezi:// association."
-  ${EndIf}
-  ClearErrors
+  !insertmacro YeZiUninstallProtocol
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Delete resources

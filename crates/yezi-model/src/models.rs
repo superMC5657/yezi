@@ -293,6 +293,9 @@ impl PlatformOutcome {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlatformsLiteResult {
     pub id: String,
+    /// 此结果需要在凭据失效时从列表镜像中清除。
+    #[serde(default)]
+    pub is_private: bool,
     pub platforms: Vec<String>,
     pub from_cache: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

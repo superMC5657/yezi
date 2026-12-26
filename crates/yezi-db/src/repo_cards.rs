@@ -39,6 +39,7 @@ pub struct StoredRepoCard {
 /// 平台快径读出（含 `updated_at = 0` 的平台预写行）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoCardPlatformState {
+    pub is_private: bool,
     pub platforms: Vec<String>,
     pub latest_version: String,
     pub confirmed_other: bool,
@@ -336,6 +337,7 @@ fn merge_card(prev: Option<&CardRow>, inc: &RepoCardUpsert, now: i64) -> Option<
 
 fn card_to_platform_state(card: &CardRow) -> RepoCardPlatformState {
     RepoCardPlatformState {
+        is_private: card.is_private,
         fresh_at: if card.updated_at > 0 {
             card.updated_at
         } else {
