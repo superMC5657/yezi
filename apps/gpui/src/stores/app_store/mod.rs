@@ -323,10 +323,3 @@ impl AppStore {
         self.push_toast_internal(text, tone, cx);
     }
 }
-
-fn load_search_history(core: &yezi_core::runtime::CoreRuntime) -> Vec<String> {
-    core.social().get_search_history().unwrap_or_else(|err| {
-        log::warn!(target: "app", "Failed to load search history: {err}");
-        Vec::new()
-    })
-}

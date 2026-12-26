@@ -31,6 +31,7 @@ export const TitleBar = React.memo(function TitleBar({
   const [localQuery, setLocalQuery] = useState(searchQuery);
   const [isMaximized, setIsMaximized] = useState(false);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const historyRevision = useRef(0);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const lastCompositionEndAtRef = useRef<number | null>(null);
@@ -38,9 +39,10 @@ export const TitleBar = React.memo(function TitleBar({
   const searchBoxRef = useRef<HTMLDivElement>(null);
 
   const loadSearchHistory = async () => {
+    const revision = ++historyRevision.current;
     try {
       const history = await tauriApi.getSearchHistory();
-      setSearchHistory(history);
+      if (revision === historyRevision.current) setSearchHistory(history);
     } catch {
       // 忽略错误
     }
@@ -161,6 +163,7 @@ export const TitleBar = React.memo(function TitleBar({
     e.stopPropagation();
     try {
       await tauriApi.clearSearchHistory();
+      historyRevision.current++;
       setSearchHistory([]);
     } catch {
       // 忽略错误
@@ -171,6 +174,7 @@ export const TitleBar = React.memo(function TitleBar({
     e.stopPropagation();
     try {
       await tauriApi.removeSearchQuery(item);
+      historyRevision.current++;
       setSearchHistory((prev) => prev.filter((x) => x !== item));
     } catch {
       // 忽略错误

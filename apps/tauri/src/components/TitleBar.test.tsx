@@ -1,6 +1,6 @@
 /** 测试 `TitleBar` 的输入防抖搜索、立即清空及 IME 合成期 Enter 拦截。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import '../i18n';
 import { TitleBar } from './TitleBar';
@@ -52,6 +52,22 @@ function renderTitleBar(overrides?: Partial<React.ComponentProps<typeof TitleBar
 }
 
 describe('TitleBar 搜索输入与触发时机', () => {
+  it('初次读取迟到或刷新失败时保留较新的搜索历史', async () => {
+    let finish!: (items: string[]) => void;
+    mocks.getSearchHistory
+      .mockImplementationOnce(() => new Promise<string[]>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(['localsend'])
+      .mockRejectedValueOnce(new Error('offline'));
+    const { input } = renderTitleBar();
+    await act(async () => { fireEvent.focus(input); });
+    expect(screen.getByText('localsend')).toBeTruthy();
+    await act(async () => { finish([]); });
+    expect(screen.getByText('localsend')).toBeTruthy();
+    await act(async () => { fireEvent.focus(input); });
+    expect(mocks.getSearchHistory).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('localsend')).toBeTruthy();
+  });
+
   it('输入新词立即通知 onSearchDraft，250ms 防抖后触发 onSearchChange；清空立即生效', () => {
     const { input, onSearchDraft, onSearchChange } = renderTitleBar();
 
