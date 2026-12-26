@@ -16,7 +16,25 @@ This ensures the project stays open source under `GPL-3.0-only` while allowing t
 
 ## Working on one client
 
-Run commands from the repository root. See [Build from source](README.en.md#build-from-source) for client setup. The Linux packages for each target are listed in the corresponding release workflow. Use separate worktrees or terminal-specific `CARGO_TARGET_DIR` values for simultaneous builds. Use the default target directory for packaging.
+Run commands from the repository root with Rust 1.92 or later. Install the platform dependencies for your client. The Linux packages for each target are listed in the corresponding release workflow.
+
+**Native preview** (`apps/gpui`) requires the GPUI platform libraries.
+
+```sh
+cargo run --locked -p yezi-gpui
+cargo test --locked -p yezi-gpui
+```
+
+**Stable desktop** (`apps/tauri`) requires Node.js 22, the pnpm version pinned in package.json and the Tauri platform prerequisites. Use `pnpm dev` for Web development.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm check
+pnpm tauri dev
+pnpm tauri build
+```
+
+Use separate worktrees or terminal-specific `CARGO_TARGET_DIR` values for simultaneous builds. Use the default target directory for packaging.
 
 Both apps consume `yezi-core`. Test the shared crates and tools with `cargo test --locked --workspace --exclude yezi-tauri --exclude yezi-gpui`. For cross-client changes, run `pnpm check`, `pnpm build` and `cargo test --locked --workspace`. Set `DEMO_OUT_DIR` to a dedicated absolute output directory when previewing the Demo outside the website repo. Vite empties that directory during the build.
 
