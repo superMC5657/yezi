@@ -85,8 +85,8 @@
 ## 二、架构核心边界与原则 (Architectural Invariants)
 
 1. **D1 精选库纯粹开源 (Strictly FLOSS Catalog)**:
-   - 精选收录库（`yezi-catalog`）、分类、趋势、搜索与本地推荐仅收录和分发托管于主流开源平台且拥有 OSI 认证开源协议的软件，严禁混入闭源软件或商业推广；开源协议门禁经内置 `config/yezi.toml [license_gate]` 可配（关闭仅放行本地草稿提交并记录审计日志，见 ADR-0018）。
-   - 广场（Launchpad）的普通上架流仅面向符合 OSI 协议与可安装门槛的开源新品；顶部置顶推荐（`Spotlight`）支持经审核的开发者向商业赞助，恒带单色 `.status-tag` 标识，与 `catalog_apps` 和推荐算法物理隔离，客户端保持零行为埋点（见 ADR-0029）。
+   - 精选收录库（`yezi-catalog`）、分类、趋势、搜索与本地推荐按生态仓的许可名单收录公开软件（OSI 范围、额外接受的 CC0、需人工复核的 No-Claude 特殊许可），严禁混入闭源软件或商业推广；开源协议门禁经内置 `config/yezi.toml [license_gate]` 可配（关闭仅放宽本地收录与提交校验并记录审计日志，见 ADR-0018）。
+   - 广场（Launchpad）的普通上架流面向符合投稿许可与可安装门槛的公开项目；顶部置顶推荐（`Spotlight`）支持经审核的开发者向商业赞助，恒带单色 `.status-tag` 标识，与 `catalog_apps` 和推荐算法物理隔离，客户端保持零行为埋点（见 ADR-0029）。
 2. **D2 零服务器成本与解耦清单同步 (Serverless Direct API & Decoupled Manifest Sync)**:
    - 客户端从 `superMC5657/yezi-catalog` 增量同步精选应用元数据，本地内置 `assets/data/catalog.json` 作种子与离线兜底（ADR-0009）。
    - 广场清单仅在进入广场视图或广场深链时按需拉取（经 `crates/yezi-net/src/forge/http.rs` 与精选目录共用的无令牌清单传输：ETag 条件请求，官方源首跳失败可经镜像校验重试），清单快照与讨论脉冲落在隔离缓存表（`launchpad_feed_cache` / `launchpad_discussion_cache`），永不写入 `catalog_apps` / `custom_apps`；讨论区已登录走 GraphQL，未登录走匿名 REST 只读降级（ADR-0029）。

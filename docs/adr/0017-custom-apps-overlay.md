@@ -20,7 +20,7 @@
    - `save_custom_app`（暂存档 `DraftLenient`：仅校验 `id==canonical` 且与 `owner/repo` 对齐，`license`/`homepage` 可空，`name`/`description`/`category` 允许不完整；`is_verified` 强制 false；暂存/提交二分法以 ADR-0018 为准）；
    - `draft_from_repo(repo)`（按 GitHub 仓库地址取得资料并存为草稿；地址无效、已有同仓库条目、目录里已有时分别返回对应状态，取不到仓库信息时报错）；
    - `delete_custom_app`（前端二次确认，后端核对记录版本并保护仍在官方目录中的归档）；
-   - `mark_submitted(pr_url)`（`status=submitted` + 落链接，已归档拒绝；提交档 `SubmitStrict`：必填 + `homepage` http(s) + OSI 门禁，见 ADR-0018）；
+   - `mark_submitted(pr_url)`（`status=submitted` + 落链接，已归档拒绝；提交档 `SubmitStrict`：必填 + `homepage` http(s) + 许可门禁，见 ADR-0018）；
    - `collect_local_app`（收录档 `CollectStrict` 置 `status=collected`，`is_verified` 恒 false，可搜可装；草稿链路与视图共用的唯一收录命令面）；
    - `revert_collected_to_draft`（`collected`→`draft` + 清空 `pr_url`，失败抛错不静默）；
    - `withdraw_submitted`（`submitted`→`collected` + 清空 `pr_url`，payload 保持不变；已归档/非 submitted 拒绝）；
@@ -42,7 +42,7 @@
 ## 3. 为何不直接改 catalog.json
 
 - `catalog.json` 是种子清单兜底（Catalog Seed Fallback）与受版本控制的静态文件；直接修改会在下次同步时被覆盖，且格式损坏会导致列表不可用。
-- 直接改本地文件绕开了校验（canonical 对齐、必填字段、OSI 协议门禁）；SQLite overlay 在暂存时执行 canonical 身份对齐校验（`DraftLenient`），提交时强制全字段 + `homepage` http(s) + OSI 门禁（`SubmitStrict`，见 ADR-0018），确保脏数据不进入视图。
+- 直接改本地文件绕开了校验（canonical 对齐、必填字段、投稿许可门禁）；SQLite overlay 在暂存时执行 canonical 身份对齐校验（`DraftLenient`），提交时强制全字段 + `homepage` http(s) + 许可门禁（`SubmitStrict`，见 ADR-0018），确保脏数据不进入视图。
 - 备份一致性：DB 行随用户数据备份导入导出流转。
 
 ## 4. 为何用 SQLite 而非独立文件

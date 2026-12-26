@@ -109,10 +109,12 @@ pub fn prepare_manifest(items: &mut [CatalogItem], official: bool) -> Result<(),
 }
 
 pub fn has_allowed_license(item: &CatalogItem) -> bool {
-    crate::launchpad::preflight::is_osi_allowed_license(
-        &item.license,
-        &crate::config::get_project_config().license_gate.allowed,
-    )
+    // 第三方源缺少官方人工复核，不能凭特殊许可标识直接进入目录。
+    yezi_model::license::no_claude_id(&item.license).is_none()
+        && yezi_model::license::is_allowed_license(
+            &item.license,
+            &crate::config::get_project_config().license_gate.allowed,
+        )
 }
 
 /// 镜像不是官方权威源，仅保留满足第三方源门禁的条目。

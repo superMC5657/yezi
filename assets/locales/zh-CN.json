@@ -444,7 +444,7 @@
       "homepage_required": "填写主页",
       "homepage_scheme": "主页要以 http:// 或 https:// 开头",
       "license_required": "填写协议",
-      "license_osi": "只收录 OSI 认证的协议",
+      "license_osi": "该协议不在允许的投稿许可名单内",
       "license_gate_unavailable": "协议名单还没加载好，请稍后重试",
       "pr_url_scheme": "Issue 链接要以 https:// 开头",
       "identifiers_format": "每行请填平台和程序名，例如 linux=tool",
@@ -642,7 +642,7 @@
     "share_badge": "分享 / 获取 README 徽章",
     "wizard": {
       "title": "应用内投稿预检向导",
-      "subtitle": "在本地完成仓库可达性、37 项 OSI 协议、Release 产物与图标核验，再带参提交到 GitHub",
+      "subtitle": "核验仓库、许可、Release 产物和图标。No-Claude 特殊许可需维护者人工复核。",
       "repo_label": "开源仓库地址",
       "repo_placeholder": "owner/repo 或 https://github.com/owner/repo",
       "repo_hint": "支持 GitHub、Codeberg、自建 Gitea / GitLab 公开仓库",

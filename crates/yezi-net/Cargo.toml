@@ -30,6 +30,7 @@ thiserror.workspace = true
 minisign-verify = "0.2"
 base64 = "0.22"
 sha2.workspace = true
+sha1_smol = "1"
 tempfile.workspace = true
 
 [dev-dependencies]

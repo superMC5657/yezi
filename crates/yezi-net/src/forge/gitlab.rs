@@ -10,9 +10,33 @@ use serde::Deserialize;
 
 pub struct GitLabProvider;
 
+fn project_url(host: &str, owner: &str, repo: &str) -> String {
+    format!(
+        "https://{host}/api/v4/projects/{}%2F{}",
+        urlencoding::encode(owner),
+        urlencoding::encode(repo)
+    )
+}
+
 impl ForgeProvider for GitLabProvider {
     fn forge_type(&self) -> ForgeType {
         ForgeType::GitLab
+    }
+
+    fn fetch_license_files<'a>(
+        &'a self,
+        coord: &'a super::UniversalRepoCoord,
+        token: Option<&'a str>,
+        scope: super::LicenseScope<'a>,
+    ) -> BoxFuture<'a, Result<super::LicenseFiles, super::LicenseReadError>> {
+        let project = project_url(&coord.host, &coord.owner, &coord.repo);
+        Box::pin(super::license_files::read(
+            super::license_files::Api::GitLab,
+            project,
+            &coord.host,
+            token,
+            scope,
+        ))
     }
 
     fn fetch_repo<'a>(
@@ -25,15 +49,7 @@ impl ForgeProvider for GitLabProvider {
         Box::pin(async move {
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
-            let encoded_path = format!(
-                "{}%2F{}",
-                urlencoding::encode(owner),
-                urlencoding::encode(repo)
-            );
-            let url = format!(
-                "https://{}/api/v4/projects/{}?license=true",
-                host, encoded_path
-            );
+            let url = format!("{}?license=true", project_url(host, owner, repo));
             let spec = HttpRequestSpec {
                 observe_host_quota: Some(host),
                 ..HttpRequestSpec::api_get()
@@ -70,6 +86,13 @@ impl ForgeProvider for GitLabProvider {
             let payload: GitLabRepoPayload = resp.json().map_err(|e| e.to_string())?;
             let license =
                 extract_license_value(payload.license.as_ref()).map(|s| s.to_ascii_uppercase());
+            let raw = payload.license.as_ref();
+            let key = raw
+                .and_then(|v| v.get("key"))
+                .filter(|v| !v.is_null())
+                .map(|v| v.as_str().ok_or("invalid license key"))
+                .transpose()?;
+            let title = raw.and_then(|v| v.get("name")?.as_str()).map(str::to_owned);
             let avatar = payload
                 .namespace
                 .and_then(|n| n.avatar_url)
@@ -82,10 +105,14 @@ impl ForgeProvider for GitLabProvider {
                 payload.star_count,
                 payload.forks_count,
                 None,
-                payload.default_branch,
+                Some(payload.default_branch.unwrap_or_else(|| "HEAD".into())),
                 None,
             )
-            .with_license_and_avatar(license, avatar))
+            .with_license_and_avatar(license, avatar)
+            .with_license_metadata(
+                key.into_iter().map(str::to_ascii_uppercase).collect(),
+                title,
+            ))
         })
     }
 
@@ -120,16 +147,8 @@ impl ForgeProvider for GitLabProvider {
                 assets: Option<GitLabReleaseAssets>,
             }
 
-            let encoded_path = format!(
-                "{}%2F{}",
-                urlencoding::encode(owner),
-                urlencoding::encode(repo)
-            );
-            let latest_url = format!(
-                "https://{}/api/v4/projects/{}/releases/permalink/latest",
-                host, encoded_path
-            );
-
+            let project = project_url(host, owner, repo);
+            let latest_url = format!("{project}/releases/permalink/latest");
             let spec = HttpRequestSpec {
                 observe_host_quota: Some(host),
                 ..HttpRequestSpec::api_get()
@@ -143,10 +162,7 @@ impl ForgeProvider for GitLabProvider {
                 resp.json().map_err(|e| e.to_string())?
             } else {
                 // 回退到 /releases 列表首项
-                let list_url = format!(
-                    "https://{}/api/v4/projects/{}/releases?per_page=1",
-                    host, encoded_path
-                );
+                let list_url = format!("{project}/releases?per_page=1");
                 let list_resp = HttpExecutor::get(spec, &list_url, &headers)
                     .await
                     .result

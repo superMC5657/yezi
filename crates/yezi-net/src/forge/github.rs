@@ -36,6 +36,22 @@ impl ForgeProvider for GitHubProvider {
         ForgeType::GitHub
     }
 
+    fn fetch_license_files<'a>(
+        &'a self,
+        coord: &'a super::UniversalRepoCoord,
+        token: Option<&'a str>,
+        scope: super::LicenseScope<'a>,
+    ) -> BoxFuture<'a, Result<super::LicenseFiles, super::LicenseReadError>> {
+        let project = yezi_model::github_meta::github_repo_endpoint(&coord.owner, &coord.repo);
+        Box::pin(super::license_files::read(
+            super::license_files::Api::GitHub,
+            project,
+            &coord.host,
+            token,
+            scope,
+        ))
+    }
+
     fn fetch_repo<'a>(
         &'a self,
         _host: &'a str,
@@ -55,11 +71,6 @@ impl ForgeProvider for GitHubProvider {
             }
 
             #[derive(Deserialize)]
-            struct GitHubLicense {
-                spdx_id: Option<String>,
-            }
-
-            #[derive(Deserialize)]
             struct GitHubOwner {
                 avatar_url: Option<String>,
             }
@@ -74,13 +85,14 @@ impl ForgeProvider for GitHubProvider {
                 default_branch: Option<String>,
                 homepage: Option<String>,
                 #[serde(default)]
-                license: Option<GitHubLicense>,
+                license: Option<yezi_model::catalog_models::GitHubLicense>,
                 #[serde(default)]
                 owner: Option<GitHubOwner>,
             }
 
             let payload: GitHubRepoPayload = resp.json().map_err(|e| e.to_string())?;
 
+            let license = payload.license.unwrap_or_default();
             Ok(ForgeRepoInfo::from_counts(
                 payload.name,
                 payload.description,
@@ -90,10 +102,8 @@ impl ForgeProvider for GitHubProvider {
                 payload.default_branch,
                 payload.homepage,
             )
-            .with_license_and_avatar(
-                payload.license.and_then(|l| l.spdx_id),
-                payload.owner.and_then(|o| o.avatar_url),
-            ))
+            .with_license_and_avatar(license.resolve(), payload.owner.and_then(|o| o.avatar_url))
+            .with_license_metadata(license.spdx_id.into_iter().collect(), license.name))
         })
     }
 

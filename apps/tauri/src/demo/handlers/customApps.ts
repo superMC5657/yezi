@@ -1,4 +1,4 @@
-import { validatePendingDraft } from './draftValidation';
+import { noClaudeId, validatePendingDraft } from './draftValidation';
 // 只引类型：services/custom 的运行时依赖 services/api，提前求值会抢在 mock 安装前判定 isTauri。
 import type { DraftEntryWire, DraftItemWire, DraftStatus } from '../../services/custom';
 import type { AppSummary } from '../../types';
@@ -291,7 +291,7 @@ function prPayloadJson(item: DraftItemWire): string {
   put('category_name', JSON.stringify(item.category_name));
   if (item.aliases.length > 0) put('aliases', inlineStrArray(item.aliases));
   put('default_version', JSON.stringify(item.default_version));
-  put('license', JSON.stringify(item.license));
+  put('license', JSON.stringify(noClaudeId(item.license) ?? item.license));
   if (item.stars !== 0) put('stars', String(item.stars));
   if (item.forks !== 0) put('forks', String(item.forks));
   put('is_verified', 'true');
@@ -311,6 +311,7 @@ function prPayloadJson(item: DraftItemWire): string {
 
 function prIssueUrl(e: DraftEntryWire): string {
   const item = e.item;
+  const special = noClaudeId(item.license);
   const title = `[收录申请] ${e.id}`;
   const body = [
     '## 收录申请（本地自维护草稿预填）',
@@ -318,12 +319,12 @@ function prIssueUrl(e: DraftEntryWire): string {
     `- 应用：${item.name} (\`${e.id}\`)`,
     `- 仓库：${item.owner}/${item.repo}`,
     `- 主页：${(item.homepage ?? '').trim()}`,
-    `- 协议：${item.license}`,
+    `- 协议：${special ?? item.license}`,
     `- 分类：${item.category}（${item.category_name}）`,
     `- 版本：${item.default_version}`,
     `- 状态：${e.status}`,
     '',
-    '本地校验：已通过提交档 `validate_custom_item(strict)`（canonical id / 必填字段 / OSI 协议），payload 见下方 JSON。',
+    special ? 'No-Claude 特殊许可，需维护者人工复核上游 LICENSE 原文。' : '本地校验：已通过提交档 `validate_custom_item(strict)`（canonical id / 必填字段 / 许可名单），payload 见下方 JSON。',
     '',
     '### payload_json',
     '',

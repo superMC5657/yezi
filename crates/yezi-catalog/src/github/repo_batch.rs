@@ -29,7 +29,7 @@ const PLATFORM_FAILURE_PROBES: usize = 2;
 
 pub(super) const REPO_FIELDS: &str = "\
     name description stargazerCount forkCount homepageUrl isPrivate visibility \
-    defaultBranchRef { name } licenseInfo { key spdxId } \
+    defaultBranchRef { name } licenseInfo { key spdxId name } \
     repositoryTopics(first: 20) { nodes { topic { name } } }";
 
 const RELEASE_FIELDS: &str = "\
@@ -64,13 +64,6 @@ enum RepoReply<T> {
 #[derive(Deserialize)]
 struct NameNode {
     name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LicenseNode {
-    key: Option<String>,
-    spdx_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -205,7 +198,7 @@ pub(super) struct RepoMetadata {
     is_private: bool,
     visibility: String,
     default_branch_ref: Option<NameNode>,
-    license_info: Option<LicenseNode>,
+    license_info: Option<yezi_model::catalog_models::GitHubLicense>,
     repository_topics: TopicConnection,
 }
 
@@ -243,9 +236,7 @@ impl RepoMetadata {
             "private": self.is_private,
             "visibility": self.visibility.to_ascii_lowercase(),
             "default_branch": self.default_branch_ref.map(|branch| branch.name),
-            "license": self
-                .license_info
-                .map(|license| json!({ "key": license.key, "spdx_id": license.spdx_id })),
+            "license": self.license_info,
             "topics": topics,
         })
     }
@@ -593,9 +584,10 @@ impl CatalogService {
                         Some(token),
                     )
                     .await
-                    .map(|mut item| {
+                    .map(|(mut item, raw_license)| {
                         let confirmed_other = apply_latest_release(&mut item, release);
                         RepoEtagFetchOutcome {
+                            raw_license,
                             item,
                             is_explicitly_public: repo_payload_is_public(&payload),
                             cache_write: Some(RepoCacheWrite::Seed {

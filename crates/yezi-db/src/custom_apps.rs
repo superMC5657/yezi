@@ -28,13 +28,8 @@ pub struct CustomAppEntry {
     pub version_token: String,
 }
 
-use yezi_model::{normalize_license_token, LicenseGateConfig};
-
-/// 检查 `license` 是否命中允许名单（大小写与空白归一化后比对）。
-pub fn is_allowed_license(license: &str, allowed: &[String]) -> bool {
-    let norm = normalize_license_token(license);
-    allowed.iter().any(|a| normalize_license_token(a) == norm)
-}
+pub use yezi_model::license::is_allowed_license;
+use yezi_model::LicenseGateConfig;
 
 /// 读取当前持久层生效的开源协议门禁配置。
 pub fn resolve_license_gate() -> LicenseGateConfig {
@@ -102,7 +97,9 @@ pub enum DraftFieldError {
     HomepageScheme,
     #[error("开源协议 license 不可为空")]
     LicenseRequired,
-    #[error("仅收录 OSI 认证开源协议（D1），当前 license='{0}' 不符合")]
+    #[error(
+        "开源协议未通过收录校验（支持 OSI、CC0 和需人工复核的 No-Claude），当前 license='{0}'"
+    )]
     LicenseOsi(String),
 }
 

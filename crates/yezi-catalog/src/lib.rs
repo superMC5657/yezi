@@ -24,6 +24,7 @@ pub use context::CatalogContext;
 pub mod github;
 pub mod icons;
 pub mod launchpad;
+pub mod license_probe;
 pub mod oauth;
 pub mod recommend;
 pub mod repositories;

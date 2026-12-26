@@ -30,13 +30,14 @@ pub fn is_placeholder_version(v: &str) -> bool {
     t.is_empty() || t == "..." || t.eq_ignore_ascii_case("latest")
 }
 
-/// 开源协议占位判断：空串、`...`、`unknown`、`NOASSERTION` 或 `OpenSource`（大小写不敏感）。
+/// 开源协议占位判断：空串、`...`、`unknown`、`NOASSERTION`、`OTHER` 或 `OpenSource`（大小写不敏感）。
 pub fn is_placeholder_license(l: &str) -> bool {
     let t = l.trim();
     t.is_empty()
         || t == "..."
         || t.eq_ignore_ascii_case("unknown")
         || t.eq_ignore_ascii_case("noassertion")
+        || t.eq_ignore_ascii_case("other")
         || t.eq_ignore_ascii_case("opensource")
 }
 
@@ -382,27 +383,44 @@ pub struct GitHubRepoResponse {
     pub private: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct GitHubLicense {
     #[serde(default)]
     pub key: Option<String>,
+    #[serde(alias = "spdxId")]
     pub spdx_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl GitHubLicense {
-    /// GitHub 仓库 `license` 对象 → 协议名：优先非 `NOASSERTION` 的 `spdx_id`，
-    /// 否则 `key` 大小写不敏感命中 `DEFAULT_LICENSE_ALLOWLIST` 时取名单内规范写法。
+    /// 优先保留上游 SPDX，缺失时只用能核对的名称或 key。
     pub fn resolve(&self) -> Option<String> {
-        if let Some(spdx) = self.spdx_id.as_deref().map(str::trim) {
-            if !spdx.is_empty() && !spdx.eq_ignore_ascii_case("NOASSERTION") {
-                return Some(spdx.to_string());
-            }
+        use crate::license::{no_claude_id, osi_name};
+        if let Some(id) = self
+            .spdx_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !is_placeholder_license(s))
+        {
+            return Some(no_claude_id(id).unwrap_or(id).to_owned());
+        }
+        if let Some(name) = self
+            .name
+            .as_deref()
+            .and_then(|s| osi_name(s).or_else(|| no_claude_id(s)))
+        {
+            return Some(name.to_owned());
         }
         let key = self.key.as_deref()?.trim();
-        crate::DEFAULT_LICENSE_ALLOWLIST
-            .iter()
-            .find(|allowed| allowed.eq_ignore_ascii_case(key))
-            .map(|matched| matched.to_string())
+        no_claude_id(key)
+            .or_else(|| {
+                crate::DEFAULT_LICENSE_ALLOWLIST
+                    .iter()
+                    .copied()
+                    .find(|allowed| allowed.eq_ignore_ascii_case(key))
+            })
+            .map(str::to_owned)
     }
 }
 
@@ -497,6 +515,7 @@ mod tests {
     #[test]
     fn github_license_resolve_prefers_spdx_then_allowlisted_key() {
         let lic = |spdx_id: Option<&str>, key: Option<&str>| GitHubLicense {
+            name: None,
             key: key.map(str::to_string),
             spdx_id: spdx_id.map(str::to_string),
         };
@@ -509,7 +528,38 @@ mod tests {
             Some("MIT")
         );
         assert_eq!(lic(None, Some("other")).resolve(), None);
+        assert_eq!(
+            lic(Some("LicenseRef-MITNC-1.0"), None).resolve().as_deref(),
+            Some("MITNC-1.0")
+        );
+        let mut named = lic(Some("NOASSERTION"), Some("other"));
+        named.name = Some("jabber open source license".into());
+        assert_eq!(
+            named.resolve().as_deref(),
+            Some("Jabber Open Source License")
+        );
+        named.name = Some("Jabber Open Source License Modified".into());
+        assert!(named.resolve().is_none());
         assert_eq!(lic(Some(""), None).resolve(), None);
+    }
+
+    #[test]
+    fn graphql_license_converts_to_rest_and_keeps_the_upstream_name() {
+        use serde_json::json;
+        let named: GitHubLicense = serde_json::from_value(json!({
+            "key": "other", "spdxId": "NOASSERTION", "name": "Jabber Open Source License"
+        }))
+        .unwrap();
+        assert_eq!(
+            named.resolve().as_deref(),
+            Some("Jabber Open Source License")
+        );
+        assert_eq!(
+            serde_json::to_value(named).unwrap(),
+            json!({
+                "key":"other", "spdx_id":"NOASSERTION", "name":"Jabber Open Source License"
+            })
+        );
     }
 
     #[test]

@@ -11,11 +11,11 @@
 ## 决策
 
 1. **基石架构原则 D1 与 D2 的多源语义**：
-   - **D1 (Strictly FLOSS)**：收录和分发托管于 GitHub、Codeberg、Gitea、GitLab 等开源托管平台且拥有 OSI 认证开源协议的软件。
+   - **D1 投稿许可**：GitHub、Codeberg、Gitea、GitLab 等平台的公开仓库按 [ADR-0018](0018-license-gate-configurable.md) 核验许可。No-Claude 特殊许可需人工复核。
    - **D2 (Serverless Direct Multi-Forge API)**：客户端直接与各代码托管平台的 REST API 进行零中介直连通信，不依赖任何中心化转接服务器。
 
 2. **统一抽象层 `ForgeProvider` Trait**：
-   - 抽象 `ForgeProvider` 接口，规范 `forge_type`、`fetch_repo` 与 `fetch_latest_release` 核心方法。
+   - 抽象 `ForgeProvider` 接口，规范 `forge_type`、`fetch_repo`、`fetch_license_files` 与 `fetch_latest_release` 核心方法。
    - 原生实现 `GitHubProvider`、`GiteaProvider`（兼容 Codeberg 与 Forgejo REST API v1）与 `GitLabProvider`（支持 GitLab API v4）。
    - 通过 `ForgeRegistry` 根据 URL 或仓库坐标的平台类型与主机域名路由至对应的提供者实例。
 

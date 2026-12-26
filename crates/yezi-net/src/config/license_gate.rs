@@ -135,7 +135,7 @@ const fn find_bytes(hay: &[u8], start: usize, end: usize, needle: &[u8]) -> Opti
 
 const _: () = assert!(
     embedded_gate_section_valid(super::EMBEDDED_CONFIG),
-    "license_gate.allowed 为空/非法，请填OSI名单或显式 enabled=false"
+    "license_gate.allowed 为空/非法，请填写投稿许可名单或显式 enabled=false"
 );
 
 /// 嵌入门禁运行时复核：`enabled=true` 且 `allowed` 为空或归一后无有效条目时
@@ -151,6 +151,6 @@ pub(super) fn validate_embedded_license_gate(gate: &LicenseGateConfig) -> Result
     if has_valid {
         Ok(())
     } else {
-        Err("license_gate.allowed 为空/非法，请填OSI名单或显式 enabled=false".to_string())
+        Err("license_gate.allowed 为空/非法，请填写投稿许可名单或显式 enabled=false".to_string())
     }
 }

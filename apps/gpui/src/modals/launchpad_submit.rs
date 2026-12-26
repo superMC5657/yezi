@@ -1180,7 +1180,15 @@ mod tests {
             assert_eq!(m.repo_text, "acme/demo");
             assert!(m.preflight_stale);
             let fresh = m.begin_preflight(cx);
-            m.finish_preflight(old, Ok(passing_result()), window, cx);
+            let mut delayed = passing_result();
+            delayed.license = "MITNC-1.0".into();
+            delayed
+                .checks
+                .iter_mut()
+                .find(|c| c.key == PreflightCheckKey::License)
+                .unwrap()
+                .status = PreflightCheckStatus::Warn;
+            m.finish_preflight(old, Ok(delayed), window, cx);
             assert!(m.checking, "late receipt must not clear the new busy state");
             assert!(m.preflight.is_none());
             assert!(m.app_name_text.is_empty(), "stale result must not autofill");
@@ -1257,6 +1265,15 @@ mod tests {
                 m.app_name_text = "Demo".into();
                 m.note_text = "Great tool".into();
                 m.preflight = Some(passing_result());
+                assert!(m.can_submit());
+                let result = m.preflight.as_mut().unwrap();
+                result.license = "MITNC-1.0".into();
+                result
+                    .checks
+                    .iter_mut()
+                    .find(|c| c.key == PreflightCheckKey::License)
+                    .unwrap()
+                    .status = PreflightCheckStatus::Warn;
                 assert!(m.can_submit());
                 m.note_text = "line 1\nline 2".into();
                 assert!(!m.can_submit());

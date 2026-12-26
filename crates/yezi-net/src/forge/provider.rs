@@ -4,6 +4,13 @@ use super::coord::ForgeType;
 use crate::models::ReleaseAsset;
 use serde::{Deserialize, Serialize};
 
+/// 保留托管源标识和名称的来源。用于展示的单一字符串不能参与多许可协调。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LicenseMetadata {
+    pub ids: Vec<String>,
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForgeRepoInfo {
     pub name: String,
@@ -16,6 +23,8 @@ pub struct ForgeRepoInfo {
     pub homepage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_metadata: Option<LicenseMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_avatar_url: Option<String>,
 }
@@ -41,8 +50,14 @@ impl ForgeRepoInfo {
             default_branch: default_branch.unwrap_or_else(|| "main".to_string()),
             homepage: homepage.filter(|h| !h.trim().is_empty()),
             license: None,
+            license_metadata: None,
             owner_avatar_url: None,
         }
+    }
+
+    pub(crate) fn with_license_metadata(mut self, ids: Vec<String>, name: Option<String>) -> Self {
+        self.license_metadata = Some(LicenseMetadata { ids, name });
+        self
     }
 
     /// 补充源仓库开源协议（保留原始 SPDX 标识供门禁核验）与作者头像直链。
@@ -65,11 +80,17 @@ impl ForgeRepoInfo {
 pub(crate) fn extract_license_value(val: Option<&serde_json::Value>) -> Option<String> {
     let raw = match val? {
         serde_json::Value::String(s) => s.as_str(),
-        serde_json::Value::Object(map) => map
-            .get("spdx_id")
-            .or_else(|| map.get("key"))
-            .or_else(|| map.get("name"))
-            .and_then(|v| v.as_str())?,
+        serde_json::Value::Object(map) => {
+            let field = |k: &str| {
+                map.get(k)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !yezi_model::is_placeholder_license(s))
+            };
+            field("spdx_id")
+                .or_else(|| field("key"))
+                .or_else(|| field("name"))?
+        }
         _ => return None,
     };
     let trimmed = raw.trim();
@@ -110,6 +131,13 @@ pub struct ForgeReleaseInfo {
 /// Forge provider 抽象，使用 boxed future 保持 trait 对象安全。
 pub trait ForgeProvider: Send + Sync {
     fn forge_type(&self) -> ForgeType;
+
+    fn fetch_license_files<'a>(
+        &'a self,
+        coord: &'a super::UniversalRepoCoord,
+        token: Option<&'a str>,
+        scope: super::LicenseScope<'a>,
+    ) -> BoxFuture<'a, Result<super::LicenseFiles, super::LicenseReadError>>;
 
     fn fetch_repo<'a>(
         &'a self,

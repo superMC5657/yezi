@@ -127,7 +127,7 @@ export async function toggleLaunchpadReaction(
   });
 }
 
-/** 广场应用内投稿预检（只读核验坐标、OSI 协议、Release 安装包与图标）。 */
+/** 广场应用内投稿预检（只读核验坐标、投稿许可、Release 安装包与图标）。 */
 export async function preflightLaunchpadSubmission(
   repoUrl: string,
   customIconUrl?: string,

@@ -1,3 +1,4 @@
+import { isAllowedLicense, noClaudeId } from './draftValidation';
 import type {
   AppSummary,
   LaunchpadDiscussionComment,
@@ -498,7 +499,10 @@ function parseDemoRepoCoord(raw: string): {
   };
 }
 
-export function handlePreflightLaunchpadSubmission(a: InvokeArgs): LaunchpadPreflightResult {
+export function handlePreflightLaunchpadSubmission(
+  a: InvokeArgs,
+  gate = PROJECT_CONFIG.licenseGate,
+): LaunchpadPreflightResult {
   warnUnknownArgs(['repoUrl', 'customIconUrl'], a, 'preflight_launchpad_submission');
   const repoUrl = argStr(a, 'repoUrl');
   const customIconUrl = argStr(a, 'customIconUrl').trim();
@@ -536,12 +540,17 @@ export function handlePreflightLaunchpadSubmission(a: InvokeArgs): LaunchpadPref
   }
 
   const lowerRepo = parsed.repo.toLowerCase();
-  const alreadyInLaunchpad = allSeeds().some((s) => s.id.toLowerCase() === parsed.canonicalId);
-  const badLicense = /non-osi|proprietary|no-license|busl/.test(lowerRepo);
+  const existing = allSeeds().find((s) => s.id.toLowerCase() === parsed.canonicalId);
+  const alreadyInLaunchpad = existing !== undefined;
+  const sample = /non-osi|proprietary|no-license|busl/.test(lowerRepo) ? 'NOASSERTION'
+    : /no-claude|mitnc/.test(lowerRepo) ? 'MITNC-1.0' : 'MIT';
+  const raw = existing?.license ?? sample;
+  const review = noClaudeId(raw);
+  const license = review ?? raw;
+  const badLicense = !isAllowedLicense(license, gate);
   const noRelease = /no-release|source-only/.test(lowerRepo);
   const invalidCustomIcon = !validateCustomIconUrl(customIconUrl).ok;
 
-  const license = badLicense ? 'NOASSERTION' : 'MIT';
   const platforms = noRelease ? [] : ['windows', 'macos', 'linux'];
   const assetCount = noRelease ? 0 : 3;
   const resolvedIcon = invalidCustomIcon ? '' : customIconUrl || '';
@@ -574,8 +583,10 @@ export function handlePreflightLaunchpadSubmission(a: InvokeArgs): LaunchpadPref
         ? { key: 'duplicate', status: 'warn', detail: '已在广场上架，重复投稿可能会被忽略' }
         : { key: 'duplicate', status: 'pass', detail: '未在广场或精选目录发现重复条目' },
       badLicense
-        ? { key: 'license', status: 'fail', detail: '未检测到明确的 OSI SPDX 协议（NOASSERTION）' }
-        : { key: 'license', status: 'pass', detail: 'OSI 开源协议校验通过：MIT' },
+        ? { key: 'license', status: 'fail', detail: '未检测到支持的仓库许可，请核对 LICENSE 文件' }
+        : review
+          ? { key: 'license', status: 'warn', detail: `${review} 属于 No-Claude 特殊许可，投稿后需维护者人工复核 LICENSE 原文` }
+          : { key: 'license', status: 'pass', detail: `投稿许可校验通过：${license}` },
       noRelease
         ? { key: 'release', status: 'fail', detail: '最新 Release 缺少 >1 MiB 的可安装二进制资产' }
         : { key: 'release', status: 'pass', detail: 'v0.4.2 含 3 个可安装资产（windows, macos, linux）与校验清单' },

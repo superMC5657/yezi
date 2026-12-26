@@ -234,8 +234,8 @@ fn runtime_strict_errors_missing_key_falls_back_to_build_default() {
 }
 
 #[test]
-fn license_allowed_entries_are_valid_non_empty_osi_tokens() {
-    // config/yezi.toml 允许关闭门禁或按需收窄许可子集；开启时名单非空，且已有条目均落在合法 OSI 集合内。
+fn license_allowed_entries_are_valid_submission_tokens() {
+    // config/yezi.toml 允许关闭门禁或按需收窄许可子集；开启时名单非空，且已有条目均落在默认投稿范围内。
     let conf = ProjectConfig::default();
     if conf.license_gate.enabled {
         assert!(!conf.license_gate.allowed.is_empty());
@@ -280,7 +280,7 @@ fn license_gate_missing_section_falls_back_to_default() {
 #[test]
 fn license_gate_empty_or_blank_allowed_fails_validation() {
     // 空名单 / 全空白条目（归一后无有效条目）直接报错，不回退基线。
-    let err_msg = "license_gate.allowed 为空/非法，请填OSI名单或显式 enabled=false";
+    let err_msg = "license_gate.allowed 为空/非法，请填写投稿许可名单或显式 enabled=false";
     let gate = LicenseGateConfig {
         enabled: true,
         allowed: vec![],

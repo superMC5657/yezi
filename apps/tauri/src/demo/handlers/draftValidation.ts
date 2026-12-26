@@ -4,9 +4,26 @@ import type { LicenseAllowlistResult } from '../../services/api/catalog';
 import type { PendingDraftErrors } from '../../views/pending/draftModel';
 import { OFFICIAL_CATEGORIES, type OfficialCategory } from '../../utils/appHelper';
 
-/** 按后端同口径规范化开源协议字符串（空格/下划线转 `-`，尾部 `+` 转为 `-OR-LATER`）。 */
+const specialLicenses = new Map<string, string>([
+  ['MITNC', 'MITNC-1.0'], ['LICENSEREF-MITNC-1.0', 'MITNC-1.0'],
+  ['LICENSEREF-NO-CLAUDE', 'NO-CLAUDE'],
+  ['APACHE-2.0-NC', 'APACHE-2.0-NO-CLAUDE'], ['LICENSEREF-APACHE-2.0-NC', 'APACHE-2.0-NO-CLAUDE'],
+]);
+
+export function noClaudeId(raw: string): string | undefined {
+  const id = raw.trim().toUpperCase();
+  return specialLicenses.get(id) ?? (/^(?:MITNC-1\.0|(?:(?:APACHE-2\.0|A?GPL-3\.0|GPL-2\.0|BSD)-)?NO-CLAUDE)$/.test(id) ? id : undefined);
+}
+
+/** 对齐 yezi_model::normalize_license_token。完整名称仅接受原有空格。 */
 export function normalizeLicense(raw: string): string {
-  let s = raw.trim().toUpperCase().replace(/[ _]/g, '-');
+  const id = raw.trim().toUpperCase();
+  const special = noClaudeId(id);
+  if (special) return special;
+  if (['JABBER OPEN SOURCE LICENSE', 'LOS ALAMOS NATIONAL LABS BSD-3 VARIANT',
+    'MITRE COLLABORATIVE VIRTUAL WORKSPACE LICENSE'].includes(id)) return id;
+  let s = id.replace(/[ _]/g, '-');
+  if (noClaudeId(s)) return id;
   if (s.endsWith('+')) {
     s = s.slice(0, -1);
     if (!s.endsWith('-OR-LATER')) s += '-OR-LATER';
@@ -23,7 +40,7 @@ export type LicenseAllowlistInput =
   | undefined;
 
 /** 判断协议是否命中许可名单（fail-closed：名单缺席一律返回 false）。 */
-export function isOsiApprovedLicense(license: string, allowlist: LicenseAllowlistInput): boolean {
+export function isAllowedLicense(license: string, allowlist: LicenseAllowlistInput): boolean {
   const norm = normalizeLicense(license);
   if (!norm) return false;
   if (allowlist === null || allowlist === undefined) return false;
@@ -102,7 +119,7 @@ export function validatePendingDraft(
       Array.isArray(gate) || gate instanceof Set
         ? true
         : (gate as LicenseAllowlistResult).enabled !== false;
-    if (enabled && !isOsiApprovedLicense(license, gate)) {
+    if (enabled && !isAllowedLicense(license, gate)) {
       errors.license = 'license_osi';
     }
   }

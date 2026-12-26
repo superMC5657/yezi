@@ -3,6 +3,8 @@ pub mod gitea;
 pub mod github;
 pub mod gitlab;
 pub mod http;
+mod license_files;
+pub use license_files::{LicenseFiles, LicenseReadError, LicenseScope};
 pub mod provider;
 
 #[cfg(test)]
@@ -15,7 +17,7 @@ pub use coord::{
 pub use gitea::GiteaProvider;
 pub use github::GitHubProvider;
 pub use gitlab::GitLabProvider;
-pub use provider::{ForgeProvider, ForgeReleaseInfo, ForgeRepoInfo};
+pub use provider::{ForgeProvider, ForgeReleaseInfo, ForgeRepoInfo, LicenseMetadata};
 
 use std::sync::OnceLock;
 
@@ -43,6 +45,16 @@ impl ForgeRegistry {
             .find(|p| p.forge_type() == forge)
             .expect("ForgeType 全量注册于 providers 表")
             .as_ref()
+    }
+
+    pub async fn fetch_license_files(
+        coord: &UniversalRepoCoord,
+        token: Option<&str>,
+        scope: LicenseScope<'_>,
+    ) -> Result<LicenseFiles, LicenseReadError> {
+        Self::provider_for(coord.forge)
+            .fetch_license_files(coord, token, scope)
+            .await
     }
 
     pub async fn fetch_repo(

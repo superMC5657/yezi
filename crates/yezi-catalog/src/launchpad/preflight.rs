@@ -1,10 +1,13 @@
-//! 广场投稿只读预检：坐标解析、重复性、OSI 协议、Release 产物与图标可用性。
+//! 广场投稿只读预检：坐标解析、重复性、许可范围、Release 产物与图标可用性。
 
 use super::{
     canonical_id, sanitize_icon, LaunchpadPreflightResult, PreflightCheckItem, PreflightCheckKey,
     PreflightCheckStatus,
 };
-use crate::CatalogHost;
+use crate::{
+    license_probe::{Assessment, Confidence, Failure},
+    CatalogHost,
+};
 
 /// 解析投稿输入坐标（支持 `owner/repo`、`@owner/repo`、短前缀或完整 Forge URL）。
 pub fn parse_preflight_coord(repo_url: &str) -> Option<(crate::forge::UniversalRepoCoord, String)> {
@@ -60,17 +63,6 @@ pub fn invalid_coord_preflight_result(raw_input: &str) -> LaunchpadPreflightResu
     }
 }
 
-/// 校验开源协议是否命中 37 项 OSI SPDX 白名单（经 `normalize_license_token` 归一化）。
-pub fn is_osi_allowed_license(raw_license: &str, allowed: &[String]) -> bool {
-    let norm = crate::config::normalize_license_token(raw_license);
-    if norm.is_empty() || norm == "NOASSERTION" || norm == "NONE" || norm == "UNKNOWN" {
-        return false;
-    }
-    allowed
-        .iter()
-        .any(|item| crate::config::normalize_license_token(item) == norm)
-}
-
 /// 检查 Release 资产中是否包含 SHA-256 校验清单文件。
 pub fn has_checksum_manifest_asset(assets: &[crate::models::ReleaseAsset]) -> bool {
     assets.iter().any(|a| {
@@ -99,9 +91,26 @@ pub struct LaunchpadPreflightInput<'a> {
     pub allowed_licenses: &'a [String],
 }
 
-/// 汇总仓库信息、OSI 协议、Release 产物与图标探测结果，输出投稿预检结构。
+/// 汇总仓库信息、许可范围、Release 产物与图标探测结果，输出投稿预检结构。
 pub fn evaluate_launchpad_preflight(
     input: LaunchpadPreflightInput<'_>,
+) -> LaunchpadPreflightResult {
+    // 纯输入调用方直接提供已核对的许可。联网路径还需区分正文缺失与声明冲突。
+    let license = input.repo_res.ok().and_then(|repo| repo.license.clone());
+    evaluate_with_license(
+        input,
+        license
+            .map(|license| Assessment {
+                license,
+                confidence: Confidence::Verified,
+            })
+            .ok_or(Failure::Missing),
+    )
+}
+
+pub(super) fn evaluate_with_license(
+    input: LaunchpadPreflightInput<'_>,
+    evidence: crate::license_probe::Evidence,
 ) -> LaunchpadPreflightResult {
     let LaunchpadPreflightInput {
         coord,
@@ -156,38 +165,84 @@ pub fn evaluate_launchpad_preflight(
     };
     checks.push(dup_item);
 
-    let raw_license = repo_res
-        .ok()
-        .and_then(|r| r.license.as_deref())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    if repo_res.is_err() {
-        ok = false;
-        checks.push(PreflightCheckItem {
-            key: PreflightCheckKey::License,
-            status: PreflightCheckStatus::Fail,
-            detail: "仓库不可达，无法核验开源协议".to_string(),
-        });
-    } else if is_osi_allowed_license(&raw_license, allowed_licenses) {
-        checks.push(PreflightCheckItem {
-            key: PreflightCheckKey::License,
-            status: PreflightCheckStatus::Pass,
-            detail: format!("OSI 开源协议校验通过：{raw_license}"),
-        });
+    let raw = evidence
+        .as_ref()
+        .map(|a| a.license.as_str())
+        .unwrap_or_default()
+        .trim();
+    let review = yezi_model::license::no_claude_id(raw);
+    let license = review
+        .or_else(|| yezi_model::license::osi_name(raw))
+        .unwrap_or(raw);
+    let (status, detail) = if repo_res.is_err() {
+        (
+            PreflightCheckStatus::Fail,
+            "仓库不可达，无法核验开源协议".to_owned(),
+        )
+    } else if let Err(reason) = evidence.as_ref() {
+        (
+            PreflightCheckStatus::Fail,
+            match reason {
+                Failure::Read(error) => error.to_string(),
+                Failure::Closed => {
+                    "仓库明确声明闭源、专有、拒绝授权或限制用途，无法投稿".to_owned()
+                }
+                Failure::Missing => "未检测到明确的仓库许可，请核对 LICENSE 文件".to_owned(),
+                Failure::Invalid => "许可文件不是可核对的纯文本".to_owned(),
+                Failure::Conflict => {
+                    "仓库许可声明冲突、缺少基础授权或含不支持的许可，请核对 LICENSE".to_owned()
+                }
+            },
+        )
+    } else if yezi_model::is_placeholder_license(license) {
+        (
+            PreflightCheckStatus::Fail,
+            "未检测到明确的仓库许可，请核对 LICENSE 文件".to_owned(),
+        )
+    } else if !yezi_model::license::is_allowed_license(license, allowed_licenses) {
+        (
+            PreflightCheckStatus::Fail,
+            format!("协议 {license} 不在 YeZi 支持的投稿许可名单内"),
+        )
+    } else if review.is_some() {
+        (
+            PreflightCheckStatus::Warn,
+            format!("{license} 属于 No-Claude 特殊许可，投稿后需维护者人工复核 LICENSE 原文"),
+        )
+    } else if matches!(
+        &evidence,
+        Ok(Assessment {
+            confidence: Confidence::MissingText,
+            ..
+        })
+    ) {
+        (
+            PreflightCheckStatus::Warn,
+            format!("仅取得仓库许可标识 {license}，未获取 LICENSE 正文，投稿后需人工复核"),
+        )
+    } else if matches!(
+        &evidence,
+        Ok(Assessment {
+            confidence: Confidence::Uncertain,
+            ..
+        })
+    ) {
+        (
+            PreflightCheckStatus::Warn,
+            format!("{license} 存在多项许可、未核实的正文或附加限制，投稿后需人工复核全部许可文件"),
+        )
     } else {
-        ok = false;
-        let detail = if raw_license.is_empty() || raw_license.eq_ignore_ascii_case("NOASSERTION") {
-            "未检测到明确的 OSI SPDX 协议（缺失 LICENSE 或返回 NOASSERTION）".to_string()
-        } else {
-            format!("协议 {raw_license} 不在 YeZi 37 项 OSI 白名单内")
-        };
-        checks.push(PreflightCheckItem {
-            key: PreflightCheckKey::License,
-            status: PreflightCheckStatus::Fail,
-            detail,
-        });
-    }
+        (
+            PreflightCheckStatus::Pass,
+            format!("投稿许可校验通过：{license}"),
+        )
+    };
+    ok &= status != PreflightCheckStatus::Fail;
+    checks.push(PreflightCheckItem {
+        key: PreflightCheckKey::License,
+        status,
+        detail,
+    });
 
     let (latest_version, platforms, installable_asset_count, has_checksum_manifest) =
         match release_res {
@@ -328,7 +383,7 @@ pub fn evaluate_launchpad_preflight(
         repo_name,
         description,
         homepage,
-        license: raw_license,
+        license: license.to_owned(),
         latest_version,
         platforms,
         installable_asset_count,
@@ -423,8 +478,15 @@ pub async fn preflight_submission(
     let api_client = crate::forge::http::new_api_client()?;
 
     let token_ref = host_token.as_deref();
-    let (repo_res, release_res, icon_outcome) = tokio::join!(
-        crate::forge::ForgeRegistry::fetch_repo(&coord, token_ref),
+    let ((repo_res, evidence), release_res, icon_outcome) = tokio::join!(
+        async {
+            let result = crate::forge::ForgeRegistry::fetch_repo(&coord, token_ref).await;
+            let evidence = match &result {
+                Ok(repo) => crate::license_probe::launchpad(&coord, token_ref, repo).await,
+                Err(_) => Err(Failure::Missing),
+            };
+            (result, evidence)
+        },
         crate::forge::ForgeRegistry::fetch_latest_release(&coord, token_ref),
         resolve_preflight_icon(
             &icon_client,
@@ -446,14 +508,17 @@ pub async fn preflight_submission(
         }
     }
 
-    Ok(evaluate_launchpad_preflight(LaunchpadPreflightInput {
-        coord: &coord,
-        canonical_id: &canonical_id,
-        already_in_launchpad,
-        already_in_catalog,
-        repo_res: repo_res.as_ref().map_err(String::as_str),
-        release_res: release_res.as_ref().map_err(String::as_str),
-        icon_outcome,
-        allowed_licenses: &cfg.license_gate.allowed,
-    }))
+    Ok(evaluate_with_license(
+        LaunchpadPreflightInput {
+            coord: &coord,
+            canonical_id: &canonical_id,
+            already_in_launchpad,
+            already_in_catalog,
+            repo_res: repo_res.as_ref().map_err(String::as_str),
+            release_res: release_res.as_ref().map_err(String::as_str),
+            icon_outcome,
+            allowed_licenses: &cfg.license_gate.allowed,
+        },
+        evidence,
+    ))
 }

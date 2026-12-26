@@ -18,9 +18,33 @@ impl GiteaProvider {
     }
 }
 
+fn project_url(host: &str, owner: &str, repo: &str) -> String {
+    format!(
+        "https://{host}/api/v1/repos/{}/{}",
+        urlencoding::encode(owner),
+        urlencoding::encode(repo)
+    )
+}
+
 impl ForgeProvider for GiteaProvider {
     fn forge_type(&self) -> ForgeType {
         self.forge_type
+    }
+
+    fn fetch_license_files<'a>(
+        &'a self,
+        coord: &'a super::UniversalRepoCoord,
+        token: Option<&'a str>,
+        scope: super::LicenseScope<'a>,
+    ) -> BoxFuture<'a, Result<super::LicenseFiles, super::LicenseReadError>> {
+        let project = project_url(&coord.host, &coord.owner, &coord.repo);
+        Box::pin(super::license_files::read(
+            super::license_files::Api::Gitea,
+            project,
+            &coord.host,
+            token,
+            scope,
+        ))
     }
 
     fn fetch_repo<'a>(
@@ -34,12 +58,7 @@ impl ForgeProvider for GiteaProvider {
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Token);
 
             // owner/repo 统一 percent-encoding，防止非 coord 来源的特殊字符污染路径。
-            let url = format!(
-                "https://{}/api/v1/repos/{}/{}",
-                host,
-                urlencoding::encode(owner),
-                urlencoding::encode(repo)
-            );
+            let url = project_url(host, owner, repo);
             let spec = HttpRequestSpec {
                 observe_host_quota: Some(host),
                 ..HttpRequestSpec::api_get()
@@ -79,13 +98,16 @@ impl ForgeProvider for GiteaProvider {
             }
 
             let payload: GiteaRepoPayload = resp.json().map_err(|e| e.to_string())?;
-            let license = payload
-                .licenses
-                .and_then(|list| {
-                    list.into_iter()
-                        .map(|s| s.trim().to_string())
-                        .find(|s| !s.is_empty())
-                })
+            let ids = payload.licenses.unwrap_or_default();
+            let title = payload
+                .license
+                .as_ref()
+                .and_then(|v| v.get("name")?.as_str())
+                .map(str::to_owned);
+            let license = ids
+                .iter()
+                .find(|s| !s.trim().is_empty())
+                .cloned()
                 .or_else(|| extract_license_value(payload.license.as_ref()));
 
             Ok(ForgeRepoInfo::from_counts(
@@ -97,7 +119,8 @@ impl ForgeProvider for GiteaProvider {
                 payload.default_branch,
                 payload.website,
             )
-            .with_license_and_avatar(license, payload.owner.and_then(|o| o.avatar_url)))
+            .with_license_and_avatar(license, payload.owner.and_then(|o| o.avatar_url))
+            .with_license_metadata(ids, title))
         })
     }
 
@@ -111,12 +134,7 @@ impl ForgeProvider for GiteaProvider {
         Box::pin(async move {
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Token);
 
-            let url = format!(
-                "https://{}/api/v1/repos/{}/{}/releases/latest",
-                host,
-                urlencoding::encode(owner),
-                urlencoding::encode(repo)
-            );
+            let url = format!("{}/releases/latest", project_url(host, owner, repo));
             let spec = HttpRequestSpec {
                 observe_host_quota: Some(host),
                 ..HttpRequestSpec::api_get()

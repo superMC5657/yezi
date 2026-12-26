@@ -2127,7 +2127,16 @@ mod shared_data_tests {
             .update_host_rate_limit("api.github.com", Some(0), Some(60), Some(2_000_000_000))
             .unwrap();
         with_ipc(&rt, |invoke| {
-            let valid = fixture_item();
+            let gate = rt.custom().get_license_allowlist();
+            let mut valid = fixture_item();
+            if gate.enabled {
+                valid.license = gate
+                    .allowed
+                    .iter()
+                    .find(|id| !id.trim().is_empty())
+                    .unwrap()
+                    .clone();
+            }
             assert_eq!(
                 invoke(
                     "validate_custom_draft",
@@ -2136,6 +2145,23 @@ mod shared_data_tests {
                 .unwrap(),
                 json!([])
             );
+            for id in ["MulanPSL-2.0", "CC0-1.0", "LicenseRef-MITNC-1.0"] {
+                let mut candidate = valid.clone();
+                candidate.license = id.into();
+                let expected = if services::draft_field_errors(&candidate, Some(&gate)).is_empty() {
+                    json!([])
+                } else {
+                    json!([{ "field": "license", "code": "license_osi" }])
+                };
+                assert_eq!(
+                    invoke(
+                        "validate_custom_draft",
+                        json!({ "item": candidate, "strict": true })
+                    )
+                    .unwrap(),
+                    expected
+                );
+            }
             let mut partial = valid.clone();
             partial.name.clear();
             partial.homepage = Some("file:///fixture".into());
@@ -2158,7 +2184,6 @@ mod shared_data_tests {
                     { "field": "name", "code": "name_required" }, { "field": "homepage", "code": "homepage_scheme" }
                 ])
             );
-            let gate = rt.custom().get_license_allowlist();
             assert_eq!(services::draft_field_errors(&partial, Some(&gate)).len(), 2);
 
             let unset = "ui.trends.opts";

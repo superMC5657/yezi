@@ -24,7 +24,7 @@
 
 ### 2.2 D1 与置顶赞助的边界
 
-- 广场的免费普通上架流仍面向公开开源仓库、37 项 OSI 协议白名单（与 `[license_gate]` 同源）且含可安装构建资产的开源项目。
+- 广场的免费普通上架要求公开仓库、符合 [ADR-0018](0018-license-gate-configurable.md) 的投稿许可和可安装的构建产物。No-Claude 特殊许可允许提交，由维护者人工复核。
 - 顶部置顶推荐（`Spotlight`，坑位上限 4 个）为项目的商业赞助展示区：既可展示开源新品置顶，也可接入经维护者人工审核的开发者向商业赞助与广告，用于支持项目可持续维护。商业赞助不写入 `catalog_apps` / `custom_apps`，不参与首页与分类推荐打分，也不污染精选收录库的纯净性。
 - `pin_until` 双端过期守卫：数据仓每日工作流撤下到期置顶；客户端解析时对 `pin_until <= now` 的条目实时撤回「最新上架」流，并保证整页同一 `id` 只出现一次。
 - 置顶卡片恒带单色 `.status-tag`（`置顶推荐` / `Spotlight` 或赞助标识），保持 Linear 单色视觉克制，不使用彩色实心广告标、弹窗或强干扰广告形式。
@@ -47,7 +47,7 @@ ADR-0025 仅允许 `catalog.default_source_url` 经镜像回退。`launchpad.def
 
 ### 2.5 应用内只读投稿预检向导与 README 单色徽章分享器
 
-- **零写权限预检向导（`<LaunchpadSubmitModal>`）**：客户端提供 `preflight_launchpad_submission` 只读预检命令，在提交前现场核验跨托管源仓库可达性、广场/精选重复检测、37 项 OSI SPDX 协议门禁（始终按 `[license_gate]` 白名单口径核验，不受本地草稿放行开关影响）、Release 可安装二进制资产与平台推导、以及 D8 `https://` 自定义图标首包魔数嗅探或自动探测，并在弹窗内直接复用 `<LaunchpadCard>` 实时预览卡片渲染效果。预检通过后仍通过系统浏览器打开预填好表单字段的 `submit-launchpad.yml` GitHub Issue Form，由作者本人确认提交，保持 `OAUTH_SCOPE = "public_repo user read:org"` 不扩大上游仓库写权限。
+- **零写权限预检向导（`<LaunchpadSubmitModal>`）**：客户端提供 `preflight_launchpad_submission` 只读预检命令，在提交前现场核验跨托管源仓库可达性、广场/精选重复检测、投稿许可门禁（始终按 `[license_gate]` 白名单口径核验，不受本地草稿放行开关影响）、Release 可安装二进制资产与平台推导、以及 D8 `https://` 自定义图标首包魔数嗅探或自动探测，并在弹窗内直接复用 `<LaunchpadCard>` 实时预览卡片渲染效果。预检通过后仍通过系统浏览器打开预填好表单字段的 `submit-launchpad.yml` GitHub Issue Form，由作者本人确认提交，保持 `OAUTH_SCOPE = "public_repo user read:org"` 不扩大上游仓库写权限。
 - **单色徽章与协议深链分享器（`<ShareBadgeModal>`）**：广场卡片与详情页顶栏统一提供分享入口，一键生成 `yezi://launchpad/{id}` / `yezi://app/{id}` 原生协议深链、D4 单色样式（`#111111` / `#f4f4f5`）Shields 徽章及官网着陆页跳转的 Markdown / HTML 嵌入代码（规避 GitHub README 过滤非 `https://` 协议链接）。
 
 ## 3. 后果

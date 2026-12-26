@@ -1,4 +1,5 @@
 /** 测试演示站收录页、更新规则与关注提醒有状态 handler 的门禁与持久化。 */
+import { handlePreflightLaunchpadSubmission } from './launchpad';
 import { summaries } from '../fixtures';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PROJECT_CONFIG } from '../../config/projectConfig';
@@ -473,4 +474,15 @@ describe('installer download & cancel mock', () => {
     await expect(dlPromise).rejects.toThrow('download-cancelled:');
     expect(handleCancelDownload({ appId: 'acme/demo-dl' })).toBe(false);
   });
+});
+
+it('applies the configured Launchpad subset even when the local draft gate is off', () => {
+  const args = { repoUrl: 'acme/no-claude' };
+  const review = handlePreflightLaunchpadSubmission(args, { enabled: true, allowed: ['MITNC-1.0'] });
+  expect(review.license).toBe('MITNC-1.0');
+  expect(review.ok).toBe(true);
+  expect(review.checks.find((c) => c.key === 'license')?.status).toBe('warn');
+  const denied = handlePreflightLaunchpadSubmission(args, { enabled: false, allowed: ['MIT'] });
+  expect(denied.ok).toBe(false);
+  expect(denied.checks.find((c) => c.key === 'license')?.status).toBe('fail');
 });

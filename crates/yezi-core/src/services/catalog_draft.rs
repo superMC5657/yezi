@@ -87,14 +87,33 @@ pub(super) async fn move_in_to_draft(
             merge_detail(&mut app, detail.core);
         }
     }
-    save_with_icon(state, app).await
+    Box::pin(save_with_icon(state, app, None)).await
 }
 
-async fn save_with_icon(state: &AppState, app: AppCore) -> AppResult<CustomAppEntry> {
-    let remote = crate::icons::restore_or_fetch_icon_cycle(state, app.id.clone())
-        .await
-        .ok()
-        .map(|cycle| cycle.remote_url);
+async fn save_with_icon(
+    state: &AppState,
+    mut app: AppCore,
+    raw: Option<yezi_model::catalog_models::GitHubLicense>,
+) -> AppResult<CustomAppEntry> {
+    // 只在用户移入或新建草稿时补探，不给搜索列表逐条增加请求。
+    let auth = yezi_catalog::RequestCredential::github(state)?;
+    let probe = yezi_catalog::license_probe::github_draft(
+        &app.owner,
+        &app.repo,
+        auth.token(),
+        raw.as_ref(),
+        &app.license,
+        &app.description,
+    );
+    let (license, remote) = tokio::join!(
+        auth.scope(&state.signals, probe),
+        crate::icons::restore_or_fetch_icon_cycle(state, app.id.clone())
+    );
+    auth.check_current(state)?;
+    if let Some(license) = license {
+        app.license = license;
+    }
+    let remote = remote.ok().map(|cycle| cycle.remote_url);
     super::catalog_custom::write_custom_draft(
         state,
         build_draft(app, remote),
@@ -114,8 +133,8 @@ pub(super) async fn draft_from_repo(state: &AppState, input: &str) -> AppResult<
     if state.catalog.get_trusted_catalog_item(&id).is_some() {
         return Ok(RepoDraft::Cataloged { id });
     }
-    let app = Box::pin(fetch_repo(state, &coord, None)).await?;
-    repo_draft_outcome(Box::pin(save_with_icon(state, app)).await)
+    let (app, raw) = Box::pin(fetch_repo(state, &coord, None)).await?;
+    repo_draft_outcome(Box::pin(save_with_icon(state, app, raw)).await)
 }
 
 fn repo_draft_outcome(result: AppResult<CustomAppEntry>) -> AppResult<RepoDraft> {
@@ -135,12 +154,12 @@ async fn fetch_repo(
     state: &AppState,
     coord: &UniversalRepoCoord,
     api_base: Option<&str>,
-) -> AppResult<AppCore> {
+) -> AppResult<(AppCore, Option<yezi_model::catalog_models::GitHubLicense>)> {
     let auth = yezi_catalog::RequestCredential::github(state)?;
     let lookup = super::catalog_search::lookup_github_repo(state, coord, &auth, api_base);
     let summary = auth.scope(&state.signals, lookup).await;
     auth.check_current(state)?;
-    let summary = summary
+    let (summary, raw) = summary
         .ok_or_else(|| AppError::Http(format!("未能读取 {}/{}", coord.owner, coord.repo)))?;
     let mut app = normalize_source(summary)?;
     // 用户多半按小写填写，仓库名以 GitHub 返回的大小写为准。
@@ -155,7 +174,11 @@ async fn fetch_repo(
     if let Ok(detail) = Box::pin(detail).await {
         merge_detail(&mut app, detail.core);
     }
-    Ok(app)
+    // 当前仓库声明优先于详情缓存，主许可探测仍使用原始字段。
+    if let Some(id) = raw.as_ref().and_then(|lic| lic.resolve()) {
+        app.license = id;
+    }
+    Ok((app, raw))
 }
 
 fn merge_detail(app: &mut AppCore, detail: AppCore) {
@@ -509,6 +532,12 @@ mod tests {
         let srv = serve_concurrent(|raw| async move {
             let path = raw.split(' ').nth(1).unwrap_or_default().to_lowercase();
             match path.as_str() {
+                "/repos/acme/special" => Reply::ok(
+                    json!({"name":"Special","private":false,"license":{
+                        "key":"other","spdx_id":"LicenseRef-No-Claude","name":"Other"
+                    }})
+                    .to_string(),
+                ),
                 "/repos/acme/old" => Reply::ok(
                     json!({"full_name":"Acme/Tool","name":"Tool","private":false}).to_string(),
                 ),
@@ -537,7 +566,7 @@ mod tests {
                 state.scope(fetch_repo(state, &coord, Some(&base))).await
             }
         };
-        let item = build_draft(fetch("Acme/tool").await.unwrap(), None);
+        let item = build_draft(fetch("Acme/tool").await.unwrap().0, None);
         assert_eq!(item.id, "acme/tool");
         assert_eq!((item.owner.as_str(), item.repo.as_str()), ("Acme", "Tool"));
         assert_eq!(item.name, "Tool");
@@ -547,7 +576,13 @@ mod tests {
         assert_eq!(item.default_version, "v2.1.0");
         assert_eq!(item.platforms, ["windows"]);
         assert_eq!(item.category, "media");
-        let renamed = fetch("Acme/old").await.unwrap();
+        let (special, raw) = fetch("Acme/special").await.unwrap();
+        assert_eq!(special.license, "NO-CLAUDE");
+        assert_eq!(
+            raw.unwrap().spdx_id.as_deref(),
+            Some("LicenseRef-No-Claude")
+        );
+        let (renamed, _) = fetch("Acme/old").await.unwrap();
         assert_eq!(renamed.id, "acme/tool");
         assert!(matches!(
             fetch("Acme/Missing").await,

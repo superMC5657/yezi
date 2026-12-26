@@ -224,6 +224,7 @@ pub enum RepoCacheWrite {
 
 /// 单仓条件请求结果（区分 `200 Fresh` / `304 NotModified` / 离线旧载荷回退 `is_stale`）。
 pub struct RepoEtagFetchOutcome {
+    pub raw_license: Option<GitHubLicense>,
     pub item: AppSummary,
     pub cache_write: Option<RepoCacheWrite>,
     pub touched_url: Option<String>,
@@ -508,7 +509,7 @@ impl CatalogService {
         pre_confirmed: Option<String>,
         probe: bool,
         token: Option<&str>,
-    ) -> Result<AppSummary, String> {
+    ) -> Result<(AppSummary, Option<GitHubLicense>), String> {
         let repo_data: OnlineRepoResponse =
             serde_json::from_str(payload_json).map_err(|e| e.to_string())?;
         let (owner, repo) = coordinates(repo_data.full_name.as_deref(), owner, repo);
@@ -540,7 +541,7 @@ impl CatalogService {
             token,
         )
         .await;
-        Ok(item)
+        Ok((item, repo_data.license))
     }
 
     /// 带 `304 NotModified` / `is_stale` 状态区分的单仓条件拉取，供 `enrich_trend_repos` 等续期软 TTL 使用。
@@ -601,7 +602,7 @@ impl CatalogService {
         .0
         {
             super::http::EtagGetOutcome::Fresh { text, etag } => {
-                let item = Self::build_summary_from_repo_json(
+                let (item, raw_license) = Self::build_summary_from_repo_json(
                     &client,
                     owner,
                     repo,
@@ -618,6 +619,7 @@ impl CatalogService {
                     payload: text,
                 });
                 Ok(RepoEtagFetchOutcome {
+                    raw_license,
                     item,
                     cache_write,
                     touched_url: None,
@@ -627,7 +629,7 @@ impl CatalogService {
             }
             super::http::EtagGetOutcome::NotModified => {
                 if let Some(ref cached_text) = cached_payload {
-                    let item = Self::build_summary_from_repo_json(
+                    let (item, raw_license) = Self::build_summary_from_repo_json(
                         &client,
                         owner,
                         repo,
@@ -638,6 +640,7 @@ impl CatalogService {
                     )
                     .await?;
                     return Ok(RepoEtagFetchOutcome {
+                        raw_license,
                         item,
                         cache_write: None,
                         touched_url: Some(url),
@@ -673,7 +676,7 @@ impl CatalogService {
         token: Option<&str>,
     ) -> Result<RepoEtagFetchOutcome, String> {
         if let Some(cached_text) = cached_payload {
-            if let Ok(item) = Self::build_summary_from_repo_json(
+            if let Ok((item, raw_license)) = Self::build_summary_from_repo_json(
                 client,
                 owner,
                 repo,
@@ -685,6 +688,7 @@ impl CatalogService {
             .await
             {
                 return Ok(RepoEtagFetchOutcome {
+                    raw_license,
                     item,
                     cache_write: None,
                     touched_url: None,

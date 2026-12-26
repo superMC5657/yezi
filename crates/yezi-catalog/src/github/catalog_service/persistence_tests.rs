@@ -854,7 +854,15 @@ fn extra_manifest_rejects_invalid_coordinates_and_non_osi_licenses_as_a_unit() {
     let mut ambiguous = item("o/name.git");
     ambiguous.id = "o/name.git.git".into();
     assert!(prepare_manifest(&mut [ambiguous], false).is_err());
-    for license in ["NOASSERTION", "proprietary", "", "UNKNOWN"] {
+    for license in [
+        "NOASSERTION",
+        "proprietary",
+        "",
+        "UNKNOWN",
+        "MITNC",
+        "LicenseRef-No-Claude",
+        "APACHE-2.0-NO-CLAUDE",
+    ] {
         let mut bad = item("o/bad");
         bad.license = license.into();
         assert!(prepare_manifest(&mut [item("o/good"), bad], false).is_err());

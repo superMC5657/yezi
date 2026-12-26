@@ -289,6 +289,100 @@ fn preflight_accepts_mit_with_valid_assets_and_icon() {
 }
 
 #[test]
+fn license_preflight_distinguishes_review_from_approval_and_rejection() {
+    let (coord, id) = preflight_coord("acme/tool");
+    let gate = crate::config::LicenseGateConfig::default();
+    let repo_release = preflight_release("v1", vec![preflight_asset("tool-setup.exe", 5_000_000)]);
+    let check = |source: &str, allowed: &[String]| {
+        let repo = preflight_repo(Some(source));
+        let result = evaluate_launchpad_preflight(LaunchpadPreflightInput {
+            coord: &coord,
+            canonical_id: &id,
+            already_in_launchpad: false,
+            already_in_catalog: false,
+            repo_res: Ok(&repo),
+            release_res: Ok(&repo_release),
+            icon_outcome: PreflightIconOutcome::AutoProbed(None),
+            allowed_licenses: allowed,
+        });
+        let item = result
+            .checks
+            .into_iter()
+            .find(|c| c.key == PreflightCheckKey::License)
+            .unwrap();
+        (result.ok, result.license, item)
+    };
+    for id in &gate.allowed {
+        let (ok, _, item) = check(id, &gate.allowed);
+        assert!(ok, "{id}");
+        if yezi_model::license::no_claude_id(id).is_some() {
+            assert_eq!(item.status, PreflightCheckStatus::Warn);
+            assert!(item.detail.contains("人工复核"));
+        } else {
+            assert_eq!(item.status, PreflightCheckStatus::Pass);
+        }
+    }
+    let (ok, id, item) = check("LicenseRef-MITNC-1.0", &gate.allowed);
+    assert!(ok);
+    assert_eq!(id, "MITNC-1.0");
+    assert_eq!(item.status, PreflightCheckStatus::Warn);
+    assert!(!check("MITNC", &["MIT".into()]).0);
+    assert!(!check("MIT OR NO-CLAUDE", &gate.allowed).0);
+}
+
+#[test]
+fn preflight_never_auto_passes_a_missing_or_conflicting_license_file() {
+    let (coord, id) = preflight_coord("acme/tool");
+    let repo = preflight_repo(Some("MIT"));
+    let release = preflight_release("v1", vec![preflight_asset("tool-setup.exe", 5_000_000)]);
+    let gate = crate::config::LicenseGateConfig::default();
+    use crate::license_probe::{Assessment, Confidence, Failure};
+    use PreflightCheckStatus::{Fail, Pass, Warn};
+    let result = |id: &str, confidence| {
+        Ok(Assessment {
+            license: id.into(),
+            confidence,
+        })
+    };
+    for (evidence, expected) in [
+        (result("MIT", Confidence::Verified), Pass),
+        (result("MIT", Confidence::MissingText), Warn),
+        (result("MIT", Confidence::Uncertain), Warn),
+        (result("MITNC-1.0", Confidence::Uncertain), Warn),
+        (
+            Err(Failure::Read(crate::forge::LicenseReadError::Unavailable)),
+            Fail,
+        ),
+        (Err(Failure::Closed), Fail),
+        (Err(Failure::Conflict), Fail),
+    ] {
+        let result = super::preflight::evaluate_with_license(
+            LaunchpadPreflightInput {
+                coord: &coord,
+                canonical_id: &id,
+                already_in_launchpad: false,
+                already_in_catalog: false,
+                repo_res: Ok(&repo),
+                release_res: Ok(&release),
+                icon_outcome: PreflightIconOutcome::AutoProbed(None),
+                allowed_licenses: &gate.allowed,
+            },
+            evidence,
+        );
+        assert_eq!(result.ok, expected != PreflightCheckStatus::Fail);
+        assert_eq!(
+            result
+                .checks
+                .iter()
+                .find(|c| c.key == PreflightCheckKey::License)
+                .unwrap()
+                .status,
+            expected
+        );
+    }
+}
+
+#[test]
 fn preflight_blocks_noassertion_and_non_osi_licenses() {
     let (coord, id) = preflight_coord("acme/prop");
     let allowed = crate::config::LicenseGateConfig::default().allowed;

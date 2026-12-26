@@ -40,6 +40,7 @@ impl OnlineSearchResult {
 
 /// 单仓直查命中：卡片 + 平台已确认 Other + 私有标记 + 是否需后台流式补图。
 struct DirectLookupHit {
+    raw_license: Option<yezi_model::catalog_models::GitHubLicense>,
     item: AppSummary,
     confirmed_other: bool,
     is_private: bool,
@@ -73,10 +74,14 @@ pub(super) async fn lookup_github_repo(
     coord: &crate::forge::UniversalRepoCoord,
     auth: &yezi_catalog::RequestCredential,
     api_base: Option<&str>,
-) -> Option<AppSummary> {
+) -> Option<(
+    AppSummary,
+    Option<yezi_model::catalog_models::GitHubLicense>,
+)> {
     // Draft creation needs the current repository identity even after a rename.
     let lookup = direct_github_lookup(state, coord, true, auth, api_base);
-    Some(Box::pin(lookup).await?.item)
+    let hit = Box::pin(lookup).await?;
+    Some((hit.item, hit.raw_license))
 }
 
 /// GitHub 单仓直查：优先命中本地缓存，未命中再请求 `/repos/{owner}/{repo}` 并回填详情与平台。
@@ -129,35 +134,37 @@ async fn direct_github_lookup(
         )
     };
     let from_repo_card = matches!(&local_hit, Some((_, LocalHitSource::RepoCard)));
-    let (item, cache_write, touched_url, is_stale_hit, remote_private) = match local_hit {
-        Some((hit, _)) => {
-            Scene::Repo.record(Sample::Local);
-            (hit, None, None, false, None)
-        }
-        None => {
-            let out = state
-                .catalog
-                .fetch_online_repo_with_etag_outcome(
-                    &target.owner,
-                    &target.repo,
-                    token,
-                    Some(pre_confirmed.clone().unwrap_or_default()),
-                    cached_etag,
-                    cached_payload.clone(),
-                    false,
-                    api_base,
+    let (item, cache_write, touched_url, is_stale_hit, remote_private, raw_license) =
+        match local_hit {
+            Some((hit, _)) => {
+                Scene::Repo.record(Sample::Local);
+                (hit, None, None, false, None, None)
+            }
+            None => {
+                let out = state
+                    .catalog
+                    .fetch_online_repo_with_etag_outcome(
+                        &target.owner,
+                        &target.repo,
+                        token,
+                        Some(pre_confirmed.clone().unwrap_or_default()),
+                        cached_etag,
+                        cached_payload.clone(),
+                        false,
+                        api_base,
+                    )
+                    .await
+                    .ok()?;
+                (
+                    out.item,
+                    out.cache_write,
+                    out.touched_url,
+                    out.is_stale,
+                    Some(!out.is_explicitly_public),
+                    out.raw_license,
                 )
-                .await
-                .ok()?;
-            (
-                out.item,
-                out.cache_write,
-                out.touched_url,
-                out.is_stale,
-                Some(!out.is_explicitly_public),
-            )
-        }
-    };
+            }
+        };
     if is_stale_hit {
         Scene::Repo.record(Sample::Stale);
     }
@@ -208,6 +215,7 @@ async fn direct_github_lookup(
         && !item.core.icon.contains("simpleicons.org")
         && item.core.icon.trim().is_empty();
     Some(DirectLookupHit {
+        raw_license,
         item,
         confirmed_other: hydrated.confirmed_other,
         is_private: payload_private.unwrap_or(card_private),
@@ -1024,6 +1032,7 @@ mod tests {
                 let public_outcome = |name: &str, touched_url, conditional| {
                     EnrichFetchOutcome::from_repo_response(
                         RepoEtagFetchOutcome {
+                            raw_license: None,
                             item: synthetic_summary(name),
                             cache_write: None,
                             touched_url,
@@ -1120,6 +1129,7 @@ mod tests {
                     .map(|(repo, payload)| {
                         EnrichFetchOutcome::from_repo_response(
                             RepoEtagFetchOutcome {
+                                raw_license: None,
                                 item: synthetic_summary(repo),
                                 cache_write: Some(RepoCacheWrite::Validated {
                                     url: crate::github::github_repo_endpoint("acme", repo),
@@ -1187,6 +1197,7 @@ mod tests {
                 summary.core.description = "Old snapshot".into();
                 std::future::ready(vec![EnrichFetchOutcome::from_repo_response(
                     RepoEtagFetchOutcome {
+                        raw_license: None,
                         item: summary,
                         cache_write: None,
                         touched_url: Some(url.clone()),
@@ -1252,6 +1263,7 @@ mod tests {
                     }
                     std::future::ready(vec![EnrichFetchOutcome::from_repo_response(
                         RepoEtagFetchOutcome {
+                            raw_license: None,
                             item: synthetic_summary("public"),
                             cache_write: None,
                             touched_url: None,

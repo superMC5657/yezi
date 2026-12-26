@@ -13,11 +13,11 @@ pub const CATALOG_REPO_ISSUES_URL: &str = "https://github.com/superMC5657/yezi-c
 
 /// 预填正文中的本地校验说明。
 const PR_BODY_CHECK_NOTE: &str =
-    "本地校验：已通过提交档 `validate_custom_item(strict)`（canonical id / 必填字段 / OSI 协议），payload 见下方 JSON。";
+    "本地校验：已通过提交档 `validate_custom_item(strict)`（canonical id / 必填字段 / 许可名单），payload 见下方 JSON。";
 
 /// 生成单条收录申请 Issue 预填链接。
 pub fn build_single_pr_url(entry: &CustomAppEntry) -> String {
-    let item = &entry.item;
+    let item = &normalize_pr_item(&entry.item);
     let title = format!("[收录申请] {}", entry.id);
     let homepage = item.homepage.as_deref().unwrap_or("").trim();
     let body = format!(
@@ -41,8 +41,12 @@ pub fn build_single_pr_url(entry: &CustomAppEntry) -> String {
         category_name = item.category_name,
         version = item.default_version,
         status = entry.status,
-        check_note = PR_BODY_CHECK_NOTE,
-        payload = pr_single_payload_json(&normalize_pr_item(item)),
+        check_note = if yezi_model::license::no_claude_id(&item.license).is_some() {
+            "No-Claude 特殊许可，需维护者人工复核上游 LICENSE 原文。"
+        } else {
+            PR_BODY_CHECK_NOTE
+        },
+        payload = pr_single_payload_json(item),
     );
     let base_url = crate::config::get_project_config()
         .catalog
@@ -64,6 +68,9 @@ pub fn build_single_pr_url(entry: &CustomAppEntry) -> String {
 /// 规范化 Issue 预填条目：裁剪空字段、剔除启发式本地字段并置 `is_verified = true`（不改磁盘草稿）。
 fn normalize_pr_item(item: &CatalogItem) -> CatalogItem {
     let mut out = item.clone();
+    if let Some(id) = yezi_model::license::no_claude_id(&item.license) {
+        out.license = id.to_owned();
+    }
     if out
         .homepage
         .as_deref()
@@ -543,6 +550,17 @@ mod tests {
         assert!(url.contains("o%2Fr"));
         assert!(url.contains("MIT"));
         assert!(url.contains("payload_json"));
+    }
+
+    #[test]
+    fn submission_keeps_no_claude_distinct_from_ordinary_licenses() {
+        let item = entry_with_license("o/r", "LicenseRef-MITNC-1.0");
+        let url = build_single_pr_url(&item);
+        let decoded = urlencoding::decode(&url).unwrap();
+        assert!(decoded.contains("人工复核"));
+        assert!(decoded.contains(r#""license": "MITNC-1.0""#));
+        assert_eq!(item.item.license, "LicenseRef-MITNC-1.0");
+        assert!(!build_single_pr_url(&entry("o/r")).contains(&*urlencoding::encode("人工复核")));
     }
 
     #[test]

@@ -159,6 +159,15 @@ impl MockForge {
 }
 
 impl ForgeProvider for MockForge {
+    fn fetch_license_files<'a>(
+        &'a self,
+        _: &'a crate::forge::UniversalRepoCoord,
+        _: Option<&'a str>,
+        _: crate::forge::LicenseScope<'a>,
+    ) -> BoxFuture<'a, Result<crate::forge::LicenseFiles, crate::forge::LicenseReadError>> {
+        panic!("detail fetch must not probe license files")
+    }
+
     fn forge_type(&self) -> ForgeType {
         ForgeType::Codeberg
     }

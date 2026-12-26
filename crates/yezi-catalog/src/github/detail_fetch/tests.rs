@@ -223,6 +223,7 @@ fn test_resolve_detail_stats_license_unknown_sentinel() {
         forks_count: None,
         language: None,
         license: Some(crate::github::models::GitHubLicense {
+            name: None,
             key: None,
             spdx_id: None,
         }),
@@ -274,6 +275,7 @@ fn test_resolve_detail_stats_license_unknown_sentinel() {
 
     let repo_mit = super::GitHubRepoResponse {
         license: Some(crate::github::models::GitHubLicense {
+            name: None,
             key: Some("mit".to_string()),
             spdx_id: Some("MIT".to_string()),
         }),
@@ -285,6 +287,7 @@ fn test_resolve_detail_stats_license_unknown_sentinel() {
     // NOASSERTION 时回退到合法 key（如 "mit" -> "MIT"）
     let repo_key_fallback = super::GitHubRepoResponse {
         license: Some(crate::github::models::GitHubLicense {
+            name: None,
             key: Some("mit".to_string()),
             spdx_id: Some("NOASSERTION".to_string()),
         }),
@@ -472,6 +475,7 @@ fn test_resolve_detail_stats_prefers_catalog_concrete_license_over_repo() {
         forks_count: Some(20),
         language: None,
         license: Some(crate::github::models::GitHubLicense {
+            name: None,
             key: Some("apache-2.0".to_string()),
             spdx_id: Some("Apache-2.0".to_string()),
         }),

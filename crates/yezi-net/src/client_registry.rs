@@ -10,6 +10,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolKind {
     Api,
+    ForgeApiNoRedirect,
     IconCdn,
     Manifest,
     CatalogManifest,
@@ -106,7 +107,7 @@ fn builder(kind: PoolKind, snap: &ProxySnapshot, extra: &[String]) -> ClientBuil
     use crate::forge::http::{BROWSER_UA_VALUE, USER_AGENT_VALUE};
     let base = Client::builder().connect_timeout(crate::config::connect_timeout());
     let b = match kind {
-        PoolKind::Api | PoolKind::IconCdn => {
+        PoolKind::Api | PoolKind::ForgeApiNoRedirect | PoolKind::IconCdn => {
             // Raw-client consumers inherit the configured API deadline. An explicit
             // request deadline overrides it without changing the connection pool.
             let base = base
@@ -114,7 +115,9 @@ fn builder(kind: PoolKind, snap: &ProxySnapshot, extra: &[String]) -> ClientBuil
                 .tcp_keepalive(Duration::from_secs(60))
                 .pool_max_idle_per_host(20)
                 .pool_idle_timeout(Duration::from_secs(90));
-            if kind == PoolKind::Api {
+            if kind == PoolKind::ForgeApiNoRedirect {
+                base.user_agent(USER_AGENT_VALUE).redirect(reqwest::redirect::Policy::none()).referer(false)
+            } else if kind == PoolKind::Api {
                 base.user_agent(USER_AGENT_VALUE)
             } else {
                 base.redirect(reqwest::redirect::Policy::limited(10))

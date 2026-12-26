@@ -290,7 +290,7 @@ impl HttpExecutor {
         };
         let mut headers = headers.clone();
         let mut url = url.to_owned();
-        if spec.pool != PoolKind::Api {
+        if !matches!(spec.pool, PoolKind::Api | PoolKind::ForgeApiNoRedirect) {
             headers.remove(reqwest::header::AUTHORIZATION);
             headers.remove(reqwest::header::PROXY_AUTHORIZATION);
             headers.remove(reqwest::header::COOKIE);

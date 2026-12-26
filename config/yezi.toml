@@ -108,10 +108,49 @@ default_source_url = "https://raw.githubusercontent.com/superMC5657/yezi-catalog
 submit_issue_url = "https://github.com/superMC5657/yezi-catalog/issues/new"
 
 [license_gate]
-# 开源协议门禁总开关（默认开 = D1 严格；关闭仅放行本地草稿提交，不改变官方生态仓口径，见 ADR-0018）
+# 关闭仅影响本地收录与提交校验，官方仓库仍核验上游许可（ADR-0018）。
 enabled = true
-# 许可名单（默认与 OSI 全量名单同序同值；可配子集收窄范围，归一口径与校验侧一致）
-allowed = ["MIT", "ISC", "APACHE-2.0", "APACHE-1.1", "GPL-2.0", "GPL-2.0-ONLY", "GPL-2.0-OR-LATER", "GPL-3.0", "GPL-3.0-ONLY", "GPL-3.0-OR-LATER", "LGPL-2.0", "LGPL-2.0-ONLY", "LGPL-2.0-OR-LATER", "LGPL-2.1", "LGPL-2.1-ONLY", "LGPL-2.1-OR-LATER", "LGPL-3.0", "LGPL-3.0-ONLY", "LGPL-3.0-OR-LATER", "AGPL-3.0", "AGPL-3.0-ONLY", "AGPL-3.0-OR-LATER", "BSD-2-CLAUSE", "BSD-3-CLAUSE", "MPL-2.0", "MPL-1.1", "MPL-1.0", "MS-PL", "MS-RL", "UNLICENSE", "ZLIB", "ARTISTIC-2.0", "EPL-1.0", "EPL-2.0", "CDDL-1.0", "OSL-3.0", "AFL-3.0"]
+# 可按需收窄。No-Claude 仅可送审，不计入 OSI 许可。
+allowed = [
+    "0BSD", "AAL", "AFL-3.0", "AGPL-3.0", "APACHE-1.1",
+    "APACHE-2.0", "APL-1.0", "APSL-2.0", "ARTISTIC-1.0", "ARTISTIC-1.0-PERL",
+    "ARTISTIC-2.0", "BLUEOAK-1.0.0", "BSD-1-CLAUSE", "BSD-2-CLAUSE", "BSD-2-CLAUSE-PATENT",
+    "BSD-3-CLAUSE", "BSD-3-CLAUSE-LBNL", "BSD-3-CLAUSE-OPEN-MPI", "BSL-1.0", "CAL-1.0",
+    "CATOSL-1.1", "CDDL-1.0", "CDDL-1.1", "CECILL-2.1", "CERN-OHL-P-2.0",
+    "CERN-OHL-S-2.0", "CERN-OHL-W-2.0", "CNRI-PYTHON", "CNRI-PYTHON-GPL-COMPATIBLE", "CPAL-1.0",
+    "CPL-1.0", "CUA-OPL-1.0", "CURL", "ECL-1.0", "ECL-2.0",
+    "ECOS-2.0", "EFL-1.0", "EFL-2.0", "ENTESSA", "EPL-1.0",
+    "EPL-2.0", "EUDATAGRID", "EUPL-1.1", "EUPL-1.2", "FAIR",
+    "FRAMEWORX-1.0", "GPL-1.0", "GPL-2.0", "GPL-3.0", "HPND",
+    "ICU", "INTEL", "IPA", "IPL-1.0", "ISC",
+    "JAM", "LGPL-2.0", "LGPL-2.1", "LGPL-3.0", "LILIQ-P-1.1",
+    "LILIQ-R-1.1", "LILIQ-RPLUS-1.1", "LPL-1.0", "LPL-1.02", "LPPL-1.3C",
+    "MIROS", "MIT", "MIT-0", "MIT-CMU", "MOTOSOTO",
+    "MPL-1.0", "MPL-1.1", "MPL-2.0", "MS-PL", "MS-RL",
+    "MULANPSL-2.0", "MULTICS", "NASA-1.3", "NAUMEN", "NCSA",
+    "NGPL", "NIST-SOFTWARE", "NOKIA", "NPOSL-3.0", "NTP",
+    "OCLC-2.0", "OFL-1.1", "OGTSL", "OLDAP-2.8", "OLFL-1.3",
+    "OSC-1.0", "OSET-PL-2.1", "OSL-1.0", "OSL-2.1", "OSL-3.0",
+    "PHP-3.0", "PHP-3.01", "POSTGRESQL", "PYTHON-2.0", "PYTHON-2.0.1",
+    "QPL-1.0", "RPL-1.1", "RPL-1.5", "RPSL-1.0", "RSCPL",
+    "SIMPL-2.0", "SISSL", "SLEEPYCAT", "SPL-1.0", "UCL-1.0",
+    "UNICODE-3.0", "UNICODE-DFS-2016", "UNLICENSE", "UPL-1.0", "VSL-1.0",
+    "W3C-20150513", "WATCOM-1.0", "WORDNET", "WXWINDOWS", "XNET",
+    "ZLIB", "ZPL-2.0", "ZPL-2.1", "AFL-1.1", "AFL-1.2",
+    "AFL-2.0", "AFL-2.1", "AGPL-3.0-ONLY", "AGPL-3.0-OR-LATER", "ALGLIB-DOCUMENTATION",
+    "APSL-1.0", "APSL-1.1", "APSL-1.2", "ARTISTIC-1.0-CL8", "BSD-ASK-TO-ENDORSE",
+    "CAL-1.0-COMBINED-WORK-EXCEPTION", "GPL-2.0-ONLY", "GPL-2.0-OR-LATER", "GPL-3.0-ONLY", "GPL-3.0-OR-LATER",
+    "LGPL-2.0-ONLY", "LGPL-2.0-OR-LATER", "LGPL-2.1-ONLY", "LGPL-2.1-OR-LATER", "LGPL-3.0-ONLY",
+    "LGPL-3.0-OR-LATER", "MIT-MODERN-VARIANT", "MPL-2.0-NO-COPYLEFT-EXCEPTION", "OFL-1.1-NO-RFN", "OFL-1.1-RFN",
+    "OSL-2.0", "W3C", "GPL-1.0-ONLY", "GPL-1.0-OR-LATER",
+    "Jabber Open Source License",
+    "Los Alamos National Labs BSD-3 Variant",
+    "MITRE Collaborative Virtual Workspace License",
+    "CC0-1.0",
+    "MITNC-1.0", "APACHE-2.0-NO-CLAUDE", "GPL-3.0-NO-CLAUDE",
+    "GPL-2.0-NO-CLAUDE", "AGPL-3.0-NO-CLAUDE", "BSD-NO-CLAUDE",
+    "NO-CLAUDE",
+]
 
 [launchpad]
 # 广场静态清单默认同步地址（默认由 [compile_locks] 锁定，指向独立数据仓 yezi-launchpad）

@@ -1,4 +1,4 @@
-import { isOsiApprovedLicense, normalizeLicense, validatePendingDraft } from '../demo/handlers/draftValidation';
+import { isAllowedLicense, normalizeLicense, validatePendingDraft } from '../demo/handlers/draftValidation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
@@ -101,23 +101,23 @@ describe('Offline validation fixture behavior', () => {
   it('rejects non-allowlist license in submit mode (D1)', () => {
     const item = { ...PENDING_EMPTY_DRAFT, id: 'o/r', name: 'Demo', owner: 'o', repo: 'r', description: 'd', category: 'dev', homepage: 'https://example.com', license: 'CC-BY-4.0' };
     expect(validatePendingDraft(item, 'submit', gate).license).toBe('license_osi');
-    expect(isOsiApprovedLicense('MIT', gate)).toBe(true);
-    expect(isOsiApprovedLicense('mit', gate)).toBe(true);
-    expect(isOsiApprovedLicense('gpl-3.0+', gate)).toBe(true);
-    expect(isOsiApprovedLicense('CC-BY-4.0', gate)).toBe(false);
+    expect(isAllowedLicense('MIT', gate)).toBe(true);
+    expect(isAllowedLicense('mit', gate)).toBe(true);
+    expect(isAllowedLicense('gpl-3.0+', gate)).toBe(true);
+    expect(isAllowedLicense('CC-BY-4.0', gate)).toBe(false);
   });
 
   it('submit mode normalizes both sides before comparing', () => {
     expect(normalizeLicense('gpl-3.0+')).toBe('GPL-3.0-OR-LATER');
-    expect(isOsiApprovedLicense('apache 2.0', gate)).toBe(true);
+    expect(isAllowedLicense('apache 2.0', gate)).toBe(true);
   });
 
   it('submit mode without a gate fails closed (never falls back to a baked-in list)', () => {
     const item = { ...PENDING_EMPTY_DRAFT, id: 'o/r', name: 'Demo', owner: 'o', repo: 'r', description: 'd', category: 'dev', homepage: 'https://example.com', license: 'MIT' };
     expect(validatePendingDraft(item, 'submit').license).toBe('license_gate_unavailable');
     expect(validatePendingDraft(item, 'submit', null).license).toBe('license_gate_unavailable');
-    expect(isOsiApprovedLicense('MIT', null)).toBe(false);
-    expect(isOsiApprovedLicense('MIT', undefined)).toBe(false);
+    expect(isAllowedLicense('MIT', null)).toBe(false);
+    expect(isAllowedLicense('MIT', undefined)).toBe(false);
   });
 
   it('disabled gate permits any non-empty license (backend mirror)', () => {

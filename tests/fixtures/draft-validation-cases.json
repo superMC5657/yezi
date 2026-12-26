@@ -2,7 +2,7 @@
   "note": "草稿校验契约样例（TS UI 镜像 ↔ Rust 权威门禁）。两侧各跑一遍，断言 ok 与首个阻断字段一致；新增规则先在此加样例。 aliases/platforms/identifiers/install_dirs 等维度不参与门禁（两侧一致），样例锁定维度存在时 ok/首错序不变。",
   "gate": {
     "enabled": true,
-    "allowed": ["MIT", "Apache-2.0", "GPL-3.0", "GPL-3.0-OR-LATER"]
+    "allowed": ["MIT", "Apache-2.0", "GPL-3.0", "GPL-3.0-OR-LATER", "MulanPSL-2.0", "CC0-1.0", "Jabber Open Source License", "MITNC-1.0", "NO-CLAUDE", "APACHE-2.0-NO-CLAUDE"]
   },
   "cases": [
     {
@@ -279,6 +279,171 @@
         "category": "dev",
         "homepage": "https://example.com",
         "license": "CC-BY-4.0"
+      },
+      "expect": { "ok": false, "field": "license" }
+    },
+    {
+      "name": "submit accepts MulanPSL-2.0 with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "MulanPSL-2.0"
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "name": "submit accepts CC0-1.0 with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "CC0-1.0"
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "name": "submit accepts Jabber Open Source License with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "Jabber Open Source License"
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "name": "submit accepts LicenseRef-MITNC-1.0 with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "LicenseRef-MITNC-1.0"
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "name": "submit accepts MITNC with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "MITNC"
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "name": "submit accepts LicenseRef-No-Claude with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "LicenseRef-No-Claude"
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "name": "submit accepts LicenseRef-Apache-2.0-NC with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "LicenseRef-Apache-2.0-NC"
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "name": "submit rejects GPL-3.0-NO-CLAUDE with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "GPL-3.0-NO-CLAUDE"
+      },
+      "expect": { "ok": false, "field": "license" }
+    },
+    {
+      "name": "submit rejects MIT OR NO-CLAUDE with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "MIT OR NO-CLAUDE"
+      },
+      "expect": { "ok": false, "field": "license" }
+    },
+    {
+      "name": "submit rejects MITNC-1.0-extra with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "MITNC-1.0-extra"
+      },
+      "expect": { "ok": false, "field": "license" }
+    },
+    {
+      "name": "submit rejects Jabber_Open_Source_License with configured subset",
+      "mode": "submit",
+      "item": {
+        "id": "acme/atlas",
+        "owner": "acme",
+        "repo": "atlas",
+        "name": "Atlas",
+        "description": "tool",
+        "category": "dev",
+        "homepage": "https://example.com",
+        "license": "Jabber_Open_Source_License"
       },
       "expect": { "ok": false, "field": "license" }
     },

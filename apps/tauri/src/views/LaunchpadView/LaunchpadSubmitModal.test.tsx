@@ -56,6 +56,14 @@ const PASS_RESULT: LaunchpadPreflightResult = {
   ],
 };
 
+const REVIEW_RESULT: LaunchpadPreflightResult = {
+  ...PASS_RESULT,
+  license: 'MITNC-1.0',
+  checks: PASS_RESULT.checks.map((check) => check.key === 'license'
+    ? { ...check, status: 'warn', detail: 'MITNC-1.0 属于 No-Claude 特殊许可，投稿后需维护者人工复核 LICENSE 原文' }
+    : check),
+};
+
 const FAIL_RESULT: LaunchpadPreflightResult = {
   ...PASS_RESULT,
   ok: false,
@@ -148,6 +156,16 @@ describe('LaunchpadSubmitModal', () => {
     expect(openedUrl.searchParams.get('launch_tier')).toMatch(/^spotlight-7d\b/);
     expect(openedUrl.searchParams.get('custom_icon_url')).toBe('https://cdn.simpleicons.org/hyper');
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows No-Claude as a manual review while keeping the submission available', async () => {
+    api.preflightLaunchpadSubmission.mockResolvedValueOnce(REVIEW_RESULT);
+    render(<LaunchpadSubmitModal onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/开源仓库地址/), { target: { value: 'acme/hyper-term' } });
+    fireEvent.change(screen.getByLabelText(/一句话自荐语/), { target: { value: '示例项目' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('launchpad-preflight-run')); });
+    expect(await screen.findByText(/MITNC-1.0.*人工复核/)).toBeTruthy();
+    expect((screen.getByTestId('launchpad-submit-confirm') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('keeps submit button disabled when preflight fails or maker_note contains newlines', async () => {
@@ -366,7 +384,7 @@ describe('Launchpad submission lifecycle', () => {
     const { run, submit, repo, name } = wizard();
     fireEvent.click(run);
     fireEvent.change(repo, { target: { value: 'cb:acme/b' } });
-    await act(async () => { finish(PASS_RESULT); });
+    await act(async () => { finish(REVIEW_RESULT); });
     expect(name.value).toBe('');
     expect(screen.queryByTestId('launchpad-preflight-checks')).toBeNull();
     fireEvent.change(repo, { target: { value: 'acme/hyper-term' } });

@@ -444,7 +444,7 @@
       "homepage_required": "Enter a homepage",
       "homepage_scheme": "Homepage must start with http:// or https://",
       "license_required": "Enter a license",
-      "license_osi": "Only OSI-approved licenses are accepted",
+      "license_osi": "This license is not on the submission list",
       "license_gate_unavailable": "License list isn't loaded yet. Try again later",
       "pr_url_scheme": "Issue link must start with https://",
       "identifiers_format": "Enter a platform and program name on each line, e.g. linux=tool",
@@ -642,7 +642,7 @@
     "share_badge": "Share / Get README badge",
     "wizard": {
       "title": "Launchpad Submission Preflight",
-      "subtitle": "Verify repository reachability, the 37-item OSI license gate, release installers, and icon locally before opening GitHub",
+      "subtitle": "Check the repository, license, release assets and icon. No-Claude licenses require manual review.",
       "repo_label": "Repository URL",
       "repo_placeholder": "owner/repo or https://github.com/owner/repo",
       "repo_hint": "Supports public GitHub, Codeberg, Gitea, and GitLab repositories",
