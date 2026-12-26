@@ -737,6 +737,17 @@ impl CoreRuntime {
         }
     }
 
+    /// 根据正文和仓库上下文生成 README 与章节目录，无需启动数据库或后台任务。
+    pub fn prepare_readme(
+        markdown: &str,
+        owner: &str,
+        repo: &str,
+        forge_host: &str,
+        dark: bool,
+    ) -> crate::services::ReadmeDocument {
+        crate::services::prepare_readme(markdown, owner, repo, forge_host, dark)
+    }
+
     /// 本地自维护草稿、收录与 Issue 预填门面。
     pub fn custom(&self) -> crate::services::CustomAppsFacade {
         crate::services::CustomAppsFacade {
