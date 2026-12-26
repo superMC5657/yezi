@@ -5,7 +5,7 @@ import { copyTextToClipboard } from '../utils/appHelper';
 const COPIED_MS = 1500;
 
 /**
- * 复制文字，并记住刚复制的是哪一项，配合 `CopyIcon` 使用。
+ * 复制文字或执行自定义剪贴板写入，并记住刚复制的是哪一项，配合 `CopyIcon` 使用。
  *
  * 连续复制时以最后一次为准。过期请求不再尝试备用复制，返回 undefined。
  */
@@ -30,12 +30,23 @@ export function useCopy<K extends string = string>() {
     [],
   );
 
-  const copy = useCallback(async (key: K, text: string): Promise<boolean | undefined> => {
+  const copy = useCallback(async (
+    key: K, value: string | ((signal: AbortSignal) => Promise<void>),
+  ): Promise<boolean | undefined> => {
     attempt.current?.abort();
     const current = new AbortController();
     attempt.current = current;
     setFailedKey(null);
-    const ok = await copyTextToClipboard(text, current.signal);
+    let ok = false;
+    try {
+      if (typeof value === 'string') ok = await copyTextToClipboard(value, current.signal);
+      else {
+        await value(current.signal);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
     if (current.signal.aborted) return;
     clearTimeout(timer.current);
     setCopiedKey(ok ? key : null);

@@ -5,11 +5,6 @@ static MD_IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"!\[(.*?)\]\((\s*<)?([^\s\)>]+)(>)?(\s+.*?)?\)").expect("invalid MD_IMG_RE regex")
 });
 
-static HTML_IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)<img\s+([^>]*?)src=["']([^"']+)["']([^>]*?)>"#)
-        .expect("invalid HTML_IMG_RE regex")
-});
-
 static LOGO_HTML_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)<img\s+[^>]*?src=["']([^"']+)["'][^>]*>"#)
         .expect("invalid LOGO_HTML_RE regex")
@@ -23,10 +18,6 @@ static GITHUB_BLOB_RE: LazyLock<Regex> = LazyLock::new(|| {
 static GITHUB_RAW_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)^https?://github\.com/([^/]+)/([^/]+)/raw/([^/]+)/([^?#]+)(?:[?#].*)?$"#)
         .expect("invalid GITHUB_RAW_RE regex")
-});
-
-static MD_REF_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?m)^(\s*\[[^\]]+\]:\s*)(\S+)(\s*.*)$"#).expect("invalid MD_REF_LINK_RE regex")
 });
 
 /// 远端地址判定（单收敛点）：仅 `http(s)` 为有效地址；`clean_image_url`
@@ -75,6 +66,14 @@ impl CatalogService {
         // 本地盘路径拒收：返回空，调用方经 `is_http_url` 统一视为无。
         if is_local_disk_path(trimmed) {
             return String::new();
+        }
+
+        // 查询参数与片段不属于文件名，主题标记还需保留到展示阶段。
+        if let Some((path, marker @ ("gh-dark-mode-only" | "gh-light-mode-only"))) =
+            trimmed.split_once('#')
+        {
+            let cleaned = Self::clean_image_url_with_mirror(path, owner, repo);
+            return format!("{cleaned}#{marker}");
         }
 
         // GitHub 官方素材资产与第三方 CDN 原样透传。
@@ -130,7 +129,8 @@ impl CatalogService {
         }
 
         // 相对路径转 Raw 绝对地址（如 ./assets/logo.png → HEAD 下同路径）。
-        let clean_path = trimmed.trim_start_matches("./").trim_start_matches('/');
+        let (path, suffix) = trimmed.split_at(trimmed.find(['?', '#']).unwrap_or(trimmed.len()));
+        let clean_path = path.trim_start_matches("./").trim_start_matches('/');
         let clean_path = clean_path.trim_start_matches("../").trim_start_matches('/');
 
         // 对相对路径中可能未转义的空格及特殊字符进行安全 URL 编码
@@ -146,66 +146,11 @@ impl CatalogService {
             .collect::<Vec<_>>()
             .join("/");
 
-        let raw_url = format!(
-            "https://raw.githubusercontent.com/{}/{}/HEAD/{}",
-            owner, repo, encoded_path
-        );
-        raw_url
+        format!("https://raw.githubusercontent.com/{owner}/{repo}/HEAD/{encoded_path}{suffix}")
     }
 
     pub fn rewrite_readme_images(raw_markdown: &str, owner: &str, repo: &str) -> String {
-        // 1. 重写 Markdown 语法图片: ![alt](url) 或 ![alt](url "title")
-        let md_replaced = MD_IMG_RE.replace_all(raw_markdown, |caps: &regex::Captures| {
-            let alt = &caps[1];
-            let url = &caps[3];
-            let title = caps.get(5).map(|m| m.as_str()).unwrap_or("");
-            // 存库只做远端改写；本地缓存替换由展示层逐图处理，不进库。
-            let rewritten_url = Self::clean_image_url(url, owner, repo);
-            if title.is_empty() {
-                format!("![{}]({})", alt, rewritten_url)
-            } else {
-                format!("![{}]({}{})", alt, rewritten_url, title)
-            }
-        });
-
-        // 2. 重写 Markdown 引用式链接/图片定义: [ref]: url
-        let ref_replaced = MD_REF_LINK_RE.replace_all(&md_replaced, |caps: &regex::Captures| {
-            let prefix_part = &caps[1];
-            let url = &caps[2];
-            let suffix_part = &caps[3];
-            let lower_url = url.to_lowercase();
-            let is_img = lower_url.ends_with(".png")
-                || lower_url.ends_with(".svg")
-                || lower_url.ends_with(".jpg")
-                || lower_url.ends_with(".jpeg")
-                || lower_url.ends_with(".gif")
-                || lower_url.ends_with(".webp")
-                || lower_url.ends_with(".ico")
-                || lower_url.ends_with(".avif")
-                || lower_url.contains("/blob/")
-                || lower_url.contains("/raw/")
-                || (!url.starts_with("http://")
-                    && !url.starts_with("https://")
-                    && !url.starts_with('#')
-                    && !url.starts_with("mailto:"));
-            if is_img {
-                let rewritten_url = Self::clean_image_url(url, owner, repo);
-                format!("{}{}{}", prefix_part, rewritten_url, suffix_part)
-            } else {
-                format!("{}{}{}", prefix_part, url, suffix_part)
-            }
-        });
-
-        // 3. 重写 HTML <img> 标签语法: <img ... src="url" ...>
-        let html_replaced = HTML_IMG_RE.replace_all(&ref_replaced, |caps: &regex::Captures| {
-            let before = &caps[1];
-            let url = &caps[2];
-            let after = &caps[3];
-            let rewritten_url = Self::clean_image_url(url, owner, repo);
-            format!(r#"<img {}src="{}"{}>"#, before, rewritten_url, after)
-        });
-
-        html_replaced.into_owned()
+        super::readme_document::rewrite_images(raw_markdown, owner, repo)
     }
 
     /// 从 README 前 40 行提取首部 Logo 远端地址（仅提取 URL，不改写正文）。

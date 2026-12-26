@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { marked } from 'marked';
+import { jumpToReadme, renderReadme, usePreparedReadme } from './readmeDocument';
 import { tauriApi, type ReadmeVariant } from '../../services/api';
-import { sanitizeHtml } from '../../utils/sanitize';
 import { useResolvedMarkdownImages } from '../../services/assetCache';
-import { normalizeId } from '../../services/normalizeId';
-import { scrollBehavior } from '../../lib/motion';
+import {
+  README_VARIANTS_TTL_MS, readmeCacheKey, readmeVariantsCache, rememberVariants,
+} from '../../services/readmeVariantsCache';
 
 // GitHub Markdown 块级引用 Alerts 预处理器（支持 [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]）
 function preprocessGitHubAlerts(markdown: string, t?: TFunction): string {
@@ -37,45 +37,6 @@ type ReadmeLang = 'zh-CN' | 'en-US';
 function defaultLangFromI18n(lng?: string): ReadmeLang {
   if (lng && lng.toLowerCase().startsWith('zh')) return 'zh-CN';
   return 'en-US';
-}
-
-// README 变体内存缓存：appId（小写）维度存 variants + mtime，TTL 复用详情 30min。
-// 命中且未过期直接复用，不调 getReadmeVariants；语言切换只切 activeMarkdown，不触发重拉。
-const README_VARIANTS_TTL_MS = 30 * 60 * 1000;
-const README_VARIANTS_LIMIT = 48;
-
-interface ReadmeVariantsCacheEntry {
-  variants: ReadmeVariant[];
-  mtime: number;
-}
-
-const readmeVariantsCache = new Map<string, ReadmeVariantsCacheEntry>();
-
-function rememberVariants(key: string, entry: ReadmeVariantsCacheEntry) {
-  readmeVariantsCache.delete(key);
-  readmeVariantsCache.set(key, entry);
-  if (readmeVariantsCache.size > README_VARIANTS_LIMIT) {
-    readmeVariantsCache.delete(readmeVariantsCache.keys().next().value!);
-  }
-}
-
-function readmeCacheKey(appId: string): string {
-  return normalizeId(appId);
-}
-
-/** 清理 README 变体内存缓存（传 appId 精准清理，否则全清）。 */
-export function clearReadmeVariantsCache(appId?: string): void {
-  if (appId) {
-    readmeVariantsCache.delete(readmeCacheKey(appId));
-  } else {
-    readmeVariantsCache.clear();
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('yezi:oauth-changed', () => {
-    readmeVariantsCache.clear();
-  });
 }
 
 function normalizeReadmeVariants(input: unknown): ReadmeVariant[] {
@@ -251,10 +212,16 @@ export function useDetailReadme(opts: {
 
   const { rawBaseUrl, repoBaseUrl } = useMemo(() => {
     const host = forgeHost || 'github.com';
-    if (host.includes('github.com')) {
+    if (host === 'github.com') {
       return {
         rawBaseUrl: `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/`,
         repoBaseUrl: `https://github.com/${owner}/${repo}/blob/HEAD/`,
+      };
+    }
+    if (host.includes('gitlab')) {
+      return {
+        rawBaseUrl: `https://${host}/${owner}/${repo}/-/raw/HEAD/`,
+        repoBaseUrl: `https://${host}/${owner}/${repo}/-/blob/HEAD/`,
       };
     }
     return {
@@ -263,19 +230,13 @@ export function useDetailReadme(opts: {
     };
   }, [owner, repo, forgeHost]);
 
-  // 净化后的基准 HTML（同步首屏），本地缓存命中后再升级为替换版
-  const baseReadmeHtml = useMemo(() => {
-    if (!activeMarkdown) return '';
-    const preprocessed = preprocessGitHubAlerts(activeMarkdown, t);
-    const rawParsed = marked.parse(preprocessed, {
-      async: false,
-      gfm: true,
-      breaks: false,
-    }) as string;
-    return sanitizeHtml(rawParsed, { rawBaseUrl, repoBaseUrl, disableLinkDrag: true });
-  }, [activeMarkdown, rawBaseUrl, repoBaseUrl, t]);
-
-  // 图片收敛：真实 Tauri 下首屏不挂远端图片，经后端缓存解析为 data: 后回填（动态徽章保持原链）。
+  const { document, dark, pending } = usePreparedReadme(activeMarkdown, owner, repo, forgeHost);
+  const { html: baseReadmeHtml, headings } = useMemo(() => renderReadme(
+    pending ? '' : preprocessGitHubAlerts(document?.markdown ?? activeMarkdown, t),
+    { prepared: document, dark, rawBaseUrl, repoBaseUrl,
+      preview: t('readme.preview'), notes: t('readme.notes'), back: t('readme.back') },
+  ), [activeMarkdown, document, pending, dark, rawBaseUrl, repoBaseUrl, t]);
+  // 真实 Tauri 下远端图片统一经后端缓存解析。
   const { htmlProps: readmeHtmlProps, containerRef: readmeContainerRef } = useResolvedMarkdownImages(baseReadmeHtml, appId);
 
   const setReadmeLang = (lang: ReadmeLang) => {
@@ -293,30 +254,7 @@ export function useDetailReadme(opts: {
     // 内部锚点平滑跳转
     if (href.startsWith('#')) {
       e.preventDefault();
-      const rawFragment = href.slice(1);
-      let anchorId = rawFragment;
-      try {
-        anchorId = decodeURIComponent(rawFragment);
-      } catch {
-        // 非法百分号编码时回退原始片段，不抛出未捕获异常
-      }
-      if (anchorId) {
-        const escapedAnchorId =
-          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-            ? CSS.escape(anchorId)
-            : anchorId.replace(/["\\\n\r\f]/g, (ch) => `\\${ch.codePointAt(0)!.toString(16)} `);
-        let targetEl: Element | null = document.getElementById(anchorId);
-        if (!targetEl) {
-          try {
-            targetEl = document.querySelector(`[name="${escapedAnchorId}"]`);
-          } catch {
-            targetEl = null;
-          }
-        }
-        if (targetEl) {
-          targetEl.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
-        }
-      }
+      jumpToReadme(e.currentTarget, href.slice(1));
       return;
     }
 
@@ -346,7 +284,10 @@ export function useDetailReadme(opts: {
   };
 
   return {
+    activeMarkdown,
     readmeHtmlProps,
+    headings,
+    pending,
     readmeContainerRef,
     handleReadmeClick,
     handleReadmeImageErrorCapture,

@@ -111,6 +111,7 @@ pub fn run() {
             commands::cached_card_actions,
             commands::get_cached_app_details_batch,
             commands::get_confirmed_icons_batch,
+            commands::prepare_readme,
             commands::get_readme_variants,
             commands::fetch_or_cache_asset_url,
             commands::get_installed_apps,

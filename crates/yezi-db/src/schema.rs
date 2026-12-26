@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 16;
+const CURRENT_USER_VERSION: i64 = 17;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -649,6 +649,7 @@ impl Database {
                     13 => self.migrate_v13_to_v14()?,
                     14 => self.migrate_v14_to_v15()?,
                     15 => self.migrate_v15_to_v16()?,
+                    16 => self.migrate_v16_to_v17()?,
                     other => {
                         return Err(rusqlite::Error::SqliteFailure(
                             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -971,6 +972,41 @@ impl Database {
             }
         }
         self.conn.execute_batch(include_str!("indexes_v13.sql"))
+    }
+
+    /// GitHub README 的旧投影可能把文档引用转成 raw 图片，或把片段编码进文件名。
+    /// 只重建受影响的缓存。没有原文时使正文失效，保留版本、安装包和其他离线详情。
+    fn migrate_v16_to_v17(&self) -> Result<()> {
+        if !self.record_exists(
+            "SELECT count(*) FROM pragma_table_info('app_details')
+             WHERE name IN ('readme_markdown','readme_variants_json') HAVING count(*) = 2",
+            [],
+        )? {
+            return Ok(());
+        }
+        let rows: Vec<(i64,String,String)> = self.query_vec(
+            "SELECT rowid, owner, repo FROM app_details
+             WHERE forge = 'github' AND (instr(readme_markdown, ']: https://raw.githubusercontent.com/') > 0
+                OR instr(readme_markdown, '%23gh-') > 0 OR instr(readme_markdown, '%3F') > 0)",
+            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        for (rowid, owner, repo) in rows {
+            let endpoint = yezi_model::github_meta::github_readme_endpoint(&owner, &repo);
+            self.exec_write(
+                "UPDATE app_details SET readme_markdown = COALESCE((
+                    SELECT payload_json FROM api_etag_cache WHERE endpoint_url = ?1
+                 ), '') WHERE rowid = ?2",
+                rusqlite::params![endpoint, rowid],
+            )?;
+            self.exec_write(
+                "UPDATE app_details SET cached_at=0 WHERE rowid=?1 AND readme_markdown=''",
+                [rowid],
+            )?;
+        }
+        self.exec_write(
+            "UPDATE app_details SET readme_variants_json=NULL
+             WHERE forge='github' AND (instr(readme_variants_json, ']: https://raw.githubusercontent.com/') > 0
+                OR instr(readme_variants_json, '%23gh-') > 0 OR instr(readme_variants_json, '%3F') > 0)",[])?;
+        Ok(())
     }
 
     /// v15 → v16：Node 更新缓存没有可区分仓库标签与 npm 包版本的来源证据，

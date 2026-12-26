@@ -25,6 +25,7 @@ export interface ProjectConfigSnapshot {
     detailTtlMinutes: number;
   };
   catalog: {
+    readmeBadgeMarkers: string[];
     defaultSourceUrl: string;
     submitIssueUrl: string;
   };
@@ -59,6 +60,7 @@ const FALLBACK_CONFIG: ProjectConfigSnapshot = {
     detailTtlMinutes: 60,
   },
   catalog: {
+    readmeBadgeMarkers: [],
     defaultSourceUrl: '',
     submitIssueUrl: 'https://github.com/superMC5657/yezi-catalog/issues/new',
   },
@@ -174,6 +176,7 @@ export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
       detailTtlMinutes: intField(sections['cache'], 'detail_ttl_minutes', FALLBACK_CONFIG.cache.detailTtlMinutes),
     },
     catalog: {
+      readmeBadgeMarkers: strArrayField(sections['catalog'], 'readme_badge_markers', []),
       defaultSourceUrl: strField(sections['catalog'], 'default_source_url', FALLBACK_CONFIG.catalog.defaultSourceUrl),
       submitIssueUrl: strField(sections['catalog'], 'submit_issue_url', FALLBACK_CONFIG.catalog.submitIssueUrl),
     },

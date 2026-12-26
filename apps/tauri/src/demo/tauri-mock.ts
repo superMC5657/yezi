@@ -377,6 +377,8 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'cycle_app_icon':
     case 'restore_or_fetch_icon_cycle':
       return handleGetAppIconCycle(a, cmd);
+    case 'prepare_readme':
+      return { markdown: String(a.markdown ?? ''), headings: [] };
     case 'get_readme_variants':
       return handleGetReadmeVariants(a);
 

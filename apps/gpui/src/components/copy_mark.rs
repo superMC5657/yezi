@@ -45,14 +45,27 @@ impl<K: PartialEq + 'static> CopyMark<K> {
         cx: &mut Context<V>,
     ) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+        Self::mark(view, move |v| Some(field(v)), key, cx);
+    }
+
+    /// 非文本剪贴板写入成功后复用同一反馈。弹层关闭时字段可能已经释放。
+    pub(crate) fn mark<V: 'static>(
+        view: &mut V,
+        field: impl Fn(&mut V) -> Option<&mut Self> + 'static,
+        key: K,
+        cx: &mut Context<V>,
+    ) {
+        let Some(mark) = field(view) else { return };
         let timer = cx.spawn(async move |view: WeakEntity<V>, cx: &mut AsyncApp| {
             cx.background_executor().timer(COPIED_DURATION).await;
             let _ = view.update(cx, |view, cx| {
-                field(view).key = None;
-                cx.notify();
+                if let Some(mark) = field(view) {
+                    mark.key = None;
+                    cx.notify();
+                }
             });
         });
-        *field(view) = Self {
+        *mark = Self {
             key: Some(key),
             _timer: Some(timer),
         };

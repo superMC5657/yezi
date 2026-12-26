@@ -1010,3 +1010,29 @@ fn v14_catalog_snapshots_are_refetched_once_to_gain_release_dates() {
         )
         .unwrap());
 }
+
+#[test]
+fn readme_projection_restores_raw_text_and_invalidates_only_affected_entries() {
+    let db = Database::open_in_memory().unwrap();
+    db.conn.execute_batch(r#"
+        PRAGMA user_version=16;
+        INSERT INTO app_details(app_id,name,owner,repo,readme_markdown,readme_variants_json,cached_at)
+        VALUES ('o/a','a','o','a','[docs]: https://raw.githubusercontent.com/o/a/HEAD/doc.md%23x','["%23gh-dark-mode-only"]',100),
+               ('o/b','b','o','b','![x](x.png%23gh-light-mode-only)',NULL,100),
+               ('o/c','c','o','c','plain','[]',100);
+        INSERT INTO api_etag_cache(endpoint_url,etag,payload_json,last_checked_at)
+        VALUES ('https://api.github.com/repos/o/a/readme','etag','[docs]: doc.md#x',99);
+    "#).unwrap();
+    db.init_schema().unwrap();
+    let rows: Vec<(String,Option<String>,i64)> = db.query_vec(
+        "SELECT readme_markdown,readme_variants_json,cached_at FROM app_details ORDER BY app_id",
+        [],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("[docs]: doc.md#x".into(), None, 100),
+            ("".into(), None, 0),
+            ("plain".into(), Some("[]".into()), 100),
+        ]
+    );
+}

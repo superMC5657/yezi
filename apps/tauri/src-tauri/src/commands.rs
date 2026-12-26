@@ -355,6 +355,26 @@ pub async fn fetch_or_cache_asset_url<R: tauri::Runtime>(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn prepare_readme(
+    markdown: String,
+    owner: String,
+    repo: String,
+    forge_host: String,
+    dark: bool,
+) -> AppResult<services::ReadmeDocument> {
+    blocking(move || {
+        Ok(services::prepare_readme(
+            &markdown,
+            &owner,
+            &repo,
+            &forge_host,
+            dark,
+        ))
+    })
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn get_readme_variants(
     rt: Rt<'_>,
     app_id: String,

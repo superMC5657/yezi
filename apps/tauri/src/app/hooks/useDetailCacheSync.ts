@@ -4,7 +4,7 @@ import type { AppDetail, AppDetailViewModel, AppSummary, ReadmeVariant } from '.
 import { tauriApi } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
 import { admitIconCycleResult, admitIconHit, getBufferedIcon } from '../../services/iconStore';
-import { clearReadmeVariantsCache } from '../../components/AppDetailModal/useDetailReadme';
+import { clearReadmeVariantsCache } from '../../services/readmeVariantsCache';
 import type { CatalogListsStore } from './useCatalogLists';
 import { annotateIsCataloged, buildCatalogIdSet, prepareRecentViews, selectCatalogBase } from '../selectors';
 import { DEFAULT_ICON_BG, DEFAULT_ICON_SENTINEL } from '../../styles/tokens';

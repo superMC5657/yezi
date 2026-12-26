@@ -16,6 +16,7 @@ pub mod local_releases;
 pub mod markdown;
 pub mod metrics;
 pub use yezi_model::catalog_models as models;
+pub mod readme_document;
 pub mod readme_fetch;
 pub mod readme_parse;
 pub mod refresh;

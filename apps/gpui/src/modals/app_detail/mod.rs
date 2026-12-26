@@ -5,6 +5,7 @@
 pub mod asset_list;
 pub mod header;
 pub mod install_actions;
+mod readme_preview;
 pub mod readme_section;
 pub mod similar_apps;
 
@@ -139,6 +140,9 @@ pub struct AppDetailModal {
     icon_cycle: Option<IconCycleResult>,
     is_cycling_icon: bool,
     readme: crate::components::markdown_view::MarkdownDocument,
+    readme_nav: Option<crate::components::markdown_view::ReadmeNavigation>,
+    readme_contents: bool,
+    preview: Option<readme_preview::Preview>,
     readme_variants: Vec<ReadmeVariant>,
     readme_lang: ReadmeLang,
     variants_loading: bool,
@@ -185,6 +189,7 @@ impl AppDetailModal {
                 this.begin_load_for_current(false, cx);
             }
             AppEvent::OAuthChanged => {
+                this.preview = None;
                 this.readme_variants.clear();
                 this.variants_loading = false;
                 if this.detail.as_ref().is_some_and(|d| d.is_private) {
@@ -222,6 +227,9 @@ impl AppDetailModal {
             icon_cycle: None,
             is_cycling_icon: false,
             readme: Default::default(),
+            readme_nav: None,
+            readme_contents: false,
+            preview: None,
             readme_variants: Vec::new(),
             readme_lang: ReadmeLang::from_locale(Locale::current(cx)),
             variants_loading: false,
@@ -330,6 +338,8 @@ impl AppDetailModal {
         force_refresh: bool,
         cx: &mut Context<Self>,
     ) {
+        self.preview = None;
+        self.readme_contents = false;
         self.app_id = next_app_id;
         self.detail = None;
         self.invalidate_detail_projection();
@@ -660,13 +670,18 @@ impl AppDetailModal {
             .detail
             .as_ref()
             .map_or("", |d| d.readme_markdown.as_str());
-        self.readme = readme_section::pick_active_readme_markdown(
+        let active = readme_section::pick_active_readme_markdown(
             base,
             &self.readme_variants,
             self.readme_lang,
-        )
-        .to_owned()
-        .into();
+        );
+        if self.readme.matches(active) {
+            return;
+        }
+        self.readme_contents = false;
+        self.readme_nav = None;
+        self.preview = None;
+        self.readme = active.to_owned().into();
     }
 
     fn cancel_reads(&mut self) {
@@ -932,6 +947,13 @@ impl AppDetailModal {
 impl Render for AppDetailModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.app_store.read(cx).track_task(&self.app_id, window);
+        if let Some(preview) = &self.preview {
+            if preview.dark == YeziTheme::global(cx).is_dark() {
+                return self.render_preview(window, cx);
+            }
+            // 预览替代正文，主题变化时返回正文重新选择 picture 图源。
+            self.preview = None;
+        }
         let snap = self.snapshot(cx);
         let star = self.app_store.read(cx).repository_star(&self.app_id);
         let sorted_assets = self.sorted_assets(&snap.repo);
@@ -990,10 +1012,25 @@ impl Render for AppDetailModal {
             cx,
         );
 
+        let mut repo_ctx = crate::components::MarkdownRepoContext::new(
+            snap.owner.clone(),
+            snap.repo.clone(),
+            snap.forge_host
+                .clone()
+                .unwrap_or_else(|| "github.com".into()),
+            Some(snap.id.clone()),
+        );
+        repo_ctx.readme = true;
+        let nav = self.readme.navigation(&repo_ctx, window, cx);
+        self.readme_nav = Some(nav.clone());
         let readme_section = render_readme_section(
             &snap,
             ReadmeSectionProps {
                 readme: &self.readme,
+                nav,
+                repo_ctx,
+                scroll: self.scroll_handle.clone(),
+                contents: self.readme_contents,
                 variants: &self.readme_variants,
                 active_lang: self.readme_lang,
                 variants_loading: self.variants_loading,

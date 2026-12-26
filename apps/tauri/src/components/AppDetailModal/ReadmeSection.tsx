@@ -1,7 +1,13 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
+import { CopyIcon } from '../CopyIcon';
+import { useCopy } from '../useCopy';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AppDetailViewModel } from '../../types';
+import { ReadmePreview, type Gallery } from './ReadmePreview';
+import { jumpToReadme } from './readmeDocument';
+import { ASSET_PLACEHOLDER_SRC } from '../../services/assetCache';
 import { useDetailReadme } from './useDetailReadme';
 
 interface ReadmeSectionProps {
@@ -22,7 +28,7 @@ export const ReadmeSection = React.memo(function ReadmeSection({
   // README 文档渲染（见 useDetailReadme，含 zh-CN / en-US 变体局部切换）
   // AppDetail 若已带 readme_variants 则直接复用，不重调 getReadmeVariants；语言切换只切 activeMarkdown
   const {
-    readmeHtmlProps,
+    activeMarkdown, readmeHtmlProps, headings, pending,
     readmeContainerRef,
     handleReadmeClick,
     handleReadmeImageErrorCapture,
@@ -42,8 +48,80 @@ export const ReadmeSection = React.memo(function ReadmeSection({
     refreshSeq: app.readmeRefreshSeq,
   });
 
+  const body = React.useRef<HTMLDivElement | null>(null);
+  // 主题替换 HTML 时，屏外图片可能重新进入懒加载。只为同一篇文档保留已知尺寸。
+  const sizes = React.useMemo(() => new Map<number, [number, number]>(), [app.id, activeMarkdown]);
+  React.useLayoutEffect(() => {
+    const listeners = new AbortController();
+    const images = body.current?.querySelectorAll<HTMLImageElement>('img.readme-zoomable');
+    images?.forEach((image, i) => {
+      if (image.hasAttribute('width') || image.hasAttribute('height')) return;
+      const loaded = () => {
+        if (!image.naturalWidth || !image.naturalHeight || image.src === ASSET_PLACEHOLDER_SRC) return;
+        sizes.set(i, [image.naturalWidth, image.naturalHeight]);
+        image.style.removeProperty('width');
+        image.style.removeProperty('aspect-ratio');
+      };
+      const size = sizes.get(i);
+      if (size) {
+        image.style.width = size[0] + 'px';
+        image.style.aspectRatio = size.join(' / ');
+      }
+      if (image.complete) loaded();
+      image.addEventListener('load', loaded, { signal: listeners.signal });
+    });
+    return () => listeners.abort();
+  }, [sizes, readmeHtmlProps, app.loadError]);
+  const [gallery, setGallery] = React.useState<Gallery | null>(null);
+  const [codeHeaders, setCodeHeaders] = React.useState<HTMLElement[]>([]);
+  const { copiedKey, failedKey, copy, reset } = useCopy();
+  React.useLayoutEffect(() => {
+    reset();
+    setCodeHeaders(Array.from(body.current?.querySelectorAll<HTMLElement>('.readme-code-head') ?? []));
+  }, [readmeHtmlProps, app.loadError, reset]);
+  const [contents, setContents] = React.useState(false);
+  React.useEffect(() => {
+    setGallery(null);
+    setContents(false);
+  }, [app.id, readmeLang, readmeHtmlProps]);
+  React.useEffect(() => {
+    const close = () => setGallery(null);
+    window.addEventListener('yezi:oauth-changed', close);
+    return () => window.removeEventListener('yezi:oauth-changed', close);
+  }, []);
+  const mount = React.useCallback((el: HTMLDivElement | null) => {
+    body.current = el;
+    readmeContainerRef(el);
+  }, [readmeContainerRef]);
+  function openImage(target: HTMLElement) {
+    const images = Array.from(body.current?.querySelectorAll<HTMLImageElement>('img.readme-zoomable:not(a img)') ?? [])
+      // 屏外懒加载图片已经获得本地 URL，但解码前 naturalWidth 仍为零。
+      .filter(img => img.src && img.src !== ASSET_PLACEHOLDER_SRC && (!img.complete || img.naturalWidth > 0));
+    const index = images.findIndex(img => img === target);
+    if (index !== -1) setGallery({ images, index });
+  }
+  function click(e: React.MouseEvent<HTMLDivElement>) {
+    const target = e.target as HTMLElement;
+    if (target.matches('img.readme-zoomable') && !target.closest('a')) openImage(target);
+    else handleReadmeClick(e);
+  }
   return (
     <div className="readme-preview">
+      {codeHeaders.map((header, index) => {
+        const key = String(index);
+        const copied = copiedKey === key;
+        return createPortal(
+          <button type="button" className="btn-fluent btn-compact btn-ghost"
+            aria-label={copied ? t('readme.copied') : undefined}
+            onClick={() => {
+              const code = header.nextElementSibling?.querySelector('code');
+              if (code) void copy(key, code.textContent ?? '');
+            }}>
+            <CopyIcon copied={copied} />
+            {failedKey === key ? t('readme.failed') : t('readme.copy')}
+          </button>, header, key);
+      })}
+      {gallery && <ReadmePreview gallery={gallery} close={() => setGallery(null)} />}
       {app.loadError ? (
         <div style={{ padding: '36px 20px', textAlign: 'center' }}>
           <div style={{ fontSize: 'var(--font-md)', color: 'var(--status-warning)', marginBottom: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
@@ -92,6 +170,12 @@ export const ReadmeSection = React.memo(function ReadmeSection({
               >
                 README
               </h4>
+              {headings.length > 1 && (
+                <button type="button" className="btn-fluent btn-compact btn-ghost"
+                  aria-expanded={contents} onClick={() => setContents(!contents)}>
+                  {t('readme.contents')}
+                </button>
+              )}
             </div>
             <div
               role="group"
@@ -128,7 +212,19 @@ export const ReadmeSection = React.memo(function ReadmeSection({
               </button>
             </div>
           </div>
-          {app.isLoading && !readmeHtmlProps.__html ? (
+          {contents && headings.length > 1 && (
+            <nav className="readme-outline" aria-label={t('readme.contents')}>
+              {headings.map(({ id, title, level }, index) => (
+                <button type="button" key={index} style={{ paddingInlineStart: level * 12 }}
+                  onClick={() => {
+                    setContents(false);
+                    const root = body.current;
+                    requestAnimationFrame(() => { if (root && body.current === root) jumpToReadme(root, id); });
+                  }}>{title}</button>
+              ))}
+            </nav>
+          )}
+          {(pending || app.isLoading) && !readmeHtmlProps.__html ? (
             showSkeleton ? (
               <div style={{ padding: '28px 24px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div className="skeleton-box" style={{ width: '38%', height: '24px' }} />
@@ -149,9 +245,15 @@ export const ReadmeSection = React.memo(function ReadmeSection({
           ) : (
             <div
               className="readme-markdown-body"
-              ref={readmeContainerRef}
+              ref={mount}
               dangerouslySetInnerHTML={readmeHtmlProps}
-              onClick={handleReadmeClick}
+              onClick={click}
+              onKeyDown={e => {
+                if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).matches('img.readme-zoomable')) {
+                  e.preventDefault();
+                  openImage(e.target as HTMLElement);
+                }
+              }}
               onErrorCapture={handleReadmeImageErrorCapture}
             />
           )}

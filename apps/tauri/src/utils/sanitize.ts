@@ -8,7 +8,7 @@ const ALLOWED_TAGS = new Set([
   'ul', 'ol', 'li',
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
   'img', 'a', 'br', 'hr', 'kbd',
-  'details', 'summary', 'sup', 'sub',
+  'details', 'summary', 'sup', 'sub', 'mark', 'ins', 'section', 'tfoot', 'caption', 'dl', 'dt', 'dd', 'figure', 'figcaption',
 ]);
 
 const DROP_SUBTREE_TAGS = new Set([
@@ -74,7 +74,7 @@ interface SanitizeOptions {
 function resolveRelativeAssetUrl(url: string, baseUrl: string): string | null {
   if (!baseUrl || !url) return null;
   const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
-  const cleanPath = url.replace(/^\.?\/?/, '').replace(/^(\.\.\/)+/, '');
+  const cleanPath = url.replace(/^\/+/, '').replace(/^(?:\.\.?\/)+/, '');
   try {
     const resolved = new URL(cleanPath, cleanBase);
     return ALLOWED_HTTP_PROTOCOLS.has(resolved.protocol) && !isReservedAssetOrigin(resolved.href)

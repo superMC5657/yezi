@@ -607,6 +607,11 @@ impl ModalHost {
         if self.is_top_dynamically_blocked(cx) {
             return;
         }
+        if let Some(ModalViewInstance::AppDetail(detail)) = self.stack.top().map(|e| &e.view) {
+            if detail.update(cx, |detail, cx| detail.dismiss_readme_layer(cx)) {
+                return;
+            }
+        }
         match self.stack.top().map(|e| &e.view) {
             // Esc 和遮罩与「取消」一致，避免遗留等待校验的下载任务。
             Some(ModalViewInstance::InstallConfirm(dialog)) => {

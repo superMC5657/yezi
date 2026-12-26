@@ -54,7 +54,7 @@ fn native_shell(cx: &mut gpui::App) -> gpui::Task<gpui::Result<WindowHandle<Root
     handle
 }
 
-fn on_private_desktop<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn on_private_desktop<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
     use std::ptr::null;
     use windows_sys::Win32::System::StationsAndDesktops::{
         CloseDesktop, CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEMENU, DESKTOP_CREATEWINDOW,

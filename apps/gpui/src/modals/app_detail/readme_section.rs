@@ -59,6 +59,10 @@ pub fn pick_active_readme_markdown<'a>(
 
 /// README 区块渲染输入。
 pub struct ReadmeSectionProps<'a> {
+    pub(crate) nav: crate::components::markdown_view::ReadmeNavigation,
+    pub(crate) repo_ctx: MarkdownRepoContext,
+    pub(crate) contents: bool,
+    pub(crate) scroll: gpui::ScrollHandle,
     pub readme: &'a crate::components::markdown_view::MarkdownDocument,
     pub variants: &'a [ReadmeVariant],
     pub active_lang: ReadmeLang,
@@ -74,6 +78,10 @@ pub fn render_readme_section(
     cx: &mut Context<AppDetailModal>,
 ) -> AnyElement {
     let ReadmeSectionProps {
+        nav,
+        repo_ctx,
+        contents,
+        scroll,
         readme,
         variants,
         active_lang,
@@ -150,15 +158,6 @@ pub fn render_readme_section(
         .any(|v| v.lang.eq_ignore_ascii_case("en-US"));
 
     let has_content = !readme.is_empty();
-
-    let repo_ctx = MarkdownRepoContext::new(
-        snap.owner.clone(),
-        snap.repo.clone(),
-        snap.forge_host
-            .clone()
-            .unwrap_or_else(|| "github.com".into()),
-        Some(snap.id.clone()),
-    );
 
     let render_lang_btn = |id: &'static str,
                            label: &'static str,
@@ -253,10 +252,77 @@ pub fn render_readme_section(
                         .flex_shrink_0()
                         .items_center()
                         .gap(px(4.0))
+                        .when(
+                            nav.index
+                                .headings
+                                .iter()
+                                .filter(|h| h.level > 0)
+                                .nth(1)
+                                .is_some(),
+                            |row| {
+                                row.child(
+                                    Button::new("readme-contents")
+                                        .small()
+                                        .ghost()
+                                        .label(t(locale, "readme.contents"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.readme_contents = !this.readme_contents;
+                                            cx.notify();
+                                        })),
+                                )
+                            },
+                        )
                         .child(zh_btn)
                         .child(en_btn),
                 ),
         )
+        .when(contents, |card| {
+            card.child(
+                v_flex()
+                    .id("readme-outline")
+                    .w_full()
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .children(
+                        nav.index
+                            .headings
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, h)| h.level > 0)
+                            .map(|(i, h)| {
+                                let target = nav.clone();
+                                let id = h.id.clone();
+                                div()
+                                    .id(("readme-heading", i))
+                                    .w_full()
+                                    .pl(px(12. * h.level as f32))
+                                    .py(px(4.))
+                                    .card_focus(palette.focus_ring, h.title.clone())
+                                    .cursor_pointer()
+                                    .text_color(palette.brand_primary)
+                                    .hover(|s| s.bg(palette.bg_hover))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.readme_contents = false;
+                                        cx.notify();
+                                        let id = id.clone();
+                                        let target = target.clone();
+                                        let weak = cx.weak_entity();
+                                        window.on_next_frame(move |_, cx| {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                if this.readme_nav.as_ref().is_some_and(|n| {
+                                                    std::rc::Rc::ptr_eq(&n.index, &target.index)
+                                                }) {
+                                                    target.jump(&id, &this.scroll_handle, cx);
+                                                    cx.notify();
+                                                }
+                                            });
+                                        });
+                                    }))
+                                    .child(h.title.clone())
+                            }),
+                    ),
+            )
+        })
         .child(if is_loading && !has_content {
             v_flex()
                 .w_full()
@@ -298,7 +364,12 @@ pub fn render_readme_section(
                 ))
                 .into_any_element()
         } else {
-            let mut md_view = detail_readme_markdown(readme.clone()).repo_context(repo_ctx);
+            let weak = cx.weak_entity();
+            let mut md_view = detail_readme_markdown(readme.clone())
+                .repo_context(repo_ctx)
+                .navigate(nav, scroll, move |id, cx| {
+                    let _ = weak.update(cx, |this, cx| this.open_readme_link(id, cx));
+                });
             if let Some(cache) = asset_cache {
                 md_view = md_view.asset_cache(cache);
             }
@@ -375,6 +446,196 @@ mod tests {
         });
         draw(vcx);
         draw(vcx);
+    }
+
+    #[gpui::test]
+    fn readme_contents_locates_duplicate_titles_in_outer_scroll(cx: &mut TestAppContext) {
+        let md = format!(
+            "## 安装\n\n{}\n\n## 安装\n\n:rocket: [^a]\n\n[^a]: note\n\n{}",
+            "filler\n\n".repeat(50),
+            "after\n\n".repeat(30)
+        );
+        let (modal, mut vcx) = readme_window(cx, md);
+        draw(&mut vcx);
+        draw(&mut vcx);
+        modal.update(&mut vcx, |m, cx| {
+            let nav = m.readme_nav.as_ref().unwrap();
+            assert_eq!(nav.index.headings[1].id, "安装-1");
+            m.open_readme_link("%E5%AE%89%E8%A3%85-1", cx);
+        });
+        draw(&mut vcx);
+        draw(&mut vcx);
+        assert!(modal.read_with(&vcx, |m, _| m.scroll_handle.offset().y) < px(-100.));
+    }
+
+    #[gpui::test]
+    fn readme_preview_uses_cached_images_and_dismisses_before_detail(cx: &mut TestAppContext) {
+        let url = "https://example.invalid/pic.png";
+        let (modal, mut vcx) = readme_window(cx, format!("![demo]({url})"));
+        let cache = vcx.update(|_, cx| cx.new(|_| AssetImageCache::with_capacity(2)));
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/brand/icons/128x128.png");
+        cache.update(&mut vcx, |c, cx| c.publish_cached(url, path, cx));
+        modal.update(&mut vcx, |m, cx| {
+            m.asset_cache = Some(cache);
+            cx.notify()
+        });
+        draw(&mut vcx);
+        draw(&mut vcx);
+        let body = vcx.debug_bounds("detail-readme-body").unwrap();
+        vcx.simulate_click(
+            point(body.left() + px(20.), body.top() + px(20.)),
+            Modifiers::none(),
+        );
+        draw(&mut vcx);
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.preview.is_some());
+            assert!(m.dismiss_readme_layer(cx));
+            assert!(!m.dismiss_readme_layer(cx));
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("detail-readme-body").is_some());
+    }
+
+    #[gpui::test]
+    fn replacement_drops_a_pending_readme_index(cx: &mut TestAppContext) {
+        let (modal, mut vcx) = readme_window(cx, "# Start".into());
+        draw(&mut vcx);
+        modal.update(&mut vcx, |m, cx| {
+            m.readme = format!("# Obsolete\n\n{}", "text ".repeat(5000)).into();
+            cx.notify();
+        });
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            modal.update(cx, |m, cx| {
+                assert!(m.readme_nav.as_ref().unwrap().index.headings.is_empty());
+                m.readme = format!("# Current\n\n{}", "text ".repeat(5000)).into();
+                cx.notify();
+            });
+        });
+        for _ in 0..4 {
+            draw(&mut vcx);
+        }
+        modal.read_with(&vcx, |m, _| {
+            let headings = &m.readme_nav.as_ref().unwrap().index.headings;
+            assert_eq!(headings.len(), 1);
+            assert_eq!(headings[0].id, "current");
+        });
+    }
+
+    #[gpui::test]
+    fn large_readme_theme_switch_keeps_scroll_extent_and_navigation(cx: &mut TestAppContext) {
+        let source = format!(
+            concat!(
+                "# Start\n\n{}## End\n\n<picture>",
+                "<source media=\"(prefers-color-scheme: dark)\" srcset=\"https://x/night.png\">",
+                "<img src=\"https://x/day.png\"></picture>"
+            ),
+            "paragraph line\n\n".repeat(1100)
+        );
+        let (modal, mut vcx) = readme_window(cx, source);
+        for _ in 0..5 {
+            draw(&mut vcx);
+        }
+        let scroll = modal.read_with(&vcx, |m, _| m.scroll_handle.clone());
+        scroll.set_offset(point(px(0.), px(-3000.)));
+        draw(&mut vcx);
+        for (pref, expected) in [
+            (theme::ThemePreference::Dark, "night.png"),
+            (theme::ThemePreference::Light, "day.png"),
+        ] {
+            vcx.update(|window, cx| {
+                theme::set_theme_preference(pref, Some(window), cx);
+                window.draw(cx).clear(cx);
+            });
+            for _ in 0..4 {
+                assert_eq!(scroll.offset().y, px(-3000.));
+                draw(&mut vcx);
+            }
+            modal.read_with(&vcx, |m, _| {
+                let nav = m.readme_nav.as_ref().unwrap();
+                assert!(nav.index.pictures[0].ends_with(expected));
+                assert_eq!(nav.index.headings[1].id, "end");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn nested_target_opens_its_ancestors(cx: &mut TestAppContext) {
+        let source = format!(
+            concat!(
+                "## First\n\n{}<details><summary>Outer</summary>\n\n",
+                "{}<details><summary>Inner</summary>\n\n",
+                "{}## Install\n\n</details>\n\n</details>\n\n{}"
+            ),
+            "before\n\n".repeat(52),
+            "middle\n\n".repeat(45),
+            "inner\n\n".repeat(45),
+            "after\n\n".repeat(32),
+        );
+        let (modal, mut vcx) = readme_window(cx, source);
+        draw(&mut vcx);
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("md-details-body").is_none());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m
+                .readme_nav
+                .as_ref()
+                .unwrap()
+                .index
+                .headings
+                .iter()
+                .any(|h| h.id == "install"));
+            m.open_readme_link("install", cx);
+        });
+        for _ in 0..5 {
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            draw(&mut vcx);
+        }
+        let summary = vcx.debug_bounds("md-details-summary").unwrap();
+        let body = vcx.debug_bounds("md-details-body").unwrap();
+        assert!(body.top() > summary.top());
+        let viewport = modal.read_with(&vcx, |m, _| m.scroll_handle.bounds());
+        assert!(
+            viewport.contains(&point(body.center().x, body.bottom() - px(20.))),
+            "{viewport:?} {body:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn gallery_retains_evicted_paths_and_duplicate_positions(cx: &mut TestAppContext) {
+        let a = "https://x/a.png";
+        let b = "https://x/b.png";
+        let (modal, mut vcx) = readme_window(cx, format!("![a]({a})\n\n![b]({b})\n\n![a]({a})"));
+        let cache = vcx.update(|_, cx| cx.new(|_| AssetImageCache::with_capacity(1)));
+        modal.update(&mut vcx, |m, cx| {
+            m.asset_cache = Some(cache.clone());
+            cx.notify()
+        });
+        draw(&mut vcx);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/brand/icons/128x128.png");
+        cache.update(&mut vcx, |c, cx| {
+            c.publish_cached(a, path.clone(), cx);
+            c.publish_cached(b, path, cx);
+        });
+        draw(&mut vcx);
+        modal.update(&mut vcx, |m, cx| {
+            m.open_readme_link("yezi-picture-2", cx);
+            assert_eq!(m.preview.as_ref().unwrap().position(), 2);
+        });
+        draw(&mut vcx);
+        for pos in [0, 1, 2] {
+            modal.update(&mut vcx, |m, cx| {
+                let p = m.preview.as_mut().unwrap();
+                p.next();
+                assert_eq!(p.position(), pos);
+                cx.notify();
+            });
+            draw(&mut vcx);
+            assert!(cache.read_with(&vcx, |c, _| c.peek_cached(a).is_some()
+                && c.peek_cached(b).is_some()));
+        }
     }
 
     #[gpui::test]
@@ -547,6 +808,9 @@ mod tests {
     fn readme_detail_copies_unbroken_code_across_visual_lines(cx: &mut TestAppContext) {
         let code = format!("echo {}_tail", "W".repeat(135));
         let (modal, mut vcx) = readme_window(cx, "```sh\necho short\n```".into());
+        vcx.update(|_, cx| {
+            assert!(gpui_base::TextViewDefaults::global(cx).has_code_block_highlighter())
+        });
         vcx.simulate_resize(size(px(1120.), px(1300.)));
         draw(&mut vcx);
         draw(&mut vcx);
@@ -648,6 +912,29 @@ mod tests {
             offset.y < px(0.),
             "the table must not trap vertical wheel input"
         );
+    }
+
+    #[gpui::test]
+    fn readme_detail_centers_linked_image_in_markdown_table(cx: &mut TestAppContext) {
+        let link = "https://example.invalid/sponsor";
+        let (vcx, opened) = fixture_with_link_recorder(
+            cx,
+            format!(
+                "<div align=\"center\">\n\t<sup>Thanks</sup><br>\n\n\
+                 | <a href=\"{link}\"><img width=64 height=64 src=\"https://example.invalid/logo.png\"><br><b>Project</b><br><sup>Info</sup></a> |\n\
+                 | --- |\n\n</div>"
+            ),
+        );
+        let body = vcx.debug_bounds("detail-readme-body").unwrap();
+        let y = body.bottom() - px(80.);
+        for (x, expected) in [(body.left() + px(32.), None), (body.center().x, Some(link))] {
+            vcx.simulate_click(point(x, y), Modifiers::none());
+            assert_eq!(
+                opened.lock().unwrap().as_deref(),
+                expected,
+                "{body:?} at {x:?}"
+            );
+        }
     }
 
     #[gpui::test]

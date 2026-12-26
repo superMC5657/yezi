@@ -37,6 +37,19 @@ def check(browser, url, require_initial_visibility):
     initially_visible = clip["y"] <= bounds["y"] and bounds["y"] + bounds["height"] <= min(640, clip["y"] + clip["height"]) + .5
     assert primary.is_enabled()
     assert alert.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    readme = dialog.locator(".readme-markdown-body")
+    logo = readme.locator('a[href="https://example.invalid/sponsor"] img')
+    logo.wait_for()
+    for element in (logo, readme.locator("b")):
+        box, area = element.bounding_box(), readme.bounding_box()
+        assert box and area
+        assert abs(box["x"] + box["width"] / 2 - area["x"] - area["width"] / 2) < 1, (box, area)
+    assert readme.locator("th").evaluate_all(
+        "cells => cells.map(cell => getComputedStyle(cell).textAlign.replace(/^-webkit-/, ''))"
+    ) == ["center", "left", "right", "left"]
+    logo.evaluate("image => image.width = 350")
+    assert readme.locator("table").first.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    assert readme.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     for _ in range(32):
         if alert.evaluate("el => el === document.activeElement"):
             break
@@ -52,6 +65,32 @@ def check(browser, url, require_initial_visibility):
     assert primary.evaluate("el => el === document.activeElement")
     visible = primary.bounding_box()
     assert visible and clip["y"] <= visible["y"] and visible["y"] + visible["height"] <= clip["y"] + clip["height"] + .5
+    dialog.get_by_role("button", name="Contents").click()
+    dialog.locator(".readme-outline button").last.click()
+    page.wait_for_function("""() => {
+        const body = document.querySelector('.modal-body').getBoundingClientRect();
+        const guide = document.querySelector('.readme-markdown-body #guide').getBoundingClientRect();
+        return guide.top >= body.top && guide.bottom <= body.bottom;
+    }""")
+    readme.locator(".readme-code-head button").click()
+    page.wait_for_function("""async () => (await navigator.clipboard.readText()).trim() === 'const name = "fixture";'""")
+    page.evaluate("document.documentElement.dataset.theme = 'dark'")
+    page.wait_for_function("""() => {
+        const shot = document.querySelector('img.readme-zoomable');
+        return shot?.complete && shot.naturalWidth > 0 && !shot.srcset &&
+            shot.currentSrc === 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    }""")
+    readme.locator("img.readme-zoomable").click()
+    preview = page.locator(".readme-image-stage")
+    preview.wait_for()
+    preview.get_by_role("img").wait_for()
+    page.get_by_role("button", name="Copy image").click()
+    page.wait_for_function("async () => (await navigator.clipboard.read()).some(item => item.types.includes('image/png'))")
+    page.get_by_role("button", name="Zoom in").click()
+    assert preview.locator("img").evaluate("img => img.style.width") == "125%"
+    page.keyboard.press("Escape")
+    preview.wait_for(state="detached")
+    assert dialog.is_visible()
     page.keyboard.press("Escape")
     dialog.wait_for(state="detached")
     assert trigger.evaluate("el => el === document.activeElement")

@@ -93,6 +93,7 @@ pub(super) enum HtmlIsland {
         open: bool,
         summary: String,
         body: String,
+        sections: Vec<Range<usize>>,
     },
     /// 按容器宽度的百分比并排的图片；`TextView` 的行内排版会把百分比当成行高的比例。
     ImageRow(ImageRow),
@@ -140,10 +141,12 @@ impl HtmlIsland {
 
         let inner = &html[opening.range.end..html.rfind("</")?];
         let (summary, body) = split_summary(inner);
+        let body = normalize_blocks(body.trim());
         Some(Self::Details {
             open: OPEN_ATTR_RE.is_match(&html[opening.range.clone()]),
             summary: summary.trim().to_owned(),
-            body: normalize_blocks(body.trim()),
+            sections: detail_sections(&body),
+            body,
         })
     }
 
@@ -264,6 +267,34 @@ fn percent_width(html: &str) -> Option<f32> {
     (percent > 0.0).then_some((percent / 100.0).min(1.0))
 }
 
+// HTML 文字没有 TextView 源位置。只在顶层标题前分段，给每个章节独立布局边界。
+fn detail_sections(body: &str) -> Vec<Range<usize>> {
+    let mut sections = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for tag in tags(body) {
+        if !BLOCK_TAGS.contains(&tag.name.as_str()) || tag.name == "hr" {
+            continue;
+        }
+        if tag.closing {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth == 0
+            && matches!(tag.name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+            && !body[start..tag.range.start].trim().is_empty()
+        {
+            sections.push(start..tag.range.start);
+            start = tag.range.start;
+        }
+        if !body[tag.range].ends_with("/>") {
+            depth += 1;
+        }
+    }
+    sections.push(start..body.len());
+    sections
+}
+
 fn split_summary(inner: &str) -> (&str, &str) {
     let mut opening: Option<Range<usize>> = None;
     for tag in tags(inner) {
@@ -361,81 +392,75 @@ fn is_alone(text: &str, image: &Range<usize>) -> bool {
     true
 }
 
-/// 在拆分 HTML 区域前按全文定义解析引用，图片与链接仍走统一的安全检查。
-pub(super) fn resolve_references(source: &str) -> Cow<'_, str> {
-    use markdown::mdast::{Node, ReferenceKind};
-    if !source.contains("]:") {
-        return Cow::Borrowed(source);
-    }
-    let Ok(root) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()) else {
-        return Cow::Borrowed(source);
-    };
-    let mut defs = std::collections::HashMap::new();
-    let mut refs = Vec::new();
-    let mut stack = vec![&root];
-    while let Some(node) = stack.pop() {
-        if let Some(children) = node.children() {
-            stack.extend(children.iter().rev());
-        }
-        match node {
-            Node::Definition(d) => {
-                defs.entry(&d.identifier).or_insert(d);
-            }
-            Node::LinkReference(link) => refs.push((node, &link.identifier, link.reference_kind)),
-            Node::ImageReference(img) => refs.push((node, &img.identifier, img.reference_kind)),
-            _ => {}
-        }
-    }
-    let mut edits = Vec::new();
-    for (node, id, kind) in refs {
-        let (Some(pos), Some(def)) = (node.position(), defs.get(id)) else {
-            continue;
-        };
-        let end = pos.end.offset;
-        let start = match kind {
-            ReferenceKind::Shortcut => end,
-            ReferenceKind::Collapsed => end - 2,
-            ReferenceKind::Full => {
-                let Some(ix) = source[pos.start.offset..end].rfind("][") else {
-                    continue;
-                };
-                pos.start.offset + ix + 1
-            }
-        };
-        let url = def
-            .url
-            .replace(' ', "%20")
-            .replace('(', "%28")
-            .replace(')', "%29")
-            .replace('<', "%3C")
-            .replace('>', "%3E");
-        let title = def
-            .title
-            .as_ref()
-            .map(|t| format!(" \"{}\"", t.replace('"', "&quot;")))
-            .unwrap_or_default();
-        edits.push((start, end, format!("({url}{title})")));
-    }
-    edits.sort_by_key(|edit| edit.0);
-    let mut out = String::new();
-    let mut cursor = 0;
-    for (start, end, replacement) in edits {
-        out.push_str(&source[cursor..start]);
-        out.push_str(&replacement);
-        cursor = end;
-    }
-    out.push_str(&source[cursor..]);
-    Cow::Owned(out)
-}
-
 /// 规整整篇正文的块结构：合并被空行切断的容器，再让 `<div>` 的跨块标签各占一块。
 pub(super) fn normalize_blocks(source: &str) -> String {
     let joined = join_regions(source);
-    if PERCENT_WIDTH_RE.is_match(&joined) {
+    let blocks = if PERCENT_WIDTH_RE.is_match(&joined) {
         isolate_unpaired_divs(&place_percent_images(&joined))
     } else {
         isolate_unpaired_divs(&joined)
+    };
+    center_div_tables(blocks)
+}
+
+/// TextView 用列对齐分配表格的剩余宽度。只在 GFM 表格的分隔行补齐默认列，
+/// 保留显式对齐、代码示例和单元格中的链接与图片。
+fn center_div_tables(source: String) -> String {
+    use markdown::mdast::Node;
+    // 多数 README 只用竖线分隔导航链接，不需要再解析整篇文档。
+    static DELIMITER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^[ \t]*\|?[ \t]*:?-+:?[ \t]*\|").expect("valid table delimiter")
+    });
+    if !ALIGN_CENTER_RE.is_match(&source) || !DELIMITER.is_match(&source) {
+        return source;
     }
+    let Ok(Node::Root(root)) = markdown::to_mdast(&source, &markdown::ParseOptions::gfm()) else {
+        return source;
+    };
+    static COLUMN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r":?-+:?").expect("valid GFM column"));
+    let mut divs = Vec::new();
+    let mut out = String::new();
+    let mut cursor = 0;
+    for node in root.children {
+        match node {
+            Node::Html(html) => {
+                for tag in tags(&html.value)
+                    .into_iter()
+                    .filter(|tag| tag.name == "div")
+                {
+                    if tag.closing {
+                        divs.pop();
+                    } else {
+                        divs.push(ALIGN_CENTER_RE.is_match(&html.value[tag.range]));
+                    }
+                }
+            }
+            Node::Table(table) if divs.last() == Some(&true) => {
+                let Some(pos) = table.position else { continue };
+                let start = pos.start.offset;
+                let Some((header, rest)) = source[start..pos.end.offset].split_once('\n') else {
+                    continue;
+                };
+                let delimiter = rest.lines().next().unwrap_or_default();
+                let offset = start + header.len() + 1;
+                for col in COLUMN
+                    .find_iter(delimiter)
+                    .filter(|m| !m.as_str().contains(':'))
+                {
+                    out.push_str(&source[cursor..offset + col.start()]);
+                    out.push_str(":---:");
+                    cursor = offset + col.end();
+                }
+            }
+            _ => {}
+        }
+    }
+    if cursor == 0 {
+        return source;
+    }
+    out.push_str(&source[cursor..]);
+    out
 }
 
 /// 让 [`ImageRow`] 独占一块，并改写 `TextView` 处理不了的百分比宽度：表格按内容决定列宽，改用
@@ -733,6 +758,15 @@ fn starts_block(after: &str) -> bool {
         || parse_tag(trimmed, 0).is_some_and(|tag| BLOCK_TAGS.contains(&tag.name.as_str()))
 }
 
+pub(super) fn inside_details(body: &str, offset: usize) -> bool {
+    find_regions(body).iter().any(|r| {
+        r.contains(&offset)
+            && body[r.start..]
+                .get(..8)
+                .is_some_and(|name| name.eq_ignore_ascii_case("<details"))
+    })
+}
+
 /// 最外层 `<table>` / `<details>` 的范围；未闭合的不计入。
 fn find_regions(source: &str) -> Vec<Range<usize>> {
     let mut regions = Vec::new();
@@ -880,6 +914,16 @@ mod tests {
     const CENTER: &str = r#"<div align="center">"#;
 
     #[test]
+    fn centered_table_defaults_preserve_explicit_columns_and_scope() {
+        let table = "| Left | 标题 | Right |\r\n| :--- | --- | ---: |";
+        let src =
+            format!("<DIV ALIGN='CENTER'>\n\n{table}\n\n```md\n{table}\n```\n\n</DIV>\n\n{table}");
+        let normalized = normalize_blocks(&src);
+        assert_eq!(normalized, src.replacen("| --- |", "| :---: |", 1));
+        assert_eq!(normalize_blocks(&normalized), normalized);
+    }
+
+    #[test]
     fn images_stay_inline_and_lone_ones_get_a_zero_width_space() {
         let logo = r#"<img src="https://e.com/a.png">"#;
         for (source, expected) in [
@@ -926,7 +970,7 @@ mod tests {
     #[test]
     fn references_cross_details_and_table_boundaries() {
         let src = "<details>\n<summary>More</summary>\n\nSee [guide][g] and ![image][i].\n\n[home]: https://example.org\n\n</details>\n\n<table><tr><td>\n\n[guide][g]\n\n</td></tr></table>\n\n[home]\n\n[g]: https://example.org/guide\n[i]: https://example.org/i.png";
-        let out = normalize_blocks(&resolve_references(src));
+        let out = normalize_blocks(&yezi_core::services::resolve_references(src));
         assert_eq!(
             out.matches("href=\"https://example.org/guide\"").count(),
             2,
@@ -1126,6 +1170,7 @@ mod tests {
             open,
             summary,
             body,
+            ..
         } = island
         else {
             panic!("expected details");

@@ -350,6 +350,15 @@ export async function getPlatformsLite(
   }
 }
 
+export interface PreparedReadme {
+  markdown: string;
+  headings: Array<{ id: string; title: string; level: number; offset: number }>;
+}
+
+export function prepareReadme(markdown: string, owner: string, repo: string, forgeHost: string, dark: boolean) {
+  return tauriInvoke<PreparedReadme>(CMD.prepareReadme, { markdown, owner, repo, forgeHost, dark });
+}
+
 export async function getReadmeVariants(
   appId: string,
   forceRefresh = false,

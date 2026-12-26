@@ -915,6 +915,20 @@
   "readme": {
     "lang_zh": "中文",
     "lang_en": "EN",
+    "contents": "Contents",
+    "preview": "Preview image",
+    "prev": "Previous image",
+    "next": "Next image",
+    "zoom_in": "Zoom in",
+    "zoom_out": "Zoom out",
+    "reset": "Reset zoom",
+    "close": "Close",
+    "copy": "Copy",
+    "copied": "Copied",
+    "failed": "Copy failed",
+    "notes": "Footnotes",
+    "back": "Back to reference",
+    "copy_image": "Copy image",
     "lang_switch_label": "Docs language"
   },
   "detail": {

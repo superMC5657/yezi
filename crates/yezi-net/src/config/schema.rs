@@ -332,6 +332,8 @@ impl Default for OauthConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatalogConfig {
+    #[serde(default)]
+    pub readme_badge_markers: Vec<String>,
     #[serde(default = "default_source_url")]
     pub default_source_url: String,
     #[serde(default = "default_catalog_submit_issue_url")]
@@ -349,6 +351,7 @@ fn default_catalog_submit_issue_url() -> String {
 impl Default for CatalogConfig {
     fn default() -> Self {
         Self {
+            readme_badge_markers: Vec::new(),
             default_source_url: default_source_url(),
             submit_issue_url: default_catalog_submit_issue_url(),
         }

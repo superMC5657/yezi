@@ -15,4 +15,4 @@ pub use titlebar::{
 };
 
 #[cfg(all(test, target_os = "windows"))]
-mod scroll_benchmark;
+pub(crate) mod scroll_benchmark;

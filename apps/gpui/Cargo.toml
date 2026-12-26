@@ -14,7 +14,7 @@ path = "src/main.rs"
 yezi-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
-gpui-component.workspace = true
+gpui-component = { workspace = true, features = ["syntect"] }
 gpui-base.workspace = true
 markdown.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["ico", "png"] }

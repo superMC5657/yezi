@@ -2,23 +2,26 @@
 //! - 严格遵守 ADR-0025：所有插图经 [`AssetImageCache`] 调用 `yezi-core` 磁盘缓存后以本地 `PathBuf` 渲染，
 //!   绝不向 GPUI 图像管线传入 `http(s)://` 或 `data:` 地址；
 //! - 支持 GitHub Alerts、`<picture>` 深浅色切换、HTML `<img>`/`<a>` 保真、折叠段落与无表头表格、
-//!   多语言/仓库相对路径解析、Tree-sitter 浅/深色代码高亮与安全外链校验。
+//!   多语言/仓库相对路径解析、Syntect 浅/深色代码高亮与安全外链校验。
 
 use super::markdown_html::{self, HtmlIsland, ImageRow, RowAlign};
 use crate::app_runtime::YeziGlobal;
 use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
-use crate::components::RevealOnFocus as _;
+use crate::components::{copy_icon, CopyMark, RevealOnFocus as _};
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::{is_local_image_path, is_remote_http_url, AssetImageCache};
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, rems, AnyElement, App, ClickEvent, ElementId, Entity, Hsla, ImageSource,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window,
+    div, px, rems, AnyElement, App, AppContext as _, ClickEvent, ElementId, Entity, Hsla,
+    ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window,
 };
-use gpui_base::text::{markdown_ast, MarkdownExtensions, MarkdownNode, MarkdownParseContext};
+use gpui_base::text::{
+    markdown_ast, CaretAffinity, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
+    TextViewState,
+};
 use gpui_base::{TextView, TextViewStyle};
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon};
 use regex::Regex;
@@ -52,11 +55,6 @@ static HTML_SRC_RE: LazyLock<Regex> = LazyLock::new(|| {
 static HTML_SRCSET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
         .expect("valid HTML_SRCSET_RE")
-});
-
-static HTML_MEDIA_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)\bmedia\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))"#)
-        .expect("valid HTML_MEDIA_RE")
 });
 
 static HTML_ALT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -106,6 +104,7 @@ pub struct MarkdownRepoContext {
     pub repo: String,
     pub forge_host: String,
     pub app_id: Option<String>,
+    pub(crate) readme: bool,
 }
 
 impl MarkdownRepoContext {
@@ -120,6 +119,7 @@ impl MarkdownRepoContext {
             repo: repo.into(),
             forge_host: forge_host.into(),
             app_id,
+            readme: false,
         }
     }
 
@@ -387,105 +387,7 @@ pub fn resolve_markdown_image_url(
     }
 }
 
-/// 按围栏代码块（`` ``` `` / `~~~`）切分 Markdown，返回 `(是否为代码围栏段, 文本切片)`。
-pub(super) fn split_fenced_code_segments(source: &str) -> Vec<(bool, &str)> {
-    let mut segments = Vec::new();
-    let mut active_fence: Option<(u8, usize)> = None;
-    let mut seg_start = 0usize;
-    let mut cursor = 0usize;
-
-    for line in source.split_inclusive('\n') {
-        let trimmed_line = line.trim_end_matches(['\r', '\n']);
-        // List items can indent their fences by more than three spaces.
-        let rest = trimmed_line.trim_start_matches([' ', '\t']);
-        let fence_marker = rest.as_bytes().first().copied().and_then(|ch| {
-            if !matches!(ch, b'`' | b'~') {
-                return None;
-            }
-            let count = rest.bytes().take_while(|&b| b == ch).count();
-            (count >= 3).then_some((ch, count, &rest[count..]))
-        });
-
-        if let Some((open_ch, open_len)) = active_fence {
-            cursor += line.len();
-            if let Some((ch, count, trailing)) = fence_marker {
-                if ch == open_ch && count >= open_len && trailing.trim().is_empty() {
-                    segments.push((true, &source[seg_start..cursor]));
-                    seg_start = cursor;
-                    active_fence = None;
-                }
-            }
-        } else if let Some((ch, count, trailing)) = fence_marker {
-            // CommonMark 规定反引号围栏 info string 中不能再含反引号
-            if ch == b'`' && trailing.contains('`') {
-                cursor += line.len();
-                continue;
-            }
-            if cursor > seg_start {
-                segments.push((false, &source[seg_start..cursor]));
-            }
-            seg_start = cursor;
-            cursor += line.len();
-            active_fence = Some((ch, count));
-        } else {
-            cursor += line.len();
-        }
-    }
-
-    if seg_start < source.len() {
-        segments.push((active_fence.is_some(), &source[seg_start..]));
-    }
-    segments
-}
-
-/// 将 `<picture>` 块按当前深/浅色主题折叠为对应的单个 `<img>` 标签。
-fn resolve_html_pictures(input: &str, is_dark: bool) -> String {
-    if !input.to_ascii_lowercase().contains("<picture") {
-        return input.to_string();
-    }
-    let desired_scheme = if is_dark { "dark" } else { "light" };
-    HTML_PICTURE_RE
-        .replace_all(input, |caps: &regex::Captures| {
-            let inner = &caps[1];
-            let mut matched_src: Option<String> = None;
-            for src_caps in HTML_SOURCE_RE.captures_iter(inner) {
-                let attrs = &src_caps[1];
-                let media = capture_attr(&HTML_MEDIA_RE, attrs)
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if media.contains("prefers-color-scheme") && media.contains(desired_scheme) {
-                    if let Some(srcset) = capture_attr(&HTML_SRCSET_RE, attrs) {
-                        if let Some(url) = first_srcset_url(srcset) {
-                            matched_src = Some(unescape_basic_html_entities(url));
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if let Some(img_caps) = HTML_IMG_RE.captures(inner) {
-                let img_attrs = &img_caps[1];
-                if let Some(src) = matched_src {
-                    let escaped = escape_html_attr(&src);
-                    if HTML_SRC_RE.is_match(img_attrs) {
-                        let replaced_attrs = HTML_SRC_RE
-                            .replace(img_attrs, format!(r#"src="{escaped}""#))
-                            .into_owned();
-                        format!("<img{replaced_attrs}>")
-                    } else {
-                        format!(r#"<img src="{escaped}"{img_attrs}>"#)
-                    }
-                } else {
-                    img_caps[0].to_string()
-                }
-            } else if let Some(src) = matched_src {
-                format!(r#"<img src="{}" />"#, escape_html_attr(&src))
-            } else {
-                String::new()
-            }
-        })
-        .into_owned()
-}
+pub(super) use yezi_core::services::split_fenced_code_segments;
 
 /// 提取 Markdown（含内嵌 HTML `<img>` 与 `<picture><source srcset>`）中全部去重后的远端图片 URL。
 pub fn extract_markdown_image_urls(
@@ -763,18 +665,30 @@ pub fn preprocess_markdown_for_render_with_theme(
         seen_fetch: HashSet::new(),
     };
 
-    let resolved = markdown_html::resolve_references(raw_markdown);
-    let raw_markdown = resolved.as_ref();
-    let mut output = String::with_capacity(raw_markdown.len());
+    let readme = repo_ctx.filter(|ctx| ctx.readme);
+    let resolved = if let Some(ctx) = readme {
+        std::borrow::Cow::Owned(yezi_core::services::prepare_markdown(
+            raw_markdown,
+            &ctx.owner,
+            &ctx.repo,
+            &ctx.forge_host,
+            is_dark,
+        ))
+    } else {
+        yezi_core::services::resolve_references(raw_markdown)
+    };
+    let mut output = String::with_capacity(resolved.len());
 
-    for (is_code, segment) in split_fenced_code_segments(raw_markdown) {
+    for (is_code, segment) in yezi_core::services::split_code_segments(&resolved) {
         if is_code {
             output.push_str(segment);
             continue;
         }
 
-        let with_alerts = preprocess_github_alerts(segment, locale);
-        let with_pictures = resolve_html_pictures(&with_alerts, is_dark);
+        let mut with_pictures = preprocess_github_alerts(segment, locale);
+        if readme.is_none() {
+            with_pictures = yezi_core::services::resolve_html_pictures(&with_pictures, is_dark);
+        }
 
         // 1. 改写 HTML <img> 标签（保留为 HTML <img>，不转成 Markdown 语法）。
         let html_rewritten = HTML_IMG_RE.replace_all(&with_pictures, |caps: &regex::Captures| {
@@ -826,6 +740,10 @@ pub fn preprocess_markdown_for_render_with_theme(
     }
 }
 
+mod navigation;
+pub(crate) use navigation::ReadmeNavigation;
+use navigation::{index_readme, scroll_to_line, InternalLink, ReadmeIndex};
+
 pub type OpenExternalUrlFn = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
 /// 每份不可变正文拥有一个缓存槽。替换文档即更换修订，视图关闭即释放。
@@ -842,6 +760,9 @@ struct PreparedDocument {
     dark: bool,
     text: SharedString,
     urls: std::rc::Rc<Vec<String>>,
+    index: std::rc::Rc<ReadmeIndex>,
+    state: Option<ReadmeNavigation>,
+    generation: std::rc::Rc<()>,
 }
 
 impl From<String> for MarkdownDocument {
@@ -880,40 +801,87 @@ impl MarkdownDocument {
             dark,
             text: "…".into(),
             urls: Default::default(),
+            index: Default::default(),
+            state: None,
+            generation: Default::default(),
         };
         // Keep small comments immediate. Large documents share a single pending
         // slot, invalidated by a theme, locale or repository change.
         if let Some((window, cx)) = render.filter(|_| self.source.len() > 16 * 1024) {
+            // 同一 README 切换主题时继续显示上一帧，避免滚动范围归零和图片订阅丢失。
+            if let Some(last) = slot.as_ref().filter(|d| {
+                repo.is_some_and(|r| r.readme) && d.repo.as_ref() == repo && d.locale == locale
+            }) {
+                doc.text = last.text.clone();
+                doc.urls = last.urls.clone();
+                doc.index = last.index.clone();
+                doc.state = last.state.clone();
+            }
             let source = self.source.clone();
             let repo = repo.cloned();
             let task = cx
                 .background_executor()
                 .spawn(async move { Self::normalize(&source, repo.as_ref(), locale, dark) });
             let weak = std::rc::Rc::downgrade(&self.prepared);
-            let pending = doc.urls.clone();
+            let pending = doc.generation.clone();
             let view = window.current_view();
             cx.spawn(async move |cx: &mut gpui::AsyncApp| {
-                let (text, urls) = task.await;
+                let (text, urls, index) = task.await;
                 let Some(slot) = weak.upgrade() else { return };
                 let mut current = slot.borrow_mut();
                 if let Some(active) = current
                     .as_mut()
-                    .filter(|d| std::rc::Rc::ptr_eq(&pending, &d.urls))
+                    .filter(|d| std::rc::Rc::ptr_eq(&pending, &d.generation))
                 {
                     active.text = text.into();
+                    active.index = index.into();
                     active.urls = std::rc::Rc::new(urls);
+                    let update = active.state.as_mut().map(|nav| {
+                        nav.index = active.index.clone();
+                        nav.pending.set(None);
+                        (nav.state.clone(), active.text.clone())
+                    });
                     drop(current);
-                    cx.update(|cx| cx.notify(view));
+                    cx.update(|cx| {
+                        if let Some((state, text)) = update {
+                            state.update(cx, |state, cx| state.set_text(&text, cx));
+                        }
+                        cx.notify(view);
+                    });
                 }
             })
             .detach();
         } else {
-            let (text, urls) = Self::normalize(&self.source, repo, locale, dark);
+            let (text, urls, index) = Self::normalize(&self.source, repo, locale, dark);
             doc.text = text.into();
+            doc.index = index.into();
             doc.urls = std::rc::Rc::new(urls);
         }
         *slot = Some(doc.clone());
         doc
+    }
+
+    pub(crate) fn navigation(
+        &self,
+        repo: &MarkdownRepoContext,
+        window: &Window,
+        cx: &mut App,
+    ) -> ReadmeNavigation {
+        let doc = self.prepare(
+            Some(repo),
+            Locale::current(cx),
+            YeziTheme::global(cx).is_dark(),
+            Some((window, cx)),
+        );
+        doc.state.unwrap_or_else(|| {
+            let nav = ReadmeNavigation {
+                state: cx.new(|cx| TextViewState::markdown(&doc.text, cx).hit_testable(true)),
+                index: doc.index,
+                pending: Default::default(),
+            };
+            self.prepared.borrow_mut().as_mut().unwrap().state = Some(nav.clone());
+            nav
+        })
     }
 
     fn normalize(
@@ -921,7 +889,7 @@ impl MarkdownDocument {
         repo: Option<&MarkdownRepoContext>,
         locale: Locale,
         dark: bool,
-    ) -> (String, Vec<String>) {
+    ) -> (String, Vec<String>, ReadmeIndex) {
         crate::frame_trace::count("28.markdown.prepare");
         let mut urls = Vec::new();
         let mut seen = HashSet::new();
@@ -932,7 +900,12 @@ impl MarkdownDocument {
                 }
                 CachedImageState::Reference
             });
-        (prepared.markdown, urls)
+        let (text, index) = if repo.is_some_and(|r| r.readme) {
+            index_readme(prepared.markdown)
+        } else {
+            (prepared.markdown, ReadmeIndex::default())
+        };
+        (text, urls, index)
     }
 }
 
@@ -946,7 +919,9 @@ pub struct MarkdownView {
     scrollable: bool,
     compact: bool,
     readme_layout: bool,
+    navigation: Option<(ReadmeNavigation, gpui::ScrollHandle)>,
     on_open_url: Option<OpenExternalUrlFn>,
+    internal_link: Option<InternalLink>,
 }
 
 impl MarkdownView {
@@ -959,6 +934,8 @@ impl MarkdownView {
             scrollable: false,
             compact: false,
             readme_layout: false,
+            navigation: None,
+            internal_link: None,
             on_open_url: None,
         }
     }
@@ -987,6 +964,17 @@ impl MarkdownView {
     /// 详情页 README：由外层弹窗纵向滚动，仅宽表格按需横滚。
     pub(crate) fn readme_layout(mut self) -> Self {
         self.readme_layout = true;
+        self
+    }
+
+    pub(crate) fn navigate(
+        mut self,
+        nav: ReadmeNavigation,
+        scroll: gpui::ScrollHandle,
+        handler: impl Fn(&str, &mut App) + Send + Sync + 'static,
+    ) -> Self {
+        self.navigation = Some((nav, scroll));
+        self.internal_link = Some(Arc::new(handler));
         self
     }
 
@@ -1038,6 +1026,8 @@ static HTML_ISLAND_PARSER: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
 #[derive(Clone)]
 struct RenderContext {
     details_depth: usize,
+    target: Option<usize>,
+    outer_scroll: Option<gpui::WeakEntity<gpui::ScrollHandle>>,
     style: TextViewStyle,
     blockquote_style: StyleRefinement,
     list_style: StyleRefinement,
@@ -1049,18 +1039,22 @@ struct RenderContext {
     images: Arc<HashMap<String, Arc<gpui::RenderImage>>>,
     repo_ctx: Option<MarkdownRepoContext>,
     on_open_url: Option<OpenExternalUrlFn>,
+    internal_link: Option<InternalLink>,
 }
 
 impl RenderContext {
     fn markdown(&self, id: impl Into<ElementId>, source: impl Into<SharedString>) -> TextView {
+        self.markdown_view(TextView::markdown(id, source))
+    }
+
+    fn markdown_view(&self, view: TextView) -> TextView {
         let nested = self.clone();
         let extensions = HTML_ISLAND_PARSER
             .clone()
             .block_renderer(HTML_ISLAND_NODE_NAME, move |node, window, cx| {
                 nested.render_island(node, window, cx)
             });
-        self.apply(TextView::markdown(id, source))
-            .markdown_extensions(extensions)
+        self.apply(view).markdown_extensions(extensions)
     }
 
     fn html(&self, id: impl Into<ElementId>, source: impl Into<SharedString>) -> TextView {
@@ -1071,13 +1065,31 @@ impl RenderContext {
         let images = Arc::clone(&self.images);
         let repo_ctx = self.repo_ctx.clone();
         let opener = self.on_open_url.clone();
+        let internal = self.internal_link.clone();
         let (text_size, text_color) = (self.small_text, self.secondary_text);
         view.style(self.style.clone())
             .blockquote_style(self.blockquote_style.clone())
             .list_style(self.list_style.clone())
             .selectable(true)
             .when(self.code_actions, |view| {
-                view.code_block_actions(move |block, _, _| {
+                view.code_block_actions(move |block, window, cx| {
+                    use gpui_component::{
+                        button::{Button, ButtonVariants as _},
+                        Sizable as _,
+                    };
+                    let mark = window
+                        .use_keyed_state("readme-copy-state", cx, |_, _| CopyMark::<()>::default());
+                    let copied = mark.read(cx).is(&());
+                    let code = block.code();
+                    let label = t(
+                        Locale::current(cx),
+                        if copied {
+                            "readme.copied"
+                        } else {
+                            "readme.copy"
+                        },
+                    );
+
                     h_flex()
                         .gap(px(6.))
                         .text_size(text_size)
@@ -1089,8 +1101,24 @@ impl RenderContext {
                             div()
                                 .debug_selector(|| "detail-readme-code-copy".into())
                                 .child(
-                                    gpui_component::clipboard::Clipboard::new("readme-code-copy")
-                                        .value(block.code()),
+                                    Button::new("readme-code-copy")
+                                        .small()
+                                        .ghost()
+                                        .icon(copy_icon(copied, YeziIcon::Copy, px(13.), cx))
+                                        .accessibility_label(label)
+                                        .tooltip(label)
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            mark.update(cx, |state, cx| {
+                                                CopyMark::copy(
+                                                    state,
+                                                    |s| s,
+                                                    (),
+                                                    code.to_string(),
+                                                    cx,
+                                                )
+                                            });
+                                        }),
                                 ),
                         )
                 })
@@ -1103,6 +1131,12 @@ impl RenderContext {
                 ImageSource::Custom(Arc::new(|_, _| None))
             })
             .on_link_click(move |href: &SharedString, _: &ClickEvent, window, cx| {
+                if let Some(id) = href.strip_prefix('#') {
+                    if let Some(handler) = &internal {
+                        handler(id, cx);
+                    }
+                    return;
+                }
                 if let Some(safe) = validate_safe_external_url(href.as_ref(), repo_ctx.as_ref()) {
                     if let Some(opener) = &opener {
                         opener(&safe, window, cx);
@@ -1131,7 +1165,14 @@ impl RenderContext {
                 open,
                 summary,
                 body,
-            }) => self.render_details(key, *open, summary, body, window, cx),
+                sections,
+            }) => {
+                let mut context = self.clone();
+                context.target = self
+                    .target
+                    .and_then(|offset| navigation::body_offset(node, body, offset));
+                context.render_details(key, *open, summary, (body, sections), window, cx)
+            }
             Some(HtmlIsland::ImageRow(row)) => self.render_image_row(key, row),
             None => div().into_any_element(),
         }
@@ -1166,12 +1207,58 @@ impl RenderContext {
             .into_any_element()
     }
 
+    fn details_body(
+        &self,
+        body: &str,
+        sections: &[std::ops::Range<usize>],
+        cx: &App,
+    ) -> AnyElement {
+        let Some(scroll) = self.outer_scroll.as_ref().and_then(|s| s.upgrade()) else {
+            return self
+                .markdown("md-details-content", body.to_owned())
+                .into_any_element();
+        };
+        let active = scroll.downgrade();
+        let scroll = scroll.read(cx).clone();
+        let target = self
+            .target
+            .filter(|offset| !markdown_html::inside_details(body, *offset));
+        let selected = target.and_then(|offset| sections.iter().position(|r| r.contains(&offset)));
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .children(sections.iter().enumerate().map(|(ix, range)| {
+                let mut child = self.clone();
+                child.target = self
+                    .target
+                    .filter(|t| range.contains(t))
+                    .map(|t| t - range.start);
+                let handle = scroll.clone();
+                child
+                    .markdown(("md-content", ix), body[range.clone()].to_owned())
+                    .on_reveal(move |bounds, _, cx| scroll_to_line(&handle, bounds.top(), cx))
+            }))
+            .when_some(selected, |el, ix| {
+                el.on_children_prepainted(move |children, window, _| {
+                    if let Some(bounds) = children.get(ix).copied() {
+                        let active = active.clone();
+                        window.on_next_frame(move |_, cx| {
+                            if let Some(scroll) = active.upgrade() {
+                                scroll_to_line(&scroll.read(cx).clone(), bounds.top(), cx);
+                            }
+                        });
+                    }
+                })
+            })
+            .into_any_element()
+    }
+
     fn render_details(
         &self,
         key: usize,
         open: bool,
         summary: &str,
-        body: &str,
+        (body, sections): (&str, &[std::ops::Range<usize>]),
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -1186,6 +1273,9 @@ impl RenderContext {
         let mut nested = self.clone();
         nested.details_depth += 1;
         let expanded = window.use_keyed_state(("md-details", key), cx, |_, _| open);
+        if self.target.is_some() && !*expanded.read(cx) {
+            expanded.update(cx, |value, _| *value = true);
+        }
         let is_open = *expanded.read(cx);
         // 缺省标题与浏览器对无 `<summary>` 的 `<details>` 的处理一致。
         let summary = if summary.is_empty() {
@@ -1231,10 +1321,11 @@ impl RenderContext {
             .when(is_open && !body.is_empty(), |el| {
                 el.child(
                     div()
+                        .id(("md-details-container", key))
                         .debug_selector(|| "md-details-body".into())
                         .w_full()
                         .min_w_0()
-                        .child(nested.markdown(("md-details-body", key), body.to_owned())),
+                        .child(nested.details_body(body, sections, cx)),
                 )
             })
             .into_any_element()
@@ -1370,11 +1461,23 @@ impl RenderOnce for MarkdownView {
         );
         let images = Arc::new(self.resolve_images(&prepared.urls, window, cx));
 
+        let outer_scroll = self.navigation.as_ref().map(|(nav, scroll)| {
+            window
+                .use_keyed_state(("md-outer-scroll", nav.state.entity_id()), cx, |_, _| {
+                    scroll.clone()
+                })
+                .downgrade()
+        });
         let style = self.text_style(line_height, cx);
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let context = RenderContext {
             details_depth: 0,
+            target: self
+                .navigation
+                .as_ref()
+                .and_then(|(nav, _)| nav.pending.take()),
+            outer_scroll,
             style,
             blockquote_style: StyleRefinement::default()
                 .border_l_3()
@@ -1392,6 +1495,7 @@ impl RenderOnce for MarkdownView {
             images,
             repo_ctx: self.repo_ctx,
             on_open_url: self.on_open_url,
+            internal_link: self.internal_link,
         };
 
         div()
@@ -1399,9 +1503,14 @@ impl RenderOnce for MarkdownView {
             .text_size(body_size)
             .line_height(gpui::relative(line_height))
             .child(
-                context
-                    .markdown(self.id, prepared.text)
-                    .scrollable(self.scrollable),
+                if let Some((nav, scroll)) = self.navigation {
+                    context
+                        .markdown_view(TextView::new(&nav.state))
+                        .on_reveal(move |bounds, _, cx| scroll_to_line(&scroll, bounds.top(), cx))
+                } else {
+                    context.markdown(self.id, prepared.text)
+                }
+                .scrollable(self.scrollable),
             )
     }
 }
@@ -1733,4 +1842,20 @@ mod tests {
             Some(&workflow_svg)
         );
     }
+}
+
+#[test]
+fn readme_rules_are_local_to_app_detail() {
+    let mut repo = MarkdownRepoContext::new("o", "r", "github.com", None);
+    let sample = ":rocket:\n\n![shot](https://x/shot.png#gh-dark-mode-only)";
+    let render = |ctx: &MarkdownRepoContext| {
+        preprocess_markdown_for_render_with_theme(sample, Some(ctx), Locale::EnUs, false, |_| {
+            CachedImageState::Reference
+        })
+        .markdown
+    };
+    let discussion = render(&repo);
+    assert!(discussion.contains(":rocket:") && discussion.contains("shot.png"));
+    repo.readme = true;
+    assert_eq!(render(&repo).trim(), "🚀");
 }

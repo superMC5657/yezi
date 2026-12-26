@@ -100,7 +100,27 @@
 .readme-markdown-body td {
   border: 1px solid var(--border-subtle);
   padding: 6px 8px;
+}
+
+.readme-markdown-body :is(th, td):not([align]) {
   text-align: left;
+}
+
+/* 表格是横向滚动块，居中容器内同时对齐表格和未指定列对齐方式的内容。 */
+.readme-markdown-body div[align="center" i] > table {
+  width: fit-content;
+  margin-inline: auto;
+}
+
+/* 单列横幅按正文宽度约束图片，避免图片的固有尺寸撑开匿名表格。 */
+.readme-markdown-body div[align="center" i] > table:has(> thead > tr > th:only-child) {
+  display: table;
+  table-layout: fixed;
+  width: 100%;
+}
+
+.readme-markdown-body div[align="center" i] > table > :is(thead, tbody, tfoot) > tr > :is(th, td):not([align]) {
+  text-align: center;
 }
 
 .readme-markdown-body th {
@@ -144,3 +164,61 @@
     align-items: flex-start;
   }
 }
+
+.readme-outline {
+  max-height: 15rem;
+  overflow: auto;
+  margin-bottom: 12px;
+  padding-block: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+.readme-outline button {
+  display: block;
+  width: 100%;
+  text-align: start;
+  color: var(--brand-primary);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+}
+.readme-outline button:hover { background: var(--bg-acrylic-hover); }
+.readme-code-head, .readme-preview-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: var(--font-sm);
+  background: var(--bg-acrylic-thin);
+}
+.readme-code-head { justify-content: space-between; }
+.readme-code-head span { overflow-wrap: anywhere; }
+.readme-preview-tools { justify-content: center; }
+.readme-image-stage {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  overscroll-behavior: contain;
+  touch-action: none;
+  cursor: grab;
+}
+.readme-image-stage:active { cursor: grabbing; }
+.readme-image-stage img { display: block; object-fit: contain; margin: auto; max-width: none; }
+.readme-markdown-body img.readme-zoomable { cursor: zoom-in; }
+.readme-markdown-body .readme-task { color: var(--brand-primary); }
+.readme-markdown-body li:has(> .readme-task:first-child) { list-style: none; }
+.readme-markdown-body :is(kbd, summary) { font-weight: 600; }
+.readme-markdown-body kbd { border: 1px solid var(--border-subtle); padding: 1px 4px; border-radius: 4px; }
+.readme-markdown-body summary { cursor: pointer; }
+.readme-markdown-body figure { margin-inline: 0; }
+.readme-markdown-body .footnotes { font-size: var(--font-sm); color: var(--text-secondary); }
+.readme-markdown-body :is(.hljs-keyword,.hljs-selector-tag,.hljs-literal,.hljs-meta) { color: #9333b3; }
+.readme-markdown-body :is(.hljs-string,.hljs-attr,.hljs-addition) { color: #057458; }
+.readme-markdown-body :is(.hljs-built_in,.hljs-number,.hljs-title,.hljs-variable) { color: #195fae; }
+.readme-markdown-body .hljs-comment { color: var(--text-secondary); font-style: italic; }
+[data-theme="dark"] .readme-markdown-body :is(.hljs-keyword,.hljs-selector-tag,.hljs-literal,.hljs-meta) { color: #e2aaff; }
+[data-theme="dark"] .readme-markdown-body :is(.hljs-string,.hljs-attr,.hljs-addition) { color: #89e5ba; }
+[data-theme="dark"] .readme-markdown-body :is(.hljs-built_in,.hljs-number,.hljs-title,.hljs-variable) { color: #90c4ff; }

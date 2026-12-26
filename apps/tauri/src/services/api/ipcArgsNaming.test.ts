@@ -401,6 +401,7 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(catalog.searchAppsOnline('q', 'sid-1', 1, 20, true));
     await swallow(catalog.enrichTrendRepos([{ owner: 'o', repo: 'r' }], true, 'daily'));
     await swallow(catalog.getAppDetails('o/r', true));
+    await swallow(catalog.prepareReadme('# Readme', 'o', 'r', 'github.com', true));
     await swallow(
       catalog.getSimilarApps({
         appId: 'o/r',

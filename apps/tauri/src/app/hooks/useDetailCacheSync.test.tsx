@@ -15,7 +15,7 @@ import {
 } from '../../services/trends';
 import { __resetIconStoreForTests, patchAppIconList } from '../../services/iconStore';
 import { subscribeRepoCardHeals, type RepoCardHeal } from '../../services/repoEnrichCache';
-import * as useDetailReadmeMod from '../../components/AppDetailModal/useDetailReadme';
+import * as readmeCache from '../../services/readmeVariantsCache';
 
 const mocks = vi.hoisted(() => ({
   getAppDetails: vi.fn(),
@@ -1060,7 +1060,7 @@ describe('useDetailCacheSync：官方主页同步', () => {
   });
 
   it('后台静默刷新仅 README/变体变化时也更新 selectedApp 并清理旧变体缓存', async () => {
-    const clearSpy = vi.spyOn(useDetailReadmeMod, 'clearReadmeVariantsCache');
+    const clearSpy = vi.spyOn(readmeCache, 'clearReadmeVariantsCache');
     const cachedSnapshot = makeDetail({
       id: 'acme/atlas',
       readme_markdown: '# Old README',
@@ -1091,7 +1091,7 @@ describe('useDetailCacheSync：官方主页同步', () => {
   });
 
   it('强制刷新立即清理变体缓存；但若后端回退 is_stale=true 则不递增 readmeRefreshSeq', async () => {
-    const clearSpy = vi.spyOn(useDetailReadmeMod, 'clearReadmeVariantsCache');
+    const clearSpy = vi.spyOn(readmeCache, 'clearReadmeVariantsCache');
     const staleFallback = makeDetail({
       id: 'acme/atlas',
       readme_markdown: '# Stale README',
@@ -1115,7 +1115,7 @@ describe('useDetailCacheSync：官方主页同步', () => {
   });
 
   it('yezi:detail-cache-invalidate / catalog-synced / custom-apps-changed 同步清理 README 变体缓存', () => {
-    const clearSpy = vi.spyOn(useDetailReadmeMod, 'clearReadmeVariantsCache');
+    const clearSpy = vi.spyOn(readmeCache, 'clearReadmeVariantsCache');
     renderSync();
 
     act(() => {

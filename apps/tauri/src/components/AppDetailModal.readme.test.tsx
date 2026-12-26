@@ -8,6 +8,7 @@ import '../i18n';
 const hooks = vi.hoisted(() => ({
   fetchStarredStatus: vi.fn(async (_id: string) => false),
   fetchOrCacheAssetUrl: vi.fn(),
+  prepareReadme: vi.fn(),
   onDownloadProgress: vi.fn(async (_fn: (progress: DownloadProgressPayload) => void) => () => {}),
   openUrl: vi.fn(async (_url: string) => {}),
 
@@ -23,6 +24,7 @@ vi.mock('../services/api', () => {
       get(_t, prop: string) {
         if (prop === 'then') return undefined;
         if (prop === 'repositoryStar') return async (id: string) => ({ starred: await hooks.fetchStarredStatus(id), stars: null });
+        if (prop === 'prepareReadme') return hooks.prepareReadme;
         if (prop === 'getReadmeVariants')
           return (id: string, forceRefresh?: boolean) => hooks.getReadmeVariants(id, forceRefresh);
         if (prop === 'openUrl') return hooks.openUrl;
@@ -38,7 +40,8 @@ vi.mock('../services/api', () => {
 
 import { AppDetailModal } from './AppDetailModal';
 import * as appHelper from '../utils/appHelper';
-import { clearReadmeVariantsCache, useDetailReadme } from './AppDetailModal/useDetailReadme';
+import { clearReadmeVariantsCache } from '../services/readmeVariantsCache';
+import { useDetailReadme } from './AppDetailModal/useDetailReadme';
 
 import { ReadmeSection } from './AppDetailModal/ReadmeSection';
 import { ASSET_PLACEHOLDER_SRC, __resetAssetCacheForTests } from '../services/assetCache';
@@ -99,6 +102,194 @@ function renderModal(readme: string): HTMLElement {
 }
 
 describe('readme characterization (real AppDetailModal path)', () => {
+  it('renders navigable duplicate headings, static tasks, notes, emoji and highlighted code', async () => {
+    const view = renderModal([
+      '[go](#中文-1)', '## 中文', '## 中文', '- [x] done\n- [ ] later', 'See :rocket: [^1]',
+      '[^1]: note text', '```js\nconst x = ":rocket:";\n```',
+    ].join('\n\n'));
+    const body = view.querySelector('.readme-markdown-body')!;
+    const target = body.querySelector<HTMLElement>('[id="中文-1"]')!;
+    target.scrollIntoView = vi.fn();
+    fireEvent.click(body.querySelector('a[href^="#"]')!);
+    expect(target.scrollIntoView).toHaveBeenCalled();
+    expect(body.querySelectorAll('[role="checkbox"]')).toHaveLength(2);
+    expect(body.textContent).toContain('🚀');
+    expect(body.querySelector('pre code')?.textContent).toContain(':rocket:');
+    expect(body.querySelector('.hljs-keyword')?.textContent).toBe('const');
+    expect(body.querySelector('.footnotes')?.textContent).toContain('note text');
+    expect(body.querySelector('sup a')?.getAttribute('href')).toMatch(/^#/);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await act(async () => fireEvent.click(body.querySelector('.readme-code-head button')!));
+    expect(writeText).toHaveBeenCalledWith('const x = ":rocket:";\n');
+    expect(body.querySelector('.readme-code-head .copy-icon')?.getAttribute('data-copied')).toBe('true');
+    fireEvent.click(view.querySelector('.readme-lang-header button[aria-expanded]')!);
+    expect(view.querySelectorAll('.readme-outline button')).toHaveLength(2);
+  });
+
+  it('opens only unlinked screenshots and follows application theme', async () => {
+    const view = renderModal('<picture><source media="(prefers-color-scheme: dark)" srcset="night.png"><img src="day.png" srcset="day2.png 2x" sizes="400px"></picture>\n\n[![site](logo.png)](https://example.com)');
+    const body = view.querySelector('.readme-markdown-body')!;
+    const original = document.documentElement.dataset.theme;
+    try {
+      await act(async () => { document.documentElement.dataset.theme = 'dark'; });
+      await waitFor(() => expect(body.querySelector('img')?.src).toContain('night.png'));
+      const shot = body.querySelector('img')!;
+      expect(shot.hasAttribute('srcset')).toBe(false);
+      expect(shot.hasAttribute('sizes')).toBe(false);
+      Object.defineProperty(shot, 'naturalWidth', { value: 400 });
+      expect(body.querySelector('a img')?.classList.contains('readme-zoomable')).toBe(false);
+      fireEvent.click(shot);
+      expect(document.querySelector('.readme-image-stage img')).toBeTruthy();
+      fireEvent.click(document.querySelector('.readme-preview-tools button:last-child')!);
+      expect(document.querySelector('.readme-image-stage')).toBeNull();
+    } finally {
+      await act(async () => {
+        if (original) document.documentElement.dataset.theme = original;
+        else delete document.documentElement.dataset.theme;
+      });
+    }
+  });
+
+  it('reserves loaded image sizes across theme changes only within the same README', async () => {
+    const root = document.documentElement;
+    const before = root.dataset.theme;
+    const source = '<picture><source media="(prefers-color-scheme: dark)" srcset="night.png"><img src="day.png"></picture>';
+    const section = (md: string) => <ReadmeSection app={fixtureApp(md)} displayDesc="" showSkeleton={false} />;
+    const view = render(section(source));
+    const shot = () => view.container.querySelector<HTMLImageElement>('.readme-zoomable')!;
+    try {
+      const first = shot();
+      Object.defineProperties(first, { naturalWidth: { value: 640 }, naturalHeight: { value: 360 } });
+      fireEvent.load(first);
+      await act(async () => { root.dataset.theme = before === 'dark' ? 'light' : 'dark'; });
+      expect(shot()).not.toBe(first);
+      expect(shot().style.width).toBe('640px');
+      expect(shot().style.aspectRatio).toBe('640 / 360');
+      Object.defineProperties(shot(), { naturalWidth: { value: 720 }, naturalHeight: { value: 480 } });
+      fireEvent.load(shot());
+      expect(shot().style.width).toBe('');
+      view.rerender(section('![new](another.png)'));
+      expect(shot().style.width).toBe('');
+    } finally {
+      view.unmount();
+      if (before) root.dataset.theme = before;
+      else delete root.dataset.theme;
+    }
+  });
+
+  it('visits encoded footnotes and each return link without decoding the DOM ID', async () => {
+    const view = renderModal('参见[^说明]，再次参见[^说明]。\n\n[^说明]: 正文');
+    await waitFor(() => expect(hooks.fetchStarredStatus).toHaveBeenCalled());
+    const body = view.querySelector('.readme-markdown-body')!;
+    const note = body.querySelector<HTMLElement>('.footnotes li')!;
+    note.scrollIntoView = vi.fn();
+    const refs = body.querySelectorAll<HTMLElement>('sup a');
+    const backs = body.querySelectorAll<HTMLElement>('.footnotes li a');
+    expect(refs).toHaveLength(2);
+    expect(backs).toHaveLength(2);
+    refs.forEach((ref, i) => {
+      ref.scrollIntoView = vi.fn();
+      fireEvent.click(ref);
+      fireEvent.click(backs[i]);
+      expect(ref.scrollIntoView).toHaveBeenCalledOnce();
+    });
+    expect(note.scrollIntoView).toHaveBeenCalledTimes(2);
+  });
+
+  it('reserves authored ids, gives emoji headings nonempty ids, and excludes badges', async () => {
+    const view = renderModal('## Setup\n\n<h2 id="setup">Installation</h2>\n\n## 🚀\n\n<a name="setup-1"></a>\n\n![a](https://x/Badges/ci.png) ![b](https://x/Badge.svg)');
+    await waitFor(() => expect(hooks.fetchStarredStatus).toHaveBeenCalled());
+    const body = view.querySelector('.readme-markdown-body')!;
+    expect([...body.querySelectorAll('h2')].map(el => el.id)).toEqual(['setup-2', 'setup', 'readme-heading']);
+    expect(body.querySelectorAll('.readme-zoomable')).toHaveLength(0);
+  });
+
+  it('applies the current native preparation and opens folded targets after a theme change', async () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+    const root = document.documentElement;
+    const before = root.dataset.theme;
+    let first!: (doc: unknown) => void;
+    hooks.prepareReadme.mockImplementationOnce(() => new Promise(resolve => { first = resolve; }))
+      .mockResolvedValueOnce({
+        markdown: '[go](#native-target)\n\n<details><summary>Show</summary>\n\n## Prepared\n\n</details>',
+        headings: [{ id: 'native-target', title: 'Prepared', level: 2, offset: 0 }],
+      });
+    const view = render(<ReadmeSection app={fixtureApp('# Raw')} displayDesc="" showSkeleton={false} />);
+    try {
+      await act(async () => { root.dataset.theme = before === 'dark' ? 'light' : 'dark'; });
+      await waitFor(() => expect(view.container.querySelector('#native-target')).toBeTruthy());
+      await act(async () => first({ markdown: '# Old', headings: [] }));
+      const target = view.container.querySelector<HTMLElement>('#native-target')!;
+      target.scrollIntoView = vi.fn();
+      fireEvent.click(view.container.querySelector('.readme-markdown-body a')!);
+      expect(target.scrollIntoView).toHaveBeenCalledOnce();
+      expect(view.container.querySelector('details')?.open).toBe(true);
+    } finally {
+      view.unmount();
+      if (before) root.dataset.theme = before;
+      else delete root.dataset.theme;
+    }
+  });
+
+  it('discards a delayed image copy failure after switching pictures', async () => {
+    const container = renderModal('![a](https://x/a.png) ![b](https://x/b.png)');
+    await waitFor(() => expect(hooks.fetchStarredStatus).toHaveBeenCalled());
+    const shots = container.querySelectorAll<HTMLImageElement>('img.readme-zoomable');
+    Object.defineProperty(shots[0], 'naturalWidth', { value: 400 });
+    Object.defineProperty(shots[1], 'complete', { value: false }); // 屏外图片还未解码
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+    let done!: BlobCallback;
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(fn => { done = fn; });
+    fireEvent.click(shots[0]);
+    const stage = document.querySelector<HTMLElement>('.readme-image-stage')!;
+    stage.scrollTo = vi.fn();
+    Object.defineProperty(stage.querySelector('img')!, 'complete', { value: true });
+    const tools = document.querySelector('.readme-preview-tools')!;
+    const copy = tools.querySelector('.copy-icon')!.closest('button')!;
+    const idle = copy.textContent;
+    fireEvent.click(copy);
+    fireEvent.click(tools.querySelectorAll('button')[1]);
+    await act(async () => done(null));
+    expect(copy.textContent).toBe(idle);
+    expect(stage.querySelector('img')?.getAttribute('alt')).toBe('b');
+    expect(stage.scrollTo).toHaveBeenCalledWith(0, 0);
+  });
+
+  it('retains the mounted document during native theme preparation', async () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+    const root = document.documentElement;
+    const before = root.dataset.theme;
+    let finish!: (doc: unknown) => void;
+    hooks.prepareReadme.mockResolvedValueOnce({ markdown: '# Light', headings: [] })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = render(<ReadmeSection app={fixtureApp('# Long')} displayDesc="" showSkeleton={false} />);
+    try {
+      const title = await view.findByText('Light');
+      await act(async () => { root.dataset.theme = before === 'dark' ? 'light' : 'dark'; });
+      expect(view.container.querySelector('h1')).toBe(title);
+      await act(async () => finish({ markdown: '# Dark', headings: [] }));
+      expect(view.container.querySelector('h1')?.textContent).toBe('Dark');
+    } finally {
+      view.unmount();
+      if (before) root.dataset.theme = before;
+      else delete root.dataset.theme;
+    }
+  });
+
+  it('ignores delayed preparation after switching documents and falls back on failure', async () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+    let finish!: (doc: unknown) => void;
+    hooks.prepareReadme.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error('not available'));
+    const section = (md: string) => <ReadmeSection app={fixtureApp(md)} displayDesc="" showSkeleton={false} />;
+    const view = render(section('# A'));
+    view.rerender(section('# B'));
+    await waitFor(() => expect(view.container.querySelector('h1')?.textContent).toBe('B'));
+    await act(async () => finish({ markdown: '# A', headings: [] }));
+    expect(view.container.querySelector('h1')?.textContent).toBe('B');
+  });
+
   it('renders markdown headings and links as HTML', async () => {
     const container = renderModal('# Char Readme Title\n\n[docs](https://example.com/docs)');
     await waitFor(() => {

@@ -1,3 +1,8 @@
+pub use crate::github::readme_document::{
+    is_readme_badge, prepare_markdown, prepare_readme, readme_outline, resolve_html_pictures,
+    resolve_references, split_code_segments, split_fenced_code_segments, ReadmeDocument,
+    ReadmeHeading,
+};
 use crate::models::{
     AppDetail, AppSummary, HydratedRepoCard, PlatformOutcome, PlatformsLiteResult,
     ReadmeVariantsResponse,
