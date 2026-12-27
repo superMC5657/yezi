@@ -170,3 +170,16 @@ it('late grouped startup never overwrites live progress or reattaches an older a
     expect(transport.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(Array(4).fill('download_asset'));
   } finally { dispose(); }
 });
+
+it('sends the same displayed release on download, install and update', async () => {
+  const target = {app_id:'yetone/cumora', repo: 'yetone/cumora-releases', id: '494102258', tag: 'v0.21.1', assets: {'setup.exe':'proof'}};
+  transport.invoke.mockClear().mockResolvedValue({});
+  await downloadAsset('yetone/cumora', 'setup.exe', target);
+  for (const mode of ['install', 'update'] as const) {
+    await installApp('yetone/cumora', 'setup.exe', undefined, false, mode, undefined, undefined, undefined, target.tag, undefined, target);
+  }
+  expect(transport.invoke).toHaveBeenCalledTimes(3);
+  for (const [,args] of transport.invoke.mock.calls) {
+    expect(args).toMatchObject({appId:'yetone/cumora', releaseTarget:target, assetName:'setup.exe'});
+  }
+});

@@ -534,6 +534,7 @@ mod tests {
             asset_name: "tool.zip".to_string(),
             requested_asset: None,
             expected_version: None,
+            release_target: None,
             expected_install_dir: None,
             observed_package_choice: None,
             mode: DownloadTaskMode::Install,
@@ -677,7 +678,7 @@ mod tests {
                 icon: None,
                 icon_bg: None,
             }]);
-            s.update_selected_observed_package(ID, ASSET.into(), [0xab; 32], cx);
+            s.update_selected_observed_package(ID, ASSET.into(), [0xab; 32], None, cx);
             s.fail_observed_fixture_attempt("Windows refused the first request", cx);
         });
         let original = store.read_with(cx, |s, _| s.downloads.get(ID).unwrap().clone());

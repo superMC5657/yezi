@@ -1,3 +1,4 @@
+import type { ReleaseTarget } from '../../types';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { StartupSnapshot } from '../../services/api/settings';
 import type { TFunction } from 'i18next';
@@ -94,6 +95,7 @@ export function useDownloadTasks({
       observedPackageChoice?: string,
       expectedVersion?: string,
       expectedInstallDir?: string,
+      releaseTarget?: ReleaseTarget,
     ) => {
       const meta = resolveTaskMeta(rawId, key);
       const item: DownloadTaskItem = {
@@ -105,6 +107,7 @@ export function useDownloadTasks({
         requestedAsset: assetName,
         expectedVersion,
         expectedInstallDir,
+        releaseTarget,
         mode,
         status: 'downloading',
         downloadedBytes: 0,

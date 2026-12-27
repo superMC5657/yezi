@@ -400,12 +400,14 @@ fn build_modal_entry(
             app_id,
             asset,
             selected_asset,
+            release_target,
         } => ModalViewInstance::InstallLocation(cx.new(|cx| {
             InstallLocationDialog::new(
                 app_store.clone(),
                 app_id.clone(),
                 asset.clone(),
                 selected_asset.clone(),
+                release_target.clone(),
                 cx,
             )
         })),
@@ -904,6 +906,7 @@ mod tests {
                     os: "all".into(),
                 },
                 selected_asset: None,
+                release_target: None,
             },
             OpenModal::ToolOptions {
                 app_id: app(),

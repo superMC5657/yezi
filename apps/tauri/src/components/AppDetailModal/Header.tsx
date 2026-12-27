@@ -532,7 +532,19 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="modal-link-arrow" aria-hidden="true"> ↗</span>
           </a>
           <span className="modal-meta-sep" aria-hidden="true">·</span>
-          <span>{t('detail.latest_release', { version: app.latest_version })}</span>
+          {app.release && app.release.repo.toLowerCase() !== app.id.toLowerCase() && (
+            <span>{t('detail.install.release_repo')} · {app.release.repo}</span>
+          )}
+          {app.release?.page ? (
+            <a className="modal-meta-link" href={app.release.page} target="_blank" rel="noopener noreferrer"
+              onClick={(e) => handleOpenExternal(e, app.release!.page!)}>
+              {t('detail.latest_release', { version: app.latest_version })} ↗
+            </a>
+          ) : app.latest_version && <span>{t('detail.latest_release', { version: app.latest_version })}</span>}
+          {app.release?.status === 'unavailable' && onRefresh && (
+            <button type="button" className="modal-meta-link" disabled={effectiveRefreshing}
+              onClick={() => onRefresh(app.id)}>{t('detail.install.retry_release')}</button>
+          )}
           {/* owner/repo 缺失时 repoUrl 为空，反馈地址会退化为相对路径，故不渲染 */}
           {repoUrl && (
             <>

@@ -11,10 +11,11 @@ pub(crate) async fn confirmed_empty(
     latest: &str,
     base: Option<&str>,
     headers: &reqwest::header::HeaderMap,
+    stop: Option<&super::http::BatchStop>,
 ) -> bool {
     let url = format!("{}?per_page=100", latest.trim_end_matches("/latest"));
     let (result, _, more) =
-        super::http::get_with_etag_diag_inner(client, &url, base, headers, None, None).await;
+        super::http::get_with_etag_diag_inner(client, &url, base, headers, None, stop).await;
     let EtagGetOutcome::Fresh { text, .. } = result else {
         return false;
     };

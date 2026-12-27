@@ -3274,3 +3274,68 @@ async fn split_release_keeps_source_identity_and_distinguishes_inaccessible_from
         }
     }
 }
+
+#[tokio::test]
+async fn split_same_tag_late_response_cannot_restore_an_old_source_or_etag() {
+    let state = test_state();
+    let id = "yetone/cumora";
+    let set = |target: &str| {
+        let mut item = catalog_item(id, &[]);
+        item.release_repo = Some(target.into());
+        state
+            .catalog()
+            .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+            .unwrap();
+    };
+    set("org/first");
+    let (start, mut requested) = tokio::sync::watch::channel(false);
+    let (release, wait) = tokio::sync::watch::channel(false);
+    let server = crate::test_support::serve_concurrent(move |req| {
+        let mut wait = wait.clone();
+        let start = start.clone();
+        async move {
+            if !req.contains("/releases/latest") {
+                return Reply::status("404 Not Found");
+            }
+            let first = req.contains("/org/first/");
+            if first {
+                start.send_replace(true);
+                wait.wait_for(|ready| *ready).await.unwrap();
+            }
+            Reply::ok(
+                serde_json::json!({"id":if first{1}else{2},"tag_name":"v1","assets":[]})
+                    .to_string(),
+            )
+            .header("etag", if first { "first" } else { "second" })
+        }
+    })
+    .await;
+    let (late, ()) = tokio::join!(
+        resolve_app_detail(&state, github(&server.base), id, true),
+        async {
+            requested.wait_for(|ready| *ready).await.unwrap();
+            set("org/second");
+            let current = resolve_app_detail(&state, github(&server.base), id, true)
+                .await
+                .unwrap();
+            assert_eq!(current.release.unwrap().id.as_deref(), Some("2"));
+            release.send_replace(true);
+        }
+    );
+    assert!(late.is_err());
+    let db = state.db().unwrap();
+    assert!(db
+        .get_etag(&crate::github::github_latest_release_endpoint(
+            "org", "first"
+        ))
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        db.release_evidence(id)
+            .unwrap()
+            .unwrap()
+            .release_id
+            .as_deref(),
+        Some("2")
+    );
+}

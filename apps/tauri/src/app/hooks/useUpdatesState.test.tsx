@@ -195,6 +195,21 @@ describe('useUpdatesState：状态自有与流式事件', () => {
 });
 
 describe('useUpdatesState：单项与规则动作', () => {
+  it.each(['single', 'batch'])('passes the checked release through %s updates', async mode => {
+    const id = 'yetone/cumora';
+    const target = { app_id: id, repo: 'yetone/cumora-releases', id: '494102258', tag: 'v0.21.1' };
+    const item = makeUpdate(id, { latest_version: target.tag, release_target: target });
+    const { rendered } = renderUpdates([item]);
+    await flush();
+    mocks.installApp.mockResolvedValue(makeInstalled(id));
+    await act(async () => {
+      if (mode === 'single') await rendered.result.current.handleApplyUpdate(id);
+      else await rendered.result.current.handleBatchUpdateAll([item]);
+    });
+    expect(mocks.installApp).toHaveBeenCalledTimes(1);
+    expect(mocks.installApp.mock.calls[0].slice(8)).toEqual([target.tag, undefined, target]);
+  });
+
   it('单项更新成功：installed 替换 + updates 剔除 + success toast', async () => {
     const { rendered, deps } = renderUpdates([makeUpdate('acme/atlas'), makeUpdate('beta/bravo')]);
     await flush();

@@ -612,7 +612,7 @@ export interface LicenseAllowlistResult {
 }
 
 export type DraftValidationField =
-  | 'id' | 'name' | 'owner' | 'repo' | 'description' | 'category' | 'homepage' | 'license';
+  | 'id' | 'name' | 'owner' | 'repo' | 'release_repo' | 'description' | 'category' | 'homepage' | 'license';
 
 export interface DraftValidationIssue {
   field: DraftValidationField;

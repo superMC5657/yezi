@@ -727,6 +727,20 @@ pub fn render_detail_header(
                                     .child("↗"),
                             )
                         })
+                        .when_some(snap.release.clone(), |mut row, record| {
+                            if !record.repo.eq_ignore_ascii_case(&snap.id) {
+                                row = row.child(format!("· {} {}", t(locale, "detail.install.release_repo"), record.repo));
+                            }
+                            if record.status == yezi_core::models::ReleaseStatus::Unavailable {
+                                row = row.child(
+                                    div().id("retry-release")
+                                        .cursor_pointer()
+                                        .child(t(locale, "detail.install.retry_release"))
+                                        .on_click(cx.listener(|modal, _, _, cx| modal.force_refresh(cx))),
+                                );
+                            }
+                            row
+                        })
                         .when(!snap.latest_version.trim().is_empty(), |row| {
                             let version_text = t_args(
                                 locale,
@@ -737,6 +751,14 @@ pub fn render_detail_header(
                                 .child(
                                     div()
                                         .debug_selector(|| "detail-header-version".into())
+                                        .id("release-page")
+                                        .when_some(snap.release.as_ref().and_then(|r| r.page.clone()), |link, url| {
+                                            link.cursor_pointer().on_click(move |ev, _, cx| {
+                                                if is_plain_link_click(ev) {
+                                                    crate::utils::external::open_external_url_in_background(&url, cx);
+                                                }
+                                            })
+                                        })
                                         .text_color(palette.text_tertiary)
                                         .child(
                                             selectable_text("detail-header-version", &version_text)

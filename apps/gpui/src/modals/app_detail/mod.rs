@@ -44,6 +44,7 @@ use yezi_core::services::{SimilarAppItem, SimilarAppsQuery};
 pub struct DetailSnapshot {
     pub app_store: Entity<AppStore>,
     pub summary: Rc<AppSummary>,
+    pub release: Option<yezi_core::models::ReleaseRecord>,
     pub cached_at: Option<i64>,
     pub is_stale: Option<bool>,
 }
@@ -108,6 +109,7 @@ impl DetailSnapshot {
         Self {
             app_store,
             summary: Rc::new(AppSummary { core }),
+            release: detail.and_then(|d| d.release.clone()),
             cached_at: detail.and_then(|d| d.cached_at),
             is_stale: detail.and_then(|d| d.is_stale),
         }
@@ -186,6 +188,14 @@ impl AppDetailModal {
             {
                 this.readme_variants.clear();
                 this.variants_loading = false;
+                this.begin_load_for_current(false, cx);
+            }
+            AppEvent::CatalogSynced
+                if this.detail.as_ref().is_some_and(|d| d.release.is_some()) =>
+            {
+                this.detail = None;
+                this.invalidate_detail_projection();
+                this.dismiss_stale_install_location(cx);
                 this.begin_load_for_current(false, cx);
             }
             AppEvent::OAuthChanged => {
@@ -375,7 +385,7 @@ impl AppDetailModal {
         detail: AppDetail,
         cx: &mut Context<Self>,
     ) -> bool {
-        if seq != self.req_seq {
+        if self.reads_closed || seq != self.req_seq {
             return false;
         }
         let was_refreshing = self.is_refreshing;
@@ -407,6 +417,12 @@ impl AppDetailModal {
             self.sync_readme_lang_to_variants(cx);
         } else if was_refreshing {
             self.readme_variants.clear();
+        }
+        if self.detail.as_ref().and_then(|d| d.release_target.as_ref())
+            != detail.release_target.as_ref()
+        {
+            self.selected_asset_name = None;
+            self.selected_package_choice = None;
         }
         self.detail = Some(detail.clone());
         self.invalidate_detail_projection();
@@ -539,6 +555,10 @@ impl AppDetailModal {
         self.begin_load_for_current(true, cx);
     }
 
+    fn release_target(&self) -> Option<yezi_core::models::ReleaseTarget> {
+        self.detail.as_ref().and_then(|d| d.release_target.clone())
+    }
+
     /// 显示中的安装包与它所属的版本号。安装位置弹窗只对打开那一刻的这份选择有效。
     fn install_choice(&mut self, cx: &App) -> Option<(String, ReleaseAsset)> {
         let snap = self.snapshot(cx);
@@ -555,6 +575,7 @@ impl AppDetailModal {
             app_id: self.snapshot(cx).id.clone(),
             asset: (&choice.1).into(),
             selected_asset: self.selected_asset_name.clone(),
+            release_target: self.release_target(),
         };
         self.install_location = Some((dialog.clone(), choice));
         self.app_store
@@ -571,6 +592,7 @@ impl AppDetailModal {
             return;
         }
         if !store.library.is_installed(&self.app_id)
+            && matches!(&dialog, OpenModal::InstallLocation {release_target,..} if *release_target==self.release_target())
             && self.install_choice(cx).as_ref() == Some(&reviewed)
         {
             self.install_location = Some((dialog, reviewed));
@@ -987,7 +1009,7 @@ impl Render for AppDetailModal {
                 observed_package: self.selected_observed_package(),
                 total_assets_count,
                 show_all_assets: self.show_all_assets,
-                is_loading: self.is_loading,
+                is_loading: self.is_loading || self.is_refreshing,
                 load_error: self.load_error.as_deref(),
             },
             cx,
@@ -1374,6 +1396,59 @@ mod tests {
                 cx
             ));
             assert_eq!(m.readme_variants()[0].markdown, "# 新中文");
+        });
+    }
+
+    #[gpui::test]
+    fn split_release_switch_clears_selection_and_rejects_a_late_same_tag_detail(
+        cx: &mut TestAppContext,
+    ) {
+        let store = cx.update(|cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            AppStore::init(cx)
+        });
+        let id = "yetone/cumora";
+        let modal = cx.update(|cx| cx.new(|cx| AppDetailModal::new(store, id.into(), false, cx)));
+        modal.update(cx, |m, cx| {
+            let make = |repo: &str| {
+                let mut detail = make_detail(id, false, None);
+                detail.release_target = Some(yezi_core::models::ReleaseTarget {
+                    app_id: id.into(),
+                    repo: repo.into(),
+                    id: "494102258".into(),
+                    tag: "v0.21.1".into(),
+                    assets: Some(Default::default()),
+                });
+                detail.release = Some(yezi_core::models::ReleaseRecord {
+                    repo: repo.into(),
+                    id: Some("494102258".into()),
+                    page: Some(format!("https://github.com/{repo}/releases/tag/v0.21.1")),
+                    date: None,
+                    status: yezi_core::models::ReleaseStatus::Available,
+                });
+                detail.core.latest_version = "v0.21.1".into();
+                detail
+            };
+            let first = m.req_seq();
+            assert!(m.apply_loaded_detail(first, make("yetone/cumora-releases"), cx));
+            m.select_asset("Cumora-Setup-0.21.1.exe".into(), cx);
+            m.force_refresh(cx);
+            let next = m.req_seq();
+            assert!(m.apply_loaded_detail(next, make("org/second"), cx));
+            assert!(m.selected_asset_name().is_none());
+            assert!(!m.apply_loaded_detail(first, make("yetone/cumora-releases"), cx));
+            assert_eq!(m.release_target().unwrap().repo, "org/second");
+            assert!(m
+                .snapshot(cx)
+                .release
+                .as_ref()
+                .unwrap()
+                .page
+                .as_ref()
+                .unwrap()
+                .contains("org/second"));
         });
     }
 

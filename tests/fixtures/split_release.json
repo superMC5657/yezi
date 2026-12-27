@@ -1,0 +1,22 @@
+{
+  "id": "yetone/cumora",
+  "name": "Cumora",
+  "owner": "yetone",
+  "repo": "cumora",
+  "release_repo": "yetone/cumora-releases",
+  "icon": "https://example.org/cumora.png",
+  "icon_bg": "#FFFFFF",
+  "description": "跨平台桌面应用",
+  "description_en": "Cross-platform desktop app",
+  "category": "dev",
+  "category_name": "开发编程",
+  "aliases": ["cumora"],
+  "default_version": "v0.21.1",
+  "license": "MIT",
+  "stars": 1,
+  "forks": 0,
+  "is_verified": false,
+  "homepage": "https://github.com/yetone/cumora",
+  "platforms": ["windows", "macos", "linux"],
+  "identifiers": {"windows": ["Cumora.exe"], "macos": ["Cumora.app"], "linux": ["cumora"]}
+}

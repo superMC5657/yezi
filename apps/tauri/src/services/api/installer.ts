@@ -1,3 +1,4 @@
+import type { ReleaseTarget } from '../../types';
 import type { CheckReport } from './checkReport';
 import { listen } from '@tauri-apps/api/event';
 import type {
@@ -58,6 +59,7 @@ export async function installApp(
   bindingToken?: string,
   expectedVersion?: string,
   expectedInstallDir?: string,
+  releaseTarget?: ReleaseTarget,
 ): Promise<InstalledApp> {
   return withAttempt(appId, async (attemptId) => {
     try {
@@ -68,6 +70,7 @@ export async function installApp(
       customInstallDir: customInstallDir || null,
       ...(placement !== undefined ? { placement } : {}),
       ...(bindingToken ? { bindingToken } : {}),
+      ...(releaseTarget ? { releaseTarget } : {}),
       ...(expectedVersion !== undefined ? { expectedVersion } : {}),
       ...(expectedInstallDir !== undefined ? { expectedInstallDir } : {}),
       allowUnverified: allowUnverified ?? null,
@@ -114,6 +117,10 @@ export function installPendingKind(error: unknown): 'restart_required' | 'instal
   return undefined;
 }
 
+export function releaseChanged(error: unknown): boolean {
+  return !!error && typeof error === 'object' && 'kind' in error && error.kind === 'release_changed';
+}
+
 export function isAlreadyCurrent(error: unknown): boolean {
   return !!error && typeof error === 'object' && 'kind' in error && error.kind === 'already_current';
 }
@@ -122,7 +129,7 @@ export function isAlreadyCurrent(error: unknown): boolean {
 function normalizeInstallError(error: unknown): unknown {
   if (error instanceof UnverifiedInstallError) return error;
   if (error && typeof error === 'object' && 'kind' in error &&
-      (installPendingKind(error) || isAlreadyCurrent(error)) &&
+      (installPendingKind(error) || isAlreadyCurrent(error) || releaseChanged(error)) &&
       'message' in error && typeof error.message === 'string') {
     return Object.assign(new Error(error.message), {kind: error.kind});
   }
@@ -213,9 +220,11 @@ export function isCancelledDownloadError(err: unknown): boolean {
 export async function downloadAsset(
   appId: string,
   assetName?: string,
+  releaseTarget?: ReleaseTarget,
 ): Promise<DownloadAssetResult> {
   return withAttempt(appId, (attemptId) => tauriInvoke<DownloadAssetResult>(CMD.downloadAsset, {
     appId,
+    ...(releaseTarget ? { releaseTarget } : {}),
     attemptId,
     assetName: assetName || null,
   }));

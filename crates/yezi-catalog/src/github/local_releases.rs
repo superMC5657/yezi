@@ -156,7 +156,10 @@ pub async fn refresh_local_releases(
             let counts = source
                 .and_then(|r| Some((r["stargazerCount"].as_u64()?, r["forkCount"].as_u64()?)));
             let index = coords.iter().position(|key| key == &targets[i]).unwrap();
-            let Some(mut repo) = release_repository(&body, errors, index).cloned() else {
+            let Some(mut repo) = release_repository(&body, errors, index)
+                .filter(|repo| repo["isPrivate"] == false && repo.get("latestRelease").is_some())
+                .cloned()
+            else {
                 if let Some((stars, forks)) = counts {
                     stats.push((id, stars, forks));
                 }

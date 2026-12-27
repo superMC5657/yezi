@@ -11190,3 +11190,263 @@ async fn win32_msi_pending_reopens_only_the_original_product_in_its_view() {
         "explicit deny/cancel may be retried but a pending install may not relaunch"
     );
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn split_download_binds_displayed_release_and_asset_before_any_transfer() {
+    use crate::{
+        installer::download,
+        models::ReleaseTarget,
+        test_support::{serve, Reply},
+    };
+    let data = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(data.path());
+    let id = "yetone/cumora";
+    let item = split_fixture();
+    state
+        .catalog
+        .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+        .unwrap();
+    let bytes = vec![b'x'; 5_000_000];
+    let sha = crate::sha256_digest_hex(&bytes);
+    let asset = serve(move |_| Reply::ok(bytes.clone())).await;
+    let name = "Cumora-Setup-0.21.1.exe";
+    let url = format!("{}/{name}", asset.base);
+    let release = serde_json::json!({"node_id":"R1","tag_name":"v0.21.1","assets":[{"id":9,"name":name,"browser_download_url":url,"size":5_000_000,"digest":format!("sha256:{sha}")}]});
+    let server = serve(move |req| {
+        if req.starts_with("GET /repos/yetone/cumora-releases/releases/latest ") {
+            Reply::ok(release.to_string())
+        } else if req.starts_with("GET /repos/yetone/cumora ") {
+            Reply::ok(r#"{"private":false}"#)
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+    let mut expected = ReleaseTarget {
+        app_id: id.into(),
+        repo: "yetone/cumora-releases".into(),
+        id: "R1".into(),
+        tag: "v0.21.1".into(),
+        assets: None,
+    };
+    let host = SourcesHost {
+        state: &state,
+        sources: DetailSources {
+            github_api_base: Some(&server.base),
+            forge: None,
+        },
+        system_tools: false,
+    };
+    let run = async |target: ReleaseTarget| {
+        download::download_bound(state.events.as_ref(), &host, id, Some(name), Some(&target)).await
+    };
+    let mut replaced = expected.clone();
+    replaced.assets = Some([(name.into(), "old".into())].into());
+    for wrong in [
+        replaced,
+        ReleaseTarget {
+            app_id: "other/product".into(),
+            ..expected.clone()
+        },
+        ReleaseTarget {
+            id: "R0".into(),
+            ..expected.clone()
+        },
+        ReleaseTarget {
+            repo: id.into(),
+            ..expected.clone()
+        },
+        ReleaseTarget {
+            tag: "v0.20".into(),
+            ..expected.clone()
+        },
+    ] {
+        let error = run(wrong).await.unwrap_err();
+        assert!(error.to_string().contains("重新确认"), "{error}");
+    }
+    assert_eq!(asset.hits(), 0);
+    let detail = state
+        .db()
+        .unwrap()
+        .get_app_detail(id, None)
+        .unwrap()
+        .unwrap();
+    let token = download::source_token(&expected.tag, &detail.releases[0]).unwrap();
+    expected.assets = Some([(name.into(), token)].into());
+    let receipt = run(expected).await.unwrap();
+    assert!(receipt.verified);
+    assert_eq!(receipt.sha256, sha);
+    assert!(receipt.file_name.starts_with("yetonecumora_"));
+    assert_eq!(asset.hits(), 1);
+}
+
+fn split_fixture() -> yezi_model::CatalogItem {
+    if let Ok(dir) = std::env::var("YEZI_052_FIXTURE_DIR") {
+        let data = std::fs::read(std::path::Path::new(&dir).join("catalog.json")).unwrap();
+        return serde_json::from_slice::<Vec<yezi_model::CatalogItem>>(&data)
+            .unwrap()
+            .remove(0);
+    }
+    serde_json::from_str(include_str!("../../../tests/fixtures/split_release.json")).unwrap()
+}
+
+#[tokio::test]
+async fn split_managed_update_and_rustdesk_control_keep_source_ids_after_restart() {
+    let legacy: Vec<yezi_model::CatalogItem> =
+        serde_json::from_str(crate::db::catalog::embedded_catalog_json()).unwrap();
+    let rustdesk = legacy
+        .into_iter()
+        .find(|item| item.id == "rustdesk/rustdesk")
+        .unwrap();
+    for (item, tag, name) in [
+        (split_fixture(), "v0.21.1", "Cumora-Setup-0.21.1.exe"),
+        (rustdesk, "1.5.5", "rustdesk-1.5.5-x86_64.exe"),
+    ] {
+        let tmp = yezi_net::test_support::private_tempdir();
+        let (state, _, _) = setup_state(tmp.path());
+        let id = item.id.clone();
+        let repo = item.effective_release_repo().unwrap().to_ascii_lowercase();
+        state
+            .catalog
+            .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+            .unwrap();
+        drop(state);
+        let (state, _, _) = setup_state(tmp.path());
+        state.catalog.sync_from_db(&state.db().unwrap()).unwrap();
+        let zip_name = format!("{}-windows-x86_64.zip", id.split_once('/').unwrap().1);
+        let exe = format!("{}.exe", id.split_once('/').unwrap().1);
+        for (version, mode) in [("0.1.0", InstallMode::Install), (tag, InstallMode::Update)] {
+            let payload = make_zip_bytes(&[
+                (&exe, &synthetic_pe(2, version.as_bytes())),
+                ("data.json", version.as_bytes()),
+            ]);
+            let sha = sha256_hex(&payload);
+            let binary = serve(move |_| Reply::ok(payload.clone())).await;
+            let url = format!("{}/{zip_name}", binary.base);
+            let base = format!("/repos/{repo}/releases/latest");
+            let raw = serde_json::json!({"node_id":version,"tag_name":version,"assets":[{"id":11,"name":zip_name,"size":2000000,"browser_download_url":url,"digest":format!("sha256:{sha}")}]});
+            let api = serve(move |req| {
+                if req.contains(&base) {
+                    Reply::ok(raw.to_string())
+                } else if req.contains("/releases") {
+                    Reply::status("404 Not Found")
+                } else {
+                    Reply::ok(r#"{"private":false}"#)
+                }
+            })
+            .await;
+            let sources = DetailSources {
+                github_api_base: Some(&api.base),
+                forge: None,
+            };
+            let target = crate::models::ReleaseTarget {
+                app_id: id.clone(),
+                repo: repo.clone(),
+                id: version.into(),
+                tag: version.into(),
+                assets: None,
+            };
+            let request = InstallRequest {
+                app_id: id.clone(),
+                mode,
+                expected_version: (mode == InstallMode::Update).then(|| version.into()),
+                release_target: (mode == InstallMode::Update).then_some(target),
+                ..Default::default()
+            };
+            let installed =
+                install_or_update_with_sources(None, &state, sources, request, win_host())
+                    .await
+                    .unwrap();
+            assert_eq!(installed.app_id, id);
+            assert_eq!(installed.version, version);
+            assert_eq!(binary.hits(), 1);
+            assert!(api
+                .requests()
+                .join("")
+                .contains(&format!("/repos/{repo}/releases/latest")));
+            assert!(state
+                .db()
+                .unwrap()
+                .get_installed_app(&id)
+                .unwrap()
+                .is_some());
+        }
+        let latest = format!("/repos/{repo}/releases/latest");
+        let release = serde_json::json!({
+            "id":494102258,"tag_name":tag,
+            "html_url":format!("https://github.com/{repo}/releases/tag/{tag}"),
+            "assets":[{"id":12,"name":name,"size":5_000_000,
+                "browser_download_url": format!("https://github.com/{repo}/releases/download/{tag}/{name}")}]
+        });
+        let api = serve(move |req| {
+            if req.contains(&latest) {
+                Reply::ok(release.to_string())
+            } else if req.contains("/releases") {
+                Reply::status("404 Not Found")
+            } else {
+                Reply::ok(r#"{"private":false}"#)
+            }
+        })
+        .await;
+        let sources = DetailSources {
+            github_api_base: Some(&api.base),
+            forge: None,
+        };
+        let detail =
+            crate::repositories::detail_service::resolve_app_detail(&state, sources, &id, true)
+                .await
+                .unwrap();
+        assert_eq!(detail.releases[0].name, name);
+        assert_eq!(detail.core.id, id);
+        assert!(api
+            .requests()
+            .join("")
+            .contains(&format!("/repos/{repo}/releases/latest")));
+    }
+}
+
+#[tokio::test]
+async fn split_empty_assets_preserve_the_real_release_without_following_body_links() {
+    let temp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(temp.path());
+    let item = split_fixture();
+    let id = item.id.clone();
+    state
+        .catalog
+        .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+        .unwrap();
+    let page = "https://github.com/yetone/cumora-releases/releases/tag/v0.21.1";
+    let api = serve(move |req| {
+        if req.starts_with("GET /repos/yetone/cumora-releases/releases/latest ") {
+            Reply::ok(
+                serde_json::json!({
+                    "id":494102258, "tag_name":"v0.21.1", "html_url":page,
+                    "body":"[Windows](https://example.org/setup.exe)", "assets":[]
+                })
+                .to_string(),
+            )
+        } else if req.starts_with("GET /repos/yetone/cumora ") {
+            Reply::ok(r#"{"private":false}"#)
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+    let sources = DetailSources {
+        github_api_base: Some(&api.base),
+        forge: None,
+    };
+    crate::repositories::detail_service::resolve_app_detail(&state, sources, &id, true)
+        .await
+        .unwrap();
+    let detail = crate::services::get_app_details(&state, id.clone(), false)
+        .await
+        .unwrap();
+    let release = detail.release.unwrap();
+    assert_eq!(release.status, crate::models::ReleaseStatus::NoMatch);
+    assert_eq!(release.page.as_deref(), Some(page));
+    assert_eq!(detail.core.latest_version, "v0.21.1");
+    assert!(detail.releases.is_empty());
+    assert!(!api.requests().join("").contains("/cumora/releases"));
+}

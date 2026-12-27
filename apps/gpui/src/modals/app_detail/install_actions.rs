@@ -441,8 +441,17 @@ pub fn render_install_actions(
         .map(|a| classify_asset_action(a, os))
         .unwrap_or(AssetActionKind::Install);
 
+    use yezi_core::models::ReleaseStatus;
+    let release_message = match snap.release.as_ref().map(|r| r.status) {
+        Some(ReleaseStatus::Unavailable) => Some("detail.install.unavailable"),
+        Some(ReleaseStatus::Empty) => Some("detail.install.empty"),
+        Some(ReleaseStatus::NoMatch) => Some("detail.install.no_match"),
+        _ => None,
+    };
     let status_text: String = if is_loading && primary_asset.is_none() {
         t(locale, "detail.install.fetching_releases").to_string()
+    } else if let Some(key) = release_message {
+        t(locale, key).to_string()
     } else if is_auth_expired {
         t(locale, "detail.install.credentials_expired").to_string()
     } else if primary_asset.is_none() && !is_installed && total_assets_count > 0 {
@@ -771,6 +780,7 @@ pub fn render_install_actions(
                                                 &app_id_launch,
                                                 asset.clone(),
                                                 *token,
+                                                modal.release_target(),
                                                 cx,
                                             )
                                         });
@@ -779,10 +789,10 @@ pub fn render_install_actions(
                                     if modal.selected_asset_name.as_deref() == Some(asset.as_str())
                                     {
                                         store_launch.update(cx, |s, cx| {
-                                            s.install_app_with_options(
+                                            s.install_detail_asset(
                                                 &app_id_launch,
                                                 Some(asset.clone()),
-                                                None,
+                                                modal.release_target(),
                                                 true,
                                                 cx,
                                             )
@@ -810,6 +820,8 @@ pub fn render_install_actions(
                         }
                     } else if is_loading && !has_asset {
                         t(locale, "detail.install.inspecting_version").into()
+                    } else if is_unavailable && release_message.is_some() {
+                        t(locale, "detail.install.install").into()
                     } else if is_unavailable {
                         t(
                             locale,
@@ -842,7 +854,7 @@ pub fn render_install_actions(
                     .small()
                     .h(theme.control(28.0))
                     .min_w(theme.control(56.0))
-                    .disabled(is_busy || !has_asset)
+                    .disabled(is_busy || is_loading || !has_asset)
                     .label(primary_label);
 
                     if is_loading && !has_asset {
@@ -858,9 +870,10 @@ pub fn render_install_actions(
                             move |this, _, _, cx| match action_kind {
                                 AssetActionKind::DownloadOnly => {
                                     store_install.update(cx, |s, cx| {
-                                        s.download_asset_only(
+                                        s.download_detail_asset(
                                             &app_id_install,
                                             displayed_asset.clone(),
+                                            this.release_target(),
                                             cx,
                                         );
                                     });
@@ -868,10 +881,10 @@ pub fn render_install_actions(
                                 AssetActionKind::Portable => this.open_install_location(cx),
                                 AssetActionKind::Install => {
                                     store_install.update(cx, |s, cx| {
-                                        s.install_app_with_options(
+                                        s.install_detail_asset(
                                             &app_id_install,
                                             selected_for_install.clone(),
-                                            None,
+                                            this.release_target(),
                                             false,
                                             cx,
                                         );

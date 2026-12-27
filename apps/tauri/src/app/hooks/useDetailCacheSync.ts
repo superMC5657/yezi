@@ -364,6 +364,8 @@ export function useDetailCacheSync({
           !isBackgroundSilent ||
           prev.name !== detail.name ||
           prev.latest_version !== detail.latest_version ||
+          JSON.stringify(prev.release) !== JSON.stringify(detail.release) ||
+          JSON.stringify(prev.release_target) !== JSON.stringify(detail.release_target) ||
           prev.releases.length !== detail.releases.length ||
           prev.stars !== detail.stars ||
           prev.license !== detail.license ||
@@ -625,7 +627,7 @@ export function useDetailCacheSync({
           if (curatedCatalogHit.added_at !== undefined && cachedForShow.added_at !== curatedCatalogHit.added_at) {
             cachedForShow = { ...cachedForShow, added_at: curatedCatalogHit.added_at };
           }
-          if (cachedForShow.released_at !== curatedCatalogHit.released_at) {
+          if (!cachedForShow.release && cachedForShow.released_at !== curatedCatalogHit.released_at) {
             cachedForShow = { ...cachedForShow, released_at: curatedCatalogHit.released_at };
           }
         }
@@ -774,6 +776,21 @@ export function useDetailCacheSync({
     await recorded;
     if (reqSeq === detailReqSeqRef.current) await loadRecentViews();
   }, [annotateEntry, appDetailMemoryCache, appsRef, loadRecentViews, onlineAppsRef, recentsRef, setSelectedApp, patchDetailMemoryAndLists]);
+
+  useEffect(() => {
+    const reload = () => {
+      const current = selectedAppRef.current;
+      if (current && activeDetailIdRef.current && (current.release || current.isLoading)) {
+        void handleOpenDetail(current.id);
+      }
+    };
+    window.addEventListener('yezi:catalog-synced', reload);
+    window.addEventListener('yezi:custom-apps-changed', reload);
+    return () => {
+      window.removeEventListener('yezi:catalog-synced', reload);
+      window.removeEventListener('yezi:custom-apps-changed', reload);
+    };
+  }, [handleOpenDetail]);
 
   return {
     appDetailMemoryCache,

@@ -580,11 +580,7 @@ pub fn get_cached_updates(state: &AppState) -> crate::AppResult<Vec<UpdateItem>>
         let installed = db.get_installed_apps()?;
         // 规则读取 fail-closed（与 `check_for_updates` 同口径）。
         let rules = db.get_all_rules()?;
-        let rows = db
-            .get_cached_updates()?
-            .into_iter()
-            .map(|item| db.bind_update_target(item))
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = db.get_cached_updates()?;
         (installed, rules, rows)
     };
     Ok(filter_cached_updates(installed, &rules, rows))

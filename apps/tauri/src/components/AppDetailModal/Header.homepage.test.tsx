@@ -77,7 +77,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function renderHeader(app: AppDetailViewModel) {
+function renderHeader(app: AppDetailViewModel, onRefresh?: (id: string) => void) {
   return render(
     <Header
       app={app}
@@ -85,6 +85,7 @@ function renderHeader(app: AppDetailViewModel) {
       displayDesc={app.description}
       displayCategory={app.category_name}
       platformLoading={false}
+      onRefresh={onRefresh}
       onClose={() => {}}
     />,
   );
@@ -225,4 +226,30 @@ describe('Header 官方主页入口：单色标签样式', () => {
       expect(svg.getAttribute('aria-hidden')).toBe('true');
     }
   });
+});
+
+it('keeps feedback on the source project and links to the exact split release', () => {
+  const page = 'https://github.com/yetone/cumora-releases/releases/tag/v0.21.1';
+  const {container} = renderHeader(fixture({
+    id: 'yetone/cumora', owner: 'yetone', repo: 'cumora', latest_version: 'v0.21.1',
+    release: {repo: 'yetone/cumora-releases', page, id: '494102258', status: 'no_match'},
+  }));
+  expect(container.querySelector(`a[href="${page}"]`)).toBeTruthy();
+  expect(container.querySelector('a[href="https://github.com/yetone/cumora/issues/new"]')).toBeTruthy();
+  expect(container.textContent).toContain('yetone/cumora-releases');
+});
+
+it('retries a failed release lookup for the source ID and blocks repeated clicks while pending', () => {
+  const onRefresh = vi.fn();
+  const app = fixture({
+    id: 'yetone/cumora', owner: 'yetone', repo: 'cumora', latest_version: '',
+    release: { repo: 'yetone/cumora-releases', status: 'unavailable' },
+  });
+  const first = renderHeader(app, onRefresh);
+  fireEvent.click(screen.getByText('重试'));
+  expect(onRefresh).toHaveBeenCalledWith(app.id);
+  first.unmount();
+  renderHeader({ ...app, isRefreshing: true }, onRefresh);
+  fireEvent.click(screen.getByText('重试'));
+  expect(onRefresh).toHaveBeenCalledTimes(1);
 });

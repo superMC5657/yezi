@@ -105,12 +105,9 @@ impl Database {
             .filter(|e| e.tag.as_ref() == Some(&item.latest_version))
         {
             if let Some(id) = known.release_id {
-                let target: Option<String> = self.query_scalar_opt(
-                    "SELECT target FROM split_release_sources WHERE app_id=?1",
-                    [&item.app_id],
-                )?;
                 item.release_target = Some(yezi_model::models::ReleaseTarget {
-                    repo: target.unwrap_or_else(|| item.app_id.clone()),
+                    app_id: item.app_id.clone(),
+                    repo: self.release_source(&item.app_id)?,
                     id,
                     tag: item.latest_version.clone(),
                     assets: None,
@@ -123,20 +120,34 @@ impl Database {
     pub fn get_cached_updates(&self) -> Result<Vec<UpdateItem>> {
         self.query_vec(
             r#"
-            SELECT app_id, app_name, installed_version, latest_version,
-                   changelog, icon, icon_bg
-            FROM update_results WHERE has_update = 1 ORDER BY app_id ASC
+            SELECT u.app_id, app_name, installed_version, latest_version,
+                   changelog, icon, icon_bg, e.release_id, COALESCE(s.target,u.app_id)
+            FROM update_results u
+            LEFT JOIN release_evidence e ON e.app_id=u.app_id AND e.tag=u.latest_version
+            LEFT JOIN split_release_sources s ON s.app_id=u.app_id
+            WHERE has_update = 1 ORDER BY u.app_id ASC
             "#,
             [],
             |row| {
                 let icon_str: String = row.get(5)?;
                 let icon_bg_str: String = row.get(6)?;
+                let tag: String = row.get(3)?;
+                let repo: String = row.get(8)?;
+                let app_id: String = row.get(0)?;
                 Ok(UpdateItem {
-                    release_target: None,
-                    app_id: row.get(0)?,
+                    release_target: row.get::<_, Option<String>>(7)?.map(|id| {
+                        yezi_model::models::ReleaseTarget {
+                            app_id: app_id.clone(),
+                            repo,
+                            id,
+                            tag: tag.clone(),
+                            assets: None,
+                        }
+                    }),
+                    app_id,
                     app_name: row.get(1)?,
                     current_version: row.get(2)?,
-                    latest_version: row.get(3)?,
+                    latest_version: tag,
                     changelog: row.get(4)?,
                     icon: if icon_str.is_empty() {
                         None

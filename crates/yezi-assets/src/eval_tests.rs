@@ -1210,3 +1210,54 @@ fn native_universal_and_confirmed_guest_order_across_desktop_host_facts() {
         }
     }
 }
+
+#[test]
+fn split_cumora_and_rustdesk_control_rank_uploaded_builds_only() {
+    let windows = "Cumora-Setup-0.21.1.exe";
+    let mac = "Cumora-0.21.1-arm64.dmg";
+    let appimage = "Cumora-0.21.1.AppImage";
+    let deb = "cumora_0.21.1_amd64.deb";
+    let builds = [windows, mac, appimage, deb];
+    let items = [
+        windows,
+        mac,
+        appimage,
+        deb,
+        "Cumora-Setup-0.21.1.exe.blockmap",
+        "latest-linux.yml",
+        "Cumora-source.zip",
+        "Cumora-Setup-0.21.1.exe.sig",
+    ]
+    .map(|name| (name, 20_000_000));
+    for (os, arch) in [
+        (DetectedOs::Windows, DetectedArch::X86_64),
+        (DetectedOs::MacOS, DetectedArch::Aarch64),
+        (DetectedOs::Linux, DetectedArch::X86_64),
+    ] {
+        let analyzed = analyze_release(
+            &mk_raw(&items),
+            &HashMap::new(),
+            "cumora",
+            TargetHost::new(os, arch),
+            SizeGate::Strict,
+        );
+        assert_eq!(analyzed.assets.len(), builds.len(), "{:?}", analyzed.assets);
+        for name in builds {
+            find_asset(&analyzed, name);
+        }
+        match os {
+            DetectedOs::Windows => assert_eq!(recommended_name(&analyzed), windows),
+            DetectedOs::MacOS => assert_eq!(recommended_name(&analyzed), mac),
+            _ => assert!([appimage, deb].contains(&recommended_name(&analyzed))),
+        }
+    }
+    let name = "rustdesk-1.5.5-x86_64.exe";
+    let control = analyze_release(
+        &mk_raw(&[(name, 20_000_000)]),
+        &HashMap::new(),
+        "rustdesk",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(recommended_name(&control), name);
+}

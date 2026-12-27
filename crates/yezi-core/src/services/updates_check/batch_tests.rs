@@ -780,3 +780,52 @@ async fn split_updates_keep_the_application_key_and_release_node_across_rest_gra
     }
     assert_eq!(srv.hits(), 2);
 }
+
+#[tokio::test]
+async fn split_watch_retries_unknown_404_and_withdraws_only_on_readable_empty_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, app, _) = inventory_fixture(dir.path(), dir.path(), "portable_zip");
+    let state = &rt.state;
+    let mut item = crate::services::tests::sample_item(&app.app_id);
+    item.release_repo = Some("other/builds".into());
+    state
+        .catalog
+        .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+        .unwrap();
+    state.db().unwrap().watch_app(&app.app_id, false).unwrap();
+    let srv = serve_concurrent(|raw| async move {
+        assert!(raw.starts_with("GET /repos/other/builds/releases/latest "));
+        Reply::ok(
+            r#"{"id":55,"tag_name":"v4.0.0","assets":[],"published_at":"2099-01-01T00:00:00Z"}"#,
+        )
+    })
+    .await;
+    let report = check_watched_updates_inner(state, true, sources(&srv.base))
+        .await
+        .unwrap();
+    assert_eq!(report.items[0].app_id, app.app_id);
+    for readable in [false, true] {
+        let failed = serve_concurrent(move |raw| async move {
+            assert!(raw.starts_with("GET /repos/other/builds/releases"));
+            if readable && raw.contains("?per_page=100") {
+                Reply::ok("[]")
+            } else {
+                Reply::status("404 Not Found")
+            }
+        })
+        .await;
+        let _ = check_for_updates_inner(state, true, sources(&failed.base)).await;
+        assert_eq!(failed.hits(), 2);
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .release_evidence(&app.app_id)
+                .unwrap()
+                .unwrap()
+                .tag
+                .is_none(),
+            readable
+        );
+    }
+}

@@ -531,6 +531,7 @@ pub struct InstalledApp {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseTarget {
+    pub app_id: String,
     pub repo: String,
     pub id: String,
     pub tag: String,

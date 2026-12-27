@@ -695,3 +695,44 @@ fn pending_tab_counts_match_buckets_and_sidebar_pending_count(cx: &mut TestAppCo
         );
     });
 }
+
+#[gpui::test]
+fn split_draft_field_reports_invalid_coordinates_and_submission_keeps_source_id(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (_dir, tokio, core) = test_core();
+    let item = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/split_release.json"
+    ))
+    .unwrap();
+    let id = "yetone/cumora";
+    core.custom()
+        .write_custom_draft(item, yezi_core::services::DraftWrite::Create)
+        .unwrap();
+    let mut page = open_with_core(tokio, &core, cx);
+    page.window.simulate_resize(size(px(1280.), px(1350.)));
+    page.draw();
+    page.click("pending-item-yetone/cumora");
+    page.fill("input:pending.fields.release_repo", "other/..");
+    page.click("pending-save-draft");
+    assert!(page.shown("error:pending.fields.release_repo"));
+    page.fill(
+        "input:pending.fields.release_repo",
+        "yetone/cumora-releases",
+    );
+    page.click("pending-collect-local");
+    page.wait_for_modal(None);
+    let payload = core.custom().get_custom_app_pr_payload(id).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(value["id"], id);
+    assert_eq!(value["release_repo"], "yetone/cumora-releases");
+    assert!(core
+        .custom()
+        .get_custom_app_pr_url(id)
+        .unwrap()
+        .contains("cumora-releases"));
+    if let Ok(dir) = std::env::var("YEZI_052_FIXTURE_DIR") {
+        std::fs::write(std::path::Path::new(&dir).join("gpui.json"), payload).unwrap();
+    }
+}

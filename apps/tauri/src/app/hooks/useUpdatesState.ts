@@ -1,3 +1,4 @@
+import type { ReleaseTarget } from '../../types';
 import { checkWarning } from '../../services/api/checkReport';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createUpdateProgressStore } from '../../services/updateProgressStore';
@@ -18,8 +19,8 @@ import { listenWindowEvent, newMountCtx, releaseMountCtx, trackSubscription, use
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 
 interface UpdateInstallExecutor {
-  applyUpdate: (id: string) => Promise<void>;
-  batchApplyUpdate: (id: string, expectedVersion: string) => Promise<BatchInstallOutcome>;
+  applyUpdate: (id: string, assetName?: string, expectedVersion?: string, target?: ReleaseTarget) => Promise<void>;
+  batchApplyUpdate: (id: string, expectedVersion: string, target?: ReleaseTarget) => Promise<BatchInstallOutcome>;
 }
 
 export interface RuleMutationOptions {
@@ -232,12 +233,16 @@ export function useUpdatesState({
   };
 
   const handleApplyUpdate = useLatestCallback(async (id: string) => {
+    const update = updatesRef.current.find(item => normalizeId(item.app_id) === normalizeId(id));
     if (installExecutorRef.current) {
-      await installExecutorRef.current.applyUpdate(id);
+      if (update?.release_target) await installExecutorRef.current.applyUpdate(id, undefined, update.latest_version, update.release_target);
+      else await installExecutorRef.current.applyUpdate(id);
       return;
     }
     try {
-      const updatedApp = await tauriApi.installApp(id, undefined, undefined, undefined, 'update');
+      const updatedApp = update?.release_target
+        ? await tauriApi.installApp(id, undefined, undefined, undefined, 'update', undefined, undefined, undefined, update.latest_version, undefined, update.release_target)
+        : await tauriApi.installApp(id, undefined, undefined, undefined, 'update');
       const key = normalizeId(id);
       setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), updatedApp]);
       setUpdates((prev) => prev.filter((u) => normalizeId(u.app_id) !== key));
@@ -313,7 +318,9 @@ export function useUpdatesState({
         if (!mounted.current) return;
         try {
           if (executor) {
-            const outcome = await executor.batchApplyUpdate(u.app_id, u.latest_version);
+            const outcome = u.release_target
+              ? await executor.batchApplyUpdate(u.app_id, u.latest_version, u.release_target)
+              : await executor.batchApplyUpdate(u.app_id, u.latest_version);
             if (outcome === 'installed') {
               updatedIds.add(normalizeId(u.app_id));
               successCount++;
@@ -323,17 +330,11 @@ export function useUpdatesState({
               skipped++;
             }
           } else {
-            const updatedApp = await tauriApi.installApp(
-              u.app_id,
-              undefined,
-              undefined,
-              undefined,
-              'update',
-              undefined,
-              undefined,
-              undefined,
-              u.latest_version,
-            );
+            const args: Parameters<typeof tauriApi.installApp> = [
+              u.app_id, undefined, undefined, undefined, 'update', undefined, undefined, undefined, u.latest_version,
+            ];
+            if (u.release_target) args[10] = u.release_target;
+            const updatedApp = await tauriApi.installApp(...args);
             const key = normalizeId(u.app_id);
             setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), updatedApp]);
             updatedIds.add(key);

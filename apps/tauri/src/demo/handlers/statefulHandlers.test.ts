@@ -1,4 +1,6 @@
 /** 测试演示站收录页、更新规则与关注提醒有状态 handler 的门禁与持久化。 */
+import splitRelease from '../../../../../tests/fixtures/split_release.json';
+import { handleGetAppDetails } from './catalog';
 import { handlePreflightLaunchpadSubmission } from './launchpad';
 import { summaries } from '../fixtures';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -173,6 +175,17 @@ describe('custom apps mock', () => {
     expect(back.pr_url).toBeNull();
     hydrateDemoStore();
     expect(handleListCustomApps({}).find((e) => e.id === collected.id)?.status).toBe('collected');
+  });
+
+  it('keeps a split release in the demo editor, issue and detail', () => {
+    const {id, release_repo} = splitRelease;
+    const draft = handleSaveCustomApp({item: splitRelease, intent: 'create'});
+    expect(draft.item.release_repo).toBe(release_repo);
+    handleCollectLocalApp({id});
+    const payload = handleGetCustomAppPrPayload({id});
+    expect(JSON.parse(payload)).toMatchObject({id, release_repo});
+    expect(decodeURIComponent(handleGetCustomAppPrUrl({id}))).toContain(payload);
+    expect(handleGetAppDetails({id}).release?.repo).toBe(release_repo);
   });
 
   it('builds the prefilled catalog Issue url and normalized payload', () => {

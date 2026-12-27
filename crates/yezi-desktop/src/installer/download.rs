@@ -216,9 +216,18 @@ pub(crate) struct PreparedDownload {
 /// 拉取应用详情（自动择包时绕过 TTL 做条件请求重验，防止回退到已知过期旧版）。
 const RELEASE_CHANGED: &str = "发布记录或安装包已变化，请刷新后重新确认";
 
+pub fn release_changed(error: &AppError) -> bool {
+    let message = error.to_string();
+    message.contains(RELEASE_CHANGED)
+        || message.contains("发布已变更")
+        || message.contains("发布缓存已并发更新")
+        || message.contains("收录清单已更改")
+}
+
 fn matches_target(detail: &AppDetail, expected: &ReleaseTarget) -> bool {
     detail.release.as_ref().is_some_and(|record| {
-        record.repo.eq_ignore_ascii_case(&expected.repo)
+        detail.core.id.eq_ignore_ascii_case(&expected.app_id)
+            && record.repo.eq_ignore_ascii_case(&expected.repo)
             && record.id.as_ref() == Some(&expected.id)
             && expected.tag == detail.core.latest_version
             && record.status == ReleaseStatus::Available
@@ -263,7 +272,7 @@ pub async fn fetch_detail_for_install(
     clean_id: &str,
     explicit_asset_name: Option<&str>,
 ) -> Result<AppDetail, String> {
-    fetch_bound_detail(state, clean_id, explicit_asset_name, None).await
+    fetch_bound_detail(state, clean_id, explicit_asset_name, None, false).await
 }
 
 async fn fetch_bound_detail(
@@ -271,7 +280,19 @@ async fn fetch_bound_detail(
     clean_id: &str,
     explicit_asset_name: Option<&str>,
     expected: Option<&ReleaseTarget>,
+    initial_install: bool,
 ) -> Result<AppDetail, String> {
+    // Quick install has no prior detail selection. Pin the source before resolving latest.
+    let quick_source = if initial_install && expected.is_none() && explicit_asset_name.is_none() {
+        Some(
+            state
+                .db()?
+                .release_source(clean_id)
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
     let detail = state
         .resolve_detail(
             clean_id,
@@ -285,7 +306,11 @@ async fn fetch_bound_detail(
         if record.status == ReleaseStatus::Empty {
             return Err("暂无可用发布版本".into());
         }
-        if expected.is_none()
+        if let Some(source) = quick_source {
+            if !record.repo.eq_ignore_ascii_case(&source) {
+                return Err(RELEASE_CHANGED.into());
+            }
+        } else if expected.is_none()
             && (explicit_asset_name.is_some() || !record.repo.eq_ignore_ascii_case(clean_id))
             && record.id.is_some()
         {
@@ -357,7 +382,14 @@ pub(super) async fn select_bound_asset_with_plan(
     } else {
         None
     };
-    let detail = fetch_bound_detail(state, clean_id, explicit_asset_name, expected).await?;
+    let detail = fetch_bound_detail(
+        state,
+        clean_id,
+        explicit_asset_name,
+        expected,
+        mode == InstallMode::Install,
+    )
+    .await?;
     // Do not acquire or download a payload that we know the host cannot install.
     // The download-only path deliberately does not call this planner.
     let environment = super::capabilities::for_host(state)
@@ -699,7 +731,7 @@ async fn select_bound_asset(
 ) -> AppResult<(AppDetail, ReleaseAsset)> {
     let clean_id = yezi_net::forge::canonical_app_id(app_id)
         .ok_or_else(|| format!("无法识别的应用标识: {}", app_id))?;
-    let detail = fetch_bound_detail(state, &clean_id, asset_name, expected).await?;
+    let detail = fetch_bound_detail(state, &clean_id, asset_name, expected, false).await?;
     let asset = match asset_name {
         Some(name) => detail
             .releases

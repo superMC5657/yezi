@@ -37,12 +37,22 @@ impl AppStore {
         asset_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.download_detail_asset(app_id, asset_name, None, cx);
+    }
+
+    pub fn download_detail_asset(
+        &mut self,
+        app_id: &str,
+        asset_name: Option<String>,
+        target: Option<yezi_core::models::ReleaseTarget>,
+        cx: &mut Context<Self>,
+    ) {
         let key = canonical_lookup_id(app_id);
         if key.is_empty() {
             return;
         }
         let meta = self.resolve_download_meta(&key, app_id);
-        self.start_download_only(app_id, asset_name, meta, cx);
+        self.start_download_only(app_id, asset_name, meta, target, cx);
     }
 
     /// 以给定元数据登记仅下载任务并发起核心下载（新建与重试共用）。
@@ -51,6 +61,7 @@ impl AppStore {
         app_id: &str,
         asset_name: Option<String>,
         meta: DownloadTaskMeta,
+        target: Option<yezi_core::models::ReleaseTarget>,
         cx: &mut Context<Self>,
     ) {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
@@ -67,6 +78,14 @@ impl AppStore {
             Default::default(),
             meta,
         );
+        self.downloads.remember_install_request(
+            app_id,
+            attempt_id,
+            None,
+            target.clone(),
+            None,
+            None,
+        );
         cx.notify();
 
         let id_owned = app_id.to_string();
@@ -75,7 +94,7 @@ impl AppStore {
             async move {
                 let res = core
                     .installer()
-                    .download_asset_attempt(&id_owned, asset_name.as_deref(), Some(attempt_id))
+                    .download_bound(&id_owned, asset_name.as_deref(), Some(attempt_id), target)
                     .await;
                 (id_owned, res)
             },
@@ -175,6 +194,11 @@ impl AppStore {
                 } else {
                     let message = yezi_core::services::user_error_detail(&err);
                     self.downloads.mark_command_error(id, &err);
+                    if yezi_core::installer::download::release_changed(&err) {
+                        cx.emit(crate::stores::AppEvent::DetailCacheInvalidate {
+                            app_id: id.to_owned(),
+                        });
+                    }
                     if !self.detail_visible(id) {
                         self.emit_toast(
                             t_args(
@@ -410,7 +434,7 @@ impl AppStore {
                     icon: task.icon,
                     icon_bg: task.icon_bg,
                 };
-                self.start_download_only(&raw_id, asset_name, meta, cx);
+                self.start_download_only(&raw_id, asset_name, meta, task.release_target, cx);
             }
             crate::stores::DownloadTaskMode::Install | crate::stores::DownloadTaskMode::Update => {
                 let is_update = task.mode == crate::stores::DownloadTaskMode::Update;
@@ -419,6 +443,7 @@ impl AppStore {
                         app_id: raw_id,
                         asset_name: task.requested_asset,
                         expected_version: task.expected_version,
+                        release_target: task.release_target,
                         expected_install_dir: task.expected_install_dir,
                         placement: task.placement,
                         mode: install_mode_for_update_flag(is_update),

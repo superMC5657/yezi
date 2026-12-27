@@ -62,6 +62,7 @@ pub async fn get_app_details(
                 record.status = ReleaseStatus::NoMatch;
             }
             detail.release_target = record.id.as_ref().map(|id| crate::models::ReleaseTarget {
+                app_id: clean_id.clone(),
                 repo: record.repo.to_ascii_lowercase(),
                 id: id.clone(),
                 tag: detail.core.latest_version.clone(),

@@ -14,6 +14,7 @@ export interface DraftItem {
   name: string;
   owner: string;
   repo: string;
+  release_repo?: string;
   icon: string;
   icon_bg: string;
   description: string;
@@ -58,6 +59,7 @@ export interface DraftItemWire {
   name: string;
   owner: string;
   repo: string;
+  release_repo?: string;
   icon: string;
   icon_bg: string;
   description: string;
@@ -111,6 +113,7 @@ function itemFromWire(wire: DraftItemWire): DraftItem {
     name: wire.name ?? '',
     owner: wire.owner ?? '',
     repo: wire.repo ?? '',
+    ...(wire.release_repo ? {release_repo: wire.release_repo} : {}),
     icon: wire.icon ?? '',
     icon_bg: wire.icon_bg ?? '',
     description: wire.description ?? '',
@@ -169,6 +172,7 @@ export function itemToWire(
     name: item.name,
     owner: item.owner,
     repo: item.repo,
+    ...(item.release_repo?.trim() ? {release_repo: item.release_repo.trim()} : {}),
     icon: item.icon,
     icon_bg: item.icon_bg,
     description: item.description,

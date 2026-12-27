@@ -89,10 +89,10 @@ export function findSummary(id: string): AppSummary | undefined {
   );
 }
 
-export function toDetail(s: AppSummary): AppDetail {
+export function toDetail(s: AppSummary, releaseRepo = `${s.owner}/${s.repo}`): AppDetail {
   const version = s.latest_version;
   const tag = version.startsWith('v') ? version : `v${version}`;
-  const releaseBase = `https://${s.forge_host || 'github.com'}/${s.owner}/${s.repo}/releases/download/${tag}`;
+  const releaseBase = `https://${s.forge_host || 'github.com'}/${releaseRepo}/releases/download/${tag}`;
   return {
     id: s.id,
     name: s.name,
@@ -106,6 +106,7 @@ export function toDetail(s: AppSummary): AppDetail {
     forks: s.forks,
     license: s.license,
     latest_version: version,
+    release: {repo: releaseRepo, page: `https://${s.forge_host || 'github.com'}/${releaseRepo}/releases/tag/${tag}`, status: 'available'},
     changelog: `## ${version} (demo)\n\nBundled demo metadata — connect the desktop app for live changelogs.`,
     is_verified: s.is_verified,
     readme_markdown: `# ${s.name}\n\n${s.description}\n\n> Live-demo bundle: full README unavailable offline.`,

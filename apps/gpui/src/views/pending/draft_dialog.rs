@@ -51,6 +51,7 @@ pub fn catalog_items_differ(a: &CatalogItem, b: &CatalogItem) -> bool {
 enum DraftField {
     Owner,
     Repo,
+    ReleaseRepo,
     Name,
     CategoryName,
     License,
@@ -62,10 +63,11 @@ enum DraftField {
 }
 
 impl DraftField {
-    const COUNT: usize = 10;
+    const COUNT: usize = 11;
     const ALL: [Self; Self::COUNT] = [
         Self::Owner,
         Self::Repo,
+        Self::ReleaseRepo,
         Self::Name,
         Self::CategoryName,
         Self::License,
@@ -79,6 +81,7 @@ impl DraftField {
     fn placeholder(self, locale: Locale) -> SharedString {
         let text = match self {
             Self::Owner | Self::Repo => "rustdesk",
+            Self::ReleaseRepo => "owner/repo",
             Self::Name => t(locale, "pending.placeholders.name"),
             Self::CategoryName => t(locale, "pending.placeholders.category_name"),
             Self::License => "MIT",
@@ -95,6 +98,7 @@ impl DraftField {
         match self {
             Self::Owner => item.owner.clone(),
             Self::Repo => item.repo.clone(),
+            Self::ReleaseRepo => item.release_repo.clone().unwrap_or_default(),
             Self::Name => item.name.clone(),
             Self::CategoryName => item.category_name.clone(),
             Self::License => item.license.clone(),
@@ -112,6 +116,9 @@ impl DraftField {
         match self {
             Self::Owner => item.owner = trimmed.to_string(),
             Self::Repo => item.repo = trimmed.to_string(),
+            Self::ReleaseRepo => {
+                item.release_repo = (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
             Self::Name => item.name = raw.to_string(),
             Self::CategoryName => item.category_name = raw.to_string(),
             Self::License => item.license = trimmed.to_string(),
@@ -127,6 +134,7 @@ impl DraftField {
     fn clear_error(self, errors: &mut ValidationErrors) {
         match self {
             Self::Owner | Self::Repo => errors.identity = None,
+            Self::ReleaseRepo => errors.release_repo = None,
             Self::Name => errors.name = None,
             Self::License => errors.license = None,
             Self::Homepage => errors.homepage = None,
@@ -452,6 +460,8 @@ impl PendingDraftDialog {
         let input = |field| self.input(field).read(cx).focus_handle(cx);
         let target = if errors.identity.is_some() && self.source_id.is_none() {
             input(DraftField::Owner)
+        } else if errors.release_repo.is_some() {
+            input(DraftField::ReleaseRepo)
         } else if errors.name.is_some() {
             input(DraftField::Name)
         } else if errors.description.is_some() {
@@ -872,6 +882,11 @@ impl Render for PendingDraftDialog {
                 self.source_id.is_none() || self.errors.identity.is_some(),
                 |group| group.child(self.coords_field(locale, theme, window, cx)),
             )
+            .child(text(
+                "pending.fields.release_repo",
+                DraftField::ReleaseRepo,
+                self.errors.release_repo,
+            ))
             .child(field_pair(
                 text("pending.fields.name", DraftField::Name, self.errors.name),
                 self.category_field(locale, theme, cx),

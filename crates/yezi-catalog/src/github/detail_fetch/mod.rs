@@ -703,12 +703,22 @@ impl CatalogService {
         };
         let valid = !partial
             && raw.is_some_and(|raw| {
-                serde_json::from_str::<super::models::GitHubReleaseResponse>(raw)
-                    .is_ok_and(|r| !r.draft && !r.prerelease && !r.tag_name.trim().is_empty())
+                serde_json::from_str::<super::models::GitHubReleaseResponse>(raw).is_ok_and(|r| {
+                    !r.draft
+                        && !r.prerelease
+                        && !r.tag_name.trim().is_empty()
+                        && (!split || r.id.is_some() || r.node_id.is_some())
+                })
             });
         let empty = if split && rel_diag.status == Some(404) {
-            super::release_fetch::confirmed_empty(client, &release_url, api_base, &base_headers)
-                .await
+            super::release_fetch::confirmed_empty(
+                client,
+                &release_url,
+                api_base,
+                &base_headers,
+                None,
+            )
+            .await
         } else {
             false
         };

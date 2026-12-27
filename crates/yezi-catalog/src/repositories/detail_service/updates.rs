@@ -104,7 +104,12 @@ impl UpdateBatch {
             self.kind,
             session,
         )
-        .await?;
+        .await;
+        if matches!(&result,Err(message) if message==NO_RELEASE) {
+            self.stamps()
+                .insert(clean.clone(), ReleaseEvidence::default());
+        }
+        let result = result?;
         if result.remote_confirmed && non_github_coord(&clean).is_none() {
             self.stamps().insert(clean, result.evidence());
         }

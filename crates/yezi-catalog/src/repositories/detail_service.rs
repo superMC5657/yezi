@@ -276,6 +276,16 @@ fn is_cached_detail_behind_local_truth(
             return true;
         }
         if let Ok(coords) = state.catalog().get_release_coordinates(clean_id) {
+            let repo = format!("{}/{}", coords.owner, coords.repo);
+            if detail
+                .release
+                .as_ref()
+                .map_or(!repo.eq_ignore_ascii_case(clean_id), |row| {
+                    !row.repo.eq_ignore_ascii_case(&repo)
+                })
+            {
+                return true;
+            }
             let rel_ep = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
             let marker_ep = crate::github::detail_fetch::projection_etag_key(&rel_ep);
             // Snapshot both validators in one SQLite statement; do not mix a
@@ -1049,6 +1059,7 @@ fn write_if_current<T>(
     }
 }
 
+const NO_RELEASE: &str = "暂无可用发布版本";
 const RELEASE_CACHE_MOVED: &str = "发布缓存已并发更新，请刷新应用详情";
 
 #[derive(PartialEq, Eq)]
@@ -1179,6 +1190,13 @@ fn persist_github_detail(
                 }
             }
             if should_skip_persist(detail.is_stale) {
+                if detail
+                    .release
+                    .as_ref()
+                    .is_some_and(|r| r.status == crate::models::ReleaseStatus::Unavailable)
+                {
+                    db.touch_app_detail(clean_id, 0)?;
+                }
                 for w in etag_writes {
                     db.save_etag(&w.url, &w.etag, &w.payload, w.timestamp)?;
                 }
@@ -1188,6 +1206,15 @@ fn persist_github_detail(
                 crate::repositories::detail_repo::repo_private_flag(&db, &detail.core, etag_writes)
             {
                 detail.is_private = is_priv;
+            }
+            // 源码仓公开不能证明登录态下读取的独立发布仓也公开。
+            if auth.token().is_some()
+                && detail
+                    .release
+                    .as_ref()
+                    .is_some_and(|r| !r.repo.eq_ignore_ascii_case(clean_id))
+            {
+                detail.is_private = true;
             }
             if state.catalog().get_catalog_item(clean_id).is_none() {
                 heal_placeholder_descriptions(&db, detail);
@@ -1326,6 +1353,55 @@ struct GithubReleaseProbe {
 }
 
 impl GithubReleaseProbe {
+    async fn confirms_withdrawal(
+        &self,
+        state: &dyn CatalogHost,
+        sources: DetailSources<'_>,
+        id: &str,
+        version: CatalogVersion,
+        stop: Option<&BatchStop>,
+    ) -> Result<bool, String> {
+        if self.diag.status != Some(404)
+            || format!("{}/{}", self.owner, self.repo).eq_ignore_ascii_case(id)
+            || stop.is_some_and(BatchStop::stopped)
+        {
+            return Ok(false);
+        }
+        self.auth.check_current(state)?;
+        let headers = crate::github::http::token_headers(self.auth.token());
+        if !self
+            .auth
+            .scope(
+                state.signals(),
+                crate::github::release_fetch::confirmed_empty(
+                    &crate::shared_http_client(),
+                    &self.endpoint,
+                    sources.github_api_base,
+                    &headers,
+                    stop,
+                ),
+            )
+            .await
+        {
+            return Ok(false);
+        }
+        let db = state.db()?;
+        self.auth.check(state, &db)?;
+        write_if_current(state, &db, version, || {
+            let absent = ReleaseEvidence::default();
+            if db.release_changed_since(id, self.evidence.as_ref(), &absent)?
+                || !stage_release_evidence(state, &db, id, &absent, crate::now_secs())?
+            {
+                return Err(RELEASE_CACHE_MOVED.into());
+            }
+            db.delete_etag(&self.endpoint)?;
+            db.delete_etag(&crate::github::detail_fetch::projection_etag_key(
+                &self.endpoint,
+            ))?;
+            Ok(true)
+        })
+    }
+
     fn stage_release(
         &self,
         state: &dyn CatalogHost,
@@ -1400,7 +1476,7 @@ async fn get_release(
 ) -> (EtagGetOutcome, HttpDiag) {
     let headers = crate::github::http::token_headers(auth.token());
     let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(Some(state.signals()), &headers);
-    let (outcome, diag, _) = crate::github::http::get_with_etag_diag_inner(
+    let (outcome, diag, partial) = crate::github::http::get_with_etag_diag_inner(
         &crate::shared_http_client(),
         endpoint,
         sources.github_api_base,
@@ -1412,7 +1488,14 @@ async fn get_release(
     if matches!(outcome, EtagGetOutcome::Unauthorized) {
         auth_attempt.check_401(401, ctx);
     }
-    (outcome, diag)
+    (
+        if partial {
+            EtagGetOutcome::Failed
+        } else {
+            outcome
+        },
+        diag,
+    )
 }
 
 /// 坐标解析 + 预读 `api_etag_cache` + 条件 GET + 非 `Fresh` 时读旧行；坐标未知返回 `Err`。
@@ -1971,7 +2054,21 @@ async fn platforms_lite_from_github(
             return Err(e.into());
         }
     };
+    if probe
+        .confirms_withdrawal(state, sources, clean_id, version, Some(&batch.stop))
+        .await?
+    {
+        return Ok(lite_result(
+            clean_id,
+            Vec::new(),
+            false,
+            None,
+            private_probe,
+        ));
+    }
     let private = private_probe
+        || (probe.auth.token().is_some()
+            && !format!("{}/{}", probe.owner, probe.repo).eq_ignore_ascii_case(clean_id))
         || probe.platform_before.as_ref().is_some_and(|p| p.is_private)
         || probe
             .stale_row
@@ -2300,6 +2397,18 @@ async fn github_latest_release_lightweight(
             };
         }
     };
+    if probe
+        .confirms_withdrawal(
+            state,
+            sources,
+            clean_id,
+            version,
+            session.map(|(_, stop)| stop),
+        )
+        .await?
+    {
+        return Err(NO_RELEASE.into());
+    }
     let split = !format!("{}/{}", probe.owner, probe.repo).eq_ignore_ascii_case(clean_id);
     if split
         && matches!(

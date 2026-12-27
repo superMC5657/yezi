@@ -65,6 +65,7 @@ pub fn serialize_pending_section_prefs(prefs: &PendingSectionPrefs) -> String {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ValidationErrors {
+    pub release_repo: Option<&'static str>,
     pub identity: Option<&'static str>,
     pub name: Option<&'static str>,
     pub description: Option<&'static str>,
@@ -77,6 +78,7 @@ pub struct ValidationErrors {
 impl ValidationErrors {
     pub fn is_empty(&self) -> bool {
         self.identity.is_none()
+            && self.release_repo.is_none()
             && self.name.is_none()
             && self.description.is_none()
             && self.category.is_none()
@@ -88,6 +90,9 @@ impl ValidationErrors {
     pub fn first_blocking_field(&self) -> Option<(&'static str, &'static str)> {
         if let Some(k) = self.identity {
             return Some(("identity", k));
+        }
+        if let Some(k) = self.release_repo {
+            return Some(("release_repo", k));
         }
         if let Some(k) = self.name {
             return Some(("name", k));
@@ -170,6 +175,7 @@ fn validation_errors(item: &CatalogItem, strict: Option<&LicenseAllowlist>) -> V
     let mut errors = ValidationErrors::default();
     for error in draft_field_errors(item, strict) {
         match error {
+            ReleaseRepo => errors.release_repo = Some("pending.errors.release_repo_invalid"),
             OwnerRequired => errors.identity = Some("pending.errors.owner_required"),
             RepoRequired => errors.identity = Some("pending.errors.repo_required"),
             CoordSlash => errors.identity = Some("pending.errors.coord_slash"),

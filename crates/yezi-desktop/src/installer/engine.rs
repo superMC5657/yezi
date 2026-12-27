@@ -710,7 +710,6 @@ impl InstallEngine {
             ))
             .await?;
 
-        download::verify_release_target(state, &detail, &asset, req.release_target.as_ref())?;
         if let Some(expected) = &req.expected_version {
             if expected.trim().is_empty() || expected != &detail.core.latest_version {
                 return Err(format!(
@@ -759,6 +758,7 @@ impl InstallEngine {
             return Err("资产名不安全".into());
         }
         let download_stage = StagedDirectory::create().await?;
+        download::verify_release_target(state, &detail, &asset, req.release_target.as_ref())?;
         let transferred = download_stage
             .scope(session.transfer(&asset, Some(download_stage.path()), true))
             .await;

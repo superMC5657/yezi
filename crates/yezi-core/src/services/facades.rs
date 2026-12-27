@@ -330,8 +330,11 @@ pub struct CustomAppsFacade {
 impl CustomAppsFacade {
     /// 将 GitHub 摘要补全并保存为收录草稿，返回持久化后的条目。
     pub async fn move_in_to_draft(&self, app: AppSummary) -> AppResult<CustomAppEntry> {
-        self.move_in_to_draft_with(super::catalog_draft::move_in_to_draft(&self.state, app))
-            .await
+        self.move_in_to_draft_with(Box::pin(super::catalog_draft::move_in_to_draft(
+            &self.state,
+            app,
+        )))
+        .await
     }
 
     /// 按仓库地址补全信息并保存为草稿。

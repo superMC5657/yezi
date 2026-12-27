@@ -408,6 +408,7 @@
       "name": "Name",
       "coords": "Repository",
       "owner": "Repo owner",
+      "release_repo": "Release repository (optional, defaults to source)",
       "repo": "Repo name",
       "category": "Category",
       "category_name": "Category label",
@@ -432,6 +433,7 @@
     "duplicate_as_new_draft": "Duplicate as new draft",
     "errors": {
       "owner_required": "Enter the repository owner",
+      "release_repo_invalid": "Enter a GitHub release repository as owner/repo",
       "repo_required": "Enter the repository name",
       "coord_slash": "Can't contain /",
       "coord_whitespace": "Can't contain spaces",
@@ -1001,6 +1003,12 @@
     "asset_download_title": "Download directly in your browser",
     "asset_direct_link": "Direct",
     "install": {
+      "unavailable": "Release information is temporarily unavailable",
+      "empty": "No release available",
+      "no_match": "This release has no compatible package for this device",
+      "release_repo": "Release repository",
+      "release_changed": "The release or file has changed. Refresh and confirm again.",
+      "retry_release": "Retry",
       "fetching_releases": "Fetching release...",
       "credentials_expired": "Credentials expired · Please sign in",
       "choose_asset": "Select a file",

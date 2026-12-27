@@ -449,6 +449,7 @@ impl CatalogService {
             }
             backfill_cataloged_flags(db)?;
             db.purge_cataloged_repo_cards()?;
+            db.reconcile_release_sources_in_tx()?;
             db.bump_catalog_projection_revision_in_tx()?;
             Ok((value, Some(self.read_projection(db)?)))
         })?;

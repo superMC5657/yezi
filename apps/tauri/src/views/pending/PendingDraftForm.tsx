@@ -10,7 +10,7 @@ import type { PendingDraftEditor } from './usePendingDraftEditor';
 
 /** `pending.fields` 里的字段名称。 */
 type FieldLabel =
-  | 'coords' | 'owner' | 'repo' | 'name' | 'description' | 'category' | 'license' | 'homepage' | 'default_version'
+  | 'coords' | 'owner' | 'repo' | 'release_repo' | 'name' | 'description' | 'category' | 'license' | 'homepage' | 'default_version'
   | 'category_name' | 'icon' | 'aliases' | 'description_en' | 'platforms' | 'identifiers';
 
 interface PendingDraftFormProps {
@@ -77,6 +77,15 @@ export const PendingDraftForm: React.FC<PendingDraftFormProps> = ({ editor, lock
           </PendingField>
         )}
 
+        <PendingField wide label={label('release_repo')} error={error('release_repo')}>
+          <PendingTextField
+            label={label('release_repo')}
+            value={values.release_repo ?? ''}
+            onChange={(value) => setField('release_repo', value)}
+            placeholder="owner/repo"
+            invalid={Boolean(errors.release_repo)}
+          />
+        </PendingField>
         <PendingField label={label('name')} error={error('name')}>
           <PendingTextField
             label={label('name')}

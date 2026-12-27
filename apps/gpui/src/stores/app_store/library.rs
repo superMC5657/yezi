@@ -561,7 +561,7 @@ impl AppStore {
             cx,
             async move {
                 let custom = core.custom();
-                let mut entry = custom.write_custom_draft(item, intent)?;
+                let mut entry = custom.save_editor_draft(item, intent).await?;
                 let mut collect_error = None;
                 if collect {
                     match custom.collect_local_app(&entry.id) {

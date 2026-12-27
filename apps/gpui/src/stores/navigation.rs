@@ -165,6 +165,7 @@ pub enum OpenModal {
         asset: yezi_core::models::InstallLocationAsset,
         /// 用户手动点选的安装包，未点选时为 `None`
         selected_asset: Option<String>,
+        release_target: Option<yezi_core::models::ReleaseTarget>,
     },
     ToolOptions {
         app_id: String,

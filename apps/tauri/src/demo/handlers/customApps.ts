@@ -283,6 +283,7 @@ function prPayloadJson(item: DraftItemWire): string {
   put('name', JSON.stringify(item.name));
   put('owner', JSON.stringify(item.owner));
   put('repo', JSON.stringify(item.repo));
+  if (item.release_repo) put('release_repo', JSON.stringify(item.release_repo));
   if (nonBlank(item.icon)) put('icon', JSON.stringify(item.icon));
   if (nonBlank(item.icon_bg)) put('icon_bg', JSON.stringify(item.icon_bg));
   if (nonBlank(item.description)) put('description', JSON.stringify(item.description));
@@ -317,7 +318,8 @@ function prIssueUrl(e: DraftEntryWire): string {
     '## 收录申请（本地自维护草稿预填）',
     '',
     `- 应用：${item.name} (\`${e.id}\`)`,
-    `- 仓库：${item.owner}/${item.repo}`,
+    `- 源码仓：${item.owner}/${item.repo}`,
+    `- 发布仓：${item.release_repo ?? item.id}`,
     `- 主页：${(item.homepage ?? '').trim()}`,
     `- 协议：${special ?? item.license}`,
     `- 分类：${item.category}（${item.category_name}）`,

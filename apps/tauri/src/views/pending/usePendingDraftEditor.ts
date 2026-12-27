@@ -42,6 +42,7 @@ function normalizeForm({ item, text }: DraftForm): DraftItem {
     name: item.name.trim(),
     owner,
     repo,
+    release_repo: item.release_repo?.trim() || undefined,
     description: item.description.trim(),
     description_en: item.description_en.trim(),
     category,
@@ -62,7 +63,10 @@ function normalizeForm({ item, text }: DraftForm): DraftItem {
 
 /** 由核心校验草稿；`strict` 为收录与提交要求，否则只检查能否保存。 */
 export async function validateDraft(item: DraftItem, strict: boolean): Promise<PendingDraftErrors> {
-  const issues = await tauriApi.validateCustomDraft(itemToWire(item), strict);
+  const issues = await tauriApi.validateCustomDraft(itemToWire(item), strict).catch((err: unknown) => {
+    if (String(err).includes('release_repo')) return [{field: 'release_repo', code: 'release_repo_invalid'}];
+    throw err;
+  });
   return Object.fromEntries(issues.map(({ field, code }) => [field, code]));
 }
 

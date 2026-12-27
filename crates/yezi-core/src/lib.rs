@@ -14,8 +14,6 @@ pub mod event_stream;
 pub mod runtime;
 pub use yezi_scanner as scanner;
 #[cfg(test)]
-tokio::task_local! {pub(crate) static FIXTURE_RELEASE_API: String;}
-#[cfg(test)]
 mod installer_e2e_tests;
 pub mod services;
 #[cfg(test)]
@@ -296,13 +294,6 @@ impl yezi_desktop::installer::InstallerHost for AppState {
             #[cfg(all(test, target_os = "linux"))]
             let sources = crate::repositories::DetailSources {
                 github_api_base: api.as_deref(),
-                ..sources
-            };
-            #[cfg(test)]
-            let fixture = FIXTURE_RELEASE_API.try_with(Clone::clone).ok();
-            #[cfg(test)]
-            let sources = crate::repositories::DetailSources {
-                github_api_base: fixture.as_deref().or(sources.github_api_base),
                 ..sources
             };
             if revalidate {

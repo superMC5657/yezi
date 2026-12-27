@@ -201,7 +201,8 @@ export function handleGetAppDetails(a: InvokeArgs): AppDetail {
   const id = argStr(a, 'id');
   const hit = resolveAnyAppSummary(id);
   if (!hit) throw new Error(`demo: unknown app "${id}"`);
-  return toDetail(hit);
+  const draft = demoStore().customApps.find(row => row.id === hit.id && !row.archived && row.status !== 'draft');
+  return toDetail(hit, draft?.item.release_repo);
 }
 
 // DB-only 批量回填 demo 同形（与后端 `get_cached_app_details_batch` 同语义）：

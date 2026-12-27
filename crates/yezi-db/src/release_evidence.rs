@@ -183,6 +183,10 @@ impl Database {
     pub fn delete_release_evidence(&self, ids: &[String]) -> Result<()> {
         self.in_write_scope(|| {
             for id in ids {
+                let target = self.release_source(id)?;
+                if target != *id {
+                    self.exec_write("DELETE FROM api_etag_cache WHERE repo_id=?1 AND endpoint_url LIKE '%/releases/latest%'",[target])?;
+                }
                 self.exec_write("DELETE FROM release_evidence WHERE app_id=?1", [id])?;
                 self.exec_write("DELETE FROM local_release_cache WHERE app_id=?1",[id])?;
                 self.remove_update_result(id)?;
@@ -237,11 +241,7 @@ impl Database {
             )?;
         }
         let after = current.as_ref().map_or(-1, |(_, at)| *at);
-        let target: Option<String> = self.query_scalar_opt(
-            "SELECT target FROM split_release_sources WHERE app_id=?1",
-            [id],
-        )?;
-        let target = target.as_deref().unwrap_or(id);
+        let target = self.release_source(id)?;
         let Some((owner, repo)) = target.split_once('/') else {
             return Ok(current.map(|(row, _)| row));
         };

@@ -743,6 +743,13 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
         store.update(cx, |s, cx| {
             let mut targets = ["Acme/A", "acme/b", "acme/c"].map(make_update).to_vec();
             targets[0].latest_version = "v3.1".into();
+            targets[0].release_target = Some(yezi_core::models::ReleaseTarget {
+                app_id: "acme/a".into(),
+                repo: "other/builds".into(),
+                id: "r1".into(),
+                tag: "v3.1".into(),
+                assets: None,
+            });
             s.batch_update_all(targets.clone(), cx);
             s.batch_update_all(targets, cx);
             busy(s, cx);
@@ -760,6 +767,10 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
             s.confirm_install_from_gate(&gate_a, cx);
             let retry = Recorder::take(cx, "Acme/A", InstallMode::Update, Some("lease-a"));
             assert_eq!(retry.request.expected_version.as_deref(), Some("v3.1"));
+            assert_eq!(
+                retry.request.release_target.as_ref().unwrap().repo,
+                "other/builds"
+            );
             busy(s, cx);
             assert!(s.downloads.get("acme/b").is_none());
             s.receive_install(retry, Ok(make_installed("acme/a", "zip")), cx);
@@ -1039,7 +1050,7 @@ fn a_shared_install_keeps_its_directory_across_approval(cx: &mut TestAppContext)
             s.install_with_destination(
                 "acme/tool",
                 Some("tool.zip".into()),
-                (InstallPlacement::Shared, Some("shared".into())),
+                (InstallPlacement::Shared, Some("shared".into()), None),
                 Some("shared".into()),
                 false,
                 cx,

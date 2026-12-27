@@ -22,6 +22,7 @@ struct InstallJob {
 }
 
 struct Batch {
+    targets: std::collections::HashMap<String, yezi_core::models::ReleaseTarget>,
     collection: Option<WeakEntity<CollectionPreviewModal>>,
     remaining: std::vec::IntoIter<(String, String, Option<String>)>,
     success: usize,
@@ -109,8 +110,38 @@ impl AppStore {
         self.install_with_destination(
             app_id,
             asset_name,
-            (InstallPlacement::Portable, None),
+            (
+                InstallPlacement::Portable,
+                None,
+                if is_update {
+                    self.library
+                        .updates
+                        .iter()
+                        .find(|u| canonical_lookup_id(&u.app_id) == canonical_lookup_id(app_id))
+                        .and_then(|u| u.release_target.clone())
+                } else {
+                    None
+                },
+            ),
             directory,
+            is_update,
+            cx,
+        );
+    }
+
+    pub fn install_detail_asset(
+        &mut self,
+        app_id: &str,
+        asset: Option<String>,
+        target: Option<yezi_core::models::ReleaseTarget>,
+        is_update: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.install_with_destination(
+            app_id,
+            asset,
+            (InstallPlacement::Portable, None, target),
+            None,
             is_update,
             cx,
         );
@@ -120,7 +151,11 @@ impl AppStore {
         &mut self,
         app_id: &str,
         asset_name: Option<String>,
-        (placement, expected_install_dir): (InstallPlacement, Option<String>),
+        (placement, expected_install_dir, release_target): (
+            InstallPlacement,
+            Option<String>,
+            Option<yezi_core::models::ReleaseTarget>,
+        ),
         directory: Option<PathBuf>,
         is_update: bool,
         cx: &mut Context<Self>,
@@ -130,6 +165,7 @@ impl AppStore {
                 app_id: app_id.into(),
                 asset_name,
                 placement,
+                release_target,
                 expected_install_dir,
                 mode: install_mode_for_update_flag(is_update),
                 ..Default::default()
@@ -177,12 +213,14 @@ impl AppStore {
         app_id: &str,
         asset: String,
         choice: [u8; 32],
+        target: Option<yezi_core::models::ReleaseTarget>,
         cx: &mut Context<Self>,
     ) {
         self.start_observed_package_update(
             app_id,
             asset,
             format!("appx-choice:{}", hex::encode(choice)),
+            target,
             cx,
         );
     }
@@ -216,7 +254,13 @@ impl AppStore {
         {
             return;
         }
-        self.start_observed_package_update(&task.raw_app_id, asset.clone(), choice.clone(), cx);
+        self.start_observed_package_update(
+            &task.raw_app_id,
+            asset.clone(),
+            choice.clone(),
+            task.release_target.clone(),
+            cx,
+        );
     }
 
     fn start_observed_package_update(
@@ -224,6 +268,7 @@ impl AppStore {
         app_id: &str,
         asset: String,
         choice: String,
+        release_target: Option<yezi_core::models::ReleaseTarget>,
         cx: &mut Context<Self>,
     ) {
         let key = canonical_lookup_id(app_id);
@@ -242,6 +287,7 @@ impl AppStore {
                     asset_name: Some(asset),
                     mode: InstallMode::Update,
                     binding_token: Some(choice),
+                    release_target,
                     ..Default::default()
                 },
                 directory: None,
@@ -277,6 +323,10 @@ impl AppStore {
             InstallJob {
                 request: InstallRequest {
                     app_id: raw_id.into(),
+                    release_target: self
+                        .downloads
+                        .get(&key)
+                        .and_then(|t| t.release_target.clone()),
                     asset_name: asset,
                     expected_version: self
                         .downloads
@@ -311,11 +361,24 @@ impl AppStore {
     }
 
     pub fn batch_update_all(&mut self, targets: Vec<UpdateItem>, cx: &mut Context<Self>) {
+        let records = targets
+            .iter()
+            .filter_map(|row| {
+                Some((
+                    canonical_lookup_id(&row.app_id),
+                    row.release_target.clone()?,
+                ))
+            })
+            .collect();
         let targets = targets
             .into_iter()
             .map(|item| (item.app_id, item.app_name, Some(item.latest_version)))
             .collect();
-        self.start_install_batch(targets, None, cx);
+        if self.start_install_batch(targets, None, cx) {
+            if let Some(batch) = self.installs.batch.as_mut() {
+                batch.targets = records;
+            }
+        }
     }
 
     pub(crate) fn install_batch_busy(&self) -> bool {
@@ -339,6 +402,7 @@ impl AppStore {
         targets.retain(|(id, _, _)| seen.insert(canonical_lookup_id(id)));
         self.library.is_updating_all = collection.is_none();
         self.installs.batch = Some(Batch {
+            targets: Default::default(),
             collection,
             remaining: targets.into_iter(),
             success: 0,
@@ -379,11 +443,13 @@ impl AppStore {
                 });
             }
             let mode = install_mode_for_update_flag(batch.collection.is_none());
+            let release_target = batch.targets.remove(&key);
             self.installs.batch = Some(batch);
             self.start_install_job(
                 InstallJob {
                     request: InstallRequest {
                         app_id,
+                        release_target,
                         expected_version,
                         mode,
                         ..Default::default()
@@ -613,6 +679,7 @@ impl AppStore {
             &request.app_id,
             attempt_id,
             request.expected_version.as_deref(),
+            request.release_target.clone(),
             request.expected_install_dir.as_deref(),
             request
                 .binding_token
@@ -770,6 +837,12 @@ impl AppStore {
             }
             Err(err) => {
                 let message = yezi_core::services::user_error_detail(&err.error);
+                if yezi_core::installer::download::release_changed(&err.error) {
+                    cx.emit(crate::stores::AppEvent::DetailCacheInvalidate { app_id: id.clone() });
+                    if job.in_batch {
+                        self.emit_toast(format!("{id} · {message}"), NoticeTone::Warning, cx);
+                    }
+                }
                 if let Some(stage) = yezi_core::services::cancellation_stage(&err.error) {
                     self.finish_cancellation(id, stage, job.in_batch, cx);
                     Outcome::Skipped

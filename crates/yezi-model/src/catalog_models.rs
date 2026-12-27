@@ -939,7 +939,7 @@ mod tests {
 
 #[test]
 fn release_repo_is_optional_but_never_silently_invalid() {
-    let mut item=tests::dummy_item(vec![]);
+    let mut item = tests::dummy_item(vec![]);
     let mut raw = serde_json::to_value(&item).unwrap();
     assert!(raw.get("release_repo").is_none());
     for invalid in serde_json::json!([
@@ -962,7 +962,7 @@ fn release_repo_is_optional_but_never_silently_invalid() {
             .to_string()
             .contains("release_repo"));
     }
-    item.release_repo = Some(format!("{}/{}", item.owner,item.repo).to_ascii_uppercase());
+    item.release_repo = Some(format!("{}/{}", item.owner, item.repo).to_ascii_uppercase());
     assert_eq!(
         item.effective_release_repo().unwrap(),
         format!("{}/{}", item.owner, item.repo)

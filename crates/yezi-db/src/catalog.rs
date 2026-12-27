@@ -107,7 +107,6 @@ impl Database {
 
     pub fn bump_catalog_projection_revision_in_tx(&self) -> Result<()> {
         self.require_transaction()?;
-        self.reconcile_release_sources_in_tx()?;
         let revision = self.catalog_projection_revision()?.wrapping_add(1);
         self.set_setting(CATALOG_PROJECTION_REVISION, &revision.to_string())
     }
@@ -451,6 +450,9 @@ impl Database {
             }
             for item in items {
                 self.insert_catalog_item_row(item, now, None)?;
+            }
+            if self.reconcile_release_sources_in_tx()? {
+                self.bump_catalog_projection_revision_in_tx()?;
             }
             Ok(true)
         })

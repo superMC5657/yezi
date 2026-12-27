@@ -104,11 +104,10 @@ pub async fn save_custom_app(
     intent: Option<services::DraftWrite>,
 ) -> AppResult<CustomAppEntry> {
     let rt = Arc::clone(rt.inner());
-    blocking(move || match intent {
-        Some(intent) => rt.custom().write_custom_draft(item, intent),
-        None => rt.custom().save_custom_app(item),
-    })
-    .await
+    match intent {
+        Some(intent) => rt.custom().save_editor_draft(item, intent).await,
+        None => blocking(move || rt.custom().save_custom_app(item)).await,
+    }
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -822,9 +821,10 @@ pub async fn download_asset(
     app_id: String,
     asset_name: Option<String>,
     attempt_id: Option<u64>,
+    release_target: Option<yezi_core::models::ReleaseTarget>,
 ) -> Result<DownloadAssetResult, serde_json::Value> {
     rt.installer()
-        .download_asset_attempt(&app_id, asset_name.as_deref(), attempt_id)
+        .download_bound(&app_id, asset_name.as_deref(), attempt_id, release_target)
         .await
         .map_err(|error| installer_receipt(error.into(), services::InstallerOperation::Download))
 }
@@ -962,12 +962,14 @@ pub async fn install_app(
     binding_token: Option<String>,
     expected_version: Option<String>,
     expected_install_dir: Option<String>,
+    release_target: Option<yezi_core::models::ReleaseTarget>,
     attempt_id: Option<u64>,
 ) -> Result<InstalledApp, serde_json::Value> {
     let req = InstallRequest {
         app_id,
         expected_version,
         expected_install_dir,
+        release_target,
         asset_name,
         custom_install_dir,
         placement: InstallPlacement::from_opt(placement.as_deref()),
@@ -997,6 +999,9 @@ fn installer_receipt(
 }
 
 fn install_failure_payload(failure: yezi_core::installer::InstallFailure) -> serde_json::Value {
+    if yezi_core::installer::download::release_changed(&failure.error) {
+        return serde_json::json!({"kind":"release_changed","message":failure.error.to_string()});
+    }
     if let AppError::IntegrityMismatch(message) = &failure.error {
         return serde_json::json!({"kind":"integrity_mismatch", "message":message});
     }
@@ -1937,7 +1942,7 @@ fn async_command_future_sizes() {
         check_for_updates::<tauri::Wry>, uninstall_app,
     );
     check!(A, B, C, D, E; get_trend_board);
-    check!(A, B, C, D, E, F, G, H, I, J, K, L; install_app);
+    check!(A, B, C, D, E, F, G, H, I, J, K, L, M; install_app);
 }
 
 #[cfg(test)]
@@ -1977,6 +1982,10 @@ mod shared_data_tests {
                 export_backup_to,
                 import_user_data,
                 validate_custom_draft,
+                save_custom_app,
+                collect_local_app,
+                get_custom_app_pr_payload,
+                get_custom_app_pr_url,
                 list_host_quotas,
                 get_startup_snapshot,
                 ui_prefs_get,
@@ -2165,6 +2174,44 @@ mod shared_data_tests {
             rt.state.db().unwrap().list_host_quotas().unwrap()[0].rate_limit_remaining,
             Some(12)
         );
+    }
+
+    #[test]
+    fn split_draft_keeps_the_same_release_repo_in_both_issue_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let rt = core(dir.path(), &runtime);
+        with_ipc(&rt, |invoke| {
+            let item: Value = serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/split_release.json"
+            ))
+            .unwrap();
+            let id = "yetone/cumora";
+            let draft = rt
+                .custom()
+                .write_custom_draft(
+                    serde_json::from_value(item.clone()).unwrap(),
+                    services::DraftWrite::Create,
+                )
+                .unwrap();
+            let saved = invoke(
+                "save_custom_app",
+                json!({"item":item,"intent":{"edit":draft.version_token}}),
+            )
+            .unwrap();
+            assert_eq!(saved["item"]["release_repo"], "yetone/cumora-releases");
+            invoke("collect_local_app", json!({"id":id})).unwrap();
+            let payload = invoke("get_custom_app_pr_payload", json!({"id":id})).unwrap();
+            let url = invoke("get_custom_app_pr_url", json!({"id":id})).unwrap();
+            let text = payload.as_str().unwrap();
+            let value: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(value["id"], id);
+            assert_eq!(value["release_repo"], "yetone/cumora-releases");
+            assert!(url.as_str().unwrap().contains("cumora-releases"));
+            if let Ok(dir) = std::env::var("YEZI_052_FIXTURE_DIR") {
+                std::fs::write(std::path::Path::new(&dir).join("tauri.json"), text).unwrap();
+            }
+        });
     }
 
     #[test]

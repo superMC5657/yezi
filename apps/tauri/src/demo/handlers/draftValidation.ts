@@ -63,11 +63,15 @@ type PendingValidateMode = 'draft' | 'submit';
 
 /** 全字段校验草稿；`submit` 档缺少许可名单时返回 `license_gate_unavailable`。 */
 export function validatePendingDraft(
-  item: Pick<DraftItem, "id" | "owner" | "repo" | "name" | "description" | "category" | "homepage" | "license">,
+  item: Pick<DraftItem, "id" | "owner" | "repo" | "release_repo" | "name" | "description" | "category" | "homepage" | "license">,
   mode: PendingValidateMode = 'submit',
   gate?: LicenseAllowlistInput,
 ): PendingDraftErrors {
   const errors: PendingDraftErrors = {};
+  if (item.release_repo !== undefined && (typeof item.release_repo !== 'string' ||
+      !/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/i.test(item.release_repo))) {
+    errors.release_repo = 'release_repo_invalid';
+  }
   if (!item.owner.trim() || !item.repo.trim()) {
     if (!item.owner.trim()) errors.owner = 'owner_required';
     if (!item.repo.trim()) errors.repo = 'repo_required';

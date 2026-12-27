@@ -184,6 +184,8 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
   const statusLabel =
     app.isLoading && hasNoReleases
       ? t('detail.install.fetching_releases')
+      : app.release && app.release.status !== 'available'
+      ? t(`detail.install.${app.release.status}`)
       : hasNoReleases && isAuthExpired
       ? t('detail.install.credentials_expired')
       : !hasNoReleases && !primaryAsset && !isInstalled
@@ -435,10 +437,12 @@ export const InstallActions: React.FC<InstallActionsProps> = ({
               type="button"
               className="btn-fluent btn-compact btn-secondary"
               disabled
-              title={t('detail.install.no_matching_asset')}
+              title={statusTitle}
               style={{ opacity: 0.6 }}
             >
-              {t(hasNoReleases ? 'detail.install.no_assets_available' : 'detail.install.choose_asset')}
+              {app.release?.status === 'unavailable' || app.release?.status === 'empty'
+                ? t('detail.install.install')
+                : t(hasNoReleases ? 'detail.install.no_assets_available' : 'detail.install.choose_asset')}
             </button>
           )
         ) : !canInstallPrimary && primaryAsset ? (

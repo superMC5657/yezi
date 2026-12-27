@@ -66,7 +66,23 @@ export interface ReadmeVariant {
   markdown: string;
 }
 
+export interface ReleaseTarget {
+  app_id: string;
+  repo: string;
+  id: string;
+  tag: string;
+  assets?: Record<string, string>;
+}
+
 export interface AppDetail {
+  release_target?: ReleaseTarget;
+  release?: {
+    repo: string;
+    id?: string | null;
+    page?: string | null;
+    date?: string | null;
+    status: 'available' | 'unavailable' | 'empty' | 'no_match';
+  };
   id: string;
   name: string;
   description_en?: string;
@@ -153,6 +169,7 @@ export interface ProxyTestResult {
 }
 
 export interface UpdateItem {
+  release_target?: ReleaseTarget;
   app_id: string;
   app_name: string;
   current_version: string;
@@ -210,6 +227,7 @@ export interface DownloadTaskItem {
   requestedAsset?: string;
   /** 批量更新确认的版本，重试时仍需核对。 */
   expectedVersion?: string;
+  releaseTarget?: ReleaseTarget;
   expectedInstallDir?: string;
   isVerifying?: boolean;
   fileVerdict?: 'verified' | 'completed_unverified';
