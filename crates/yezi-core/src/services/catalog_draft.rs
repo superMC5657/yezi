@@ -150,6 +150,57 @@ fn repo_draft_outcome(result: AppResult<CustomAppEntry>) -> AppResult<RepoDraft>
 }
 
 /// 仓库本身取不到时返回错误；发布与平台来自详情，取不到只影响版本和平台。
+pub(super) async fn save_editor_draft(
+    state: &AppState,
+    mut item: CatalogItem,
+    intent: super::DraftWrite,
+    base: Option<&str>,
+) -> AppResult<CustomAppEntry> {
+    use crate::db::custom_apps::{resolve_license_gate, validate_custom_item, ValidateMode};
+    let id = validate_custom_item(&item, ValidateMode::DraftLenient, &resolve_license_gate())
+        .map_err(AppError::invalid_input)?;
+    let previous = state.db()?.get_custom_app(&id)?.map(|entry| entry.item);
+    let source = previous
+        .as_ref()
+        .map(CatalogItem::effective_release_repo)
+        .transpose()?
+        .unwrap_or_else(|| id.clone());
+    let target = item.effective_release_repo()?;
+    if !target.eq_ignore_ascii_case(&source) {
+        let auth = yezi_catalog::RequestCredential::github(state)?;
+        let lookup = crate::github::detail_fetch::draft_release(&item, auth.token(), base);
+        let result = auth.scope(&state.signals, lookup).await;
+        auth.check_current(state)?;
+        let (tag, platforms) = match result {
+            Ok(value) => value,
+            Err(_) if target.eq_ignore_ascii_case(&id) => (String::new(), Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
+        item.default_version = tag;
+        item.released_at = None;
+        if item.platforms.is_empty()
+            || previous.as_ref().is_some_and(|old| {
+                old.platforms == item.platforms && old.identifiers == item.identifiers
+            })
+        {
+            item.platforms = platforms;
+            item.identifiers
+                .retain(|key, _| item.platforms.contains(key));
+            for platform in &item.platforms {
+                item.identifiers.entry(platform.clone()).or_insert_with(|| {
+                    vec![if platform == "windows" {
+                        format!("{}.exe", item.repo)
+                    } else {
+                        item.repo.clone()
+                    }]
+                });
+            }
+        }
+    }
+    // Edit 的版本令牌在网络请求之后、同一写事务内检查。
+    super::catalog_custom::write_custom_draft(state, item, intent)
+}
+
 async fn fetch_repo(
     state: &AppState,
     coord: &UniversalRepoCoord,
@@ -442,6 +493,48 @@ mod tests {
         ] {
             assert!(parse_github_repo(input).is_none(), "{input}");
         }
+    }
+
+    #[tokio::test]
+    async fn split_editor_uses_the_unsaved_target_and_preserves_source_metadata() {
+        let (_dir, state) = mock_state();
+        let item = crate::services::tests::sample_item("yetone/cumora");
+        let first = super::super::catalog_custom::write_custom_draft(
+            &state,
+            item,
+            super::super::DraftWrite::Create,
+        )
+        .unwrap();
+        let mut draft = first.item.clone();
+        draft.release_repo = Some("yetone/cumora-releases".into());
+        let server=crate::test_support::serve(|request|{
+            assert!(request.starts_with("GET /repos/yetone/cumora-releases/releases/latest "));
+            crate::test_support::Reply::ok(r#"{"id":494102258,"tag_name":"v0.21.1","assets":[{"name":"Cumora-Setup-0.21.1.exe","size":20000000,"browser_download_url":"https://example.org/Cumora-Setup-0.21.1.exe"}]}"#)
+        }).await;
+        let save = || {
+            save_editor_draft(
+                &state,
+                draft.clone(),
+                super::super::DraftWrite::Edit(first.version_token.clone()),
+                Some(&server.base),
+            )
+        };
+        let saved = save().await.unwrap();
+        assert_eq!(saved.item.default_version, "v0.21.1");
+        assert_eq!(saved.item.platforms, ["windows"]);
+        assert_eq!(saved.item.license, first.item.license);
+        assert!(save().await.is_err());
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .get_custom_app(&first.id)
+                .unwrap()
+                .unwrap()
+                .item
+                .release_repo,
+            draft.release_repo
+        );
     }
 
     fn mock_state() -> (tempfile::TempDir, AppState) {

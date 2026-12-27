@@ -341,7 +341,12 @@ impl CatalogItem {
             changed = true;
         }
         if let Some(record) = &detail.release {
-            if self.effective_release_repo().is_ok_and(|repo|!repo.eq_ignore_ascii_case(&record.repo)) {return changed;}
+            if self
+                .effective_release_repo()
+                .is_ok_and(|repo| !repo.eq_ignore_ascii_case(&record.repo))
+            {
+                return changed;
+            }
             if self.released_at != record.date {
                 self.released_at.clone_from(&record.date);
                 changed = true;
@@ -666,7 +671,7 @@ mod tests {
         }
     }
 
-    fn dummy_item(platforms: Vec<String>) -> CatalogItem {
+    pub(super) fn dummy_item(platforms: Vec<String>) -> CatalogItem {
         // 构造字段顺序与 CatalogItem 定义（catalog.json 磁盘顺序）对齐，行为不变。
         CatalogItem {
             release_repo: None,
@@ -934,9 +939,7 @@ mod tests {
 
 #[test]
 fn release_repo_is_optional_but_never_silently_invalid() {
-    let mut items: Vec<CatalogItem> =
-        serde_json::from_str(include_str!("../../../assets/data/catalog.json")).unwrap();
-    let mut item = items.remove(0);
+    let mut item=tests::dummy_item(vec![]);
     let mut raw = serde_json::to_value(&item).unwrap();
     assert!(raw.get("release_repo").is_none());
     for invalid in serde_json::json!([
@@ -959,7 +962,7 @@ fn release_repo_is_optional_but_never_silently_invalid() {
             .to_string()
             .contains("release_repo"));
     }
-    item.release_repo = Some(item.id.to_ascii_uppercase());
+    item.release_repo = Some(format!("{}/{}", item.owner,item.repo).to_ascii_uppercase());
     assert_eq!(
         item.effective_release_repo().unwrap(),
         format!("{}/{}", item.owner, item.repo)

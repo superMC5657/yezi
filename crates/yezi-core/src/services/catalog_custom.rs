@@ -23,7 +23,7 @@ pub fn build_single_pr_url(entry: &CustomAppEntry) -> String {
     let body = format!(
         "## 收录申请（本地自维护草稿预填）\n\n\
 - 应用：{name} (`{id}`)\n\
-- 仓库：{owner}/{repo}\n\
+- 源码仓：{owner}/{repo}\n- 发布仓：{release_repo}\n\
 - 主页：{homepage}\n\
 - 协议：{license}\n\
 - 分类：{category}（{category_name}）\n\
@@ -35,6 +35,7 @@ pub fn build_single_pr_url(entry: &CustomAppEntry) -> String {
         id = entry.id,
         owner = item.owner,
         repo = item.repo,
+        release_repo = item.release_repo.as_deref().unwrap_or(&item.id),
         homepage = homepage,
         license = item.license,
         category = item.category,
@@ -168,6 +169,9 @@ fn pr_item_json_with_indent(item: &CatalogItem, base: &str) -> String {
         field = field,
         v = pr_json_string(&item.repo)
     ));
+    if let Some(repo) = &item.release_repo {
+        fields.push(format!("{field}\"release_repo\": {}", pr_json_string(repo)));
+    }
     if !item.icon.trim().is_empty() {
         fields.push(format!(
             "{field}\"icon\": {v}",
@@ -745,6 +749,19 @@ mod tests {
         let lin = ids_block.find("\"linux\"").expect("linux key");
         let mac = ids_block.find("\"macos\"").expect("macos key");
         assert!(win < lin && lin < mac);
+    }
+
+    #[test]
+    fn split_payload_round_trips_in_prefill_and_copy() {
+        let mut row = full_entry("yetone/cumora");
+        row.item.release_repo = Some("yetone/cumora-releases".into());
+        let payload = pr_single_payload_json(&normalize_pr_item(&row.item));
+        let url = build_single_pr_url(&row);
+        let body = urlencoding::decode(&url).unwrap();
+        assert!(body.contains(&payload));
+        assert!(payload.contains(r#""release_repo": "yetone/cumora-releases""#));
+        row.item.release_repo = None;
+        assert!(!pr_single_payload_json(&normalize_pr_item(&row.item)).contains("release_repo"));
     }
 
     #[test]

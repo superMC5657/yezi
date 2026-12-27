@@ -595,6 +595,37 @@ fn resolve_effective_descriptions(
     (effective_desc, effective_description_en)
 }
 
+/// 草稿尚未进入目录，直接查询编辑中的发布仓，不读取同 ID 的运行时详情缓存。
+pub async fn draft_release(
+    item: &CatalogItem,
+    token: Option<&str>,
+    api_base: Option<&str>,
+) -> Result<(String, Vec<String>), String> {
+    let target = item.effective_release_repo()?;
+    let (owner, repo) = target.split_once('/').ok_or("release_repo")?;
+    let endpoint = crate::github::github_latest_release_endpoint(owner, repo);
+    let headers = super::http::token_headers(token);
+    let (result, _, partial) = super::http::get_with_etag_diag_inner(
+        &crate::forge::http::api_client(),
+        &endpoint,
+        api_base,
+        &headers,
+        None,
+        None,
+    )
+    .await;
+    let EtagGetOutcome::Fresh { text, .. } = result else {
+        return Err("release_repo: 暂时无法获取发布信息".into());
+    };
+    let release: super::models::GitHubReleaseResponse =
+        serde_json::from_str(&text).map_err(|_| "release_repo: 发布响应不完整")?;
+    if partial || release.draft || release.prerelease || release.tag_name.trim().is_empty() {
+        return Err("release_repo: 暂无可用发布版本".into());
+    }
+    let platforms = super::detail_assets::lite_platforms_for_github_assets(&release.assets, None);
+    Ok((release.tag_name, platforms))
+}
+
 impl CatalogService {
     /// GitHub 完整详情拉取：release / repo 并发 ETag 条件请求，README、图标探测与
     /// `Checksum Manifest` 并发补齐。`api_base` 仅换请求前缀（测试指向本地 mock），缓存键不变。

@@ -356,6 +356,21 @@ impl CustomAppsFacade {
         super::catalog_custom::save_custom_app(&self.state, item)
     }
 
+    pub async fn save_editor_draft(
+        &self,
+        item: CatalogItem,
+        intent: super::DraftWrite,
+    ) -> AppResult<CustomAppEntry> {
+        self.state
+            .scope(Box::pin(super::catalog_draft::save_editor_draft(
+                &self.state,
+                item,
+                intent,
+                None,
+            )))
+            .await
+    }
+
     pub fn write_custom_draft(
         &self,
         item: CatalogItem,
@@ -493,6 +508,39 @@ impl InstallerFacade {
         self.state
             .durable(async move {
                 super::installer_download::download_asset_attempt(&worker, id, asset, attempt_id)
+                    .await
+            })
+            .await
+    }
+
+    pub async fn download_bound(
+        &self,
+        app_id: &str,
+        asset_name: Option<&str>,
+        attempt_id: Option<u64>,
+        target: Option<crate::models::ReleaseTarget>,
+    ) -> AppResult<DownloadAssetResult> {
+        let Some(target) = target else {
+            return self
+                .download_asset_attempt(app_id, asset_name, attempt_id)
+                .await;
+        };
+        let worker = self.state.clone();
+        let id = super::require_app_id(app_id)?;
+        let asset = asset_name.map(str::to_owned);
+        self.state
+            .durable(async move {
+                worker
+                    .scope(crate::installer::with_download_attempt(
+                        attempt_id,
+                        Box::pin(crate::installer::download::download_bound(
+                            worker.events.as_ref(),
+                            worker.as_ref(),
+                            &id,
+                            asset.as_deref(),
+                            Some(&target),
+                        )),
+                    ))
                     .await
             })
             .await

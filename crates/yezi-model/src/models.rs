@@ -529,7 +529,7 @@ pub struct InstalledApp {
     pub icon_bg: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseTarget {
     pub repo: String,
     pub id: String,

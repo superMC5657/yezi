@@ -5,7 +5,9 @@ use super::InstallerHost;
 use crate::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use yezi_assets::TargetHost;
-use yezi_model::models::{AppDetail, DownloadProgressPayload, DownloadState, ReleaseAsset};
+use yezi_model::models::{
+    AppDetail, DownloadProgressPayload, DownloadState, ReleaseAsset, ReleaseStatus, ReleaseTarget,
+};
 use yezi_net::events::{DownloadProgressEventExt, EventHub};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,14 +214,93 @@ pub(crate) struct PreparedDownload {
 }
 
 /// 拉取应用详情（自动择包时绕过 TTL 做条件请求重验，防止回退到已知过期旧版）。
+const RELEASE_CHANGED: &str = "发布记录或安装包已变化，请刷新后重新确认";
+
+fn matches_target(detail: &AppDetail, expected: &ReleaseTarget) -> bool {
+    detail.release.as_ref().is_some_and(|record| {
+        record.repo.eq_ignore_ascii_case(&expected.repo)
+            && record.id.as_ref() == Some(&expected.id)
+            && expected.tag == detail.core.latest_version
+            && record.status == ReleaseStatus::Available
+            && detail.is_stale != Some(true)
+    })
+}
+
+pub(super) fn verify_release_target(
+    state: &dyn InstallerHost,
+    detail: &AppDetail,
+    asset: &ReleaseAsset,
+    expected: Option<&ReleaseTarget>,
+) -> AppResult<()> {
+    let Some(record) = &detail.release else {
+        return if expected.is_none() {
+            Ok(())
+        } else {
+            Err(RELEASE_CHANGED.into())
+        };
+    };
+    let id = &detail.core.id;
+    let current = state.db()?.release_source(id)?;
+    if !current.eq_ignore_ascii_case(&record.repo) {
+        return Err(RELEASE_CHANGED.into());
+    }
+    if let Some(expected) = expected {
+        if !matches_target(detail, expected) {
+            return Err(RELEASE_CHANGED.into());
+        }
+        if let Some(tokens) = &expected.assets {
+            let token = source_token(&expected.tag, asset).ok_or(RELEASE_CHANGED)?;
+            if tokens.get(&asset.name) != Some(&token) {
+                return Err(RELEASE_CHANGED.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn fetch_detail_for_install(
     state: &dyn InstallerHost,
     clean_id: &str,
     explicit_asset_name: Option<&str>,
 ) -> Result<AppDetail, String> {
-    state
-        .resolve_detail(clean_id, explicit_asset_name.is_none())
-        .await
+    fetch_bound_detail(state, clean_id, explicit_asset_name, None).await
+}
+
+async fn fetch_bound_detail(
+    state: &dyn InstallerHost,
+    clean_id: &str,
+    explicit_asset_name: Option<&str>,
+    expected: Option<&ReleaseTarget>,
+) -> Result<AppDetail, String> {
+    let detail = state
+        .resolve_detail(
+            clean_id,
+            expected.is_some() || explicit_asset_name.is_none(),
+        )
+        .await?;
+    if let Some(record) = &detail.release {
+        if record.status == ReleaseStatus::Unavailable || detail.is_stale == Some(true) {
+            return Err("暂时无法获取发布信息，请重试".into());
+        }
+        if record.status == ReleaseStatus::Empty {
+            return Err("暂无可用发布版本".into());
+        }
+        if expected.is_none()
+            && (explicit_asset_name.is_some() || !record.repo.eq_ignore_ascii_case(clean_id))
+            && record.id.is_some()
+        {
+            return Err(RELEASE_CHANGED.into());
+        }
+    }
+    if let Some(target) = expected {
+        if !matches_target(&detail, target)
+            || explicit_asset_name
+                .is_some_and(|name| !detail.releases.iter().any(|asset| asset.name == name))
+        {
+            return Err(RELEASE_CHANGED.into());
+        }
+    }
+    Ok(detail)
 }
 
 /// Asset name recorded for apps imported by the scanner rather than installed from a release file.
@@ -233,6 +314,27 @@ pub async fn select_download_asset_with_plan(
     layout: &InstalledLayout,
     explicit_asset_name: Option<&str>,
     host: TargetHost,
+) -> Result<(AppDetail, ReleaseAsset), String> {
+    select_bound_asset_with_plan(
+        state,
+        clean_id,
+        mode,
+        layout,
+        explicit_asset_name,
+        host,
+        None,
+    )
+    .await
+}
+
+pub(super) async fn select_bound_asset_with_plan(
+    state: &dyn InstallerHost,
+    clean_id: &str,
+    mode: InstallMode,
+    layout: &InstalledLayout,
+    explicit_asset_name: Option<&str>,
+    host: TargetHost,
+    expected: Option<&ReleaseTarget>,
 ) -> Result<(AppDetail, ReleaseAsset), String> {
     if matches!(
         layout,
@@ -255,7 +357,7 @@ pub async fn select_download_asset_with_plan(
     } else {
         None
     };
-    let detail = fetch_detail_for_install(state, clean_id, explicit_asset_name).await?;
+    let detail = fetch_bound_detail(state, clean_id, explicit_asset_name, expected).await?;
     // Do not acquire or download a payload that we know the host cannot install.
     // The download-only path deliberately does not call this planner.
     let environment = super::capabilities::for_host(state)
@@ -585,9 +687,19 @@ pub async fn select_download_asset(
     asset_name: Option<&str>,
     missing_asset_err: &str,
 ) -> AppResult<(AppDetail, ReleaseAsset)> {
+    select_bound_asset(state, app_id, asset_name, missing_asset_err, None).await
+}
+
+async fn select_bound_asset(
+    state: &dyn InstallerHost,
+    app_id: &str,
+    asset_name: Option<&str>,
+    missing_asset_err: &str,
+    expected: Option<&ReleaseTarget>,
+) -> AppResult<(AppDetail, ReleaseAsset)> {
     let clean_id = yezi_net::forge::canonical_app_id(app_id)
         .ok_or_else(|| format!("无法识别的应用标识: {}", app_id))?;
-    let detail = fetch_detail_for_install(state, &clean_id, asset_name).await?;
+    let detail = fetch_bound_detail(state, &clean_id, asset_name, expected).await?;
     let asset = match asset_name {
         Some(name) => detail
             .releases
@@ -607,18 +719,21 @@ pub(crate) async fn prepare_and_download_asset(
     app_id: &str,
     asset_name: Option<&str>,
     missing_asset_err: &str,
+    expected: Option<&ReleaseTarget>,
 ) -> AppResult<PreparedDownload> {
     let mut session = DownloadSession::begin(hub, state, app_id);
     let (detail, asset) = session
-        .prepare(select_download_asset(
+        .prepare(select_bound_asset(
             state,
             app_id,
             asset_name,
             missing_asset_err,
+            expected,
         ))
         .await?;
     let custom_download_dir = resolve_download_dir_async(state).await?;
 
+    verify_release_target(state, &detail, &asset, expected)?;
     let (dest_path, actual_sha256) = session
         .transfer(&asset, custom_download_dir.as_deref(), false)
         .await
@@ -639,6 +754,16 @@ pub async fn download_only(
     app_id: &str,
     asset_name: Option<&str>,
 ) -> AppResult<DownloadAssetResult> {
+    download_bound(hub, state, app_id, asset_name, None).await
+}
+
+pub async fn download_bound(
+    hub: &EventHub,
+    state: &dyn InstallerHost,
+    app_id: &str,
+    asset_name: Option<&str>,
+    expected: Option<&ReleaseTarget>,
+) -> AppResult<DownloadAssetResult> {
     let guard = super::blocking_io::acquire(state, app_id).await?;
     let prep = guard
         .scope(prepare_and_download_asset(
@@ -647,6 +772,7 @@ pub async fn download_only(
             app_id,
             asset_name,
             "该 Release 未提供可下载的产物资产",
+            expected,
         ))
         .await?;
 

@@ -40,6 +40,7 @@ pub struct InstallRequest {
     pub app_id: String,
     /// “全部更新”清单中用户确认的发布版本。
     pub expected_version: Option<String>,
+    pub release_target: Option<yezi_model::models::ReleaseTarget>,
     /// Final directory shown in the confirmed location dialog, including any numbered suffix.
     pub expected_install_dir: Option<String>,
     pub asset_name: Option<String>,
@@ -698,16 +699,18 @@ impl InstallEngine {
         // 选包（含更新资产亲和与 Fail-Closed 格式检查）
         let mut session = download::DownloadSession::begin(hub, state, &req.app_id);
         let (detail, asset) = session
-            .prepare(download::select_download_asset_with_plan(
+            .prepare(download::select_bound_asset_with_plan(
                 state,
                 &req.app_id,
                 effective_mode,
                 &existing_layout,
                 req.asset_name.as_deref(),
                 host,
+                req.release_target.as_ref(),
             ))
             .await?;
 
+        download::verify_release_target(state, &detail, &asset, req.release_target.as_ref())?;
         if let Some(expected) = &req.expected_version {
             if expected.trim().is_empty() || expected != &detail.core.latest_version {
                 return Err(format!(

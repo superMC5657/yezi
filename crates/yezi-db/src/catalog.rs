@@ -159,6 +159,14 @@ impl Database {
         Ok(!changes.is_empty())
     }
 
+    pub fn release_source(&self, id: &str) -> Result<String> {
+        let target: Option<String> = self.query_scalar_opt(
+            "SELECT target FROM split_release_sources WHERE app_id=?1",
+            [id],
+        )?;
+        Ok(target.unwrap_or_else(|| id.to_ascii_lowercase()))
+    }
+
     pub fn catalog_snapshot_urls(&self) -> Result<Vec<String>> {
         self.query_vec("SELECT url FROM catalog_source_snapshots", [], |row| {
             row.get(0)
