@@ -95,6 +95,25 @@ impl Database {
         day: &str,
         checked_at: i64,
     ) -> Result<bool> {
+        self.save_local_releases_with_ids(rows, day, checked_at, &HashMap::new())
+    }
+
+    pub fn save_local_stats_in_tx(&self, id: &str, stars: u64, forks: u64) -> Result<()> {
+        self.require_transaction()?;
+        self.exec_write(
+            "INSERT OR REPLACE INTO local_release_stats(app_id,stars,forks) VALUES(?1,?2,?3)",
+            params![id, stars, forks],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_local_releases_with_ids(
+        &self,
+        rows: &[LocalRelease],
+        day: &str,
+        checked_at: i64,
+        release_ids: &HashMap<String, String>,
+    ) -> Result<bool> {
         let mut saved = Vec::new();
         let mut stmt = self.conn.prepare_cached(
             "INSERT INTO local_release_cache(app_id,cycle_day,checked_at,stars,forks,tag,released_at)
@@ -114,6 +133,7 @@ impl Database {
                 row.released_at
             ])? > 0
             {
+                self.exec_write("DELETE FROM local_release_stats WHERE app_id=?1", [&row.id])?;
                 saved.push(row);
             }
         }
@@ -124,6 +144,7 @@ impl Database {
         let rest = self.newer_local_rest_releases(&ids)?;
         for row in saved {
             let evidence = crate::release_evidence::ReleaseEvidence {
+                release_id: release_ids.get(&row.id).cloned(),
                 tag: row.tag.clone(),
                 published_at: row.published_at,
                 ..Default::default()
@@ -197,6 +218,14 @@ impl Database {
             )?
             .into_iter()
             .collect();
+        let stats: HashMap<String, (u64, u64)> = self
+            .query_vec(
+                "SELECT app_id,stars,forks FROM local_release_stats",
+                [],
+                |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))),
+            )?
+            .into_iter()
+            .collect();
         let mut items = Vec::with_capacity(entries.len());
         for entry in entries {
             let mut item = entry.item;
@@ -211,6 +240,10 @@ impl Database {
             if let Some((tag, date)) = rest.remove(&item.id) {
                 item.default_version = tag;
                 item.released_at = Some(date);
+            }
+            if let Some(&(stars, forks)) = stats.get(&item.id) {
+                item.stars = stars;
+                item.forks = forks;
             }
             items.push(item);
         }

@@ -841,6 +841,7 @@ mod tests {
         });
         let app = super::super::tests::sample_installed("org/tool", "Tool");
         let update = UpdateItem {
+            release_target: None,
             app_id: app.app_id.clone(),
             app_name: app.app_name.clone(),
             current_version: app.version.clone(),

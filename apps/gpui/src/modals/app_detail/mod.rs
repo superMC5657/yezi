@@ -1245,6 +1245,8 @@ mod tests {
     fn make_detail(id: &str, is_private: bool, variants: Option<Vec<ReadmeVariant>>) -> AppDetail {
         let (owner, repo) = id.split_once('/').unwrap_or(("acme", "demo"));
         AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: id.to_string(),
                 name: repo.to_string(),

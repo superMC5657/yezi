@@ -727,6 +727,8 @@ fn same_url_trust_transition_discards_only_the_stale_catalog_overlay() {
                 db.save_app_detail(
                     &row.id,
                     &AppDetail {
+                        release_target: None,
+                        release: None,
                         core: row.to_summary().core,
                         changelog: "release notes".into(),
                         readme_markdown: "repository README".into(),
@@ -1055,6 +1057,8 @@ fn changed_and_removed_source_discard_derived_metadata_but_keep_repo_data_and_ic
         db.save_app_detail(
             &item.id,
             &AppDetail {
+                release_target: None,
+                release: None,
                 core: item.to_summary().core,
                 changelog: "release notes".into(),
                 readme_markdown: "repository README".into(),

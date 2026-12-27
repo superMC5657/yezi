@@ -47,6 +47,7 @@ impl<'a> DetailSources<'a> {
 /// 轻量 Release 投影：最新 tag、说明与发布时间（Unix 秒，未知为 `None`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LightweightRelease {
+    pub release_id: Option<String>,
     pub tag: String,
     pub body: String,
     pub published_at: Option<i64>,
@@ -274,7 +275,7 @@ fn is_cached_detail_behind_local_truth(
         {
             return true;
         }
-        if let Ok(coords) = state.catalog().get_repo_coordinates(clean_id) {
+        if let Ok(coords) = state.catalog().get_release_coordinates(clean_id) {
             let rel_ep = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
             let marker_ep = crate::github::detail_fetch::projection_etag_key(&rel_ep);
             // Snapshot both validators in one SQLite statement; do not mix a
@@ -539,6 +540,8 @@ async fn resolve_forge_detail(
         &coord.repo,
     );
     let mut detail = AppDetail {
+        release_target: None,
+        release: None,
         core: AppCore {
             id: clean_id.to_string(),
             name: repo_info.name.clone(),
@@ -626,8 +629,10 @@ fn prefetch_detail_etags(
     db: &crate::db::Database,
     owner: &str,
     repo: &str,
+    release_owner: &str,
+    release_repo: &str,
 ) -> rusqlite::Result<crate::github::detail_fetch::DetailEtagPrefetch> {
-    let release_ep = crate::github::github_latest_release_endpoint(owner, repo);
+    let release_ep = crate::github::github_latest_release_endpoint(release_owner, release_repo);
     let repo_ep = crate::github::github_repo_endpoint(owner, repo);
     let readme_ep = crate::github::github_readme_endpoint(owner, repo);
     let projection_ep = crate::github::detail_fetch::projection_etag_key(&release_ep);
@@ -691,15 +696,22 @@ async fn resolve_github_detail(
             .invalidate_readme_cache(&coords.owner, &coords.repo, clean_id);
     }
     let start_epoch = state.catalog_ctx().readme.current_readme_epoch(clean_id);
+    let target = state.catalog().get_release_coordinates(clean_id)?;
     let (prefetch, cached_detail, release_watch) = {
         let db = state.db()?;
         db.in_read_scope(|| {
-            let mut prefetch = prefetch_detail_etags(&db, &coords.owner, &coords.repo)?;
+            let mut prefetch = prefetch_detail_etags(
+                &db,
+                &coords.owner,
+                &coords.repo,
+                &target.owner,
+                &target.repo,
+            )?;
             prefetch.tracked_asset = db.tracked_asset(clean_id)?;
             let cached = db.get_app_detail(clean_id, None)?;
             let watch = ReleaseCacheWatch {
-                owner: coords.owner.clone(),
-                repo: coords.repo.clone(),
+                owner: target.owner.clone(),
+                repo: target.repo.clone(),
                 revalidating: mode == RefreshMode::Revalidate,
                 evidence: db.release_evidence(clean_id)?,
                 local_release: db.local_release_snapshot(clean_id)?,
@@ -1146,7 +1158,13 @@ fn persist_github_detail(
                     detail.core.stars = latest.stars;
                     detail.core.forks = latest.forks;
                 }
-                let current = prefetch_detail_etags(&db, &watch.owner, &watch.repo)?;
+                let current = prefetch_detail_etags(
+                    &db,
+                    &detail.core.owner,
+                    &detail.core.repo,
+                    &watch.owner,
+                    &watch.repo,
+                )?;
                 let persisted = db.get_app_detail(clean_id, None)?;
                 if ReleaseCacheSnapshot::new(&current, persisted.as_ref()) != watch.initial {
                     let winner = persisted
@@ -1406,7 +1424,7 @@ async fn probe_github_release(
     batch: Option<&PlatformBatch>,
     session: Option<(&RequestCredential, &BatchStop)>,
 ) -> Result<GithubReleaseProbe, String> {
-    let coords = state.catalog().get_repo_coordinates(clean_id)?;
+    let coords = state.catalog().get_release_coordinates(clean_id)?;
     let endpoint = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
     let (cached_etag, cached_payload, platform_before, evidence) = {
         let db = state.db()?;
@@ -2036,7 +2054,10 @@ async fn platforms_lite_from_github(
         }
         Err(ShallowError::Miss(ShallowMiss::OfflineWithoutCache)) => {
             // GraphQL 补查可能源于无权访问或已存在但资产不全的发布，404 无法确认撤版。
-            if probe.diag.status == Some(404) && visibility.is_none() {
+            if probe.diag.status == Some(404)
+                && visibility.is_none()
+                && format!("{}/{}", probe.owner, probe.repo).eq_ignore_ascii_case(clean_id)
+            {
                 if let Ok(db) = state.db() {
                     probe.auth.check(state, &db)?;
                     let exists = write_if_current(state, &db, version, || {
@@ -2089,6 +2110,7 @@ async fn platforms_lite_from_github(
 impl LightweightRelease {
     fn evidence(&self) -> ReleaseEvidence {
         ReleaseEvidence {
+            release_id: self.release_id.clone(),
             tag: Some(self.tag.clone()),
             published_at: self.published_at,
             digests: self.asset_digests.clone(),
@@ -2139,6 +2161,7 @@ async fn resolve_release(
             let _ = db.expire_app_detail_if_version_differs(clean_id, &info.tag_name);
         }
         return Ok(LightweightRelease {
+            release_id: None,
             tag: info.tag_name,
             body: info.body.unwrap_or_default(),
             published_at: info.published_at.as_deref().and_then(parse_rfc3339_unix),
@@ -2164,6 +2187,7 @@ fn local_latest_release(
     kind: UpdateKind,
 ) -> Option<LightweightRelease> {
     let release = |tag: String, body: String| LightweightRelease {
+        release_id: None,
         tag,
         body,
         published_at: None,
@@ -2264,6 +2288,7 @@ async fn github_latest_release_lightweight(
                 .and_then(|db| db.get_app_detail(clean_id, None).ok().flatten());
             return match row {
                 Some(fallback) => Ok(LightweightRelease {
+                    release_id: None,
                     tag: fallback.core.latest_version,
                     body: fallback.changelog,
                     published_at: None,
@@ -2275,7 +2300,17 @@ async fn github_latest_release_lightweight(
             };
         }
     };
+    let split = !format!("{}/{}", probe.owner, probe.repo).eq_ignore_ascii_case(clean_id);
+    if split
+        && matches!(
+            probe.outcome,
+            EtagGetOutcome::Failed | EtagGetOutcome::Unauthorized
+        )
+    {
+        return Err("暂时无法获取发布信息".into());
+    }
     let catalog_default = match probe.outcome {
+        _ if split => None,
         EtagGetOutcome::Fresh { .. } => None,
         _ => state
             .catalog()
@@ -2333,6 +2368,7 @@ async fn github_latest_release_lightweight(
                 state.signals().notify_catalog_synced();
             }
             Ok(LightweightRelease {
+                release_id: row.release_id,
                 tag: rel.tag,
                 body: rel.body,
                 published_at: row.published_at,
@@ -2377,7 +2413,7 @@ pub fn cached_release_published_at(
     clean_id: &str,
     version: &str,
 ) -> Option<i64> {
-    let coords = state.catalog().get_repo_coordinates(clean_id).ok()?;
+    let coords = state.catalog().get_release_coordinates(clean_id).ok()?;
     let ep = crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
     let payload = state.db().ok()?.get_cached_payload(&ep).ok().flatten()?;
     release_published_at_from_payload(&payload, version)

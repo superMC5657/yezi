@@ -23,6 +23,7 @@ pub struct UpdateCheckRow {
 impl UpdateCheckRow {
     pub fn item(&self) -> UpdateItem {
         UpdateItem {
+            release_target: None,
             app_id: self.app_id.clone(),
             app_name: self.app_name.clone(),
             current_version: self.installed_version.clone(),
@@ -98,6 +99,27 @@ impl Database {
 
     /// 更新中心列表读（DB-only，无网络）：仅 `has_update=1` 行，按 `app_id` 排序。
     /// 规则过滤（frozen/hidden/skip）与版本重校验由命令层执行，此处只做形状投影。
+    pub fn bind_update_target(&self, mut item: UpdateItem) -> Result<UpdateItem> {
+        if let Some(known) = self
+            .release_evidence(&item.app_id)?
+            .filter(|e| e.tag.as_ref() == Some(&item.latest_version))
+        {
+            if let Some(id) = known.release_id {
+                let target: Option<String> = self.query_scalar_opt(
+                    "SELECT target FROM split_release_sources WHERE app_id=?1",
+                    [&item.app_id],
+                )?;
+                item.release_target = Some(yezi_model::models::ReleaseTarget {
+                    repo: target.unwrap_or_else(|| item.app_id.clone()),
+                    id,
+                    tag: item.latest_version.clone(),
+                    assets: None,
+                });
+            }
+        }
+        Ok(item)
+    }
+
     pub fn get_cached_updates(&self) -> Result<Vec<UpdateItem>> {
         self.query_vec(
             r#"
@@ -110,6 +132,7 @@ impl Database {
                 let icon_str: String = row.get(5)?;
                 let icon_bg_str: String = row.get(6)?;
                 Ok(UpdateItem {
+                    release_target: None,
                     app_id: row.get(0)?,
                     app_name: row.get(1)?,
                     current_version: row.get(2)?,

@@ -340,6 +340,13 @@ impl CatalogItem {
             self.forks = detail.core.forks;
             changed = true;
         }
+        if let Some(record) = &detail.release {
+            if self.effective_release_repo().is_ok_and(|repo|!repo.eq_ignore_ascii_case(&record.repo)) {return changed;}
+            if self.released_at != record.date {
+                self.released_at.clone_from(&record.date);
+                changed = true;
+            }
+        }
         if Self::is_concrete_version(&detail.core.latest_version) {
             let trimmed = detail.core.latest_version.trim();
             if self.default_version != trimmed {
@@ -478,8 +485,16 @@ impl GitHubLicense {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct GitHubReleaseResponse {
+    pub id: Option<u64>,
+    pub node_id: Option<String>,
+    pub published_at: Option<String>,
+    pub html_url: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
     pub tag_name: String,
     pub body: Option<String>,
     pub assets: Vec<GitHubAssetResponse>,
@@ -872,6 +887,8 @@ mod tests {
     #[test]
     fn test_merge_from_detail_keeps_curated_fields_and_backfills_only_empty() {
         let detail_with = |hp: &str| crate::models::AppDetail {
+            release_target: None,
+            release: None,
             core: homepage_core(Some(hp)),
             changelog: String::new(),
             readme_markdown: String::new(),

@@ -1732,6 +1732,8 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
     let a = asset("primary", true);
     let b = asset("other", false);
     let detail = AppDetail {
+        release_target: None,
+        release: None,
         core: make_summary(id, &[os]).core,
         changelog: String::new(),
         readme_markdown: String::new(),

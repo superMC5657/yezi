@@ -1644,6 +1644,8 @@ mod tests {
         core.platforms = vec!["macos".into()];
         core.latest_version = "v1".into();
         let detail = crate::models::AppDetail {
+            release_target: None,
+            release: None,
             core,
             changelog: String::new(),
             readme_markdown: String::new(),

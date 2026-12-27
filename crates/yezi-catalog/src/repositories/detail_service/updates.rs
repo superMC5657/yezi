@@ -17,6 +17,7 @@ pub struct UpdateBatch {
     kind: UpdateKind,
     stopped: bool,
     limited: bool,
+    revision: u64,
     stamps: Mutex<HashMap<String, ReleaseEvidence>>,
 }
 
@@ -34,11 +35,19 @@ impl UpdateBatch {
             kind,
             stopped: false,
             limited: false,
+            revision: state.catalog().projection_version().revision,
             stamps: Mutex::default(),
         })
     }
 
     pub fn check(&self, state: &dyn CatalogHost, db: &crate::db::Database) -> Result<(), String> {
+        if db
+            .catalog_projection_revision()
+            .map_err(|e| e.to_string())?
+            != self.revision
+        {
+            return Err(RELEASE_CACHE_MOVED.into());
+        }
         self.session
             .as_ref()
             .map_or(Ok(()), |(auth, _)| auth.check(state, db))
@@ -116,6 +125,7 @@ impl UpdateBatch {
         if auth.token().is_none() || self.stopped {
             return Ok(replies);
         }
+        let version = state.catalog().projection_version();
         let mut repos = Vec::new();
         for target in targets {
             let Some(id) = crate::forge::canonical_app_id(target.id) else {
@@ -124,7 +134,7 @@ impl UpdateBatch {
             if non_github_coord(&id).is_some() {
                 continue;
             }
-            if let Ok(coord) = state.catalog().get_repo_coordinates(&id) {
+            if let Ok(coord) = state.catalog().get_release_coordinates(&id) {
                 repos.push(Repository {
                     id,
                     owner: coord.owner,
@@ -134,7 +144,6 @@ impl UpdateBatch {
             }
         }
         for group in repos.chunks(BATCH_SIZE) {
-            let version = state.catalog().projection_version();
             let before = {
                 let db = state.db()?;
                 auth.check(state, &db)?;

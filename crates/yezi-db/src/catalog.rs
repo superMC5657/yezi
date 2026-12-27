@@ -141,7 +141,7 @@ impl Database {
             self.exec_write("DELETE FROM release_evidence WHERE app_id=?1", [id])?;
             self.exec_write("DELETE FROM local_release_cache WHERE app_id=?1", [id])?;
             self.exec_write(
-                "UPDATE app_details SET cached_at=0, latest_version='', releases_json='[]',
+                "UPDATE app_details SET cached_at=0, latest_version='', releases_json='[]', release_json=NULL,
                 changelog='', platforms_json='[]', summary_platforms_json=NULL WHERE app_id=?1",
                 [id],
             )?;
@@ -700,6 +700,8 @@ mod tests {
             .unwrap();
 
         let detail = AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: "o/r".to_string(),
                 name: "Demo".to_string(),

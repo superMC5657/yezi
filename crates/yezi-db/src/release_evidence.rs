@@ -6,6 +6,7 @@ use yezi_model::{date_utils, models::AppDetail};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReleaseEvidence {
+    pub release_id: Option<String>,
     /// None 表示已明确撤版。
     pub tag: Option<String>,
     pub published_at: Option<i64>,
@@ -29,6 +30,10 @@ impl ReleaseEvidence {
             return None;
         }
         Some(Self {
+            release_id: data["node_id"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| data["id"].as_u64().map(|n| n.to_string())),
             tag: Some(tag.to_owned()),
             published_at: data["published_at"]
                 .as_str()
@@ -49,16 +54,24 @@ impl ReleaseEvidence {
 
     fn republished(&self, other: &Self) -> bool {
         self.tag == other.tag
-            && self
-                .published_at
-                .zip(other.published_at)
+            && (self
+                .release_id
+                .as_ref()
+                .zip(other.release_id.as_ref())
                 .is_some_and(|(a, b)| a != b)
+                || self
+                    .published_at
+                    .zip(other.published_at)
+                    .is_some_and(|(a, b)| a != b))
     }
 
     /// 同标签的部分查询只补充已知事实。重新发布的标签不能继承上一份安装包摘要。
     fn merge(&mut self, previous: &Self) {
         if self.tag.is_none() || self.tag != previous.tag || self.republished(previous) {
             return;
+        }
+        if self.release_id.is_none() {
+            self.release_id.clone_from(&previous.release_id);
         }
         self.published_at = self.published_at.or(previous.published_at);
         if self.digests.is_empty() && self.missing_asset.is_none() {
@@ -87,6 +100,10 @@ impl ReleaseEvidence {
 
     pub fn matches_detail(&self, detail: &AppDetail) -> bool {
         self.tag.as_deref() == Some(detail.core.latest_version.trim())
+            && self
+                .release_id
+                .as_ref()
+                .is_none_or(|id| detail.release.as_ref().and_then(|r| r.id.as_ref()) == Some(id))
             && self
                 .missing_asset
                 .as_ref()
@@ -178,7 +195,7 @@ impl Database {
 
     fn stored_release(&self, id: &str) -> Result<Option<(ReleaseEvidence, i64)>> {
         self.query_row_opt_cached(
-            "SELECT tag,published_at,asset_digests,checked_at,missing_asset
+            "SELECT tag,published_at,asset_digests,checked_at,missing_asset,release_id
              FROM release_evidence WHERE app_id=?1",
             [id],
             |row| {
@@ -191,6 +208,7 @@ impl Database {
                     )
                 })?;
                 let evidence = ReleaseEvidence {
+                    release_id: row.get(5)?,
                     tag: row.get(0)?,
                     published_at: row.get(1)?,
                     digests,
@@ -380,12 +398,12 @@ impl Database {
         let digests = serde_json::to_string(&row.digests)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         self.exec_write(
-            "INSERT INTO release_evidence(app_id,tag,published_at,asset_digests,checked_at,missing_asset,is_private)
-             VALUES(?1,?2,?3,?4,?5,?6,0)
+            "INSERT INTO release_evidence(app_id,tag,published_at,asset_digests,checked_at,missing_asset,is_private,release_id)
+             VALUES(?1,?2,?3,?4,?5,?6,0,?7)
              ON CONFLICT(app_id) DO UPDATE SET tag=excluded.tag,published_at=excluded.published_at,
                asset_digests=excluded.asset_digests,missing_asset=excluded.missing_asset,
-               checked_at=excluded.checked_at",
-            params![id,row.tag,row.published_at,digests,checked_at,row.missing_asset],
+               checked_at=excluded.checked_at,release_id=excluded.release_id",
+            params![id,row.tag,row.published_at,digests,checked_at,row.missing_asset,row.release_id],
         )?;
         Ok(())
     }

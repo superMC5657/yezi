@@ -1,6 +1,6 @@
 //! 分批读取本地库中公开仓库的正式发版信息，按别名隔离字段错误。
 use super::graphql::{
-    graphql_post_raw_with_timeout, rate_limited, release_repository, repository_query,
+    graphql_post_raw_with_timeout, rate_limited, release_repository, repository_query_with,
     GraphqlClient,
 };
 use super::update_releases::BATCH_SIZE;
@@ -37,15 +37,21 @@ fn parse_repo(id: &str, repo: &Value) -> Option<LocalRelease> {
     })
 }
 
-fn batch_query(ids: &[String]) -> (String, Value) {
+fn batch_query(ids: &[String], targets: &[String]) -> (String, Value) {
     let repos = ids.iter().enumerate().filter_map(|(i, id)| {
         let (owner, repo) = id.split_once('/')?;
         Some((i, owner, repo))
     });
-    repository_query(
-        repos,
-        "isPrivate stargazerCount forkCount latestRelease { tagName publishedAt }",
-    )
+    repository_query_with(repos, "isPrivate", |i, _, _| {
+        let mut fields = String::new();
+        if i < targets.len() {
+            fields.push_str(" stargazerCount forkCount");
+        }
+        if targets.contains(&ids[i]) {
+            fields.push_str(" latestRelease { id tagName publishedAt }");
+        }
+        fields
+    })
 }
 
 /// 不持锁等待网络。目录成员或会话在请求期间变化时，丢弃这一轮的结果。
@@ -78,7 +84,39 @@ pub async fn refresh_local_releases(
     };
     let mut updates = Vec::new();
     let mut before = std::collections::HashMap::new();
-    for batch in ids.chunks(BATCH_SIZE) {
+    let mut stats = Vec::new();
+    let mut release_ids = std::collections::HashMap::new();
+    let mut remaining = ids.as_slice();
+    while !remaining.is_empty() {
+        let mut coords = Vec::new();
+        let mut targets = Vec::new();
+        for id in remaining {
+            let coords_for_app = state.catalog().get_release_coordinates(id)?;
+            let target =
+                format!("{}/{}", coords_for_app.owner, coords_for_app.repo).to_ascii_lowercase();
+            if coords.len()
+                + usize::from(!coords.contains(id))
+                + usize::from(target != *id && !coords.contains(&target))
+                > BATCH_SIZE
+            {
+                break;
+            }
+            if !coords.contains(id) {
+                coords.push(id.clone());
+            }
+            if !coords.contains(&target) {
+                coords.push(target.clone());
+            }
+            targets.push(target);
+        }
+        let (batch, rest) = remaining.split_at(targets.len());
+        remaining = rest;
+        coords = batch.to_vec();
+        for target in &targets {
+            if !coords.contains(target) {
+                coords.push(target.clone());
+            }
+        }
         auth.check_current(state)?;
         {
             let db = state.db()?;
@@ -86,7 +124,7 @@ pub async fn refresh_local_releases(
                 before.insert(id.as_str(), db.release_evidence(id)?);
             }
         }
-        let (query, vars) = batch_query(batch);
+        let (query, vars) = batch_query(&coords, &targets);
         let response = auth
             .scope(
                 state.signals(),
@@ -114,9 +152,30 @@ pub async fn refresh_local_releases(
             break;
         }
         for (i, id) in batch.iter().enumerate() {
-            if let Some(row) =
-                release_repository(&body, errors, i).and_then(|repo| parse_repo(id, repo))
-            {
+            let source = release_repository(&body, errors, i).filter(|r| r["isPrivate"] == false);
+            let counts = source
+                .and_then(|r| Some((r["stargazerCount"].as_u64()?, r["forkCount"].as_u64()?)));
+            let index = coords.iter().position(|key| key == &targets[i]).unwrap();
+            let Some(mut repo) = release_repository(&body, errors, index).cloned() else {
+                if let Some((stars, forks)) = counts {
+                    stats.push((id, stars, forks));
+                }
+                continue;
+            };
+            let Some((stars, forks)) = counts.or_else(|| {
+                state
+                    .catalog()
+                    .get_catalog_item(id)
+                    .map(|item| (item.stars, item.forks))
+            }) else {
+                continue;
+            };
+            repo["stargazerCount"] = stars.into();
+            repo["forkCount"] = forks.into();
+            if let Some(row) = parse_repo(id, &repo) {
+                if let Some(node) = repo["latestRelease"]["id"].as_str() {
+                    release_ids.insert(id.clone(), node.to_owned());
+                }
                 updates.push(row);
             }
         }
@@ -124,7 +183,7 @@ pub async fn refresh_local_releases(
             break;
         }
     }
-    if updates.is_empty() {
+    if updates.is_empty() && stats.is_empty() {
         return Ok(false);
     }
     let db = state.db()?;
@@ -134,6 +193,9 @@ pub async fn refresh_local_releases(
             return Ok(Vec::new());
         }
         let mut accepted = Vec::new();
+        for (id, stars, forks) in &stats {
+            db.save_local_stats_in_tx(id, *stars, *forks)?;
+        }
         for row in updates {
             let incoming = crate::db::release_evidence::ReleaseEvidence {
                 tag: row.tag.clone(),
@@ -144,11 +206,16 @@ pub async fn refresh_local_releases(
                 accepted.push(row);
             }
         }
-        if !db.save_local_releases_in_tx(&accepted, day, crate::now_secs())? {
+        if !db.save_local_releases_with_ids(&accepted, day, crate::now_secs(), &release_ids)?
+            && stats.is_empty()
+        {
             return Ok(Vec::new());
         }
         let mut items = db.list_local_library_items()?;
-        items.retain(|item| accepted.iter().any(|row| row.id == item.id));
+        items.retain(|item| {
+            stats.iter().any(|(id, _, _)| **id == item.id)
+                || accepted.iter().any(|row| row.id == item.id)
+        });
         Ok(items)
     })?;
     Ok(state.catalog().apply_local_releases(refreshed))

@@ -459,6 +459,8 @@ fn test_prune_bounded_caches_lru_and_asset_protection() {
         .unwrap();
 
     let mk_detail = |id: &str| AppDetail {
+        release_target: None,
+        release: None,
         core: AppCore {
             id: id.to_string(),
             name: id.to_string(),

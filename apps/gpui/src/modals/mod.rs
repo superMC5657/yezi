@@ -375,6 +375,8 @@ mod tests {
         let initial_seq = modal.read_with(&vcx, |m, _| m.req_seq());
 
         let detail_alpha = AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: "acme/alpha".to_string(),
                 name: "Alpha Tool".to_string(),

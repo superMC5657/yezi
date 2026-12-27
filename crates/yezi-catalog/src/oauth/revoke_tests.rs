@@ -36,6 +36,8 @@ fn sample_core(id: &str) -> AppCore {
 
 fn sample_detail(id: &str, is_private: bool) -> AppDetail {
     AppDetail {
+        release_target: None,
+        release: None,
         core: sample_core(id),
         changelog: "## v1.0.0".to_string(),
         readme_markdown: "# Secret".to_string(),

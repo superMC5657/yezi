@@ -551,3 +551,26 @@ async fn delayed_daily_sync_cannot_roll_back_manual_release_but_updates_other_re
         state.catalog.sync_from_db(&db).unwrap();
     }
 }
+
+#[tokio::test]
+async fn split_local_release_uses_independent_aliases_and_retains_last_success() {
+    let state=local_state();
+    *state.github_token.lock().unwrap()=Some("fixture".into());
+    let mut item=state.catalog.get_catalog_item("org/a").unwrap();
+    item.release_repo=Some("other/downloads".into());
+    state.catalog.save_custom_draft(&state.db().unwrap(),item).unwrap();
+    let srv=serve(|_|Reply::ok(json!({"data":{
+        "r0":{"isPrivate":false,"stargazerCount":12,"forkCount":2},
+        "r1":repo(),"r2":{"isPrivate":false,"latestRelease":{"id":"a2","tagName":"a-v2","publishedAt":"2026-02-02T03:00:00Z"}}
+    }}).to_string())).await;
+    assert!(refresh_local_releases(&state,"2026-02-03",&srv.base).await.unwrap());
+    assert!(srv.requests()[0].contains("downloads"));
+    let saved=||state.catalog.get_catalog_item("org/a").unwrap();
+    assert_eq!((saved().stars,saved().default_version),(12,"a-v2".into()));
+    let partial=serve(|_|Reply::ok(json!({"data":{
+        "r0":{"isPrivate":false,"stargazerCount":43,"forkCount":2},
+        "r1":repo(),"r2":null
+    },"errors":[{"path":["r2"]}]}).to_string())).await;
+    assert!(refresh_local_releases(&state,"2026-02-04",&partial.base).await.unwrap());
+    assert_eq!((saved().stars,saved().default_version),(43,"a-v2".into()));
+}

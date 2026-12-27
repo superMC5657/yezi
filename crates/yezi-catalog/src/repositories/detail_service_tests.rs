@@ -68,6 +68,8 @@ fn asset(name: &str, url: &str) -> ReleaseAsset {
 
 fn detail(id: &str, owner: &str, repo: &str) -> AppDetail {
     AppDetail {
+        release_target: None,
+        release: None,
         core: core(id, owner, repo, "github", "github.com"),
         changelog: "## v1.0.0".to_string(),
         readme_markdown: "# Readme".to_string(),
@@ -414,7 +416,7 @@ fn prefetch_reads_all_three_detail_etags() {
     let readme = crate::github::github_readme_endpoint("o", "r");
     db.save_etag(&rel, "e1", "p1", 1).unwrap();
     db.save_etag(&readme, "e3", "p3", 1).unwrap();
-    let got = prefetch_detail_etags(&db, "o", "r").unwrap();
+    let got = prefetch_detail_etags(&db, "o", "r", "o", "r").unwrap();
     assert_eq!(got.release_etag.as_deref(), Some("e1"));
     assert_eq!(got.release_payload.as_deref(), Some("p1"));
     assert_eq!(got.repo_etag, None);
@@ -2733,7 +2735,7 @@ async fn detail_respects_a_list_icon_miss_even_on_refresh() {
     let now = crate::now_secs();
     state.db().unwrap().save_etag(&key, "", "", now).unwrap();
     let srv = serve_bilingual_repo(Arc::new(Mutex::new("# English"))).await;
-    let pre = prefetch_detail_etags(&state.db().unwrap(), "acme", "tool").unwrap();
+    let pre = prefetch_detail_etags(&state.db().unwrap(), "acme", "tool", "acme", "tool").unwrap();
     assert!(pre.iconless);
     let out = state
         .catalog()
@@ -3207,4 +3209,68 @@ fn installed_local_release_keeps_only_matching_cached_notes() {
     let next = check();
     assert_eq!(next.tag, "v2");
     assert!(next.body.is_empty());
+}
+
+#[tokio::test]
+async fn split_release_keeps_source_identity_and_distinguishes_inaccessible_from_empty() {
+    use crate::models::ReleaseStatus;
+    let id = "yetone/cumora";
+    for status in ["ok", "unknown", "empty", "partial", "denied"] {
+        let state = test_state();
+        let mut item = catalog_item(id, &[]);
+        item.release_repo = Some("yetone/cumora-releases".into());
+        item.released_at = Some("2020-01-01".into());
+        state
+            .catalog()
+            .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+            .unwrap();
+        let srv=serve(move |request|{
+            if request.starts_with("GET /repos/yetone/cumora-releases/releases/latest ") {
+                if status=="denied" {return Reply::status("403 Forbidden");}
+                if status=="empty" || status=="unknown" {return Reply::status("404 Not Found");}
+                let payload=serde_json::json!({
+                    "id":494102258,"tag_name":"v0.21.1","published_at":"2026-08-02T01:20:00+08:00",
+                    "html_url":"https://github.com/yetone/cumora-releases/releases/tag/v0.21.1","body":"release notes",
+                    "assets":[{"id":22,"name":"Cumora-Setup-0.21.1.exe","size":20000000,
+                    "browser_download_url":"https://github.com/yetone/cumora-releases/releases/download/v0.21.1/Cumora-Setup-0.21.1.exe"}]});
+                let reply = Reply::ok(payload.to_string()).header("etag","r1");
+                return if status=="partial" {reply.header("link",r#"<https://example.org>; rel="next""#)} else {reply};
+            }
+            if request.starts_with("GET /repos/yetone/cumora-releases/releases?") && status=="empty" {return Reply::ok("[]");}
+            if request.starts_with("GET /repos/yetone/cumora ") {return Reply::ok(r#"{"stargazers_count":99,"private":false,"license":{"spdx_id":"MIT"}}"#);}
+            if request.contains("/readme ") {return Reply::ok("# Source");}
+            Reply::status("404 Not Found")
+        }).await;
+        let got = resolve_app_detail(&state, github(&srv.base), id, true)
+            .await
+            .unwrap();
+        assert_eq!(got.core.id, id);
+        assert_eq!(got.core.stars, 99);
+        assert!(!srv.requests().join("").contains("/cumora/releases/"));
+        let record = got.release.as_ref().unwrap();
+        assert_eq!(record.repo, "yetone/cumora-releases");
+        if status == "ok" {
+            assert_eq!(record.id.as_deref(), Some("494102258"));
+            assert_eq!(got.core.latest_version, "v0.21.1");
+            assert_eq!(got.core.released_at.as_deref(), Some("2026-08-01"));
+            assert_eq!(got.changelog, "release notes");
+            assert_eq!(got.releases[0].name, "Cumora-Setup-0.21.1.exe");
+            assert!(record.page.as_ref().unwrap().ends_with("/tag/v0.21.1"));
+            let cached = resolve_app_detail(&state, github(&srv.base), id, false)
+                .await
+                .unwrap();
+            assert_eq!(cached.release.unwrap().id, record.id);
+        } else {
+            assert_eq!(
+                record.status,
+                if status == "empty" {
+                    ReleaseStatus::Empty
+                } else {
+                    ReleaseStatus::Unavailable
+                },
+                "{status}"
+            );
+            assert!(got.core.latest_version.is_empty() && got.releases.is_empty());
+        }
+    }
 }

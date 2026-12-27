@@ -5,6 +5,27 @@ use super::models::{GitHubAssetResponse, GitHubReleaseResponse};
 use crate::github::http::EtagGetOutcome;
 use crate::models::AppDetail;
 
+/// latest 404 也可能是不可见的仓库。只有完整的公开列表才能证明没有正式版。
+pub(crate) async fn confirmed_empty(
+    client: &reqwest::Client,
+    latest: &str,
+    base: Option<&str>,
+    headers: &reqwest::header::HeaderMap,
+) -> bool {
+    let url = format!("{}?per_page=100", latest.trim_end_matches("/latest"));
+    let (result, _, more) =
+        super::http::get_with_etag_diag_inner(client, &url, base, headers, None, None).await;
+    let EtagGetOutcome::Fresh { text, .. } = result else {
+        return false;
+    };
+    !more
+        && serde_json::from_str::<Vec<serde_json::Value>>(&text).is_ok_and(|releases| {
+            releases
+                .iter()
+                .all(|r| r["draft"] == true || r["prerelease"] == true)
+        })
+}
+
 fn parse_release_payload(text: &str) -> Result<GitHubReleaseResponse, serde_json::Error> {
     serde_json::from_str::<GitHubReleaseResponse>(text)
 }
@@ -255,6 +276,7 @@ pub(crate) fn decide_detail_release(
                         tag_name: fallback_ver,
                         body: Some(String::new()),
                         assets: Vec::new(),
+                        ..Default::default()
                     },
                     cache_to_save: None,
                     synthesized_empty_failure: false,
@@ -272,6 +294,7 @@ pub(crate) fn decide_detail_release(
                     tag_name: fallback_ver,
                     body: Some(fallback_body),
                     assets: Vec::new(),
+                    ..Default::default()
                 },
                 cache_to_save: None,
                 synthesized_empty_failure: true,
@@ -325,6 +348,8 @@ mod tests {
 
     fn sample_row() -> AppDetail {
         AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: "o/r".to_string(),
                 name: "r".to_string(),

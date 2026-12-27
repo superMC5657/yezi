@@ -394,6 +394,8 @@ mod backfill_tests {
         core.latest_version = "v5.0.0".to_string();
         core.platforms = vec!["macos".to_string()];
         let detail = crate::models::AppDetail {
+            release_target: None,
+            release: None,
             core,
             changelog: String::new(),
             readme_markdown: String::new(),
@@ -566,6 +568,8 @@ mod backfill_tests {
     fn backfill_uncataloged_card_hydrates_all_fields_from_details_cache_beyond_ttl() {
         let db = crate::db::Database::open_in_memory().unwrap();
         let detail = crate::models::AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: "acme/rich".to_string(),
                 name: "RichApp".to_string(),
@@ -634,6 +638,8 @@ mod backfill_tests {
 
         // 1. 命中 app_details（非占位描述）+ 预确认图标
         let detail = crate::models::AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: "acme/from-detail".to_string(),
                 name: "FromDetail".to_string(),
@@ -864,6 +870,8 @@ mod backfill_tests {
         d1.core.license = "MIT".to_string();
         d1.core.platforms = vec!["windows".to_string()];
         let detail1 = crate::models::AppDetail {
+            release_target: None,
+            release: None,
             core: d1.core,
             changelog: String::new(),
             readme_markdown: String::new(),
@@ -891,6 +899,8 @@ mod backfill_tests {
         d2.core.stars = 50;
         d2.core.latest_version = "v1.1.0".to_string();
         let detail2 = crate::models::AppDetail {
+            release_target: None,
+            release: None,
             core: d2.core,
             changelog: String::new(),
             readme_markdown: String::new(),
@@ -1141,6 +1151,8 @@ mod repo_card_pipeline_tests {
 mod cached_summary_tests {
     pub(super) fn batch_detail(id: &str, icon: &str) -> crate::models::AppDetail {
         crate::models::AppDetail {
+            release_target: None,
+            release: None,
             core: crate::models::AppCore {
                 id: id.to_string(),
                 name: "Demo App".to_string(),
@@ -1420,6 +1432,8 @@ mod repo_card_hydration_tests {
             .unwrap();
 
         let mut detail = crate::models::AppDetail {
+            release_target: None,
+            release: None,
             core: card("acme/cached-detail", &["macos"], false).summary.core,
             changelog: String::new(),
             readme_markdown: String::new(),
@@ -1474,6 +1488,8 @@ mod recent_uncataloged_tests {
 
     fn uncataloged_detail(id: &str, icon: &str) -> AppDetail {
         AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: id.to_string(),
                 name: "Oh My Pi".to_string(),

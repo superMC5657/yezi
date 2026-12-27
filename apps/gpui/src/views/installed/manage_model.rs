@@ -265,6 +265,7 @@ mod tests {
 
     fn sample_update(id: &str, cur: &str, latest: &str) -> UpdateItem {
         UpdateItem {
+            release_target: None,
             app_id: id.to_string(),
             app_name: id.to_string(),
             current_version: cur.to_string(),

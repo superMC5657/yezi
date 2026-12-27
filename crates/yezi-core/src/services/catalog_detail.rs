@@ -48,6 +48,43 @@ pub async fn get_app_details(
         host,
     );
     crate::release_assets::rank::project_default_asset(&mut detail.releases, host);
+    if let Some(record) = detail.release.as_mut() {
+        use crate::models::ReleaseStatus;
+        if detail.is_stale == Some(true) {
+            record.status = ReleaseStatus::Unavailable;
+        }
+        if record.status == ReleaseStatus::Available {
+            if !detail.releases.iter().any(|a| {
+                a.actions.is_some_and(|action| {
+                    action.install.can_attempt() || action.update.can_attempt()
+                })
+            }) {
+                record.status = ReleaseStatus::NoMatch;
+            }
+            detail.release_target = record.id.as_ref().map(|id| crate::models::ReleaseTarget {
+                repo: record.repo.to_ascii_lowercase(),
+                id: id.clone(),
+                tag: detail.core.latest_version.clone(),
+                assets: Some(
+                    detail
+                        .releases
+                        .iter()
+                        .filter_map(|a| {
+                            Some((
+                                a.name.clone(),
+                                crate::installer::download::source_token(
+                                    &detail.core.latest_version,
+                                    a,
+                                )?,
+                            ))
+                        })
+                        .collect(),
+                ),
+            });
+        } else {
+            detail.releases.clear();
+        }
+    }
     Ok(detail)
 }
 

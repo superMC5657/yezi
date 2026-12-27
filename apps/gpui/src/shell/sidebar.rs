@@ -836,6 +836,7 @@ mod tests {
                         icon_bg: None,
                     }]);
                     s.library.updates = vec![UpdateItem {
+                        release_target: None,
                         app_id: "acme/win".to_string(),
                         app_name: "Win".to_string(),
                         current_version: "1.0.0".to_string(),

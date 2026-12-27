@@ -271,6 +271,11 @@ fn reuse_304_cached(
     let payload: crate::github::models::GitHubReleaseResponse = serde_json::from_str(raw).ok()?;
     let tag = payload.tag_name.trim();
     if tag.is_empty()
+        || existing.release.as_ref().and_then(|r| r.id.as_ref())
+            != payload
+                .node_id
+                .as_ref()
+                .or(payload.id.map(|id| id.to_string()).as_ref())
         || existing.core.latest_version.trim() != tag
         || existing.releases.is_empty()
         || existing.readme_markdown.trim().is_empty()
@@ -619,16 +624,21 @@ impl CatalogService {
 
         let base_headers = crate::github::http::token_headers(token);
 
-        let release_url = crate::github::github_latest_release_endpoint(&owner, &repo);
+        let target = self.get_release_coordinates(id)?;
+        let release_repo = format!("{}/{}", target.owner, target.repo);
+        let split = !release_repo.eq_ignore_ascii_case(&format!("{owner}/{repo}"));
+        let release_url =
+            crate::github::github_latest_release_endpoint(&target.owner, &target.repo);
         let repo_url = crate::github::github_repo_endpoint(&owner, &repo);
         let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, &base_headers);
-        let ((release_outcome, rel_diag), (repo_info, repo_etag_write, repo_diag)) = tokio::join!(
-            crate::github::http::get_with_etag_diag(
+        let ((release_outcome, rel_diag, partial), (repo_info, repo_etag_write, repo_diag)) = tokio::join!(
+            crate::github::http::get_with_etag_diag_inner(
                 client,
                 &release_url,
                 api_base,
                 &base_headers,
                 prefetch.release_etag.as_deref(),
+                None,
             ),
             fetch_repo_info(
                 client,
@@ -654,7 +664,30 @@ impl CatalogService {
             auth_attempt.check_401(401, &format!("op=detail-release id={id}"));
         }
 
-        let confirmed_release = match &release_outcome {
+        use crate::models::{ReleaseRecord, ReleaseStatus};
+        let raw = match &release_outcome {
+            EtagGetOutcome::Fresh { text, .. } => Some(text.as_str()),
+            EtagGetOutcome::NotModified => prefetch.release_payload.as_deref(),
+            _ => None,
+        };
+        let valid = !partial
+            && raw.is_some_and(|raw| {
+                serde_json::from_str::<super::models::GitHubReleaseResponse>(raw)
+                    .is_ok_and(|r| !r.draft && !r.prerelease && !r.tag_name.trim().is_empty())
+            });
+        let empty = if split && rel_diag.status == Some(404) {
+            super::release_fetch::confirmed_empty(client, &release_url, api_base, &base_headers)
+                .await
+        } else {
+            false
+        };
+        let unavailable = split && !valid && !empty;
+        let release_outcome = if partial || (raw.is_some() && !valid) {
+            EtagGetOutcome::Failed
+        } else {
+            release_outcome
+        };
+        let mut confirmed_release = match &release_outcome {
             EtagGetOutcome::Fresh { text, .. } => Some(text.as_str()),
             EtagGetOutcome::NotModified => prefetch.release_payload.as_deref(),
             _ => None,
@@ -666,6 +699,9 @@ impl CatalogService {
             )
         });
         // 完整请求的 CAS 保护同一份缓存。304 续期及无验证器的 200 也参与本地库日期投影。
+        if empty {
+            confirmed_release = Some(Default::default());
+        }
         if self.is_local_only(id) {
             let confirmed = match &release_outcome {
                 EtagGetOutcome::NotModified => prefetch
@@ -708,40 +744,47 @@ impl CatalogService {
         }
 
         let synthesized_empty_failure: bool;
-        let (release_resp, new_cache) = match super::release_fetch::decide_detail_release(
-            super::release_fetch::DetailReleaseInput {
-                outcome: &release_outcome,
-                cached_payload: prefetch.release_payload.as_deref(),
-                cached_detail: cached_detail.as_ref(),
-                catalog_default_version: catalog_item.as_ref().map(|i| i.default_version.as_str()),
-                catalog_description_en: catalog_item
-                    .as_ref()
-                    .and_then(|i| i.description_en.as_deref()),
-                repo_ok: repo_info.is_some(),
-                is_auth_unauthorized,
-            },
-        )? {
-            super::release_fetch::DetailReleaseDecision::ReuseStale(mut existing) => {
-                // stale 兜底同样走统一自愈（不改 cached_at、保留 is_stale=true）
-                super::detail_assets::heal_cached_detail(&mut existing, catalog_item.as_ref());
-                diag.steps.push("reuse_stale".to_string());
-                return Ok(DetailFetchOutput {
-                    detail: *existing,
-                    etag_writes,
-                    release_cache_written: false,
-                    release_without_validator: false,
-                    confirmed_release,
-                    icon_resolution: None,
-                    diag,
-                });
-            }
-            super::release_fetch::DetailReleaseDecision::Proceed {
-                release,
-                cache_to_save,
-                synthesized_empty_failure: syn,
-            } => {
-                synthesized_empty_failure = syn;
-                (release, cache_to_save)
+        let (release_resp, new_cache) = if empty || unavailable {
+            synthesized_empty_failure = unavailable;
+            (super::models::GitHubReleaseResponse::default(), None)
+        } else {
+            match super::release_fetch::decide_detail_release(
+                super::release_fetch::DetailReleaseInput {
+                    outcome: &release_outcome,
+                    cached_payload: prefetch.release_payload.as_deref(),
+                    cached_detail: cached_detail.as_ref(),
+                    catalog_default_version: catalog_item
+                        .as_ref()
+                        .map(|i| i.default_version.as_str()),
+                    catalog_description_en: catalog_item
+                        .as_ref()
+                        .and_then(|i| i.description_en.as_deref()),
+                    repo_ok: repo_info.is_some(),
+                    is_auth_unauthorized,
+                },
+            )? {
+                super::release_fetch::DetailReleaseDecision::ReuseStale(mut existing) => {
+                    // stale 兜底同样走统一自愈（不改 cached_at、保留 is_stale=true）
+                    super::detail_assets::heal_cached_detail(&mut existing, catalog_item.as_ref());
+                    diag.steps.push("reuse_stale".to_string());
+                    return Ok(DetailFetchOutput {
+                        detail: *existing,
+                        etag_writes,
+                        release_cache_written: false,
+                        release_without_validator: false,
+                        confirmed_release,
+                        icon_resolution: None,
+                        diag,
+                    });
+                }
+                super::release_fetch::DetailReleaseDecision::Proceed {
+                    release,
+                    cache_to_save,
+                    synthesized_empty_failure: syn,
+                } => {
+                    synthesized_empty_failure = syn;
+                    (release, cache_to_save)
+                }
             }
         };
         let full_etag = match &release_outcome {
@@ -764,7 +807,7 @@ impl CatalogService {
         }
         let release_cache_written = new_cache.is_some();
         let release_without_validator =
-            matches!(&release_outcome, EtagGetOutcome::Fresh { etag: None, .. });
+            empty || matches!(&release_outcome, EtagGetOutcome::Fresh { etag: None, .. });
         if let Some((rel_etag, rel_payload)) = new_cache {
             etag_writes.push(EtagWrite {
                 url: release_url.clone(),
@@ -913,7 +956,28 @@ impl CatalogService {
         let (effective_desc, effective_description_en) =
             resolve_effective_descriptions(catalog_item.as_ref(), desc, repo_info.as_ref());
 
+        let release = ReleaseRecord {
+            repo: release_repo,
+            id: release_resp
+                .node_id
+                .or_else(|| release_resp.id.map(|id| id.to_string())),
+            page: release_resp
+                .html_url
+                .filter(|url| url.starts_with("https://github.com/")),
+            date: confirmed_release
+                .as_ref()
+                .and_then(crate::db::release_evidence::ReleaseEvidence::date),
+            status: if empty {
+                ReleaseStatus::Empty
+            } else if !valid {
+                ReleaseStatus::Unavailable
+            } else {
+                ReleaseStatus::Available
+            },
+        };
         let mut detail = AppDetail {
+            release_target: None,
+            release: Some(release),
             core: AppCore {
                 id: id.to_string(),
                 name,
@@ -979,6 +1043,12 @@ impl CatalogService {
             item.overlay_detail_core(&mut detail.core);
         }
 
+        if let Some(record) = &detail.release {
+            detail.core.released_at.clone_from(&record.date);
+        }
+        if unavailable || empty {
+            detail.core.latest_version.clear();
+        }
         Ok(DetailFetchOutput {
             detail,
             etag_writes,

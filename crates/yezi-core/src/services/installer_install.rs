@@ -309,6 +309,8 @@ mod unverified_gate_tests {
         let rt = crate::runtime::CoreRuntime::bootstrap(opts).unwrap();
 
         let mut detail = crate::models::AppDetail {
+            release_target: None,
+            release: None,
             core: crate::models::AppCore {
                 id: "acme/unverified".to_string(),
                 name: "Unverified".to_string(),

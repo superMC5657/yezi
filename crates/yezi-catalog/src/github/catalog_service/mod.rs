@@ -426,6 +426,9 @@ impl CatalogService {
             let Some(item) = store.collected.get_mut(&new.id) else {
                 continue;
             };
+            if item.release_repo != new.release_repo {
+                continue;
+            }
             changed |= item.stars != new.stars
                 || item.forks != new.forks
                 || item.default_version != new.default_version

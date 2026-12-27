@@ -5437,6 +5437,8 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
 
     fn cached_v021_detail() -> AppDetail {
         AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: "acme/tool".to_string(),
                 name: "Tool".to_string(),

@@ -1285,6 +1285,7 @@ mod tests {
         ))
         .unwrap();
         let item = UpdateItem {
+            release_target: None,
             app_id: wire["app_id"].as_str().unwrap().into(),
             app_name: app.app_name,
             current_version: wire["current_version"].as_str().unwrap().into(),
@@ -1466,6 +1467,7 @@ mod tests {
                         .set_installed_apps(ids.map(|id| sample_installed(id, id)).to_vec());
                     s.library.replace_updates(
                         ids.map(|id| UpdateItem {
+                            release_target: None,
                             app_id: id.into(),
                             app_name: id.into(),
                             current_version: "1.0.0".into(),
@@ -1513,6 +1515,7 @@ mod tests {
         let updates = store.update(&mut vcx, |s, cx| {
             let updates = s.library.updates.clone();
             let many = (0..20).map(|ix| UpdateItem {
+                release_target: None,
                 app_id: format!("acme/{ix}"),
                 ..updates[0].clone()
             });

@@ -301,6 +301,8 @@ fn s3_toasts_and_modals(cx: &mut TestAppContext) {
     const IMAGE: &str = "https://example.invalid/fixture.png";
     detail.update(&mut window, |modal, cx| {
         let detail = AppDetail {
+            release_target: None,
+            release: None,
             core: make_summary(&app_id, &["windows"]).core,
             readme_markdown: format!(
                 "![Image]({IMAGE})\n\n![badge]({BADGE})\n\n<p align=\"center\"><img src=\"{CENTER}\" /></p>\n\n{}",

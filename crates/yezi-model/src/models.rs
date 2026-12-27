@@ -123,7 +123,29 @@ pub struct ReleaseAsset {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseRecord {
+    pub repo: String,
+    pub id: Option<String>,
+    pub page: Option<String>,
+    pub date: Option<String>,
+    pub status: ReleaseStatus,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseStatus {
+    Available,
+    Unavailable,
+    Empty,
+    NoMatch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_target: Option<ReleaseTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<ReleaseRecord>,
     #[serde(flatten)]
     pub core: AppCore,
     pub changelog: String,
@@ -156,6 +178,8 @@ mod app_core_tests {
     #[test]
     fn app_summary_detail_serialize_flat_and_deserialize_legacy_payload() {
         let detail = AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: "o/r".to_string(),
                 name: "n".to_string(),
@@ -506,7 +530,19 @@ pub struct InstalledApp {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseTarget {
+    pub repo: String,
+    pub id: String,
+    pub tag: String,
+    /// 来源为详情时逐文件绑定上游 ID、大小、地址及校验证据。轻量检查仅绑定发布记录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_target: Option<ReleaseTarget>,
     pub app_id: String,
     pub app_name: String,
     pub current_version: String,

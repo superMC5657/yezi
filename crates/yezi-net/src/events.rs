@@ -342,6 +342,7 @@ mod tests {
                 app_name: "Tool".to_string(),
             }),
             CoreEvent::UpdateItemFound(UpdateItem {
+                release_target: None,
                 app_id: "acme/tool".to_string(),
                 app_name: "Tool".to_string(),
                 current_version: "v1.0.0".to_string(),

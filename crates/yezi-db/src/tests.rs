@@ -328,6 +328,8 @@ fn test_app_details_cache_crud() {
         .is_none());
 
     let detail = AppDetail {
+        release_target: None,
+        release: None,
         core: AppCore {
             id: "rustdesk".to_string(),
             name: "RustDesk".to_string(),

@@ -77,6 +77,7 @@ pub(super) fn make_installed(id: &str, method: &str) -> InstalledApp {
 
 pub(super) fn make_update(id: &str) -> UpdateItem {
     UpdateItem {
+        release_target: None,
         app_id: id.to_string(),
         app_name: id.to_string(),
         current_version: "v1.0.0".to_string(),
@@ -1749,6 +1750,8 @@ fn download_and_install_commands_keep_cancellation_and_tamper_separate(cx: &mut 
             db.save_app_detail(
                 id,
                 &yezi_core::models::AppDetail {
+                    release_target: None,
+                    release: None,
                     core: make_summary(id, &["linux"]).core,
                     changelog: String::new(),
                     readme_markdown: String::new(),
@@ -1883,6 +1886,8 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
         db.save_app_detail(
             "acme/unverified",
             &yezi_core::models::AppDetail {
+                release_target: None,
+                release: None,
                 core: make_summary("acme/unverified", &["windows", "macos", "linux"]).core,
                 changelog: String::new(),
                 readme_markdown: String::new(),
@@ -1908,6 +1913,8 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
         db.save_app_detail(
             "acme/retry-inst",
             &yezi_core::models::AppDetail {
+                release_target: None,
+                release: None,
                 core: make_summary("acme/retry-inst", &["windows", "macos", "linux"]).core,
                 changelog: String::new(),
                 readme_markdown: String::new(),
@@ -2219,6 +2226,8 @@ fn installed_projection_tracks_details_and_matches_reference_selectors(cx: &mut 
             assert_eq!(s.installed_platform_counts(false).windows, 2);
             for id in ["acme/a", "acme/hydrated"] {
                 let detail = yezi_core::models::AppDetail {
+                    release_target: None,
+                    release: None,
                     core: make_summary(id, &["ios"]).core,
                     readme_markdown: String::new(),
                     readme_variants: None,
@@ -2528,6 +2537,8 @@ fn catalog19_index_rebuilds_only_the_changed_projection(cx: &mut TestAppContext)
             assert_eq!(frame_trace::value("19.catalog_alias_builds"), 1);
 
             let detail = yezi_core::models::AppDetail {
+                release_target: None,
+                release: None,
                 core: make_summary("acme/b", &["windows"]).core,
                 readme_markdown: String::new(),
                 readme_variants: None,
@@ -2857,6 +2868,8 @@ fn stale_detail_preserves_confirmed_local_release(cx: &mut TestAppContext) {
             current.core.source = Some("local".into());
             s.catalog.set_full_catalog_apps(vec![current]);
             let stale = yezi_core::models::AppDetail {
+                release_target: None,
+                release: None,
                 core: make_summary(id, &["linux"]).core,
                 readme_markdown: String::new(),
                 readme_variants: None,

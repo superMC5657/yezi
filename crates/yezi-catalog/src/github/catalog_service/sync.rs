@@ -291,6 +291,9 @@ impl CatalogService {
             let graduated = db.retire_custom_apps_in_tx(&ids)?;
             backfill_cataloged_flags(db)?;
             db.purge_cataloged_repo_cards()?;
+            if db.reconcile_release_sources_in_tx()? {
+                db.bump_catalog_projection_revision_in_tx()?;
+            }
             if let Some((url, etag, now)) = etag_entry {
                 db.save_etag(url, etag, "[]", now)?;
             }

@@ -1104,6 +1104,8 @@ fn update_custom_app_from_detail_and_platforms_mirror_catalog_apps_rules() {
     let before_updated_at = db.get_custom_app("o/col").unwrap().unwrap().updated_at;
 
     let make_detail = |id: &str| yezi_model::models::AppDetail {
+        release_target: None,
+        release: None,
         core: yezi_model::models::AppCore {
             id: id.to_string(),
             name: "Detail Name".to_string(),

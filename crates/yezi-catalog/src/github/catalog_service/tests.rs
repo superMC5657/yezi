@@ -36,6 +36,8 @@ fn detail_for(id: &str, stars: u64) -> crate::models::AppDetail {
     let mut core = item(id, "o", "r").to_summary().core;
     core.stars = stars;
     crate::models::AppDetail {
+        release_target: None,
+        release: None,
         core,
         changelog: String::new(),
         readme_markdown: String::new(),

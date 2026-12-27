@@ -84,6 +84,10 @@ fn row_to_app_detail(row: &rusqlite::Row<'_>) -> Result<AppDetail> {
     let is_private: i64 = row.get(23)?;
 
     Ok(AppDetail {
+        release_target: None,
+        release: row
+            .get::<_, Option<String>>(24)?
+            .and_then(|json| serde_json::from_str(&json).ok()),
         core: AppCore {
             id: app_id,
             name,
@@ -124,7 +128,7 @@ fn row_to_app_detail(row: &rusqlite::Row<'_>) -> Result<AppDetail> {
 const SELECT_DETAIL_COLS: &str = "app_id, name, owner, repo, description, description_en, \
     icon, icon_bg, stars, forks, license, latest_version, category, category_name, \
     forge, forge_host, homepage, platforms_json, changelog, readme_markdown, \
-    readme_variants_json, releases_json, cached_at, is_private";
+    readme_variants_json, releases_json, cached_at, is_private, release_json";
 
 #[derive(PartialEq, Eq)]
 pub struct DetailPlatformInputs {
@@ -215,7 +219,7 @@ impl Database {
                 format!(
                     "SELECT app_id, name, owner, repo, description, description_en, \
                      icon, icon_bg, stars, forks, license, latest_version, category, category_name, \
-                     forge, forge_host, homepage, {platforms_col}, '', '', NULL, {releases_col}, cached_at, is_private \
+                     forge, forge_host, homepage, {platforms_col}, '', '', NULL, {releases_col}, cached_at, is_private, release_json \
                      FROM app_details WHERE app_id IN ({ph})"
                 )
             },
@@ -330,13 +334,13 @@ impl Database {
                 icon, icon_bg, stars, forks, license, latest_version,
                 category, category_name, forge, forge_host, homepage,
                 platforms_json, changelog, readme_markdown,
-                readme_variants_json, releases_json, cached_at, is_private, summary_platforms_json
+                readme_variants_json, releases_json, cached_at, is_private, summary_platforms_json, release_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
                 ?7, ?8, ?9, ?10, ?11, ?12,
                 ?13, ?14, ?15, ?16, ?17,
                 ?18, ?19, ?20,
-                ?21, ?22, ?23, ?24, ?25
+                ?21, ?22, ?23, ?24, ?25, ?26
             )
             ON CONFLICT(app_id) DO UPDATE SET
                 name = excluded.name,
@@ -362,7 +366,7 @@ impl Database {
                 releases_json = excluded.releases_json,
                 cached_at = excluded.cached_at,
                 is_private = excluded.is_private,
-                summary_platforms_json = excluded.summary_platforms_json;
+                summary_platforms_json = excluded.summary_platforms_json, release_json=excluded.release_json;
             "#,
             params![
                 clean_id,
@@ -390,6 +394,7 @@ impl Database {
                 now,
                 detail.is_private as i64,
                 summary_platforms_json,
+                detail.release.as_ref().and_then(|release| serde_json::to_string(release).ok()),
             ],
         )?;
         Ok(())
@@ -519,6 +524,8 @@ mod tests {
     fn get_app_detail_summaries_batch_is_keyed_by_stored_id_and_skips_heavy_fields() {
         let db = Database::open_in_memory().unwrap();
         let detail = AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: "acme/tool".to_string(),
                 name: "Tool".to_string(),
@@ -578,6 +585,8 @@ mod tests {
     fn expire_and_touch_app_detail_respect_version_matching_and_trimming() {
         let db = Database::open_in_memory().unwrap();
         let detail = AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: "acme/tool".to_string(),
                 name: "Tool".to_string(),

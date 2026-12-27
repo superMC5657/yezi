@@ -220,6 +220,8 @@ mod tests {
 
     fn detail_payload(id: &str) -> AppDetail {
         AppDetail {
+            release_target: None,
+            release: None,
             core: AppCore {
                 id: id.to_string(),
                 name: "Repo Name".to_string(),

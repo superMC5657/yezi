@@ -786,6 +786,8 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
     );
 
     let mut detail = yezi_model::models::AppDetail {
+        release_target: None,
+        release: None,
         core: yezi_model::models::AppCore {
             id: "gitlab:inkscape/inkscape".to_string(),
             name: "Inkscape".to_string(),

@@ -427,6 +427,17 @@ impl Database {
             );
 
             -- 本地库的公开 GitHub 元数据独立于草稿与备份，仅在库内有效。
+            CREATE TABLE IF NOT EXISTS local_release_stats (
+                app_id TEXT PRIMARY KEY,
+                stars INTEGER NOT NULL,
+                forks INTEGER NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS drop_release_stats_on_delete
+            AFTER DELETE ON custom_apps BEGIN DELETE FROM local_release_stats WHERE app_id=OLD.id; END;
+            CREATE TRIGGER IF NOT EXISTS drop_release_stats_on_leave
+            AFTER UPDATE OF status, archived ON custom_apps
+            WHEN NEW.archived <> 0 OR NEW.status NOT IN ('collected','local_collected','submitted')
+            BEGIN DELETE FROM local_release_stats WHERE app_id=OLD.id; END;
             CREATE TABLE IF NOT EXISTS local_release_cache (
                 app_id TEXT PRIMARY KEY,
                 cycle_day TEXT NOT NULL,
@@ -985,6 +996,16 @@ impl Database {
             "catalog_apps",
             "release_repo",
             "ALTER TABLE catalog_apps ADD COLUMN release_repo TEXT",
+        )?;
+        self.ensure_column(
+            "app_details",
+            "release_json",
+            "ALTER TABLE app_details ADD COLUMN release_json TEXT",
+        )?;
+        self.ensure_column(
+            "release_evidence",
+            "release_id",
+            "ALTER TABLE release_evidence ADD COLUMN release_id TEXT",
         )?;
         // 旧客户端的快照可能已丢弃发布仓，首次同步必须获取完整清单。
         self.migrate_v14_to_v15()

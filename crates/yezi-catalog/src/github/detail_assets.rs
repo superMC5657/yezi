@@ -37,7 +37,15 @@ pub fn heal_cached_detail(
     }
     if let Some(item) = catalog_item {
         item.overlay_detail_core(&mut detail.core);
-        if detail.is_stale == Some(true)
+        if let Some(record) = &detail.release {
+            detail.core.released_at.clone_from(&record.date);
+            if matches!(
+                record.status,
+                crate::models::ReleaseStatus::Empty | crate::models::ReleaseStatus::Unavailable
+            ) {
+                detail.core.latest_version.clear();
+            }
+        } else if detail.is_stale == Some(true)
             && detail.core.latest_version.trim() != item.default_version.trim()
         {
             detail.core.released_at = None;

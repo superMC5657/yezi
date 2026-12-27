@@ -367,7 +367,11 @@ pub(crate) async fn check_inventory_with_evidence(
                                             == Some(&app)
                                 });
                                 if publish {
-                                    hub.emit(CoreEvent::UpdateItemFound(row.item()));
+                                    if let Ok(item) = state_ref.db().and_then(|db| {
+                                        db.bind_update_target(row.item()).map_err(|e| e.to_string())
+                                    }) {
+                                        hub.emit(CoreEvent::UpdateItemFound(item));
+                                    }
                                 }
                             }
                             result = Ok(Some(row));
@@ -420,6 +424,7 @@ pub(crate) async fn check_inventory_with_evidence(
         }
         batch.check(state, &db)?;
         let mut commit = || {
+            batch.check(state, &db)?;
             for row in &write_rows {
                 if !batch.still_current(&db, &row.app_id)? {
                     failed.insert(row.app_id.clone());
@@ -515,6 +520,9 @@ fn reconcile_update_results(
             *updates = filter_cached_updates(current, &rules, db.get_cached_updates()?);
         }
     }
+    for item in updates {
+        *item = db.bind_update_target(item.clone())?;
+    }
     Ok(())
 }
 
@@ -572,7 +580,11 @@ pub fn get_cached_updates(state: &AppState) -> crate::AppResult<Vec<UpdateItem>>
         let installed = db.get_installed_apps()?;
         // 规则读取 fail-closed（与 `check_for_updates` 同口径）。
         let rules = db.get_all_rules()?;
-        let rows = db.get_cached_updates()?;
+        let rows = db
+            .get_cached_updates()?
+            .into_iter()
+            .map(|item| db.bind_update_target(item))
+            .collect::<Result<Vec<_>, _>>()?;
         (installed, rules, rows)
     };
     Ok(filter_cached_updates(installed, &rules, rows))

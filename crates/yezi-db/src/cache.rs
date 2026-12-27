@@ -1117,6 +1117,8 @@ mod cache_quota_tests {
         assert!(db.get_etag("https://api.github.com/3").unwrap().is_some());
 
         let mk_detail = |id: &str| yezi_model::models::AppDetail {
+            release_target: None,
+            release: None,
             core: yezi_model::models::AppCore {
                 id: id.to_string(),
                 name: id.to_string(),

@@ -601,6 +601,8 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
     assert_eq!(summary_val["is_cataloged"], true);
 
     let detail_val = serde_json::to_value(AppDetail {
+        release_target: None,
+        release: None,
         core,
         changelog: String::new(),
         readme_markdown: "# Tool".to_string(),
@@ -660,6 +662,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
     assert_eq!(serde_json::to_value(&check_prog).unwrap()["total"], 5);
 
     let update_item = UpdateItem {
+        release_target: None,
         app_id: "acme/tool".to_string(),
         app_name: "Tool".to_string(),
         current_version: "v1.0.0".to_string(),

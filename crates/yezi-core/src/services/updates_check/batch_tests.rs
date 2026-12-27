@@ -743,3 +743,40 @@ async fn withdrawn_pending_item_stays_retired_during_daily_throttle() {
         "v3.0.0"
     );
 }
+
+#[tokio::test]
+async fn split_updates_keep_the_application_key_and_release_node_across_rest_graphql_and_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, app, _) = inventory_fixture(dir.path(), dir.path(), "portable_zip");
+    let state = &rt.state;
+    let mut item = crate::services::tests::sample_item(&app.app_id);
+    item.release_repo = Some("org/builds".into());
+    state
+        .catalog
+        .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+        .unwrap();
+    let srv=serve_concurrent(|raw|async move {
+        if raw.starts_with("POST /graphql") {
+            assert!(raw.contains("builds"));
+            let mut reply=releases(&raw);
+            reply["data"]["r0"]["latestRelease"]["id"]=json!("node");
+            Reply::ok(reply.to_string())
+        } else {
+            assert!(raw.starts_with("GET /repos/org/builds/releases/latest "));
+            Reply::ok(json!({"node_id":"node","tag_name":"v3.0.0","assets":[],"published_at":"2099-01-01T00:00:00Z"}).to_string())
+        }
+    }).await;
+    for (logged_in, force) in [(false, true), (true, true), (true, false)] {
+        *state.github_token.lock().unwrap() = logged_in.then(|| "fixture".into());
+        let result = check_for_updates_inner(state, force, sources(&srv.base))
+            .await
+            .unwrap();
+        let row = &result.items[0];
+        assert_eq!(row.app_id, app.app_id);
+        let target = row.release_target.as_ref().unwrap();
+        assert_eq!(target.repo, "org/builds");
+        assert_eq!(target.id, "node");
+        assert_eq!(target.tag, "v3.0.0");
+    }
+    assert_eq!(srv.hits(), 2);
+}

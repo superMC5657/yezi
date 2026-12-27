@@ -49,9 +49,9 @@ pub(crate) async fn fetch(
         token: auth.token().ok_or(GqlError::Unauthorized)?,
     };
     let fields = if kind.needs_changelog() {
-        "isPrivate latestRelease { tagName publishedAt description }"
+        "isPrivate latestRelease { id tagName publishedAt description }"
     } else {
-        "isPrivate latestRelease { tagName publishedAt }"
+        "isPrivate latestRelease { id tagName publishedAt }"
     };
     let (query, vars) = repository_query_with(
         group
@@ -151,6 +151,7 @@ fn parse_release(
         digests.retain(|key, _| key == name);
     }
     Some(LightweightRelease {
+        release_id: release["id"].as_str().map(str::to_owned),
         tag: tag.to_owned(),
         body,
         published_at,

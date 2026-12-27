@@ -727,6 +727,8 @@ mod tests {
             assert_eq!(s.allowed_catalog_ids().as_slice(), ["acme/a"]);
             s.apply_detail_write_through(
                 &yezi_core::models::AppDetail {
+                    release_target: None,
+                    release: None,
                     core: sample_summary("acme/a", vec!["linux"], None).core,
                     changelog: String::new(),
                     readme_markdown: String::new(),
