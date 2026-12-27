@@ -9,29 +9,37 @@ pub async fn download_asset(
     app_id: String,
     asset_name: Option<String>,
 ) -> AppResult<DownloadAssetResult> {
-    state
-        .scope(async move {
-            let app_id = super::require_app_id(&app_id)?;
-            // 堆上固定传输 Future，避免实例作用域、尝试编号和壳调度层反复搬移大状态。
-            Box::pin(crate::installer::download::download_only(
-                state.events.as_ref(),
-                state,
-                &app_id,
-                asset_name.as_deref(),
-            ))
-            .await
-        })
-        .await
+    download_bound(state, app_id, asset_name, None, None).await
 }
 
-/// 将进度、取消与本次调用绑定；旧入口仍可不携带任务编号。
 pub async fn download_asset_attempt(
     state: &AppState,
     app_id: String,
     asset_name: Option<String>,
     attempt_id: Option<u64>,
 ) -> AppResult<DownloadAssetResult> {
-    crate::installer::with_download_attempt(attempt_id, download_asset(state, app_id, asset_name))
+    download_bound(state, app_id, asset_name, attempt_id, None).await
+}
+
+pub(super) async fn download_bound(
+    state: &AppState,
+    app_id: String,
+    asset_name: Option<String>,
+    attempt_id: Option<u64>,
+    target: Option<crate::models::ReleaseTarget>,
+) -> AppResult<DownloadAssetResult> {
+    let id = super::require_app_id(&app_id)?;
+    state
+        .scope(crate::installer::with_download_attempt(
+            attempt_id,
+            Box::pin(crate::installer::download::download_bound(
+                state.events.as_ref(),
+                state,
+                &id,
+                asset_name.as_deref(),
+                target.as_ref(),
+            )),
+        ))
         .await
 }
 

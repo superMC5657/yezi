@@ -223,8 +223,9 @@ async fn resolve_app_detail_inner(
         )
         .await?);
     }
-    match resolve_github_detail(state, sources, clean_id, mode, start, auth).await {
-        Err(e) if e == RELEASE_CACHE_MOVED => Ok(resolve_github_detail(
+    let mut result = resolve_github_detail(state, sources, clean_id, mode, start, auth).await;
+    if matches!(&result, Err(e) if e == RELEASE_CACHE_MOVED) {
+        result = resolve_github_detail(
             state,
             sources,
             clean_id,
@@ -232,9 +233,14 @@ async fn resolve_app_detail_inner(
             start,
             auth,
         )
-        .await?),
-        result => Ok(result?),
+        .await;
     }
+    result.map_err(|error| match error.as_str() {
+        RELEASE_CACHE_MOVED | CATALOG_CHANGED | RELEASE_SUPERSEDED => {
+            crate::AppError::ReleaseChanged
+        }
+        _ => error.into(),
+    })
 }
 
 /// 若非 Node 包管理器应用在 `update_results` 已有严格高于 `current_version` 的新版本，返回该已知最新版本。
@@ -1060,6 +1066,7 @@ fn write_if_current<T>(
 }
 
 const NO_RELEASE: &str = "暂无可用发布版本";
+const RELEASE_SUPERSEDED: &str = "发布已变更，无法使用旧安装包，请重新检查更新";
 const RELEASE_CACHE_MOVED: &str = "发布缓存已并发更新，请刷新应用详情";
 
 #[derive(PartialEq, Eq)]
@@ -1265,9 +1272,7 @@ fn persist_github_detail(
             state.catalog().update_catalog_item_from_detail(detail);
             true
         }
-        PersistGithub::Superseded => {
-            return Err("发布已变更，无法使用旧安装包，请重新检查更新".into())
-        }
+        PersistGithub::Superseded => return Err(RELEASE_SUPERSEDED.into()),
         PersistGithub::Stale => false,
         PersistGithub::CatalogChanged => {
             let _ = state.catalog().sync_from_db(&db);

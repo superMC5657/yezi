@@ -11,6 +11,7 @@ pub enum AppErrorKind {
     InstallNeedsVerification,
     RestartRequired,
     AlreadyCurrent,
+    ReleaseChanged,
     DraftIdConflict,
     Cancelled,
     InvalidInput,
@@ -56,6 +57,9 @@ pub enum AppError {
 
     #[error("本机已达到或超过目标版本，已跳过本次更新")]
     AlreadyCurrent,
+
+    #[error("发布记录或安装包已变化，请刷新后重新确认")]
+    ReleaseChanged,
 
     #[error("{0}")]
     InvalidInput(String),
@@ -121,6 +125,7 @@ impl AppError {
             Self::InstallNeedsVerification => AppErrorKind::InstallNeedsVerification,
             Self::RestartRequired(_) => AppErrorKind::RestartRequired,
             Self::AlreadyCurrent => AppErrorKind::AlreadyCurrent,
+            Self::ReleaseChanged => AppErrorKind::ReleaseChanged,
             Self::InvalidInput(_) => AppErrorKind::InvalidInput,
             Self::PackageCommand { .. } | Self::DebRepairDetails { .. } => {
                 AppErrorKind::PackageCommand

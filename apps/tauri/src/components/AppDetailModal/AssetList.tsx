@@ -84,7 +84,7 @@ export const AssetList: React.FC<AssetListProps> = ({
                 >
                   {isSelected ? t('detail.asset_selected') : t('detail.asset_select')}
                 </button>
-                <a
+                {asset.download_url && <a
                   href={asset.download_url}
                   draggable={false}
                   onClick={(e) => onOpenExternal(e, asset.download_url)}
@@ -94,7 +94,7 @@ export const AssetList: React.FC<AssetListProps> = ({
                   title={t('detail.asset_download_title')}
                 >
                   {t('detail.asset_direct_link')}
-                </a>
+                </a>}
               </div>
             </div>
           );

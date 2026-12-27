@@ -417,7 +417,7 @@ mod unverified_gate_tests {
             .install_app_with_approval(request.clone(), Some(token))
             .await
             .unwrap_err();
-        assert!(matches!(stale.error, crate::AppError::InvalidInput(_)));
+        assert!(matches!(stale.error, crate::AppError::ReleaseChanged));
         assert!(stale.approval.is_none());
         assert!(matches!(
             rt.installer().install_app(request).await,

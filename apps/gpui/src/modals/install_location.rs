@@ -257,16 +257,17 @@ impl InstallLocationDialog {
             }
             store.close_top_modal(cx);
             if !store.library.is_installed(&self.app_id) {
-                store.install_with_destination(
-                    &self.app_id,
-                    asset,
-                    (
+                store.start_individual_install(
+                    yezi_core::installer::InstallRequest {
+                        app_id: self.app_id.clone(),
+                        asset_name: asset,
                         placement,
-                        Some(preview.path.clone()),
-                        self.release_target.clone(),
-                    ),
+                        expected_install_dir: Some(preview.path.clone()),
+                        release_target: self.release_target.clone(),
+                        mode: yezi_core::models::InstallMode::Install,
+                        ..Default::default()
+                    },
                     directory,
-                    false,
                     cx,
                 );
             }

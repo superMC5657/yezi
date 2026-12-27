@@ -1083,6 +1083,18 @@ impl CatalogService {
         if let Some(ref item) = catalog_item {
             item.overlay_detail(&mut detail);
         }
+        if unavailable {
+            if let Some(cached) = cached_detail.filter(|d| {
+                d.release.as_ref().is_some_and(|old| {
+                    detail
+                        .release
+                        .as_ref()
+                        .is_some_and(|current| old.repo.eq_ignore_ascii_case(&current.repo))
+                })
+            }) {
+                detail.releases = cached.releases;
+            }
+        }
         Ok(DetailFetchOutput {
             detail,
             etag_writes,

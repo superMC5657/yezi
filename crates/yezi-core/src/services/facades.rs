@@ -359,6 +359,33 @@ impl CustomAppsFacade {
         super::catalog_custom::save_custom_app(&self.state, item)
     }
 
+    /// 只在隔离测试中提供回环 Release 服务，不读取进程环境或真实 GitHub。
+    #[cfg(feature = "test-isolated-config")]
+    pub async fn serve_draft_releases(
+        &self,
+        source: &str,
+        target: &str,
+        tag: &str,
+    ) -> yezi_net::test_support::TestServer {
+        use yezi_net::test_support::{serve, Reply};
+        let source = format!("GET /repos/{source}/releases/latest ");
+        let target = format!("GET /repos/{target}/releases/latest ");
+        let tag = tag.to_string();
+        let server = serve(move |request| {
+            let version = if request.starts_with(&target) {
+                tag.as_str()
+            } else if request.starts_with(&source) {
+                "v1-source"
+            } else {
+                return Reply::status("404 Not Found");
+            };
+            Reply::ok(serde_json::json!({"id":22, "tag_name":version, "assets":[]}).to_string())
+        })
+        .await;
+        self.state.draft_api.set(server.base.clone()).unwrap();
+        server
+    }
+
     pub async fn save_editor_draft(
         &self,
         item: CatalogItem,
@@ -369,6 +396,9 @@ impl CustomAppsFacade {
                 &self.state,
                 item,
                 intent,
+                #[cfg(feature = "test-isolated-config")]
+                self.state.draft_api.get().map(String::as_str),
+                #[cfg(not(feature = "test-isolated-config"))]
                 None,
             )))
             .await
@@ -476,13 +506,7 @@ impl InstallerFacade {
         app_id: &str,
         asset_name: Option<&str>,
     ) -> AppResult<DownloadAssetResult> {
-        let worker = self.state.clone();
-        let (id, asset) = (app_id.to_owned(), asset_name.map(str::to_owned));
-        self.state
-            .durable(
-                async move { super::installer_download::download_asset(&worker, id, asset).await },
-            )
-            .await
+        self.download_bound(app_id, asset_name, None, None).await
     }
 
     pub async fn install_app_attempt(
@@ -506,13 +530,7 @@ impl InstallerFacade {
         asset_name: Option<&str>,
         attempt_id: Option<u64>,
     ) -> AppResult<DownloadAssetResult> {
-        let worker = self.state.clone();
-        let (id, asset) = (app_id.to_owned(), asset_name.map(str::to_owned));
-        self.state
-            .durable(async move {
-                super::installer_download::download_asset_attempt(&worker, id, asset, attempt_id)
-                    .await
-            })
+        self.download_bound(app_id, asset_name, attempt_id, None)
             .await
     }
 
@@ -523,27 +541,11 @@ impl InstallerFacade {
         attempt_id: Option<u64>,
         target: Option<crate::models::ReleaseTarget>,
     ) -> AppResult<DownloadAssetResult> {
-        let Some(target) = target else {
-            return self
-                .download_asset_attempt(app_id, asset_name, attempt_id)
-                .await;
-        };
         let worker = self.state.clone();
-        let id = super::require_app_id(app_id)?;
-        let asset = asset_name.map(str::to_owned);
+        let (id, asset) = (app_id.to_owned(), asset_name.map(str::to_owned));
         self.state
             .durable(async move {
-                worker
-                    .scope(crate::installer::with_download_attempt(
-                        attempt_id,
-                        Box::pin(crate::installer::download::download_bound(
-                            worker.events.as_ref(),
-                            worker.as_ref(),
-                            &id,
-                            asset.as_deref(),
-                            Some(&target),
-                        )),
-                    ))
+                super::installer_download::download_bound(&worker, id, asset, attempt_id, target)
                     .await
             })
             .await

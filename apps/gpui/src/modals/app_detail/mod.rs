@@ -188,14 +188,16 @@ impl AppDetailModal {
             {
                 this.readme_variants.clear();
                 this.variants_loading = false;
+                if this.detail.as_ref().is_some_and(|d| d.release.is_some()) {
+                    this.clear_release_selection(cx);
+                }
                 this.begin_load_for_current(false, cx);
             }
             AppEvent::CatalogSynced
-                if this.detail.as_ref().is_some_and(|d| d.release.is_some()) =>
+                if this.detail.is_none()
+                    || this.detail.as_ref().is_some_and(|d| d.release.is_some()) =>
             {
-                this.detail = None;
-                this.invalidate_detail_projection();
-                this.dismiss_stale_install_location(cx);
+                this.clear_release_selection(cx);
                 this.begin_load_for_current(false, cx);
             }
             AppEvent::OAuthChanged => {
@@ -255,6 +257,7 @@ impl AppDetailModal {
             asset_cache,
             _subscriptions: subs,
         };
+        modal.record_visit(cx);
         modal.begin_load_for_current(force_refresh, cx);
         modal
     }
@@ -374,6 +377,7 @@ impl AppDetailModal {
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.asset_scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.dismiss_stale_install_location(cx);
+        self.record_visit(cx);
         self.begin_load_for_current(force_refresh, cx);
         cx.notify();
     }
@@ -511,7 +515,18 @@ impl AppDetailModal {
         self.readme_lang = desired;
     }
 
+    fn clear_release_selection(&mut self, cx: &mut Context<Self>) {
+        self.detail = None;
+        self.selected_asset_name = None;
+        self.selected_package_choice = None;
+        self.invalidate_detail_projection();
+        self.dismiss_stale_install_location(cx);
+    }
+
     pub fn select_asset(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.read_only_release() {
+            return;
+        }
         self.selected_package_choice = self
             .detail
             .as_ref()
@@ -730,6 +745,14 @@ impl AppDetailModal {
         self.cancel_reads();
     }
 
+    fn record_visit(&self, cx: &mut Context<Self>) {
+        let id_for_unmask = self.app_id.clone();
+        self.app_store.update(cx, |s, cx| {
+            s.unmask_recent_view(&id_for_unmask, cx);
+            s.record_app_view(&id_for_unmask, cx);
+        });
+    }
+
     fn begin_load_for_current(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
         if self.reads_closed {
             return;
@@ -746,12 +769,6 @@ impl AppDetailModal {
         }
 
         self.sync_readme();
-        let id_for_unmask = self.app_id.clone();
-        self.app_store.update(cx, |s, cx| {
-            s.unmask_recent_view(&id_for_unmask, cx);
-            s.record_app_view(&id_for_unmask, cx);
-        });
-
         self.load_detail(force_refresh, cx);
         self.load_similar_apps(cx);
         if !force_refresh {
@@ -946,6 +963,14 @@ impl AppDetailModal {
             .clone()
     }
 
+    fn read_only_release(&self) -> bool {
+        use yezi_core::models::ReleaseStatus;
+        self.detail
+            .as_ref()
+            .and_then(|d| d.release.as_ref())
+            .is_some_and(|r| matches!(r.status, ReleaseStatus::Unavailable | ReleaseStatus::Empty))
+    }
+
     fn sorted_assets(&mut self, repo: &str) -> Rc<SortedAssetsResult> {
         if let Some((_, result)) = self
             .asset_projection
@@ -956,11 +981,15 @@ impl AppDetailModal {
         }
         let releases = self.detail.as_ref().map_or(&[][..], |d| &d.releases);
         crate::frame_trace::count("28.detail.assets");
-        let result = Rc::new(prepare_sorted_assets(
+        let mut result = prepare_sorted_assets(
             releases,
             (!repo.is_empty()).then_some(repo),
             self.selected_asset_name.as_deref(),
-        ));
+        );
+        if self.read_only_release() {
+            result.primary = None;
+        }
+        let result = Rc::new(result);
         self.asset_projection = Some((self.selected_asset_name.clone(), result.clone()));
         result
     }
@@ -1028,7 +1057,7 @@ impl Render for AppDetailModal {
         let asset_section = render_asset_list(
             &sorted_assets,
             self.show_all_assets,
-            is_busy_for_assets,
+            is_busy_for_assets || self.read_only_release() || self.is_refreshing,
             self.selected_observed_package().map(|(name, _)| name),
             &self.asset_scroll_handle,
             cx,
@@ -1410,11 +1439,17 @@ mod tests {
             AppStore::init(cx)
         });
         let id = "yetone/cumora";
-        let modal = cx.update(|cx| cx.new(|cx| AppDetailModal::new(store, id.into(), false, cx)));
+        let modal =
+            cx.update(|cx| cx.new(|cx| AppDetailModal::new(store.clone(), id.into(), false, cx)));
+        let initial = modal.read_with(cx, |m, _| m.req_seq());
+        store.update(cx, |s, cx| s.trigger_app_event(AppEvent::CatalogSynced, cx));
         modal.update(cx, |m, cx| {
+            assert!(m.req_seq() > initial);
+            assert!(!m.apply_loaded_detail(initial, make_detail(id, false, None), cx));
             let make = |repo: &str| {
                 let mut detail = make_detail(id, false, None);
                 detail.release_target = Some(yezi_core::models::ReleaseTarget {
+                    digests: Default::default(),
                     app_id: id.into(),
                     repo: repo.into(),
                     id: "494102258".into(),
@@ -1449,6 +1484,28 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .contains("org/second"));
+            let mut stale = make("org/second");
+            stale.release.as_mut().unwrap().status = yezi_core::models::ReleaseStatus::Unavailable;
+            stale.release_target = None;
+            stale.is_stale = Some(true);
+            stale.releases.push(yezi_core::models::ReleaseAsset {
+                upstream_id: None,
+                name: "cumora.zip".into(),
+                download_url: String::new(),
+                size_bytes: 123,
+                sha256: None,
+                os: "windows".into(),
+                arch: "x86_64".into(),
+                kind: "portable_zip".into(),
+                recommended: false,
+                actions: None,
+            });
+            assert!(m.apply_loaded_detail(next, stale, cx));
+            m.select_asset("cumora.zip".into(), cx);
+            assert!(m.selected_asset_name().is_none());
+            let assets = m.sorted_assets("cumora");
+            assert_eq!(assets.all_sorted.len(), 1);
+            assert!(assets.primary.is_none());
         });
     }
 

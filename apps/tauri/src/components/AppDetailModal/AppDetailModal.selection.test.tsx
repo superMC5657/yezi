@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppDetailViewModel } from '../../types';
 import { AppDetailModal } from './index';
 import { initBrowserLockdown } from '../../utils/browserLockdown';
@@ -298,4 +298,36 @@ describe('AppDetailModal text selection', () => {
       outside.remove();
     }
   });
+});
+
+it('discards the explicit selection and refreshes on a changed release', async () => {
+  const host = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+  onTestFinished(() => host.mockRestore());
+  const onRefresh = vi.fn(async () => {});
+  const onUpdateAsset = vi.fn().mockRejectedValue({ kind: 'release_changed' });
+  const { container } = render(<AppDetailModal app={FIXTURE_APP} isInstalled isManaged
+    platformLoading={false} onClose={() => {}} onInstall={async () => {}}
+    onUpdateAsset={onUpdateAsset} onRefresh={onRefresh} onLaunch={() => {}} />);
+  fireEvent.click(container.querySelector('.install-action-buttons button')!);
+  fireEvent.click(container.querySelector('.asset-list-scroll .settings-row button')!);
+  fireEvent.click(screen.getByRole('button', { name: '更新所选包' }));
+  await waitFor(() => expect(onRefresh).toHaveBeenCalledWith(FIXTURE_APP.id));
+  expect(screen.queryByRole('button', { name: '更新所选包' })).toBeNull();
+});
+
+it('keeps stale asset names visible without selection or direct download', () => {
+  const app = {
+    ...FIXTURE_APP,
+    is_stale: true,
+    release: { repo: 'acme/builds', status: 'unavailable' as const },
+    releases: FIXTURE_APP.releases.map(asset => ({ ...asset, download_url: '' })),
+  };
+  const { container } = render(<AppDetailModal app={app} isInstalled={false} isManaged={false}
+    platformLoading={false} onClose={() => {}} onInstall={async () => {}} onLaunch={() => {}} />);
+  fireEvent.click(container.querySelector('.install-action-buttons button')!);
+  expect(screen.getByText(app.releases[0].name)).toBeTruthy();
+  const buttons = container.querySelectorAll<HTMLButtonElement>('.asset-list-scroll button');
+  expect(buttons).toHaveLength(app.releases.length);
+  for (const button of buttons) expect(button.disabled).toBe(true);
+  expect(container.querySelector('.asset-list-scroll a')).toBeNull();
 });

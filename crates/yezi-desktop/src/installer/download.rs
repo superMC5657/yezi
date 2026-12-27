@@ -213,15 +213,8 @@ pub(crate) struct PreparedDownload {
     pub source_token: Option<String>,
 }
 
-/// 拉取应用详情（自动择包时绕过 TTL 做条件请求重验，防止回退到已知过期旧版）。
-const RELEASE_CHANGED: &str = "发布记录或安装包已变化，请刷新后重新确认";
-
 pub fn release_changed(error: &AppError) -> bool {
-    let message = error.to_string();
-    message.contains(RELEASE_CHANGED)
-        || message.contains("发布已变更")
-        || message.contains("发布缓存已并发更新")
-        || message.contains("收录清单已更改")
+    matches!(error, AppError::ReleaseChanged)
 }
 
 fn matches_target(detail: &AppDetail, expected: &ReleaseTarget) -> bool {
@@ -245,22 +238,31 @@ pub(super) fn verify_release_target(
         return if expected.is_none() {
             Ok(())
         } else {
-            Err(RELEASE_CHANGED.into())
+            Err(AppError::ReleaseChanged)
         };
     };
     let id = &detail.core.id;
     let current = state.db()?.release_source(id)?;
     if !current.eq_ignore_ascii_case(&record.repo) {
-        return Err(RELEASE_CHANGED.into());
+        return Err(AppError::ReleaseChanged);
     }
     if let Some(expected) = expected {
         if !matches_target(detail, expected) {
-            return Err(RELEASE_CHANGED.into());
+            return Err(AppError::ReleaseChanged);
+        }
+        if !expected.digests.is_empty()
+            && !expected
+                .digests
+                .get(&asset.name)
+                .zip(asset.sha256.as_ref())
+                .is_some_and(|(known, actual)| known.eq_ignore_ascii_case(actual))
+        {
+            return Err(AppError::ReleaseChanged);
         }
         if let Some(tokens) = &expected.assets {
-            let token = source_token(&expected.tag, asset).ok_or(RELEASE_CHANGED)?;
+            let token = source_token(&expected.tag, asset).ok_or(AppError::ReleaseChanged)?;
             if tokens.get(&asset.name) != Some(&token) {
-                return Err(RELEASE_CHANGED.into());
+                return Err(AppError::ReleaseChanged);
             }
         }
     }
@@ -272,7 +274,9 @@ pub async fn fetch_detail_for_install(
     clean_id: &str,
     explicit_asset_name: Option<&str>,
 ) -> Result<AppDetail, String> {
-    fetch_bound_detail(state, clean_id, explicit_asset_name, None, false).await
+    fetch_bound_detail(state, clean_id, explicit_asset_name, None, false)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 async fn fetch_bound_detail(
@@ -281,7 +285,7 @@ async fn fetch_bound_detail(
     explicit_asset_name: Option<&str>,
     expected: Option<&ReleaseTarget>,
     initial_install: bool,
-) -> Result<AppDetail, String> {
+) -> AppResult<AppDetail> {
     // Quick install has no prior detail selection. Pin the source before resolving latest.
     let quick_source = if initial_install && expected.is_none() && explicit_asset_name.is_none() {
         Some(
@@ -304,25 +308,35 @@ async fn fetch_bound_detail(
             return Err("暂时无法获取发布信息，请重试".into());
         }
         if record.status == ReleaseStatus::Empty {
+            if expected.is_some() {
+                return Err(AppError::ReleaseChanged);
+            }
             return Err("暂无可用发布版本".into());
         }
         if let Some(source) = quick_source {
             if !record.repo.eq_ignore_ascii_case(&source) {
-                return Err(RELEASE_CHANGED.into());
+                return Err(AppError::ReleaseChanged);
             }
-        } else if expected.is_none()
-            && (explicit_asset_name.is_some() || !record.repo.eq_ignore_ascii_case(clean_id))
-            && record.id.is_some()
-        {
-            return Err(RELEASE_CHANGED.into());
+        } else if expected.is_none() && record.id.is_some() {
+            return Err(AppError::ReleaseChanged);
         }
     }
     if let Some(target) = expected {
         if !matches_target(&detail, target)
+            || (explicit_asset_name.is_some() && target.assets.is_none())
+            || !target.digests.iter().all(|(name, digest)| {
+                detail.releases.iter().any(|asset| {
+                    asset.name == *name
+                        && asset
+                            .sha256
+                            .as_ref()
+                            .is_some_and(|sha| sha.eq_ignore_ascii_case(digest))
+                })
+            })
             || explicit_asset_name
                 .is_some_and(|name| !detail.releases.iter().any(|asset| asset.name == name))
         {
-            return Err(RELEASE_CHANGED.into());
+            return Err(AppError::ReleaseChanged);
         }
     }
     Ok(detail)
@@ -350,6 +364,7 @@ pub async fn select_download_asset_with_plan(
         None,
     )
     .await
+    .map_err(|e| e.to_string())
 }
 
 pub(super) async fn select_bound_asset_with_plan(
@@ -360,7 +375,7 @@ pub(super) async fn select_bound_asset_with_plan(
     explicit_asset_name: Option<&str>,
     host: TargetHost,
     expected: Option<&ReleaseTarget>,
-) -> Result<(AppDetail, ReleaseAsset), String> {
+) -> AppResult<(AppDetail, ReleaseAsset)> {
     if matches!(
         layout,
         InstalledLayout::SystemInstaller {
@@ -405,7 +420,8 @@ pub(super) async fn select_bound_asset_with_plan(
                 return Err(format!(
                     "此构建无法在当前设备安装（{}）；仍可仅下载",
                     availability.code()
-                ));
+                )
+                .into());
             }
         }
     }
@@ -539,7 +555,8 @@ pub(super) async fn select_bound_asset_with_plan(
             current_family: current_family.into(),
             available_kinds: windows_family_filtered_kinds,
         }
-        .to_user_message());
+        .to_user_message()
+        .into());
     }
     #[cfg(target_os = "linux")]
     let preferred = if let Some(app) = previous.as_ref().filter(|_| {
@@ -887,7 +904,7 @@ mod tests {
             app_id: &'a str,
             revalidate: bool,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<super::AppDetail, String>> + Send + 'a>,
+            Box<dyn std::future::Future<Output = crate::AppResult<super::AppDetail>> + Send + 'a>,
         > {
             self.revalidations.lock().unwrap().push(revalidate);
             Box::pin(async move {
@@ -936,7 +953,7 @@ mod tests {
         let valid = b"opaque manual release";
         let sha = hex::encode(Sha256::digest(valid));
         let mut asset = mk_asset(
-            &format!("https://github.com/fixture/tool/releases/download/v2/{name}"),
+            &format!("https://github.com/fixture/builds/releases/download/v2/{name}"),
             None,
         );
         asset.name = name.into();
@@ -1254,7 +1271,11 @@ mod tests {
                 app_id: &'a str,
                 _revalidate: bool,
             ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = Result<super::AppDetail, String>> + Send + 'a>,
+                Box<
+                    dyn std::future::Future<Output = crate::AppResult<super::AppDetail>>
+                        + Send
+                        + 'a,
+                >,
             > {
                 Box::pin(async move {
                     Ok(serde_json::from_value(serde_json::json!({

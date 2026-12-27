@@ -738,11 +738,13 @@ impl InstallEngine {
         }
         let custom_download_dir = download::resolve_download_dir_async(state).await?;
         let shared_dir_text = shared_dir.as_ref().map(|dir| dir.to_string_lossy());
+        download::verify_release_target(state, &detail, &asset, req.release_target.as_ref())?;
         attempt.check(
             &state.install_locks().approvals,
             req,
             Selection {
                 detail_id: &detail.core.id,
+                release: detail.release.as_ref(),
                 version: &detail.core.latest_version,
                 asset: &asset,
                 mode: effective_mode,

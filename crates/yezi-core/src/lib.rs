@@ -33,6 +33,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub struct AppState {
+    #[cfg(feature = "test-isolated-config")]
+    draft_api: std::sync::OnceLock<String>,
     #[cfg(all(test, target_os = "linux"))]
     deb_test_system: std::sync::OnceLock<Arc<crate::installer::DebSandbox>>,
     pub db: Arc<Mutex<Database>>,
@@ -77,6 +79,8 @@ impl AppState {
         let signals = RuntimeSignals::with_hub(Arc::clone(&events));
         let channel = crate::config::active_process_app_config().channel;
         Self {
+            #[cfg(feature = "test-isolated-config")]
+            draft_api: Default::default(),
             db: Arc::new(Mutex::new(db)),
             catalog,
             mirror: Mutex::new(MirrorManager::new()),
@@ -282,7 +286,7 @@ impl yezi_desktop::installer::InstallerHost for AppState {
         revalidate: bool,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<Output = Result<yezi_model::models::AppDetail, String>>
+            dyn std::future::Future<Output = crate::AppResult<yezi_model::models::AppDetail>>
                 + Send
                 + 'a,
         >,
@@ -301,13 +305,11 @@ impl yezi_desktop::installer::InstallerHost for AppState {
                     self, sources, app_id,
                 )
                 .await
-                .map_err(|e| e.to_string())
             } else {
                 crate::repositories::detail_service::resolve_app_detail(
                     self, sources, app_id, false,
                 )
                 .await
-                .map_err(|e| e.to_string())
             }
         })
     }

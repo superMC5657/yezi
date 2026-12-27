@@ -58,32 +58,32 @@ A01 的[源码仓 API](https://api.github.com/repos/yetone/cumora/releases/tags/
 | A02 | 通过。`split_managed_update_and_rustdesk_control_keep_source_ids_after_restart` 直接读种子中的 RustDesk，访问 `/repos/rustdesk/rustdesk/releases/latest`，得到 `1.5.5` 和 `rustdesk-1.5.5-x86_64.exe`。两例以受控 ZIP 执行首次安装与更新，最终记录为 `yetone/cumora@v0.21.1` 和 `rustdesk/rustdesk@1.5.5`。 |
 | A03 | 通过。Catalog 的 `scripts/release-repo.test.mjs` 与叶子的 `release_repo_is_optional_but_never_silently_invalid` 验证缺省、显式同仓、跨 owner 及非法值。清空后投稿 JSON 无该字段。 |
 | A04 | 通过。Catalog 增量编译用例覆盖同 tag 换仓、撤销、保留统计和日期隔离。两端各自生成的 `apps/yetone/cumora.json` 刷新再编译，聚合结果一致。 |
-| A05 | 通过。`split_draft_*` 生成双端载荷，`split_payload_round_trips_in_prefill_and_copy` 核对预填与复制。`split_editor_uses_the_unsaved_target_and_preserves_source_metadata` 核对草稿补全和过期写入。Catalog 识别 `Cumora.exe`、`Cumora.app`、`cumora`。 |
+| A05 | 通过。`split_draft_*` 分别通过注册 IPC 和 GPUI 测试窗口保存、重开、清空、再次填写。回环服务区分分仓 `v0.21.1` 和同仓 `v1-source`。双端载荷交 Catalog 解析，`split_payload_round_trips_in_prefill_and_copy` 核对预填和复制。共享编辑器另测保留手填平台、重新推导平台和拒绝过期写入。 |
 | A06 | 通过。Catalog 旧载荷保留审核映射，新的跨 owner 映射进入关联审核，源码许可为专有时拒绝入库。 |
-| A07 | 通过。Catalog 将共享发布仓合并为一个查询，部分别名失败时保留同来源旧值。`split_local_release_uses_independent_aliases_and_retains_last_success` 验证本地保鲜。 |
+| A07 | 通过。Catalog 将共享发布仓合并为一个查询。全批每项仅一侧成功时仍保存成功字段并保留失败侧的旧值。叶子由 `split_local_release_uses_independent_aliases_and_retains_last_success` 验证本地保鲜。 |
 | A08 | 通过。源码 Release 无需参与请求。Catalog 以 `bitwarden/clients` 的产品规则在 `other/builds` 跳过 CLI、草稿、预发行，选中 `desktop-v4`。 |
 | A09 | 通过。分仓详情对 403、可读性未知的 404 和不完整响应返回 `unavailable`，保留项目统计。更新批次的限流和错误分支沿用既有回归。登录时无法证明公开的分仓详情按私有缓存处理，退出登录后需重新获取。 |
 | A10 | 通过。`split_watch_retries_unknown_404_and_withdraws_only_on_readable_empty_list` 核对二次查询。确认空列表才撤回证据，详情无版本、无资产。 |
 | A11 | 通过。`split_empty_assets_preserve_the_real_release_without_following_body_links` 保留版本和发布页并返回 `no_match`。`split_cumora_and_rustdesk_control_rank_uploaded_builds_only` 排除源码、签名、blockmap 和 YAML。 |
 | A12 | 通过。`split_updates_keep_the_application_key_and_release_node_across_rest_graphql_and_cache` 三次检查只发两次网络请求，目标均为同一节点。关注和本地保鲜另有分仓用例，冻结和跳过由原规则测试覆盖。 |
-| A13 | 通过。`release_source_revision_tracks_same_tag_switches_and_restart` 按同仓、分仓 A、分仓 B、同仓读取并保留收藏。`split_same_tag_late_response_cannot_restore_an_old_source_or_etag` 拒绝迟到结果。迁移、304、离线快照与转正另由目录和数据库回归覆盖。 |
-| A14 | 通过。`split_download_binds_displayed_release_and_asset_before_any_transfer` 对错误应用、仓库、发布节点、tag、资产凭据的文件请求合计为零。正确凭据从回环服务读取一次 `Cumora-Setup-0.21.1.exe`，共 5,000,000 字节，SHA-256 一致。 |
-| A15 | 通过。直连用受控文件验证，隔离 HTTPS 镜像脚本单独跑通正确、错误和缺失校验的路径。校验来源随所选发布记录，未访问真实镜像。 |
+| A13 | 通过。`release_source_revision_tracks_same_tag_switches_and_restart` 验证同仓、分仓 A、分仓 B、同仓及收藏保留。另测首次新增映射时的旧平台查询、同 tag 同日旧节点、旧详情和 ETag 晚到、官方条目撤下后第三方源尝试指定发布仓。`split_v18_migration_preserves_updates_and_keeps_existing_platforms_manual` 验证 v19 迁移保留历史更新行和手填平台，空凭据不会从新详情补造。同来源离线旧资产只保留展示信息，换仓后清空。 |
+| A14 | 通过。`split_download_binds_displayed_release_and_asset_before_any_transfer` 固定展示凭据后依次替换同名资产 ID、移除资产、同 tag 重发和撤回 Release。四次操作及错误摘要均未请求文件。正确凭据读取一次 5,000,000 字节的受控文件。A02 的同仓和分仓更新使用检查更新实际返回的凭据，另测缓存凭据和无摘要确认。两端分别验证失效项跳过、批量继续。 |
+| A15 | 通过。`split_checksum_uses_only_the_release_repositories_manifest` 给两仓提供内容冲突的同名校验清单，直连只读取发布仓。隔离 HTTPS 镜像用 `fixture/builds` 的地址传输并按 `fixture/tool` 命名，覆盖摘要正确、错误及缺失。清单选择和镜像传输分层测试，未请求真实镜像。 |
 
 ### 双端与联调范围
 
-- Tauri 通过组件、API、Demo、注册 IPC 测试。直接核对了源码反馈地址、精确发布页、失败重试和加载时禁止重复点击、单项与批量更新参数及投稿载荷。弹窗切换、迟到结果、失败与重试同时运行既有回归。
-- GPUI 通过测试窗口和状态测试。模拟点击收录草稿、填写非法坐标、纠正并本地收录，核对投稿载荷。相同 tag 换仓后清除旧选择，迟到详情不能覆盖新发布页。安装确认、队列、关闭弹窗和重试同时运行既有回归。
-- [两仓联调脚本](../../scripts/test-release-repo.mjs) 从双端草稿开始，在系统临时目录模拟入库、编译、保鲜和重编译，比较两份结果，导入同一份清单验证重启、下载和安装更新。关注、更新检查与选包另用固定样例验证。
+- Tauri 通过组件、API、Demo、注册 IPC 测试。覆盖来源与发布页、显式更新失效后的选包清理、只读资产、确认后按 ID 刷新、加载期间换仓及延迟响应。自动刷新不增加浏览次数。
+- GPUI 通过测试窗口和状态测试。覆盖草稿非法输入、保存回读和本地收录。首次加载时同步会废弃旧请求，同 tag 换仓清除旧选择。只读资产没有默认选包，批量更新跳过失效项后继续。
+- [两仓联调脚本](../../scripts/test-release-repo.mjs) 从双端草稿开始，在系统临时目录模拟入库、编译、保鲜和重编译，比较两份结果，导入同一份清单验证重启、下载和安装更新。关注和平台选包另用固定样例验证。
 - 未执行独立桌面逐项手测、真实 GitHub 请求、真实安装程序、生产投稿或上架。macOS 和 Linux 仅做宿主模型选包。校验、传输和错误注入主要在共享层验证，未在两套 GUI 中分别重放每一种组合。
 
 ### 复现与启用顺序
 
-- 在 Catalog 运行 `node --test` 和 `node scripts/build-catalog.mjs --check`。129 项通过，434 条正式清单与编译结果一致。
-- 在叶子运行 `node scripts/test-release-repo.mjs <本地 yezi-catalog 目录>`、`pnpm check`、`cargo fmt --all -- --check` 和以下 Rust 回归。Vitest 并发上限为 6，192 个文件共 2364 项通过。Rust 回归通过 2520 项，失败 0 项，默认忽略 15 项。其中 HTTPS 镜像测试通过 `python scripts/test-offline-https-manual-archive.py` 单独执行，其他依赖专用桌面、真实应用、工具链或性能环境的忽略项未执行。
+- 在 Catalog 运行 `node --test` 和 `node scripts/build-catalog.mjs --check`。130 项通过，434 条正式清单与编译结果一致。
+- 在叶子运行 `node scripts/test-release-repo.mjs <本地 yezi-catalog 目录>`、`pnpm check`、`pnpm build`、`cargo fmt --all -- --check` 和以下 Rust 回归。Vitest 并发上限为 6，192 个文件共 2370 项通过。Rust 回归通过 2547 项，失败 0 项，默认忽略 15 项。其中 HTTPS 镜像测试通过 `python scripts/test-offline-https-manual-archive.py` 单独执行，其他依赖专用桌面、真实应用、工具链或性能环境的忽略项未执行。
 
 ```sh
-cargo test -p yezi-model -p yezi-assets -p yezi-db -p yezi-catalog -p yezi-desktop -p yezi-core -p yezi-net -p yezi-recommend -p yezi-scanner -p yezi-tauri -p yezi-gpui --no-fail-fast --message-format short
+cargo test --locked --workspace --no-fail-fast --message-format short
 ```
 
 旧客户端忽略 `release_repo`，可能继续查询源码仓并找不到安装包。先部署两仓契约并发布支持该字段的客户端，再按正常审核流程启用分仓条目和同步种子。Launchpad、官网广场投稿、客户端自更新及其他托管源不参与此流程。

@@ -540,3 +540,13 @@ describe('useUpdatesState：大小写归一与隐藏目录同步', () => {
     }
   });
 });
+
+it('counts a changed target as skipped and continues the remaining batch', async () => {
+  const items = [makeUpdate('acme/tool'), makeUpdate('other/tool')];
+  const { rendered, deps } = renderUpdates(items);
+  await flush();
+  mocks.installApp.mockRejectedValueOnce({ kind: 'release_changed' }).mockResolvedValueOnce(makeInstalled('other/tool'));
+  await act(async () => { await rendered.result.current.handleBatchUpdateAll(items); });
+  expect(mocks.installApp).toHaveBeenCalledTimes(2);
+  expect(deps.showToast).toHaveBeenCalledWith('toast.batch_update_partial {"success":1,"failed":0,"skipped":1}', 'warning');
+});

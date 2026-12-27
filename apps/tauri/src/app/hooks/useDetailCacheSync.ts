@@ -104,11 +104,11 @@ function findCuratedEntry(
 export const DETAIL_CACHE_INVALIDATE_EVENT = 'yezi:detail-cache-invalidate';
 
 /** 通知详情内存缓存按应用 ID 驱逐旧快照，防止检查更新或安装后弹窗仍展示过期版本。 */
-export function invalidateDetailMemoryCache(ids: readonly string[]): void {
+export function invalidateDetailMemoryCache(ids: readonly string[], options?: { reload: boolean }): void {
   if (typeof window === 'undefined') return;
   const deduped = Array.from(new Set(ids.map((s) => s.trim()).filter(Boolean)));
   if (deduped.length === 0) return;
-  window.dispatchEvent(new CustomEvent(DETAIL_CACHE_INVALIDATE_EVENT, { detail: { ids: deduped } }));
+  window.dispatchEvent(new CustomEvent(DETAIL_CACHE_INVALIDATE_EVENT, { detail: { ids: deduped, ...options } }));
 }
 
 const DETAIL_SNAPSHOT_LIMIT = 48;
@@ -544,7 +544,7 @@ export function useDetailCacheSync({
   }, [annotateEntry, appDetailMemoryCache, findById, patchAllLists, patchIcons, setPlatformResolvedOtherIds, setSelectedApp]);
 
   // 打开应用详情弹窗（命中内存快照时零延迟展示并后台条件探查）
-  const handleOpenDetail = useCallback(async (id: string, forceRefresh = false) => {
+  const handleOpenDetail = useCallback(async (id: string, forceRefresh = false, recordView = true) => {
     const idClean = id.trim().toLowerCase();
     activeDetailIdRef.current = id;
     const reqSeq = ++detailReqSeqRef.current;
@@ -649,8 +649,10 @@ export function useDetailCacheSync({
           loadError: undefined,
         });
         // recordAppView 本地写保留（DB/local）；后台 ETag 条件探查自动跟进（缓存优先，命中 short-circuit）。
-        unmaskRecentViewApp(id);
-        tauriApi.recordAppView(id).then(loadRecentViews).catch(() => {});
+        if (recordView) {
+          unmaskRecentViewApp(id);
+          tauriApi.recordAppView(id).then(loadRecentViews).catch(() => {});
+        }
 
         // 后台静默发起 ETag 条件探查：版本未变（304）后端毫秒级短路，版本变化则静默平滑更新
         tauriApi.getAppDetails(id, false).then((updatedDetail) => {
@@ -749,8 +751,8 @@ export function useDetailCacheSync({
     setSelectedApp(
       annotateEntry(initialDetail),
     );
-    unmaskRecentViewApp(id);
-    const recorded = tauriApi.recordAppView(id).catch(() => {});
+    if (recordView) unmaskRecentViewApp(id);
+    const recorded = recordView ? tauriApi.recordAppView(id).catch(() => {}) : undefined;
 
     try {
       const fullDetail = await tauriApi.getAppDetails(id, forceRefresh);
@@ -774,19 +776,41 @@ export function useDetailCacheSync({
       finish();
     }
     await recorded;
-    if (reqSeq === detailReqSeqRef.current) await loadRecentViews();
+    if (recordView && reqSeq === detailReqSeqRef.current) await loadRecentViews();
   }, [annotateEntry, appDetailMemoryCache, appsRef, loadRecentViews, onlineAppsRef, recentsRef, setSelectedApp, patchDetailMemoryAndLists]);
 
   useEffect(() => {
+    let scheduled = false;
+    let disposed = false;
     const reload = () => {
+      if (scheduled) return;
+      const active = activeDetailIdRef.current;
+      const loading = active && detailReqSeqByIdRef.current.has(normalizeId(active));
+      detailReqSeqByIdRef.current.clear();
+      scheduled = true;
+      const seq = detailReqSeqRef.current;
+      queueMicrotask(() => {
+        scheduled = false;
+        const current = selectedAppRef.current;
+        if (disposed || seq !== detailReqSeqRef.current || !active || active !== activeDetailIdRef.current) return;
+        // 切换应用和同步可能发生在同一次渲染前，此时 selectedApp 仍指向上一个应用。
+        if (loading || current?.release || current?.isLoading) void handleOpenDetail(active, false, false);
+      });
+    };
+    const onReleaseChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ ids?: string[]; reload?: boolean }>).detail;
       const current = selectedAppRef.current;
-      if (current && activeDetailIdRef.current && (current.release || current.isLoading)) {
-        void handleOpenDetail(current.id);
+      if (detail?.reload && current && activeDetailIdRef.current && normalizeId(activeDetailIdRef.current) === normalizeId(current.id)
+        && detail.ids?.some(id => normalizeId(id) === normalizeId(current.id))) {
+        void handleOpenDetail(current.id, true, false);
       }
     };
+    window.addEventListener(DETAIL_CACHE_INVALIDATE_EVENT, onReleaseChanged);
     window.addEventListener('yezi:catalog-synced', reload);
     window.addEventListener('yezi:custom-apps-changed', reload);
     return () => {
+      disposed = true;
+      window.removeEventListener(DETAIL_CACHE_INVALIDATE_EVENT, onReleaseChanged);
       window.removeEventListener('yezi:catalog-synced', reload);
       window.removeEventListener('yezi:custom-apps-changed', reload);
     };

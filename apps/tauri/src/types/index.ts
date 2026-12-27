@@ -71,6 +71,7 @@ export interface ReleaseTarget {
   repo: string;
   id: string;
   tag: string;
+  digests?: Record<string, string>;
   assets?: Record<string, string>;
 }
 

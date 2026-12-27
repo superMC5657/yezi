@@ -535,7 +535,10 @@ pub struct ReleaseTarget {
     pub repo: String,
     pub id: String,
     pub tag: String,
-    /// 来源为详情时逐文件绑定上游 ID、大小、地址及校验证据。轻量检查仅绑定发布记录。
+    /// 轻量检查已确认的构建摘要，按原始文件名核对。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub digests: std::collections::BTreeMap<String, String>,
+    /// 来源为详情时逐文件绑定上游 ID、大小、地址及校验证据。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<std::collections::BTreeMap<String, String>>,
 }

@@ -744,6 +744,7 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
             let mut targets = ["Acme/A", "acme/b", "acme/c"].map(make_update).to_vec();
             targets[0].latest_version = "v3.1".into();
             targets[0].release_target = Some(yezi_core::models::ReleaseTarget {
+                digests: Default::default(),
                 app_id: "acme/a".into(),
                 repo: "other/builds".into(),
                 id: "r1".into(),
@@ -1047,12 +1048,16 @@ fn a_shared_install_keeps_its_directory_across_approval(cx: &mut TestAppContext)
     let store = setup(cx);
     cx.update(|cx| {
         store.update(cx, |s, cx| {
-            s.install_with_destination(
-                "acme/tool",
-                Some("tool.zip".into()),
-                (InstallPlacement::Shared, Some("shared".into()), None),
+            s.start_individual_install(
+                InstallRequest {
+                    app_id: "acme/tool".into(),
+                    asset_name: Some("tool.zip".into()),
+                    placement: InstallPlacement::Shared,
+                    expected_install_dir: Some("shared".into()),
+                    mode: InstallMode::Install,
+                    ..Default::default()
+                },
                 Some("shared".into()),
-                false,
                 cx,
             );
             let first = Recorder::take(cx, "acme/tool", InstallMode::Install, None);
@@ -1874,19 +1879,20 @@ async fn linux_portable_queue_reopens_installs_updates_and_uninstalls(cx: &mut T
                     .map(|a| a.version.as_str()),
                 (i > 0).then_some("1.0.0")
             );
-            s.install_with_destination(
-                portable::APP,
-                Some(portable::ASSET.into()),
-                (
-                    if i == 0 {
+            s.start_individual_install(
+                InstallRequest {
+                    app_id: portable::APP.into(),
+                    asset_name: Some(portable::ASSET.into()),
+                    placement: if i == 0 {
                         InstallPlacement::Shared
                     } else {
                         InstallPlacement::Portable
                     },
-                    (i == 0).then(|| path.display().to_string()),
-                ),
+                    expected_install_dir: (i == 0).then(|| path.display().to_string()),
+                    mode: install_mode_for_update_flag(i > 0),
+                    ..Default::default()
+                },
                 (i == 0).then(|| path.clone()),
-                i > 0,
                 cx,
             );
         });
@@ -2061,4 +2067,25 @@ fn featured_and_installed_actions_emit_common_release_intents(cx: &mut TestAppCo
     }
     click(&mut list, "installed-update-all-start");
     store.update(&mut list, |s, cx| assert_request("batch", s, cx));
+}
+
+#[gpui::test]
+fn split_batch_skips_changed_release_and_continues(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    store.update(cx, |s, cx| {
+        s.batch_update_all(["a/one", "b/two"].map(make_update).to_vec(), cx)
+    });
+    store.update(cx, |s, cx| {
+        let first = Recorder::take(cx, "a/one", InstallMode::Update, None);
+        s.receive_install(first, Err(yezi_core::AppError::ReleaseChanged.into()), cx);
+        let batch = s.installs.batch.as_ref().unwrap();
+        assert_eq!((batch.failed, batch.skipped), (0, 1));
+        let second = Recorder::take(cx, "b/two", InstallMode::Update, None);
+        s.receive_install(second, Ok(make_installed("b/two", "zip")), cx);
+        assert!(!s.install_batch_busy());
+        assert_eq!(
+            s.downloads.get("b/two").unwrap().status,
+            DownloadTaskStatus::Completed
+        );
+    });
 }

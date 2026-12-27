@@ -718,9 +718,7 @@ impl CatalogService {
         )
     }
 
-    /// 解析仓库坐标：收录库内按 canonical id 精确命中；
-    /// 目录之外的 GitHub 仓库（在线搜索结果）由统一解析器合成外部坐标（external_synth）。
-    /// 未知标识直接拒绝，不透传。
+    /// 仅受信目录与用户本地收录可以指定独立的发布仓。
     pub fn get_release_coordinates(&self, id: &str) -> Result<AppRepoCoordinates, String> {
         let mut coords = self.get_repo_coordinates(id)?;
         if let Some(item) = self.get_trusted_catalog_item(id) {
@@ -733,6 +731,9 @@ impl CatalogService {
         Ok(coords)
     }
 
+    /// 解析仓库坐标：收录库内按 canonical id 精确命中；
+    /// 目录之外的 GitHub 仓库（在线搜索结果）由统一解析器合成外部坐标（external_synth）。
+    /// 未知标识直接拒绝，不透传。
     pub fn get_repo_coordinates(&self, id: &str) -> Result<AppRepoCoordinates, String> {
         let clean = crate::forge::canonical_app_id(id)
             .ok_or_else(|| format!("无法识别的应用标识: {}", id))?;

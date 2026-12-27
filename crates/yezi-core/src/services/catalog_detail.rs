@@ -48,6 +48,16 @@ pub async fn get_app_details(
         host,
     );
     crate::release_assets::rank::project_default_asset(&mut detail.releases, host);
+    project_release(state, &clean_id, &mut detail)?;
+    Ok(detail)
+}
+
+pub(crate) fn project_release(
+    state: &AppState,
+    clean_id: &str,
+    detail: &mut AppDetail,
+) -> crate::AppResult<()> {
+    detail.release_target = None;
     if let Some(record) = detail.release.as_mut() {
         use crate::models::ReleaseStatus;
         if detail.is_stale == Some(true) {
@@ -62,7 +72,8 @@ pub async fn get_app_details(
                 record.status = ReleaseStatus::NoMatch;
             }
             detail.release_target = record.id.as_ref().map(|id| crate::models::ReleaseTarget {
-                app_id: clean_id.clone(),
+                digests: Default::default(),
+                app_id: clean_id.to_owned(),
                 repo: record.repo.to_ascii_lowercase(),
                 id: id.clone(),
                 tag: detail.core.latest_version.clone(),
@@ -82,11 +93,23 @@ pub async fn get_app_details(
                         .collect(),
                 ),
             });
+        } else if detail.is_stale == Some(true)
+            && state
+                .db()?
+                .release_source(clean_id)?
+                .eq_ignore_ascii_case(&record.repo)
+        {
+            // 旧资产仍可查看。移除可执行动作和直链，防止绕过重新确认。
+            for asset in &mut detail.releases {
+                asset.download_url.clear();
+                asset.actions = None;
+                asset.recommended = false;
+            }
         } else {
             detail.releases.clear();
         }
     }
-    Ok(detail)
+    Ok(())
 }
 
 /// 平台轻量回填：优先命中收录目录与 TTL 内缓存，未命中时仅拉取 latest release 推导平台列表（不写 `app_details`）。

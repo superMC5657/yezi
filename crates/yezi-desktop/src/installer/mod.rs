@@ -144,7 +144,7 @@ pub trait InstallerHost: Sync {
         revalidate: bool,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<Output = Result<yezi_model::models::AppDetail, String>>
+            dyn std::future::Future<Output = crate::AppResult<yezi_model::models::AppDetail>>
                 + Send
                 + 'a,
         >,
@@ -257,7 +257,7 @@ impl InstallerHost for TestInstallerHost {
         _revalidate: bool,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<Output = Result<yezi_model::models::AppDetail, String>>
+            dyn std::future::Future<Output = crate::AppResult<yezi_model::models::AppDetail>>
                 + Send
                 + 'a,
         >,
@@ -267,7 +267,7 @@ impl InstallerHost for TestInstallerHost {
             let db = self.db()?;
             db.get_app_detail(&id, None)
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("未找到应用详情缓存: {id}"))
+                .ok_or_else(|| crate::AppError::new(format!("未找到应用详情缓存: {id}")))
         })
     }
 }

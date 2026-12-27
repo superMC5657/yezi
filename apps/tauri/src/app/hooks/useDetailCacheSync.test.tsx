@@ -1,6 +1,6 @@
 /** 测试 `useDetailCacheSync` 的内存快照、并发竞态守卫、缓存治愈与图标写透。 */
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppDetail, AppDetailViewModel, AppSummary } from '../../types';
 import {
   clearSearchListCache,
@@ -40,7 +40,7 @@ vi.mock('../../services/api', async () => {
   };
 });
 
-import { DETAIL_CACHE_INVALIDATE_EVENT, useDetailCacheSync } from './useDetailCacheSync';
+import { DETAIL_CACHE_INVALIDATE_EVENT, invalidateDetailMemoryCache, useDetailCacheSync } from './useDetailCacheSync';
 
 function makeDetail(overrides: Partial<AppDetail> = {}): AppDetail {
   return {
@@ -200,6 +200,8 @@ function flushMicrotasks(times = 4): Promise<void> {
     await p;
   });
 }
+
+afterEach(cleanup);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -1211,4 +1213,38 @@ describe('ticket 17 detail snapshot bounds and aliases', () => {
     expect(cache.has('fixture/repo32')).toBe(true);
     expect(cache.has('fixture/repo79')).toBe(true);
   });
+});
+
+it('reloads an in-flight detail once per sync without a second visit', async () => {
+  const { result } = renderSync({ selectedApp: makeDetail({ id: 'acme/previous' }) });
+  let finish!: (app: AppDetail) => void;
+  mocks.getAppDetails.mockImplementationOnce(() => new Promise<AppDetail>(resolve => { finish = resolve; }))
+    .mockResolvedValue(makeDetail({ latest_version: 'new' }));
+  let pending!: Promise<void>;
+  act(() => { pending = result.current.handleOpenDetail('acme/atlas'); });
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('yezi:catalog-synced'));
+    window.dispatchEvent(new CustomEvent('yezi:custom-apps-changed'));
+    await flushMicrotasks();
+    finish(makeDetail({ latest_version: 'old' }));
+    await pending;
+  });
+  expect(mocks.getAppDetails).toHaveBeenLastCalledWith('acme/atlas', false);
+  expect(result.current.appDetailMemoryCache.current.get('acme/atlas')?.latest_version).toBe('new');
+  expect(mocks.getAppDetails).toHaveBeenCalledTimes(2);
+  expect(mocks.recordAppView).toHaveBeenCalledOnce();
+});
+
+it('refreshes a changed approval only while its detail is open', async () => {
+  const { result } = renderSync({ selectedApp: makeDetail() });
+  mocks.getAppDetails.mockResolvedValue(makeDetail());
+  await act(async () => { await result.current.handleOpenDetail('acme/atlas'); });
+  await act(async () => {
+    invalidateDetailMemoryCache(['acme/other'], { reload: true });
+    invalidateDetailMemoryCache(['ACME/atlas'], { reload: true });
+    await flushMicrotasks();
+  });
+  expect(mocks.getAppDetails).toHaveBeenCalledTimes(2);
+  expect(mocks.getAppDetails).toHaveBeenLastCalledWith('acme/atlas', true);
+  expect(mocks.recordAppView).toHaveBeenCalledOnce();
 });

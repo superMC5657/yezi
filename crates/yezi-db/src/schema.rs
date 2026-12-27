@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 18;
+const CURRENT_USER_VERSION: i64 = 19;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -666,6 +666,7 @@ impl Database {
                     15 => self.migrate_v15_to_v16()?,
                     16 => self.migrate_v16_to_v17()?,
                     17 => self.migrate_v17_to_v18()?,
+                    18 => self.migrate_v18_to_v19()?,
                     other => {
                         return Err(rusqlite::Error::SqliteFailure(
                             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -987,6 +988,20 @@ impl Database {
             }
         }
         self.conn.execute_batch(include_str!("indexes_v13.sql"))
+    }
+
+    /// 历史更新没有可验证的发布目标，旧草稿也无法可靠区分手填与推导的平台。
+    fn migrate_v18_to_v19(&self) -> Result<()> {
+        self.ensure_column(
+            "update_results",
+            "release_target_json",
+            "ALTER TABLE update_results ADD COLUMN release_target_json TEXT",
+        )?;
+        self.ensure_column(
+            "custom_apps",
+            "platforms_inferred",
+            "ALTER TABLE custom_apps ADD COLUMN platforms_inferred INTEGER NOT NULL DEFAULT 0",
+        )
     }
 
     /// GitHub README 的旧投影可能把文档引用转成 raw 图片，或把片段编码进文件名。

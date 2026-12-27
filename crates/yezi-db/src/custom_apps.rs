@@ -296,12 +296,29 @@ impl Database {
         )
     }
 
+    pub fn draft_platforms_inferred(&self, id: &str) -> Result<bool> {
+        self.record_exists(
+            "SELECT 1 FROM custom_apps WHERE id=?1 AND platforms_inferred=1",
+            [id],
+        )
+    }
+
     /// 在同一个写事务内核对身份并落盘。创建不覆盖任何状态的条目；
     /// 表单编辑保留数据库最新的扫描字段，避免旧快照覆盖。
     pub fn write_editor_payload(
         &self,
+        item: CatalogItem,
+        intent: DraftWrite,
+    ) -> crate::AppResult<CustomAppEntry> {
+        let inferred = matches!(intent, DraftWrite::MoveIn);
+        self.write_editor_payload_with_platforms(item, intent, inferred)
+    }
+
+    pub fn write_editor_payload_with_platforms(
+        &self,
         mut item: CatalogItem,
         intent: DraftWrite,
+        inferred: bool,
     ) -> crate::AppResult<CustomAppEntry> {
         self.scoped_write_with_error(|| {
             match intent {
@@ -353,7 +370,7 @@ impl Database {
                     }
                 }
             }
-            Ok(self.upsert_custom_app_payload(&item)?)
+            Ok(self.upsert_payload(&item, inferred)?)
         })
     }
 
@@ -361,6 +378,10 @@ impl Database {
     /// `status`/`pr_url`/`created_at`/`archived` 保持不动。
     /// 调用方须先过 `validate_custom_item`（暂存走 `DraftLenient`，提交门禁后移到提交时）。
     pub fn upsert_custom_app_payload(&self, item: &CatalogItem) -> Result<CustomAppEntry> {
+        self.upsert_payload(item, false)
+    }
+
+    fn upsert_payload(&self, item: &CatalogItem, inferred: bool) -> Result<CustomAppEntry> {
         let now = now_secs();
         let mut clean_item = item.clone();
         clean_item.added_at = None;
@@ -369,14 +390,15 @@ impl Database {
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         self.exec_write(
             r#"
-            INSERT INTO custom_apps (id, payload_json, status, pr_url, created_at, updated_at, archived, version_token)
-            VALUES (?1, ?2, 'draft', NULL, ?3, ?3, 0, lower(hex(randomblob(16))))
+            INSERT INTO custom_apps (id, payload_json, status, pr_url, created_at, updated_at, archived, version_token, platforms_inferred)
+            VALUES (?1, ?2, 'draft', NULL, ?3, ?3, 0, lower(hex(randomblob(16))), ?4)
             ON CONFLICT(id) DO UPDATE SET
                 payload_json = excluded.payload_json,
+                platforms_inferred = excluded.platforms_inferred,
                 version_token = excluded.version_token,
                 updated_at = excluded.updated_at;
             "#,
-            params![item.id, payload, now],
+            params![item.id, payload, now, inferred],
         )?;
         self.get_custom_app(&item.id)?
             .ok_or(rusqlite::Error::QueryReturnedNoRows)

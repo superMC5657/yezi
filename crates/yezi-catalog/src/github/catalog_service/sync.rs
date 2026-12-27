@@ -333,14 +333,25 @@ impl CatalogService {
         item: CatalogItem,
         intent: crate::db::custom_apps::DraftWrite,
     ) -> crate::AppResult<crate::db::CustomAppEntry> {
-        self.persist_custom_draft(db, item, Some(intent))
+        let inferred = matches!(intent, crate::db::custom_apps::DraftWrite::MoveIn);
+        self.write_editor_draft(db, item, intent, inferred)
+    }
+
+    pub fn write_editor_draft(
+        &self,
+        db: &crate::db::Database,
+        item: CatalogItem,
+        intent: crate::db::custom_apps::DraftWrite,
+        inferred: bool,
+    ) -> crate::AppResult<crate::db::CustomAppEntry> {
+        self.persist_custom_draft(db, item, Some((intent, inferred)))
     }
 
     fn persist_custom_draft(
         &self,
         db: &crate::db::Database,
         item: CatalogItem,
-        intent: Option<crate::db::custom_apps::DraftWrite>,
+        intent: Option<(crate::db::custom_apps::DraftWrite, bool)>,
     ) -> crate::AppResult<crate::db::CustomAppEntry> {
         use crate::db::custom_apps::{resolve_license_gate, validate_custom_item, ValidateMode};
         let canonical =
@@ -364,7 +375,9 @@ impl CatalogService {
         }
         self.mutate_local_library(db, || {
             let entry = match intent {
-                Some(intent) => db.write_editor_payload(normalized, intent)?,
+                Some((intent, inferred)) => {
+                    db.write_editor_payload_with_platforms(normalized, intent, inferred)?
+                }
                 None => db.upsert_custom_app_payload(&normalized)?,
             };
             if !entry.archived && crate::db::custom_apps::is_local_library_status(&entry.status) {

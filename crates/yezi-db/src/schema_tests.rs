@@ -1036,3 +1036,29 @@ fn readme_projection_restores_raw_text_and_invalidates_only_affected_entries() {
         ]
     );
 }
+
+#[test]
+fn split_v18_migration_preserves_updates_and_keeps_existing_platforms_manual() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("yezi.db");
+    {
+        let db = Database::open(&path).unwrap();
+        db.conn.execute_batch(
+            r#"ALTER TABLE update_results DROP COLUMN release_target_json;
+               ALTER TABLE custom_apps DROP COLUMN platforms_inferred;
+               INSERT INTO update_results (app_id, app_name, installed_version, latest_version, has_update, checked_at)
+                  VALUES ('o/r', 'Tool', 'v1', 'v2', 1, 10);
+               INSERT INTO custom_apps (id, payload_json, created_at, updated_at, version_token)
+                  VALUES ('o/r', '{"platforms":["linux"]}', 1, 2, 'draft-token');
+               PRAGMA user_version = 18;"#
+        ).unwrap();
+    }
+    let db = Database::open(&path).unwrap();
+    assert_eq!(db.user_version().unwrap(), CURRENT_USER_VERSION);
+    let updates = db.get_cached_updates().unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].latest_version, "v2");
+    assert!(updates[0].release_target.is_none());
+    assert!(db.record_exists("SELECT 1 FROM custom_apps WHERE id='o/r' AND version_token='draft-token' AND json_extract(payload_json, '$.platforms[0]')='linux'", []).unwrap());
+    assert!(!db.draft_platforms_inferred("o/r").unwrap());
+}

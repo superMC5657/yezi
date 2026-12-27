@@ -42,5 +42,6 @@ cap-fs-ext = "4.0.3"
 roxmltree = "0.21"
 
 [dev-dependencies]
+yezi-core = { workspace = true, features = ["test-isolated-config"] }
 tauri = { version = "2", features = ["test"] }
 tempfile.workspace = true

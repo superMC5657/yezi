@@ -448,6 +448,8 @@ impl CoreRuntime {
 
         let db_arc = Arc::new(Mutex::new(db));
         let state = Arc::new(AppState {
+            #[cfg(feature = "test-isolated-config")]
+            draft_api: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
             deb_test_system: crate::installer::DebSandbox::current()
                 .map(std::sync::OnceLock::from)

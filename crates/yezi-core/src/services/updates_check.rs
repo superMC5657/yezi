@@ -521,7 +521,11 @@ fn reconcile_update_results(
         }
     }
     for item in updates {
-        *item = db.bind_update_target(item.clone())?;
+        if persist || db.get_cached_update_version(&item.app_id)?.is_some() {
+            item.release_target = db.checked_target(&item.app_id, &item.latest_version)?;
+        } else {
+            *item = db.bind_update_target(item.clone())?;
+        }
     }
     Ok(())
 }

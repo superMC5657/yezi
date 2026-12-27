@@ -1606,3 +1606,15 @@ describe('外部单文件按需确认', () => {
     expect(mocks.previewUninstall).not.toHaveBeenCalled();
   });
 });
+
+it('propagates changed targets to the detail and skips them in a batch', async () => {
+  const { rendered } = renderInstall();
+  const id = 'acme/tool';
+  const target = { app_id: id, repo: 'acme/builds', id: 'R1', tag: 'v2' };
+  const changed = { kind: 'release_changed', message: 'changed' };
+  mocks.installApp.mockRejectedValueOnce(changed).mockRejectedValueOnce(changed);
+  await act(async () => {
+    await expect(rendered.result.current.handleDetailUpdate(id, 'tool.exe', 'v2', target)).rejects.toBe(changed);
+    await expect(rendered.result.current.handleBatchUpdateApp(id, 'v2', target)).resolves.toBe('skipped');
+  });
+});

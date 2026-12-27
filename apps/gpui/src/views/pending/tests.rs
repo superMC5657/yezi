@@ -702,11 +702,15 @@ fn split_draft_field_reports_invalid_coordinates_and_submission_keeps_source_id(
 ) {
     cx.executor().allow_parking();
     let (_dir, tokio, core) = test_core();
-    let item = serde_json::from_str(include_str!(
+    let mut item: yezi_core::github::models::CatalogItem = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/split_release.json"
     ))
     .unwrap();
     let id = "yetone/cumora";
+    let target = "yetone/cumora-releases";
+    let server = tokio.block_on(core.custom().serve_draft_releases(id, target, "v0.21.1"));
+    item.release_repo = None;
+    item.default_version = "v0".into();
     core.custom()
         .write_custom_draft(item, yezi_core::services::DraftWrite::Create)
         .unwrap();
@@ -717,12 +721,25 @@ fn split_draft_field_reports_invalid_coordinates_and_submission_keeps_source_id(
     page.fill("input:pending.fields.release_repo", "other/..");
     page.click("pending-save-draft");
     assert!(page.shown("error:pending.fields.release_repo"));
-    page.fill(
-        "input:pending.fields.release_repo",
-        "yetone/cumora-releases",
-    );
+    for (text, expected, version) in [(target, Some(target), "v0.21.1"), (" ", None, "v1-source")] {
+        page.fill("input:pending.fields.release_repo", text);
+        page.click("pending-save-draft");
+        page.wait_for_modal(None);
+        let saved = core
+            .custom()
+            .list_custom_apps(false)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == id)
+            .unwrap();
+        assert_eq!(saved.item.release_repo.as_deref(), expected);
+        assert_eq!(saved.item.default_version, version);
+        page.click("pending-item-yetone/cumora");
+    }
+    page.fill("input:pending.fields.release_repo", target);
     page.click("pending-collect-local");
     page.wait_for_modal(None);
+    assert_eq!(server.hits(), 3);
     let payload = core.custom().get_custom_app_pr_payload(id).unwrap();
     let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
     assert_eq!(value["id"], id);

@@ -47,6 +47,28 @@ function notifyHistoryChanged() {
   window.dispatchEvent(new Event('yezi:installation-history-changed'));
 }
 
+/** 将具名安装意图映射到现有调用签名，未设置的尾部选项不传递。 */
+export function installArgs(appId: string, request: {
+  mode: InstallMode;
+  assetName?: string;
+  customInstallDir?: string;
+  allowUnverified?: boolean;
+  approval?: string;
+  placement?: InstallPlacement;
+  bindingToken?: string;
+  expectedVersion?: string;
+  expectedInstallDir?: string;
+  releaseTarget?: ReleaseTarget;
+}): Parameters<typeof installApp> {
+  const args: Parameters<typeof installApp> = [
+    appId, request.assetName, request.customInstallDir, request.allowUnverified, request.mode,
+    request.approval, request.placement, request.bindingToken, request.expectedVersion,
+    request.expectedInstallDir, request.releaseTarget,
+  ];
+  while (args.length > 5 && args.at(-1) === undefined) args.pop();
+  return args;
+}
+
 export async function installApp(
   appId: string,
   assetName?: string,

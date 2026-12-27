@@ -13,7 +13,7 @@ import type {
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { useReviewQueue, reviewToken, revokeUnused, type UnverifiedInstallPrompt } from './useReviewQueue';
-import { cancellationStage, releaseChanged, installErrorMessage, installPendingKind, integrityFailureMessage, isAlreadyCurrent, packageCommandReport, readInstallApproval } from '../../services/api/installer';
+import { installArgs, cancellationStage, releaseChanged, installErrorMessage, installPendingKind, integrityFailureMessage, isAlreadyCurrent, packageCommandReport, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
@@ -189,20 +189,13 @@ export function useInstallState({
             return { status: 'cancelled' };
           }
         }
-        beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.placement, opts.observedPackageChoice, opts.expectedVersion, opts.expectedInstallDir, opts.releaseTarget);
+        beginDownloadTask(key, id, opts);
         started = true;
-        const args: Parameters<typeof tauriApi.installApp> = [
-          id, opts.assetName, opts.customInstallDir, opts.approval ? true : opts.batch ? false : undefined, opts.mode,
-        ];
-        if (opts.repairDetailsChoice || opts.observedPackageChoice || bindingToken) args.push(opts.approval, undefined, opts.repairDetailsChoice ?? opts.observedPackageChoice ?? bindingToken);
-        else {
-          if (opts.approval || opts.placement != null) args.push(opts.approval);
-          if (opts.placement != null) args.push(opts.placement);
-        }
-        if (opts.expectedVersion !== undefined) args[8] = opts.expectedVersion;
-        if (opts.expectedInstallDir !== undefined) args[9] = opts.expectedInstallDir;
-        if (opts.releaseTarget) args[10] = opts.releaseTarget;
-        const installed = await tauriApi.installApp(...args);
+        const installed = await tauriApi.installApp(...installArgs(id, {
+          ...opts,
+          allowUnverified: opts.approval ? true : opts.batch ? false : undefined,
+          bindingToken: opts.repairDetailsChoice ?? opts.observedPackageChoice ?? bindingToken,
+        }));
         if (!mounted.current) return { status: 'installed', app: installed };
         setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), installed]);
         invalidateDetailMemoryCache([id, installed.app_id]);
@@ -216,7 +209,7 @@ export function useInstallState({
         if (!started) {
           // The update preflight failed before any transfer. Retain its reason
           // on the same task surface as failures after dispatch, including a batch.
-          beginDownloadTask(key, id, opts.mode, opts.assetName, opts.customInstallDir, opts.placement, opts.observedPackageChoice, opts.expectedVersion, opts.expectedInstallDir, opts.releaseTarget);
+          beginDownloadTask(key, id, opts);
           const message = installErrorMessage(err, t('install_confirm.unverified_source'));
           markTaskError(key, message);
           if (!hasInlineFeedback(key)) opts.onError?.(message);
@@ -228,11 +221,11 @@ export function useInstallState({
         }
         const integrity = observedIntegrityFailure(key) ?? integrityFailureMessage(err);
         if (integrity === undefined && releaseChanged(err)) {
-          invalidateDetailMemoryCache([id]);
+          invalidateDetailMemoryCache([id], { reload: Boolean(opts.batch || !opts.rethrowOnFailure) });
           const message = t('detail.install.release_changed');
           markTaskError(key, message, false);
           if (opts.batch || !hasInlineFeedback(key)) showToast(`${id} · ${message}`, 'warning');
-          if (opts.rethrowOnFailure) throw err;
+          if (opts.rethrowOnFailure && !opts.batch) throw err;
           return { status: 'skipped' };
         }
         if (integrity === undefined && isAlreadyCurrent(err)) {
@@ -325,16 +318,27 @@ export function useInstallState({
     [runSingle, showToast, t],
   );
 
-  const handleUpdateApp = useCallback(
-    (id: string, assetName?: string, expectedVersion?: string, releaseTarget?: ReleaseTarget) =>
+  const runUpdate = useCallback(
+    (id: string, opts: Pick<InstallRunOptions, 'assetName' | 'expectedVersion' | 'releaseTarget' | 'rethrowOnFailure'>) =>
       runSingle(id, {
         mode: 'update',
-        assetName,
-        expectedVersion, releaseTarget,
+        ...opts,
         onSuccessToast: (updated) => showToast(t('toast.update_success', { name: updated.app_name || id }), 'success'),
-        onError: (errStr) => showToast(t('toast.update_failed', { error: errStr }), 'error'),
+        onError: (error) => showToast(t('toast.update_failed', { error }), 'error'),
       }),
     [runSingle, showToast, t],
+  );
+
+  const handleUpdateApp = useCallback(
+    (id: string, assetName?: string, expectedVersion?: string, releaseTarget?: ReleaseTarget) =>
+      runUpdate(id, { assetName, expectedVersion, releaseTarget }),
+    [runUpdate],
+  );
+
+  const handleDetailUpdate = useCallback(
+    (id: string, assetName: string, expectedVersion?: string, releaseTarget?: ReleaseTarget) =>
+      runUpdate(id, { assetName, expectedVersion, releaseTarget, rethrowOnFailure: true }),
+    [runUpdate],
   );
 
   const handleObservedPackageUpdate = useCallback(
@@ -350,7 +354,7 @@ export function useInstallState({
       if (!mounted.current || !key || installingRef.current.has(key) || pendingPreviews.current.has(key)
         || queue.current.some(item => 'prompt' in item || normalizeId(item.id) === key)) return undefined;
       addInstallingId(key);
-      beginDownloadTask(key, id, 'download_only', assetName, undefined, undefined, undefined, undefined, undefined, releaseTarget);
+      beginDownloadTask(key, id, { mode: 'download_only', assetName, releaseTarget });
       try {
         const res = releaseTarget ? await tauriApi.downloadAsset(id, assetName, releaseTarget) : await tauriApi.downloadAsset(id, assetName);
         if (mounted.current) {
@@ -710,6 +714,7 @@ export function useInstallState({
     handleInstallApp,
     handleObservedPackageUpdate,
     handleUpdateApp,
+    handleDetailUpdate,
     handleDownloadAsset,
     handleCancelDownload,
     handleDismissDownloadTask,
@@ -736,7 +741,7 @@ export function useInstallState({
   }), [
     installedApps, setInstalledApps, installingAppIds, setInstallingAppIds, uninstallingAppIds,
     setUninstallingAppIds, downloadTasksStore, installLoadError, loadInstalledApps, installingRef,
-    handleInstallApp, handleObservedPackageUpdate, handleUpdateApp, handleDownloadAsset,
+    handleInstallApp, handleObservedPackageUpdate, handleUpdateApp, handleDetailUpdate, handleDownloadAsset,
     handleCancelDownload, handleDismissDownloadTask, handleClearFinishedDownloads,
     handleRevealDownloadFile, handleRetryDownloadTask, handleBatchInstallApp, handleBatchUpdateApp,
     handleQuickInstall, handleLaunchApp, handleProbeVersion, handleSetVersion, handleUnmanageApp,

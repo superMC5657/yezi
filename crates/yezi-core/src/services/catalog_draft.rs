@@ -149,7 +149,7 @@ fn repo_draft_outcome(result: AppResult<CustomAppEntry>) -> AppResult<RepoDraft>
     }
 }
 
-/// 仓库本身取不到时返回错误；发布与平台来自详情，取不到只影响版本和平台。
+/// 草稿单独记录推导字段的来源，旧草稿和用户手填的平台按显式声明处理。
 pub(super) async fn save_editor_draft(
     state: &AppState,
     mut item: CatalogItem,
@@ -159,7 +159,18 @@ pub(super) async fn save_editor_draft(
     use crate::db::custom_apps::{resolve_license_gate, validate_custom_item, ValidateMode};
     let id = validate_custom_item(&item, ValidateMode::DraftLenient, &resolve_license_gate())
         .map_err(AppError::invalid_input)?;
-    let previous = state.db()?.get_custom_app(&id)?.map(|entry| entry.item);
+    let (previous, was_inferred) = {
+        let db = state.db()?;
+        (
+            db.get_custom_app(&id)?.map(|entry| entry.item),
+            db.draft_platforms_inferred(&id)?,
+        )
+    };
+    let inferred = item.platforms.is_empty()
+        || (was_inferred
+            && previous.as_ref().is_some_and(|old| {
+                old.platforms == item.platforms && old.identifiers == item.identifiers
+            }));
     let source = previous
         .as_ref()
         .map(CatalogItem::effective_release_repo)
@@ -178,11 +189,7 @@ pub(super) async fn save_editor_draft(
         };
         item.default_version = tag;
         item.released_at = None;
-        if item.platforms.is_empty()
-            || previous.as_ref().is_some_and(|old| {
-                old.platforms == item.platforms && old.identifiers == item.identifiers
-            })
-        {
+        if inferred {
             item.platforms = platforms;
             item.identifiers
                 .retain(|key, _| item.platforms.contains(key));
@@ -198,7 +205,10 @@ pub(super) async fn save_editor_draft(
         }
     }
     // Edit 的版本令牌在网络请求之后、同一写事务内检查。
-    super::catalog_custom::write_custom_draft(state, item, intent)
+    let db = state.db()?;
+    state
+        .catalog
+        .write_editor_draft(&db, item, intent, inferred)
 }
 
 async fn fetch_repo(
@@ -498,7 +508,9 @@ mod tests {
     #[tokio::test]
     async fn split_editor_uses_the_unsaved_target_and_preserves_source_metadata() {
         let (_dir, state) = mock_state();
-        let item = crate::services::tests::sample_item("yetone/cumora");
+        let mut item = crate::services::tests::sample_item("yetone/cumora");
+        item.platforms.clear();
+        item.identifiers.clear();
         let first = super::super::catalog_custom::write_custom_draft(
             &state,
             item,
@@ -524,6 +536,11 @@ mod tests {
         assert_eq!(saved.item.platforms, ["windows"]);
         assert_eq!(saved.item.license, first.item.license);
         assert!(save().await.is_err());
+        assert!(state
+            .db()
+            .unwrap()
+            .draft_platforms_inferred(&first.id)
+            .unwrap());
         assert_eq!(
             state
                 .db()
@@ -535,6 +552,50 @@ mod tests {
                 .release_repo,
             draft.release_repo
         );
+    }
+
+    #[tokio::test]
+    async fn split_draft_preserves_saved_manual_platforms_across_switch_and_clear() {
+        let (_dir, state) = mock_state();
+        let mut item = crate::services::tests::sample_item("org/editor");
+        item.platforms = vec!["linux".into()];
+        item.identifiers = [("linux".into(), vec!["my-editor".into()])].into();
+        let mut entry = save_editor_draft(&state, item, super::super::DraftWrite::Create, None)
+            .await
+            .unwrap();
+        let srv = crate::test_support::serve(|request| {
+            let tag = if request.contains("/org/builds/") {
+                "v2"
+            } else {
+                "v1"
+            };
+            crate::test_support::Reply::ok(
+                serde_json::json!({"id":1,"tag_name":tag,"assets":[]}).to_string(),
+            )
+        })
+        .await;
+        for (target, version) in [(Some("org/builds"), "v2"), (None, "v1")] {
+            let mut draft = state
+                .db()
+                .unwrap()
+                .get_custom_app(&entry.id)
+                .unwrap()
+                .unwrap()
+                .item;
+            draft.release_repo = target.map(str::to_owned);
+            entry = save_editor_draft(
+                &state,
+                draft,
+                super::super::DraftWrite::Edit(entry.version_token),
+                Some(&srv.base),
+            )
+            .await
+            .unwrap();
+            assert_eq!(entry.item.platforms, ["linux"]);
+            assert_eq!(entry.item.identifiers["linux"], ["my-editor"]);
+            assert_eq!(entry.item.default_version, version);
+            assert_eq!(entry.item.release_repo.as_deref(), target);
+        }
     }
 
     fn mock_state() -> (tempfile::TempDir, AppState) {

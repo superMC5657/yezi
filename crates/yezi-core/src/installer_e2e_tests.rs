@@ -145,7 +145,7 @@ impl InstallerHost for SourcesHost<'_> {
         revalidate: bool,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<Output = Result<yezi_model::models::AppDetail, String>>
+            dyn std::future::Future<Output = crate::AppResult<yezi_model::models::AppDetail>>
                 + Send
                 + 'a,
         >,
@@ -157,13 +157,11 @@ impl InstallerHost for SourcesHost<'_> {
                     self.state, sources, app_id,
                 )
                 .await
-                .map_err(|e| e.to_string())
             } else {
                 crate::repositories::detail_service::resolve_app_detail(
                     self.state, sources, app_id, false,
                 )
                 .await
-                .map_err(|e| e.to_string())
             }
         })
     }
@@ -11213,9 +11211,21 @@ async fn split_download_binds_displayed_release_and_asset_before_any_transfer() 
     let name = "Cumora-Setup-0.21.1.exe";
     let url = format!("{}/{name}", asset.base);
     let release = serde_json::json!({"node_id":"R1","tag_name":"v0.21.1","assets":[{"id":9,"name":name,"browser_download_url":url,"size":5_000_000,"digest":format!("sha256:{sha}")}]});
+    let phase = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let remote = phase.clone();
     let server = serve(move |req| {
         if req.starts_with("GET /repos/yetone/cumora-releases/releases/latest ") {
-            Reply::ok(release.to_string())
+            let mut response = release.clone();
+            match remote.load(std::sync::atomic::Ordering::SeqCst) {
+                1 => response["assets"][0]["id"] = serde_json::json!(10),
+                2 => response["assets"] = serde_json::json!([]),
+                3 => response["node_id"] = serde_json::json!("R2"),
+                4 => return Reply::status("404 Not Found"),
+                _ => {}
+            }
+            Reply::ok(response.to_string())
+        } else if req.starts_with("GET /repos/yetone/cumora-releases/releases?") {
+            Reply::ok("[]")
         } else if req.starts_with("GET /repos/yetone/cumora ") {
             Reply::ok(r#"{"private":false}"#)
         } else {
@@ -11224,6 +11234,7 @@ async fn split_download_binds_displayed_release_and_asset_before_any_transfer() 
     })
     .await;
     let mut expected = ReleaseTarget {
+        digests: Default::default(),
         app_id: id.into(),
         repo: "yetone/cumora-releases".into(),
         id: "R1".into(),
@@ -11241,11 +11252,18 @@ async fn split_download_binds_displayed_release_and_asset_before_any_transfer() 
     let run = async |target: ReleaseTarget| {
         download::download_bound(state.events.as_ref(), &host, id, Some(name), Some(&target)).await
     };
+    let mut checked = expected.clone();
+    checked.digests.insert(name.into(), "0".repeat(64));
+    let error = download::download_bound(state.events.as_ref(), &host, id, None, Some(&checked))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, crate::AppError::ReleaseChanged));
     let mut replaced = expected.clone();
     replaced.assets = Some([(name.into(), "old".into())].into());
     for wrong in [
         replaced,
         ReleaseTarget {
+            digests: Default::default(),
             app_id: "other/product".into(),
             ..expected.clone()
         },
@@ -11274,6 +11292,26 @@ async fn split_download_binds_displayed_release_and_asset_before_any_transfer() 
         .unwrap();
     let token = download::source_token(&expected.tag, &detail.releases[0]).unwrap();
     expected.assets = Some([(name.into(), token)].into());
+    let mut stale = detail;
+    stale.is_stale = Some(true);
+    stale.release_target = Some(expected.clone());
+    crate::services::catalog_detail::project_release(&state, id, &mut stale).unwrap();
+    assert!(stale.release_target.is_none());
+    assert_eq!(stale.releases[0].name, name);
+    assert!(stale.releases[0].download_url.is_empty());
+    assert!(stale.releases[0].actions.is_none());
+    stale.release.as_mut().unwrap().repo = "old/builds".into();
+    crate::services::catalog_detail::project_release(&state, id, &mut stale).unwrap();
+    assert!(stale.releases.is_empty());
+    for changed in 1..=4 {
+        phase.store(changed, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            run(expected.clone()).await,
+            Err(crate::AppError::ReleaseChanged)
+        ));
+        assert_eq!(asset.hits(), 0);
+    }
+    phase.store(0, std::sync::atomic::Ordering::SeqCst);
     let receipt = run(expected).await.unwrap();
     assert!(receipt.verified);
     assert_eq!(receipt.sha256, sha);
@@ -11340,20 +11378,49 @@ async fn split_managed_update_and_rustdesk_control_keep_source_ids_after_restart
                 github_api_base: Some(&api.base),
                 forge: None,
             };
-            let target = crate::models::ReleaseTarget {
-                app_id: id.clone(),
-                repo: repo.clone(),
-                id: version.into(),
-                tag: version.into(),
-                assets: None,
+            let target = if mode == InstallMode::Update {
+                let report =
+                    crate::services::updates_check::check_for_updates_inner(&state, true, sources)
+                        .await
+                        .unwrap();
+                let checked = report
+                    .items
+                    .into_iter()
+                    .find(|row| row.app_id == id)
+                    .unwrap();
+                let target = checked.release_target.unwrap();
+                assert_eq!(target.repo, repo);
+                assert_eq!(target.id, version);
+                assert_eq!(
+                    state.db().unwrap().get_cached_updates().unwrap()[0]
+                        .release_target
+                        .as_ref(),
+                    Some(&target)
+                );
+                Some(target)
+            } else {
+                None
             };
             let request = InstallRequest {
                 app_id: id.clone(),
                 mode,
                 expected_version: (mode == InstallMode::Update).then(|| version.into()),
-                release_target: (mode == InstallMode::Update).then_some(target),
+                release_target: target,
                 ..Default::default()
             };
+            if mode == InstallMode::Update {
+                let legacy = InstallRequest {
+                    app_id: id.clone(),
+                    mode,
+                    ..Default::default()
+                };
+                let error =
+                    install_or_update_with_sources(None, &state, sources, legacy, win_host())
+                        .await
+                        .unwrap_err();
+                assert!(matches!(error, crate::AppError::ReleaseChanged), "{error}");
+                assert_eq!(binary.hits(), 0);
+            }
             let installed =
                 install_or_update_with_sources(None, &state, sources, request, win_host())
                     .await

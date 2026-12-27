@@ -9,7 +9,7 @@ import threading
 
 HOST = "mirror.fixture.invalid"
 NAME = "tool-macos-arm64.rar"
-PATH = "/https://github.com/fixture/tool/releases/download/v2/" + NAME
+PATH = "/https://github.com/fixture/builds/releases/download/v2/" + NAME
 TEST = "installer::download::tests::actual_manual_archive_through_trusted_https_mirror"
 
 

@@ -4,7 +4,7 @@ use crate::modals::CollectionPreviewModal;
 use crate::stores::DownloadTaskMode;
 use gpui::WeakEntity;
 use yezi_core::installer::{InstallFailure, InstallRequest};
-use yezi_core::models::{InstallMode, InstallPlacement};
+use yezi_core::models::InstallMode;
 
 #[derive(Default)]
 pub(in crate::stores::app_store) struct InstallQueue {
@@ -21,10 +21,14 @@ struct InstallJob {
     in_batch: bool,
 }
 
+struct BatchItem {
+    name: String,
+    request: InstallRequest,
+}
+
 struct Batch {
-    targets: std::collections::HashMap<String, yezi_core::models::ReleaseTarget>,
     collection: Option<WeakEntity<CollectionPreviewModal>>,
-    remaining: std::vec::IntoIter<(String, String, Option<String>)>,
+    remaining: std::vec::IntoIter<BatchItem>,
     success: usize,
     failed: usize,
     skipped: usize,
@@ -107,24 +111,23 @@ impl AppStore {
         is_update: bool,
         cx: &mut Context<Self>,
     ) {
-        self.install_with_destination(
-            app_id,
-            asset_name,
-            (
-                InstallPlacement::Portable,
-                None,
-                if is_update {
-                    self.library
-                        .updates
-                        .iter()
-                        .find(|u| canonical_lookup_id(&u.app_id) == canonical_lookup_id(app_id))
-                        .and_then(|u| u.release_target.clone())
-                } else {
-                    None
-                },
-            ),
+        let update = is_update
+            .then(|| {
+                self.library
+                    .updates
+                    .iter()
+                    .find(|u| canonical_lookup_id(&u.app_id) == canonical_lookup_id(app_id))
+            })
+            .flatten();
+        self.start_individual_install(
+            InstallRequest {
+                app_id: app_id.into(),
+                asset_name,
+                mode: install_mode_for_update_flag(is_update),
+                release_target: update.and_then(|u| u.release_target.clone()),
+                ..Default::default()
+            },
             directory,
-            is_update,
             cx,
         );
     }
@@ -137,45 +140,20 @@ impl AppStore {
         is_update: bool,
         cx: &mut Context<Self>,
     ) {
-        self.install_with_destination(
-            app_id,
-            asset,
-            (InstallPlacement::Portable, None, target),
-            None,
-            is_update,
-            cx,
-        );
-    }
-
-    pub fn install_with_destination(
-        &mut self,
-        app_id: &str,
-        asset_name: Option<String>,
-        (placement, expected_install_dir, release_target): (
-            InstallPlacement,
-            Option<String>,
-            Option<yezi_core::models::ReleaseTarget>,
-        ),
-        directory: Option<PathBuf>,
-        is_update: bool,
-        cx: &mut Context<Self>,
-    ) {
         self.start_individual_install(
             InstallRequest {
                 app_id: app_id.into(),
-                asset_name,
-                placement,
-                release_target,
-                expected_install_dir,
+                asset_name: asset,
                 mode: install_mode_for_update_flag(is_update),
+                release_target: target,
                 ..Default::default()
             },
-            directory,
+            None,
             cx,
         );
     }
 
-    pub(super) fn start_individual_install(
+    pub(crate) fn start_individual_install(
         &mut self,
         mut request: InstallRequest,
         directory: Option<PathBuf>,
@@ -190,7 +168,7 @@ impl AppStore {
                     .remaining
                     .as_slice()
                     .iter()
-                    .any(|(id, _, _)| canonical_lookup_id(id) == key)
+                    .any(|item| canonical_lookup_id(&item.request.app_id) == key)
             })
         {
             return;
@@ -361,33 +339,49 @@ impl AppStore {
     }
 
     pub fn batch_update_all(&mut self, targets: Vec<UpdateItem>, cx: &mut Context<Self>) {
-        let records = targets
-            .iter()
-            .filter_map(|row| {
-                Some((
-                    canonical_lookup_id(&row.app_id),
-                    row.release_target.clone()?,
-                ))
+        let items = targets
+            .into_iter()
+            .map(|item| BatchItem {
+                name: item.app_name,
+                request: InstallRequest {
+                    app_id: item.app_id,
+                    expected_version: Some(item.latest_version),
+                    release_target: item.release_target,
+                    mode: InstallMode::Update,
+                    ..Default::default()
+                },
             })
             .collect();
-        let targets = targets
-            .into_iter()
-            .map(|item| (item.app_id, item.app_name, Some(item.latest_version)))
-            .collect();
-        if self.start_install_batch(targets, None, cx) {
-            if let Some(batch) = self.installs.batch.as_mut() {
-                batch.targets = records;
-            }
-        }
+        self.start_install_batch(items, None, cx);
     }
 
     pub(crate) fn install_batch_busy(&self) -> bool {
         self.installs.batch.is_some()
     }
 
-    pub(crate) fn start_install_batch(
+    pub(crate) fn start_collection_batch(
         &mut self,
-        mut targets: Vec<(String, String, Option<String>)>,
+        targets: Vec<(String, String)>,
+        owner: WeakEntity<CollectionPreviewModal>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let items = targets
+            .into_iter()
+            .map(|(app_id, name)| BatchItem {
+                name,
+                request: InstallRequest {
+                    app_id,
+                    mode: InstallMode::Install,
+                    ..Default::default()
+                },
+            })
+            .collect();
+        self.start_install_batch(items, Some(owner), cx)
+    }
+
+    fn start_install_batch(
+        &mut self,
+        mut targets: Vec<BatchItem>,
         collection: Option<WeakEntity<CollectionPreviewModal>>,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -399,10 +393,9 @@ impl AppStore {
             return false;
         }
         let mut seen = HashSet::new();
-        targets.retain(|(id, _, _)| seen.insert(canonical_lookup_id(id)));
+        targets.retain(|item| seen.insert(canonical_lookup_id(&item.request.app_id)));
         self.library.is_updating_all = collection.is_none();
         self.installs.batch = Some(Batch {
-            targets: Default::default(),
             collection,
             remaining: targets.into_iter(),
             success: 0,
@@ -427,10 +420,10 @@ impl AppStore {
         if !batch.mounted() {
             return;
         }
-        while let Some((app_id, name, expected_version)) = batch.remaining.next() {
-            let key = canonical_lookup_id(&app_id);
+        while let Some(BatchItem { name, request }) = batch.remaining.next() {
+            let key = canonical_lookup_id(&request.app_id);
             if !self.can_install(&key)
-                || (batch.collection.is_some() && self.library.is_installed(&app_id))
+                || (batch.collection.is_some() && self.library.is_installed(&request.app_id))
             {
                 batch.record(Outcome::Skipped);
                 continue;
@@ -442,18 +435,10 @@ impl AppStore {
                     modal.set_install_progress(Some((current, total, name)), cx);
                 });
             }
-            let mode = install_mode_for_update_flag(batch.collection.is_none());
-            let release_target = batch.targets.remove(&key);
             self.installs.batch = Some(batch);
             self.start_install_job(
                 InstallJob {
-                    request: InstallRequest {
-                        app_id,
-                        release_target,
-                        expected_version,
-                        mode,
-                        ..Default::default()
-                    },
+                    request,
                     directory: None,
                     in_batch: true,
                 },
@@ -835,14 +820,17 @@ impl AppStore {
                 }
                 Outcome::NeedsReview
             }
+            Err(err) if yezi_core::installer::download::release_changed(&err.error) => {
+                self.downloads.mark_command_error(id, &err.error);
+                cx.emit(AppEvent::detail_cache_invalidate(id.clone()));
+                if job.in_batch || !self.detail_visible(id) {
+                    let message = t(locale, "detail.install.release_changed");
+                    self.emit_toast(format!("{id} · {message}"), NoticeTone::Warning, cx);
+                }
+                Outcome::Skipped
+            }
             Err(err) => {
                 let message = yezi_core::services::user_error_detail(&err.error);
-                if yezi_core::installer::download::release_changed(&err.error) {
-                    cx.emit(crate::stores::AppEvent::DetailCacheInvalidate { app_id: id.clone() });
-                    if job.in_batch {
-                        self.emit_toast(format!("{id} · {message}"), NoticeTone::Warning, cx);
-                    }
-                }
                 if let Some(stage) = yezi_core::services::cancellation_stage(&err.error) {
                     self.finish_cancellation(id, stage, job.in_batch, cx);
                     Outcome::Skipped

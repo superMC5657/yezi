@@ -366,7 +366,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
     activeDetailIdRef.current = null;
     setSelectedApp(null);
   }, [activeDetailIdRef]);
-  const refreshSelectedDetail = useCallback((id: string) => handleOpenDetail(id, true), [handleOpenDetail]);
+  const refreshSelectedDetail = useCallback((id: string) => handleOpenDetail(id, true, false), [handleOpenDetail]);
   const moveDetailIn = useCallback(
     (app: AppDetailViewModel) => void handleDetailMoveIn(app),
     [handleDetailMoveIn],
@@ -772,7 +772,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
             oauthUser={oauthUser}
             onClose={closeSelectedDetail}
             onInstall={handleInstallApp}
-            onUpdateAsset={myApps.handleUpdateApp}
+            onUpdateAsset={myApps.handleDetailUpdate}
             onObservedPackageUpdate={myApps.handleObservedPackageUpdate}
             onLaunch={handleLaunchApp}
             onPreviewUninstall={requestUninstallPreview}

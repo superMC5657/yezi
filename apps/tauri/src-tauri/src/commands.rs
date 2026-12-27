@@ -2181,25 +2181,39 @@ mod shared_data_tests {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let rt = core(dir.path(), &runtime);
+        let id = "yetone/cumora";
+        let target = "yetone/cumora-releases";
+        let server = runtime.block_on(rt.custom().serve_draft_releases(id, target, "v0.21.1"));
         with_ipc(&rt, |invoke| {
-            let item: Value = serde_json::from_str(include_str!(
+            let mut item: Value = serde_json::from_str(include_str!(
                 "../../../../tests/fixtures/split_release.json"
             ))
             .unwrap();
-            let id = "yetone/cumora";
-            let draft = rt
-                .custom()
-                .write_custom_draft(
-                    serde_json::from_value(item.clone()).unwrap(),
-                    services::DraftWrite::Create,
+            item.as_object_mut().unwrap().remove("release_repo");
+            item["default_version"] = json!("v0");
+            let mut saved =
+                invoke("save_custom_app", json!({"item":item, "intent":"create"})).unwrap();
+            for repo in [Some(target), None, Some(target)] {
+                let reopened = rt.custom().list_custom_apps(false).unwrap().remove(0);
+                assert_eq!(reopened.version_token, saved["version_token"]);
+                let mut edit = reopened.item;
+                edit.release_repo = repo.map(str::to_owned);
+                saved = invoke(
+                    "save_custom_app",
+                    json!({"item":edit,"intent":{"edit":reopened.version_token}}),
                 )
                 .unwrap();
-            let saved = invoke(
-                "save_custom_app",
-                json!({"item":item,"intent":{"edit":draft.version_token}}),
-            )
-            .unwrap();
-            assert_eq!(saved["item"]["release_repo"], "yetone/cumora-releases");
+                assert_eq!(saved["item"]["release_repo"].as_str(), repo);
+                assert_eq!(
+                    saved["item"]["default_version"],
+                    if repo.is_some() {
+                        "v0.21.1"
+                    } else {
+                        "v1-source"
+                    }
+                );
+            }
+            assert_eq!(server.hits(), 3);
             invoke("collect_local_app", json!({"id":id})).unwrap();
             let payload = invoke("get_custom_app_pr_payload", json!({"id":id})).unwrap();
             let url = invoke("get_custom_app_pr_url", json!({"id":id})).unwrap();

@@ -139,14 +139,16 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     isInstalling ||
     isInstallingGlobal ||
     Boolean(activeDownloadTask && activeDownloadTask.mode !== 'download_only' && (isTaskDownloading || isTaskInstalling));
-  const effectiveIsBusy = effectiveIsInstalling || effectiveIsDownloadingOnly || Boolean(app.isRefreshing && app.release);
+  const readOnlyRelease = app.release?.status === 'unavailable' || app.release?.status === 'empty';
+  const effectiveIsBusy = readOnlyRelease || effectiveIsInstalling || effectiveIsDownloadingOnly || Boolean(app.isRefreshing && app.release);
   const canCancelDownload = Boolean(onCancelDownload && isTaskDownloading && !activeDownloadTask?.isTampered);
   const isCancellingDownload = Boolean(activeDownloadTask?.isCancelling);
   const showInstallErrorForApp = useCallback(
-    (reqAppId: string, message: string) => {
+    (reqAppId: string, error: unknown) => {
       if (!isMountedRef.current || currentAppIdRef.current !== reqAppId) return;
-      setInstallError(message);
-      if (message === t('detail.install.release_changed')) {
+      const changed = releaseChanged(error);
+      setInstallError(changed ? t('detail.install.release_changed') : installErrorMessage(error, t('install_confirm.unverified_source')));
+      if (changed) {
         setSelectedAssetName(null);
         setSelectedPackage(null);
         setLocationAsset(undefined);
@@ -237,6 +239,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
   const isAuthExpired = Boolean(oauthUser?.is_expired || app.isAuthExpired);
 
   const primaryAsset: ReleaseAsset | undefined = useMemo(() => {
+    if (readOnlyRelease) return undefined;
     if (selectedAssetName) {
       return releases.find((r) => r.name === selectedAssetName);
     }
@@ -297,7 +300,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     if (osMatch) return osMatch;
 
     return releases[0];
-  }, [releases, selectedAssetName, currentOs, currentArch]);
+  }, [releases, selectedAssetName, currentOs, currentArch, readOnlyRelease]);
 
   // A refresh can change the default, URL, digest, or capability without changing
   // the app ID. A previous command may finish, but must not populate this choice.
@@ -366,7 +369,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       if (res && currentChoiceRef.current.revision === choiceRevision) setDownloadedFile({ choice: choiceRevision, result: res });
     } catch (e) {
       if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
-        showInstallErrorForApp(reqAppId, releaseChanged(e) ? t('detail.install.release_changed') : installErrorMessage(e, t('install_confirm.unverified_source')));
+        showInstallErrorForApp(reqAppId, e);
       }
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {
@@ -417,7 +420,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
           else await onObservedPackageUpdate(app.id, primaryAsset.name, selectedPackageChoice);
         } catch (e) {
           if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
-            showInstallErrorForApp(normalizeId(app.id), releaseChanged(e) ? t('detail.install.release_changed') : installErrorMessage(e, t('install_confirm.unverified_source')));
+            showInstallErrorForApp(normalizeId(app.id), e);
           }
         } finally {
           if (isMountedRef.current && currentAppIdRef.current === normalizeId(app.id)) setIsInstalling(false);
@@ -433,7 +436,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
             else await onUpdateAsset(app.id, explicitUpdateAsset.name);
           } catch (e) {
             if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
-              showInstallErrorForApp(normalizeId(app.id), releaseChanged(e) ? t('detail.install.release_changed') : installErrorMessage(e, t('install_confirm.unverified_source')));
+              showInstallErrorForApp(normalizeId(app.id), e);
             }
           } finally {
             if (isMountedRef.current && currentAppIdRef.current === normalizeId(app.id)) setIsInstalling(false);
@@ -464,7 +467,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
       else await onInstall(rawAppId, assetName, dir);
     } catch (e) {
       if (currentChoiceRef.current.revision === choiceRevision && !cancellationStage(e)) {
-        showInstallErrorForApp(reqAppId, releaseChanged(e) ? t('detail.install.release_changed') : installErrorMessage(e, t('install_confirm.unverified_source')));
+        showInstallErrorForApp(reqAppId, e);
       }
     } finally {
       if (isMountedRef.current && currentAppIdRef.current === reqAppId) {

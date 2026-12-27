@@ -88,14 +88,16 @@ export function useDownloadTasks({
     (
       key: string,
       rawId: string,
-      mode: DownloadTaskMode,
-      assetName?: string,
-      customInstallDir?: string,
-      placement?: InstallPlacement,
-      observedPackageChoice?: string,
-      expectedVersion?: string,
-      expectedInstallDir?: string,
-      releaseTarget?: ReleaseTarget,
+      { mode, assetName, customInstallDir, placement, observedPackageChoice, expectedVersion, expectedInstallDir, releaseTarget }: {
+        mode: DownloadTaskMode;
+        assetName?: string;
+        customInstallDir?: string;
+        placement?: InstallPlacement;
+        observedPackageChoice?: string;
+        expectedVersion?: string;
+        expectedInstallDir?: string;
+        releaseTarget?: ReleaseTarget;
+      },
     ) => {
       const meta = resolveTaskMeta(rawId, key);
       const item: DownloadTaskItem = {

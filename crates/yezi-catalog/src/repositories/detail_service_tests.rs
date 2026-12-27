@@ -3372,3 +3372,45 @@ async fn split_rolling_tag_is_never_replaced_by_catalog_snapshot() {
         state.catalog().sync_from_db(&state.db().unwrap()).unwrap();
     }
 }
+
+#[tokio::test]
+async fn split_checksum_uses_only_the_release_repositories_manifest() {
+    let state = test_state();
+    let id = "org/source";
+    let mut item = catalog_item(id, &[]);
+    item.release_repo = Some("org/builds".into());
+    state
+        .catalog()
+        .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+        .unwrap();
+    let checksums = serve(|req| {
+        let byte = if req.starts_with("GET /builds/SHA256SUMS ") {
+            "ab"
+        } else {
+            "cd"
+        };
+        Reply::ok(format!("{}  tool.zip\n", byte.repeat(32)))
+    })
+    .await;
+    let root = checksums.base.clone();
+    let api = serve(move |req| {
+        if req.contains("/releases/latest") {
+            let repo = if req.contains("/org/builds/") {"builds"} else {"source"};
+            let response = serde_json::json!({"id":2,"tag_name":"v2","assets":[
+                {"id":31,"name":"tool.zip","size":20000000,"browser_download_url":format!("{root}/{repo}/tool.zip")},
+                {"id":32,"name":"SHA256SUMS","size":80,"browser_download_url":format!("{root}/{repo}/SHA256SUMS")}
+            ]});
+            Reply::ok(response.to_string())
+        } else {Reply::status("404 Not Found")}
+    }).await;
+    let detail = resolve_app_detail(&state, github(&api.base), id, true)
+        .await
+        .unwrap();
+    assert_eq!(detail.releases[0].sha256, Some("ab".repeat(32)));
+    assert_eq!(checksums.hits(), 1);
+    assert!(checksums.requests()[0].starts_with("GET /builds/SHA256SUMS "));
+    assert!(!api
+        .requests()
+        .iter()
+        .any(|req| req.contains("/org/source/releases/")));
+}

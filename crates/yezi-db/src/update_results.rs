@@ -47,12 +47,19 @@ impl Database {
         } else {
             row.checked_at
         };
+        // 保存检查时的证据。详情或保鲜随后确认的同名新包不能替换用户看到的目标。
+        let target = self
+            .bind_update_target(row.item())?
+            .release_target
+            .map(|target| serde_json::to_string(&target))
+            .transpose()
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         self.exec_write(
             r#"
             INSERT INTO update_results (
                 app_id, app_name, installed_version, latest_version,
-                has_update, changelog, icon, icon_bg, checked_at, build_changed, published_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                has_update, changelog, icon, icon_bg, checked_at, build_changed, published_at, release_target_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             ON CONFLICT(app_id) DO UPDATE SET
                 app_name = excluded.app_name,
                 installed_version = excluded.installed_version,
@@ -63,7 +70,8 @@ impl Database {
                 icon_bg = excluded.icon_bg,
                 checked_at = excluded.checked_at,
                 build_changed = excluded.build_changed,
-                published_at = excluded.published_at;
+                published_at = excluded.published_at,
+                release_target_json = excluded.release_target_json;
             "#,
             params![
                 clean_id,
@@ -77,6 +85,7 @@ impl Database {
                 checked_at,
                 row.build_changed,
                 row.published_at,
+                target,
             ],
         )?;
         Ok(())
@@ -97,8 +106,7 @@ impl Database {
         })
     }
 
-    /// 更新中心列表读（DB-only，无网络）：仅 `has_update=1` 行，按 `app_id` 排序。
-    /// 规则过滤（frozen/hidden/skip）与版本重校验由命令层执行，此处只做形状投影。
+    /// 为本轮检查固定当前发布节点及已确认的摘要。
     pub fn bind_update_target(&self, mut item: UpdateItem) -> Result<UpdateItem> {
         if let Some(known) = self
             .release_evidence(&item.app_id)?
@@ -110,6 +118,7 @@ impl Database {
                     repo: self.release_source(&item.app_id)?,
                     id,
                     tag: item.latest_version.clone(),
+                    digests: known.digests,
                     assets: None,
                 });
             }
@@ -117,34 +126,50 @@ impl Database {
         Ok(item)
     }
 
+    pub fn checked_target(
+        &self,
+        id: &str,
+        tag: &str,
+    ) -> Result<Option<yezi_model::models::ReleaseTarget>> {
+        let raw: Option<String> = self.query_scalar_opt(
+            "SELECT release_target_json FROM update_results WHERE app_id=?1 AND latest_version=?2 AND release_target_json IS NOT NULL",
+            params![id, tag])?;
+        raw.map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })
+    }
+
     pub fn get_cached_updates(&self) -> Result<Vec<UpdateItem>> {
         self.query_vec(
             r#"
-            SELECT u.app_id, app_name, installed_version, latest_version,
-                   changelog, icon, icon_bg, e.release_id, COALESCE(s.target,u.app_id)
-            FROM update_results u
-            LEFT JOIN release_evidence e ON e.app_id=u.app_id AND e.tag=u.latest_version
-            LEFT JOIN split_release_sources s ON s.app_id=u.app_id
-            WHERE has_update = 1 ORDER BY u.app_id ASC
+            SELECT app_id, app_name, installed_version, latest_version,
+                   changelog, icon, icon_bg, release_target_json
+            FROM update_results WHERE has_update = 1 ORDER BY app_id ASC
             "#,
             [],
             |row| {
                 let icon_str: String = row.get(5)?;
                 let icon_bg_str: String = row.get(6)?;
                 let tag: String = row.get(3)?;
-                let repo: String = row.get(8)?;
-                let app_id: String = row.get(0)?;
                 Ok(UpdateItem {
-                    release_target: row.get::<_, Option<String>>(7)?.map(|id| {
-                        yezi_model::models::ReleaseTarget {
-                            app_id: app_id.clone(),
-                            repo,
-                            id,
-                            tag: tag.clone(),
-                            assets: None,
-                        }
-                    }),
-                    app_id,
+                    release_target: row
+                        .get::<_, Option<String>>(7)?
+                        .map(|raw| serde_json::from_str(&raw))
+                        .transpose()
+                        .map_err(|e| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                7,
+                                rusqlite::types::Type::Text,
+                                Box::new(e),
+                            )
+                        })?,
+                    app_id: row.get(0)?,
                     app_name: row.get(1)?,
                     current_version: row.get(2)?,
                     latest_version: tag,
@@ -349,6 +374,31 @@ mod update_results_tests {
         )
         .unwrap();
         assert_eq!(verdict(), None);
+    }
+
+    #[test]
+    fn split_cached_update_freezes_checked_digest_and_never_invents_a_legacy_target() {
+        let db = Database::open_in_memory().unwrap();
+        let check = row("o/r", "v1", "v2", true);
+        db.save_update_check(&check).unwrap();
+        let mut evidence = crate::release_evidence::ReleaseEvidence {
+            release_id: Some("node".into()),
+            tag: Some("v2".into()),
+            digests: [("tool.deb".into(), "a".repeat(64))].into(),
+            ..Default::default()
+        };
+        db.confirm_release("o/r", &evidence, 1).unwrap();
+        assert!(db.get_cached_updates().unwrap()[0].release_target.is_none());
+        db.save_update_check(&check).unwrap();
+        evidence.digests.insert("tool.deb".into(), "b".repeat(64));
+        db.confirm_release("o/r", &evidence, 2).unwrap();
+        let rows = db.get_cached_updates().unwrap();
+        let checked = rows[0].release_target.as_ref().unwrap();
+        assert_eq!(checked.digests["tool.deb"], "a".repeat(64));
+        assert_eq!(
+            db.checked_target("o/r", "v2").unwrap().as_ref(),
+            Some(checked)
+        );
     }
 
     #[test]

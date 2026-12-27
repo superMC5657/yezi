@@ -11,7 +11,7 @@ import type {
   ViewType,
 } from '../../types';
 import { tauriApi } from '../../services/api';
-import { installErrorMessage, installPendingKind, isAlreadyCurrent } from '../../services/api/installer';
+import { installArgs, releaseChanged, installErrorMessage, installPendingKind, isAlreadyCurrent } from '../../services/api/installer';
 import { normalizeId, normalizeIdLowerSet } from '../../services/normalizeId';
 import type { CatalogListsStore } from './useCatalogLists';
 import type { BatchInstallOutcome } from './useInstallState';
@@ -240,9 +240,9 @@ export function useUpdatesState({
       return;
     }
     try {
-      const updatedApp = update?.release_target
-        ? await tauriApi.installApp(id, undefined, undefined, undefined, 'update', undefined, undefined, undefined, update.latest_version, undefined, update.release_target)
-        : await tauriApi.installApp(id, undefined, undefined, undefined, 'update');
+      const updatedApp = await tauriApi.installApp(...installArgs(id, {
+        mode: 'update', releaseTarget: update?.release_target, expectedVersion: update?.release_target?.tag,
+      }));
       const key = normalizeId(id);
       setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), updatedApp]);
       setUpdates((prev) => prev.filter((u) => normalizeId(u.app_id) !== key));
@@ -330,11 +330,9 @@ export function useUpdatesState({
               skipped++;
             }
           } else {
-            const args: Parameters<typeof tauriApi.installApp> = [
-              u.app_id, undefined, undefined, undefined, 'update', undefined, undefined, undefined, u.latest_version,
-            ];
-            if (u.release_target) args[10] = u.release_target;
-            const updatedApp = await tauriApi.installApp(...args);
+            const updatedApp = await tauriApi.installApp(...installArgs(u.app_id, {
+              mode: 'update', expectedVersion: u.latest_version, releaseTarget: u.release_target,
+            }));
             const key = normalizeId(u.app_id);
             setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), updatedApp]);
             updatedIds.add(key);
@@ -344,6 +342,9 @@ export function useUpdatesState({
           if (isAlreadyCurrent(err)) {
             skipped++;
             updatedIds.add(normalizeId(u.app_id));
+          } else if (releaseChanged(err)) {
+            skipped++;
+            showToastRef.current(`${u.app_id} · ${tRef.current('detail.install.release_changed')}`, 'warning');
           } else if (installPendingKind(err)) pending++; else failCount++;
         }
       }

@@ -34,6 +34,7 @@ struct Pending {
     token: String,
     request: InstallRequest,
     identity: [u8; 32],
+    destination: [u8; 32],
 }
 
 #[derive(Default)]
@@ -86,6 +87,7 @@ impl Approvals {
 pub(super) struct Selection<'a> {
     pub detail_id: &'a str,
     pub version: &'a str,
+    pub release: Option<&'a yezi_model::models::ReleaseRecord>,
     pub asset: &'a ReleaseAsset,
     pub mode: InstallMode,
     /// 便携版根目录或共享目录
@@ -106,8 +108,9 @@ impl Attempt {
             return gate;
         }
         let identity: [u8; 32] = Sha256::digest(serde_json::to_vec(&(
-            yezi_model::canonical_lookup_id(selection.detail_id),
             selection.version,
+            selection.release.map(|r| (&r.repo, &r.id)),
+            &asset.upstream_id,
             &asset.name,
             &asset.download_url,
             asset.size_bytes,
@@ -115,6 +118,10 @@ impl Attempt {
             &asset.kind,
             &asset.arch,
             &asset.os,
+        ))?)
+        .into();
+        let destination: [u8; 32] = Sha256::digest(serde_json::to_vec(&(
+            yezi_model::canonical_lookup_id(selection.detail_id),
             selection.mode,
             selection.install_base,
             selection.download_dir,
@@ -122,6 +129,9 @@ impl Attempt {
         .into();
         if let Some(item) = &self.expected {
             if item.identity != identity {
+                return Err(AppError::ReleaseChanged);
+            }
+            if item.destination != destination {
                 return Err(stale_approval());
             }
             return download::check_unverified_asset_gate(&req.app_id, asset, true);
@@ -141,6 +151,7 @@ impl Attempt {
                     token: token.clone(),
                     request: req.clone(),
                     identity,
+                    destination,
                 },
             );
         self.offered = Some(token);
@@ -171,6 +182,7 @@ mod tests {
         Selection {
             detail_id: "owner/a",
             version: "1.0",
+            release: None,
             asset,
             mode: InstallMode::Update,
             install_base: Some("/portable"),
@@ -229,6 +241,10 @@ mod tests {
         let original = asset();
         let replacements = [
             ReleaseAsset {
+                upstream_id: Some("234".into()),
+                ..asset()
+            },
+            ReleaseAsset {
                 name: "b.zip".into(),
                 ..asset()
             },
@@ -267,12 +283,17 @@ mod tests {
             let mut req = request();
             let token = offer(&registry, &req);
             req.allow_unverified = true;
+            let asset_changed = selection.asset != &original || selection.version != "1.0";
             let mut attempt = registry.begin(&req, Some(&token)).unwrap();
             let err = attempt
                 .check(&registry, &req, selection)
                 .map(|_| downloads += 1)
                 .unwrap_err();
-            assert!(matches!(err, AppError::InvalidInput(_)));
+            if asset_changed {
+                assert!(matches!(err, AppError::ReleaseChanged));
+            } else {
+                assert!(matches!(err, AppError::InvalidInput(_)));
+            }
             assert!(attempt.offered.is_none());
         }
         assert_eq!(downloads, 0);

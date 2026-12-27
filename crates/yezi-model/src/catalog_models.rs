@@ -343,7 +343,8 @@ impl CatalogItem {
             && !crate::icon_meta::is_local_asset_presentation_url(t)
     }
 
-    /// 将应用详情中的保鲜字段合并回目录项（`stars`/`forks`/`default_version` 实时更新，
+    /// 将应用详情中的保鲜字段合并回目录项（`stars`/`forks` 实时更新，
+    /// GitHub 发布版本与日期使用同一份目录快照，
     /// `platforms`/`license`/`homepage`/`icon` 仅在目录缺省或为占位/自链时补齐，不覆盖目录已有精校值）。
     /// stale 详情或未发生任何变化时返回 `false`。
     pub fn merge_from_detail(&mut self, detail: &crate::models::AppDetail) -> bool {
