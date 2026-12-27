@@ -3,7 +3,7 @@ use rusqlite::Result;
 
 /// 当前 schema 版本（`PRAGMA user_version`）。
 /// 破坏性迁移在 `run_migrations` 的 match 迁移链中按版本推进，已发布版本语义不可更改。
-const CURRENT_USER_VERSION: i64 = 17;
+const CURRENT_USER_VERSION: i64 = 18;
 
 /// 判定历史 `["windows"]` 记录是否属于 macOS 包体错判（`app_details` 缓存含 `.app.zip`/`.app.tar.*` 等 macOS 资产，
 /// 或 `identifiers` 明确配置了 `macos` 标识且无 `windows` 标识），命中则就地纠正 `platforms`。
@@ -412,6 +412,10 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_custom_apps_status ON custom_apps(status);
 
             -- tag 为 NULL 明确表示已撤版，缺行表示尚无仓库发布证据。
+            CREATE TABLE IF NOT EXISTS split_release_sources (
+                app_id TEXT PRIMARY KEY,
+                target TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS release_evidence (
                 app_id TEXT PRIMARY KEY,
                 tag TEXT,
@@ -650,6 +654,7 @@ impl Database {
                     14 => self.migrate_v14_to_v15()?,
                     15 => self.migrate_v15_to_v16()?,
                     16 => self.migrate_v16_to_v17()?,
+                    17 => self.migrate_v17_to_v18()?,
                     other => {
                         return Err(rusqlite::Error::SqliteFailure(
                             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -975,6 +980,16 @@ impl Database {
 
     /// GitHub README 的旧投影可能把文档引用转成 raw 图片，或把片段编码进文件名。
     /// 只重建受影响的缓存。没有原文时使正文失效，保留版本、安装包和其他离线详情。
+    fn migrate_v17_to_v18(&self) -> Result<()> {
+        self.ensure_column(
+            "catalog_apps",
+            "release_repo",
+            "ALTER TABLE catalog_apps ADD COLUMN release_repo TEXT",
+        )?;
+        // 旧客户端的快照可能已丢弃发布仓，首次同步必须获取完整清单。
+        self.migrate_v14_to_v15()
+    }
+
     fn migrate_v16_to_v17(&self) -> Result<()> {
         if !self.record_exists(
             "SELECT count(*) FROM pragma_table_info('app_details')

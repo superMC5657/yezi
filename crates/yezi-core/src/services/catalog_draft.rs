@@ -337,6 +337,7 @@ fn build_draft(app: AppCore, remote: Option<String>) -> CatalogItem {
         .map(str::to_owned)
         .unwrap_or_else(|| format!("https://github.com/{owner}/{repo}"));
     CatalogItem {
+        release_repo: None,
         aliases: unique([name.to_lowercase(), repo.to_lowercase(), id.clone()]),
         name: name.into(),
         owner: owner.into(),

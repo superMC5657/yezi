@@ -52,6 +52,12 @@ pub struct CatalogItem {
     pub name: String,
     pub owner: String,
     pub repo: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_release_repo"
+    )]
+    pub release_repo: Option<String>,
     pub icon: String,
     pub icon_bg: String,
     pub description: String,
@@ -89,7 +95,50 @@ pub struct CatalogItem {
     pub identifiers: HashMap<String, Vec<String>>,
 }
 
+pub fn valid_release_repo(value: &str) -> bool {
+    let Some((owner, repo)) = value.split_once('/') else {
+        return false;
+    };
+    (1..=39).contains(&owner.len())
+        && !owner.starts_with('-')
+        && !owner.ends_with('-')
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && (1..=100).contains(&repo.len())
+        && !matches!(repo, "." | "..")
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn deserialize_release_repo<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)
+        .map_err(|_| serde::de::Error::custom("release_repo 必须是 GitHub owner/repo"))?;
+    if !valid_release_repo(&value) {
+        return Err(serde::de::Error::custom(
+            "release_repo 必须是 GitHub owner/repo",
+        ));
+    }
+    Ok(Some(value))
+}
+
 impl CatalogItem {
+    pub fn effective_release_repo(&self) -> Result<String, String> {
+        let source = format!("{}/{}", self.owner, self.repo);
+        match self.release_repo.as_deref() {
+            None => Ok(source),
+            Some(value) if !valid_release_repo(value) => Err(format!(
+                "{}: release_repo 必须是 GitHub owner/repo",
+                self.id
+            )),
+            Some(value) if value.eq_ignore_ascii_case(&source) => Ok(source),
+            Some(value) => Ok(value.to_ascii_lowercase()),
+        }
+    }
+
     /// 当前编译目标对应的平台键（与 catalog.json identifiers 的键对齐）。
     pub fn current_platform_key() -> &'static str {
         #[cfg(target_os = "windows")]
@@ -605,6 +654,7 @@ mod tests {
     fn dummy_item(platforms: Vec<String>) -> CatalogItem {
         // 构造字段顺序与 CatalogItem 定义（catalog.json 磁盘顺序）对齐，行为不变。
         CatalogItem {
+            release_repo: None,
             id: "unknown/repo".to_string(),
             name: "repo".to_string(),
             owner: "unknown".to_string(),
@@ -863,4 +913,38 @@ mod tests {
         assert!(bare.merge_from_detail(&detail_with("https://openmw.org")));
         assert_eq!(bare.homepage.as_deref(), Some("https://openmw.org"));
     }
+}
+
+#[test]
+fn release_repo_is_optional_but_never_silently_invalid() {
+    let mut items: Vec<CatalogItem> =
+        serde_json::from_str(include_str!("../../../assets/data/catalog.json")).unwrap();
+    let mut item = items.remove(0);
+    let mut raw = serde_json::to_value(&item).unwrap();
+    assert!(raw.get("release_repo").is_none());
+    for invalid in serde_json::json!([
+        null,
+        1,
+        "",
+        "a/..",
+        "a/b/c",
+        "a/b?x",
+        "a/b#tag",
+        "https://a/b",
+        "a/b@v1"
+    ])
+    .as_array()
+    .unwrap()
+    {
+        raw["release_repo"] = invalid.clone();
+        assert!(serde_json::from_value::<CatalogItem>(raw.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("release_repo"));
+    }
+    item.release_repo = Some(item.id.to_ascii_uppercase());
+    assert_eq!(
+        item.effective_release_repo().unwrap(),
+        format!("{}/{}", item.owner, item.repo)
+    );
 }

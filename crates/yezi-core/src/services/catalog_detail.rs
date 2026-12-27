@@ -717,6 +717,7 @@ mod repo_card_hydration_tests {
 
     pub(super) fn curated(id: &str) -> crate::github::CatalogItem {
         crate::github::CatalogItem {
+            release_repo: None,
             name: "精选".to_string(),
             icon: "https://official.example/logo.png".to_string(),
             description: "精选简介".to_string(),

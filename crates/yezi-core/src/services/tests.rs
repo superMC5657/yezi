@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn sample_item(id: &str) -> crate::github::CatalogItem {
     let (owner, repo) = id.split_once('/').unwrap_or(("o", id));
     crate::github::CatalogItem {
+        release_repo: None,
         id: id.to_string(),
         name: "Feed App".to_string(),
         owner: owner.to_string(),

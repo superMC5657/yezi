@@ -14,6 +14,7 @@ use std::sync::Mutex;
 fn sample_catalog() -> Vec<CatalogItem> {
     vec![
         CatalogItem {
+            release_repo: None,
             id: "mpv-player/mpv".to_string(),
             name: "mpv".to_string(),
             owner: "mpv-player".to_string(),
@@ -41,6 +42,7 @@ fn sample_catalog() -> Vec<CatalogItem> {
             identifiers: HashMap::new(),
         },
         CatalogItem {
+            release_repo: None,
             id: "jellyfin/jellyfin-media-player".to_string(),
             name: "Jellyfin Media Player".to_string(),
             owner: "jellyfin".to_string(),
@@ -68,6 +70,7 @@ fn sample_catalog() -> Vec<CatalogItem> {
             identifiers: HashMap::new(),
         },
         CatalogItem {
+            release_repo: None,
             id: "rustdesk/rustdesk".to_string(),
             name: "RustDesk".to_string(),
             owner: "rustdesk".to_string(),
@@ -1234,6 +1237,7 @@ fn phrase_coverage_respects_word_boundaries() {
 fn cat_item(id: &str, category: &str, desc: &str, aliases: &[&str]) -> CatalogItem {
     let (owner, repo) = id.split_once('/').unwrap();
     CatalogItem {
+        release_repo: None,
         id: id.to_string(),
         name: repo.to_string(),
         owner: owner.to_string(),

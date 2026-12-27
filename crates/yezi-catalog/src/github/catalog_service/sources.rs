@@ -98,6 +98,7 @@ pub fn prepare_manifest(items: &mut [CatalogItem], official: bool) -> Result<(),
             ));
         }
         item.id = id;
+        item.effective_release_repo()?;
         if !official {
             if !has_allowed_license(item) {
                 return Err(format!("收录清单第 {} 项未通过开源协议校验", i + 1));
@@ -305,7 +306,8 @@ impl CatalogService {
                 db.invalidate_catalog_overlay_in_tx(id, cataloged_ids.contains(id))?;
             }
         }
-        if ownership_added
+        if db.reconcile_release_sources_in_tx()?
+            || ownership_added
             || !ownership_changed.is_empty()
             || !previous.is_empty()
             || !graduated.is_empty()

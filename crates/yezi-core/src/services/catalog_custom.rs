@@ -444,6 +444,7 @@ pub(crate) fn validate_custom_draft(item: &CatalogItem, strict: bool) -> Vec<Dra
                 ForgeUnsupported(_) if item.owner.contains(':') => ("owner", "forge_unsupported"),
                 ForgeUnsupported(_) if item.repo.contains(':') => ("repo", "forge_unsupported"),
                 ForgeUnsupported(_) => ("id", "forge_unsupported"),
+                ReleaseRepo => ("release_repo", "release_repo_invalid"),
                 OwnerRequired => ("owner", "owner_required"),
                 RepoRequired => ("repo", "repo_required"),
                 CoordSlash => ("owner", "coord_slash"),
@@ -492,6 +493,7 @@ mod tests {
             version_token: "version".into(),
             id: id.to_string(),
             item: CatalogItem {
+                release_repo: None,
                 name: "Demo".to_string(),
                 description: "demo".to_string(),
                 default_version: "v0.1.0".to_string(),

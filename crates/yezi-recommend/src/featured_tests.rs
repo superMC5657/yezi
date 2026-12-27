@@ -7,6 +7,7 @@ const NOW: i64 = 1_800_000_000; // 2027-01-15
 fn item(id: &str, category: &str, stars: u64, desc: &str, added_at: Option<&str>) -> CatalogItem {
     let (owner, repo) = id.split_once('/').unwrap();
     CatalogItem {
+        release_repo: None,
         id: id.to_string(),
         name: repo.to_string(),
         owner: owner.to_string(),

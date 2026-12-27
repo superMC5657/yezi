@@ -239,6 +239,7 @@ fn test_resolve_detail_stats_license_unknown_sentinel() {
     assert_eq!(stats.license, "unknown");
 
     let bare_item = crate::github::models::CatalogItem {
+        release_repo: None,
         id: "o/r".to_string(),
         name: "R".to_string(),
         owner: "o".to_string(),
@@ -398,6 +399,7 @@ fn test_resolve_detail_stats_homepage_sanitizes_and_keeps_curated_external() {
         private: None,
     };
     let item = crate::github::models::CatalogItem {
+        release_repo: None,
         id: "OpenMW/openmw".to_string(),
         name: "OpenMW".to_string(),
         owner: "OpenMW".to_string(),
@@ -488,6 +490,7 @@ fn test_resolve_detail_stats_prefers_catalog_concrete_license_over_repo() {
         private: None,
     };
     let item = crate::github::models::CatalogItem {
+        release_repo: None,
         id: "o/r".to_string(),
         name: "R".to_string(),
         owner: "o".to_string(),
@@ -652,6 +655,7 @@ fn test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_
     let mut cached = stale_maccy.clone();
     cached.is_stale = None;
     let placeholder_item = crate::github::models::CatalogItem {
+        release_repo: None,
         id: "p0deje/maccy".to_string(),
         name: "Maccy".to_string(),
         owner: "p0deje".to_string(),

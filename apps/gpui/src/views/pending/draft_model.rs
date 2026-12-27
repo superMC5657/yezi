@@ -290,6 +290,7 @@ pub fn compute_pending_platform_counts(
 
 pub fn make_blank_draft_item() -> CatalogItem {
     CatalogItem {
+        release_repo: None,
         id: String::new(),
         name: String::new(),
         owner: String::new(),

@@ -101,6 +101,7 @@ pub(super) fn make_custom_entry(
         version_token: "version".into(),
         id: id.to_string(),
         item: CatalogItem {
+            release_repo: None,
             id: id.to_string(),
             name: repo.clone(),
             owner,
@@ -1119,6 +1120,7 @@ async fn local_library_write_and_set_app_hidden_refresh_catalog_and_restamp_rece
 
     // 插入一个自定义草稿并收为本地库成员，应自动刷新 `custom_app_entries` 与 `full_merged_catalog_apps`
     let item = CatalogItem {
+        release_repo: None,
         id: "acme/custom-demo".to_string(),
         name: "Custom Demo".to_string(),
         owner: "acme".to_string(),

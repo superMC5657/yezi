@@ -94,6 +94,7 @@ fn card(id: &str, platforms: &[&str], confirmed_other: bool) -> RepoCardUpsert {
 fn catalog_item(id: &str, platforms: &[&str]) -> crate::github::CatalogItem {
     let (owner, repo) = id.split_once('/').unwrap();
     crate::github::CatalogItem {
+        release_repo: None,
         id: id.to_string(),
         name: "精选".to_string(),
         owner: owner.to_string(),

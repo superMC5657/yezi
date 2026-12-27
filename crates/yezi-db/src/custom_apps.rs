@@ -101,10 +101,13 @@ pub enum DraftFieldError {
         "开源协议未通过收录校验（支持 OSI、CC0 和需人工复核的 No-Claude），当前 license='{0}'"
     )]
     LicenseOsi(String),
+    #[error("release_repo 必须是 GitHub owner/repo")]
+    ReleaseRepo,
 }
 
 fn validate_identity(item: &CatalogItem) -> Result<(), DraftFieldError> {
     use DraftFieldError::*;
+    item.effective_release_repo().map_err(|_| ReleaseRepo)?;
     if item.id.contains(':')
         || yezi_model::RepositoryUrlParser::parse(&item.id)
             .is_some_and(|coord| coord.forge != yezi_model::ForgeType::GitHub)

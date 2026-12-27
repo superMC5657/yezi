@@ -40,6 +40,7 @@ fn row_to_catalog_item(row: &rusqlite::Row<'_>) -> Result<CatalogItem> {
     let alternatives_json: String = row.get(23)?;
 
     Ok(CatalogItem {
+        release_repo: row.get(25)?,
         id: row.get(0)?,
         name: row.get(1)?,
         owner: row.get(2)?,
@@ -72,7 +73,7 @@ const SELECT_CATALOG_COLS: &str =
     "id, name, owner, repo, icon, icon_bg, description, description_en, \
     category, category_name, aliases_json, default_version, added_at, license, stars, forks, \
     is_verified, homepage, platforms_json, identifiers_json, install_dirs_json, \
-    search_subdirs_json, publishers_json, alternatives_json, released_at";
+    search_subdirs_json, publishers_json, alternatives_json, released_at, release_repo";
 
 // 额外源与本地库同 ID 时，保留快照投影但不参与远端读取；本地撤回后立即重新可见。
 const VISIBLE_REMOTE: &str = "NOT EXISTS (
@@ -106,8 +107,56 @@ impl Database {
 
     pub fn bump_catalog_projection_revision_in_tx(&self) -> Result<()> {
         self.require_transaction()?;
+        self.reconcile_release_sources_in_tx()?;
         let revision = self.catalog_projection_revision()?.wrapping_add(1);
         self.set_setting(CATALOG_PROJECTION_REVISION, &revision.to_string())
+    }
+
+    /// 仅存分仓差异，以便在转正、切源和撤销时一并清理原应用的发布投影。
+    pub fn reconcile_release_sources_in_tx(&self) -> Result<bool> {
+        self.require_transaction()?;
+        let changes = self.query_vec(&format!(
+            "WITH active(id,target) AS (
+                SELECT id,lower(release_repo) FROM catalog_apps WHERE ({VISIBLE_REMOTE})
+                UNION ALL SELECT id,lower(json_extract(payload_json,'$.release_repo'))
+                FROM custom_apps WHERE archived=0 AND status IN ('collected','local_collected','submitted')
+                  AND json_valid(payload_json)
+            ), mapped AS (SELECT * FROM active WHERE target<>id)
+            SELECT app_id,target,NULL FROM split_release_sources WHERE app_id NOT IN (SELECT id FROM mapped)
+            UNION ALL SELECT m.id,s.target,m.target FROM mapped m
+              LEFT JOIN split_release_sources s ON s.app_id=m.id WHERE s.target IS NOT m.target"
+        ), [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))?;
+        for (id, old, new) in &changes {
+            if let Some(target) = new {
+                self.exec_write(
+                    "INSERT OR REPLACE INTO split_release_sources VALUES(?1,?2)",
+                    params![id, target],
+                )?;
+            } else {
+                self.exec_write("DELETE FROM split_release_sources WHERE app_id=?1", [id])?;
+            }
+            for repo in [old.as_ref().unwrap_or(id), new.as_ref().unwrap_or(id)] {
+                self.exec_write("DELETE FROM api_etag_cache WHERE repo_id=?1 AND endpoint_url LIKE '%/releases/latest%'",[repo])?;
+            }
+            self.exec_write("DELETE FROM release_evidence WHERE app_id=?1", [id])?;
+            self.exec_write("DELETE FROM local_release_cache WHERE app_id=?1", [id])?;
+            self.exec_write(
+                "UPDATE app_details SET cached_at=0, latest_version='', releases_json='[]',
+                changelog='', platforms_json='[]', summary_platforms_json=NULL WHERE app_id=?1",
+                [id],
+            )?;
+            self.exec_write(
+                "UPDATE watched_apps SET notification_withdrawn=1 WHERE app_id=?1",
+                [id],
+            )?;
+            if !self
+                .get_managed_record(id)?
+                .is_some_and(|a| yezi_model::is_node_pm_install_method(&a.install_method))
+            {
+                self.exec_write("DELETE FROM update_results WHERE app_id=?1", [id])?;
+            }
+        }
+        Ok(!changes.is_empty())
     }
 
     pub fn catalog_snapshot_urls(&self) -> Result<Vec<String>> {
@@ -296,19 +345,20 @@ impl Database {
                 license, stars, forks, is_verified, homepage, platforms_json,
                 identifiers_json, install_dirs_json, search_subdirs_json, publishers_json,
                 forge, forge_host, manifest_synced_at, detail_synced_at, updated_at, source_url,
-                released_at
+                released_at, release_repo
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                 ?9, ?10, ?11, ?25, ?12, ?13,
                 ?14, ?15, ?16, ?17, ?18, ?19,
                 ?20, ?21, ?22, ?23,
                 'github', 'github.com', ?24, 0, ?24, ?26,
-                ?27
+                ?27, ?28
             )
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 owner = excluded.owner,
                 repo = excluded.repo,
+                release_repo = excluded.release_repo,
                 icon = excluded.icon,
                 icon_bg = excluded.icon_bg,
                 description = excluded.description,
@@ -363,6 +413,7 @@ impl Database {
                 alternatives_json,
                 source_url,
                 item.released_at,
+                item.release_repo,
             ],
         )?;
         Ok(())
@@ -580,6 +631,7 @@ mod tests {
 
     fn sample_item(id: &str, stars: u64) -> CatalogItem {
         CatalogItem {
+            release_repo: None,
             id: id.to_string(),
             name: "Demo".to_string(),
             owner: "o".to_string(),

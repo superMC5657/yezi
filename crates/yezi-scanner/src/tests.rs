@@ -23,6 +23,7 @@ pub(super) fn load_test_catalog() -> Vec<CatalogItem> {
 fn create_mock_catalog() -> Vec<CatalogItem> {
     vec![
         CatalogItem {
+            release_repo: None,
             id: "videolan/vlc".to_string(),
             name: "VLC Media Player".to_string(),
             owner: "videolan".to_string(),
@@ -57,6 +58,7 @@ fn create_mock_catalog() -> Vec<CatalogItem> {
             ],
         },
         CatalogItem {
+            release_repo: None,
             id: "obsproject/obs-studio".to_string(),
             name: "OBS Studio".to_string(),
             owner: "obsproject".to_string(),
@@ -670,6 +672,7 @@ fn test_batch_detect_catalog_apps() {
 fn test_match_unmanaged_filters_managed_with_canonical_healing_and_no_fabrication() {
     let mut catalog = create_mock_catalog();
     catalog.push(CatalogItem {
+        release_repo: None,
         id: "rustdesk/rustdesk".to_string(),
         name: "RustDesk".to_string(),
         owner: "rustdesk".to_string(),

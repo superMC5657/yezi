@@ -855,6 +855,7 @@ mod tests {
                         created_at: 1,
                         updated_at: 1,
                         item: CatalogItem {
+                            release_repo: None,
                             id: "acme/draft".to_string(),
                             name: "Draft".to_string(),
                             owner: "acme".to_string(),

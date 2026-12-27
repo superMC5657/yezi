@@ -412,6 +412,7 @@ mod backfill_tests {
 
     fn curated_item() -> crate::github::models::CatalogItem {
         crate::github::models::CatalogItem {
+            release_repo: None,
             id: "acme/tool".to_string(),
             name: "精选工具".to_string(),
             owner: "acme".to_string(),
@@ -746,6 +747,7 @@ mod backfill_tests {
         // 已收录目录项不进入后台补图队列。
         let catalog_with_item = crate::github::CatalogService::new_empty();
         catalog_with_item.update_items(vec![crate::github::CatalogItem {
+            release_repo: None,
             id: "acme/zeta".to_string(),
             name: "Zeta".to_string(),
             description: "Zeta".to_string(),
@@ -793,6 +795,7 @@ mod backfill_tests {
         let db = crate::db::Database::open_in_memory().unwrap();
         let seed_items = vec![
             crate::github::CatalogItem {
+                release_repo: None,
                 id: "acme/with-icon".to_string(),
                 name: "WithIcon".to_string(),
                 description: "desc".to_string(),
@@ -820,6 +823,7 @@ mod backfill_tests {
                 released_at: None,
             },
             crate::github::CatalogItem {
+                release_repo: None,
                 id: "acme/no-icon".to_string(),
                 name: "NoIcon".to_string(),
                 description: "desc".to_string(),
@@ -1262,6 +1266,7 @@ mod repo_card_hydration_tests {
     fn curated(id: &str) -> crate::github::CatalogItem {
         let (owner, repo) = id.split_once('/').unwrap();
         crate::github::CatalogItem {
+            release_repo: None,
             id: id.to_string(),
             name: "精选".to_string(),
             owner: owner.to_string(),

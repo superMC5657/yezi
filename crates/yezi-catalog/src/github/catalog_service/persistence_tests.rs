@@ -5,6 +5,7 @@ use std::collections::HashMap;
 fn item(id: &str) -> CatalogItem {
     let (owner, repo) = id.split_once('/').unwrap();
     CatalogItem {
+        release_repo: None,
         id: id.to_string(),
         name: repo.to_string(),
         owner: owner.to_string(),
@@ -1310,4 +1311,45 @@ fn concurrent_local_writers_and_delayed_publication_keep_the_latest_revision() {
     assert_eq!(svc.projection_version().revision, revision + 2);
     assert!(svc.is_cataloged("o/left"));
     assert!(svc.is_cataloged("o/right"));
+}
+
+#[test]
+fn release_source_revision_tracks_same_tag_switches_and_restart() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let id = "yetone/cumora";
+    db.add_favorite(id, false).unwrap();
+    for target in [
+        None,
+        Some("yetone/cumora-releases"),
+        Some("other/build"),
+        None,
+    ] {
+        let mut update = snapshot(A, "v1", &[id]);
+        update.items[0].release_repo = target.map(str::to_string);
+        let prior = db.catalog_projection_revision().unwrap();
+        reconcile(&svc, &db, None, &[A], &[update]);
+        assert!(db.catalog_projection_revision().unwrap() > prior);
+        assert!(db.release_evidence(id).unwrap().is_none());
+        let restarted = CatalogService::new_empty();
+        restarted.sync_from_db(&db).unwrap();
+        let release = restarted.get_release_coordinates(id).unwrap();
+        assert_eq!(
+            format!("{}/{}", release.owner, release.repo),
+            target.unwrap_or(id)
+        );
+        assert_eq!(restarted.get_repo_coordinates(id).unwrap().repo, "cumora");
+        assert!(fav_flag(&db, id));
+        db.confirm_release(
+            id,
+            &crate::db::release_evidence::ReleaseEvidence {
+                tag: Some("v1".into()),
+                ..Default::default()
+            },
+            123,
+        )
+        .unwrap();
+        reconcile(&svc, &db, None, &[A], &[]);
+        assert!(db.release_evidence(id).unwrap().is_some());
+    }
 }

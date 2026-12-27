@@ -146,9 +146,11 @@ impl Database {
             ids,
             |keys| {
                 format!(
-                    "SELECT e.repo_id, e.payload_json, e.endpoint_url FROM api_etag_cache e
-             LEFT JOIN local_release_cache c ON c.app_id=e.repo_id
-             WHERE e.repo_id IN ({keys})
+                    "SELECT a.id, e.payload_json, e.endpoint_url, e.repo_id FROM custom_apps a
+             LEFT JOIN split_release_sources s ON s.app_id=a.id
+             JOIN api_etag_cache e ON e.repo_id=COALESCE(s.target,a.id)
+             LEFT JOIN local_release_cache c ON c.app_id=a.id
+             WHERE a.id IN ({keys})
                AND e.endpoint_url LIKE '%/releases/latest'
                AND (c.checked_at IS NULL OR e.last_checked_at>c.checked_at)
              ORDER BY e.last_checked_at, e.endpoint_url"
@@ -156,7 +158,8 @@ impl Database {
             },
             |r| {
                 let id: String = r.get(0)?;
-                let Some((owner, repo)) = id.split_once('/') else {
+                let target: String = r.get(3)?;
+                let Some((owner, repo)) = target.split_once('/') else {
                     return Ok(None);
                 };
                 let url = yezi_model::github_meta::github_latest_release_endpoint(owner, repo);

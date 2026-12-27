@@ -275,6 +275,7 @@ fn sample_catalog_item(
     verified: bool,
 ) -> crate::github::models::CatalogItem {
     crate::github::models::CatalogItem {
+        release_repo: None,
         id: id.to_string(),
         name: name.to_string(),
         owner: owner.to_string(),

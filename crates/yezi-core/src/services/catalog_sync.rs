@@ -622,6 +622,7 @@ mod tests {
 
         // 有目录数据时，同周期日跳过，进入下一周期或切源均放行
         let sample = crate::github::CatalogItem {
+            release_repo: None,
             name: "r".to_string(),
             description: "desc".to_string(),
             stars: 1,

@@ -278,6 +278,7 @@ mod tests {
 
     fn sample_catalog_item(id: &str, name: &str) -> CatalogItem {
         CatalogItem {
+            release_repo: None,
             id: id.to_string(),
             name: name.to_string(),
             owner: "acme".to_string(),

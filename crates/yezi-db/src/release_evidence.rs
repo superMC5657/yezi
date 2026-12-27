@@ -219,7 +219,12 @@ impl Database {
             )?;
         }
         let after = current.as_ref().map_or(-1, |(_, at)| *at);
-        let Some((owner, repo)) = id.split_once('/') else {
+        let target: Option<String> = self.query_scalar_opt(
+            "SELECT target FROM split_release_sources WHERE app_id=?1",
+            [id],
+        )?;
+        let target = target.as_deref().unwrap_or(id);
+        let Some((owner, repo)) = target.split_once('/') else {
             return Ok(current.map(|(row, _)| row));
         };
         let url = yezi_model::github_meta::github_latest_release_endpoint(owner, repo);
@@ -227,7 +232,7 @@ impl Database {
             "SELECT payload_json FROM api_etag_cache
              WHERE repo_id=?1 AND endpoint_url=?3 COLLATE NOCASE AND last_checked_at>?2
              ORDER BY last_checked_at DESC,endpoint_url DESC LIMIT 1",
-            params![id, after, url],
+            params![target, after, url],
             |r| r.get::<_, String>(0),
         )?;
         if let Some(mut rest) = raw

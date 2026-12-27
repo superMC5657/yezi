@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 fn draft_item(id: &str, owner: &str, repo: &str) -> CatalogItem {
     CatalogItem {
+        release_repo: None,
         id: id.to_string(),
         name: "Demo App".to_string(),
         owner: owner.to_string(),

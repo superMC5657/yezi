@@ -772,6 +772,7 @@ mod tests {
         );
         let items: Vec<CatalogItem> = (0..5)
             .map(|i| CatalogItem {
+                release_repo: None,
                 id: format!("acme/app-{i}"),
                 name: format!("App {i}"),
                 owner: "acme".to_string(),

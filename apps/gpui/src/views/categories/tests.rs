@@ -25,6 +25,7 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
     // 25 dev apps (> 20 per page) + 3 media apps
     let mut items: Vec<CatalogItem> = (0..25)
         .map(|i| CatalogItem {
+            release_repo: None,
             id: format!("acme/dev-{i}"),
             name: format!("Dev {i}"),
             owner: "acme".to_string(),
@@ -54,6 +55,7 @@ fn categories_view_hall_count_matches_detail_badge_and_restores_sidebar_on_back(
         .collect();
     for i in 0..3 {
         items.push(CatalogItem {
+            release_repo: None,
             id: format!("acme/media-{i}"),
             name: format!("Media {i}"),
             owner: "acme".to_string(),
