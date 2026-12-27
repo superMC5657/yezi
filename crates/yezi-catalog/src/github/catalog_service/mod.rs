@@ -723,7 +723,7 @@ impl CatalogService {
     /// 未知标识直接拒绝，不透传。
     pub fn get_release_coordinates(&self, id: &str) -> Result<AppRepoCoordinates, String> {
         let mut coords = self.get_repo_coordinates(id)?;
-        if let Some(item) = self.get_catalog_item(id) {
+        if let Some(item) = self.get_trusted_catalog_item(id) {
             let target = item.effective_release_repo()?;
             if let Some((owner, repo)) = target.split_once('/') {
                 coords.owner = owner.to_owned();

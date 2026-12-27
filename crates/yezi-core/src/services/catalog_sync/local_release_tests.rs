@@ -593,3 +593,41 @@ async fn split_local_release_uses_independent_aliases_and_retains_last_success()
         (43, "a-v2".into())
     );
 }
+
+#[tokio::test]
+async fn split_daily_same_tag_late_node_cannot_replace_newer_release() {
+    let state = local_state();
+    *state.github_token.lock().unwrap() = Some("fixture".into());
+    let (release, wait) = tokio::sync::watch::channel(false);
+    let daily = crate::test_support::serve_concurrent(move |_| {
+        let mut wait = wait.clone();
+        async move {
+            wait.wait_for(|ready| *ready).await.unwrap();
+            let mut old = repo();
+            old["latestRelease"] = json!({"tagName":"v2","id":"old","publishedAt":null});
+            Reply::ok(json!({"data":{"r0":old,"r1":repo()}}).to_string())
+        }
+    })
+    .await;
+    let (updated, ()) = tokio::join!(biased;
+        refresh_local_releases(&state, "2026-12-23", &daily.base),
+        async {
+            let current = crate::db::release_evidence::ReleaseEvidence {
+                tag: Some("v2".into()), release_id: Some("new".into()), ..Default::default()
+            };
+            state.db().unwrap().confirm_release("org/a", &current, crate::now_secs()).unwrap();
+            release.send(true).unwrap();
+        }
+    );
+    assert!(updated.unwrap());
+    let db = state.db().unwrap();
+    assert_eq!(
+        db.release_evidence("org/a")
+            .unwrap()
+            .unwrap()
+            .release_id
+            .as_deref(),
+        Some("new")
+    );
+    assert_eq!(db.pending_local_releases("2026-12-23").unwrap(), ["org/a"]);
+}

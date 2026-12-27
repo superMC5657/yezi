@@ -98,8 +98,12 @@ pub fn prepare_manifest(items: &mut [CatalogItem], official: bool) -> Result<(),
             ));
         }
         item.id = id;
-        item.effective_release_repo()?;
+        let release = item.effective_release_repo()?;
         if !official {
+            if !release.eq_ignore_ascii_case(&item.id) {
+                return Err(format!("收录清单第 {} 项无权指定独立 release_repo", i + 1));
+            }
+            item.release_repo = None;
             if !has_allowed_license(item) {
                 return Err(format!("收录清单第 {} 项未通过开源协议校验", i + 1));
             }
@@ -120,7 +124,12 @@ pub fn has_allowed_license(item: &CatalogItem) -> bool {
 
 /// 镜像不是官方权威源，仅保留满足第三方源门禁的条目。
 pub fn prepare_mirrored_manifest(items: &mut Vec<CatalogItem>) -> Result<(), String> {
-    items.retain(has_allowed_license);
+    items.retain(|item| {
+        has_allowed_license(item)
+            && item
+                .effective_release_repo()
+                .is_ok_and(|repo| repo.eq_ignore_ascii_case(&item.id))
+    });
     if items.is_empty() {
         return Err("镜像收录清单没有可用条目".into());
     }

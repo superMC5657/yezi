@@ -1622,6 +1622,7 @@ pub fn platform_batch_key(
 }
 
 pub struct PlatformBatch {
+    version: CatalogVersion,
     auth: RequestCredential,
     stop: BatchStop,
     settled: HashMap<String, crate::AppResult<PlatformsLiteResult>>,
@@ -1631,6 +1632,7 @@ pub struct PlatformBatch {
 impl PlatformBatch {
     fn new(state: &dyn CatalogHost, auth: RequestCredential) -> Self {
         Self {
+            version: state.catalog().projection_version(),
             stop: BatchStop::new(state.catalog_ctx(), auth.key()),
             auth,
             settled: HashMap::new(),
@@ -1648,6 +1650,7 @@ impl PlatformBatch {
         let failures = &state.catalog_ctx().platform_failures;
         let key = self.auth.key();
         let result = if let Some(result) = self.settled.get(id) {
+            check_catalog_generation(state, self.version)?;
             result.clone()
         } else if let Some(local) = local_platforms(state, id, force) {
             Ok(local)
@@ -1768,7 +1771,7 @@ pub async fn resolve_platforms_lite_batch(
 
     let db = state.db()?;
     auth.check(state, &db)?;
-    db.with_immediate_transaction(|| {
+    write_if_current(state, &db, settled.version, || {
         use crate::github::repo_batch::PlatformReply;
         for (((id, coords), reply), prior) in targets.iter().zip(replies).zip(before) {
             let (latest, public) = match reply {

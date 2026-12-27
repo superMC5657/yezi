@@ -1329,10 +1329,10 @@ fn release_source_revision_tracks_same_tag_switches_and_restart() {
         Some("other/build"),
         None,
     ] {
-        let mut update = snapshot(A, "v1", &[id]);
+        let mut update = snapshot(sources::official_url(), "v1", &[id]);
         update.items[0].release_repo = target.map(str::to_string);
         let prior = db.catalog_projection_revision().unwrap();
-        reconcile(&svc, &db, None, &[A], &[update]);
+        reconcile(&svc, &db, Some(sources::official_url()), &[], &[update]);
         assert!(db.catalog_projection_revision().unwrap() > prior);
         assert!(db.release_evidence(id).unwrap().is_none());
         let restarted = CatalogService::new_empty();
@@ -1353,7 +1353,37 @@ fn release_source_revision_tracks_same_tag_switches_and_restart() {
             123,
         )
         .unwrap();
-        reconcile(&svc, &db, None, &[A], &[]);
+        reconcile(&svc, &db, Some(sources::official_url()), &[], &[]);
         assert!(db.release_evidence(id).unwrap().is_some());
     }
+}
+
+#[test]
+fn split_release_requires_trusted_manifest_even_after_official_withdrawal() {
+    let db = Database::open_in_memory().unwrap();
+    let svc = CatalogService::new_empty();
+    let id = "o/tool";
+    let official = sources::official_url();
+    let mut direct = snapshot(official, "v1", &[id]);
+    direct.items[0].release_repo = Some("o/builds".into());
+    reconcile(&svc, &db, Some(official), &[], &[direct]);
+    assert_eq!(db.release_source(id).unwrap(), "o/builds");
+    let mut extra = snapshot(A, "third", &[id]);
+    extra.items[0].release_repo = Some("other/builds".into());
+    assert!(db
+        .with_immediate_transaction(|| svc.reconcile_sources(
+            &db,
+            None,
+            &[A.into()],
+            &[extra.clone()]
+        ))
+        .is_err());
+    let mut mirror = vec![extra.items[0].clone(), item("o/safe")];
+    sources::prepare_mirrored_manifest(&mut mirror).unwrap();
+    assert_eq!(mirror.len(), 1);
+    assert_eq!(mirror[0].id, "o/safe");
+    extra.items[0].release_repo = Some("O/Tool".into());
+    reconcile(&svc, &db, None, &[A], &[extra]);
+    assert_eq!(db.release_source(id).unwrap(), id);
+    assert_eq!(svc.get_release_coordinates(id).unwrap().repo, "tool");
 }

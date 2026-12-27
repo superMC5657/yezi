@@ -256,6 +256,24 @@ impl CatalogItem {
     /// 动态指标 stars/forks/latest_version 保持实时远端值，仅 latest_version 在缺失或占位时回退收录库，
     /// platforms 在收录库非空时覆盖，收录库为空时保留 Release 推导值）。
     pub fn overlay_detail_core(&self, core: &mut AppCore) {
+        self.overlay_core(core, true);
+    }
+
+    /// 真实发布的原始 tag（包括 latest）和日期始终来自同一条记录。
+    pub fn overlay_detail(&self, detail: &mut crate::models::AppDetail) {
+        self.overlay_core(&mut detail.core, detail.release.is_none());
+        if let Some(record) = &detail.release {
+            detail.core.released_at.clone_from(&record.date);
+            if matches!(
+                record.status,
+                crate::models::ReleaseStatus::Empty | crate::models::ReleaseStatus::Unavailable
+            ) {
+                detail.core.latest_version.clear();
+            }
+        }
+    }
+
+    fn overlay_core(&self, core: &mut AppCore, allow_fallback: bool) {
         if !self.name.trim().is_empty() {
             core.name = self.name.clone();
         }
@@ -300,7 +318,8 @@ impl CatalogItem {
         if let Some(clean) = clean_catalog_platforms(&self.platforms) {
             core.platforms = clean;
         }
-        if !Self::is_concrete_version(&core.latest_version)
+        if allow_fallback
+            && !Self::is_concrete_version(&core.latest_version)
             && Self::is_concrete_version(&self.default_version)
         {
             core.latest_version = self.default_version.trim().to_string();
@@ -347,12 +366,8 @@ impl CatalogItem {
             {
                 return changed;
             }
-            if self.released_at != record.date {
-                self.released_at.clone_from(&record.date);
-                changed = true;
-            }
-        }
-        if Self::is_concrete_version(&detail.core.latest_version) {
+            // 远端目录保留清单的版本和日期。本地库另由发布缓存成对投影。
+        } else if Self::is_concrete_version(&detail.core.latest_version) {
             let trimmed = detail.core.latest_version.trim();
             if self.default_version != trimmed {
                 self.default_version = trimmed.to_string();

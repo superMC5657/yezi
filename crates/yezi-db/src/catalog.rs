@@ -117,6 +117,9 @@ impl Database {
         let changes = self.query_vec(&format!(
             "WITH active(id,target) AS (
                 SELECT id,lower(release_repo) FROM catalog_apps WHERE ({VISIBLE_REMOTE})
+                AND EXISTS (
+                    SELECT 1 FROM catalog_source_snapshots s WHERE s.url=catalog_apps.source_url
+                    AND s.trusted=1 AND s.url=?1)
                 UNION ALL SELECT id,lower(json_extract(payload_json,'$.release_repo'))
                 FROM custom_apps WHERE archived=0 AND status IN ('collected','local_collected','submitted')
                   AND json_valid(payload_json)
@@ -124,7 +127,7 @@ impl Database {
             SELECT app_id,target,NULL FROM split_release_sources WHERE app_id NOT IN (SELECT id FROM mapped)
             UNION ALL SELECT m.id,s.target,m.target FROM mapped m
               LEFT JOIN split_release_sources s ON s.app_id=m.id WHERE s.target IS NOT m.target"
-        ), [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))?;
+        ), [yezi_model::runtime_policy::DEFAULT_CATALOG_SOURCE_URL], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))?;
         for (id, old, new) in &changes {
             if let Some(target) = new {
                 self.exec_write(

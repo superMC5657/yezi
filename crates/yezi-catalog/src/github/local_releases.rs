@@ -201,6 +201,7 @@ pub async fn refresh_local_releases(
         }
         for row in updates {
             let incoming = crate::db::release_evidence::ReleaseEvidence {
+                release_id: release_ids.get(&row.id).cloned(),
                 tag: row.tag.clone(),
                 published_at: row.published_at,
                 ..Default::default()

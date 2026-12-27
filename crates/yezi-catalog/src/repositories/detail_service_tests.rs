@@ -3339,3 +3339,36 @@ async fn split_same_tag_late_response_cannot_restore_an_old_source_or_etag() {
         Some("2")
     );
 }
+
+#[tokio::test]
+async fn split_rolling_tag_is_never_replaced_by_catalog_snapshot() {
+    let state = test_state();
+    let id = "o/tool";
+    let mut item = catalog_item(id, &[]);
+    item.default_version = "v1".into();
+    item.released_at = Some("2025-02-03".into());
+    item.release_repo = Some("o/builds".into());
+    state
+        .catalog()
+        .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+        .unwrap();
+    let srv = serve(|req| {
+        if req.contains("/releases/latest") {
+            Reply::ok(r#"{"id":1,"tag_name":"latest","assets":[]}"#)
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+    for force in [true, false] {
+        let detail = resolve_app_detail(&state, github(&srv.base), id, force)
+            .await
+            .unwrap();
+        assert_eq!(detail.core.latest_version, "latest");
+        assert_eq!(detail.core.released_at, None);
+        let row = state.catalog().get_catalog_item(id).unwrap();
+        assert_eq!(row.default_version, "v1");
+        assert_eq!(row.released_at.as_deref(), Some("2025-02-03"));
+        state.catalog().sync_from_db(&state.db().unwrap()).unwrap();
+    }
+}

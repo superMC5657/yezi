@@ -287,6 +287,20 @@ impl CatalogService {
     ) -> rusqlite::Result<Vec<String>> {
         let graduated = db.with_immediate_transaction(|| {
             db.replace_catalog_apps_in_tx(items)?;
+            if items.iter().any(|item| item.release_repo.is_some()) {
+                let url = super::sources::official_url();
+                db.save_catalog_snapshot_in_tx(
+                    url,
+                    &crate::db::catalog::StoredCatalogSnapshot {
+                        trusted: true,
+                        items: items.to_vec(),
+                        etag: None,
+                    },
+                )?;
+                for item in items {
+                    db.upsert_catalog_item_in_tx(item, url)?;
+                }
+            }
             let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
             let graduated = db.retire_custom_apps_in_tx(&ids)?;
             backfill_cataloged_flags(db)?;

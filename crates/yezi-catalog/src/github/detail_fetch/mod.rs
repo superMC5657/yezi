@@ -1081,14 +1081,7 @@ impl CatalogService {
                 .unwrap_or_else(|| cached_detail.as_ref().is_some_and(|c| c.is_private)),
         };
         if let Some(ref item) = catalog_item {
-            item.overlay_detail_core(&mut detail.core);
-        }
-
-        if let Some(record) = &detail.release {
-            detail.core.released_at.clone_from(&record.date);
-        }
-        if unavailable || empty {
-            detail.core.latest_version.clear();
+            item.overlay_detail(&mut detail);
         }
         Ok(DetailFetchOutput {
             detail,

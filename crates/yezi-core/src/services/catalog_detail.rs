@@ -1203,6 +1203,27 @@ mod batch_tests {
         }
 
         #[tokio::test]
+        async fn split_platform_batch_cannot_publish_after_first_catalog_mapping() {
+            let (_temp, state) = mock_state(Some("fixture"));
+            let state = std::sync::Arc::new(state);
+            let writer = state.clone();
+            let srv = github(move || {
+                let mut item = crate::services::tests::sample_item("acme/tool");
+                item.release_repo = Some("org/builds".into());
+                writer
+                    .catalog
+                    .apply_remote_manifest(&writer.db().unwrap(), &[item], None)
+                    .unwrap();
+            })
+            .await;
+            let rows = lookup(&state, &srv, &ids(&["tool"]), true).await;
+            assert!(rows[0].result.is_none());
+            let db = state.db().unwrap();
+            assert_eq!(db.release_source("acme/tool").unwrap(), "org/builds");
+            assert!(db.release_evidence("acme/tool").unwrap().is_none());
+        }
+
+        #[tokio::test]
         async fn platform_batch_switch_after_dequeue_cannot_send_or_write_with_new_account() {
             let (_temp, state) = mock_state(Some("synthetic-a"));
             let srv = github(|| {}).await;
