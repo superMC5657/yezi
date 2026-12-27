@@ -10936,6 +10936,7 @@ dependencies = [
  "wayland-protocols",
  "windows-sys 0.59.0",
  "winresource",
+ "x11rb",
  "yezi-core",
 ]
 

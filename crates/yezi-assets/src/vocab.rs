@@ -354,11 +354,10 @@ pub(crate) fn target_arch(stem: &str, os: DetectedOs) -> ArchMatch {
         {
             DetectedArch::Aarch64
         }
-        DetectedOs::Windows if stem.ends_with("setuparm64") => DetectedArch::Aarch64,
-        DetectedOs::Windows if stem.ends_with("setup32") => DetectedArch::X86,
-        DetectedOs::Windows if stem.ends_with("setup64") || stem.ends_with("setupx64") => {
-            DetectedArch::X86_64
-        }
+        DetectedOs::Windows => match super::exe::installer_arch(stem) {
+            Some(arch) => arch,
+            None => return found,
+        },
         _ => return found,
     };
     ArchMatch {

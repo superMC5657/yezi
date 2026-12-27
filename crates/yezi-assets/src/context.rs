@@ -193,8 +193,10 @@ impl ReleaseEvidence {
         }
         if zip
             && target == DetectedOs::MacOS
-            && self.blockmaps.contains(name)
-            && (self.mac_manifest || self.anchors.contains_key(&target))
+            && ((self.blockmaps.contains(name)
+                && (self.mac_manifest || self.anchors.contains_key(&target)))
+                // 详情投影会过滤更新元数据。恢复这个 ZIP 的证据，不能影响同版其他文件。
+                || self.cached_mac_zips.contains(name))
         {
             score += 80;
         }
@@ -211,22 +213,17 @@ impl ReleaseEvidence {
         let cls = &mut item.classification;
         if cls.os_confidence == OsConfidence::WeakDefault {
             let score = |os| self.archive_score(cls, &item.lower, os);
-            cls.os = pick_winning_os(
+            let resolved = pick_winning_os(
                 score(DetectedOs::Windows),
                 score(DetectedOs::MacOS),
                 score(DetectedOs::Linux),
             );
-            // 缓存不保留 blockmap 和 latest-mac.yml。仅对平台未标注的 ZIP，
-            // 当同名原生包支持 macOS 或完全缺少原生证据时，保留已有的 macOS 判定。
-            if self.cached_mac_zips.contains(&item.lower)
-                && cls.kind == AssetKind::PortableZip
-                && (self
-                    .anchors
-                    .get(&DetectedOs::MacOS)
-                    .is_some_and(|a| a.stems.contains(&cls.stem_lower))
-                    || (self.anchors.is_empty() && self.explicit_archives.is_empty()))
-            {
-                cls.os = DetectedOs::MacOS;
+            if cls.os != resolved {
+                cls.os = resolved;
+                // Intel、Silicon 等架构标记的含义取决于最终平台。
+                let arch = super::vocab::target_arch(&cls.stem_lower, resolved);
+                cls.arch = arch.arch;
+                cls.arch_explicit = arch.explicit;
             }
         }
         if item.admission == Admission::PendingTar
@@ -258,6 +255,28 @@ pub(crate) fn refine_release_context(
     size_gate: SizeGate,
 ) -> Vec<ParsedAsset> {
     refine(raw.iter().map(|a| (a.name, a.size_bytes, false)), size_gate)
+}
+
+/// 旧详情可能缺少可安装归档，或未标注平台的 ZIP 与更新元数据不一致。
+/// 仅对这些情况请求本地原始发布正文。
+pub fn needs_raw_replay(
+    assets: &[ReleaseAsset],
+    asset_ids: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    let weak_zip = assets.iter().any(|a| {
+        a.kind == "portable_zip"
+            && (a.os == "macos") != asset_ids.contains_key(&format!("{}.blockmap", a.name))
+            && super::single::classify_single(&a.name).os_confidence == OsConfidence::WeakDefault
+    });
+    if weak_zip || asset_ids.len() <= assets.len() {
+        return weak_zip;
+    }
+    let visible: HashSet<_> = assets.iter().map(|a| a.name.as_str()).collect();
+    asset_ids.keys().any(|name| {
+        !visible.contains(name.as_str())
+            && super::single::is_tar_archive(&name.to_ascii_lowercase())
+            && ParsedAsset::parse(name, true).is_installer()
+    })
 }
 
 pub(crate) fn refine_cached_assets(

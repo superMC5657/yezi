@@ -311,6 +311,63 @@ async fn github_304_reuses_cached_detail_and_refreshes_repo_card_in_one_bundle()
 }
 
 #[tokio::test]
+async fn github_cache_and_304_reclassify_legacy_zip_from_the_confirmed_manifest() {
+    let state = test_state();
+    let id = "acme/tool";
+    let zip = "Tool-x64.zip";
+    let setup = "Tool-x64-setup.exe";
+    let mut old = current_detail(id, "acme", "tool");
+    old.releases = vec![
+        asset(zip, "https://example.com/tool.zip"),
+        asset(setup, "https://example.com/setup.exe"),
+    ];
+    assert_eq!(old.releases[0].os, "windows");
+    old.releases[0].upstream_id = Some("2".into());
+    old.releases[1].upstream_id = Some("3".into());
+    old.release.as_mut().unwrap().asset_ids =
+        [zip, setup, "Tool-x64.zip.blockmap", "latest-mac.yml"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| (name.to_owned(), (i + 2).to_string()))
+            .collect();
+    let raw = serde_json::json!({"id":1,"tag_name":"v1.0.0","assets":[
+        {"id":2,"name":zip,"size":20_000_000,"browser_download_url":"https://example.com/tool.zip"},
+        {"id":3,"name":setup,"size":20_000_000,"browser_download_url":"https://example.com/setup.exe"},
+        {"id":4,"name":"Tool-x64.zip.blockmap","size":500,"browser_download_url":"https://example.com/blocks"},
+        {"id":5,"name":"latest-mac.yml","size":500,"browser_download_url":"https://example.com/manifest"}
+    ]});
+    {
+        let db = state.db().unwrap();
+        db.save_app_detail(id, &old).unwrap();
+        db.touch_app_detail(id, 1).unwrap();
+        let endpoint = crate::github::github_latest_release_endpoint("acme", "tool");
+        db.save_etag(&endpoint, "full", &raw.to_string(), 1)
+            .unwrap();
+        db.save_etag(
+            &crate::github::detail_fetch::projection_etag_key(&endpoint),
+            "full",
+            "",
+            1,
+        )
+        .unwrap();
+    }
+    let local = project_from_cache(&state, id, false).unwrap().detail;
+    assert_eq!(local.core.platforms, ["windows", "macos"]);
+    let server = serve(|_| Reply::status("304 Not Modified")).await;
+    let restored = resolve_app_detail(&state, github(&server.base), id, false)
+        .await
+        .unwrap();
+    assert_eq!(restored.is_stale, None);
+    assert_eq!(restored.changelog, old.changelog);
+    assert_eq!(server.hits(), 2);
+    assert_eq!(restored.core.platforms, ["windows", "macos"]);
+    assert!(restored
+        .releases
+        .iter()
+        .any(|a| a.name == zip && a.os == "macos"));
+}
+
+#[tokio::test]
 async fn github_failure_falls_back_to_stale_cache_or_errors() {
     let state = test_state();
     let srv = serve(|_| Reply::status("403 Forbidden")).await;
@@ -420,6 +477,149 @@ fn persist_gate_only_stale_skips_fresh_true_empty_persists() {
     assert!(should_skip_persist(Some(true)));
     assert!(!should_skip_persist(None));
     assert!(!should_skip_persist(Some(false)));
+}
+
+fn legacy_archive_fixture(id: &str) -> (AppDetail, serde_json::Value) {
+    let archive = "tool-x86_64.AppImage.tar";
+    let mut old = current_detail(id, "acme", "tool");
+    old.releases[0].upstream_id = Some("2".into());
+    old.release.as_mut().unwrap().asset_ids = [
+        ("app-setup.exe".to_string(), "2".to_string()),
+        (archive.to_string(), "3".to_string()),
+    ]
+    .into_iter()
+    .collect();
+    let raw = serde_json::json!({"id": 1, "tag_name": "v1.0.0", "assets":[
+        {"id":2,"name":"app-setup.exe", "size":20_000_000, "browser_download_url":"https://example.com/app-setup.exe"},
+        {"id":3,"name":archive, "size":8_000_000, "browser_download_url":"https://example.com/tool.tar"}
+    ]});
+    (old, raw)
+}
+
+#[test]
+fn legacy_release_can_drop_symbols_and_restore_an_archive_together() {
+    let state = test_state();
+    let id = "acme/tool";
+    let (mut old, mut raw) = legacy_archive_fixture(id);
+    let name = "Tool-windows-x64-symbols.zip";
+    let mut symbols = asset(name, "https://example.com/symbols.zip");
+    symbols.upstream_id = Some("4".into());
+    old.release
+        .as_mut()
+        .unwrap()
+        .asset_ids
+        .insert(name.into(), "4".into());
+    raw["assets"].as_array_mut().unwrap().push(serde_json::json!({
+        "id":4, "name":name, "size":symbols.size_bytes, "browser_download_url":symbols.download_url
+    }));
+    old.releases.push(symbols);
+    let db = state.db().unwrap();
+    db.save_app_detail(id, &old).unwrap();
+    let endpoint = crate::github::github_latest_release_endpoint("acme", "tool");
+    let marker = crate::github::detail_fetch::projection_etag_key(&endpoint);
+    db.save_etag(&marker, "full", "", 1).unwrap();
+    let read = |raw: &serde_json::Value| {
+        db.save_etag(&endpoint, "full", &raw.to_string(), 1)
+            .unwrap();
+        DetailRepository::project_detail(&db, state.catalog(), id, None, false).unwrap()
+    };
+    let detail = read(&raw);
+    assert_eq!(detail.core.platforms, ["windows", "linux"]);
+    assert_eq!(detail.releases.len(), 2);
+    assert!(!detail.releases.iter().any(|a| a.name == name));
+    raw["assets"][2]["size"] = 99.into();
+    assert_eq!(read(&raw).core.platforms, ["windows"]);
+}
+
+#[tokio::test]
+async fn cached_projection_recovers_filtered_archives_only_from_the_same_full_release() {
+    let state = test_state();
+    let id = "acme/tool";
+    let archive = "tool-x86_64.AppImage.tar";
+    let (mut old, raw) = legacy_archive_fixture(id);
+    state.db().unwrap().save_app_detail(id, &old).unwrap();
+    let endpoint = crate::github::github_latest_release_endpoint("acme", "tool");
+    let marker = crate::github::detail_fetch::projection_etag_key(&endpoint);
+    let read = || project_from_cache(&state, id, false).unwrap().detail;
+    let cache_payload = |etag: &str, payload: &serde_json::Value| {
+        state
+            .db()
+            .unwrap()
+            .save_etag(&endpoint, etag, &payload.to_string(), 1)
+            .unwrap();
+    };
+    assert_eq!(read().releases.len(), 1);
+    state
+        .db()
+        .unwrap()
+        .save_etag(&marker, "full", "", 1)
+        .unwrap();
+    cache_payload("other", &raw);
+    assert_eq!(read().releases.len(), 1);
+    let mut renamed = raw.clone();
+    renamed["assets"][1]["id"] = 4.into();
+    cache_payload("full", &renamed);
+    assert_eq!(read().releases.len(), 1);
+    let mut conflict = raw.clone();
+    conflict["assets"][0]["size"] = 99.into();
+    cache_payload("full", &conflict);
+    assert_eq!(read().releases.len(), 1);
+    cache_payload("full", &raw);
+    for ttl in [false, true] {
+        let restored = project_from_cache(&state, id, ttl).unwrap().detail;
+        assert_eq!(restored.core.platforms, ["windows", "linux"]);
+        assert!(restored.releases.iter().any(|a| a.name == archive
+            && a.kind == "portable_tarball"
+            && a.size_bytes == 8_000_000));
+    }
+    assert_eq!(
+        state
+            .db()
+            .unwrap()
+            .get_app_detail(id, None)
+            .unwrap()
+            .unwrap()
+            .releases
+            .len(),
+        1
+    );
+    let server = serve(|_| Reply::status("503 Service Unavailable")).await;
+    let lite = resolve_platforms_lite(&state, github(&server.base), id, false)
+        .await
+        .unwrap();
+    let summaries = DetailRepository::cached_detail_summaries_without_icon(
+        &state.db().unwrap(),
+        &[id.into(), "acme/missing".into(), id.into()],
+        false,
+        Some(state.catalog()),
+    );
+    assert!(summaries[1].is_none());
+    let summary = |i: usize| summaries[i].as_ref().unwrap().core.platforms.as_slice();
+    assert_eq!(
+        [lite.platforms.as_slice(), summary(0), summary(2)],
+        [["windows", "linux"]; 3]
+    );
+    assert_eq!(server.hits(), 0);
+    state.db().unwrap().touch_app_detail(id, 1).unwrap();
+    let stale = resolve_app_detail(&state, github(&server.base), id, false)
+        .await
+        .unwrap();
+    assert_eq!(stale.is_stale, Some(true));
+    assert_eq!(stale.core.platforms, ["windows", "linux"]);
+    assert!(stale.releases.iter().any(|a| a.name == archive));
+
+    let mut protected = raw.clone();
+    protected["assets"].as_array_mut().unwrap().push(serde_json::json!(
+        {"id":4,"name":"SHA256SUMS", "size":250, "browser_download_url":"https://example.com/SHA256SUMS"}
+    ));
+    old.release
+        .as_mut()
+        .unwrap()
+        .asset_ids
+        .insert("SHA256SUMS".into(), "4".into());
+    state.db().unwrap().save_app_detail(id, &old).unwrap();
+    cache_payload("full", &protected);
+    assert_eq!(read().releases.len(), 1);
 }
 
 #[test]

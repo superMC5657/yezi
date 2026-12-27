@@ -71,19 +71,71 @@ pub fn compute_startup_window_size(db: &yezi_db::Database, work_area: (f64, f64)
     startup_size_from_inputs(saved.as_deref(), scale.as_deref(), work_area)
 }
 
+/// 无效显示器不能遮挡后续可用的工作区。
+pub fn valid_work_area((width, height): (f64, f64)) -> bool {
+    width.is_finite() && height.is_finite() && width > 0. && height > 0.
+}
+
+/// 显示器提供物理像素时，优先转换工作区，缺失时转换同屏尺寸。
+pub fn logical_monitor_size(work: (u32, u32), full: (u32, u32), scale: f64) -> Option<(f64, f64)> {
+    if !scale.is_normal() || scale <= 0. {
+        return None;
+    }
+    [work, full]
+        .into_iter()
+        .map(|(w, h)| (f64::from(w) / scale, f64::from(h) / scale))
+        .find(|size| valid_work_area(*size))
+}
+
+/// 合成器提供的窗口边界和最大化客户区均为逻辑尺寸。零值表示未提供。
+pub fn client_work_area(
+    bounds: Option<(i32, i32)>,
+    maximized: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    [bounds, maximized]
+        .into_iter()
+        .flatten()
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .reduce(|(w, h), (mw, mh)| (w.min(mw), h.min(mh)))
+}
+
+/// 将虚拟桌面的物理工作区裁剪到目标显示器，返回逻辑坐标 （左、上、宽、高）。
+pub fn monitor_work_area(
+    monitor: [i32; 4],
+    desktop: Option<[u32; 4]>,
+    scale: f32,
+) -> Option<[f32; 4]> {
+    if !scale.is_finite() || scale <= 0. {
+        return None;
+    }
+    let [x, y, width, height] = monitor;
+    let mut left = x;
+    let mut top = y;
+    let mut right = x.checked_add(width)?;
+    let mut bottom = y.checked_add(height)?;
+    if let Some(area) = desktop {
+        let (ax, ay) = (area[0] as i32, area[1] as i32);
+        left = left.max(ax);
+        top = top.max(ay);
+        right = right.min(ax.checked_add(i32::try_from(area[2]).ok()?)?);
+        bottom = bottom.min(ay.checked_add(i32::try_from(area[3]).ok()?)?);
+    }
+    if left >= right || top >= bottom {
+        return None;
+    }
+    Some([left, top, right - left, bottom - top].map(|v| v as f32 / scale))
+}
+
 /// 仅用已读取的设置计算窗口尺寸，不接触数据库。
 pub fn startup_size_from_inputs(
     saved: Option<&str>,
     ui_scale: Option<&str>,
     work_area: (f64, f64),
 ) -> (f64, f64) {
-    let valid_work_area = work_area.0.is_finite()
-        && work_area.1.is_finite()
-        && work_area.0 > 0.0
-        && work_area.1 > 0.0;
+    let has_area = valid_work_area(work_area);
 
     if let Some(saved) = saved.and_then(parse_saved_size) {
-        return if valid_work_area {
+        return if has_area {
             restored_size(saved, work_area)
         } else {
             (
@@ -93,12 +145,12 @@ pub fn startup_size_from_inputs(
         };
     }
 
-    if !valid_work_area {
+    if !has_area {
         return (DEFAULT_WIDTH, DEFAULT_HEIGHT);
     }
     let initial_limit = (
-        work_area.0 * MAX_WORK_AREA_RATIO,
-        work_area.1 * MAX_WORK_AREA_RATIO,
+        (work_area.0 * MAX_WORK_AREA_RATIO).floor(),
+        (work_area.1 * MAX_WORK_AREA_RATIO).floor(),
     );
     restored_size(
         (preferred_width(ui_zoom_factor(ui_scale)), DEFAULT_HEIGHT),
@@ -138,6 +190,42 @@ pub fn window_size_to_save(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_area_validates_display_inputs_before_converting_once() {
+        assert_eq!(
+            logical_monitor_size((0, 0), (2732, 1536), 2.),
+            Some((1366., 768.))
+        );
+        assert_eq!(logical_monitor_size((10, 10), (10, 10), f64::NAN), None);
+        assert_eq!(
+            client_work_area(Some((1440, 900)), Some((1500, 820))),
+            Some((1440, 820))
+        );
+        assert_eq!(client_work_area(Some((-1, 900)), None), None);
+        let screen = [2880, 0, 2880, 1800];
+        assert_eq!(
+            monitor_work_area(screen, Some([0, 60, 5760, 1640]), 2.),
+            Some([1440., 30., 1440., 820.])
+        );
+        assert!(monitor_work_area(screen, Some([0, 0, 2880, 1800]), 2.).is_none());
+        assert!(monitor_work_area(screen, None, 0.).is_none());
+        assert!(monitor_work_area([i32::MAX, 0, 1, 10], None, 1.).is_none());
+    }
+
+    #[test]
+    fn first_launch_never_rounds_up_past_the_work_area_limit() {
+        let area = (1364.0, 824.0);
+        assert_eq!(startup_size_from_inputs(None, None, area), (1227.0, 741.0));
+        assert_eq!(
+            startup_size_from_inputs(Some("1300x800"), None, area),
+            (1300.0, 800.0)
+        );
+        assert_eq!(
+            startup_size_from_inputs(Some("1400x800"), None, (0.0, 0.0)),
+            (1400.0, 800.0)
+        );
+    }
 
     #[test]
     fn first_launch_leaves_room_on_laptop_work_area() {

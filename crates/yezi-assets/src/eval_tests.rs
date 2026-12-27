@@ -950,6 +950,34 @@ fn release_evidence_respects_target_and_build_boundaries() {
 }
 
 #[test]
+fn inferred_mac_zip_uses_the_final_platform_for_architecture() {
+    for (token, cpu, incompatible) in [
+        ("Intel", "x86_64", DetectedArch::Aarch64),
+        ("Silicon", "aarch64", DetectedArch::X86_64),
+        ("M1", "aarch64", DetectedArch::X86_64),
+    ] {
+        let host = TargetHost::new(DetectedOs::MacOS, incompatible);
+        let zip = format!("Tool-{token}.zip");
+        let dmg = format!("Tool-{token}.dmg");
+        let raw = mk_raw(&[(&zip, 8_000_000), (&dmg, 8_000_000)]);
+        let release = analyze_release(&raw, &HashMap::new(), "Tool", host, SizeGate::Strict);
+        let mut cached = release.assets;
+        for _ in 0..2 {
+            assert_eq!(cached.len(), 2);
+            for a in &cached {
+                assert_eq!(
+                    (a.os.as_str(), a.arch.as_str(), a.recommended),
+                    ("macos", cpu, false),
+                    "{}",
+                    a.name
+                );
+            }
+            heal_release_assets_with_gate(&mut cached, "Tool", host, SizeGate::Strict);
+        }
+    }
+}
+
+#[test]
 fn archive_target_tokens_are_scoped_to_the_platform() {
     for (file, os, arch) in [
         ("scrcpy-winarm64-v5.2.zip", "windows", "aarch64"),
@@ -975,6 +1003,134 @@ fn archive_target_tokens_are_scoped_to_the_platform() {
         "AltTab.app.dSYM.zip",
     ] {
         assert!(!is_valid_installer_asset(name, 8_000_000), "{name}");
+    }
+}
+
+#[test]
+fn windows_uninstallers_are_not_install_candidates() {
+    let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    let raw = mk_raw(&[
+        ("Tool-x64.exe", 8_000_000),
+        ("Tool-x64-Uninstaller.exe", 8_000_000),
+    ]);
+    let res = analyze_release(&raw, &HashMap::new(), "Tool", host, SizeGate::Strict);
+    assert_eq!(recommended_name(&res), "Tool-x64.exe");
+    assert_eq!(res.assets.len(), 1);
+    for name in [
+        "Uninstall.exe",
+        "unins000.exe",
+        "Tool-uninst-x64.exe",
+        "Tool-UninstallerArm64.exe",
+    ] {
+        assert!(!is_valid_installer_asset(name, 8_000_000), "{name}");
+    }
+    assert!(is_valid_installer_asset(
+        "BCUninstaller_6.3.0_setup.exe",
+        8_000_000
+    ));
+}
+
+#[test]
+fn windows_leading_installer_marker_pairs_only_the_same_build() {
+    let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    for name in ["Setup-Tool-2.0-x64.exe", "Installer_Tool-2.0-x64.exe"] {
+        let raw = mk_raw(&[
+            (name, 8_000_000),
+            ("Tool-2.0-x64.exe", 8_000_000),
+            ("Tool-2.0-arm64.exe", 8_000_000),
+        ]);
+        let res = analyze_release(&raw, &HashMap::new(), "Tool", host, SizeGate::Strict);
+        assert_eq!(find_asset(&res, "Tool-2.0-x64.exe").kind, "portable_binary");
+        assert_eq!(find_asset(&res, "Tool-2.0-arm64.exe").kind, "setup_exe");
+        assert_eq!(recommended_name(&res), name);
+    }
+}
+
+#[test]
+fn windows_installer_architecture_survives_attached_markers() {
+    for (name, arch) in [
+        ("ToolInstallerArm64.exe", "aarch64"),
+        ("ToolInstallerArm64-2.0.exe", "aarch64"),
+        ("ToolInstallerX64.exe", "x86_64"),
+        ("ToolInstaller32.exe", "x86"),
+        ("PatchyWindowsArm64Installer.exe", "aarch64"),
+        ("PatchyWindowsArm64NoInstaller.zip", "aarch64"),
+        ("PixiEditor-2.1.2.5-setup64-win.zip", "x86_64"),
+    ] {
+        assert_eq!(classify_asset_fields(name).2, arch, "{name}");
+    }
+    for (arch, expected) in [
+        (DetectedArch::X86_64, "Tool.exe"),
+        (DetectedArch::Aarch64, "ToolInstallerArm64.exe"),
+    ] {
+        let raw = mk_raw(&[
+            ("Tool.exe", 8_000_000),
+            ("ToolInstallerArm64.exe", 8_000_000),
+        ]);
+        let res = analyze_release(
+            &raw,
+            &HashMap::new(),
+            "Tool",
+            TargetHost::new(DetectedOs::Windows, arch),
+            SizeGate::Strict,
+        );
+        assert_eq!(recommended_name(&res), expected);
+    }
+}
+
+#[test]
+fn windows_arm64_requires_confirmed_emulation_for_pixieditor_setup64() {
+    let raw = mk_raw(&[
+        ("PixiEditor-2.1.2.5-setup64-win.zip", 57_230_735),
+        ("PixiEditor-2.1.2.5-setup-x64-win.exe", 57_808_639),
+        ("PixiEditor.2.1.2.5.x64-win.zip", 77_157_765),
+    ]);
+    let arm = TargetHost::new(DetectedOs::Windows, DetectedArch::Aarch64);
+    let result = analyze_release(&raw, &HashMap::new(), "PixiEditor", arm, SizeGate::Strict);
+    assert!(result
+        .assets
+        .iter()
+        .all(|a| !a.recommended && a.arch == "x86_64"));
+    let compatible = arm.with_confirmed_guest(DetectedArch::X86_64);
+    let picked =
+        select_best_asset_for_repo_and_host(&result.assets, "PixiEditor", compatible).unwrap();
+    assert_eq!(picked.name, "PixiEditor-2.1.2.5-setup-x64-win.exe");
+}
+
+#[test]
+fn mixed_release_mac_zip_survives_losing_update_metadata() {
+    let host = TargetHost::new(DetectedOs::MacOS, DetectedArch::X86_64);
+    let zip = "Tool-2.0-x64.zip";
+    let raw = mk_raw(&[
+        (zip, 8_000_000),
+        ("Tool-2.0-x64.zip.blockmap", 500),
+        ("latest-mac.yml", 500),
+        ("Tool-2.0-x64-setup.exe", 8_000_000),
+    ]);
+    let res = analyze_release(&raw, &HashMap::new(), "Tool", host, SizeGate::Strict);
+    assert_eq!(recommended_name(&res), zip);
+    assert_eq!(res.platforms, ["windows", "macos"]);
+    let mut cached = res.assets;
+    let names = raw
+        .iter()
+        .map(|a| (a.name.to_owned(), String::new()))
+        .collect();
+    assert!(!context::needs_raw_replay(&cached, &names));
+    let mut stale = cached.clone();
+    stale.iter_mut().find(|a| a.name == zip).unwrap().os = "windows".into();
+    assert!(context::needs_raw_replay(&stale, &names));
+    for _ in 0..2 {
+        assert_eq!(
+            platforms_from_assets_with_gate(&cached, SizeGate::Strict),
+            res.platforms
+        );
+        assert_eq!(
+            heal_release_assets_with_gate(&mut cached, "Tool", host, SizeGate::Strict),
+            res.platforms
+        );
+        assert!(cached
+            .iter()
+            .any(|a| a.name == zip && a.os == "macos" && a.recommended));
     }
 }
 

@@ -63,12 +63,14 @@ fn replay(check_order: bool) -> String {
         };
         let classified = fields(&result.assets);
         let mut reverse_order = result.assets.clone();
+        let mut cached = Vec::new();
         if check_order {
             raw.reverse();
             let reversed = analyze(&raw);
             assert_eq!(classified, fields(&reversed.assets), "{}", sample.app);
             reverse_order.reverse();
-            let mut cached = reverse_order.clone();
+            // Round-trip through the same serde representation as releases_json.
+            cached = serde_json::from_slice(&serde_json::to_vec(&reverse_order).unwrap()).unwrap();
             heal_release_assets_with_gate(&mut cached, repo, host, SizeGate::Strict);
             assert_eq!(classified, fields(&cached), "cache {}", sample.app);
             assert_eq!(
@@ -91,18 +93,20 @@ fn replay(check_order: bool) -> String {
                 let pick =
                     rank::select_for_runtime(&result.assets, repo, TargetHost::new(os, arch), None);
                 if check_order {
-                    let reversed = rank::select_for_runtime(
-                        &reverse_order,
-                        repo,
-                        TargetHost::new(os, arch),
-                        None,
-                    );
-                    assert_eq!(
-                        pick.map(|a| &a.name),
-                        reversed.map(|a| &a.name),
-                        "{}",
-                        sample.app
-                    );
+                    for (source, candidates) in [("reverse", &reverse_order), ("cache", &cached)] {
+                        let selected = rank::select_for_runtime(
+                            candidates,
+                            repo,
+                            TargetHost::new(os, arch),
+                            None,
+                        );
+                        assert_eq!(
+                            pick.map(|a| &a.name),
+                            selected.map(|a| &a.name),
+                            "{source} {} {os:?}/{arch:?}",
+                            sample.app
+                        );
+                    }
                 }
                 if let Some(asset) = pick {
                     assert_ne!(asset.kind, "other");

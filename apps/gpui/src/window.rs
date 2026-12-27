@@ -10,14 +10,18 @@ use crate::theme::{
     YeziTheme,
 };
 use gpui::{
-    point, px, size, transparent_black, App, AppContext as _, Bounds, Context, Render, Styled as _,
-    TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
+    point, px, size, transparent_black, App, AppContext as _, Bounds, Context, Pixels, Render,
+    Styled as _, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle,
+    WindowOptions,
 };
 use gpui_component::Root;
 use yezi_core::runtime::CoreRuntime;
 use yezi_core::window_size::{
-    startup_size_from_inputs, window_size_to_save, MIN_HEIGHT, MIN_WIDTH,
+    startup_size_from_inputs, valid_work_area, window_size_to_save, MIN_HEIGHT, MIN_WIDTH,
 };
+
+#[cfg(any(target_os = "linux", test))]
+mod linux;
 
 /// 初始化 `gpui-component` 全局组件体系与标题栏/弹窗快捷键。
 pub fn init_components(cx: &mut App) {
@@ -26,17 +30,36 @@ pub fn init_components(cx: &mut App) {
     crate::modals::init_keybindings(cx);
 }
 
-/// GPUI 已提供逻辑尺寸。没有显示器时传入空工作区，由共享逻辑回退到默认尺寸。
-pub fn primary_work_area(cx: &App) -> (f64, f64) {
-    cx.primary_display()
-        .map(|display| {
-            let visible = display.visible_bounds();
-            (
-                f32::from(visible.size.width) as f64,
-                f32::from(visible.size.height) as f64,
-            )
-        })
-        .unwrap_or_default()
+fn primary_work_area(cx: &App) -> Option<Bounds<Pixels>> {
+    let primary = cx.primary_display();
+    let visible = primary.as_ref().map(|d| d.visible_bounds());
+    #[cfg(target_os = "linux")]
+    if let Some([x, y, w, h]) = linux::work_area(
+        cx.compositor_name(),
+        primary.as_ref().map(|d| f32::from(d.bounds().size.width)),
+    ) {
+        return Some(Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
+    }
+    // Wayland 没有主显示器概念。合成器未提供工作区时仍可使用输出的逻辑尺寸。
+    display_area(visible, || {
+        primary.into_iter().map(|d| d.bounds()).chain(
+            cx.displays()
+                .into_iter()
+                .flat_map(|d| [d.visible_bounds(), d.bounds()]),
+        )
+    })
+}
+
+fn display_area<I: Iterator<Item = Bounds<Pixels>>>(
+    primary: Option<Bounds<Pixels>>,
+    others: impl FnOnce() -> I,
+) -> Option<Bounds<Pixels>> {
+    let valid = |area: &Bounds<Pixels>| valid_work_area(logical_size(area.size));
+    primary.filter(valid).or_else(|| others().find(valid))
+}
+
+fn logical_size(size: gpui::Size<Pixels>) -> (f64, f64) {
+    (f32::from(size.width) as f64, f32::from(size.height) as f64)
 }
 
 /// Compute window options from the prepared settings without querying storage.
@@ -49,24 +72,40 @@ pub fn compute_main_window_options(
 
 fn main_window_options_for_area(
     startup: &yezi_core::services::ShellStartupSettings,
-    work_area: (f64, f64),
+    work_area: Option<Bounds<Pixels>>,
     cx: &App,
 ) -> WindowOptions {
     let (width, height) = startup_size_from_inputs(
         startup.saved_window_size.as_deref(),
         startup.settings.get("ui_scale").map(String::as_str),
-        work_area,
+        work_area
+            .map(|area| logical_size(area.size))
+            .unwrap_or_default(),
     );
-    build_main_window_options(width, height, cx)
+    options_at(width, height, work_area, cx)
 }
 
-/// 按给定逻辑宽高构造居中、无边框（`WindowDecorations::Client`）、最小 `1120×720` 的 `WindowOptions`。
+#[cfg(all(test, target_os = "windows"))]
 pub fn build_main_window_options(width: f64, height: f64, cx: &App) -> WindowOptions {
+    options_at(width, height, primary_work_area(cx), cx)
+}
+
+fn options_at(
+    width: f64,
+    height: f64,
+    work_area: Option<Bounds<Pixels>>,
+    cx: &App,
+) -> WindowOptions {
     let win_size = size(px(width as f32), px(height as f32));
     let min_size = size(px(MIN_WIDTH as f32), px(MIN_HEIGHT as f32));
+    // Bounds::centered 会再次缩小窗口，覆盖共享核心在小屏幕上保留的最小尺寸。
+    let bounds = match work_area {
+        Some(area) => Bounds::centered_at(area.center(), win_size),
+        None => Bounds::new(point(px(0.), px(0.)), win_size),
+    };
 
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, win_size, cx))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some("YeZi".into()),
             appears_transparent: true,
@@ -85,23 +124,28 @@ fn window_material(cx: &App) -> WindowMaterial {
 
 /// 从当前 `Window` 采样逻辑尺寸与最大化/最小化状态并写入 `window_size` 设置。
 pub fn persist_main_window_size(window: &Window, core: &CoreRuntime) {
-    let inner_bounds = window.inner_window_bounds();
-    let is_maximized = window.is_maximized()
-        || window.is_fullscreen()
-        || !matches!(inner_bounds, WindowBounds::Windowed(_));
-    let viewport = window.viewport_size();
-    let is_minimized = viewport.width <= px(0.) || viewport.height <= px(0.);
-    let bounds_size = inner_bounds.get_bounds().size;
-    let logical_size = (
-        f32::from(bounds_size.width) as f64,
-        f32::from(bounds_size.height) as f64,
-    );
-
-    if let Some(value) = window_size_to_save(logical_size, is_maximized, is_minimized) {
+    if let Some(value) = size_on_close(
+        window.window_bounds(),
+        window.viewport_size(),
+        window.is_maximized() || window.is_fullscreen(),
+    ) {
         if let Err(err) = core.settings().save_window_size(&value) {
             log::warn!(target: "app", "save window size failed: {err}");
         }
     }
+}
+
+fn size_on_close(
+    bounds: WindowBounds,
+    viewport: gpui::Size<Pixels>,
+    maximized: bool,
+) -> Option<String> {
+    // 启动时 WindowBounds 包含客户端阴影。视口只用于识别最小化状态。
+    let WindowBounds::Windowed(frame) = bounds else {
+        return None;
+    };
+    let minimized = viewport.width <= px(0.) || viewport.height <= px(0.);
+    window_size_to_save(logical_size(frame.size), maximized, minimized)
 }
 
 /// 使用自定义根视图构建器打开主窗口，并自动包裹 `gpui_component::Root` 与挂载关闭前尺寸持久化钩子。
@@ -203,6 +247,31 @@ mod tests {
         (dir, tokio, core)
     }
 
+    #[test]
+    fn invalid_primary_does_not_hide_a_valid_monitor() {
+        let empty = Bounds::new(point(px(0.), px(0.)), size(px(0.), px(0.)));
+        let secondary = Bounds::new(point(px(100.), px(20.)), size(px(1440.), px(820.)));
+        assert_eq!(
+            display_area(Some(empty), || [empty, secondary].into_iter()),
+            Some(secondary)
+        );
+    }
+
+    #[test]
+    fn client_shadow_does_not_shrink_the_saved_window_on_each_launch() {
+        let mut saved = "1400x900".to_string();
+        for _ in 0..3 {
+            let (w, h) = startup_size_from_inputs(Some(&saved), None, (1920., 1080.));
+            let bounds = WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(w as f32), px(h as f32)),
+            ));
+            let inner = size(px(w as f32 - 40.), px(h as f32 - 40.));
+            saved = size_on_close(bounds, inner, false).unwrap();
+            assert_eq!(saved, "1400x900");
+        }
+    }
+
     #[gpui::test]
     fn main_window_options_use_expected_defaults_and_saved_size(cx: &mut TestAppContext) {
         let (_dir, tokio, core) = test_core();
@@ -234,11 +303,17 @@ mod tests {
                 bounds.size,
                 size(px(DEFAULT_WIDTH as f32), px(DEFAULT_HEIGHT as f32))
             );
-            let laptop =
-                main_window_options_for_area(&YeziGlobal::global(cx).startup, (1440.0, 820.0), cx);
+            let area = |w, h| Some(Bounds::new(point(px(100.), px(20.)), size(px(w), px(h))));
+            let startup = &YeziGlobal::global(cx).startup;
+            let laptop = main_window_options_for_area(startup, area(1440., 820.), cx);
             assert_eq!(
-                laptop.window_bounds.unwrap().get_bounds().size,
-                size(px(1280.), px(738.))
+                laptop.window_bounds.unwrap().get_bounds(),
+                Bounds::new(point(px(180.), px(61.)), size(px(1280.), px(738.)))
+            );
+            let small = main_window_options_for_area(startup, area(1024., 700.), cx);
+            assert_eq!(
+                small.window_bounds.unwrap().get_bounds().size,
+                size(px(1120.), px(720.))
             );
 
             // Verify saved size overrides default when present in yezi.db.
@@ -247,7 +322,13 @@ mod tests {
                 .unwrap()
                 .set_setting(SAVED_SIZE_KEY, "1400x900")
                 .unwrap();
-            let restored = compute_main_window_options(&crate::prepare_startup(&core), cx);
+            let saved = crate::prepare_startup(&core);
+            let restored = compute_main_window_options(&saved, cx);
+            let no_display = main_window_options_for_area(&saved, None, cx);
+            assert_eq!(
+                no_display.window_bounds.unwrap().get_bounds().size,
+                size(px(1400.), px(900.))
+            );
             assert_eq!(
                 restored.window_bounds.unwrap().get_bounds().size,
                 size(px(1400.), px(900.))

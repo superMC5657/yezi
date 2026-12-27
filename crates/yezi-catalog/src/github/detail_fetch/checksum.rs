@@ -108,7 +108,7 @@ fn normalize_checksum_filename(raw: &str) -> Option<String> {
 
 /// 若资产为单文件校验和（如 `app-win.msi.sha256` / `app.dmg.sha256sum`），推导目标资产名；
 /// 聚合清单（如 `SHA256SUMS` / `checksums.txt` / `checksums.sha256`）返回 `None`。
-fn infer_per_asset_checksum_target(name: &str) -> Option<String> {
+pub(super) fn infer_per_asset_checksum_target(name: &str) -> Option<String> {
     const SUFFIXES: &[&str] = &[
         ".sha256.txt",
         ".sha256sum.txt",

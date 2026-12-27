@@ -291,11 +291,13 @@ fn reuse_304_cached(
         &payload,
         prefetch.projected_checksum_host.as_deref(),
         checksum_host,
-    ) || !release_projection_matches(existing, &payload)
-    {
+    ) {
         return None;
     }
     let mut detail = existing.clone();
+    // A 304 confirms the raw attachments. Reuse their metadata when computing
+    // the current classification, even if the saved list has the same names.
+    detail.releases = matching_projection(existing, &payload, ProjectionMode::Exact)?;
     detail.release.as_mut()?.asset_ids =
         super::update_releases::rest_asset_ids(&payload.assets).unwrap_or_default();
     super::detail_assets::heal_cached_detail(&mut detail, catalog_item);
@@ -432,46 +434,152 @@ async fn probe_repo_icon(
     (Some(hit), step, None)
 }
 
-/// Compare the *visible* release (not metadata/signature attachments) against
-/// the raw response belonging to the current conditional request. The tag and
-/// local cache timestamp alone cannot identify a same-tag re-upload.
+fn same_attachment(
+    old: &crate::models::ReleaseAsset,
+    raw: &GitHubAssetResponse,
+    has_manifest: bool,
+) -> bool {
+    // 发布正文中的摘要优先。只有存在独立清单时，旧详情才可能持有清单提供的摘要。
+    let prior = old.sha256.as_deref().filter(|_| has_manifest);
+    old.upstream_id == raw.id.filter(|id| *id > 0).map(|id| id.to_string())
+        && old.download_url == raw.browser_download_url
+        && old.size_bytes == raw.size
+        && same_digest(old.sha256.as_deref(), published_sha256(raw).or(prior))
+}
+
+fn same_digest(old: Option<&str>, new: Option<&str>) -> bool {
+    match (old, new) {
+        (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Compare the visible release against the raw response belonging to the current
+/// conditional request. Tag and local timestamp cannot identify a same-tag re-upload.
 pub(crate) fn release_projection_matches(
     existing: &AppDetail,
     release: &crate::github::models::GitHubReleaseResponse,
 ) -> bool {
-    let has_manifest = release.assets.iter().any(|asset| {
-        crate::release_assets::is_checksum_manifest_asset(&asset.name.to_ascii_lowercase())
-    });
-    let prior_manifest = existing
+    matching_projection(existing, release, ProjectionMode::Exact).is_some()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectionMode {
+    Exact,
+    Replay,
+}
+
+fn matching_projection(
+    existing: &AppDetail,
+    release: &crate::github::models::GitHubReleaseResponse,
+    mode: ProjectionMode,
+) -> Option<Vec<crate::models::ReleaseAsset>> {
+    if existing.core.latest_version.trim() != release.tag_name.trim() {
+        return None;
+    }
+    let previous: HashMap<_, _> = existing
         .releases
         .iter()
-        .filter_map(|asset| {
-            has_manifest.then_some(())?;
-            Some((asset.name.clone(), asset.sha256.clone()?))
-        })
+        .map(|a| (a.name.as_str(), a))
         .collect();
+    if previous.len() != existing.releases.len() {
+        return None;
+    }
+    let manifests: Vec<_> = release
+        .assets
+        .iter()
+        .filter(|a| yezi_assets::is_checksum_manifest_asset(&a.name.to_ascii_lowercase()))
+        .collect();
+    // 对照原始清单核验所有旧附件，包括本次分类会排除的符号包等。
+    let mut matched = 0;
+    let mut checksums = HashMap::new();
+    for raw in &release.assets {
+        if let Some(old) = previous.get(raw.name.as_str()) {
+            if !same_attachment(old, raw, !manifests.is_empty()) {
+                return None;
+            }
+            matched += 1;
+            if let Some(sha) = &old.sha256 {
+                checksums.insert(old.name.clone(), sha.clone());
+            }
+        }
+    }
+    if matched != previous.len() {
+        return None;
+    }
     let projected = build_release_assets(
         &release.assets,
-        &prior_manifest,
+        &checksums,
         &existing.core.repo,
         yezi_assets::TargetHost::current(),
     );
-    let indexed: HashMap<_, _> = existing.releases.iter().map(|a| (&a.name, a)).collect();
-    existing.core.latest_version.trim() == release.tag_name.trim()
-        && indexed.len() == existing.releases.len()
-        && indexed.len() == projected.assets.len()
-        && projected.assets.iter().all(|a| {
-            indexed.get(&a.name).is_some_and(|old| {
-                old.upstream_id == a.upstream_id
-                    && old.download_url == a.download_url
-                    && old.size_bytes == a.size_bytes
-                    && match (&old.sha256, &a.sha256) {
-                        (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
-                        (None, None) => true,
-                        _ => false,
-                    }
+    if mode == ProjectionMode::Exact && projected.assets.len() != previous.len() {
+        return None;
+    }
+    for asset in &projected.assets {
+        if previous.contains_key(asset.name.as_str()) {
+            continue;
+        }
+        if mode == ProjectionMode::Exact
+            || asset.kind != "portable_tarball"
+            || manifests.iter().any(|a| {
+                checksum::infer_per_asset_checksum_target(&a.name)
+                    .is_none_or(|target| target.eq_ignore_ascii_case(&asset.name))
             })
+        {
+            return None;
+        }
+    }
+    Some(projected.assets)
+}
+
+pub(crate) fn needs_release_replay(detail: &AppDetail) -> bool {
+    detail.core.forge.as_deref() == Some("github")
+        && detail.release.as_ref().is_some_and(|record| {
+            record.status == crate::models::ReleaseStatus::Available
+                && !record.asset_ids.is_empty()
+                && yezi_assets::context::needs_raw_replay(&detail.releases, &record.asset_ids)
         })
+}
+
+/// 仅在完整发布身份一致时重放本地正文。若缺失的文件可能有独立校验清单，
+/// 无法从可见资产还原其校验结果，仍需走正常的在线重验。
+pub(crate) fn replay_cached_release(
+    detail: &mut AppDetail,
+    repo: &str,
+    etag: Option<&str>,
+    projected: Option<&str>,
+    payload: Option<&str>,
+) -> Option<()> {
+    let record = detail.release.as_ref()?;
+    if !record.repo.eq_ignore_ascii_case(repo) || etag?.is_empty() || etag != projected {
+        return None;
+    }
+    let payload = payload?;
+    let raw: super::models::GitHubReleaseResponse = serde_json::from_str(payload).ok()?;
+    let id = raw
+        .node_id
+        .clone()
+        .or_else(|| raw.id.map(|id| id.to_string()))?;
+    if raw.draft
+        || raw.prerelease
+        || raw.tag_name != detail.core.latest_version
+        || record.id.as_ref() != Some(&id)
+        || super::update_releases::rest_asset_ids(&raw.assets)? != record.asset_ids
+    {
+        return None;
+    }
+    detail.releases = matching_projection(detail, &raw, ProjectionMode::Replay)?;
+    Some(())
+}
+
+fn published_sha256(asset: &GitHubAssetResponse) -> Option<&str> {
+    asset
+        .digest
+        .as_deref()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn build_release_assets(
@@ -487,12 +595,7 @@ fn build_release_assets(
         if !seen.insert(asset.name.as_str()) {
             ambiguous.insert(asset.name.as_str());
         }
-        if let Some(sha) = asset
-            .digest
-            .as_deref()
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
+        if let Some(sha) = published_sha256(asset) {
             if evidence
                 .get(&asset.name)
                 .is_some_and(|other| !sha.eq_ignore_ascii_case(other))
@@ -814,7 +917,16 @@ impl CatalogService {
                 },
             )? {
                 super::release_fetch::DetailReleaseDecision::ReuseStale(mut existing) => {
-                    // stale 兜底同样走统一自愈（不改 cached_at、保留 is_stale=true）
+                    // 预读已排除与本地发布证据冲突的正文。失败时只重放同一代投影，不续期。
+                    if needs_release_replay(&existing) {
+                        replay_cached_release(
+                            &mut existing,
+                            &release_repo,
+                            prefetch.release_etag.as_deref(),
+                            prefetch.projected_release_etag.as_deref(),
+                            prefetch.release_payload.as_deref(),
+                        );
+                    }
                     super::detail_assets::heal_cached_detail(&mut existing, catalog_item.as_ref());
                     diag.steps.push("reuse_stale".to_string());
                     return Ok(DetailFetchOutput {

@@ -443,9 +443,8 @@ fn hydrate_repo_cards_deferred(
         .filter(|id| !cards.contains_key(*id))
         .cloned()
         .collect();
-    let details = db
-        .get_app_detail_summaries_batch(&missing, true)
-        .unwrap_or_default();
+    let details =
+        DetailRepository::summary_details(db, Some(catalog), &missing).unwrap_or_default();
     let mut pendings = Vec::with_capacity(canonical.len());
     let out: Vec<Option<HydratedRepoCard>> = canonical
         .into_iter()

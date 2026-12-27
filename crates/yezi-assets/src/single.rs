@@ -1,5 +1,5 @@
-pub use super::exe::has_explicit_installer_keyword;
 use super::exe::ExeRole;
+pub use super::exe::{has_explicit_installer_keyword, is_uninstaller};
 use super::vocab::{
     archive_os, contains_word, detect_explicit_os, is_bare_binary_platform_token,
     normalize_template_key, strip_asset_extension, tail_has_bare_binary_platform_token,
@@ -294,6 +294,7 @@ impl ParsedAsset {
         let hard = |kind, os| (kind, os, Confidence::Hard);
         let (kind, os, os_confidence) = match ext {
             ".msi" => hard(Kind::Msi, Os::Windows),
+            ".exe" if exe == Some(ExeRole::Uninstaller) => hard(Kind::Other, Os::Windows),
             ".exe" if exe == Some(ExeRole::Portable) => hard(Kind::PortableBinary, Os::Windows),
             ".exe" => hard(Kind::SetupExe, Os::Windows),
             _ if is_msix => hard(Kind::Other, Os::Windows),

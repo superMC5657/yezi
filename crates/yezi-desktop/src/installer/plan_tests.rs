@@ -346,6 +346,95 @@ fn yezi_portable_dir_keeps_original_dir_even_if_setting_changed() {
 }
 
 #[test]
+fn windows_system_updates_skip_uninstallers_and_paired_portables() {
+    let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    let layout = InstalledLayout::SystemInstaller {
+        kind_hint: Some(AssetKind::SetupExe),
+        install_path: PathBuf::from(r"C:\Program Files\Tool"),
+        has_uninstaller: true,
+    };
+    for (other, expected) in [
+        ("Tool-x64-Uninstaller.exe", "Tool-x64.exe"),
+        ("Setup-Tool-x64.exe", "Setup-Tool-x64.exe"),
+    ] {
+        let mut assets = [other, "Tool-x64.exe"]
+            .map(|name| mk_asset(name, "windows", "x86_64", "setup_exe"))
+            .to_vec();
+        yezi_assets::heal_release_assets_with_gate(
+            &mut assets,
+            "Tool",
+            host,
+            yezi_assets::SizeGate::Strict,
+        );
+        let selected = select_asset_for_plan(
+            &assets,
+            "Tool",
+            host,
+            InstallMode::Update,
+            &layout,
+            None,
+            Some("Tool-x64.exe"),
+        )
+        .unwrap();
+        assert_eq!(selected.name, expected);
+    }
+}
+
+#[test]
+fn drawio_single_file_update_uses_the_no_installer_exe() {
+    let host = TargetHost::new(DetectedOs::Windows, DetectedArch::Aarch64);
+    let plain = "draw.io-arm64-33.0.9-windows-arm64-no-installer.exe";
+    let setup = "draw.io-arm64-33.0.9-windows-arm64-installer.exe";
+    let mut assets = [plain, setup, "draw.io-33.0.9-windows.zip"]
+        .map(|name| mk_asset(name, "windows", "aarch64", "setup_exe"))
+        .to_vec();
+    yezi_assets::heal_release_assets_with_gate(
+        &mut assets,
+        "drawio-desktop",
+        host,
+        yezi_assets::SizeGate::Strict,
+    );
+    let layout = InstalledLayout::ExternalSingleBinary {
+        binary_path: PathBuf::from(r"D:\bin\draw.io.exe"),
+        parent_is_shared: true,
+    };
+    let selected = select_asset_for_plan(
+        &assets,
+        "drawio-desktop",
+        host,
+        InstallMode::Update,
+        &layout,
+        None,
+        Some("draw.io-arm64-33.0.8-windows-arm64-no-installer.exe"),
+    )
+    .unwrap();
+    assert_eq!(selected.name, plain);
+    assert_eq!(selected.kind, "portable_binary");
+    assert!(assets.iter().any(|a| a.name == setup && a.recommended));
+    let inspect = |signature| {
+        resolve_exe_disposition(
+            plain,
+            &AssetKind::PortableBinary,
+            &ExeInspection {
+                signature,
+                subsystem: PeSubsystem::Gui,
+                is_pe: true,
+            },
+            InstallMode::Update,
+            &layout,
+        )
+    };
+    assert_eq!(
+        inspect(InstallerSignature::None),
+        ExeDisposition::StandaloneBinary
+    );
+    assert_eq!(
+        inspect(InstallerSignature::Nsis),
+        ExeDisposition::ExternalInstaller
+    );
+}
+
+#[test]
 fn paired_windows_gui_exes_follow_the_installed_format_and_pe_evidence() {
     let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
     let plain = "Argus_0.9.2_x64.exe";

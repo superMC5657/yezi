@@ -1580,6 +1580,9 @@ async fn probe_github_release(
         .await;
     let stale_row = match &outcome {
         EtagGetOutcome::Fresh { .. } => None,
+        _ if batch.is_some() => state.db().ok().and_then(|db| {
+            DetailRepository::project_detail(&db, state.catalog(), clean_id, None, true)
+        }),
         _ => state
             .db()
             .ok()
@@ -1871,32 +1874,12 @@ fn platforms_lite_from_cache(
 ) -> Option<PlatformsLiteResult> {
     let db = state.db().ok()?;
     let ttl_seconds = detail_ttl_secs(&db);
-    if let Some(cached) = db
-        .get_app_detail(clean_id, Some(ttl_seconds))
-        .ok()
-        .flatten()
+    if let Some(cached) =
+        DetailRepository::project_detail(&db, state.catalog(), clean_id, Some(ttl_seconds), false)
     {
-        let cat_plats = state
-            .catalog()
-            .get_catalog_item(clean_id)
-            .map(|i| i.platforms);
-        let platforms = if !cached.releases.is_empty() {
-            let size_gate =
-                crate::release_assets::size_gate_for_app(clean_id, cached.core.forge.as_deref());
-            crate::github::detail_assets::platforms_with_catalog_priority_and_gate(
-                &cached.releases,
-                cat_plats.as_deref(),
-                size_gate,
-            )
-        } else {
-            crate::github::detail_assets::resolve_platforms_catalog_first(
-                cached.core.platforms,
-                cat_plats.as_deref(),
-            )
-        };
         return Some(lite_result(
             clean_id,
-            platforms,
+            cached.core.platforms,
             true,
             cached.is_stale,
             cached.is_private,
@@ -2055,12 +2038,9 @@ async fn platforms_lite_from_github(
         Ok(p) => p,
         Err(e) => {
             if let Ok(db) = state.db() {
-                if let Ok(Some(mut fallback)) = db.get_app_detail(clean_id, None) {
-                    let catalog_item = state.catalog().get_catalog_item(clean_id);
-                    crate::github::detail_assets::heal_cached_detail(
-                        &mut fallback,
-                        catalog_item.as_ref(),
-                    );
+                if let Some(fallback) =
+                    DetailRepository::project_detail(&db, state.catalog(), clean_id, None, true)
+                {
                     warn_platforms_lite_stale("unknown_coords", "cache:stale", None, start);
                     return Ok(lite_result(
                         clean_id,

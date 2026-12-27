@@ -87,10 +87,25 @@ impl DetailRepository {
         if mark_stale {
             detail.is_stale = Some(true);
         }
+        replay_filtered_assets(db, catalog, std::iter::once(&mut detail));
         let cat_item = catalog.get_catalog_item(clean_id);
         crate::github::detail_assets::heal_cached_detail(&mut detail, cat_item.as_ref());
         catalog.stamp_detail(&mut detail);
         Some(detail)
+    }
+
+    pub(super) fn summary_details(
+        db: &Database,
+        catalog: Option<&CatalogService>,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, AppDetail>> {
+        db.in_read_scope(|| {
+            let mut details = db.get_app_detail_summaries_batch(ids, true)?;
+            if let Some(catalog) = catalog {
+                replay_filtered_assets(db, catalog, details.values_mut());
+            }
+            Ok(details)
+        })
     }
 
     /// 批量版本（与入参对齐，不叠加确认图标）：`app_details` 与 `repo_card_cache` 各一次分片查询；
@@ -106,9 +121,7 @@ impl DetailRepository {
             .map(|raw| crate::forge::canonical_app_id(raw))
             .collect();
         let ids: Vec<String> = canonical.iter().flatten().cloned().collect();
-        let details = db
-            .get_app_detail_summaries_batch(&ids, true)
-            .unwrap_or_default();
+        let details = Self::summary_details(db, catalog, &ids).unwrap_or_default();
         let missing: Vec<String> = ids
             .iter()
             .filter(|id| !details.contains_key(*id))
@@ -166,6 +179,56 @@ impl DetailRepository {
     /// DB-only 投影：`repo_card_cache` 完整卡片（不叠加确认图标，收录态标注缺席，由调用方盖章）。
     pub fn repo_card_summary_without_icon(db: &Database, clean_id: &str) -> Option<AppSummary> {
         Some(db.get_repo_card(clean_id).ok().flatten()?.summary)
+    }
+}
+
+/// 旧详情可能只保存了部分附件。原始正文与详情的 ETag 必须属于同一次完整投影。
+fn replay_filtered_assets<'a>(
+    db: &Database,
+    catalog: &CatalogService,
+    details: impl Iterator<Item = &'a mut AppDetail>,
+) {
+    use crate::github::detail_fetch::{
+        needs_release_replay, projection_etag_key, replay_cached_release,
+    };
+    let candidates: Vec<_> = details
+        .filter_map(|detail| {
+            if !needs_release_replay(detail) {
+                return None;
+            }
+            let coords = catalog.get_release_coordinates(&detail.core.id).ok()?;
+            let endpoint =
+                crate::github::github_latest_release_endpoint(&coords.owner, &coords.repo);
+            let marker = projection_etag_key(&endpoint);
+            Some((
+                detail,
+                format!("{}/{}", coords.owner, coords.repo),
+                endpoint,
+                marker,
+            ))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let urls: Vec<_> = candidates
+        .iter()
+        .flat_map(|(_, _, url, marker)| [url.as_str(), marker.as_str()])
+        .collect();
+    let Ok(rows) = db.get_detail_etag_rows(&urls) else {
+        return;
+    };
+    for (detail, repo, url, marker) in candidates {
+        let (Some((etag, payload)), Some((projected, _))) = (rows.get(&url), rows.get(&marker))
+        else {
+            continue;
+        };
+        if db
+            .release_evidence(&detail.core.id)
+            .is_ok_and(|known| known.is_none_or(|row| row.accepts_payload(payload)))
+        {
+            replay_cached_release(detail, &repo, Some(etag), Some(projected), Some(payload));
+        }
     }
 }
 

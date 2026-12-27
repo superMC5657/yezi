@@ -42,7 +42,7 @@ YeZi 支持两类生命周期来源迥异的应用：一类是用户在 YeZi 内
 ### 3. Windows `.exe` 双阶段分类与 PE 静态嗅探
 
 1. **[文件名与同版证据](../guides/release-asset-matching.md)**
-   - 安装器标记优先。无安装器标记且明确标注便携的 EXE 归为 `PortableBinary`。
+   - 排除带独立卸载角色标记的 EXE。`no-installer` 表示便携版应用。若另有明确的安装器标记，则安装器标记优先。无安装器标记且明确标注便携的 EXE 归为 `PortableBinary`。
    - 从同一 Release 中有效安装器的完整词干移除独立的 `setup` 或 `installer` 标记及分隔符。剩余词干与未标注 EXE 一致时，将后者归为 `PortableBinary`。版本、架构及变体必须保留。
    - 同族 Unix 单文件也可佐证未标注 EXE 的便携形态，例如 `foo-linux-amd64` 对应 `foo-windows-amd64.exe`。证据不足时暂归 `SetupExe`。
 2. **下载后静态 PE 二次甄别（`pe_sniff.rs` + `plan::resolve_exe_disposition`）**：

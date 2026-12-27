@@ -487,7 +487,9 @@ fn inspect_binary(
                 .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
             || (!bundled
                 && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
-                    yezi_assets::single::has_explicit_installer_keyword(&s.to_ascii_lowercase())
+                    let stem = s.to_ascii_lowercase();
+                    yezi_assets::single::is_uninstaller(&stem)
+                        || yezi_assets::single::has_explicit_installer_keyword(&stem)
                 }))
         {
             return Err("安装器或非应用程序不能作为程序入口".into());

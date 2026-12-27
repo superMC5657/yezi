@@ -6,23 +6,23 @@
 
 ## 离线对照
 
-基线提交为 `8c74ff0f`。样本固定为 435 组、7,678 个文件、2,610 个宿主组合。在同一份输入上，74 组至少一项判定变化。完整结果与操作说明见[回放指南](../../docs/guides/release-asset-matching.md)。
+基线提交为 `8c74ff0f`。样本固定为 435 组、7,678 个文件、2,610 个宿主组合。在同一份输入上，77 组至少一项判定变化。完整结果与操作说明见[回放指南](../../docs/guides/release-asset-matching.md)。
 
 | 文件变化 | 数量 | 核对依据 |
 | --- | ---: | --- |
 | 排除 | 79 | 62 个符号包，以及 17 个非桌面目标或不满足桌面 tar 条件的文件 |
 | 纳入 | 5 | 有明确架构的 AppImage tar 归档 |
-| Windows EXE 形态 | 10 | Podman Desktop 6 个，Argus 2 个，Joplin 和 MQTT Explorer 各 1 个 |
+| Windows EXE 形态 | 11 | Podman Desktop 6 个，Argus 2 个，draw.io、Joplin 和 MQTT Explorer 各 1 个 |
 | 平台 | 35 | 包括平台与架构连写、发行版、MinGW、版本化 macOS 和 ZIP 配对，含同时改变架构的情况 |
-| 仅架构 | 65 | 包括 Apple Silicon、Intel 与带架构的 Windows 安装器后缀 |
+| 仅架构 | 68 | 包括 Apple Silicon、Intel 与 Windows 安装器标记前后连写的架构 |
 
 | 默认推荐 | Windows | macOS | Linux | 合计 |
 | --- | ---: | ---: | ---: | ---: |
-| 改选文件 | 22 | 20 | 3 | 45 |
-| 撤下推荐 | 6 | 0 | 10 | 16 |
+| 改选文件 | 23 | 20 | 3 | 46 |
+| 撤下推荐 | 7 | 0 | 10 | 17 |
 | 新增推荐 | 0 | 4 | 1 | 5 |
 
-合计展示 4,985 个文件，1,774 个宿主组合有推荐。推荐变化不逐项等同于纠错。变更复核时可以在 PowerShell 中重建基线差异，使用 Python 直接保留 Git 输出的 UTF-8 字节。
+合计展示 4,985 个文件，1,773 个宿主组合有推荐。推荐变化不逐项等同于纠错。变更复核时可以在 PowerShell 中重建基线差异，使用 Python 直接保留 Git 输出的 UTF-8 字节。
 
 ```powershell
 cargo test --locked -p yezi-assets --lib write_release_decisions -- --ignored
@@ -32,7 +32,10 @@ python scripts/diff-release-decisions.py target/baseline.jsonl target/release-de
 
 ## 重点样本
 
-- [Argus v0.9.2](https://github.com/Ray-lea/Argus/releases/tag/v0.9.2) 的 x64 和 ARM64 各有安装版和免安装版。系统安装与便携更新按原形态选包，静态 PE 安装器特征仍有最终裁决权。
+- draw.io v33.0.9 的 ARM64 单文件更新选择 `-no-installer.exe`，系统安装使用 `-installer.exe`。
+- Patchy v1.62 的 `PatchyWindowsArm64Installer.exe` 与 `PatchyWindowsArm64NoInstaller.zip` 均属于 ARM64，Windows ARM64 默认推荐前者。
+- PixiEditor 2.1.2.5 的 `setup64-win.zip` 与同版 x64 安装器和 ZIP 均按 x86_64 判定。在未确认 x64 模拟能力的 Windows ARM64 宿主上不推荐，已确认支持时优先选择 x64 安装器。
+- [Argus v0.9.2](https://github.com/Ray-lea/Argus/releases/tag/v0.9.2) 的 x64 和 ARM64 均提供安装器和单文件便携版应用。系统安装与便携更新按原形态选包，静态 PE 安装器特征仍有最终裁决权。
 - [Joplin 安装说明](https://joplinapp.org/download/) 确认 `JoplinPortable.exe` 是便携版。[scrcpy Windows 下载说明](https://github.com/Genymobile/scrcpy/blob/v5.2/doc/windows.md) 将 `winarm64` 指定为 Windows ARM64。
 - Podman Desktop、Jitsi、Zulip 共 6 个 ZIP 同时有同名 Windows 和 macOS 产物。去除更新清单后的回读仍与全量输入一致。
 - Codex 主程序与 `windows-sandbox-setup` 同版发布。辅助程序不能因名称含安装标记获得主程序优先级。Veloren 的 nightly 发布包含 999 个文件，在相同宿主和评分下按完整时间戳选取较新构建。
@@ -40,6 +43,8 @@ python scripts/diff-release-decisions.py target/baseline.jsonl target/release-de
 
 ## 自动化验收
 
-Windows 本地运行。共享库单测 1,477 项、架构守卫 26 项、Tauri Rust 28 项、Tauri 资产与详情页 84 项、GPUI 资产与安装更新相关 142 项、采集和差异脚本 4 项通过。测试运行器报告 6 项忽略，其中包含仅在显式指定时写候选快照的测试。另执行了快照生成及断点续采，续采结果与原始样本逐字节一致。
+Windows 本地运行。Rust 工作区测试 2,599 项通过，17 项忽略。前端检查 2,383 项通过，1 项跳过，生产构建通过。采集和差异脚本 4 项通过。显式生成的候选快照与预期一致。
+
+旧缓存回放使用 `8c74ff0f` 的展示结果、样本中的完整文件清单和模拟的附件标识及 ETag，在内存数据库中读取。435 组文件分类和 2,610 个宿主组合的推荐与当前完整回放一致。另有回归测试覆盖原始正文缺失、附件标识和大小冲突、独立校验清单及 HTTP 304。
 
 采集和回放只读取元数据，未下载样本二进制，也未在 macOS 或 Linux 实机安装。测试覆盖的是文件判定、推荐、缓存与安装规划。
