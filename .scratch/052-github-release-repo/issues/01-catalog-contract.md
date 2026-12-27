@@ -1,6 +1,6 @@
 # 01 · 登记发布仓字段并防止编译继承旧仓版本
 
-Status: ready-for-agent
+Status: resolved
 Repository: superMC5657/yezi-catalog
 Blocked by: none
 
@@ -16,8 +16,10 @@ Blocked by: none
 
 ## 验收
 
-- [ ] A02、A03。旧清单原样通过，合法分仓字段紧随 `repo`，未知字段告警不能替代对该字段的校验。
-- [ ] A04。同 tag 换仓不沿用旧日期，旧聚合版本较高也不能覆盖新仓版本。重复编译结果稳定。
-- [ ] 覆盖单条文件、聚合清单和 PR 校验使用的编译路径。
+- [x] A02、A03。旧清单原样通过，合法分仓字段紧随 `repo`，未知字段告警不能替代对该字段的校验。
+- [x] A04。同 tag 换仓不沿用旧日期，旧聚合版本较高也不能覆盖新仓版本。重复编译结果稳定。
+- [x] 覆盖单条文件、聚合清单和 PR 校验使用的编译路径。
 
 ## Comments
+
+字段顺序、严格校验和增量编译见 Catalog 的 `scripts/release-repo.test.mjs`。正式条目和聚合清单保持原样。 [验收记录](../acceptance.md#执行记录)

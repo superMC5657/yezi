@@ -10,6 +10,7 @@
 
 | 标准术语 (Term) | 英文标识 | 领域定义与业务边界 | 避免使用的非规范称呼 |
 |---|---|---|---|
+| **有效发布仓** | `Effective release repository` | GitHub 条目由 `release_repo` 指定的发布来源，缺省为源码仓。版本、日志、构建资产与校验文件取自该仓的同一条 Release，应用 ID 和许可始终归源码仓。 | 第二个应用 ID |
 | **精选收录库** | `Curated Catalog` | 包含应用英文原名、图标、官方仓库坐标等元数据的精选开源应用清单。 | 应用市场、软件仓库 |
 | **独立生态清单仓库** | `Decoupled Catalog Repository` | 独立维护于 `superMC5657/yezi-catalog` 的开源清单数据仓库，独立运作保鲜 CI 与准入校验，详见 ADR-0009。 | 中心数据库、后台仓库 |
 | **种子清单兜底** | `Catalog Seed Fallback` | 客户端本地打包内置的 `assets/data/catalog.json` 静态种子，仅在数据库首次初始化且 `catalog_apps` 为空时一次性播种写入，亦作离线显式降级源。 | 默认缓存、离线数据包 |

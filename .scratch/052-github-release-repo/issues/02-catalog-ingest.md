@@ -1,6 +1,6 @@
 # 02 · 分开收录事实来源并标明发布仓关联
 
-Status: ready-for-agent
+Status: resolved
 Repository: superMC5657/yezi-catalog
 Blocked by: 01
 
@@ -17,8 +17,10 @@ Blocked by: 01
 
 ## 验收
 
-- [ ] A01、A03、A05、A06。分别模拟预填与复制的载荷，断言请求坐标、审核信息和最终条目。
-- [ ] A08–A11。用模拟 API 覆盖分仓失败和多产品选版，确认不会改查源码仓 Release 或解析正文链接。
-- [ ] 同仓投稿与同 ID 更新回归通过。使用离线测试或 dry-run，不创建真实 Issue。
+- [x] A01、A03、A05、A06。分别模拟预填与复制的载荷，断言请求坐标、审核信息和最终条目。
+- [x] A08–A11。用模拟 API 覆盖分仓失败和多产品选版，确认不会改查源码仓 Release 或解析正文链接。
+- [x] 同仓投稿与同 ID 更新回归通过。使用离线测试或 dry-run，不创建真实 Issue。
 
 ## Comments
+
+Catalog 入库用源码仓准入，按有效发布仓补全构建，关联变更进入审核。旧载荷省略字段保留已有映射。 [验收记录](../acceptance.md#执行记录)

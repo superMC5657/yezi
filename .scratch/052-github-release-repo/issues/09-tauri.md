@@ -1,6 +1,6 @@
 # 09 · Tauri 展示发布来源并支持分仓投稿
 
-Status: ready-for-agent
+Status: resolved
 Repository: superMC5657/yezi
 Blocked by: 07, 08
 
@@ -17,8 +17,10 @@ Blocked by: 07, 08
 
 ## 验收
 
-- [ ] A01、A02、A05、A08–A12。验证 Tauri 调用参数、可见状态、发布页和源码页目标、空值省略与错误提示。
-- [ ] A13–A15。模拟响应晚到、切换应用、选包失效、重试和校验失败。确认旧回包不会恢复旧按钮或开始传输。
-- [ ] 覆盖组件、API、Demo 和 Rust 桥接边界。运行 `pnpm check` 及相关桥接测试。
+- [x] A01、A02、A05、A08–A12。验证 Tauri 调用参数、可见状态、发布页和源码页目标、空值省略与错误提示。
+- [x] A13–A15。模拟响应晚到、切换应用、选包失效、重试和校验失败。确认旧回包不会恢复旧按钮或开始传输。
+- [x] 覆盖组件、API、Demo 和 Rust 桥接边界。运行 `pnpm check` 及相关桥接测试。
 
 ## Comments
+
+Tauri 组件、Demo、API 和注册 IPC 自动化通过。WebView2 真机交互未执行。 [验收记录](../acceptance.md#执行记录)

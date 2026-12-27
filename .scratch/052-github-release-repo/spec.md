@@ -1,6 +1,6 @@
 # 052 · GitHub 源码仓与安装包发布仓分离
 
-**方案已确认，待实施** · [验收用例](acceptance.md) · [实施工单](issues/)
+**已实施 · 固定响应与双端自动化验收** · [验收用例](acceptance.md) · [实施工单](issues/)
 
 首期覆盖 `superMC5657/yezi` 的共享核心、Tauri、GPUI、收录草稿与投稿，以及 `superMC5657/yezi-catalog` 的清单、Issue 入库与保鲜。Launchpad（含官网广场投稿）、其他托管源、叶子自身更新和包管理器专用版本通道均不在本期范围内。
 
@@ -10,7 +10,7 @@
 
 以 Cumora 为例，[源码仓的 v0.21.1](https://github.com/yetone/cumora/releases/tag/v0.21.1) 没有上传构建资产，[发布仓的 v0.21.1](https://github.com/yetone/cumora-releases/releases/tag/v0.21.1) 有桌面安装包。两条 Release 的 ID 不同。这个版本恰好同名，不能据此建立跨仓 tag 映射。
 
-已核对 [Catalog 的字段表](https://github.com/superMC5657/yezi-catalog/blob/main/scripts/lib/catalog-shared.mjs) 和叶子的 [CatalogItem](../../crates/yezi-model/src/catalog_models.rs)，均无等价字段。叶子的[详情查询](../../crates/yezi-catalog/src/github/detail_fetch/mod.rs)和[批量更新](../../crates/yezi-catalog/src/repositories/detail_service/updates.rs)共用项目坐标。Catalog 的收录补全和定时保鲜也从同一坐标读取项目信息与 Release。
+[Catalog 的字段表](https://github.com/superMC5657/yezi-catalog/blob/main/scripts/lib/catalog-shared.mjs) 和叶子的 [CatalogItem](../../crates/yezi-model/src/catalog_models.rs)，以可选字段 `release_repo` 约定发布来源。叶子的[详情查询](../../crates/yezi-catalog/src/github/detail_fetch/mod.rs)和[批量更新](../../crates/yezi-catalog/src/repositories/detail_service/updates.rs)共用有效发布仓解析。Catalog 的收录补全和定时保鲜按项目和发布分别取数。
 
 ## 2. 两仓数据契约
 
