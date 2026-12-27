@@ -768,6 +768,25 @@ fn regression_blockmap_mac_yml_preserves_macos_platform_without_dmg() {
     assert_eq!(healed_plats, vec!["macos"]);
     assert_eq!(raw_models.len(), 1);
     assert_eq!(raw_models[0].os, "macos");
+    assert_eq!(
+        platforms_from_assets_with_gate(&raw_models, SizeGate::Strict),
+        vec!["macos"]
+    );
+    heal_release_assets_with_gate(
+        &mut raw_models,
+        "coolapp",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(raw_models[0].os, "macos");
+    raw_models[0].name = "CoolApp-win-x64.zip".into();
+    heal_release_assets_with_gate(
+        &mut raw_models,
+        "coolapp",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(raw_models[0].os, "windows");
 }
 
 #[test]
@@ -860,6 +879,184 @@ fn regression_gitlab_heal_cached_detail_preserves_zero_size_assets() {
     assert_eq!(detail.releases.len(), 1);
     assert_eq!(detail.releases[0].name, "Inkscape-1.4-x86_64.AppImage");
     assert_eq!(detail.core.platforms, vec!["linux"]);
+}
+
+#[test]
+fn setup_preference_respects_product_and_architecture() {
+    let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    for (repo, expected, other) in [
+        (
+            "codex",
+            "codex-x86_64-pc-windows-msvc.exe",
+            "codex-windows-sandbox-setup-x86_64-pc-windows-msvc.exe",
+        ),
+        ("tool", "tool-x64.exe", "tool-arm64-setup.exe"),
+        ("ipscan", "ipscan-3.12.2-setup.exe", "ipscan-3.12.2-win.exe"),
+        (
+            "brave-browser",
+            "BraveBrowserStandaloneSetup.exe",
+            "BraveOriginStandaloneSetup.exe",
+        ),
+        ("mockoon", "mockoon.9.12.0.appx", "mockoon.setup.9.12.0.exe"),
+        (
+            "veloren",
+            "nightly-windows-x86_64-2025-09-13T21_02.zip",
+            "nightly-windows-x86_64-2024-08-21T17_04.zip",
+        ),
+    ] {
+        let raw = mk_raw(&[(other, 8_000_000), (expected, 8_000_000)]);
+        let res = analyze_release(&raw, &HashMap::new(), repo, host, SizeGate::Strict);
+        assert_eq!(recommended_name(&res), expected);
+    }
+}
+
+#[test]
+fn release_evidence_respects_target_and_build_boundaries() {
+    let raw = mk_raw(&[
+        ("podman-desktop-1.31.0-setup-arm64.exe", 10_000_000),
+        ("podman-desktop-1.31.0-arm64.exe", 10_000_000),
+        ("podman-desktop-1.31.0-airgap-arm64.exe", 10_000_000),
+        ("podman-desktop-1.31.0-x64.exe", 10_000_000),
+        ("podman-desktop-1.31.0-setup-x64.exe", 10_000_000),
+    ]);
+    let res = analyze_release(
+        &raw,
+        &HashMap::new(),
+        "podman-desktop",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::Aarch64),
+        SizeGate::Strict,
+    );
+    assert_eq!(
+        recommended_name(&res),
+        "podman-desktop-1.31.0-setup-arm64.exe"
+    );
+    assert_eq!(
+        find_asset(&res, "podman-desktop-1.31.0-arm64.exe").kind,
+        "portable_binary"
+    );
+    assert_eq!(
+        find_asset(&res, "podman-desktop-1.31.0-airgap-arm64.exe").kind,
+        "setup_exe"
+    );
+    for (name, kind) in [
+        ("JoplinPortable.exe", "portable_binary"),
+        ("FreeplanePortable-1.13.5.paf.exe", "setup_exe"),
+        ("BraveBrowserStandaloneSetupArm64.exe", "setup_exe"),
+        ("calibre-portable-installer-9.21.0.exe", "setup_exe"),
+        ("App.exe", "setup_exe"),
+    ] {
+        assert_eq!(classify_asset_fields(name).0, kind, "{name}");
+    }
+}
+
+#[test]
+fn archive_target_tokens_are_scoped_to_the_platform() {
+    for (file, os, arch) in [
+        ("scrcpy-winarm64-v5.2.zip", "windows", "aarch64"),
+        (
+            "mpv-v0.42.0-x86_64-w64-mingw32-full.zip",
+            "windows",
+            "x86_64",
+        ),
+        ("luanti_5.18.1_macos12.3_arm64.zip", "macos", "aarch64"),
+        ("mpv-v0.42.0-macos-15-intel.zip", "macos", "x86_64"),
+        ("mpv-v0.42.0-macos-15-arm.zip", "macos", "aarch64"),
+        ("melonDS-1.1-ubuntu-x86_64.zip", "linux", "x86_64"),
+        ("ComfyUI_windows_portable_intel.7z", "windows", "universal"),
+    ] {
+        let (_, got_os, got_arch) = classify_asset_fields(file);
+        assert_eq!((got_os.as_str(), got_arch.as_str()), (os, arch), "{file}");
+    }
+    for name in [
+        "Anx-Reader-ios-1.14.0-unsigned.zip",
+        "warzone2100_web_wasm32_archive.zip",
+        "devilutionx-xbox.zip",
+        "OBS-Studio-33.0.3-Windows-x64-PDBs.zip",
+        "AltTab.app.dSYM.zip",
+    ] {
+        assert!(!is_valid_installer_asset(name, 8_000_000), "{name}");
+    }
+}
+
+#[test]
+fn windows_plain_exe_alongside_setup() {
+    let raw = mk_raw(&[
+        ("Argus_0.9.2_x64.exe", 63_700_000),
+        ("Argus_0.9.2_arm64-setup.exe", 13_700_000),
+        ("Argus_0.9.2_x64-setup.exe", 15_900_000),
+        ("Argus_0.9.2_arm64.exe", 57_400_000),
+    ]);
+    for (arch, suffix) in [
+        (DetectedArch::X86_64, "x64"),
+        (DetectedArch::Aarch64, "arm64"),
+    ] {
+        let res = analyze_release(
+            &raw,
+            &HashMap::new(),
+            "Argus",
+            TargetHost::new(DetectedOs::Windows, arch),
+            SizeGate::Strict,
+        );
+        let plain = format!("Argus_0.9.2_{suffix}.exe");
+        let setup = format!("Argus_0.9.2_{suffix}-setup.exe");
+        assert_eq!(find_asset(&res, &plain).kind, "portable_binary", "{plain}");
+        assert_eq!(find_asset(&res, &setup).kind, "setup_exe");
+        assert_eq!(recommended_name(&res), setup);
+
+        let mut cached = res.assets.clone();
+        cached.reverse();
+        for asset in &mut cached {
+            asset.kind = "setup_exe".into();
+            asset.recommended = asset.name == plain;
+        }
+        heal_release_assets_with_gate(
+            &mut cached,
+            "Argus",
+            TargetHost::new(DetectedOs::Windows, arch),
+            SizeGate::Strict,
+        );
+        assert!(cached
+            .iter()
+            .any(|a| a.name == plain && a.kind == "portable_binary" && !a.recommended));
+        assert!(cached
+            .iter()
+            .any(|a| a.name == setup && a.kind == "setup_exe" && a.recommended));
+    }
+}
+
+#[test]
+fn windows_exe_pair_requires_a_valid_installer_with_the_exact_build_stem() {
+    let raw = mk_raw(&[
+        ("Tool_2_x64.exe", 8_000_000),
+        ("Tool_2_arm64-setup.exe", 8_000_000),
+        ("Tool_1_x64-setup.exe", 8_000_000),
+        ("Tool_2_x64-setup.exe", 1),
+        ("Tool_2_x64-setup.exe.sig", 8_000_000),
+        ("Tool_2_x64-helper-setup.exe", 8_000_000),
+        ("Tool_2_x64Setup.exe", 8_000_000),
+        ("Tool_2_x64-portable-websetup.exe", 8_000_000),
+        ("Widget_2_x64.EXE", 8_000_000),
+        ("widget_2_x64_Installer.exe", 8_000_000),
+        ("widget_2_x64_Installer-setup.exe", 8_000_000),
+    ]);
+    let res = analyze_release(
+        &raw,
+        &HashMap::new(),
+        "Tool",
+        TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64),
+        SizeGate::Strict,
+    );
+    assert_eq!(find_asset(&res, "Tool_2_x64.exe").kind, "setup_exe");
+    assert_eq!(find_asset(&res, "Tool_2_x64Setup.exe").kind, "setup_exe");
+    assert_eq!(
+        find_asset(&res, "Tool_2_x64-portable-websetup.exe").kind,
+        "setup_exe"
+    );
+    assert_eq!(find_asset(&res, "Widget_2_x64.EXE").kind, "portable_binary");
+    assert_eq!(
+        find_asset(&res, "widget_2_x64_Installer.exe").kind,
+        "setup_exe"
+    );
 }
 
 #[test]

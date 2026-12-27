@@ -1,7 +1,5 @@
-use super::single::{
-    classify_single, has_explicit_source_marker, is_excluded_signature_or_text, is_source_package,
-    SingleClassification,
-};
+use super::exe::{paired_stem, ExeRole};
+use super::single::{Admission, ParsedAsset, SingleClassification};
 use super::vocab::{DetectedArch, DetectedOs, OsConfidence};
 use std::collections::{HashMap, HashSet};
 use yezi_model::coord::{ForgeType, RepositoryUrlParser};
@@ -90,12 +88,22 @@ pub fn size_gate_for_app(app_id: &str, forge: Option<&str>) -> SizeGate {
     SizeGate::Strict
 }
 
-/// 经过 Stage 1 + Stage 2 集合上下文推理后的单资产状态。
-#[derive(Debug, Clone)]
-pub(crate) struct ContextualAsset {
-    pub classification: SingleClassification,
-    pub is_valid_installer: bool,
-    pub is_download_only: bool,
+/// 同版证据只在一次 Release 分析中有效。
+#[derive(Default)]
+struct ReleaseEvidence {
+    anchors: HashMap<DetectedOs, PlatformEvidence>,
+    explicit_archives: HashSet<(DetectedOs, &'static str)>,
+    blockmaps: HashSet<String>,
+    cached_mac_zips: HashSet<String>,
+    mac_manifest: bool,
+    paired_exes: HashSet<String>,
+    unix_binaries: HashSet<String>,
+}
+
+#[derive(Default)]
+struct PlatformEvidence {
+    stems: HashSet<String>,
+    templates: HashSet<String>,
 }
 
 fn strip_os_tokens_from_template(template_key: &str) -> String {
@@ -122,239 +130,176 @@ fn is_mac_updater_manifest(name_lower: &str) -> bool {
         || (name_lower.starts_with("latest-mac-") && name_lower.ends_with(".yml"))
 }
 
-/// 阶段 2：基于完整原始 Release 资产列表的集合上下文推理。
-/// 1. 收集 `.blockmap` / `*-mac.yml` 与硬锚点（`.dmg`/`.exe`/`.AppImage` 等）的 stem/template；
-/// 2. 对无 OS 标记的 `.zip`/`.tar.*` 做多证据打分与对比排他，消除诸如 `Motrix-2.5.2-x64.zip` 误归 Windows 的错误；
-/// 3. 对无 `source`/`src` 标记但与同 Release 硬锚点同 stem 的 `.tar.*`（如 `obsidian-1.15.1.tar.gz`）解除源码误杀；
-/// 4. 同 `(os, kind, template)` 族存在 `aarch64` 等显式架构包而缺少 `x86_64` 包时，将未标注架构的主包推导为 `x86_64`。
-pub(crate) fn refine_release_context(
-    raw: &[RawAsset<'_>],
-    size_gate: SizeGate,
-) -> Vec<ContextualAsset> {
-    let mut items: Vec<ContextualAsset> = Vec::with_capacity(raw.len());
-    let mut name_lowers: Vec<String> = Vec::with_capacity(raw.len());
-
-    let mut has_mac_update_yml = false;
-    let mut blockmap_targets: HashSet<String> = HashSet::new();
-
-    let mut mac_hard_stems: HashSet<String> = HashSet::new();
-    let mut win_hard_stems: HashSet<String> = HashSet::new();
-    let mut linux_hard_stems: HashSet<String> = HashSet::new();
-
-    let mut mac_hard_templates: HashSet<String> = HashSet::new();
-    let mut win_hard_templates: HashSet<String> = HashSet::new();
-    let mut linux_hard_templates: HashSet<String> = HashSet::new();
-
-    let mut explicit_zip_oses: HashSet<DetectedOs> = HashSet::new();
-    let mut explicit_tar_oses: HashSet<DetectedOs> = HashSet::new();
-
-    for r in raw {
-        let lower = r.name.to_lowercase();
-        if is_mac_updater_manifest(&lower) {
-            has_mac_update_yml = true;
+impl ReleaseEvidence {
+    fn observe(&mut self, item: &ParsedAsset, cached_mac_zip: bool) {
+        // 更新元数据即使很小也可辅助辨别 ZIP 的平台，但不能成为安装对象。
+        self.mac_manifest |= is_mac_updater_manifest(&item.lower);
+        if let Some(target) = item.lower.strip_suffix(".blockmap") {
+            self.blockmaps.insert(target.to_owned());
         }
-        if let Some(target) = lower.strip_suffix(".blockmap") {
-            blockmap_targets.insert(target.to_string());
+        if !item.is_installer() {
+            return;
         }
-
-        let cls = classify_single(r.name);
-        let size_ok = size_gate.allows(r.size_bytes);
-        let not_excluded = !is_excluded_signature_or_text(&lower);
-        let not_source = !is_source_package(&lower);
-        let is_valid =
-            size_ok && not_excluded && not_source && cls.is_supported_desktop_or_mobile_installer();
-
-        if size_ok && not_excluded && cls.os_confidence == OsConfidence::Hard {
-            match cls.os {
-                DetectedOs::MacOS => {
-                    mac_hard_stems.insert(cls.stem_lower.clone());
-                    mac_hard_templates.insert(cls.template_key.clone());
-                }
-                DetectedOs::Windows => {
-                    win_hard_stems.insert(cls.stem_lower.clone());
-                    win_hard_templates.insert(cls.template_key.clone());
-                }
-                DetectedOs::Linux => {
-                    linux_hard_stems.insert(cls.stem_lower.clone());
-                    linux_hard_templates.insert(cls.template_key.clone());
-                }
-                _ => {}
-            }
+        let cls = &item.classification;
+        if cached_mac_zip && cls.os_confidence == OsConfidence::WeakDefault {
+            self.cached_mac_zips.insert(item.lower.clone());
         }
-
-        if size_ok
-            && not_excluded
+        if cls.os_confidence == OsConfidence::Hard && cls.os.is_desktop() {
+            let anchor = self.anchors.entry(cls.os).or_default();
+            anchor.stems.insert(cls.stem_lower.clone());
+            anchor.templates.insert(cls.template_key.clone());
+        }
+        if cls.os.is_desktop()
             && matches!(
                 cls.os_confidence,
                 OsConfidence::Hard | OsConfidence::Explicit
             )
-            && cls.os.is_desktop()
+            && matches!(
+                cls.kind,
+                AssetKind::PortableZip | AssetKind::PortableTarball
+            )
         {
-            if cls.kind == AssetKind::PortableZip {
-                explicit_zip_oses.insert(cls.os);
-            } else if cls.kind == AssetKind::PortableTarball {
-                explicit_tar_oses.insert(cls.os);
+            self.explicit_archives.insert((cls.os, cls.kind.as_str()));
+        }
+        if item.exe == Some(ExeRole::Installer) {
+            if let Some(base) = paired_stem(&cls.stem_lower) {
+                self.paired_exes.insert(base);
             }
         }
-
-        // Keep only known distribution archives for manual downloads. Signatures,
-        // source tarballs, symbols and metadata do not become storefront items.
-        let is_download_only =
-            super::single::is_manual_archive(&lower) && size_ok && not_excluded && not_source;
-        name_lowers.push(lower);
-        items.push(ContextualAsset {
-            classification: cls,
-            is_valid_installer: is_valid,
-            is_download_only,
-        });
+        if cls.kind == AssetKind::PortableBinary
+            && matches!(cls.os, DetectedOs::Linux | DetectedOs::MacOS)
+        {
+            self.unix_binaries
+                .insert(strip_os_tokens_from_template(&cls.template_key));
+        }
     }
 
-    // Pass A: 多证据消除 `WeakDefault` 归档（`.zip` / `.tar.*`）的平台歧义
-    for (idx, item) in items.iter_mut().enumerate() {
+    fn archive_score(&self, cls: &SingleClassification, name: &str, target: DetectedOs) -> i32 {
+        let zip = cls.kind == AssetKind::PortableZip;
+        let mut score = if target == cls.os { 10 } else { 0 };
+        if let Some(anchor) = self.anchors.get(&target) {
+            // ZIP 更常和 Windows/macOS 原生包同发，tar 则更常和 Linux 包同发。
+            let preferred = zip != (target == DetectedOs::Linux);
+            if anchor.stems.contains(&cls.stem_lower) {
+                score += if preferred { 50 } else { 20 };
+            }
+            if anchor.templates.contains(&cls.template_key) {
+                score += if preferred { 25 } else { 10 };
+            }
+        }
+        // 只有未标注平台的 ZIP 需要此线索，且同名原生包和 macOS 更新清单优先。
+        if zip && target == DetectedOs::Windows && self.paired_exes.contains(&cls.stem_lower) {
+            score += 25;
+        }
+        if zip
+            && target == DetectedOs::MacOS
+            && self.blockmaps.contains(name)
+            && (self.mac_manifest || self.anchors.contains_key(&target))
+        {
+            score += 80;
+        }
+        if self
+            .explicit_archives
+            .contains(&(target, cls.kind.as_str()))
+        {
+            score -= 40;
+        }
+        score
+    }
+
+    fn resolve(&self, item: &mut ParsedAsset) {
         let cls = &mut item.classification;
-        if cls.os_confidence != OsConfidence::WeakDefault {
-            continue;
-        }
-
-        if cls.kind == AssetKind::PortableZip {
-            let mut win_score: i32 = 10;
-            let mut mac_score: i32 = 0;
-            let mut lin_score: i32 = 0;
-
-            if blockmap_targets.contains(&name_lowers[idx])
-                && (has_mac_update_yml || !mac_hard_stems.is_empty())
+        if cls.os_confidence == OsConfidence::WeakDefault {
+            let score = |os| self.archive_score(cls, &item.lower, os);
+            cls.os = pick_winning_os(
+                score(DetectedOs::Windows),
+                score(DetectedOs::MacOS),
+                score(DetectedOs::Linux),
+            );
+            // 缓存不保留 blockmap 和 latest-mac.yml。仅对平台未标注的 ZIP，
+            // 当同名原生包支持 macOS 或完全缺少原生证据时，保留已有的 macOS 判定。
+            if self.cached_mac_zips.contains(&item.lower)
+                && cls.kind == AssetKind::PortableZip
+                && (self
+                    .anchors
+                    .get(&DetectedOs::MacOS)
+                    .is_some_and(|a| a.stems.contains(&cls.stem_lower))
+                    || (self.anchors.is_empty() && self.explicit_archives.is_empty()))
             {
-                mac_score += 80;
+                cls.os = DetectedOs::MacOS;
             }
-            if mac_hard_stems.contains(&cls.stem_lower) {
-                mac_score += 50;
-            }
-            if win_hard_stems.contains(&cls.stem_lower) {
-                win_score += 50;
-            }
-            if linux_hard_stems.contains(&cls.stem_lower) {
-                // Linux 通常以 .tar.* 分发；与 .dmg 并存时，bare .zip 远更偏向 macOS 伴生包
-                lin_score += 20;
-            }
-            if mac_hard_templates.contains(&cls.template_key) {
-                mac_score += 25;
-            }
-            if win_hard_templates.contains(&cls.template_key) {
-                win_score += 25;
-            }
-            if linux_hard_templates.contains(&cls.template_key) {
-                lin_score += 10;
-            }
-
-            if explicit_zip_oses.contains(&DetectedOs::Windows) {
-                win_score -= 40;
-            }
-            if explicit_zip_oses.contains(&DetectedOs::MacOS) {
-                mac_score -= 40;
-            }
-            if explicit_zip_oses.contains(&DetectedOs::Linux) {
-                lin_score -= 40;
-            }
-
-            cls.os = pick_winning_os(win_score, mac_score, lin_score);
-        } else if cls.kind == AssetKind::PortableTarball {
-            let mut win_score: i32 = 0;
-            let mut mac_score: i32 = 0;
-            let mut lin_score: i32 = 10;
-
-            if linux_hard_stems.contains(&cls.stem_lower) {
-                lin_score += 50;
-            }
-            if mac_hard_stems.contains(&cls.stem_lower) {
-                mac_score += 20;
-            }
-            if win_hard_stems.contains(&cls.stem_lower) {
-                win_score += 20;
-            }
-            if linux_hard_templates.contains(&cls.template_key) {
-                lin_score += 25;
-            }
-            if mac_hard_templates.contains(&cls.template_key) {
-                mac_score += 10;
-            }
-            if win_hard_templates.contains(&cls.template_key) {
-                win_score += 10;
-            }
-
-            if explicit_tar_oses.contains(&DetectedOs::Linux) {
-                lin_score -= 40;
-            }
-            if explicit_tar_oses.contains(&DetectedOs::MacOS) {
-                mac_score -= 40;
-            }
-            if explicit_tar_oses.contains(&DetectedOs::Windows) {
-                win_score -= 40;
-            }
-
-            cls.os = pick_winning_os(win_score, mac_score, lin_score);
         }
-    }
-
-    // Pass B: 若无源码标记的 `.tar.*` 已被 Pass A/Stage 1 归类为 Linux 且与同 Release Linux 硬锚点共享精确 stem
-    // （如 `obsidian-1.15.1.tar.gz` 与 `Obsidian-1.15.1.AppImage`），则提升为有效二进制分发包；
-    // 仅匹配 macOS/Windows 硬锚点或平台平局 (`Unknown`) 的 tarball 保持源码包拒绝。
-    for (idx, item) in items.iter_mut().enumerate() {
-        if item.is_valid_installer {
-            continue;
-        }
-        let lower = &name_lowers[idx];
-        if !size_gate.allows(raw[idx].size_bytes) || is_excluded_signature_or_text(lower) {
-            continue;
-        }
-        if has_explicit_source_marker(lower) {
-            continue;
-        }
-        let cls = &item.classification;
-        if cls.kind == AssetKind::PortableTarball
+        if item.admission == Admission::PendingTar
             && cls.os == DetectedOs::Linux
-            && linux_hard_stems.contains(&cls.stem_lower)
+            && self
+                .anchors
+                .get(&cls.os)
+                .is_some_and(|a| a.stems.contains(&cls.stem_lower))
         {
-            item.is_valid_installer = true;
+            item.admission = Admission::Installable;
+        }
+        // 同平台严格保留版本、架构和变体，跨平台才用去掉 OS 的模板。
+        if item.admission == Admission::Installable
+            && item.exe == Some(ExeRole::Unmarked)
+            && (self.paired_exes.contains(&cls.stem_lower)
+                || (!self.unix_binaries.is_empty()
+                    && self
+                        .unix_binaries
+                        .contains(&strip_os_tokens_from_template(&cls.template_key))))
+        {
+            cls.kind = AssetKind::PortableBinary;
         }
     }
+}
 
-    // Pass B2: 若同 Release 存在有效 Unix `PortableBinary`（linux / macos），且同族 Windows `.exe`
-    // 不含安装器关键词（如 `jbgit-windows-amd64.exe` 与 `jbgit-linux-amd64` / `jbgit-darwin-arm64`），
-    // 提升为 `AssetKind::PortableBinary`（Windows 单文件便携二进制）。
-    let unix_portable_templates: HashSet<String> = items
-        .iter()
-        .filter(|item| {
-            item.is_valid_installer
-                && item.classification.kind == AssetKind::PortableBinary
-                && matches!(
-                    item.classification.os,
-                    DetectedOs::Linux | DetectedOs::MacOS
-                )
+/// 先收集完整证据，再逐项裁决，最后仅在同平台、同形态的构建族内补全隐式架构。
+pub(crate) fn refine_release_context(
+    raw: &[RawAsset<'_>],
+    size_gate: SizeGate,
+) -> Vec<ParsedAsset> {
+    refine(raw.iter().map(|a| (a.name, a.size_bytes, false)), size_gate)
+}
+
+pub(crate) fn refine_cached_assets(
+    assets: &[ReleaseAsset],
+    size_gate: SizeGate,
+) -> Vec<ParsedAsset> {
+    refine(
+        assets.iter().map(|asset| {
+            (
+                asset.name.as_str(),
+                asset.size_bytes,
+                asset.kind == "portable_zip" && asset.os == "macos",
+            )
+        }),
+        size_gate,
+    )
+}
+
+fn refine<'a>(
+    raw: impl Iterator<Item = (&'a str, u64, bool)>,
+    size_gate: SizeGate,
+) -> Vec<ParsedAsset> {
+    let mut evidence = ReleaseEvidence::default();
+    let min_bytes = installer_min_size_bytes();
+    let mut items: Vec<_> = raw
+        .map(|(name, bytes, cached_mac_zip)| {
+            let item = ParsedAsset::parse(name, size_gate.allows_with_min(bytes, min_bytes));
+            evidence.observe(&item, cached_mac_zip);
+            item
         })
-        .map(|item| strip_os_tokens_from_template(&item.classification.template_key))
         .collect();
-    if !unix_portable_templates.is_empty() {
-        for (idx, item) in items.iter_mut().enumerate() {
-            if !item.is_valid_installer || !name_lowers[idx].ends_with(".exe") {
-                continue;
-            }
-            let cls = &mut item.classification;
-            if cls.kind == AssetKind::SetupExe
-                && cls.os == DetectedOs::Windows
-                && !super::single::has_explicit_installer_keyword(&cls.stem_lower)
-                && unix_portable_templates
-                    .contains(&strip_os_tokens_from_template(&cls.template_key))
-            {
-                cls.kind = AssetKind::PortableBinary;
-            }
-        }
+    for item in &mut items {
+        evidence.resolve(item);
     }
+    infer_implicit_architectures(&mut items);
+    items
+}
 
-    // Pass C: 隐式主架构补全（同 OS + Kind + 模板下已有 `aarch64` 等显式架构包而无 `x86_64` 包时，
-    // 未显式写架构词的包如 `Motrix-Setup-2.5.2.exe`、`Obsidian-1.15.1.AppImage`、`yt-dlp.exe` 视为 `x86_64`）。
+fn infer_implicit_architectures(items: &mut [ParsedAsset]) {
     let mut groups: HashMap<(DetectedOs, &'static str, String), Vec<usize>> = HashMap::new();
     for (idx, item) in items.iter().enumerate() {
-        if !item.is_valid_installer || !item.classification.os.is_desktop() {
+        if !item.is_installer() || !item.classification.os.is_desktop() {
             continue;
         }
         let key = (
@@ -397,8 +342,6 @@ pub(crate) fn refine_release_context(
             }
         }
     }
-
-    items
 }
 
 fn pick_winning_os(win_score: i32, mac_score: i32, lin_score: i32) -> DetectedOs {

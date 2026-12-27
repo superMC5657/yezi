@@ -4,6 +4,7 @@
 
 ## 开发指南
 
+- [Release 构建资产匹配与样本回放](guides/release-asset-matching.md) 说明文件名解析、同版证据、六种宿主的推荐和离线样本更新。
 - [核心事件的所有权与滞后恢复](adr/0041-core-event-ownership.md) 说明两端共用的事件契约、架构守卫和本地基准。
 - [GPUI 的 Windows 构建](guides/gpui-build.md) 说明如何选择发布配置、核验离线清单和打包预览版。
 - [卸载、残留与恢复](guides/uninstall.md) 说明双端的单文件管理、用户 PATH、卸载与恢复。外部程序的授权例外见 [ADR-0039](adr/0039-external-single-file-consent.md)。

@@ -346,6 +346,67 @@ fn yezi_portable_dir_keeps_original_dir_even_if_setting_changed() {
 }
 
 #[test]
+fn paired_windows_gui_exes_follow_the_installed_format_and_pe_evidence() {
+    let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    let plain = "Argus_0.9.2_x64.exe";
+    let setup = "Argus_0.9.2_x64-setup.exe";
+    let mut assets = [plain, setup]
+        .map(|name| mk_asset(name, "windows", "x86_64", "setup_exe"))
+        .to_vec();
+    yezi_assets::heal_release_assets_with_gate(
+        &mut assets,
+        "Argus",
+        host,
+        yezi_assets::SizeGate::Strict,
+    );
+    let update = |layout: &InstalledLayout| {
+        select_asset_for_plan(
+            &assets,
+            "Argus",
+            host,
+            InstallMode::Update,
+            layout,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let installed = InstalledLayout::SystemInstaller {
+        kind_hint: Some(AssetKind::SetupExe),
+        install_path: PathBuf::from(r"C:\Program Files\Argus\Argus.exe"),
+        has_uninstaller: true,
+    };
+    assert_eq!(update(&installed).name, setup);
+    let portable = InstalledLayout::ExternalSingleBinary {
+        binary_path: PathBuf::from(r"D:\bin\Argus.exe"),
+        parent_is_shared: true,
+    };
+    let asset = update(&portable);
+    assert_eq!(asset.name, plain);
+    let disposition = |signature| {
+        resolve_exe_disposition(
+            &asset.name,
+            &AssetKind::from_str_opt(&asset.kind).unwrap(),
+            &ExeInspection {
+                signature,
+                subsystem: PeSubsystem::Gui,
+                is_pe: true,
+            },
+            InstallMode::Install,
+            &InstalledLayout::None,
+        )
+    };
+    assert_eq!(
+        disposition(InstallerSignature::None),
+        ExeDisposition::StandaloneBinary
+    );
+    assert_eq!(
+        disposition(InstallerSignature::Nsis),
+        ExeDisposition::ExternalInstaller
+    );
+}
+
+#[test]
 fn windows_setup_exe_with_signature_stays_external_installer_and_preserves_path() {
     let ctx = win_ctx("owner/motrix", "motrix");
     let mut existing = mk_installed(

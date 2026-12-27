@@ -41,9 +41,10 @@ YeZi 支持两类生命周期来源迥异的应用：一类是用户在 YeZi 内
 
 ### 3. Windows `.exe` 双阶段分类与 PE 静态嗅探
 
-1. **阶段 1/2 命名与跨平台交叉识别（`release_assets::single`）**：
-   - 明确携带 `-portable.exe` / `_portable.exe` 标记的资产直接判为 `PortableBinary`；
-   - 其他未带明确安装向导词（如 `setup` / `install` / `installer` / `uninst`）的 Windows `.exe`，在同 Release 存在去除 OS/扩展名词干相同的 Unix `PortableBinary`（如 `foo-linux-amd64` 对应 `foo-windows-amd64.exe`）时提升为 `PortableBinary`，否则暂归 `SetupExe`。
+1. **[文件名与同版证据](../guides/release-asset-matching.md)**
+   - 安装器标记优先。无安装器标记且明确标注便携的 EXE 归为 `PortableBinary`。
+   - 从同一 Release 中有效安装器的完整词干移除独立的 `setup` 或 `installer` 标记及分隔符。剩余词干与未标注 EXE 一致时，将后者归为 `PortableBinary`。版本、架构及变体必须保留。
+   - 同族 Unix 单文件也可佐证未标注 EXE 的便携形态，例如 `foo-linux-amd64` 对应 `foo-windows-amd64.exe`。证据不足时暂归 `SetupExe`。
 2. **下载后静态 PE 二次甄别（`pe_sniff.rs` + `plan::resolve_exe_disposition`）**：
    - 下载并完成 SHA-256 校验后，在执行前零子进程读取 PE 头 `Subsystem` 与签名特征：
    - 命中 NSIS / Inno / WiX Burn / Squirrel / Velopack / InstallShield / Sfx 等安装器签名恒归 `ExternalInstaller`；

@@ -1,8 +1,11 @@
 pub mod checksum;
 pub mod context;
+#[cfg(test)]
+mod corpus;
 pub mod deb_variant;
 #[cfg(test)]
 mod eval_tests;
+mod exe;
 pub mod rank;
 pub mod single;
 pub mod vocab;
@@ -119,7 +122,7 @@ pub fn analyze_release(
     let mut assets = Vec::new();
 
     for (raw_item, ctx) in raw.iter().zip(refined) {
-        if !ctx.is_valid_installer && !ctx.is_download_only {
+        if !ctx.is_visible() {
             continue;
         }
         let (kind, os, arch) = ctx.classification.to_fields();
@@ -151,25 +154,19 @@ pub fn analyze_release(
     AnalyzedRelease { assets, platforms }
 }
 
-fn platforms_and_count_from_raw(raw: &[RawAsset<'_>], size_gate: SizeGate) -> (Vec<String>, usize) {
-    let refined = context::refine_release_context(raw, size_gate);
-    let mut pairs: Vec<(String, &str)> = Vec::new();
-    let mut valid_count = 0usize;
-    for (raw_item, ctx) in raw.iter().zip(refined) {
-        if !ctx.is_valid_installer {
-            continue;
-        }
-        valid_count += 1;
-        let (_, os, _) = ctx.classification.to_fields();
-        pairs.push((os, raw_item.name));
-    }
-    let platforms = collect_platforms(pairs.iter().map(|(os, name)| (os.as_str(), *name)));
-    (platforms, valid_count)
+fn platforms_and_count(refined: Vec<single::ParsedAsset>) -> (Vec<String>, usize) {
+    let valid = refined.iter().filter(|item| item.is_installer());
+    let platforms = collect_platforms(
+        valid
+            .clone()
+            .map(|item| (item.classification.os.as_str(), item.lower.as_str())),
+    );
+    (platforms, valid.count())
 }
 
 /// 从完整原始资产切片推导支持的平台列表（带集合上下文消歧与体积门禁）。
 pub fn platforms_from_raw_assets(raw: &[RawAsset<'_>], size_gate: SizeGate) -> Vec<String> {
-    platforms_and_count_from_raw(raw, size_gate).0
+    platforms_and_count(context::refine_release_context(raw, size_gate)).0
 }
 
 /// 从已有 `ReleaseAsset` 切片按指定体积门禁推导支持的平台列表与有效资产数（单次上下文推理）。
@@ -177,8 +174,7 @@ pub fn platforms_and_valid_count(
     assets: &[ReleaseAsset],
     size_gate: SizeGate,
 ) -> (Vec<String>, usize) {
-    let raw = RawAsset::from_release_assets(assets);
-    platforms_and_count_from_raw(&raw, size_gate)
+    platforms_and_count(context::refine_cached_assets(assets, size_gate))
 }
 
 /// 从已有 `ReleaseAsset` 切片按指定体积门禁推导支持的平台列表。
@@ -186,8 +182,7 @@ pub fn platforms_from_assets_with_gate(
     assets: &[ReleaseAsset],
     size_gate: SizeGate,
 ) -> Vec<String> {
-    let raw = RawAsset::from_release_assets(assets);
-    platforms_from_raw_assets(&raw, size_gate)
+    platforms_and_valid_count(assets, size_gate).0
 }
 
 /// 对已落盘/多源 `ReleaseAsset` 执行统一自愈：上下文重分类、过滤无效包、按宿主降序排列并标注 `recommended`，
@@ -198,12 +193,11 @@ pub fn heal_release_assets_with_gate(
     host: TargetHost,
     size_gate: SizeGate,
 ) -> Vec<String> {
-    let raw = RawAsset::from_release_assets(releases);
-    let refined = context::refine_release_context(&raw, size_gate);
+    let refined = context::refine_cached_assets(releases, size_gate);
 
     let old = std::mem::take(releases);
     for (mut asset, ctx) in old.into_iter().zip(refined) {
-        if !ctx.is_valid_installer && !ctx.is_download_only {
+        if !ctx.is_visible() {
             continue;
         }
         let (kind, os, arch) = ctx.classification.to_fields();

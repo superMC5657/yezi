@@ -297,9 +297,26 @@ pub fn score_asset_for_repo(a: &ReleaseAsset, repo: &str) -> i32 {
 
 // Archive names are hints, not signatures. A repository can publish several
 // independent products; a host/format score must not break a cross-product tie.
-fn build_line(name: &str) -> (String, &'static str) {
-    let lower = name.to_ascii_lowercase();
-    let (stem, _) = vocab::strip_asset_extension(&lower);
+#[derive(PartialEq, Eq)]
+struct BuildLine {
+    product: String,
+    channel: &'static str,
+}
+
+impl BuildLine {
+    fn continues(&self, previous: &Self) -> bool {
+        (previous.product.is_empty() || self.product == previous.product)
+            && self.channel == previous.channel
+    }
+}
+
+fn build_line(lower: &str) -> BuildLine {
+    let (stem, ext) = vocab::strip_asset_extension(lower);
+    let stem = if ext == ".exe" {
+        super::exe::product_stem(stem)
+    } else {
+        stem
+    };
     let channels = ["nightly", "canary", "alpha", "beta", "preview", "dev", "rc"];
     let channel = channels
         .iter()
@@ -340,15 +357,22 @@ fn build_line(name: &str) -> (String, &'static str) {
             }
         }
     }
-    (product, channel)
+    BuildLine { product, channel }
 }
 
 /// Whether `next` continues the product/channel of a previously installed file.
 /// Auto-update uses it as a ranking preference, never as a filter.
 pub fn same_build_line(previous: &str, next: &str) -> bool {
-    let (old, old_channel) = build_line(previous);
-    let (new, new_channel) = build_line(next);
-    (old.is_empty() || new == old) && old_channel == new_channel
+    build_line(&next.to_lowercase()).continues(&build_line(&previous.to_lowercase()))
+}
+
+// Rolling nightly releases may retain many builds of the same target. Only a
+// complete sortable timestamp is evidence of recency, never a version fragment.
+fn nightly_timestamp(name: &str) -> Option<&str> {
+    static TIMESTAMP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[-_]([0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}_[0-9]{2})\.").unwrap()
+    });
+    TIMESTAMP.captures(name)?.get(1).map(|m| m.as_str())
 }
 
 /// Shared resolution after caller-specific filtering (action availability /
@@ -363,7 +387,8 @@ pub fn choose_ranked<'a>(
 /// [`choose_ranked`] with a previously installed file name as the strongest
 /// preference. Ties resolve deterministically: previous build line, product
 /// named after the repository, stable channel, main program over companion,
-/// score (host fit and format tier), shorter name, then name order.
+/// score (host fit and format tier), explicit installer, nightly date,
+/// shorter name, then name order.
 pub fn choose_ranked_preferring<'a>(
     items: impl IntoIterator<Item = (&'a ReleaseAsset, i32)>,
     repo: &str,
@@ -372,17 +397,32 @@ pub fn choose_ranked_preferring<'a>(
     use std::cmp::Reverse;
     let repo_lower = repo.to_lowercase();
     let repo = alnum_lower(repo);
-    let previous = previous.map(str::trim).filter(|p| !p.is_empty());
+    let previous = previous
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| build_line(&p.to_lowercase()));
     items
         .into_iter()
         .map(|(asset, score)| {
-            let (product, channel) = build_line(&asset.name);
+            let lower = asset.name.to_lowercase();
+            let line = build_line(&lower);
+            let explicit_setup = asset.kind == "setup_exe"
+                && (vocab::is_windows_app_package(&lower)
+                    || lower
+                        .strip_suffix(".exe")
+                        .is_some_and(super::exe::has_explicit_installer_keyword));
             let key = (
-                previous.is_some_and(|p| same_build_line(p, &asset.name)),
-                !repo.is_empty() && product == repo,
-                channel == "stable",
-                !vocab::is_companion_asset(&asset.name.to_lowercase(), &repo_lower),
+                previous.as_ref().is_some_and(|p| line.continues(p)),
+                !repo.is_empty() && line.product == repo,
+                line.channel == "stable",
+                !vocab::is_companion_asset(&lower, &repo_lower),
                 score,
+                explicit_setup,
+                if line.channel == "nightly" {
+                    nightly_timestamp(&asset.name)
+                } else {
+                    None
+                },
                 Reverse(asset.name.len()),
                 Reverse(asset.name.as_str()),
             );

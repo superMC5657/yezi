@@ -8,6 +8,7 @@
 | [055 · 桌面插件宿主与运行时装卸](./055-plugin-runtime/spec.md) | 待评审，GUI 重构完成后实施 |
 | [056 · 插件市场与独立发布](./056-plugin-market/spec.md) | 待评审，沿用 055 的安装与信任流程 |
 | [057 · 自研基础翻译与要点提炼插件](./057-text-plugins/spec.md) | 待评审，可按 055 的协议样例独立开发，再接入 056 市场 |
+| [058 · Release 构建资产匹配](./058-release-asset-matching/spec.md) | 已实施 · [真实样本与回放验收](./058-release-asset-matching/acceptance.md) |
 
 **部分验收：40/48；原生及条件项见记录，未发布** · [049 共享核心与双壳优化执行计划](./049-core-and-dual-shell-optimization/executor.md) · [分规格](./049-core-and-dual-shell-optimization/specs/) · [验收记录](./049-core-and-dual-shell-optimization/verification.md)
 

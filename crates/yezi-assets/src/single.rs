@@ -1,7 +1,9 @@
+pub use super::exe::has_explicit_installer_keyword;
+use super::exe::ExeRole;
 use super::vocab::{
-    contains_word, detect_arch, detect_explicit_os, is_bare_binary_platform_token,
+    archive_os, contains_word, detect_explicit_os, is_bare_binary_platform_token,
     normalize_template_key, strip_asset_extension, tail_has_bare_binary_platform_token,
-    DetectedArch, DetectedOs, OsConfidence,
+    target_arch, DetectedArch, DetectedOs, OsConfidence,
 };
 use yezi_model::AssetKind;
 
@@ -60,13 +62,18 @@ pub fn is_app_bundle_tarball(name_lower: &str) -> bool {
         || name_lower.ends_with(".app.tar")
 }
 
-pub(crate) fn is_manual_archive(lower: &str) -> bool {
-    [".7z", ".rar", ".tar.bz2"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-        && !["debug", "symbols", "debuginfo", "dsym", "pdb", "src"]
-            .iter()
-            .any(|word| super::vocab::contains_word(lower, word))
+fn is_symbol_archive(stem: &str) -> bool {
+    [
+        "symbols",
+        "debugsymbols",
+        "debuginfo",
+        "dsym",
+        "dsyms",
+        "pdb",
+        "pdbs",
+    ]
+    .iter()
+    .any(|word| contains_word(stem, word))
 }
 
 /// 是否为 tarball 扩展名（包含 `.tar.bz2` 等不支持解压的后缀，后者另在 `classify_single` 中归为 `AssetKind::Other` 拦截）。
@@ -92,27 +99,15 @@ pub(crate) fn has_explicit_source_marker(name_lower: &str) -> bool {
         || name_lower.ends_with("_src.zip")
 }
 
-/// 判断是否为源码包（源码归档或含源码标记的包，不可作为安装包）。
+/// 单独的 tar 文件缺少平台或架构时按源码处理，除非它是明确的 macOS 应用包。
 pub fn is_source_package(name_lower: &str) -> bool {
     if has_explicit_source_marker(name_lower) {
         return true;
     }
-    if is_tar_archive(name_lower) {
-        if is_app_bundle_tarball(name_lower) {
-            return false;
-        }
-        let has_desktop_os = detect_explicit_os(name_lower).is_some_and(|os| os.is_desktop());
-        let arch = detect_arch(name_lower);
-        if has_desktop_os && arch.explicit {
-            return false;
-        }
-        return true;
-    }
-    false
-}
-
-fn detect_unix_os(name_lower: &str) -> Option<DetectedOs> {
-    detect_explicit_os(name_lower).filter(|os| matches!(os, DetectedOs::MacOS | DetectedOs::Linux))
+    is_tar_archive(name_lower)
+        && ParsedAsset::parse(name_lower, true)
+            .classification
+            .needs_tar_evidence()
 }
 
 fn has_trailing_file_extension(name_lower: &str) -> bool {
@@ -154,30 +149,18 @@ fn has_only_platform_suffix(name_lower: &str) -> bool {
             .all(|t| is_bare_binary_suffix_token(t))
 }
 
-fn classify_bare_binary(
-    name_lower: &str,
-    arch: DetectedArch,
-) -> Option<(AssetKind, DetectedOs, DetectedArch)> {
+fn is_bare_binary(name_lower: &str) -> bool {
     let trimmed = name_lower.trim();
-    if trimmed.is_empty() || trimmed.starts_with('.') {
-        return None;
-    }
-    if NON_BINARY_BARE_NAMES
-        .iter()
-        .any(|doc| contains_word(trimmed, doc))
-        || trimmed.contains("checksum")
-        || trimmed.contains("sha256")
-        || trimmed.contains("sha512")
-        || trimmed.contains("sha1")
-        || trimmed.contains("md5")
-    {
-        return None;
-    }
-    if has_trailing_file_extension(trimmed) || !has_only_platform_suffix(trimmed) {
-        return None;
-    }
-    let os = detect_unix_os(trimmed)?;
-    Some((AssetKind::PortableBinary, os, arch))
+    !trimmed.is_empty()
+        && !trimmed.starts_with('.')
+        && !NON_BINARY_BARE_NAMES
+            .iter()
+            .any(|doc| contains_word(trimmed, doc))
+        && !["checksum", "sha256", "sha512", "sha1", "md5"]
+            .iter()
+            .any(|word| trimmed.contains(word))
+        && !has_trailing_file_extension(trimmed)
+        && has_only_platform_suffix(trimmed)
 }
 
 /// 阶段 1 单资产分类中间结果（保留置信度与模板键，供 Stage 2 集合上下文消歧使用）。
@@ -227,259 +210,162 @@ impl SingleClassification {
     pub fn is_supported_desktop_or_mobile_installer(&self) -> bool {
         self.os != DetectedOs::NonDesktop && (self.kind != AssetKind::Other || self.is_msix)
     }
-}
 
-/// 判断 Windows `.exe` stem（已剥离 `.exe`）是否携带显式安装向导关键词。
-pub fn has_explicit_installer_keyword(stem_lower: &str) -> bool {
-    const KEYWORDS: &[&str] = &["setup", "installer", "install", "bootstrapper", "websetup"];
-    if KEYWORDS.iter().any(|kw| contains_word(stem_lower, kw)) {
-        return true;
+    fn needs_tar_evidence(&self) -> bool {
+        self.is_tar_archive
+            && self.os_confidence != OsConfidence::Hard
+            && !(self.os_confidence == OsConfidence::Explicit
+                && self.os.is_desktop()
+                && self.arch_explicit)
     }
-    if stem_lower.ends_with(".paf") || stem_lower.contains(".paf.") {
-        return true;
-    }
-    stem_lower
-        .split(['-', '_', '.'])
-        .any(|seg| seg.ends_with("setup") || seg.ends_with("installer"))
-}
 
-/// 阶段 1：对单个资产文件名做纯词法分类与置信度标注。
-pub fn classify_single(filename: &str) -> SingleClassification {
-    let name_lower = filename.to_lowercase();
-    let n = name_lower.as_str();
-    let arch_match = detect_arch(n);
-    let (stem, _) = strip_asset_extension(n);
-    let template_key = normalize_template_key(stem);
-    let is_tar = is_tar_archive(n);
-
-    let (kind, is_msix, os, os_confidence, arch, arch_explicit) = if n.ends_with(".msi") {
-        (
-            AssetKind::Msi,
-            false,
-            DetectedOs::Windows,
-            OsConfidence::Hard,
-            arch_match.arch,
-            arch_match.explicit,
-        )
-    } else if n.ends_with(".exe") {
-        let is_explicit_portable = !has_explicit_installer_keyword(stem)
-            && (stem.ends_with("-portable")
-                || stem.ends_with("_portable")
-                || stem.ends_with(".portable")
-                || contains_word(stem, "portable"));
-        let exe_kind = if is_explicit_portable {
-            AssetKind::PortableBinary
-        } else {
-            AssetKind::SetupExe
-        };
-        (
-            exe_kind,
-            false,
-            DetectedOs::Windows,
-            OsConfidence::Hard,
-            arch_match.arch,
-            arch_match.explicit,
-        )
-    } else if crate::vocab::is_windows_app_package(n) {
-        (
-            AssetKind::Other,
-            true,
-            DetectedOs::Windows,
-            OsConfidence::Hard,
-            arch_match.arch,
-            arch_match.explicit,
-        )
-    } else if n.ends_with(".deb") {
-        (
-            AssetKind::Deb,
-            false,
-            DetectedOs::Linux,
-            OsConfidence::Hard,
-            arch_match.arch,
-            arch_match.explicit,
-        )
-    } else if n.ends_with(".rpm") {
-        (
-            AssetKind::Rpm,
-            false,
-            DetectedOs::Linux,
-            OsConfidence::Hard,
-            arch_match.arch,
-            arch_match.explicit,
-        )
-    } else if n.ends_with(".appimage") {
-        (
-            AssetKind::AppImage,
-            false,
-            DetectedOs::Linux,
-            OsConfidence::Hard,
-            arch_match.arch,
-            arch_match.explicit,
-        )
-    } else if n.ends_with(".dmg") {
-        (
-            AssetKind::Dmg,
-            false,
-            DetectedOs::MacOS,
-            OsConfidence::Hard,
-            arch_match.arch,
-            arch_match.explicit,
-        )
-    } else if n.ends_with(".pkg") {
-        (
-            AssetKind::Pkg,
-            false,
-            DetectedOs::MacOS,
-            OsConfidence::Hard,
-            arch_match.arch,
-            arch_match.explicit,
-        )
-    } else if n.ends_with(".apk") {
-        (
-            AssetKind::Apk,
-            false,
-            DetectedOs::Android,
-            OsConfidence::Hard,
-            arch_match.arch,
-            arch_match.explicit,
-        )
-    } else if n.ends_with(".zip") {
-        if n.ends_with(".app.zip") {
-            (
-                AssetKind::PortableZip,
-                false,
-                DetectedOs::MacOS,
-                OsConfidence::Hard,
-                arch_match.arch,
-                arch_match.explicit,
-            )
-        } else {
-            match detect_explicit_os(n) {
-                Some(DetectedOs::NonDesktop) => (
-                    AssetKind::Other,
-                    false,
-                    DetectedOs::NonDesktop,
-                    OsConfidence::Explicit,
-                    arch_match.arch,
-                    arch_match.explicit,
-                ),
-                Some(explicit_os) => (
-                    AssetKind::PortableZip,
-                    false,
-                    explicit_os,
-                    OsConfidence::Explicit,
-                    arch_match.arch,
-                    arch_match.explicit,
-                ),
-                None => (
-                    AssetKind::PortableZip,
-                    false,
-                    DetectedOs::Windows,
-                    OsConfidence::WeakDefault,
-                    arch_match.arch,
-                    arch_match.explicit,
-                ),
-            }
+    fn admission(&self, name: &str, size_ok: bool, manual: bool) -> Admission {
+        let archive = manual
+            || matches!(
+                self.kind,
+                AssetKind::PortableZip | AssetKind::PortableTarball
+            );
+        if !size_ok
+            || is_excluded_signature_or_text(name)
+            || has_explicit_source_marker(name)
+            || (archive && is_symbol_archive(&self.stem_lower))
+        {
+            return Admission::Excluded;
         }
-    } else if n.ends_with(".7z") || n.ends_with(".rar") || n.ends_with(".tar.bz2") {
-        (
-            AssetKind::Other,
-            false,
-            detect_explicit_os(n).unwrap_or(DetectedOs::Unknown),
-            if detect_explicit_os(n).is_some() {
-                OsConfidence::Explicit
+        if manual {
+            return if contains_word(name, "debug")
+                || contains_word(name, "src")
+                || self.needs_tar_evidence()
+            {
+                Admission::Excluded
             } else {
-                OsConfidence::None
-            },
-            arch_match.arch,
-            arch_match.explicit,
-        )
-    } else if n.ends_with(".spk")
-        || n.ends_with(".fpk")
-        || n.ends_with(".flatpak")
-        || n.ends_with(".pacman")
-    {
-        (
-            AssetKind::Other,
-            false,
-            DetectedOs::NonDesktop,
-            OsConfidence::Explicit,
-            DetectedArch::Universal,
-            false,
-        )
-    } else if n.ends_with(".tar.gz")
-        || n.ends_with(".tar.xz")
-        || n.ends_with(".tgz")
-        || n.ends_with(".tar")
-    {
-        if is_app_bundle_tarball(n) {
-            (
-                AssetKind::PortableTarball,
-                false,
-                DetectedOs::MacOS,
-                OsConfidence::Hard,
-                arch_match.arch,
-                arch_match.explicit,
-            )
-        } else {
-            match detect_explicit_os(n) {
-                Some(DetectedOs::NonDesktop) => (
-                    AssetKind::Other,
-                    false,
-                    DetectedOs::NonDesktop,
-                    OsConfidence::Explicit,
-                    arch_match.arch,
-                    arch_match.explicit,
-                ),
-                Some(explicit_os) => (
-                    AssetKind::PortableTarball,
-                    false,
-                    explicit_os,
-                    OsConfidence::Explicit,
-                    arch_match.arch,
-                    arch_match.explicit,
-                ),
-                None => (
-                    AssetKind::PortableTarball,
-                    false,
-                    DetectedOs::Linux,
-                    OsConfidence::WeakDefault,
-                    arch_match.arch,
-                    arch_match.explicit,
-                ),
-            }
+                Admission::DownloadOnly
+            };
         }
-    } else if let Some((bare_kind, bare_os, bare_arch)) = classify_bare_binary(n, arch_match.arch) {
-        (
-            bare_kind,
-            false,
-            bare_os,
-            OsConfidence::Explicit,
-            bare_arch,
-            arch_match.explicit,
-        )
-    } else {
-        (
-            AssetKind::Other,
-            false,
-            DetectedOs::Unknown,
-            OsConfidence::None,
-            DetectedArch::Universal,
-            false,
-        )
-    };
-
-    SingleClassification {
-        kind,
-        is_msix,
-        os,
-        os_confidence,
-        arch,
-        arch_explicit,
-        stem_lower: stem.to_string(),
-        template_key,
-        is_tar_archive: is_tar,
+        if !self.is_supported_desktop_or_mobile_installer() {
+            Admission::Excluded
+        } else if self.needs_tar_evidence() {
+            Admission::PendingTar
+        } else {
+            Admission::Installable
+        }
     }
+}
+
+/// 文件名给出的初步用途。只有未定的 tar 包能被同版精确匹配解除限制。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Excluded,
+    PendingTar,
+    DownloadOnly,
+    Installable,
+}
+
+pub(crate) struct ParsedAsset {
+    pub lower: String,
+    pub classification: SingleClassification,
+    pub exe: Option<ExeRole>,
+    pub admission: Admission,
+}
+
+impl ParsedAsset {
+    pub fn is_installer(&self) -> bool {
+        self.admission == Admission::Installable
+    }
+
+    pub fn is_visible(&self) -> bool {
+        matches!(
+            self.admission,
+            Admission::Installable | Admission::DownloadOnly
+        )
+    }
+
+    /// 扩展名决定强格式。普通归档才需要按名称和同版文件推断平台。
+    pub fn parse(filename: &str, size_ok: bool) -> Self {
+        use AssetKind as Kind;
+        use DetectedOs as Os;
+        use OsConfidence as Confidence;
+
+        let lower = filename.to_lowercase();
+        let (stem, ext) = strip_asset_extension(&lower);
+        let exe = (ext == ".exe").then(|| ExeRole::parse(filename, stem));
+        let is_msix = super::vocab::is_windows_app_package(&lower);
+        let manual = matches!(ext, ".7z" | ".rar" | ".tar.bz2");
+        let hard = |kind, os| (kind, os, Confidence::Hard);
+        let (kind, os, os_confidence) = match ext {
+            ".msi" => hard(Kind::Msi, Os::Windows),
+            ".exe" if exe == Some(ExeRole::Portable) => hard(Kind::PortableBinary, Os::Windows),
+            ".exe" => hard(Kind::SetupExe, Os::Windows),
+            _ if is_msix => hard(Kind::Other, Os::Windows),
+            ".deb" => hard(Kind::Deb, Os::Linux),
+            ".rpm" => hard(Kind::Rpm, Os::Linux),
+            ".appimage" => hard(Kind::AppImage, Os::Linux),
+            ".dmg" => hard(Kind::Dmg, Os::MacOS),
+            ".pkg" => hard(Kind::Pkg, Os::MacOS),
+            ".apk" => hard(Kind::Apk, Os::Android),
+            ".app.zip" => hard(Kind::PortableZip, Os::MacOS),
+            _ if is_app_bundle_tarball(&lower) => hard(Kind::PortableTarball, Os::MacOS),
+            ".zip" | ".tar.gz" | ".tar.xz" | ".tgz" | ".tar" => {
+                let (kind, fallback) = if ext == ".zip" {
+                    (Kind::PortableZip, Os::Windows)
+                } else {
+                    (Kind::PortableTarball, Os::Linux)
+                };
+                let target = archive_os(stem).or_else(|| {
+                    // Mac…App.zip 使用驼峰命名，要求前后两个标记同时存在。
+                    (ext == ".zip"
+                        && stem.ends_with("app")
+                        && filename
+                            .strip_prefix("Mac")
+                            .is_some_and(|tail| tail.starts_with(char::is_uppercase)))
+                    .then_some(Os::MacOS)
+                });
+                match target {
+                    Some(Os::NonDesktop) => (Kind::Other, Os::NonDesktop, Confidence::Explicit),
+                    Some(target) => (kind, target, Confidence::Explicit),
+                    None => (kind, fallback, Confidence::WeakDefault),
+                }
+            }
+            _ if manual => match archive_os(stem) {
+                Some(target) => (Kind::Other, target, Confidence::Explicit),
+                None => (Kind::Other, Os::Unknown, Confidence::None),
+            },
+            ".spk" | ".fpk" | ".flatpak" | ".pacman" => {
+                (Kind::Other, Os::NonDesktop, Confidence::Explicit)
+            }
+            _ => match detect_explicit_os(&lower) {
+                Some(target @ (Os::Linux | Os::MacOS)) if is_bare_binary(&lower) => {
+                    (Kind::PortableBinary, target, Confidence::Explicit)
+                }
+                _ => (Kind::Other, Os::Unknown, Confidence::None),
+            },
+        };
+
+        let arch = target_arch(stem, os);
+        let classification = SingleClassification {
+            kind,
+            is_msix,
+            os,
+            os_confidence,
+            arch: arch.arch,
+            arch_explicit: arch.explicit,
+            stem_lower: stem.to_owned(),
+            template_key: normalize_template_key(stem),
+            is_tar_archive: is_tar_archive(&lower),
+        };
+        let admission = classification.admission(&lower, size_ok, manual);
+        Self {
+            lower,
+            classification,
+            exe,
+            admission,
+        }
+    }
+}
+
+/// 单文件分类不假定有其他同版文件。
+pub fn classify_single(filename: &str) -> SingleClassification {
+    ParsedAsset::parse(filename, true).classification
 }
 
 /// 兼容单文件分类接口，返回 `(AssetKind, os, arch)`。
@@ -509,16 +395,6 @@ pub fn classify_asset_fields(filename: &str) -> (String, String, String) {
 
 /// 单文件基础有效性门禁（超过配置的最小体积门禁，非校验/签名/源码包，非不可安装或非桌面包）。
 pub fn is_valid_installer_asset(name: &str, size_bytes: u64) -> bool {
-    if !super::context::SizeGate::Strict.allows(size_bytes) {
-        return false;
-    }
-    let lower = name.to_lowercase();
-    if is_excluded_signature_or_text(&lower) {
-        return false;
-    }
-    if is_source_package(&lower) {
-        return false;
-    }
-    let c = classify_single(name);
-    c.is_supported_desktop_or_mobile_installer()
+    super::context::SizeGate::Strict.allows(size_bytes)
+        && ParsedAsset::parse(name, true).is_installer()
 }

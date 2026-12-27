@@ -10792,6 +10792,9 @@ dependencies = [
 name = "yezi-assets"
 version = "0.4.2"
 dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
  "yezi-model",
 ]
 
