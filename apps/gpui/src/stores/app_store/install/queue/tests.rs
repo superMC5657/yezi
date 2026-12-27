@@ -753,18 +753,21 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
         store.update(cx, |s, cx| {
             let mut targets = ["Acme/A", "acme/b", "acme/c"].map(make_update).to_vec();
             targets[0].latest_version = "v3.1".into();
-            targets[0].release_target = Some(yezi_core::models::ReleaseTarget {
-                default_asset: None,
-                candidates: None,
-                digests: Default::default(),
-                app_id: "acme/a".into(),
-                repo: "other/builds".into(),
-                id: "r1".into(),
-                tag: "v3.1".into(),
-                assets: None,
-            });
-            s.batch_update_all(targets.clone(), cx);
-            s.batch_update_all(targets, cx);
+            targets[0].release_target = Some(
+                yezi_core::models::ReleaseTarget {
+                    default_asset: None,
+                    candidates: None,
+                    digests: Default::default(),
+                    app_id: "acme/a".into(),
+                    repo: "other/builds".into(),
+                    id: "r1".into(),
+                    tag: "v3.1".into(),
+                    assets: None,
+                }
+                .into(),
+            );
+            s.batch_update_all(&targets, cx);
+            s.batch_update_all(&targets, cx);
             busy(s, cx);
         })
     });
@@ -772,6 +775,7 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
         store.update(cx, |s, cx| {
             let first = Recorder::take(cx, "Acme/A", InstallMode::Update, None);
             assert_eq!(first.request.expected_version.as_deref(), Some("v3.1"));
+            let original = first.request.release_target.clone().unwrap();
             let gate_a = deny(s, first, "lease-a", cx);
             busy(s, cx);
             assert!(s.library.is_updating_all);
@@ -780,6 +784,10 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
             s.confirm_install_from_gate(&gate_a, cx);
             let retry = Recorder::take(cx, "Acme/A", InstallMode::Update, Some("lease-a"));
             assert_eq!(retry.request.expected_version.as_deref(), Some("v3.1"));
+            assert!(std::sync::Arc::ptr_eq(
+                retry.request.release_target.as_ref().unwrap(),
+                &original
+            ));
             assert_eq!(
                 retry.request.release_target.as_ref().unwrap().repo,
                 "other/builds"
@@ -1105,7 +1113,7 @@ fn file_binding_pauses_batch_and_keeps_checksum_approval_separate(cx: &mut TestA
     let store = setup(cx);
     store.update(cx, |s, cx| {
         offer_file(cx, "bind-a");
-        s.batch_update_all(["org/a", "org/b", "org/c"].map(make_update).to_vec(), cx);
+        s.batch_update_all(&["org/a", "org/b", "org/c"].map(make_update), cx);
     });
     cx.run_until_parked();
     store.update(cx, |s, cx| {
@@ -1217,7 +1225,7 @@ fn update_preflight_failure_remains_locatable_without_dispatch(cx: &mut TestAppC
         cx.global::<Recorder>()
             .next_consent_error
             .replace(Some(AppError::new("Cannot inspect existing file")));
-        s.batch_update_all(["org/a", "org/b"].map(make_update).to_vec(), cx);
+        s.batch_update_all(&["org/a", "org/b"].map(make_update), cx);
     });
     cx.run_until_parked();
     store.update(cx, |s, cx| {
@@ -1252,7 +1260,7 @@ fn binding_failure_counts_as_failure_and_cancel_advances(cx: &mut TestAppContext
     let store = setup(cx);
     store.update(cx, |s, cx| {
         offer_file(cx, "cancel");
-        s.batch_update_all(["org/a", "org/b", "org/c"].map(make_update).to_vec(), cx);
+        s.batch_update_all(&["org/a", "org/b", "org/c"].map(make_update), cx);
     });
     cx.run_until_parked();
     store.update(cx, |s, cx| {
@@ -1474,9 +1482,7 @@ fn pkg_gui_and_cli_use_the_same_pending_and_late_confirmed_receipts(cx: &mut Tes
 #[gpui::test]
 fn lifecycle_guard_an_already_current_package_is_skipped(cx: &mut TestAppContext) {
     let store = setup(cx);
-    store.update(cx, |s, cx| {
-        s.batch_update_all(vec![make_update("org/a")], cx)
-    });
+    store.update(cx, |s, cx| s.batch_update_all(&[make_update("org/a")], cx));
     cx.run_until_parked();
     store.update(cx, |s, cx| {
         let job = Recorder::take(cx, "org/a", InstallMode::Update, None);
@@ -1495,7 +1501,7 @@ fn lifecycle_guard_an_already_current_package_is_skipped(cx: &mut TestAppContext
 fn batch_preserves_two_pending_receipts_without_retry(cx: &mut TestAppContext) {
     let store = setup(cx);
     store.update(cx, |s, cx| {
-        s.batch_update_all(["org/a", "org/b", "org/c"].map(make_update).to_vec(), cx)
+        s.batch_update_all(&["org/a", "org/b", "org/c"].map(make_update), cx)
     });
     cx.run_until_parked();
     store.update(cx, |s, cx| {
@@ -1759,11 +1765,12 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
     };
     let a = asset("primary", true);
     let b = asset("other", false);
-    let target: yezi_core::models::ReleaseTarget = serde_json::from_value(serde_json::json!({
-        "app_id":id,"repo":"other/builds","id":"R1","tag":"v2","default_asset":a.name,
-        "assets":{(a.name.clone()):"one",(b.name.clone()):"two"}
-    }))
-    .unwrap();
+    let target: yezi_core::models::SharedReleaseTarget =
+        serde_json::from_value(serde_json::json!({
+            "app_id":id,"repo":"other/builds","id":"R1","tag":"v2","default_asset":a.name,
+            "assets":{(a.name.clone()):"one",(b.name.clone()):"two"}
+        }))
+        .unwrap();
     let detail = AppDetail {
         release_target: Some(target.clone()),
         release: None,
@@ -2066,7 +2073,7 @@ fn featured_and_installed_actions_emit_common_release_intents(cx: &mut TestAppCo
     store.update(cx, |s, cx| {
         s.library
             .set_installed_apps(vec![make_installed(id, "portable_zip")]);
-        s.library.replace_updates(vec![make_update(id)]);
+        s.library.replace_updates(vec![make_update(id).into()]);
         cx.notify();
     });
     let (_, list) = crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
@@ -2095,8 +2102,9 @@ fn split_batch_skips_changed_release_and_continues(cx: &mut TestAppContext) {
     let store = setup(cx);
     store.update(cx, |s, cx| {
         let targets = ["a/one", "b/two"].map(make_update).to_vec();
-        s.library.replace_updates(targets.clone());
-        s.batch_update_all(targets, cx)
+        s.library
+            .replace_updates(targets.iter().cloned().map(Into::into).collect());
+        s.batch_update_all(&targets, cx)
     });
     store.update(cx, |s, cx| {
         let first = Recorder::take(cx, "a/one", InstallMode::Update, None);
@@ -2119,19 +2127,19 @@ fn split_catalog_sync_discards_stream_and_open_batch_even_at_same_version(cx: &m
     let mut old = make_update("acme/tool");
     old.release_target=Some(serde_json::from_value(serde_json::json!({"app_id":"acme/tool","repo":"old/builds","id":"R1","tag":old.latest_version})).unwrap());
     store.update(cx, |s, cx| {
-        s.library.replace_updates(vec![old.clone()]);
+        s.library.replace_updates(vec![old.clone().into()]);
         s.handle_core_event(&yezi_core::events::CoreEvent::CatalogSynced, cx);
         s.handle_core_event(
-            &yezi_core::events::CoreEvent::UpdateItemFound(old.clone()),
+            &yezi_core::events::CoreEvent::UpdateItemFound(std::sync::Arc::new(old.clone())),
             cx,
         );
         assert!(s.library.updates.is_empty());
         assert_eq!(s.sidebar_updates_count(), 0);
         s.apply_update("acme/tool", cx);
         let mut next = old.clone();
-        next.release_target.as_mut().unwrap().repo = "new/builds".into();
-        s.library.replace_updates(vec![next]);
-        s.batch_update_all(vec![old], cx);
+        std::sync::Arc::make_mut(next.release_target.as_mut().unwrap()).repo = "new/builds".into();
+        s.library.replace_updates(vec![next.into()]);
+        s.batch_update_all(&[old], cx);
     });
     cx.run_until_parked();
     cx.read(Recorder::idle);

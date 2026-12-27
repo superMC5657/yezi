@@ -7,15 +7,15 @@ use tauri::{AppHandle, Emitter};
 use yezi_core::event_stream::{BridgedEvent, CoreEventStream};
 use yezi_core::events::CoreEvent;
 use yezi_core::icons::{IconFetchCtx, IconReadyPayload};
-use yezi_core::models::UpdateItem;
+use yezi_core::models::{SharedUpdateItem, UpdateItem};
 use yezi_core::runtime::{CoreRuntime, RuntimeSnapshot};
 
 /// 与 Tauri Web 前端 `src/services/iconStore.ts` 对齐的 `yezi://icon-ready` 事件载荷
 /// （`icon` 为远端 URL，前端经 `admitIconHit` 按 level 优先级决定是否采纳）。
 #[derive(Debug, Clone, Serialize)]
-struct TauriIconReadyPayload {
+struct TauriIconReadyPayload<'a> {
     id: String,
-    icon: String,
+    icon: &'a str,
     level: i32,
     via: String,
     context: IconFetchCtx,
@@ -37,7 +37,7 @@ fn emit_icon<R: tauri::Runtime>(
             ICON_READY_EVENT,
             TauriIconReadyPayload {
                 id: event.id,
-                icon: url.to_owned(),
+                icon: url,
                 level: event.level,
                 via: event.via,
                 context: event.context,
@@ -156,18 +156,6 @@ impl IconForwarder {
     }
 }
 
-/// 在阻塞线程池中编码更新项图标；线程池任务失败时保留原始图标字段。
-async fn adapt_update_item_blocking(item: UpdateItem, presenter: AssetPresenter) -> UpdateItem {
-    let fallback = item.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut item = item;
-        icon_codec::adapt_update_item(&mut item, &presenter);
-        item
-    })
-    .await
-    .unwrap_or(fallback)
-}
-
 /// 将一条核心事件转发为对应的 `yezi://*` Tauri 事件。
 async fn forward<R: tauri::Runtime>(
     handle: &AppHandle<R>,
@@ -201,9 +189,11 @@ async fn forward<R: tauri::Runtime>(
         CoreEvent::UpdateCheckProgress(payload) => {
             let _ = handle.emit("yezi://update-check-progress", payload);
         }
-        CoreEvent::UpdateItemFound(item) => {
-            let item = adapt_update_item_blocking(item, icons.presenter.clone()).await;
-            let _ = handle.emit("yezi://update-item-found", item);
+        CoreEvent::UpdateItemFound(mut item) => {
+            let _ =
+                icon_codec::adapt_update_icons(std::slice::from_mut(&mut item), &icons.presenter)
+                    .await;
+            let _ = handle.emit("yezi://update-item-found", item.as_ref());
         }
         CoreEvent::UpdateCheckFinished(payload) => {
             let _ = handle.emit("yezi://update-check-finished", payload);
@@ -218,7 +208,7 @@ struct ResyncPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     oauth_user: Option<Option<yezi_core::oauth::OAuthUser>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    cached_updates: Option<Vec<UpdateItem>>,
+    cached_updates: Option<Vec<SharedUpdateItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_quotas: Option<Vec<yezi_core::models::HostQuotaEvent>>,
 }
@@ -228,22 +218,10 @@ async fn emit_resync_snapshot<R: tauri::Runtime>(
     presenter: &AssetPresenter,
     snap: RuntimeSnapshot,
 ) {
-    let cached_updates = match snap.cached_updates {
-        Some(rows) if !rows.is_empty() => {
-            let fallback = rows.clone();
-            let presenter = presenter.clone();
-            Some(
-                tauri::async_runtime::spawn_blocking(move || {
-                    let mut rows = rows;
-                    icon_codec::adapt_update_items(&mut rows, &presenter);
-                    rows
-                })
-                .await
-                .unwrap_or(fallback),
-            )
-        }
-        other => other,
-    };
+    let mut cached_updates = snap.cached_updates;
+    if let Some(items) = &mut cached_updates {
+        let _ = icon_codec::adapt_update_icons(items, presenter).await;
+    }
     for task in snap.downloads {
         let _ = handle.emit("yezi://download-progress", task.progress);
     }
@@ -295,8 +273,6 @@ pub fn spawn<R: tauri::Runtime>(
             CoreEvent::CatalogSynced => runtime.startup_catalog_sync_token(),
             _ => None,
         };
-        let mut retained = 0;
-        let mut restored = std::collections::HashSet::new();
         while let Some(message) = stream
             .next(|generation| {
                 icons.flush(&handle);
@@ -314,15 +290,11 @@ pub fn spawn<R: tauri::Runtime>(
             .await
         {
             match message {
-                BridgedEvent::Event(event) => {
-                    if retained > 0 {
-                        retained -= 1;
-                        if matches!(&event, CoreEvent::DownloadProgress(p) if restored.contains(
-                            &yezi_core::forge::canonical_lookup_id(&p.task_id)))
-                        {
-                            continue;
-                        }
+                BridgedEvent::Event(delivery) => {
+                    if delivery.covered_by_snapshot {
+                        continue;
                     }
+                    let event = delivery.event;
                     let marker = marker_for(&event);
                     forward(&handle, &icons, event, marker).await;
                 }
@@ -332,12 +304,6 @@ pub fn spawn<R: tauri::Runtime>(
                     missed_signals,
                 } => {
                     log::warn!(target: "app", "event bridge lagged skipped={skipped}");
-                    retained = stream.retained_len();
-                    restored = snapshot
-                        .downloads
-                        .iter()
-                        .map(|d| d.task_id.clone())
-                        .collect();
                     emit_resync_snapshot(&handle, &icons.presenter, snapshot).await;
                     for ev in missed_signals {
                         if matches!(ev, CoreEvent::OAuthExpired) {
@@ -400,6 +366,77 @@ mod icon_event_tests {
         Listener,
     };
     use yezi_core::runtime::BootstrapOptions;
+
+    #[test]
+    fn recovery_bridge_skips_covered_downloads_and_delivers_the_post_cut_retry() {
+        use yezi_core::events::EventHub;
+        use yezi_core::models::{DownloadProgressPayload, DownloadState};
+
+        let home = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut opts = BootstrapOptions::new(runtime.handle().clone());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        opts.data_dir = Some(home.path().to_owned());
+        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        runtime.block_on(async {
+            let core = CoreRuntime::bootstrap(opts).unwrap();
+            let mut progress = DownloadProgressPayload {
+                task_id: "ACME/Tool".into(),
+                attempt_id: Some(7),
+                downloaded_bytes: 42,
+                total_bytes: 100,
+                speed_bytes_per_sec: 0,
+                state: DownloadState::Cancelled,
+                message: None,
+                file_name: Some("tool.zip".into()),
+            };
+            core.state.downloads.record_progress(&progress);
+            let mut retry = progress.clone();
+            retry.attempt_id = Some(8);
+            retry.state = DownloadState::Downloading;
+            retry.downloaded_bytes = 1;
+            let hub = core.events.clone();
+            app.listen_any("yezi://resync-snapshot", move |event| {
+                let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+                if payload["pending"] == true {
+                    hub.emit(CoreEvent::DownloadProgress(retry.clone()));
+                    hub.emit(CoreEvent::CatalogSynced);
+                }
+            });
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.listen_any("yezi://download-progress", move |event| {
+                let p: DownloadProgressPayload = serde_json::from_str(event.payload()).unwrap();
+                tx.send((p.attempt_id, p.state, p.downloaded_bytes))
+                    .unwrap();
+            });
+            let (finished, mut done) = tokio::sync::mpsc::unbounded_channel();
+            app.listen_any("yezi://catalog-synced", move |_| finished.send(()).unwrap());
+            // The current-thread runtime cannot poll the bridge until the first await.
+            assert!(spawn(app.handle().clone(), core.clone(), ()));
+            for _ in 0..EventHub::DEFAULT_CAPACITY {
+                core.events.emit(CoreEvent::AffinityUpdated);
+            }
+            progress.state = DownloadState::Downloading;
+            core.events.emit(CoreEvent::DownloadProgress(progress));
+            tokio::time::timeout(std::time::Duration::from_secs(5), done.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                rx.try_iter().collect::<Vec<_>>(),
+                [
+                    (Some(7), DownloadState::Cancelled, 42),
+                    (Some(8), DownloadState::Downloading, 1),
+                ]
+            );
+            assert!(core.shutdown().await);
+        });
+    }
 
     #[test]
     fn native_quota_bridge_keeps_fifty_legacy_frames_and_replaces_after_a_missed_clear() {
@@ -476,7 +513,7 @@ mod icon_event_tests {
                 else {
                     panic!("live quota event missing");
                 };
-                forward(app.handle(), icons, event, None).await;
+                forward(app.handle(), icons, event.event, None).await;
             }
         });
     }
@@ -493,6 +530,170 @@ mod icon_event_tests {
                 gen: 9,
             },
         }
+    }
+
+    fn icon_test_core(home: &std::path::Path) -> Arc<CoreRuntime> {
+        let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone());
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts.register_protocol = false;
+        opts.data_dir = Some(home.join("data"));
+        opts.cache_dir = Some(home.join("cache"));
+        tauri::async_runtime::block_on(async { CoreRuntime::bootstrap(opts).unwrap() })
+    }
+
+    async fn assert_update_delivery(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        core: &Arc<CoreRuntime>,
+        item: &SharedUpdateItem,
+        expected: &UpdateItem,
+    ) {
+        let icons = IconForwarder::new(AssetPresenter::for_app(app.handle(), core), core);
+        let (tx, rx) = std::sync::mpsc::channel();
+        for name in ["yezi://update-item-found", "yezi://resync-snapshot"] {
+            let tx = tx.clone();
+            app.listen_any(name, move |event| {
+                tx.send(serde_json::from_str::<serde_json::Value>(event.payload()).unwrap())
+                    .unwrap();
+            });
+        }
+        forward(
+            app.handle(),
+            &icons,
+            CoreEvent::UpdateItemFound(item.clone()),
+            None,
+        )
+        .await;
+        let mut snapshot = core.resync_snapshot();
+        snapshot.cached_updates = Some(vec![item.clone()]);
+        let generation = snapshot.generation;
+        emit_resync_snapshot(app.handle(), &icons.presenter, snapshot).await;
+        let expected = serde_json::to_value(expected).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), expected);
+        let mut replay = rx.try_recv().unwrap();
+        assert_eq!(
+            replay.as_object_mut().unwrap().remove("resync_generation"),
+            Some(generation.into())
+        );
+        assert_eq!(replay, expected);
+        assert_eq!(rx.try_recv().unwrap()["cached_updates"][0], expected);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn recovery_cancelled_icon_worker_fails_the_command_but_preserves_event_payloads() {
+        use tauri::Manager as _;
+        let home = tempfile::tempdir().unwrap();
+        let core = icon_test_core(home.path());
+        let app = mock_builder()
+            .manage(core.clone())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let dir = core.icons().icons_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.svg");
+        std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#).unwrap();
+        let item = Arc::new(UpdateItem {
+            app_id: "acme/tool".into(),
+            app_name: "Tool".into(),
+            current_version: "1.0.0".into(),
+            latest_version: "2.0.0".into(),
+            changelog: "notes".into(),
+            icon: Some(path.display().to_string()),
+            icon_bg: None,
+            release_target: None,
+        });
+        {
+            let db = core.state.db().unwrap();
+            db.save_installed_app(&yezi_core::models::InstalledApp {
+                app_id: item.app_id.clone(),
+                app_name: item.app_name.clone(),
+                version: item.current_version.clone(),
+                version_source: Default::default(),
+                installed_at: 1,
+                install_method: "portable_zip".into(),
+                install_scope: None,
+                install_path: home.path().display().to_string(),
+                asset_name: "tool.zip".into(),
+                asset_sha256: String::new(),
+                uninstall_command: None,
+                icon: None,
+                icon_bg: None,
+            })
+            .unwrap();
+            db.save_update_check(&yezi_core::db::UpdateCheckRow {
+                item: item.clone(),
+                has_update: true,
+                build_changed: None,
+                published_at: None,
+                checked_at: 1,
+            })
+            .unwrap();
+        }
+        let startup = || crate::commands::get_startup_snapshot(app.state(), app.handle().clone());
+        let rows = tauri::async_runtime::block_on(startup())
+            .unwrap()
+            .cached_updates
+            .unwrap();
+        assert!(rows[0].icon.as_deref().unwrap().starts_with("data:"));
+        // Only the shell's blocking pool is closed. The core still reads the same valid row.
+        let closed = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .handle()
+            .clone();
+        closed.block_on(async {
+            assert!(startup().await.is_err());
+            assert_update_delivery(&app, &core, &item, &item).await;
+        });
+        assert!(tauri::async_runtime::block_on(core.shutdown()));
+    }
+
+    #[test]
+    fn update_icon_adaptation_only_detaches_for_changed_icons() {
+        let home = tempfile::tempdir().unwrap();
+        let core = icon_test_core(home.path());
+        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        let presenter = AssetPresenter::for_app(app.handle(), &core);
+        let mut item: UpdateItem = serde_json::from_value(serde_json::json!({
+            "app_id":"acme/app","app_name":"App","current_version":"1",
+            "latest_version":"2","changelog":"notes","icon":"https://example.invalid/app.png",
+            "release_target": {
+                "app_id":"acme/app", "repo":"acme/releases", "id":"42", "tag":"2",
+                "candidates":{"app.zip":"asset-id"}, "digests":{"app.zip":"digest"}
+            }
+        }))
+        .unwrap();
+        let remote = Arc::new(item.clone());
+        let dir = core.icons().icons_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("update.svg");
+        std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#).unwrap();
+        item.icon = Some(path.display().to_string());
+        let local = Arc::new(item);
+        let missing = Arc::new(UpdateItem {
+            icon: Some(dir.join("missing.svg").display().to_string()),
+            ..local.as_ref().clone()
+        });
+        let mut rows = [remote.clone(), local.clone(), missing.clone()];
+        tauri::async_runtime::block_on(icon_codec::adapt_update_icons(&mut rows, &presenter))
+            .unwrap();
+        let [unchanged, changed, fallback] = rows;
+        assert!(Arc::ptr_eq(&remote, &unchanged));
+        assert!(Arc::ptr_eq(&missing, &fallback));
+        assert!(changed.icon.as_deref().unwrap().starts_with("data:"));
+        assert_eq!(local.icon.as_deref(), path.to_str());
+        assert_eq!(changed.changelog, local.changelog);
+        assert!(Arc::ptr_eq(
+            changed.release_target.as_ref().unwrap(),
+            local.release_target.as_ref().unwrap(),
+        ));
+
+        tauri::async_runtime::block_on(async {
+            assert_update_delivery(&app, &core, &local, &changed).await;
+            assert_eq!(local.icon.as_deref(), path.to_str());
+            assert!(core.shutdown().await);
+        });
     }
 
     #[test]

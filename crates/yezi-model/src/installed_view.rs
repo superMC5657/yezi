@@ -1,7 +1,7 @@
 //! Display-domain rules for the installed inventory (pure inputs only).
 
 use crate::coord::canonical_lookup_id;
-use crate::models::{InstalledApp, UpdateItem, UpdateRule};
+use crate::models::{InstalledApp, UpdateRule};
 use std::collections::HashMap;
 
 pub const INSTALL_METHOD_LABELS: &[(&str, &str)] = &[
@@ -76,11 +76,11 @@ pub struct InstalledRuleStats {
 }
 
 /// 选出已安装、未隐藏且未锁定的可用更新项（保持已装列表顺序）。
-pub fn select_updatable_installed(
+pub fn select_updatable_installed<T: Clone>(
     installed_apps: &[InstalledApp],
     rules_by_id: &HashMap<String, UpdateRule>,
-    updates_by_id: &HashMap<String, UpdateItem>,
-) -> Vec<UpdateItem> {
+    updates_by_id: &HashMap<String, T>,
+) -> Vec<T> {
     let mut out = Vec::new();
     for app in installed_apps {
         let key = canonical_lookup_id(&app.app_id);
@@ -97,10 +97,10 @@ pub fn select_updatable_installed(
 }
 
 /// 统计当前可见集下的 `全部 / 更新 / 锁定` 数量（排除 `is_hidden`）与 `已隐藏` 数量。
-pub fn compute_installed_stats(
+pub fn compute_installed_stats<T>(
     installed_apps: &[InstalledApp],
     rules_by_id: &HashMap<String, UpdateRule>,
-    updates_by_id: &HashMap<String, UpdateItem>,
+    updates_by_id: &HashMap<String, T>,
 ) -> InstalledRuleStats {
     let mut all_count = 0;
     let mut frozen_count = 0;

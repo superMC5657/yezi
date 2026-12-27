@@ -123,7 +123,7 @@ impl AppStore {
                     this.apply_startup_projection(snap, &before, cx);
                     if let Some(token) = token {
                         if this.delivered_startup_catalog_token != Some(token) {
-                            this.deliver_catalog_sync(Some(token), cx);
+                            this.deliver_catalog_sync(Some(token), false, cx);
                             marker_owner.acknowledge_startup_catalog_sync(token);
                         }
                     }

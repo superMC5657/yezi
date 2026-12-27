@@ -1,7 +1,7 @@
 use super::settings::{effective_settings, ShellStartupSettings};
 use crate::db::CustomAppEntry;
 use crate::models::{
-    DownloadTask, HostQuotaEvent, UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp,
+    DownloadTask, HostQuotaEvent, SharedUpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp,
 };
 use crate::oauth::OAuthUser;
 use crate::AppState;
@@ -27,7 +27,7 @@ pub struct StartupSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_apps: Option<Vec<CustomAppEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cached_updates: Option<Vec<UpdateItem>>,
+    pub cached_updates: Option<Vec<SharedUpdateItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth_user: Option<Option<OAuthUser>>,
     pub oauth_refresh_needed: bool,

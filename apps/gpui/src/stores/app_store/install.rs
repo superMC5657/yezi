@@ -44,7 +44,7 @@ impl AppStore {
         &mut self,
         app_id: &str,
         asset_name: Option<String>,
-        target: Option<yezi_core::models::ReleaseTarget>,
+        target: Option<yezi_core::models::SharedReleaseTarget>,
         cx: &mut Context<Self>,
     ) {
         let key = canonical_lookup_id(app_id);
@@ -61,7 +61,7 @@ impl AppStore {
         app_id: &str,
         asset_name: Option<String>,
         meta: DownloadTaskMeta,
-        target: Option<yezi_core::models::ReleaseTarget>,
+        target: Option<yezi_core::models::SharedReleaseTarget>,
         cx: &mut Context<Self>,
     ) {
         let Some(core) = YeziGlobal::try_global(cx).map(|g| Arc::clone(&g.core)) else {
@@ -346,8 +346,8 @@ impl AppStore {
 
     pub(super) fn apply_update_report(
         &mut self,
-        report: yezi_core::services::CheckReport<UpdateItem>,
-        cached: Option<Vec<UpdateItem>>,
+        report: yezi_core::services::CheckReport<SharedUpdateItem>,
+        cached: Option<Vec<SharedUpdateItem>>,
         cx: &mut Context<Self>,
     ) -> bool {
         let incomplete = self.warn_incomplete_check(&report, cx);

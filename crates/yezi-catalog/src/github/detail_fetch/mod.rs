@@ -646,7 +646,7 @@ impl CatalogService {
         &self,
         id: &str,
         mut prefetch: DetailEtagPrefetch,
-        cached_detail: Option<AppDetail>,
+        mut cached_detail: Option<AppDetail>,
         token: Option<&str>,
         api_base: Option<&str>,
         host: yezi_assets::TargetHost,
@@ -756,25 +756,21 @@ impl CatalogService {
         if empty {
             confirmed_release = Some(Default::default());
         }
-        if self.is_local_only(id) {
-            let confirmed = match &release_outcome {
-                EtagGetOutcome::NotModified => prefetch
-                    .release_etag
-                    .as_deref()
-                    .zip(prefetch.release_payload.as_deref()),
-                EtagGetOutcome::Fresh { etag: None, text } => Some(("", text.as_str())),
-                _ => None,
-            };
-            if let Some((etag, payload)) = confirmed {
+        let release_not_modified = matches!(release_outcome, EtagGetOutcome::NotModified);
+        if release_not_modified {
+            if let Some((etag, payload)) = prefetch
+                .release_etag
+                .as_ref()
+                .zip(prefetch.release_payload.as_ref())
+                .filter(|_| self.is_local_only(id))
+            {
                 etag_writes.push(EtagWrite {
                     url: release_url.clone(),
-                    etag: etag.to_owned(),
-                    payload: payload.to_owned(),
+                    etag: etag.clone(),
+                    payload: payload.clone(),
                     timestamp: crate::now_secs(),
                 });
             }
-        }
-        if matches!(release_outcome, EtagGetOutcome::NotModified) {
             if let Some(mut detail) = reuse_304_cached(
                 cached_detail.as_ref(),
                 catalog_item.as_ref(),
@@ -798,15 +794,15 @@ impl CatalogService {
         }
 
         let synthesized_empty_failure: bool;
-        let (release_resp, new_cache) = if empty || unavailable {
+        let release_resp = if empty || unavailable {
             synthesized_empty_failure = unavailable;
-            (super::models::GitHubReleaseResponse::default(), None)
+            super::models::GitHubReleaseResponse::default()
         } else {
             match super::release_fetch::decide_detail_release(
                 super::release_fetch::DetailReleaseInput {
                     outcome: &release_outcome,
                     cached_payload: prefetch.release_payload.as_deref(),
-                    cached_detail: cached_detail.as_ref(),
+                    cached_detail: &mut cached_detail,
                     catalog_default_version: catalog_item
                         .as_ref()
                         .map(|i| i.default_version.as_str()),
@@ -833,11 +829,10 @@ impl CatalogService {
                 }
                 super::release_fetch::DetailReleaseDecision::Proceed {
                     release,
-                    cache_to_save,
                     synthesized_empty_failure: syn,
                 } => {
                     synthesized_empty_failure = syn;
-                    (release, cache_to_save)
+                    release
                 }
             }
         };
@@ -859,26 +854,31 @@ impl CatalogService {
                 timestamp: crate::github::http::now_secs(),
             });
         }
-        let release_cache_written = new_cache.is_some();
         let release_without_validator =
             empty || matches!(&release_outcome, EtagGetOutcome::Fresh { etag: None, .. });
-        if let Some((rel_etag, rel_payload)) = new_cache {
-            etag_writes.push(EtagWrite {
-                url: release_url.clone(),
-                etag: rel_etag,
-                payload: rel_payload,
-                timestamp: crate::github::http::now_secs(),
-            });
-        }
-        if matches!(
-            release_outcome,
+        let release_cache_written = match release_outcome {
+            EtagGetOutcome::Fresh { etag, text } if !empty && !unavailable => {
+                let has_validator = etag.is_some();
+                if has_validator || self.is_local_only(id) {
+                    etag_writes.push(EtagWrite {
+                        url: release_url.clone(),
+                        etag: etag.unwrap_or_default(),
+                        payload: text,
+                        timestamp: crate::github::http::now_secs(),
+                    });
+                }
+                has_validator
+            }
             EtagGetOutcome::Unauthorized | EtagGetOutcome::Failed
-        ) && cached_detail.is_none()
-            && prefetch.release_payload.is_none()
-            && repo_info.is_some()
-        {
-            diag.steps.push("rel_fail_repo_ok_empty".to_string());
-        }
+                if cached_detail.is_none()
+                    && prefetch.release_payload.is_none()
+                    && repo_info.is_some() =>
+            {
+                diag.steps.push("rel_fail_repo_ok_empty".to_string());
+                false
+            }
+            _ => false,
+        };
 
         let version_changed = cached_detail
             .as_ref()
@@ -977,10 +977,7 @@ impl CatalogService {
         // A change in eligibility is not a new release. Preserve trusted
         // hashes for the exact same assets from the same validator; freshly
         // returned manifests still go through normal digest agreement.
-        if same_asset_projection
-            && !same_checksum_host
-            && matches!(&release_outcome, EtagGetOutcome::NotModified)
-        {
+        if same_asset_projection && !same_checksum_host && release_not_modified {
             for asset in cached_detail.iter().flat_map(|d| &d.releases) {
                 if let Some(sha) = asset.sha256.as_ref().filter(|_| {
                     asset

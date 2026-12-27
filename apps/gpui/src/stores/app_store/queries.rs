@@ -281,7 +281,7 @@ impl AppStore {
             .collect()
     }
 
-    pub fn filtered_updates(&self) -> Vec<UpdateItem> {
+    pub fn filtered_updates(&self) -> Vec<SharedUpdateItem> {
         let platforms = self.installed_platforms();
         self.library
             .updates

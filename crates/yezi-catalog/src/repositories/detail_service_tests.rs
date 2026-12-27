@@ -1624,17 +1624,20 @@ async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
         old.core.latest_version = "v0.2.1".to_string();
         db.save_app_detail("acme/tool", &old).unwrap();
         db.save_update_check(&crate::db::UpdateCheckRow {
-            release_target: None,
+            item: yezi_model::models::UpdateItem {
+                release_target: None,
+                app_id: "acme/tool".to_string(),
+                app_name: "tool".to_string(),
+                current_version: "v0.2.0".to_string(),
+                latest_version: "v0.2.3".to_string(),
+                changelog: String::new(),
+                icon: None,
+                icon_bg: None,
+            }
+            .into(),
             build_changed: None,
             published_at: None,
-            app_id: "acme/tool".to_string(),
-            app_name: "tool".to_string(),
-            installed_version: "v0.2.0".to_string(),
-            latest_version: "v0.2.3".to_string(),
             has_update: true,
-            changelog: String::new(),
-            icon: None,
-            icon_bg: None,
             checked_at: crate::now_secs(),
         })
         .unwrap();
@@ -2630,7 +2633,7 @@ fn local_release_snapshot_expires_only_conflicting_details_and_keeps_offline_ass
 
 #[tokio::test]
 async fn confirmed_rest_release_updates_local_feed_and_notifies_only_on_change() {
-    for mode in ["detail", "lightweight", "platforms"] {
+    for mode in ["detail", "detail_no_etag", "lightweight", "platforms"] {
         let mut state = test_state();
         let hub = std::sync::Arc::new(crate::events::EventHub::default());
         state.signals = crate::RuntimeSignals::with_hub(hub.clone());
@@ -2650,7 +2653,7 @@ async fn confirmed_rest_release_updates_local_feed_and_notifies_only_on_change()
                     return Reply::status("304 Not Modified");
                 }
                 let reply = Reply::ok(release_json("v10", "tool-setup.exe"));
-                if mode == "platforms" {
+                if matches!(mode, "platforms" | "detail_no_etag") {
                     return reply;
                 }
                 return reply.header("etag", "r10");
@@ -2660,9 +2663,15 @@ async fn confirmed_rest_release_updates_local_feed_and_notifies_only_on_change()
         .await;
         let source = github(&srv.base);
         match mode {
-            "detail" => {
+            "detail" | "detail_no_etag" => {
                 let d = resolve_app_detail(&state, source, id, false).await.unwrap();
                 assert_eq!(d.core.released_at.as_deref(), Some("2026-11-13"));
+                let url = crate::github::github_latest_release_endpoint("acme", "tool");
+                let expected_etag = if mode == "detail" { "r10" } else { "" };
+                assert_eq!(
+                    state.db().unwrap().get_etag_and_payload(&url).unwrap(),
+                    Some((expected_etag.into(), release_json("v10", "tool-setup.exe")))
+                );
             }
             "platforms" => {
                 resolve_platforms_lite(&state, source, id, true)

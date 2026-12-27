@@ -146,7 +146,7 @@ pub enum ReleaseStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub release_target: Option<ReleaseTarget>,
+    pub release_target: Option<SharedReleaseTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<ReleaseRecord>,
     #[serde(flatten)]
@@ -532,6 +532,9 @@ pub struct InstalledApp {
     pub icon_bg: Option<String>,
 }
 
+/// 同一次发布的资产凭据。详情、安装请求与重试任务共享它，校验时只借用内容。
+pub type SharedReleaseTarget = std::sync::Arc<ReleaseTarget>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseTarget {
     /// 默认安装仍走自动规划，但规划结果必须是展示的主资产。
@@ -552,10 +555,13 @@ pub struct ReleaseTarget {
     pub assets: Option<std::collections::BTreeMap<String, String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 发现、持久化与报告共用同一份检查结果。可变的提交状态由持久化行单独持有。
+pub type SharedUpdateItem = std::sync::Arc<UpdateItem>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub release_target: Option<ReleaseTarget>,
+    pub release_target: Option<SharedReleaseTarget>,
     pub app_id: String,
     pub app_name: String,
     pub current_version: String,

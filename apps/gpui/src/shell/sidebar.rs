@@ -835,7 +835,7 @@ mod tests {
                         icon: None,
                         icon_bg: None,
                     }]);
-                    s.library.updates = vec![UpdateItem {
+                    s.library.replace_updates(vec![UpdateItem {
                         release_target: None,
                         app_id: "acme/win".to_string(),
                         app_name: "Win".to_string(),
@@ -844,7 +844,8 @@ mod tests {
                         changelog: String::new(),
                         icon: None,
                         icon_bg: None,
-                    }];
+                    }
+                    .into()]);
                     // Favorites count = 0 initially, pending count = 1.
                     s.library.set_custom_app_entries(vec![CustomAppEntry {
                         can_delete_archive: false,

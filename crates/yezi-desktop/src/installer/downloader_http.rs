@@ -153,15 +153,16 @@ impl DownloadRegistry {
         }) {
             return;
         }
-        let file_name = payload.file_name.clone().or_else(|| {
-            guard
-                .snapshots
-                .get(&key)
-                .and_then(|prev| prev.file_name.clone())
-        });
-        let mut progress = payload.clone();
-        progress.task_id = key.clone();
-        progress.file_name = file_name;
+        let progress = DownloadProgressPayload {
+            task_id: key.clone(),
+            file_name: payload
+                .file_name
+                .as_ref()
+                .or_else(|| guard.snapshots.get(&key)?.file_name.as_ref())
+                .cloned(),
+            message: payload.message.clone(),
+            ..*payload
+        };
         guard.snapshots.insert(
             key,
             DownloadTask::from_progress(progress, yezi_model::now_secs()),
@@ -455,7 +456,7 @@ pub(super) async fn download_with_event_hub(
             // install while the engine still has to plan, execute and persist.
             if install_after_download && status.is_completed() {
                 if let Some(hub) = hub {
-                    payload.emit(hub);
+                    payload.clone().emit(hub);
                 }
                 payload.state = yezi_model::models::DownloadState::Installing;
                 payload.message = None;

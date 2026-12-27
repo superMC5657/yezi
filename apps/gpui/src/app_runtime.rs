@@ -349,7 +349,7 @@ where
     on_core_event_with_coverage(cx, move |event, _, cx| handler(event, cx))
 }
 
-/// 第二个参数标识已由快照处理的进度，或恢复时补发的信号。
+/// 第二个参数标识快照已处理的进度或信号。清单同步只有在更新列表已恢复时才算覆盖。
 pub(crate) fn on_core_event_with_coverage<F>(cx: &mut App, handler: F) -> CoreEventSubscription
 where
     F: Fn(&CoreEvent, bool, &mut App) + 'static,
@@ -447,8 +447,6 @@ pub(crate) fn spawn_core_event_pump_with_stream(
     cx: &mut App,
 ) -> Task<()> {
     let _ = ensure_registry(cx);
-    let mut retained = 0;
-    let mut restored = std::collections::HashSet::new();
     cx.spawn(async move |cx: &mut AsyncApp| loop {
         let mut ui_fence = None;
         match stream
@@ -459,26 +457,17 @@ pub(crate) fn spawn_core_event_pump_with_stream(
             })
             .await
         {
-            Some(BridgedEvent::Event(mut event)) => {
+            Some(BridgedEvent::Event(mut delivery)) => {
                 let deadline = cx.background_executor().now() + BATCH_BUDGET;
                 let mut count = 0;
                 cx.update(|cx| loop {
-                    let covered = retained > 0
-                        && matches!(&event, CoreEvent::DownloadProgress(p)
-                        if restored.contains(&yezi_core::forge::canonical_lookup_id(&p.task_id)));
-                    if retained > 0 {
-                        retained -= 1;
-                        if retained == 0 {
-                            restored.clear();
-                        }
-                    }
-                    dispatch_core_event(&event, covered, cx);
+                    dispatch_core_event(&delivery.event, delivery.covered_by_snapshot, cx);
                     count += 1;
                     if count >= MAX_BATCH_EVENTS || cx.background_executor().now() >= deadline {
                         break;
                     }
                     match stream.try_event() {
-                        Some(next) => event = next,
+                        Some(next) => delivery = next,
                         None => break,
                     }
                 });
@@ -497,13 +486,6 @@ pub(crate) fn spawn_core_event_pump_with_stream(
                     target: "app",
                     "core event pump lagged by {skipped} events; resyncing snapshot"
                 );
-                // 已入队且已重建的进度只补齐缺失元数据，恢复回调期间新入队的事件仍须消费。
-                retained = stream.retained_len();
-                restored = snapshot
-                    .downloads
-                    .iter()
-                    .map(|task| task.task_id.clone())
-                    .collect();
                 cx.update(|cx| {
                     if let (Some(before), Some(store)) =
                         (ui_fence, crate::stores::AppStore::try_global(cx))
@@ -518,7 +500,9 @@ pub(crate) fn spawn_core_event_pump_with_stream(
                     }
                     dispatch_resync_snapshot(&snapshot, cx);
                     for event in missed_signals {
-                        dispatch_core_event(&event, true, cx);
+                        let covered = !matches!(event, CoreEvent::CatalogSynced)
+                            || snapshot.cached_updates.is_some();
+                        dispatch_core_event(&event, covered, cx);
                     }
                 });
                 tokio::task::yield_now().await;

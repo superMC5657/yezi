@@ -80,7 +80,7 @@ pub struct RuntimeSnapshot {
     pub generation: u64,
     pub downloads: Vec<models::DownloadTask>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cached_updates: Option<Vec<models::UpdateItem>>,
+    pub cached_updates: Option<Vec<models::SharedUpdateItem>>,
     pub host_quotas: Option<Vec<models::HostQuotaEvent>>,
     #[serde(skip)]
     pub quota_revision: u64,
@@ -694,27 +694,42 @@ impl CoreRuntime {
     }
 
     pub(crate) fn read_snapshot(&self, generation: u64) -> RuntimeSnapshot {
-        let downloads = self.state.downloads.snapshot();
-        let cached_updates = crate::services::updates_check::get_cached_updates(&self.state).ok();
-        let (host_quotas, quota_revision) = self
-            .signals
-            .quota_snapshot_marked(|| self.state.db().ok()?.list_host_quotas().ok())
-            .map_or((None, 0), |(rows, revision)| (Some(rows), revision));
-        let oauth_user = self.state.db().ok().and_then(|db| {
-            let (user, token) = crate::oauth::read_oauth_user_snapshot(&db).ok()?;
-            if user.is_none() && token {
-                None
-            } else {
-                Some(user)
-            }
-        });
-        RuntimeSnapshot {
+        let mut snapshot = RuntimeSnapshot {
             generation,
-            downloads,
-            cached_updates,
-            host_quotas,
-            quota_revision,
-            oauth_user,
+            downloads: self.state.downloads.snapshot(),
+            cached_updates: None,
+            host_quotas: None,
+            quota_revision: 0,
+            oauth_user: None,
+        };
+        self.read_missing_snapshot_fields(&mut snapshot);
+        snapshot
+    }
+
+    /// 重试只读取未知字段，已确认的空集合、身份与配额修订号保持在首次读取的位置。
+    pub(crate) fn read_missing_snapshot_fields(&self, snapshot: &mut RuntimeSnapshot) {
+        if snapshot.cached_updates.is_none() {
+            snapshot.cached_updates =
+                crate::services::updates_check::get_cached_updates(&self.state).ok();
+        }
+        if snapshot.host_quotas.is_none() {
+            if let Some((rows, revision)) = self
+                .signals
+                .quota_snapshot_marked(|| self.state.db().ok()?.list_host_quotas().ok())
+            {
+                snapshot.host_quotas = Some(rows);
+                snapshot.quota_revision = revision;
+            }
+        }
+        if snapshot.oauth_user.is_none() {
+            snapshot.oauth_user = self.state.db().ok().and_then(|db| {
+                let (user, token) = crate::oauth::read_oauth_user_snapshot(&db).ok()?;
+                if user.is_none() && token {
+                    None
+                } else {
+                    Some(user)
+                }
+            });
         }
     }
 
@@ -1247,17 +1262,20 @@ mod tests {
             })
             .unwrap();
             db.save_update_check(&crate::db::UpdateCheckRow {
-                release_target: None,
+                item: yezi_model::models::UpdateItem {
+                    release_target: None,
+                    app_id: "acme/tool".to_string(),
+                    app_name: "Tool".to_string(),
+                    current_version: "v1.0.0".to_string(),
+                    latest_version: "v1.1.0".to_string(),
+                    changelog: "fix".to_string(),
+                    icon: None,
+                    icon_bg: None,
+                }
+                .into(),
                 build_changed: None,
                 published_at: None,
-                app_id: "acme/tool".to_string(),
-                app_name: "Tool".to_string(),
-                installed_version: "v1.0.0".to_string(),
-                latest_version: "v1.1.0".to_string(),
                 has_update: true,
-                changelog: "fix".to_string(),
-                icon: None,
-                icon_bg: None,
                 checked_at: crate::now_secs(),
             })
             .unwrap();
@@ -1310,6 +1328,15 @@ mod tests {
                 .map(|u| u.login.as_str()),
             Some("octocat")
         );
+
+        let mut partial = snap.clone();
+        partial.oauth_user = None;
+        rt.read_missing_snapshot_fields(&mut partial);
+        assert_eq!(partial.oauth_user.unwrap().unwrap().login, "octocat");
+        assert!(Arc::ptr_eq(
+            &partial.cached_updates.unwrap()[0],
+            &snap.cached_updates.unwrap()[0],
+        ));
     }
 
     #[tokio::test]

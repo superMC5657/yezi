@@ -17,8 +17,8 @@ use yezi_core::launchpad::{
 use yezi_core::models::{
     AppDetail, AppSummary, DeveloperProfile, DevicePollResult, FavoriteEntry, HydratedRepoCard,
     ImportUserDataResult, InstallDirPreview, InstalledApp, PlatformsLiteResult,
-    ReadmeVariantsResponse, SearchListCacheEntry, StarredFeedCacheEntry, StarredPageResult,
-    SyncCatalogResult, UpdateItem, UpdateRule, WatchDismissedEntry, WatchUpdatedPayload,
+    ReadmeVariantsResponse, SearchListCacheEntry, SharedUpdateItem, StarredFeedCacheEntry,
+    StarredPageResult, SyncCatalogResult, UpdateRule, WatchDismissedEntry, WatchUpdatedPayload,
     WatchedApp,
 };
 use yezi_core::oauth::{DeviceStartResult, OAuthUser, StarRepoOutcome};
@@ -227,17 +227,11 @@ pub async fn get_startup_snapshot<R: tauri::Runtime>(
     rt: Rt<'_>,
     app: tauri::AppHandle<R>,
 ) -> AppResult<services::StartupSnapshot> {
-    let snapshot = rt.startup_snapshot(None).await?;
-    with_icons(
-        AssetPresenter::for_app(&app, &rt),
-        snapshot,
-        |snapshot, presenter| {
-            if let Some(items) = &mut snapshot.cached_updates {
-                icon_codec::adapt_update_items(items, presenter);
-            }
-        },
-    )
-    .await
+    let mut snapshot = rt.startup_snapshot(None).await?;
+    if let Some(items) = &mut snapshot.cached_updates {
+        icon_codec::adapt_update_icons(items, &AssetPresenter::for_app(&app, &rt)).await?;
+    }
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -821,7 +815,7 @@ pub async fn download_asset(
     app_id: String,
     asset_name: Option<String>,
     attempt_id: Option<u64>,
-    release_target: Option<yezi_core::models::ReleaseTarget>,
+    release_target: Option<yezi_core::models::SharedReleaseTarget>,
 ) -> Result<DownloadAssetResult, serde_json::Value> {
     rt.installer()
         .download_bound(&app_id, asset_name.as_deref(), attempt_id, release_target)
@@ -963,7 +957,7 @@ pub async fn install_app(
     expected_version: Option<String>,
     expected_install_dir: Option<String>,
     quick_install: Option<bool>,
-    release_target: Option<yezi_core::models::ReleaseTarget>,
+    release_target: Option<yezi_core::models::SharedReleaseTarget>,
     attempt_id: Option<u64>,
 ) -> Result<InstalledApp, serde_json::Value> {
     let req = InstallRequest {
@@ -1763,8 +1757,8 @@ pub async fn check_for_updates<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     force_refresh: Option<bool>,
     from_inventory: Option<bool>,
-) -> AppResult<CheckReport<UpdateItem>> {
-    let report = if from_inventory.unwrap_or(false) {
+) -> AppResult<CheckReport<SharedUpdateItem>> {
+    let mut report = if from_inventory.unwrap_or(false) {
         rt.updates()
             .check_inventory_updates(force_refresh.unwrap_or(false))
             .await?
@@ -1773,10 +1767,8 @@ pub async fn check_for_updates<R: tauri::Runtime>(
             .check_for_updates(force_refresh.unwrap_or(false))
             .await?
     };
-    with_icons(AssetPresenter::for_app(&app, &rt), report, |report, dir| {
-        icon_codec::adapt_update_items(&mut report.items, dir)
-    })
-    .await
+    icon_codec::adapt_update_icons(&mut report.items, &AssetPresenter::for_app(&app, &rt)).await?;
+    Ok(report)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -1876,15 +1868,12 @@ pub async fn client_update_restart<R: tauri::Runtime>(
 pub async fn get_cached_updates<R: tauri::Runtime>(
     rt: Rt<'_>,
     app: tauri::AppHandle<R>,
-) -> AppResult<Vec<UpdateItem>> {
+) -> AppResult<Vec<SharedUpdateItem>> {
     let presenter = AssetPresenter::for_app(&app, &rt);
     let rt = Arc::clone(rt.inner());
-    blocking(move || {
-        let mut items = rt.updates().get_cached_updates()?;
-        icon_codec::adapt_update_items(&mut items, &presenter);
-        Ok(items)
-    })
-    .await
+    let mut items = blocking(move || rt.updates().get_cached_updates()).await?;
+    icon_codec::adapt_update_icons(&mut items, &presenter).await?;
+    Ok(items)
 }
 
 #[tauri::command]

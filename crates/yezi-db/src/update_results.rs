@@ -1,45 +1,24 @@
 use super::{clean, now_secs, Database};
 use rusqlite::{params, Result};
-use yezi_model::models::UpdateItem;
+use yezi_model::models::{SharedUpdateItem, UpdateItem};
 
 /// 更新中心检查结果持久化行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateCheckRow {
-    pub release_target: Option<yezi_model::models::ReleaseTarget>,
-    pub app_id: String,
-    pub app_name: String,
-    pub installed_version: String,
-    pub latest_version: String,
+    pub item: SharedUpdateItem,
     pub has_update: bool,
     /// 部署证据与远端发布的比较结果，不含跳过、冻结等展示规则。
     pub build_changed: Option<bool>,
     /// 与 latest_version 同源的正式发布时间。包管理器版本没有该字段。
     pub published_at: Option<i64>,
-    pub changelog: String,
-    pub icon: Option<String>,
-    pub icon_bg: Option<String>,
     pub checked_at: i64,
-}
-
-impl UpdateCheckRow {
-    pub fn item(&self) -> UpdateItem {
-        UpdateItem {
-            release_target: self.release_target.clone(),
-            app_id: self.app_id.clone(),
-            app_name: self.app_name.clone(),
-            current_version: self.installed_version.clone(),
-            latest_version: self.latest_version.clone(),
-            changelog: self.changelog.clone(),
-            icon: self.icon.clone(),
-            icon_bg: self.icon_bg.clone(),
-        }
-    }
 }
 
 impl Database {
     /// 单行 upsert（调用方批量场景优先用 `save_update_checks_batch` 合并为 1 提交）。
     pub fn save_update_check(&self, row: &UpdateCheckRow) -> Result<()> {
-        let clean_id = clean(&row.app_id);
+        let item = &row.item;
+        let clean_id = clean(&item.app_id);
         if clean_id.is_empty() {
             return Ok(());
         }
@@ -49,10 +28,10 @@ impl Database {
             row.checked_at
         };
         // 保存检查时的证据。详情或保鲜随后确认的同名新包不能替换用户看到的目标。
-        let target = row
+        let target = item
             .release_target
             .as_ref()
-            .map(|target| serde_json::to_string(&target))
+            .map(serde_json::to_string)
             .transpose()
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         self.exec_write(
@@ -76,13 +55,13 @@ impl Database {
             "#,
             params![
                 clean_id,
-                row.app_name.trim(),
-                row.installed_version.trim(),
-                row.latest_version.trim(),
+                item.app_name.trim(),
+                item.current_version.trim(),
+                item.latest_version.trim(),
                 if row.has_update { 1 } else { 0 },
-                row.changelog.clone(),
-                row.icon.clone().unwrap_or_default(),
-                row.icon_bg.clone().unwrap_or_default(),
+                item.changelog.as_str(),
+                item.icon.as_deref().unwrap_or_default(),
+                item.icon_bg.as_deref().unwrap_or_default(),
                 checked_at,
                 row.build_changed,
                 row.published_at,
@@ -110,7 +89,7 @@ impl Database {
     /// 迟到的失败只能撤销原来那份检查，不能删除重新检查后的同 tag 目标。
     pub fn discard_checked_target(&self, target: &yezi_model::models::ReleaseTarget) -> Result<()> {
         self.in_write_scope(|| {
-            if self.checked_target(&target.app_id, &target.tag)?.as_ref() == Some(target) {
+            if self.checked_target(&target.app_id, &target.tag)?.as_deref() == Some(target) {
                 self.remove_update_result(&target.app_id)?;
             }
             Ok(())
@@ -121,7 +100,7 @@ impl Database {
         &self,
         id: &str,
         tag: &str,
-    ) -> Result<Option<yezi_model::models::ReleaseTarget>> {
+    ) -> Result<Option<yezi_model::models::SharedReleaseTarget>> {
         let raw: Option<String> = self.query_scalar_opt(
             "SELECT release_target_json FROM update_results WHERE app_id=?1 AND latest_version=?2 AND release_target_json IS NOT NULL",
             params![id, tag])?;
@@ -304,17 +283,20 @@ mod update_results_tests {
 
     fn row(id: &str, installed: &str, latest: &str, has_update: bool) -> UpdateCheckRow {
         UpdateCheckRow {
-            release_target: None,
+            item: UpdateItem {
+                release_target: None,
+                app_id: id.to_string(),
+                app_name: format!("{id}-name"),
+                current_version: installed.to_string(),
+                latest_version: latest.to_string(),
+                changelog: "notes".to_string(),
+                icon: Some("icon".to_string()),
+                icon_bg: Some("bg".to_string()),
+            }
+            .into(),
             build_changed: None,
             published_at: None,
-            app_id: id.to_string(),
-            app_name: format!("{id}-name"),
-            installed_version: installed.to_string(),
-            latest_version: latest.to_string(),
             has_update,
-            changelog: "notes".to_string(),
-            icon: Some("icon".to_string()),
-            icon_bg: Some("bg".to_string()),
             checked_at: 1700000000,
         }
     }
@@ -381,16 +363,19 @@ mod update_results_tests {
         };
         db.confirm_release("o/r", &evidence, 1).unwrap();
         assert!(db.get_cached_updates().unwrap()[0].release_target.is_none());
-        check.release_target = Some(yezi_model::models::ReleaseTarget {
-            app_id: "o/r".into(),
-            repo: "o/r".into(),
-            id: "node".into(),
-            tag: "v2".into(),
-            digests: evidence.digests.clone(),
-            candidates: Some([("tool.deb".into(), "id".into())].into()),
-            assets: None,
-            default_asset: None,
-        });
+        std::sync::Arc::make_mut(&mut check.item).release_target = Some(
+            yezi_model::models::ReleaseTarget {
+                app_id: "o/r".into(),
+                repo: "o/r".into(),
+                id: "node".into(),
+                tag: "v2".into(),
+                digests: evidence.digests.clone(),
+                candidates: Some([("tool.deb".into(), "id".into())].into()),
+                assets: None,
+                default_asset: None,
+            }
+            .into(),
+        );
         db.save_update_check(&check).unwrap();
         evidence.digests.insert("tool.deb".into(), "b".repeat(64));
         db.confirm_release("o/r", &evidence, 2).unwrap();
@@ -402,8 +387,9 @@ mod update_results_tests {
             Some(checked)
         );
         let mut replacement = checked.clone();
-        replacement.candidates = Some([("tool.deb".into(), "new".into())].into());
-        check.release_target = Some(replacement.clone());
+        std::sync::Arc::make_mut(&mut replacement).candidates =
+            Some([("tool.deb".into(), "new".into())].into());
+        std::sync::Arc::make_mut(&mut check.item).release_target = Some(replacement.clone());
         db.save_update_check(&check).unwrap();
         db.discard_checked_target(checked).unwrap();
         assert_eq!(

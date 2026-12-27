@@ -45,3 +45,7 @@ sha2.workspace = true
 hex.workspace = true
 # 测试内本地 HTTP 桩服务（TcpListener）。
 tokio = { version = "1", features = ["net", "test-util"] }
+
+[[bench]]
+name = "event_flow"
+harness = false

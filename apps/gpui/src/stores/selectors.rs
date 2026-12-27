@@ -8,7 +8,7 @@ use crate::theme::DEFAULT_ICON_BG;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use yezi_core::db::CustomAppEntry;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::models::{AppCore, AppSummary, InstalledApp, UpdateItem, UpdateRule};
+use yezi_core::models::{AppCore, AppSummary, InstalledApp, SharedUpdateItem, UpdateRule};
 
 /// 自维护本地收录状态判定（`collected` 与磁盘残留 `local_collected` 同义）。
 pub fn is_collected_status(status: Option<&str>) -> bool {
@@ -618,11 +618,11 @@ pub fn select_platform_filtered_installed(
 
 /// 按已装应用对应的平台行过滤可用更新；无对应已装行的更新项一并排除。
 pub fn select_platform_filtered_updates(
-    updates: &[UpdateItem],
+    updates: &[SharedUpdateItem],
     rows: &[InstalledPlatformRow],
     selected: &BTreeSet<PlatformId>,
     resolved_other_ids: &HashSet<String>,
-) -> Vec<UpdateItem> {
+) -> Vec<SharedUpdateItem> {
     if selected.is_empty() {
         return Vec::new();
     }
@@ -648,7 +648,7 @@ pub fn select_platform_filtered_updates(
 #[derive(Debug, Clone, Copy)]
 pub struct SidebarUpdatesInput<'a> {
     pub installed_apps: &'a [InstalledApp],
-    pub updates: &'a [UpdateItem],
+    pub updates: &'a [SharedUpdateItem],
     pub rules: &'a [UpdateRule],
     pub apps_by_id: &'a HashMap<String, AppSummary>,
     pub cached_details_by_id: &'a HashMap<String, AppSummary>,

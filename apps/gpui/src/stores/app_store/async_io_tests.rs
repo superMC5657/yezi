@@ -155,6 +155,52 @@ fn rapid_platform_changes_persist_in_order_and_revert_only_the_failed_tail(
 }
 
 #[gpui::test]
+fn recovery_finish_allows_the_catalog_read_to_complete_without_an_update_snapshot(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "acme/recovered";
+    let (core, store) = setup(cx, dir.path(), |db| {
+        db.save_installed_app(&crate::stores::tests::make_installed(id, "portable_zip"))
+            .unwrap();
+        db.save_update_check(&yezi_core::db::UpdateCheckRow {
+            item: crate::stores::tests::make_update(id).into(),
+            build_changed: None,
+            published_at: None,
+            has_update: true,
+            checked_at: 1,
+        })
+        .unwrap();
+    });
+    let (release, holder) = occupy_db(&core);
+    store.update(cx, |s, cx| {
+        s.library.is_checking_updates = true;
+        // A failed snapshot leaves catalog invalidation responsible for the read.
+        s.handle_pumped_event(&CoreEvent::CatalogSynced, false, cx);
+        s.handle_pumped_event(
+            &CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
+                total_checked: 1,
+                total_found: 1,
+            }),
+            true,
+            cx,
+        );
+        assert!(!s.library.is_checking_updates);
+        assert!(s.library.updates.is_empty());
+    });
+    release.send(()).unwrap();
+    assert!(holder.join().unwrap());
+    wait_until(cx, |cx| {
+        store
+            .read(cx)
+            .library
+            .updates
+            .iter()
+            .any(|row| row.app_id == id)
+    });
+}
+
+#[gpui::test]
 fn cached_update_finish_yields_to_ui_and_a_late_read_cannot_overwrite_a_live_result(
     cx: &mut TestAppContext,
 ) {
@@ -166,17 +212,20 @@ fn cached_update_finish_yields_to_ui_and_a_late_read_cannot_overwrite_a_live_res
         app.install_path = path.to_string_lossy().into_owned();
         db.save_installed_app(&app).unwrap();
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
-            release_target: None,
+            item: yezi_core::models::UpdateItem {
+                release_target: None,
+                app_id: app.app_id,
+                app_name: app.app_name,
+                current_version: "v1.0.0".into(),
+                latest_version: "v2.0.0".into(),
+                changelog: String::new(),
+                icon: None,
+                icon_bg: None,
+            }
+            .into(),
             build_changed: None,
             published_at: None,
-            app_id: app.app_id,
-            app_name: app.app_name,
-            installed_version: "v1.0.0".into(),
-            latest_version: "v2.0.0".into(),
             has_update: true,
-            changelog: String::new(),
-            icon: None,
-            icon_bg: None,
             checked_at: 1,
         })
         .unwrap();
@@ -216,7 +265,9 @@ fn cached_update_finish_yields_to_ui_and_a_late_read_cannot_overwrite_a_live_res
         store.update(cx, |store, cx| {
             store.handle_core_event(&done, cx);
             store.handle_core_event(
-                &CoreEvent::UpdateItemFound(crate::stores::tests::make_update("acme/live")),
+                &CoreEvent::UpdateItemFound(Arc::new(crate::stores::tests::make_update(
+                    "acme/live",
+                ))),
                 cx,
             );
         })
@@ -271,17 +322,20 @@ fn watched_store_checks_locally_then_retries_manual_failures_without_overlap(
         let app = crate::stores::tests::make_installed(id, "portable_zip");
         db.save_installed_app(&app).unwrap();
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
-            release_target: None,
-            app_id: id.into(),
-            app_name: id.into(),
-            installed_version: app.version,
-            latest_version: "v2.0.0".into(),
+            item: yezi_core::models::UpdateItem {
+                release_target: None,
+                app_id: id.into(),
+                app_name: id.into(),
+                current_version: app.version,
+                latest_version: "v2.0.0".into(),
+                changelog: String::new(),
+                icon: None,
+                icon_bg: None,
+            }
+            .into(),
             has_update: true,
             build_changed: None,
             published_at: Some(4_070_908_800),
-            changelog: String::new(),
-            icon: None,
-            icon_bg: None,
             checked_at: 1,
         })
         .unwrap();
@@ -335,10 +389,10 @@ fn incomplete_update_checks_show_a_warning_with_the_unconfirmed_count(cx: &mut T
     let (_core, store) = setup(cx, dir.path(), |_| {});
     cx.update(|cx| {
         store.update(cx, |s, cx| {
-            let report = yezi_core::services::CheckReport::<UpdateItem> {
+            let report = yezi_core::services::CheckReport::<SharedUpdateItem> {
                 items: vec![
-                    crate::stores::tests::make_update("acme/retained"),
-                    crate::stores::tests::make_update("acme/fresh"),
+                    crate::stores::tests::make_update("acme/retained").into(),
+                    crate::stores::tests::make_update("acme/fresh").into(),
                 ],
                 unconfirmed: 2,
                 rate_limited: true,
@@ -352,7 +406,7 @@ fn incomplete_update_checks_show_a_warning_with_the_unconfirmed_count(cx: &mut T
                 .toasts()
                 .iter()
                 .any(|t| t.text.contains("GitHub") && t.text.contains('2')));
-            let report = yezi_core::services::CheckReport::<UpdateItem> {
+            let report = yezi_core::services::CheckReport::<SharedUpdateItem> {
                 items: vec![],
                 unconfirmed: 0,
                 rate_limited: false,
@@ -377,17 +431,20 @@ fn clearing_skip_restores_same_release_rebuild_after_rest_renewal(cx: &mut TestA
                         SELECT 'test-deb',app_id,installation_id,generation,'deb_install',?2,'deb_done' FROM installation_instances WHERE app_id=?1",[id,&snapshot.to_string()]).unwrap();
         db.set_skip_version(id, Some("1.0.0")).unwrap();
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
-            release_target: None,
-            app_id: id.into(),
-            app_name: id.into(),
-            installed_version: app.version.clone(),
-            latest_version: app.version,
+            item: yezi_core::models::UpdateItem {
+                release_target: None,
+                app_id: id.into(),
+                app_name: id.into(),
+                current_version: app.version.clone(),
+                latest_version: app.version,
+                changelog: "rebuilt".into(),
+                icon: None,
+                icon_bg: None,
+            }
+            .into(),
             has_update: false,
             build_changed: Some(true),
             published_at: None,
-            changelog: "rebuilt".into(),
-            icon: None,
-            icon_bg: None,
             checked_at: 1,
         })
         .unwrap();

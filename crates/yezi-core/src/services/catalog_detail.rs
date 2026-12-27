@@ -85,36 +85,39 @@ pub(crate) fn project_release(
             }) {
                 record.status = ReleaseStatus::NoMatch;
             }
-            detail.release_target = record.id.as_ref().map(|id| crate::models::ReleaseTarget {
-                default_asset: detail
-                    .releases
-                    .iter()
-                    .find(|a| {
-                        a.actions
-                            .is_some_and(|caps| caps.default_selected == Some(true))
-                    })
-                    .map(|a| a.name.clone()),
-                candidates: None,
-                digests: Default::default(),
-                app_id: clean_id.to_owned(),
-                repo: record.repo.to_ascii_lowercase(),
-                id: id.clone(),
-                tag: detail.core.latest_version.clone(),
-                assets: Some(
-                    detail
+            detail.release_target = record.id.as_ref().map(|id| {
+                crate::models::ReleaseTarget {
+                    default_asset: detail
                         .releases
                         .iter()
-                        .filter_map(|a| {
-                            Some((
-                                a.name.clone(),
-                                crate::installer::download::source_token(
-                                    &detail.core.latest_version,
-                                    a,
-                                )?,
-                            ))
+                        .find(|a| {
+                            a.actions
+                                .is_some_and(|caps| caps.default_selected == Some(true))
                         })
-                        .collect(),
-                ),
+                        .map(|a| a.name.clone()),
+                    candidates: None,
+                    digests: Default::default(),
+                    app_id: clean_id.to_owned(),
+                    repo: record.repo.to_ascii_lowercase(),
+                    id: id.clone(),
+                    tag: detail.core.latest_version.clone(),
+                    assets: Some(
+                        detail
+                            .releases
+                            .iter()
+                            .filter_map(|a| {
+                                Some((
+                                    a.name.clone(),
+                                    crate::installer::download::source_token(
+                                        &detail.core.latest_version,
+                                        a,
+                                    )?,
+                                ))
+                            })
+                            .collect(),
+                    ),
+                }
+                .into()
             });
         } else if detail.is_stale == Some(true)
             && state

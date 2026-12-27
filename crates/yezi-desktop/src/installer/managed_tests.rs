@@ -20,17 +20,20 @@ pub(super) fn sample_app(id: &str, version: &str) -> InstalledApp {
 
 fn seed_update_row(db: &Database, id: &str, installed: &str, latest: &str, has_update: bool) {
     db.save_update_check(&yezi_db::UpdateCheckRow {
-        release_target: None,
+        item: yezi_model::models::UpdateItem {
+            release_target: None,
+            app_id: id.to_string(),
+            app_name: format!("{id}-name"),
+            current_version: installed.to_string(),
+            latest_version: latest.to_string(),
+            changelog: "notes".to_string(),
+            icon: None,
+            icon_bg: None,
+        }
+        .into(),
         build_changed: None,
         published_at: None,
-        app_id: id.to_string(),
-        app_name: format!("{id}-name"),
-        installed_version: installed.to_string(),
-        latest_version: latest.to_string(),
         has_update,
-        changelog: "notes".to_string(),
-        icon: None,
-        icon_bg: None,
         checked_at: 1,
     })
     .unwrap();

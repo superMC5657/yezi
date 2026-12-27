@@ -86,7 +86,7 @@ impl Render for RulesManagerModal {
             catalog_by_id.insert(canonical_lookup_id(&sum.core.id), sum.clone());
         }
         let icon_store = store_snap.icon_store();
-        let mut updates_by_id: HashMap<String, UpdateItem> = HashMap::new();
+        let mut updates_by_id = HashMap::new();
         for upd in &store_snap.library.updates {
             updates_by_id.insert(canonical_lookup_id(&upd.app_id), upd.clone());
         }
@@ -490,8 +490,7 @@ impl Render for RulesManagerModal {
                             .items_center()
                             .gap(px(6.0))
                             .flex_shrink_0()
-                            .when_some(pending_update, |btns, upd| {
-                                let latest_v = upd.latest_version.clone();
+                            .when_some(pending_update, |btns, update| {
                                 let id_s = id_skip.clone();
                                 btns.child(
                                     Button::new(("rule-skip-btn", ix))
@@ -499,7 +498,11 @@ impl Render for RulesManagerModal {
                                         .xsmall()
                                         .label(SharedString::from(t(locale, "rules.skip_version")))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_rule_skip_version(&id_s, Some(&latest_v), cx);
+                                            this.set_rule_skip_version(
+                                                &id_s,
+                                                Some(&update.latest_version),
+                                                cx,
+                                            );
                                         })),
                                 )
                             })

@@ -529,6 +529,35 @@ fn tauri_shell_source_tree_stays_within_thin_bridge_allowlist() {
 }
 
 #[test]
+fn event_transport_stays_within_the_inline_payload_budget() {
+    use std::mem::size_of;
+    use yezi_core::event_stream::{BridgedEvent, StreamEvent};
+    use yezi_core::events::{CoreEvent, EventHub};
+
+    // A release can grow independently of every object carrying it.
+    // UpdateItem owns seven strings (including optional icons) and one target handle.
+    let word = size_of::<usize>();
+    assert!(size_of::<Option<yezi_core::models::SharedReleaseTarget>>() <= word);
+    assert!(size_of::<yezi_core::models::UpdateItem>() <= 7 * size_of::<String>() + word);
+    // The row stores the item handle, two timestamps and decision flags.
+    assert!(size_of::<yezi_core::db::UpdateCheckRow>() <= word + 4 * size_of::<u64>());
+
+    // ADR-0041: IconReady has five owned strings/paths including the lane key.
+    // Leave room for generation, level, discriminants and target-specific padding.
+    // Do not derive the limit from a growing DTO or the event enum itself.
+    let inline = 5 * size_of::<String>() + 5 * size_of::<u64>();
+    let slot = size_of::<CoreEvent>();
+    assert!(
+        slot <= inline,
+        "CoreEvent {slot} > {inline} bytes ({} bytes of inline ring payload). Review ownership in ADR-0041.",
+        slot * EventHub::DEFAULT_CAPACITY
+    );
+    // A delivery adds coverage. Recovery carries collection handles and generation metadata.
+    assert!(size_of::<StreamEvent>() <= inline + size_of::<u64>());
+    assert!(size_of::<BridgedEvent>() <= inline + 4 * size_of::<u64>());
+}
+
+#[test]
 fn wire_dto_json_contracts_stay_backward_compatible() {
     use yezi_core::events::{CoreEvent, UpdateCheckFinished, UpdateCheckProgress};
     use yezi_core::icons::{IconFetchCtx, IconReadyPayload};
@@ -692,7 +721,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
         CoreEvent::IconReady(icon_ready),
         CoreEvent::DownloadProgress(progress),
         CoreEvent::UpdateCheckProgress(check_prog),
-        CoreEvent::UpdateItemFound(update_item),
+        CoreEvent::UpdateItemFound(std::sync::Arc::new(update_item)),
         CoreEvent::UpdateCheckFinished(check_done),
     ];
     let mut distinct_tags = BTreeSet::new();

@@ -142,7 +142,7 @@ impl AppStore {
         &mut self,
         app_id: &str,
         asset: Option<String>,
-        target: Option<yezi_core::models::ReleaseTarget>,
+        target: Option<yezi_core::models::SharedReleaseTarget>,
         is_update: bool,
         cx: &mut Context<Self>,
     ) {
@@ -197,7 +197,7 @@ impl AppStore {
         app_id: &str,
         asset: String,
         choice: [u8; 32],
-        target: Option<yezi_core::models::ReleaseTarget>,
+        target: Option<yezi_core::models::SharedReleaseTarget>,
         cx: &mut Context<Self>,
     ) {
         self.start_observed_package_update(
@@ -252,7 +252,7 @@ impl AppStore {
         app_id: &str,
         asset: String,
         choice: String,
-        release_target: Option<yezi_core::models::ReleaseTarget>,
+        release_target: Option<yezi_core::models::SharedReleaseTarget>,
         cx: &mut Context<Self>,
     ) {
         let key = canonical_lookup_id(app_id);
@@ -344,15 +344,19 @@ impl AppStore {
                 .is_some_and(|task| task.status.is_active())
     }
 
-    pub fn batch_update_all(&mut self, targets: Vec<UpdateItem>, cx: &mut Context<Self>) {
+    pub fn batch_update_all<'a>(
+        &mut self,
+        targets: impl IntoIterator<Item = &'a UpdateItem>,
+        cx: &mut Context<Self>,
+    ) {
         let items = targets
             .into_iter()
             .map(|item| BatchItem {
-                name: item.app_name,
+                name: item.app_name.clone(),
                 request: InstallRequest {
-                    app_id: item.app_id,
-                    expected_version: Some(item.latest_version),
-                    release_target: item.release_target,
+                    app_id: item.app_id.clone(),
+                    expected_version: Some(item.latest_version.clone()),
+                    release_target: item.release_target.clone(),
                     mode: InstallMode::Update,
                     ..Default::default()
                 },

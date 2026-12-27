@@ -14,8 +14,8 @@ use crate::launchpad::{
 use crate::models::{
     AppDetail, AppSummary, DeepLinkAction, DeveloperProfile, DevicePollResult, DownloadTask,
     FavoriteEntry, HydratedRepoCard, ImportUserDataResult, InstalledApp, ReadmeVariantsResponse,
-    SearchListCacheEntry, StarredFeedCacheEntry, StarredPageResult, SyncCatalogResult, UpdateItem,
-    UpdateRule, WatchDismissedEntry, WatchUpdatedPayload, WatchedApp,
+    SearchListCacheEntry, SharedUpdateItem, StarredFeedCacheEntry, StarredPageResult,
+    SyncCatalogResult, UpdateRule, WatchDismissedEntry, WatchUpdatedPayload, WatchedApp,
 };
 use crate::oauth::{DeviceStartResult, OAuthUser, StarRepoOutcome};
 use crate::recommend::FeaturedPage;
@@ -546,7 +546,7 @@ impl InstallerFacade {
         app_id: &str,
         asset_name: Option<&str>,
         attempt_id: Option<u64>,
-        target: Option<crate::models::ReleaseTarget>,
+        target: Option<crate::models::SharedReleaseTarget>,
     ) -> AppResult<DownloadAssetResult> {
         let worker = self.state.clone();
         let (id, asset) = (app_id.to_owned(), asset_name.map(str::to_owned));
@@ -738,7 +738,7 @@ impl UpdatesFacade {
     pub async fn check_for_updates(
         &self,
         force_refresh: bool,
-    ) -> AppResult<super::CheckReport<UpdateItem>> {
+    ) -> AppResult<super::CheckReport<SharedUpdateItem>> {
         self.state
             .scope(Box::pin(super::updates_check::check_for_updates(
                 &self.state,
@@ -750,7 +750,7 @@ impl UpdatesFacade {
     pub async fn check_inventory_updates(
         &self,
         force_refresh: bool,
-    ) -> AppResult<super::CheckReport<UpdateItem>> {
+    ) -> AppResult<super::CheckReport<SharedUpdateItem>> {
         self.state
             .scope(Box::pin(super::updates_check::check_inventory_updates(
                 &self.state,
@@ -759,7 +759,7 @@ impl UpdatesFacade {
             .await
     }
 
-    pub fn get_cached_updates(&self) -> AppResult<Vec<UpdateItem>> {
+    pub fn get_cached_updates(&self) -> AppResult<Vec<SharedUpdateItem>> {
         super::updates_check::get_cached_updates(&self.state)
     }
 

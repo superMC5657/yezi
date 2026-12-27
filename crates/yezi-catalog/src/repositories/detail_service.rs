@@ -47,7 +47,7 @@ impl<'a> DetailSources<'a> {
 /// 轻量 Release 投影：最新 tag、说明与发布时间（Unix 秒，未知为 `None`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LightweightRelease {
-    pub target: Option<crate::models::ReleaseTarget>,
+    pub target: Option<crate::models::SharedReleaseTarget>,
     pub release_id: Option<String>,
     pub tag: String,
     pub body: String,
@@ -2501,10 +2501,8 @@ async fn github_latest_release_lightweight(
                 state.signals().notify_catalog_synced();
             }
             Ok(LightweightRelease {
-                target: row
-                    .release_id
-                    .as_ref()
-                    .map(|id| crate::models::ReleaseTarget {
+                target: row.release_id.as_ref().map(|id| {
+                    crate::models::ReleaseTarget {
                         app_id: clean_id.to_owned(),
                         repo: format!("{}/{}", probe.owner, probe.repo).to_ascii_lowercase(),
                         id: id.clone(),
@@ -2522,7 +2520,9 @@ async fn github_latest_release_lightweight(
                                 .then(|| (a.name.clone(), digest.to_ascii_lowercase()))
                             })
                             .collect(),
-                    }),
+                    }
+                    .into()
+                }),
                 release_id: row.release_id,
                 tag: rel.tag,
                 body: rel.body,

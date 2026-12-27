@@ -329,17 +329,20 @@ async fn a_linked_program_is_read_and_forgotten_but_never_changed() {
         .db()
         .unwrap()
         .save_update_check(&crate::db::UpdateCheckRow {
-            release_target: None,
+            item: yezi_model::models::UpdateItem {
+                release_target: None,
+                app_id: ID.into(),
+                app_name: "Demo".into(),
+                current_version: "1.2.0".into(),
+                latest_version: "9.9.9".into(),
+                changelog: String::new(),
+                icon: None,
+                icon_bg: None,
+            }
+            .into(),
             build_changed: None,
             published_at: None,
-            app_id: ID.into(),
-            app_name: "Demo".into(),
-            installed_version: "1.2.0".into(),
-            latest_version: "9.9.9".into(),
             has_update: true,
-            changelog: String::new(),
-            icon: None,
-            icon_bg: None,
             checked_at: 1,
         })
         .unwrap();

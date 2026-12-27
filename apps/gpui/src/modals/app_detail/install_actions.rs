@@ -780,7 +780,7 @@ pub fn render_install_actions(
                                                 &app_id_launch,
                                                 asset.clone(),
                                                 *token,
-                                                modal.release_target(),
+                                                modal.release_target().cloned(),
                                                 cx,
                                             )
                                         });
@@ -792,7 +792,7 @@ pub fn render_install_actions(
                                             s.install_detail_asset(
                                                 &app_id_launch,
                                                 Some(asset.clone()),
-                                                modal.release_target(),
+                                                modal.release_target().cloned(),
                                                 true,
                                                 cx,
                                             )
@@ -873,7 +873,7 @@ pub fn render_install_actions(
                                         s.download_detail_asset(
                                             &app_id_install,
                                             displayed_asset.clone(),
-                                            this.release_target(),
+                                            this.release_target().cloned(),
                                             cx,
                                         );
                                     });
@@ -884,7 +884,7 @@ pub fn render_install_actions(
                                         s.install_detail_asset(
                                             &app_id_install,
                                             selected_for_install.clone(),
-                                            this.release_target(),
+                                            this.release_target().cloned(),
                                             false,
                                             cx,
                                         );

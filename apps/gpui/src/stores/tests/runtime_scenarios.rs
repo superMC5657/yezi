@@ -118,7 +118,9 @@ fn main_window(
                 );
                 for i in 0..4 {
                     s.library
-                        .upsert_update_item(make_update(&format!("acme/app{i}")));
+                        .upsert_update_item(std::sync::Arc::new(make_update(&format!(
+                            "acme/app{i}"
+                        ))));
                 }
                 s.library.update_rules = [0, 1]
                     .map(|i| UpdateRule {
@@ -1785,7 +1787,10 @@ fn view_shell_manage_rows(cx: &mut TestAppContext) {
                     let id = "acme/app500";
                     let mut update = make_update(id);
                     store.update(&mut window, |s, cx| {
-                        s.handle_core_event(&CoreEvent::UpdateItemFound(update.clone()), cx)
+                        s.handle_core_event(
+                            &CoreEvent::UpdateItemFound(std::sync::Arc::new(update.clone())),
+                            cx,
+                        )
                     });
                     draw(&mut window);
                     let before = window.debug_bounds("installed-acme/app500").unwrap();
@@ -1794,7 +1799,10 @@ fn view_shell_manage_rows(cx: &mut TestAppContext) {
                     assert!(log.top() > before.bottom());
                     update.changelog = "line\n\n".repeat(40);
                     store.update(&mut window, |s, cx| {
-                        s.handle_core_event(&CoreEvent::UpdateItemFound(update), cx)
+                        s.handle_core_event(
+                            &CoreEvent::UpdateItemFound(std::sync::Arc::new(update)),
+                            cx,
+                        )
                     });
                     draw(&mut window);
                     assert_eq!(

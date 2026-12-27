@@ -8,8 +8,8 @@ use yezi_core::db::CustomAppEntry;
 use yezi_core::events::UpdateCheckProgress;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::{
-    AppSummary, HostQuotaEvent, InstalledApp, UpdateItem, UpdateRule, WatchDismissedEntry,
-    WatchUpdatedPayload, WatchedApp,
+    AppSummary, HostQuotaEvent, InstalledApp, SharedUpdateItem, UpdateItem, UpdateRule,
+    WatchDismissedEntry, WatchUpdatedPayload, WatchedApp,
 };
 use yezi_core::oauth::OAuthUser;
 
@@ -310,7 +310,7 @@ pub struct LibraryStore {
     /// 不在全量目录内的已装应用水合缓存（含被隐藏目录项回退），key 为 `canonical_lookup_id`。
     pub installed_hydrated_by_id: HashMap<String, AppSummary>,
 
-    pub updates: Vec<UpdateItem>,
+    pub updates: Vec<SharedUpdateItem>,
     pub update_rules: Vec<UpdateRule>,
     pub is_checking_updates: bool,
     pub is_updating_all: bool,
@@ -370,7 +370,7 @@ impl LibraryStore {
     }
 
     /// 事件泵、规则对话框及旧请求均可能晚于本地列表。
-    pub(crate) fn replace_updates(&mut self, mut updates: Vec<UpdateItem>) {
+    pub(crate) fn replace_updates(&mut self, mut updates: Vec<SharedUpdateItem>) {
         updates.retain(|item| self.matches_installed(item));
         self.updates = updates;
     }
@@ -505,7 +505,7 @@ impl LibraryStore {
     }
 
     /// 流式更新检查发现单项可更新应用：原地更新或追加，不破坏现有列表。
-    pub fn upsert_update_item(&mut self, item: UpdateItem) {
+    pub fn upsert_update_item(&mut self, item: SharedUpdateItem) {
         if !self.matches_installed(&item) {
             return;
         }

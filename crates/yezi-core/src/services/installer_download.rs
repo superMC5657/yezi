@@ -26,7 +26,7 @@ pub(super) async fn download_bound(
     app_id: String,
     asset_name: Option<String>,
     attempt_id: Option<u64>,
-    target: Option<crate::models::ReleaseTarget>,
+    target: Option<crate::models::SharedReleaseTarget>,
 ) -> AppResult<DownloadAssetResult> {
     let id = super::require_app_id(&app_id)?;
     state
@@ -37,7 +37,7 @@ pub(super) async fn download_bound(
                 state,
                 &id,
                 asset_name.as_deref(),
-                target.as_ref(),
+                target.as_deref(),
             )),
         ))
         .await

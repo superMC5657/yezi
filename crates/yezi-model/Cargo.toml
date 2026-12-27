@@ -7,7 +7,7 @@ description = "Pure domain models, coordinates, deeplinks and utilities for YeZi
 authors = ["superMC"]
 
 [dependencies]
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 semver.workspace = true
 sha2.workspace = true

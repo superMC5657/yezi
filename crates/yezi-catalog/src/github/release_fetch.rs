@@ -195,11 +195,11 @@ pub(crate) fn decide_shallow_release(
     }
 }
 
-/// deep adapter 输入（均为借用；`cached_detail` 仅 ReuseStale 时 clone）。
+/// 仅在离线回退时取走旧详情，成功路径保留它用于校验资产与 README。
 pub(crate) struct DetailReleaseInput<'a> {
     pub outcome: &'a EtagGetOutcome,
     pub cached_payload: Option<&'a str>,
-    pub cached_detail: Option<&'a AppDetail>,
+    pub cached_detail: &'a mut Option<AppDetail>,
     pub catalog_default_version: Option<&'a str>,
     /// 收录库人工精校简介（无收录项或无字段时为 None；`is_some` 门控）。
     pub catalog_description_en: Option<&'a str>,
@@ -211,18 +211,16 @@ pub(crate) struct DetailReleaseInput<'a> {
 /// deep adapter 决议。
 #[derive(Debug)]
 pub(crate) enum DetailReleaseDecision {
-    /// 继续详情组装：release + 待落库 ETag 元组 + 是否合成空失败（stale 标记用）。
+    /// 继续详情组装。原始 HTTP 响应由调用方直接移入 ETag 写入队列。
     Proceed {
         release: GitHubReleaseResponse,
-        cache_to_save: Option<(String, String)>,
         synthesized_empty_failure: bool,
     },
     /// 瞬时失败且有旧详情行：调用方直接返回该行（stale 穿透，不 touch 不落库）。
-    /// Box 装箱：AppDetail 远大于 Proceed 臂，避免枚举整体膨胀（clippy::large_enum_variant）。
     ReuseStale(Box<AppDetail>),
 }
 
-/// deep adapter 入口（纯函数，供 `fetch_app_detail` 的 release 段）。
+/// 为 `fetch_app_detail` 解析发布信息或移交可复用的旧详情。
 /// repo/README/Checksum Manifest（校验清单）/平台推导仍由调用方继续。
 pub(crate) fn decide_detail_release(
     input: DetailReleaseInput<'_>,
@@ -234,26 +232,23 @@ pub(crate) fn decide_detail_release(
                     .map_err(|e| format!("解析本地 ETag 缓存失败: {e}"))?;
                 Ok(DetailReleaseDecision::Proceed {
                     release: parsed,
-                    cache_to_save: None,
                     synthesized_empty_failure: false,
                 })
             } else {
                 Err("304 响应但本地未找到缓存数据".to_string())
             }
         }
-        EtagGetOutcome::Fresh { text, etag } => {
+        EtagGetOutcome::Fresh { text, .. } => {
             let parsed = parse_release_payload(text)
                 .map_err(|e| format!("解析 GitHub Release 失败: {e}"))?;
             Ok(DetailReleaseDecision::Proceed {
                 release: parsed,
-                cache_to_save: etag.clone().map(|et| (et, text.clone())),
                 synthesized_empty_failure: false,
             })
         }
         EtagGetOutcome::Unauthorized | EtagGetOutcome::Failed => {
             // 离线或网络异常回退：若有 cached_detail 直接使用（stale 穿透）。
-            if let Some(existing) = input.cached_detail {
-                let mut reused = existing.clone();
+            if let Some(mut reused) = input.cached_detail.take() {
                 if let Some(desc_en) = input.catalog_description_en {
                     reused.core.description_en = Some(desc_en.to_string());
                 }
@@ -265,7 +260,6 @@ pub(crate) fn decide_detail_release(
                     parse_release_payload(payload).map_err(|e| format!("解析离线缓存失败: {e}"))?;
                 return Ok(DetailReleaseDecision::Proceed {
                     release: parsed,
-                    cache_to_save: None,
                     synthesized_empty_failure: false,
                 });
             }
@@ -283,7 +277,6 @@ pub(crate) fn decide_detail_release(
                         assets: Vec::new(),
                         ..Default::default()
                     },
-                    cache_to_save: None,
                     synthesized_empty_failure: false,
                 });
             }
@@ -301,7 +294,6 @@ pub(crate) fn decide_detail_release(
                     assets: Vec::new(),
                     ..Default::default()
                 },
-                cache_to_save: None,
                 synthesized_empty_failure: true,
             })
         }
@@ -631,7 +623,7 @@ mod tests {
         let input = DetailReleaseInput {
             outcome: &EtagGetOutcome::NotModified,
             cached_payload: Some(&payload),
-            cached_detail: None,
+            cached_detail: &mut None,
             catalog_default_version: None,
             catalog_description_en: None,
             repo_ok: false,
@@ -640,11 +632,9 @@ mod tests {
         match decide_detail_release(input).unwrap() {
             DetailReleaseDecision::Proceed {
                 release,
-                cache_to_save,
                 synthesized_empty_failure,
             } => {
                 assert_eq!(release.tag_name, "v1.5.0");
-                assert!(cache_to_save.is_none());
                 assert!(!synthesized_empty_failure);
             }
             other => panic!("unexpected {other:?}"),
@@ -652,7 +642,7 @@ mod tests {
         let input = DetailReleaseInput {
             outcome: &EtagGetOutcome::NotModified,
             cached_payload: None,
-            cached_detail: None,
+            cached_detail: &mut None,
             catalog_default_version: None,
             catalog_description_en: None,
             repo_ok: false,
@@ -665,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    fn deep_fresh_parses_and_returns_save_tuple() {
+    fn deep_fresh_parses_release_assets() {
         let outcome = EtagGetOutcome::Fresh {
             text: release_json("v3.0.0", "big notes"),
             etag: Some("W/\"z\"".to_string()),
@@ -673,7 +663,7 @@ mod tests {
         let input = DetailReleaseInput {
             outcome: &outcome,
             cached_payload: None,
-            cached_detail: None,
+            cached_detail: &mut None,
             catalog_default_version: None,
             catalog_description_en: None,
             repo_ok: false,
@@ -682,12 +672,10 @@ mod tests {
         match decide_detail_release(input).unwrap() {
             DetailReleaseDecision::Proceed {
                 release,
-                cache_to_save,
                 synthesized_empty_failure,
             } => {
                 assert_eq!(release.tag_name, "v3.0.0");
                 assert_eq!(release.assets.len(), 1);
-                assert!(cache_to_save.is_some());
                 assert!(!synthesized_empty_failure);
             }
             other => panic!("unexpected {other:?}"),
@@ -698,10 +686,12 @@ mod tests {
     fn deep_failed_reuses_stale_row_with_desc_patch() {
         let mut row = sample_row();
         row.is_stale = None;
+        let mut cached = Some(row.clone());
+        let readme = cached.as_ref().unwrap().readme_markdown.as_ptr();
         let input = DetailReleaseInput {
             outcome: &EtagGetOutcome::Failed,
             cached_payload: None,
-            cached_detail: Some(&row),
+            cached_detail: &mut cached,
             catalog_default_version: None,
             catalog_description_en: Some("Curated EN"),
             repo_ok: false,
@@ -711,6 +701,8 @@ mod tests {
             DetailReleaseDecision::ReuseStale(reused) => {
                 assert_eq!(reused.core.latest_version, "v1.0.0");
                 assert_eq!(reused.core.description_en.as_deref(), Some("Curated EN"));
+                assert!(cached.is_none());
+                assert_eq!(readme, reused.readme_markdown.as_ptr());
                 assert_eq!(reused.is_stale, Some(true));
             }
             other => panic!("unexpected {other:?}"),
@@ -719,7 +711,7 @@ mod tests {
         let input = DetailReleaseInput {
             outcome: &EtagGetOutcome::Unauthorized,
             cached_payload: None,
-            cached_detail: Some(&row),
+            cached_detail: &mut Some(row),
             catalog_default_version: None,
             catalog_description_en: None,
             repo_ok: false,
@@ -741,7 +733,7 @@ mod tests {
         let input = DetailReleaseInput {
             outcome: &EtagGetOutcome::Failed,
             cached_payload: Some(&payload),
-            cached_detail: None,
+            cached_detail: &mut None,
             catalog_default_version: None,
             catalog_description_en: None,
             repo_ok: false,
@@ -756,7 +748,7 @@ mod tests {
         let bad = DetailReleaseInput {
             outcome: &EtagGetOutcome::Failed,
             cached_payload: Some("corrupt"),
-            cached_detail: None,
+            cached_detail: &mut None,
             catalog_default_version: None,
             catalog_description_en: None,
             repo_ok: false,
@@ -769,7 +761,7 @@ mod tests {
         let empty = DetailReleaseInput {
             outcome: &EtagGetOutcome::Failed,
             cached_payload: None,
-            cached_detail: None,
+            cached_detail: &mut None,
             catalog_default_version: Some("v2.2.2"),
             catalog_description_en: None,
             repo_ok: true,
@@ -793,7 +785,7 @@ mod tests {
             let synth = DetailReleaseInput {
                 outcome: &EtagGetOutcome::Failed,
                 cached_payload: None,
-                cached_detail: None,
+                cached_detail: &mut None,
                 catalog_default_version: None,
                 catalog_description_en: None,
                 repo_ok: false,

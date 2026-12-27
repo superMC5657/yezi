@@ -73,7 +73,7 @@ pub struct InstallLocationDialog {
     asset: InstallLocationAsset,
     /// 用户手动点选的安装包；默认的便携版位置只在有它时指定安装包，否则由安装时的最新推荐决定。
     selected_asset: Option<String>,
-    release_target: Option<yezi_core::models::ReleaseTarget>,
+    release_target: Option<yezi_core::models::SharedReleaseTarget>,
     focus: FocusHandle,
     /// 两个单选项各自的焦点，整行的键盘焦点描边要用
     radios: [FocusHandle; 2],
@@ -96,7 +96,7 @@ impl InstallLocationDialog {
         app_id: String,
         asset: InstallLocationAsset,
         selected_asset: Option<String>,
-        release_target: Option<yezi_core::models::ReleaseTarget>,
+        release_target: Option<yezi_core::models::SharedReleaseTarget>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut dialog = Self {

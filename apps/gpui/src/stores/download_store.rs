@@ -74,7 +74,7 @@ pub struct DownloadTaskItem {
     pub requested_asset: Option<String>,
     pub(crate) expected_version: Option<String>,
     pub(crate) quick_install: bool,
-    pub(crate) release_target: Option<yezi_core::models::ReleaseTarget>,
+    pub(crate) release_target: Option<yezi_core::models::SharedReleaseTarget>,
     pub(crate) expected_install_dir: Option<String>,
     /// Stored only on a local command, never inferred from progress or a snapshot.
     pub(crate) observed_package_choice: Option<String>,
@@ -320,7 +320,7 @@ impl DownloadStore {
         id: &str,
         attempt: u64,
         request: Option<&yezi_core::installer::InstallRequest>,
-        release_target: Option<yezi_core::models::ReleaseTarget>,
+        release_target: Option<yezi_core::models::SharedReleaseTarget>,
     ) {
         if let Some(index) = self.index_by_id.get(&canonical_lookup_id(id)).copied() {
             let task = &mut self.tasks[index];

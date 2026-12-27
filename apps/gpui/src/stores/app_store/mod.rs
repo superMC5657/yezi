@@ -58,7 +58,9 @@ use yezi_core::db::{CustomAppEntry, UI_PREF_RECENT_VIEWS_MASK};
 use yezi_core::events::CoreEvent;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::github::models::CatalogItem;
-use yezi_core::models::{AppSummary, InstalledApp, UpdateItem, WatchUpdatedPayload};
+use yezi_core::models::{
+    AppSummary, InstalledApp, SharedUpdateItem, UpdateItem, WatchUpdatedPayload,
+};
 use yezi_core::oauth::OAuthUser;
 use yezi_core::runtime::{CoreRuntime, RuntimeSnapshot};
 

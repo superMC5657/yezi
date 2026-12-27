@@ -3,7 +3,7 @@ use crate::installer::managed::{
     has_available_update, is_version_newer, should_include_update, update_allowed as allowed,
 };
 use crate::installer::{engine::ExternalEvidenceReader, rpm_deployment::RpmReleaseProof};
-use crate::models::{UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp};
+use crate::models::{SharedUpdateItem, UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp};
 use crate::repositories::detail_service::{
     self, LightweightRelease, UpdateBatch, UpdateKind, UpdateTarget, BATCH_SIZE,
 };
@@ -29,7 +29,7 @@ pub struct CheckReport<T> {
 }
 
 struct VersionCheck {
-    release_target: Option<crate::models::ReleaseTarget>,
+    release_target: Option<crate::models::SharedReleaseTarget>,
     latest_version: String,
     changelog: String,
     build_changed: Option<bool>,
@@ -202,7 +202,7 @@ fn load_rules_map(state: &AppState) -> crate::AppResult<HashMap<String, UpdateRu
 pub async fn check_for_updates(
     state: &std::sync::Arc<AppState>,
     force_refresh: bool,
-) -> crate::AppResult<CheckReport<UpdateItem>> {
+) -> crate::AppResult<CheckReport<SharedUpdateItem>> {
     super::installer_query::get_installed_apps(state).await?;
     check_inventory_updates(state, force_refresh).await
 }
@@ -211,7 +211,7 @@ pub async fn check_for_updates(
 pub async fn check_inventory_updates(
     state: &AppState,
     force_refresh: bool,
-) -> crate::AppResult<CheckReport<UpdateItem>> {
+) -> crate::AppResult<CheckReport<SharedUpdateItem>> {
     state
         .scope(check_for_updates_inner(
             state,
@@ -225,7 +225,7 @@ pub(crate) async fn check_for_updates_inner(
     state: &AppState,
     force_refresh: bool,
     sources: DetailSources<'_>,
-) -> crate::AppResult<CheckReport<UpdateItem>> {
+) -> crate::AppResult<CheckReport<SharedUpdateItem>> {
     check_inventory_with_evidence(
         state,
         force_refresh,
@@ -240,7 +240,7 @@ pub(crate) async fn check_inventory_with_evidence(
     force_refresh: bool,
     sources: DetailSources<'_>,
     reader: ExternalEvidenceReader,
-) -> crate::AppResult<CheckReport<UpdateItem>> {
+) -> crate::AppResult<CheckReport<SharedUpdateItem>> {
     let hub = state.events.as_ref();
     // 仅显式手动刷新（force_refresh == true）回写 update_results，默认只读。
     let is_force = force_refresh;
@@ -272,7 +272,7 @@ pub(crate) async fn check_inventory_with_evidence(
 
     let mut batch = UpdateBatch::new(state, is_force, UpdateKind::Installed)?;
     let total = eligible_apps.len();
-    let checked_count = Arc::new(AtomicUsize::new(0));
+    let checked_count = AtomicUsize::new(0);
     if is_force {
         hub.emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
             checked: 0,
@@ -283,7 +283,8 @@ pub(crate) async fn check_inventory_with_evidence(
     }
 
     // 并发检查并逐项流式推送新版本事件（无序发射），全部完成后发射结束事件。
-    let mut results = Vec::with_capacity(total);
+    let mut write_rows = Vec::with_capacity(total);
+    let mut failed = std::collections::HashSet::new();
     let mut fetch_error = None;
     let rules = &rules_map;
     let mut chunks = stream::iter(eligible_apps)
@@ -316,9 +317,8 @@ pub(crate) async fn check_inventory_with_evidence(
             };
         let check_stream = checks
             .map(|((app, npm, _), reply)| {
-                let hub = hub.clone();
                 let state_ref = state;
-                let checked_count = Arc::clone(&checked_count);
+                let checked_count = &checked_count;
                 let revision = observed[&app.app_id].1;
                 async move {
                     let mut result = Ok(None);
@@ -341,17 +341,20 @@ pub(crate) async fn check_inventory_with_evidence(
                                 (app.icon.clone(), app.icon_bg.clone())
                             };
                             let row = crate::db::UpdateCheckRow {
-                                release_target,
+                                item: UpdateItem {
+                                    release_target,
+                                    app_id: app.app_id.clone(),
+                                    app_name: app.app_name.clone(),
+                                    current_version: app.version.clone(),
+                                    latest_version,
+                                    changelog,
+                                    icon,
+                                    icon_bg,
+                                }
+                                .into(),
                                 build_changed,
                                 published_at,
-                                app_id: app.app_id.clone(),
-                                app_name: app.app_name.clone(),
-                                installed_version: app.version.clone(),
-                                latest_version,
                                 has_update: false,
-                                changelog,
-                                icon,
-                                icon_bg,
                                 checked_at: crate::now_secs(),
                             };
                             // 推送前和最终提交时分别核对当前规则，离线重算只返回快照。
@@ -362,7 +365,7 @@ pub(crate) async fn check_inventory_with_evidence(
                                     };
                                     has_available_update(
                                         &app.version,
-                                        &row.latest_version,
+                                        &row.item.latest_version,
                                         rule.as_ref(),
                                         build_changed,
                                     ) && batch.check(state_ref, &db).is_ok()
@@ -373,7 +376,7 @@ pub(crate) async fn check_inventory_with_evidence(
                                             == Some(&app)
                                 });
                                 if publish {
-                                    hub.emit(CoreEvent::UpdateItemFound(row.item()));
+                                    hub.emit(CoreEvent::UpdateItemFound(row.item.clone()));
                                 }
                             }
                             result = Ok(Some(row));
@@ -404,17 +407,14 @@ pub(crate) async fn check_inventory_with_evidence(
             })
             .buffer_unordered(6);
 
-        results.extend(check_stream.collect::<Vec<_>>().await);
-    }
-    let mut updates: Vec<UpdateItem> = Vec::new();
-    let mut write_rows = Vec::new();
-    let mut failed = std::collections::HashSet::new();
-    for result in results {
-        match result {
-            Ok(Some(row)) => write_rows.push(row),
-            Ok(None) => {}
-            Err(id) => {
-                failed.insert(id);
+        tokio::pin!(check_stream);
+        while let Some(result) = check_stream.next().await {
+            match result {
+                Ok(Some(row)) => write_rows.push(row),
+                Ok(None) => {}
+                Err(id) => {
+                    failed.insert(id);
+                }
             }
         }
     }
@@ -425,22 +425,15 @@ pub(crate) async fn check_inventory_with_evidence(
             return Err(error);
         }
         batch.check(state, &db)?;
-        let mut commit = || {
+        let commit = || {
             batch.check(state, &db)?;
             for row in &write_rows {
-                if !batch.still_current(&db, &row.app_id)? {
-                    failed.insert(row.app_id.clone());
+                if !batch.still_current(&db, &row.item.app_id)? {
+                    failed.insert(row.item.app_id.clone());
                 }
             }
-            write_rows.retain(|row| !failed.contains(&row.app_id));
-            reconcile_update_results(
-                &db,
-                &observed,
-                &mut updates,
-                &mut write_rows,
-                is_force,
-                &mut failed,
-            )
+            write_rows.retain(|row| !failed.contains(&row.item.app_id));
+            reconcile_update_results(&db, &observed, write_rows, is_force, &mut failed)
         };
         if is_force {
             db.with_immediate_app_transaction(commit)
@@ -452,16 +445,16 @@ pub(crate) async fn check_inventory_with_evidence(
     if is_force {
         hub.emit(CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
             total_checked: total,
-            total_found: if committed.is_ok() { updates.len() } else { 0 },
+            total_found: committed.as_ref().map_or(0, |(items, _)| items.len()),
         }));
     }
-    committed?;
+    let (updates, persisted) = committed?;
 
     let mut ev = crate::z_log::WideEvent::new("updater", "check done").with_started(check_start);
     ev.field("total", total)
         .field("updates", updates.len())
         .field("failures", failed.len())
-        .dev("persisted", if is_force { write_rows.len() } else { 0 });
+        .dev("persisted", persisted);
     ev.info();
 
     if is_force && total > 0 && failed.len() == total {
@@ -477,11 +470,10 @@ pub(crate) async fn check_inventory_with_evidence(
 fn reconcile_update_results(
     db: &crate::db::Database,
     observed: &HashMap<String, (crate::models::InstalledApp, i64)>,
-    updates: &mut Vec<UpdateItem>,
-    rows: &mut Vec<crate::db::UpdateCheckRow>,
+    mut rows: Vec<crate::db::UpdateCheckRow>,
     persist: bool,
     failed: &mut std::collections::HashSet<String>,
-) -> crate::AppResult<()> {
+) -> crate::AppResult<(Vec<SharedUpdateItem>, usize)> {
     let current = db.get_installed_apps()?;
     let unchanged: std::collections::HashSet<_> = current
         .iter()
@@ -496,21 +488,18 @@ fn reconcile_update_results(
     let by_id: HashMap<_, _> = rules.iter().map(|r| (r.app_id.as_str(), r)).collect();
     // 已卸载或替换的安装记录不再参与本次检查，旧请求的失败也不计入未确认数。
     failed.retain(|id| unchanged.contains(id));
-    rows.retain(|row| unchanged.contains(&row.app_id));
-    updates.clear();
-    for row in rows.iter_mut() {
+    rows.retain(|row| unchanged.contains(&row.item.app_id));
+    for row in &mut rows {
         row.has_update = has_available_update(
-            &row.installed_version,
-            &row.latest_version,
-            by_id.get(row.app_id.as_str()).copied(),
+            &row.item.current_version,
+            &row.item.latest_version,
+            by_id.get(row.item.app_id.as_str()).copied(),
             row.build_changed,
         );
-        if row.has_update {
-            updates.push(row.item());
-        }
     }
+    let persisted = if persist { rows.len() } else { 0 };
     if persist {
-        db.save_update_checks_batch(rows)?;
+        db.save_update_checks_batch(&rows)?;
         // 外部卸载仅从本地视图隐藏；恢复后仍应能离线使用原快照。
         let managed: Vec<_> = db
             .get_managed_records()?
@@ -519,15 +508,22 @@ fn reconcile_update_results(
             .collect();
         db.prune_update_results_not_in(&managed)?;
         if !failed.is_empty() {
-            *updates = filter_cached_updates(current, &rules, db.get_cached_updates()?);
+            return Ok((
+                filter_cached_updates(current, &rules, db.get_cached_updates()?),
+                persisted,
+            ));
         }
     }
-    for item in updates {
+    let mut updates = Vec::new();
+    for row in rows.into_iter().filter(|row| row.has_update) {
+        let mut item = row.item;
         if !persist {
-            item.release_target = db.checked_target(&item.app_id, &item.latest_version)?;
+            let target = db.checked_target(&item.app_id, &item.latest_version)?;
+            Arc::make_mut(&mut item).release_target = target;
         }
+        updates.push(item);
     }
-    Ok(())
+    Ok((updates, persisted))
 }
 
 /// 检查关注应用的新版本并推送更新提醒（独立于已安装列表，返回待处理提醒）。
@@ -578,7 +574,7 @@ async fn check_watched_updates_inner(
 }
 
 /// 读取本地缓存的待更新列表（纯 DB 只读，校验当前已安装版本与冻结/跳过规则）。
-pub fn get_cached_updates(state: &AppState) -> crate::AppResult<Vec<UpdateItem>> {
+pub fn get_cached_updates(state: &AppState) -> crate::AppResult<Vec<SharedUpdateItem>> {
     let (installed, rules, rows) = {
         let db = state.db()?;
         let installed = db.get_installed_apps()?;
@@ -593,8 +589,8 @@ pub fn get_cached_updates(state: &AppState) -> crate::AppResult<Vec<UpdateItem>>
 pub(super) fn filter_cached_updates(
     installed: Vec<crate::models::InstalledApp>,
     rules: &[UpdateRule],
-    rows: Vec<UpdateItem>,
-) -> Vec<UpdateItem> {
+    mut rows: Vec<UpdateItem>,
+) -> Vec<SharedUpdateItem> {
     let installed_map: HashMap<_, _> = installed
         .into_iter()
         .filter(|a| !a.is_self_managed())
@@ -602,32 +598,31 @@ pub(super) fn filter_cached_updates(
         .collect();
     let rules_map: HashMap<&str, &UpdateRule> =
         rules.iter().map(|r| (r.app_id.as_str(), r)).collect();
-    let mut out: Vec<UpdateItem> = Vec::with_capacity(rows.len());
-    for mut item in rows {
+    rows.retain_mut(|item| {
         // 已卸载/幽灵不行。
         let Some((current, method)) = installed_map.get(&item.app_id) else {
-            continue;
+            return false;
         };
         // 安装版本变更即过期（安装/导入失效缺口的读侧兜底）。
         if current.trim() != item.current_version.trim() {
-            continue;
+            return false;
         }
         if crate::scanner::NodePm::from_method(method).is_some()
             && !crate::installer::node_pm::is_exact_npm_version(&item.latest_version)
         {
-            continue;
+            return false;
         }
         let rule_opt = rules_map.get(item.app_id.as_str()).copied();
         if !allowed(&item.latest_version, rule_opt)
             || (!checks_build(method) && !is_version_newer(current, &item.latest_version))
         {
-            continue;
+            return false;
         }
         // 当前版本以安装表为准（快照可能滞后一个版本写窗口）。
-        item.current_version = current.clone();
-        out.push(item);
-    }
-    out
+        item.current_version.clone_from(current);
+        true
+    });
+    rows.into_iter().map(Arc::new).collect()
 }
 
 #[derive(Default)]
@@ -870,22 +865,52 @@ mod inventory_tests {
             icon_bg: None,
         };
         let row = crate::db::UpdateCheckRow {
-            release_target: None,
+            item: UpdateItem {
+                release_target: None,
+                app_id: app.app_id.clone(),
+                app_name: app.app_name.clone(),
+                current_version: app.version.clone(),
+                latest_version: "2.0.0".into(),
+                changelog: "known".into(),
+                icon: None,
+                icon_bg: None,
+            }
+            .into(),
             build_changed: None,
             published_at: None,
-            app_id: app.app_id.clone(),
-            app_name: app.app_name.clone(),
-            installed_version: app.version.clone(),
-            latest_version: "2.0.0".into(),
             has_update: true,
-            changelog: "known".into(),
-            icon: None,
-            icon_bg: None,
             checked_at: 42,
         };
         rt.state.db().unwrap().save_installed_app(&app).unwrap();
         rt.state.db().unwrap().save_update_check(&row).unwrap();
         (rt, app, row)
+    }
+
+    #[tokio::test]
+    async fn committed_report_takes_ownership_of_the_checked_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, app, mut row) = inventory_fixture(dir.path(), dir.path(), "portable_zip");
+        let item = Arc::make_mut(&mut row.item);
+        item.changelog = "notes".repeat(4096);
+        item.release_target = Some(
+            serde_json::from_value(serde_json::json!({
+                "app_id": app.app_id, "repo": "org/releases", "id": "42", "tag": "2.0.0",
+                "candidates": {"widget.zip": "asset-id"}
+            }))
+            .unwrap(),
+        );
+        let original = row.item.clone();
+        let db = rt.state.db().unwrap();
+        let rev = db.installation_revision(&app.app_id).unwrap();
+        let observed = HashMap::from([(app.app_id.clone(), (app, rev))]);
+        let (updates, persisted) =
+            reconcile_update_results(&db, &observed, vec![row], true, &mut Default::default())
+                .unwrap();
+        assert_eq!(persisted, 1);
+        assert!(Arc::ptr_eq(&updates[0], &original));
+        let stored = db.get_cached_updates().unwrap();
+        assert!(updates[0].release_target.is_some());
+        assert_eq!(updates[0].release_target, stored[0].release_target);
     }
 
     #[tokio::test]
@@ -922,11 +947,31 @@ mod inventory_tests {
                 .unwrap();
             assert_eq!(display.tag, fallback);
             assert!(!display.remote_confirmed);
+            let mut events = state.events.subscribe();
             let err = check_for_updates_inner(state, true, sources)
                 .await
                 .unwrap_err();
+            let frames: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+                .filter(|ev| {
+                    matches!(
+                        ev,
+                        CoreEvent::UpdateCheckProgress(_)
+                            | CoreEvent::UpdateItemFound(_)
+                            | CoreEvent::UpdateCheckFinished(_)
+                    )
+                })
+                .collect();
             assert!(err.to_string().contains("未能取得任何远端版本"));
             let retained = rt.updates().get_cached_updates().unwrap();
+            // 检查失败没有新发现。完成汇总仍统计提交后可见的本地更新。
+            let [CoreEvent::UpdateCheckProgress(start), CoreEvent::UpdateCheckProgress(progress), CoreEvent::UpdateCheckFinished(done)] =
+                frames.as_slice()
+            else {
+                panic!("unexpected update frames: {frames:?}");
+            };
+            assert_eq!((start.checked, progress.checked), (0, 1));
+            assert_eq!(progress.app_id, app.app_id);
+            assert_eq!((done.total_checked, done.total_found), (1, retained.len()));
             assert_eq!(retained.len(), 1);
             assert_eq!(retained[0].latest_version, "2.0.0");
             assert_eq!(retained[0].changelog, "known");
@@ -980,7 +1025,7 @@ mod inventory_tests {
         )
         .unwrap();
         for tag in ["rust-v2.0.0", "v2.0.0", "2.0"] {
-            row.latest_version = tag.into();
+            Arc::make_mut(&mut row.item).latest_version = tag.into();
             rt.state.db().unwrap().save_update_check(&row).unwrap();
             assert!(rt.updates().get_cached_updates().unwrap().is_empty());
             assert!(rt
@@ -1005,7 +1050,7 @@ mod inventory_tests {
         // 有效 npm 包的非强制检查只读本地版本，不进入 registry 查询。
         let cached = rt.updates().check_for_updates(false).await.unwrap();
         assert_eq!(cached.items[0].latest_version, "2.0.0");
-        let mut late = rt.updates().get_cached_updates().unwrap();
+        let late = rt.updates().get_cached_updates().unwrap();
         assert_eq!(late.len(), 1);
         std::fs::remove_file(&path).unwrap();
         assert!(rt
@@ -1063,7 +1108,6 @@ mod inventory_tests {
             );
             db.remove_installed_app(&failed.app_id).unwrap();
         }
-        let mut rows = vec![row];
         let observed = HashMap::from([(
             app.app_id.clone(),
             (
@@ -1075,16 +1119,15 @@ mod inventory_tests {
                     .unwrap(),
             ),
         )]);
-        reconcile_update_results(
+        let (updates, persisted) = reconcile_update_results(
             &rt.state.db().unwrap(),
             &observed,
-            &mut late,
-            &mut rows,
+            vec![row],
             true,
             &mut Default::default(),
         )
         .unwrap();
-        assert!(late.is_empty() && rows.is_empty());
+        assert!(updates.is_empty() && persisted == 0);
         std::fs::write(&path, "{").unwrap();
         assert!(rt
             .installer()

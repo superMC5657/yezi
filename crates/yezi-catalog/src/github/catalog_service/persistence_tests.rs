@@ -1427,23 +1427,25 @@ fn split_graduation_keeps_installation_watch_and_rule_but_invalidates_old_target
     )
     .unwrap();
     db.save_update_check(&crate::db::UpdateCheckRow {
+item: yezi_model::models::UpdateItem {
         app_id: id.into(),
         app_name: "Tool".into(),
-        installed_version: "1.0".into(),
+        current_version: "1.0".into(),
         latest_version: "v2".into(),
-        has_update: true,
-        build_changed: None,
-        published_at: None,
         changelog: String::new(),
         icon: None,
         icon_bg: None,
-        checked_at: 1,
         release_target: Some(
             serde_json::from_value(serde_json::json!({
                 "app_id":id,"repo":"acme/old","id":"old","tag":"v2","candidates":{"tool.zip":"A1"}
             }))
             .unwrap(),
         ),
+}.into(),
+        has_update: true,
+        build_changed: None,
+        published_at: None,
+        checked_at: 1,
     })
     .unwrap();
     assert_eq!(db.get_cached_updates().unwrap().len(), 1);

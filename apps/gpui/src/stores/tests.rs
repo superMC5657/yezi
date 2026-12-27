@@ -323,7 +323,7 @@ fn sidebar_updates_count_excludes_frozen_hidden_and_respects_platform_fallback_c
         make_installed("acme/uncataloged-linux", "deb"),
     ];
 
-    let updates = vec![
+    let updates = [
         make_update("Acme/InCatalog"),
         make_update("acme/hidden-from-catalog"),
         make_update("ACME/FROZEN"),
@@ -331,7 +331,8 @@ fn sidebar_updates_count_excludes_frozen_hidden_and_respects_platform_fallback_c
         make_update("acme/uncataloged-linux"),
         // 无对应已装行的孤立更新项不计入
         make_update("acme/orphan"),
-    ];
+    ]
+    .map(Arc::new);
 
     let rules = vec![
         UpdateRule {
@@ -595,17 +596,20 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             db.save_installed_app(&app).unwrap();
         }
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
-            release_target: None,
+            item: yezi_core::models::UpdateItem {
+                release_target: None,
+                app_id: "acme/final-update".to_string(),
+                app_name: "Final Update".to_string(),
+                current_version: "v1.0.0".to_string(),
+                latest_version: "v3.0.0".to_string(),
+                changelog: "final".to_string(),
+                icon: None,
+                icon_bg: None,
+            }
+            .into(),
             build_changed: None,
             published_at: None,
-            app_id: "acme/final-update".to_string(),
-            app_name: "Final Update".to_string(),
-            installed_version: "v1.0.0".to_string(),
-            latest_version: "v3.0.0".to_string(),
             has_update: true,
-            changelog: "final".to_string(),
-            icon: None,
-            icon_bg: None,
             checked_at: 1_700_000_000,
         })
         .unwrap();
@@ -693,8 +697,8 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             app_id: "acme/checking".to_string(),
             app_name: "Checking".to_string(),
         }));
-    core.events
-        .emit(CoreEvent::UpdateItemFound(make_update("acme/found-live")));
+    let found = Arc::new(make_update("acme/found-live"));
+    core.events.emit(CoreEvent::UpdateItemFound(found.clone()));
 
     // 校验 UpdateCheckFinished 前中间态保留流式进度与增量项
     wait_until(cx, |cx| {
@@ -722,6 +726,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             Some(4200)
         );
         assert_eq!(s.library.watch_notifications.len(), 1);
+        assert!(s.library.updates.iter().any(|row| Arc::ptr_eq(row, &found)));
         assert!(s.library.is_checking_updates);
         assert_eq!(
             s.downloads.get("acme/dl-app").map(|t| (
@@ -838,7 +843,7 @@ async fn core_event_pump_mixed_batch_matches_individual_updates(cx: &mut TestApp
         }),
         progress("acme/a", Cancelled, 20),
         progress("acme/b", Verified, 100),
-        CoreEvent::UpdateItemFound(make_update("acme/b")),
+        CoreEvent::UpdateItemFound(Arc::new(make_update("acme/b"))),
         progress("acme/a", Downloading, 30),
         progress("acme/b", Installing, 100),
         CoreEvent::OAuthExpired,
@@ -1990,7 +1995,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
     cx.update(|cx| {
         store.update(cx, |s, cx| {
             s.downloads.dismiss_task("acme/jbgit");
-            s.batch_update_all(vec![make_update("acme/jbgit")], cx);
+            s.batch_update_all(&[make_update("acme/jbgit")], cx);
         });
     });
     cx.condition(&store, |s, _| !s.library.is_updating_all)
@@ -2145,7 +2150,10 @@ fn installed_queries_reuse_catalog_and_platforms_during_progress(cx: &mut TestAp
                 make_installed("ACME/a", "deb"),
                 make_installed("gitlab:acme/a", "msi"),
             ]);
-            s.library.updates = vec![make_update("acme/a"), make_update("gitlab:acme/a")];
+            s.library.updates = vec![
+                Arc::new(make_update("acme/a")),
+                Arc::new(make_update("gitlab:acme/a")),
+            ];
             s.platform_filter
                 .set_selected(BTreeSet::from([PlatformId::Windows]));
             assert_eq!(s.sidebar_updates_count(), 1);
@@ -2225,6 +2233,7 @@ fn installed_projection_tracks_details_and_matches_reference_selectors(cx: &mut 
                 "acme/orphan",
             ]
             .map(make_update)
+            .map(Arc::new)
             .into();
             s.library.update_rules = ["gitlab:acme/a", "acme/unknown"]
                 .map(|key| UpdateRule {
@@ -2314,13 +2323,12 @@ fn installed_projection_tracks_details_and_matches_reference_selectors(cx: &mut 
                 );
                 let updates =
                     select_platform_filtered_updates(&s.library.updates, &rows, &selected, other);
-                assert_eq!(
-                    s.filtered_updates()
-                        .into_iter()
-                        .map(|a| a.app_id)
-                        .collect::<Vec<_>>(),
-                    updates.into_iter().map(|a| a.app_id).collect::<Vec<_>>()
-                );
+                let filtered = s.filtered_updates();
+                assert_eq!(filtered.len(), updates.len());
+                assert!(filtered
+                    .iter()
+                    .zip(&updates)
+                    .all(|(a, b)| Arc::ptr_eq(a, b)));
                 assert_eq!(
                     s.sidebar_updates_count(),
                     sidebar_updates_count(&SidebarUpdatesInput {
@@ -2346,18 +2354,18 @@ mod runtime_scenarios;
 fn inventory_rejects_stale_lists_and_update_events_after_removal() {
     let mut lib = LibraryStore::new();
     lib.set_installed_apps(vec![make_installed("acme/app", "zip")]);
-    lib.upsert_update_item(make_update("acme/app"));
+    lib.upsert_update_item(Arc::new(make_update("acme/app")));
     assert_eq!(lib.updates.len(), 1);
     let stale = lib.begin_inventory();
     lib.remove_installed_key("acme/app");
     assert!(!lib.inventory_current(stale));
-    lib.upsert_update_item(make_update("acme/app"));
-    lib.replace_updates(vec![make_update("acme/app")]);
+    lib.upsert_update_item(Arc::new(make_update("acme/app")));
+    lib.replace_updates(vec![make_update("acme/app").into()]);
     assert!(lib.updates.is_empty());
     let mut new = make_installed("acme/app", "zip");
     new.version = "v2.0.0".into();
     lib.upsert_installed(new);
-    lib.upsert_update_item(make_update("acme/app"));
+    lib.upsert_update_item(Arc::new(make_update("acme/app")));
     assert!(lib.updates.is_empty());
 }
 
@@ -2384,7 +2392,8 @@ async fn inventory_entry_rechecks_local_files_without_network(cx: &mut TestAppCo
     cx.update(|cx| {
         store.update(cx, |s, cx| {
             assert!(s.install_status("acme/widget").is_installed);
-            s.library.upsert_update_item(make_update("acme/widget"));
+            s.library
+                .upsert_update_item(Arc::new(make_update("acme/widget")));
             assert!(s.navigate(ViewType::Installed, cx));
         })
     });
@@ -2429,7 +2438,8 @@ async fn inventory_manual_scan_survives_concurrent_single_receipt(cx: &mut TestA
     cx.update(|cx| {
         store.update(cx, |s, cx| {
             assert_eq!(s.library.installed_apps.len(), 2);
-            s.library.upsert_update_item(make_update("acme/beta"));
+            s.library
+                .upsert_update_item(Arc::new(make_update("acme/beta")));
             s.check_for_updates_and_refresh(cx);
             // Hold the foreground callback while the real Core scan reads
             // the old alpha row and publishes beta's absence. Wait until the
@@ -2469,6 +2479,82 @@ async fn inventory_manual_scan_survives_concurrent_single_receipt(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn recovery_catalog_and_finish_keep_the_committed_list_and_reject_old_frames(
+    cx: &mut TestAppContext,
+) {
+    use yezi_core::event_stream::CoreEventStream;
+
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (tokio, core) = make_test_core(dir.path());
+    let mut app = make_installed("acme/tool", "portable_zip");
+    let file = dir.path().join("tool");
+    std::fs::write(&file, b"fixture").unwrap();
+    app.install_path = file.to_string_lossy().into_owned();
+    core.state.db().unwrap().save_installed_app(&app).unwrap();
+    let store = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, core.clone(), tokio);
+        theme::init(cx);
+        AppStore::init(cx)
+    });
+    cx.condition(&store, |s, _| s.is_startup_loaded()).await;
+    store.update(cx, |s, _| {
+        s.library.set_installed_apps(vec![app]);
+        s.library.is_checking_updates = true;
+    });
+    let item = make_update("acme/tool");
+    core.state
+        .db()
+        .unwrap()
+        .save_update_check(&yezi_core::db::UpdateCheckRow {
+            item: item.clone().into(),
+            build_changed: None,
+            published_at: None,
+            has_update: true,
+            checked_at: 1,
+        })
+        .unwrap();
+    let hub = EventHub::new(4);
+    let stream = CoreEventStream::from_hub(core, &hub);
+    let start = CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
+        checked: 0,
+        total: 1,
+        app_id: String::new(),
+        app_name: String::new(),
+    });
+    let mut stale = item.clone();
+    stale.latest_version = "stale".into();
+    hub.emit(CoreEvent::AffinityUpdated);
+    hub.emit(CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
+        total_checked: 1,
+        total_found: 1,
+    }));
+    hub.emit(start.clone());
+    hub.emit(CoreEvent::CatalogSynced);
+    hub.emit(CoreEvent::UpdateItemFound(stale.into()));
+    let pump = cx.update(|cx| spawn_core_event_pump_with_stream(stream, cx));
+    wait_until(cx, |cx| !store.read(cx).library.is_checking_updates);
+    cx.read(|cx| {
+        let library = &store.read(cx).library;
+        assert_eq!(library.updates.len(), 1, "replay erased committed updates");
+        assert_eq!(library.updates[0].as_ref(), &item);
+    });
+    let mut fresh = item;
+    fresh.latest_version = "v3.0.0".into();
+    hub.emit(start);
+    hub.emit(CoreEvent::UpdateItemFound(fresh.clone().into()));
+    drop(hub);
+    pump.await;
+    cx.read(|cx| {
+        let library = &store.read(cx).library;
+        assert!(library.is_checking_updates);
+        assert_eq!(library.updates[0].as_ref(), &fresh);
+    });
+}
+
+#[gpui::test]
 fn recovery_preserves_unknown_values_clears_confirmed_empty_and_rejects_late_snapshot(
     cx: &mut TestAppContext,
 ) {
@@ -2478,7 +2564,7 @@ fn recovery_preserves_unknown_values_clears_confirmed_empty_and_rejects_late_sna
         let mut snap = RuntimeSnapshot {
             generation: 1,
             downloads: vec![],
-            cached_updates: Some(vec![make_update("acme/new")]),
+            cached_updates: Some(vec![Arc::new(make_update("acme/new"))]),
             oauth_user: Some(Some(OAuthUser {
                 login: "current".into(),
                 avatar_url: String::new(),
@@ -2490,6 +2576,10 @@ fn recovery_preserves_unknown_values_clears_confirmed_empty_and_rejects_late_sna
             host_quotas: None,
         };
         s.handle_resync_snapshot(&snap, cx);
+        assert!(Arc::ptr_eq(
+            &s.library.updates[0],
+            &snap.cached_updates.as_ref().unwrap()[0]
+        ));
         snap.generation = 3;
         snap.oauth_user = None;
         snap.cached_updates = None;

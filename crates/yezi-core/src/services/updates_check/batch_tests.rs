@@ -73,9 +73,39 @@ async fn manual_inventory_batches_and_offline_checks_read_only_confirmed_rows() 
     let run = |force| check_for_updates_inner(state, force, sources(&srv.base));
     assert_eq!(run(false).await.unwrap().items.len(), 1);
     assert_eq!(srv.hits(), 0);
+    let mut stream = crate::event_stream::CoreEventStream::new(rt.clone());
     let items = run(true).await.unwrap().items;
     assert_eq!(items.len(), 50);
+    let mut checked = 0;
+    let mut found = HashMap::new();
+    let mut finished = None;
+    while let Some(frame) = stream.try_event() {
+        match frame.event {
+            CoreEvent::UpdateCheckProgress(progress) => {
+                assert!(finished.is_none());
+                assert_eq!((progress.checked, progress.total), (checked, 51));
+                checked += 1;
+            }
+            CoreEvent::UpdateItemFound(item) => {
+                assert!(finished.is_none());
+                assert!(found.insert(item.app_id.clone(), item).is_none());
+            }
+            CoreEvent::UpdateCheckFinished(done) => assert!(finished.replace(done).is_none()),
+            _ => {}
+        }
+    }
+    assert_eq!(checked, 52);
+    assert_eq!(
+        finished,
+        Some(UpdateCheckFinished {
+            total_checked: 51,
+            total_found: items.len()
+        })
+    );
+    assert_eq!(found.len(), items.len());
     for item in items {
+        let live = &found[&item.app_id];
+        assert!(Arc::ptr_eq(live, &item));
         assert_eq!(item.latest_version, "v3.0.0");
         assert_eq!(item.changelog, item.app_id.split_once('/').unwrap().1);
     }
@@ -402,8 +432,9 @@ async fn offline_watch_uses_confirmed_publish_time_but_never_an_npm_version() {
         npm.app_id = "acme/node".into();
         npm.install_method = "npm".into();
         db.save_installed_app(&npm).unwrap();
-        row.app_id = npm.app_id.clone();
-        row.latest_version = "9.0.0".into();
+        let item = Arc::make_mut(&mut row.item);
+        item.app_id = npm.app_id.clone();
+        item.latest_version = "9.0.0".into();
         db.save_update_check(&row).unwrap();
         db.watch_app(&npm.app_id, false).unwrap();
         db.init_watch_baseline(&npm.app_id, "v1.0.0").unwrap();
@@ -766,10 +797,22 @@ async fn split_updates_keep_the_application_key_and_release_node_across_rest_gra
     }).await;
     for (logged_in, force) in [(false, true), (true, true), (true, false)] {
         *state.github_token.lock().unwrap() = logged_in.then(|| "fixture".into());
+        let mut stream = crate::event_stream::CoreEventStream::new(rt.clone());
         let result = check_for_updates_inner(state, force, sources(&srv.base))
             .await
             .unwrap();
         let row = &result.items[0];
+        let mut published = std::iter::from_fn(|| stream.try_event()).filter_map(|delivery| {
+            if let CoreEvent::UpdateItemFound(item) = delivery.event {
+                Some(item)
+            } else {
+                None
+            }
+        });
+        if force {
+            assert!(Arc::ptr_eq(&published.next().unwrap(), row));
+        }
+        assert!(published.next().is_none());
         assert_eq!(row.app_id, app.app_id);
         let target = row.release_target.as_ref().unwrap();
         assert_eq!(target.repo, "org/builds");

@@ -15,8 +15,9 @@ use gpui::{
 use gpui_component::popover::PopoverState;
 use gpui_component::{h_flex, v_flex};
 use std::rc::Rc;
+use std::sync::Arc;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::models::UpdateItem;
+use yezi_core::models::{SharedUpdateItem, UpdateItem};
 
 const ROW_HEIGHT: f32 = 36.0;
 /// 清单最多露出的行数。高度取整行，末行不会被切掉一半。
@@ -25,7 +26,7 @@ const VISIBLE_ROWS: usize = 7;
 /// 顶栏的「全部更新」。检查或更新进行中不能打开面板，已打开的也会收起。
 pub(super) fn update_all_button(
     store: &Entity<AppStore>,
-    targets: Rc<Vec<UpdateItem>>,
+    targets: Rc<Vec<SharedUpdateItem>>,
     is_checking: bool,
     is_updating: bool,
     locale: Locale,
@@ -51,7 +52,7 @@ pub(super) fn update_all_button(
 
 fn confirm_panel(
     store: &Entity<AppStore>,
-    targets: &Rc<Vec<UpdateItem>>,
+    targets: &Rc<Vec<SharedUpdateItem>>,
     locale: Locale,
     window: &mut Window,
     cx: &mut Context<PopoverState>,
@@ -129,7 +130,7 @@ fn confirm_panel(
         .on_click(move |_, window, cx| {
             popover.update(cx, |state, cx| state.dismiss(window, cx));
             store.update(cx, |store, cx| {
-                store.batch_update_all(targets.as_ref().clone(), cx);
+                store.batch_update_all(targets.iter().map(Arc::as_ref), cx);
             });
         })
     };

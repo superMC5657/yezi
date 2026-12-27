@@ -133,7 +133,7 @@ impl AppStore {
                 let token = core
                     .as_ref()
                     .and_then(|core| core.startup_catalog_sync_token());
-                self.deliver_catalog_sync(token, cx);
+                self.deliver_catalog_sync(token, covered, cx);
                 if let (Some(core), Some(token)) = (core, token) {
                     core.acknowledge_startup_catalog_sync(token);
                 }
@@ -179,15 +179,16 @@ impl AppStore {
             CoreEvent::UpdateItemFound(item) => {
                 self.updates_revision = self.updates_revision.wrapping_add(1);
                 changes.resources.insert(Resource::Updates);
-                self.library.upsert_update_item(item.clone());
+                self.library.upsert_update_item(Arc::clone(item));
                 cx.emit(AppEvent::detail_cache_invalidate(item.app_id.clone()));
             }
             CoreEvent::UpdateCheckFinished(_) => {
-                self.updates_revision = self.updates_revision.wrapping_add(1);
                 changes.resources.insert(Resource::Updates);
                 self.library.is_checking_updates = false;
                 self.library.update_check_progress = None;
+                // A replayed finish must not cancel a pending catalog refresh.
                 if !covered {
+                    self.updates_revision = self.updates_revision.wrapping_add(1);
                     self.refresh_cached_updates(cx);
                 }
             }
@@ -196,10 +197,14 @@ impl AppStore {
         self.pending_changes = Some(changes);
     }
 
-    pub(super) fn invalidate_updates(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+    fn invalidate_update_stream(&mut self) {
         self.update_source_revision = self.update_source_revision.wrapping_add(1);
         self.updates_revision = self.updates_revision.wrapping_add(1);
         self.update_stream_invalidated = true;
+    }
+
+    pub(super) fn invalidate_updates(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        self.invalidate_update_stream();
         if let Some(id) = id {
             self.library.remove_updates_for(id);
         } else {
@@ -209,14 +214,25 @@ impl AppStore {
         cx.notify();
     }
 
-    pub(super) fn deliver_catalog_sync(&mut self, token: Option<u64>, cx: &mut Context<Self>) {
+    pub(super) fn deliver_catalog_sync(
+        &mut self,
+        token: Option<u64>,
+        updates_restored: bool,
+        cx: &mut Context<Self>,
+    ) {
         if token.is_some() && self.delivered_startup_catalog_token == token {
             return;
         }
         if token.is_some() {
             self.delivered_startup_catalog_token = token;
         }
-        self.reload_catalog_and_custom(cx);
+        if updates_restored {
+            // The snapshot already reflects this catalog. Only pre-sync work is stale.
+            self.invalidate_update_stream();
+            self.reload_catalog_rows(cx);
+        } else {
+            self.reload_catalog_and_custom(cx);
+        }
         cx.emit(AppEvent::CatalogSynced);
         cx.emit(AppEvent::CustomAppsChanged { app_id: None });
     }

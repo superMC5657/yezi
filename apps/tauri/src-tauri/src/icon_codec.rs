@@ -11,7 +11,9 @@ use std::sync::{Arc, OnceLock};
 use tauri::http::{Method, Request, Response, StatusCode};
 use yezi_core::icons::{detect_image_mime, is_valid_image, IconCycleResult as CoreIconCycleResult};
 use yezi_core::launchpad::LaunchpadFeedResponse;
-use yezi_core::models::{AppDetail, AppSummary, HydratedRepoCard, StarredPageResult, UpdateItem};
+use yezi_core::models::{
+    AppDetail, AppSummary, HydratedRepoCard, SharedUpdateItem, StarredPageResult,
+};
 use yezi_core::recommend::FeaturedPage;
 use yezi_core::services::{
     ConfirmedIcon, FeedPage, OnlineSearchResult, RecentlyViewedApp, SimilarAppsResponse,
@@ -655,12 +657,6 @@ pub(crate) fn adapt_icon_str(icon: &mut String, presenter: &AssetPresenter) {
     }
 }
 
-pub(crate) fn adapt_opt_icon(icon: &mut Option<String>, presenter: &AssetPresenter) {
-    if let Some(ref mut s) = icon {
-        adapt_icon_str(s, presenter);
-    }
-}
-
 pub(crate) fn adapt_summary(app: &mut AppSummary, presenter: &AssetPresenter) {
     adapt_icon_str(&mut app.core.icon, presenter);
 }
@@ -723,14 +719,40 @@ pub(crate) fn adapt_recently_viewed(items: &mut [RecentlyViewedApp], presenter: 
     }
 }
 
-pub(crate) fn adapt_update_item(item: &mut UpdateItem, presenter: &AssetPresenter) {
-    adapt_opt_icon(&mut item.icon, presenter);
-}
-
-pub(crate) fn adapt_update_items(items: &mut [UpdateItem], presenter: &AssetPresenter) {
-    for item in items {
-        adapt_update_item(item, presenter);
+/// 只把本地路径交给阻塞池。任务失败时原始快照仍在调用方。
+pub(crate) async fn adapt_update_icons(
+    items: &mut [SharedUpdateItem],
+    presenter: &AssetPresenter,
+) -> yezi_core::AppResult<()> {
+    let mut paths: Vec<_> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let icon = item.icon.as_ref()?;
+            Path::new(icon.trim())
+                .is_absolute()
+                .then(|| (index, icon.clone()))
+        })
+        .collect();
+    if paths.is_empty() {
+        return Ok(());
     }
+    let presenter = presenter.clone();
+    let encoded = tokio::task::spawn_blocking(move || {
+        for (_, icon) in &mut paths {
+            adapt_icon_str(icon, &presenter);
+        }
+        paths
+    })
+    .await
+    .map_err(|err| yezi_core::AppError::new(err.to_string()))?;
+    for (index, icon) in encoded {
+        let item = &mut items[index];
+        if item.icon.as_ref() != Some(&icon) {
+            Arc::make_mut(item).icon = Some(icon);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn confirmed_icon_to_string(

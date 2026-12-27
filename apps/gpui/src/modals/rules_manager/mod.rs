@@ -28,7 +28,7 @@ use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::collections::HashMap;
 use std::sync::Arc;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::models::{AppSummary, InstalledApp, UpdateItem, UpdateRule, WatchDismissedEntry};
+use yezi_core::models::{AppSummary, InstalledApp, UpdateRule, WatchDismissedEntry};
 
 mod model;
 mod view;

@@ -3,12 +3,16 @@
 use crate::stores::selectors::is_node_pm_app;
 use crate::stores::{CatalogStore, DownloadTaskItem};
 use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::Arc;
 use yezi_core::forge::canonical_lookup_id;
 pub use yezi_core::models::installed_view::{
     compute_installed_stats, format_bytes, format_install_method_label, select_updatable_installed,
     InstalledRuleStats,
 };
-use yezi_core::models::{AppSummary, InstalledApp, UpdateItem, UpdateRule};
+#[cfg(test)]
+use yezi_core::models::UpdateItem;
+use yezi_core::models::{AppSummary, InstalledApp, SharedUpdateItem, UpdateRule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InstalledFilterTabId {
@@ -90,7 +94,7 @@ pub fn build_rules_map(rules: &[UpdateRule]) -> HashMap<String, UpdateRule> {
     map
 }
 
-pub fn build_updates_map(updates: &[UpdateItem]) -> HashMap<String, UpdateItem> {
+pub fn build_updates_map(updates: &[SharedUpdateItem]) -> HashMap<String, SharedUpdateItem> {
     let mut map = HashMap::with_capacity(updates.len());
     for u in updates {
         let key = canonical_lookup_id(&u.app_id);
@@ -152,7 +156,7 @@ pub fn filter_and_sort_installed_apps(
     installed_apps: &[InstalledApp],
     catalog: &CatalogStore,
     rules_by_id: &HashMap<String, UpdateRule>,
-    updates_by_id: &HashMap<String, UpdateItem>,
+    updates_by_id: &HashMap<String, SharedUpdateItem>,
     tab: InstalledFilterTabId,
     search_query: &str,
     sort_order: InstalledSortOrder,
@@ -263,8 +267,8 @@ mod tests {
         }
     }
 
-    fn sample_update(id: &str, cur: &str, latest: &str) -> UpdateItem {
-        UpdateItem {
+    fn sample_update(id: &str, cur: &str, latest: &str) -> SharedUpdateItem {
+        Arc::new(UpdateItem {
             release_target: None,
             app_id: id.to_string(),
             app_name: id.to_string(),
@@ -273,7 +277,7 @@ mod tests {
             changelog: "notes".to_string(),
             icon: None,
             icon_bg: None,
-        }
+        })
     }
 
     fn sample_rule(id: &str, is_frozen: bool, is_hidden: bool) -> UpdateRule {
@@ -422,6 +426,7 @@ mod tests {
         // Updatable excludes frozen (beta) and hidden (gamma), leaving only alpha
         let updatable = select_updatable_installed(&installed, &rules, &updates);
         assert_eq!(updatable.len(), 1);
+        assert!(Arc::ptr_eq(&updatable[0], &updates["acme/alpha"]));
         assert_eq!(updatable[0].app_id, "acme/alpha");
     }
 

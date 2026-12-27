@@ -40,7 +40,7 @@ pub struct InstallRequest {
     pub app_id: String,
     /// “全部更新”清单中用户确认的发布版本。
     pub expected_version: Option<String>,
-    pub release_target: Option<yezi_model::models::ReleaseTarget>,
+    pub release_target: Option<yezi_model::models::SharedReleaseTarget>,
     /// 只有未展示详情的快捷入口可以首次解析默认安装包。
     pub quick_install: bool,
     /// Final directory shown in the confirmed location dialog, including any numbered suffix.
@@ -708,7 +708,7 @@ impl InstallEngine {
                 &existing_layout,
                 req.asset_name.as_deref(),
                 host,
-                req.release_target.as_ref(),
+                req.release_target.as_deref(),
                 req.quick_install,
             ))
             .await?;
@@ -741,7 +741,7 @@ impl InstallEngine {
         }
         let custom_download_dir = download::resolve_download_dir_async(state).await?;
         let shared_dir_text = shared_dir.as_ref().map(|dir| dir.to_string_lossy());
-        download::verify_release_target(state, &detail, &asset, req.release_target.as_ref())?;
+        download::verify_release_target(state, &detail, &asset, req.release_target.as_deref())?;
         attempt.check(
             &state.install_locks().approvals,
             req,
@@ -763,7 +763,7 @@ impl InstallEngine {
             return Err("资产名不安全".into());
         }
         let download_stage = StagedDirectory::create().await?;
-        download::verify_release_target(state, &detail, &asset, req.release_target.as_ref())?;
+        download::verify_release_target(state, &detail, &asset, req.release_target.as_deref())?;
         let transferred = download_stage
             .scope(session.transfer(&asset, Some(download_stage.path()), true))
             .await;

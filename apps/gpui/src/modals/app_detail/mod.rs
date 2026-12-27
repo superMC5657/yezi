@@ -570,8 +570,8 @@ impl AppDetailModal {
         self.begin_load_for_current(true, cx);
     }
 
-    fn release_target(&self) -> Option<yezi_core::models::ReleaseTarget> {
-        self.detail.as_ref().and_then(|d| d.release_target.clone())
+    fn release_target(&self) -> Option<&yezi_core::models::SharedReleaseTarget> {
+        self.detail.as_ref().and_then(|d| d.release_target.as_ref())
     }
 
     /// 显示中的安装包与它所属的版本号。安装位置弹窗只对打开那一刻的这份选择有效。
@@ -590,7 +590,7 @@ impl AppDetailModal {
             app_id: self.snapshot(cx).id.clone(),
             asset: (&choice.1).into(),
             selected_asset: self.selected_asset_name.clone(),
-            release_target: self.release_target(),
+            release_target: self.release_target().cloned(),
         };
         self.install_location = Some((dialog.clone(), choice));
         self.app_store
@@ -607,7 +607,7 @@ impl AppDetailModal {
             return;
         }
         if !store.library.is_installed(&self.app_id)
-            && matches!(&dialog, OpenModal::InstallLocation {release_target,..} if *release_target==self.release_target())
+            && matches!(&dialog, OpenModal::InstallLocation { release_target, .. } if release_target.as_ref() == self.release_target())
             && self.install_choice(cx).as_ref() == Some(&reviewed)
         {
             self.install_location = Some((dialog, reviewed));
@@ -1452,16 +1452,19 @@ mod tests {
             assert!(!m.apply_loaded_detail(initial, make_detail(id, false, None), cx));
             let make = |repo: &str| {
                 let mut detail = make_detail(id, false, None);
-                detail.release_target = Some(yezi_core::models::ReleaseTarget {
-                    default_asset: None,
-                    candidates: None,
-                    digests: Default::default(),
-                    app_id: id.into(),
-                    repo: repo.into(),
-                    id: "494102258".into(),
-                    tag: "v0.21.1".into(),
-                    assets: Some(Default::default()),
-                });
+                detail.release_target = Some(
+                    yezi_core::models::ReleaseTarget {
+                        default_asset: None,
+                        candidates: None,
+                        digests: Default::default(),
+                        app_id: id.into(),
+                        repo: repo.into(),
+                        id: "494102258".into(),
+                        tag: "v0.21.1".into(),
+                        assets: Some(Default::default()),
+                    }
+                    .into(),
+                );
                 detail.release = Some(yezi_core::models::ReleaseRecord {
                     asset_ids: Default::default(),
                     repo: repo.into(),
@@ -1493,7 +1496,7 @@ mod tests {
                 .contains("org/second"));
             let mut replacement = make("org/second");
             let name = "Cumora-Setup-0.21.1.exe";
-            replacement.release_target.as_mut().unwrap().assets =
+            Arc::make_mut(replacement.release_target.as_mut().unwrap()).assets =
                 Some([(name.into(), "replacement".into())].into());
             m.select_asset(name.into(), cx);
             assert_eq!(m.selected_asset_name(), Some(name));

@@ -4368,17 +4368,20 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
         .db()
         .unwrap()
         .save_update_check(&yezi_db::update_results::UpdateCheckRow {
-            release_target: None,
+            item: yezi_model::models::UpdateItem {
+                release_target: None,
+                app_id: "e2eowner/e2eexttool".into(),
+                app_name: "E2eExtTool".into(),
+                current_version: "1.0.0".into(),
+                latest_version: "2.0.0".into(),
+                changelog: String::new(),
+                icon: None,
+                icon_bg: None,
+            }
+            .into(),
             build_changed: None,
             published_at: None,
-            app_id: "e2eowner/e2eexttool".into(),
-            app_name: "E2eExtTool".into(),
-            installed_version: "1.0.0".into(),
-            latest_version: "2.0.0".into(),
             has_update: true,
-            changelog: String::new(),
-            icon: None,
-            icon_bg: None,
             checked_at: 1_700_000_000,
         })
         .unwrap();
@@ -5553,17 +5556,20 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
         old.releases[0].size_bytes = 20_000_000;
         db.save_app_detail("acme/tool", &old).unwrap();
         db.save_update_check(&yezi_db::UpdateCheckRow {
-            release_target: None,
+            item: yezi_model::models::UpdateItem {
+                release_target: None,
+                app_id: "acme/tool".to_string(),
+                app_name: "Tool".to_string(),
+                current_version: "v0.2.0".to_string(),
+                latest_version: "v0.2.3".to_string(),
+                changelog: String::new(),
+                icon: None,
+                icon_bg: None,
+            }
+            .into(),
             build_changed: None,
             published_at: None,
-            app_id: "acme/tool".to_string(),
-            app_name: "Tool".to_string(),
-            installed_version: "v0.2.0".to_string(),
-            latest_version: "v0.2.3".to_string(),
             has_update: true,
-            changelog: String::new(),
-            icon: None,
-            icon_bg: None,
             checked_at: yezi_model::now_secs(),
         })
         .unwrap();
@@ -11298,7 +11304,7 @@ async fn split_download_binds_displayed_release_and_asset_before_any_transfer() 
     expected.assets = Some([(name.into(), token)].into());
     let mut stale = detail;
     stale.is_stale = Some(true);
-    stale.release_target = Some(expected.clone());
+    stale.release_target = Some(expected.clone().into());
     crate::services::catalog_detail::project_release(&state, id, &mut stale).unwrap();
     assert!(stale.release_target.is_none());
     assert_eq!(stale.releases[0].name, name);
@@ -11414,7 +11420,7 @@ async fn split_managed_update_and_rustdesk_control_keep_source_ids_after_restart
                     .into_iter()
                     .find(|row| row.app_id == id)
                     .unwrap();
-                let target = checked.release_target.unwrap();
+                let target = checked.release_target.clone().unwrap();
                 assert_eq!(target.repo, repo);
                 assert_eq!(target.id, version);
                 assert_eq!(
@@ -11669,13 +11675,14 @@ async fn split_update_rejects_replacement_and_removal_from_rest_graphql_and_cach
                 1,
                 "{method} logged_in={logged_in} report={report:?}"
             );
-            let target = report.items.remove(0).release_target.unwrap();
+            let target = report.items.remove(0).release_target.clone().unwrap();
             let cached = check(false)
                 .await
                 .unwrap()
                 .items
                 .remove(0)
                 .release_target
+                .clone()
                 .unwrap();
             assert_eq!(target, cached);
             assert_eq!(target.candidates.as_ref().unwrap()[name], "A1");

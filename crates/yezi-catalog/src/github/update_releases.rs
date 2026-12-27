@@ -211,6 +211,7 @@ fn parse_release(
                 candidates,
                 digests: asset_digests(&assets["nodes"]),
             }
+            .into()
         });
     Some(LightweightRelease {
         target,

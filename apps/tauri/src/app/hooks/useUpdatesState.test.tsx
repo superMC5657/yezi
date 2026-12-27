@@ -1,6 +1,6 @@
 /** 测试 `useUpdatesState` 的快照加载、流式更新、规则变更与批量更新。 */
-import { act, renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledApp, UpdateItem, UpdateRule, ViewType } from '../../types';
 
 const subs = vi.hoisted(() => {
@@ -127,6 +127,8 @@ function renderUpdates(initialUpdates: UpdateItem[] = [], searchQuery = '', init
   return { rendered, deps };
 }
 
+afterEach(cleanup);
+
 beforeEach(() => {
   vi.clearAllMocks();
   subs.clearAll();
@@ -162,6 +164,33 @@ describe('useUpdatesState：状态自有与流式事件', () => {
     expect(rendered.result.current.updates).toEqual([]);
     const next = makeUpdate('new/row');
     act(() => { start(2); subs.updateItemFound.emit(next); empty(2); });
+    expect(rendered.result.current.updates).toEqual([next]);
+  });
+
+  it('keeps the committed list when catalog sync and finish are replayed before a delayed read', async () => {
+    const old = makeUpdate('acme/tool');
+    const committed = makeUpdate('acme/tool', { latest_version: '3.0.0' });
+    const { rendered } = renderUpdates([old]);
+    await flush();
+    let finishRead!: (rows: UpdateItem[]) => void;
+    mocks.getCachedUpdates
+      .mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }))
+      .mockResolvedValueOnce([committed]);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('yezi:recovery-started', { detail: 1 }));
+      window.dispatchEvent(new CustomEvent('yezi:replace-updates', { detail: { generation: 1, rows: [committed] } }));
+      window.dispatchEvent(new Event('yezi:catalog-synced'));
+      subs.updateCheckFinished.emit(null);
+      subs.updateItemFound.emit(old);
+    });
+    expect(rendered.result.current.updates).toEqual([committed]);
+    await act(async () => { finishRead([old]); });
+    expect(rendered.result.current.updates).toEqual([committed]);
+    const next = makeUpdate('acme/tool', { latest_version: '4.0.0' });
+    act(() => {
+      subs.updateCheckProgress.emit({ checked: 0, total: 1, app_id: '', app_name: '' });
+      subs.updateItemFound.emit(next);
+    });
     expect(rendered.result.current.updates).toEqual([next]);
   });
 

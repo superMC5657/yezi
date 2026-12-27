@@ -3,22 +3,20 @@
 //! ## 滞后（Lagged）与快照重建契约
 //!
 //! [`EventHub`] 基于有界 `tokio::sync::broadcast` 通道（默认容量 [`EventHub::DEFAULT_CAPACITY`] = 512）。
-//! 当慢订阅者消费落后超过通道容量时，最旧的未读事件会被淘汰，订阅端下次 `recv()` 将收到
-//! [`tokio::sync::broadcast::error::RecvError::Lagged`]。因此 UI 与测试订阅者**不得仅靠事件流维持终态**；
-//! 收到 `Lagged` 后必须调用 `CoreRuntime::resync_snapshot` 获取权威
-//! `RuntimeSnapshot`（涵盖进行中与已终结下载任务、更新缓存、主机配额及 OAuth 用户快照）
-//! 以重建本地状态。
+//! 订阅者落后超过容量时，最旧的未读事件会被淘汰。两端通过 `yezi-core` 的
+//! `CoreEventStream` 处理 `Lagged`，统一切换订阅、重建快照并交付保留帧（ADR-0041）。
 //!
 //! 快照无法表达「发生过一次」的信号类事件（`OAuthExpired` / `AffinityUpdated` /
 //! `CatalogSynced` / `UpdateCheckFinished`）。[`EventHub`] 因此为它们维护单调代数账本
-//! [`SignalMarks`]：订阅端经 [`EventHub::subscribe_with_marks`] 取得与接收端起点一致的账本，
-//! 滞后时再次调用它换新接收端，并用 [`SignalMarks::missed_since`] 补发被淘汰的信号（每类折叠为最近一次）。
+//! [`SignalMarks`]。首次订阅用 [`EventHub::subscribe_with_marks`] 取得与接收端起点一致的账本。
+//! 滞后时 [`EventFence::cut`] 同时切换接收端、保留未读帧并取得账本，
+//! [`SignalMarks::missed_since`] 用于补发未见信号（每类折叠为最近一次）。
 
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard};
 use yezi_model::icon_meta::IconReadyPayload;
 use yezi_model::models::{
-    DownloadProgressPayload, HostQuotaEvent, UpdateItem, WatchUpdatedPayload,
+    DownloadProgressPayload, HostQuotaEvent, SharedUpdateItem, WatchUpdatedPayload,
 };
 
 /// 更新检查进度事件载荷。
@@ -56,8 +54,8 @@ pub enum CoreEvent {
     DownloadProgress(DownloadProgressPayload),
     /// 批量更新检查进度。
     UpdateCheckProgress(UpdateCheckProgress),
-    /// 批量更新检查单项发现可更新应用。
-    UpdateItemFound(UpdateItem),
+    /// 广播时共享更新日志和发布凭据，避免每个订阅者深拷贝资产映射。
+    UpdateItemFound(SharedUpdateItem),
     /// 批量更新检查完成汇总。
     UpdateCheckFinished(UpdateCheckFinished),
 }
@@ -83,7 +81,12 @@ impl SignalMarks {
                 self.update_check_finished += 1;
                 self.last_update_check = Some(payload.clone());
             }
-            _ => {}
+            CoreEvent::QuotaUpdated(_)
+            | CoreEvent::WatchUpdated(_)
+            | CoreEvent::IconReady(_)
+            | CoreEvent::DownloadProgress(_)
+            | CoreEvent::UpdateCheckProgress(_)
+            | CoreEvent::UpdateItemFound(_) => {}
         }
     }
 
@@ -110,9 +113,8 @@ impl SignalMarks {
 
 /// 基于 `tokio::sync::broadcast` 的进程内强类型事件总线。
 ///
-/// 无活跃订阅者时 [`EventHub::emit`] 静默丢弃事件。订阅者滞后触发
-/// `RecvError::Lagged(n)` 时，须调用 `CoreRuntime::resync_snapshot`
-/// 重建权威快照，并经 [`EventHub::subscribe_with_marks`] 补发错过的信号类事件。
+/// 无活跃订阅者时 [`EventHub::emit`] 只更新信号账本。两端通过 `CoreEventStream`
+/// 订阅，滞后时由它调用 [`EventFence::cut`] 并依次交付快照、未见信号与保留帧。
 #[derive(Debug, Clone)]
 pub struct EventHub {
     tx: tokio::sync::broadcast::Sender<CoreEvent>,
@@ -173,7 +175,7 @@ impl EventHub {
     }
 
     /// 订阅事件流并返回订阅起点的信号账本：之后收到的每条事件都晚于该账本。
-    /// 滞后时丢弃旧接收端并再次调用本方法，以 [`SignalMarks::missed_since`] 补发被淘汰的信号。
+    /// 滞后时由 [`EventFence::cut`] 切换订阅并保留仍在缓冲区中的帧。
     pub fn subscribe_with_marks(
         &self,
     ) -> (tokio::sync::broadcast::Receiver<CoreEvent>, SignalMarks) {
@@ -203,12 +205,12 @@ impl Default for EventHub {
 
 /// 为 [`DownloadProgressPayload`] 提供向 [`EventHub`] 发射的便捷扩展方法。
 pub trait DownloadProgressEventExt {
-    fn emit(&self, hub: &EventHub);
+    fn emit(self, hub: &EventHub);
 }
 
 impl DownloadProgressEventExt for DownloadProgressPayload {
-    fn emit(&self, hub: &EventHub) {
-        hub.emit(CoreEvent::DownloadProgress(self.clone()));
+    fn emit(self, hub: &EventHub) {
+        hub.emit(CoreEvent::DownloadProgress(self));
     }
 }
 
@@ -341,7 +343,7 @@ mod tests {
                 app_id: "acme/tool".to_string(),
                 app_name: "Tool".to_string(),
             }),
-            CoreEvent::UpdateItemFound(UpdateItem {
+            CoreEvent::UpdateItemFound(Arc::new(UpdateItem {
                 release_target: None,
                 app_id: "acme/tool".to_string(),
                 app_name: "Tool".to_string(),
@@ -350,7 +352,7 @@ mod tests {
                 changelog: "notes".to_string(),
                 icon: None,
                 icon_bg: None,
-            }),
+            })),
             CoreEvent::UpdateCheckFinished(UpdateCheckFinished {
                 total_checked: 2,
                 total_found: 1,
@@ -371,6 +373,24 @@ mod tests {
             CoreEvent::UpdateItemFound(_) => "UpdateItemFound",
             CoreEvent::UpdateCheckFinished(_) => "UpdateCheckFinished",
         }
+    }
+
+    #[test]
+    fn update_subscribers_share_the_same_payload() {
+        let hub = EventHub::new(2);
+        let mut first = hub.subscribe();
+        let mut second = hub.subscribe();
+        let event = sample_events_all_10()
+            .into_iter()
+            .find(|e| matches!(e, CoreEvent::UpdateItemFound(_)))
+            .unwrap();
+        hub.emit(event);
+        let (CoreEvent::UpdateItemFound(a), CoreEvent::UpdateItemFound(b)) =
+            (first.try_recv().unwrap(), second.try_recv().unwrap())
+        else {
+            panic!("both subscribers should receive the update");
+        };
+        assert!(Arc::ptr_eq(&a, &b));
     }
 
     #[test]

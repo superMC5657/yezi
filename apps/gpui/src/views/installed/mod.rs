@@ -44,10 +44,13 @@ use manage_model::{
 };
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 use update_all::update_all_button;
 use yezi_core::forge::canonical_lookup_id;
-use yezi_core::models::{InstalledApp, UpdateItem, UpdateRule};
+#[cfg(test)]
+use yezi_core::models::UpdateItem;
+use yezi_core::models::{InstalledApp, SharedUpdateItem, UpdateRule};
 
 use crate::components::markdown_view::MarkdownDocument;
 use crate::views::viewport::Viewport;
@@ -59,11 +62,11 @@ struct ManageRows {
     query: String,
     sort: InstalledSortOrder,
     rules: HashMap<String, UpdateRule>,
-    updates: HashMap<String, UpdateItem>,
+    updates: HashMap<String, SharedUpdateItem>,
     stats: InstalledRuleStats,
     visible: Vec<InstalledApp>,
     share: Rc<Vec<String>>,
-    targets: Rc<Vec<UpdateItem>>,
+    targets: Rc<Vec<SharedUpdateItem>>,
     empty: bool,
 }
 
@@ -390,7 +393,7 @@ impl InstalledView {
         &self,
         rules_count: usize,
         share_ids: Rc<Vec<String>>,
-        updatable_targets: Rc<Vec<UpdateItem>>,
+        updatable_targets: Rc<Vec<SharedUpdateItem>>,
         has_updates: bool,
         is_checking: bool,
         is_updating_all: bool,
@@ -930,7 +933,7 @@ impl InstalledView {
                 let app = &rows.visible[ix];
                 let key = canonical_lookup_id(&app.app_id);
                 let rule = rows.rules.get(&key);
-                let update = rows.updates.get(&key);
+                let update = rows.updates.get(&key).map(Arc::as_ref);
                 let pending_confirm = confirm
                     .as_ref()
                     .filter(|(_, id)| id == &app.app_id)
@@ -1299,13 +1302,13 @@ mod tests {
         let mut stale = item.clone();
         stale.current_version.clone_from(&item.latest_version);
         store.update(&mut vcx, |s, cx| {
-            s.handle_core_event(&CoreEvent::UpdateItemFound(stale), cx)
+            s.handle_core_event(&CoreEvent::UpdateItemFound(std::sync::Arc::new(stale)), cx)
         });
         draw(&mut vcx);
         assert!(vcx.debug_bounds("installed-version-true-2.0.0").is_none());
         assert!(vcx.debug_bounds("row-log-acme/review-ide").is_none());
         store.update(&mut vcx, |s, cx| {
-            s.handle_core_event(&CoreEvent::UpdateItemFound(item), cx)
+            s.handle_core_event(&CoreEvent::UpdateItemFound(std::sync::Arc::new(item)), cx)
         });
         draw(&mut vcx);
         assert!(vcx.debug_bounds("installed-version-false-1.5.0").is_some());
@@ -1476,6 +1479,7 @@ mod tests {
                             icon: None,
                             icon_bg: None,
                         })
+                        .map(Arc::new)
                         .to_vec(),
                     );
                     cx.notify();
@@ -1517,7 +1521,7 @@ mod tests {
             let many = (0..20).map(|ix| UpdateItem {
                 release_target: None,
                 app_id: format!("acme/{ix}"),
-                ..updates[0].clone()
+                ..updates[0].as_ref().clone()
             });
             let many: Vec<_> = many.collect();
             s.library.set_installed_apps(
@@ -1525,7 +1529,8 @@ mod tests {
                     .map(|item| sample_installed(&item.app_id, &item.app_id))
                     .collect(),
             );
-            s.library.replace_updates(many);
+            s.library
+                .replace_updates(many.into_iter().map(Arc::new).collect());
             cx.notify();
             updates
         });
@@ -1539,7 +1544,7 @@ mod tests {
                     .map(|id| sample_installed(id, id))
                     .to_vec(),
             );
-            s.library.replace_updates(updates.to_vec());
+            s.library.replace_updates(updates);
             cx.notify();
         });
         draw(&mut vcx);
