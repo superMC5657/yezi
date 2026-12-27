@@ -47,6 +47,7 @@ impl<'a> DetailSources<'a> {
 /// 轻量 Release 投影：最新 tag、说明与发布时间（Unix 秒，未知为 `None`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LightweightRelease {
+    pub target: Option<crate::models::ReleaseTarget>,
     pub release_id: Option<String>,
     pub tag: String,
     pub body: String,
@@ -286,9 +287,7 @@ fn is_cached_detail_behind_local_truth(
             if detail
                 .release
                 .as_ref()
-                .map_or(!repo.eq_ignore_ascii_case(clean_id), |row| {
-                    !row.repo.eq_ignore_ascii_case(&repo)
-                })
+                .is_none_or(|row| !row.repo.eq_ignore_ascii_case(&repo))
             {
                 return true;
             }
@@ -1212,7 +1211,7 @@ fn persist_github_detail(
             if let Some(is_priv) =
                 crate::repositories::detail_repo::repo_private_flag(&db, &detail.core, etag_writes)
             {
-                detail.is_private = is_priv;
+                detail.is_private |= is_priv;
             }
             // 源码仓公开不能证明登录态下读取的独立发布仓也公开。
             if auth.token().is_some()
@@ -1265,7 +1264,7 @@ fn persist_github_detail(
         PersistGithub::Stored => {
             if let Some(row) = confirmed.filter(|_| state.catalog().is_local_only(clean_id)) {
                 detail.core.released_at = row.date();
-                if publish_local_release(state, clean_id, &row) {
+                if publish_local_release(state, &db, clean_id, &row) {
                     state.signals().notify_catalog_synced();
                 }
             }
@@ -1333,12 +1332,22 @@ fn stage_release_evidence(
     db.confirm_release(id, row, checked)
 }
 
-fn publish_local_release(state: &dyn CatalogHost, id: &str, row: &ReleaseEvidence) -> bool {
-    row.tag.as_ref().is_some_and(|tag| {
-        state
-            .catalog()
-            .apply_local_release(id, tag.clone(), row.date())
-    })
+fn publish_local_release(
+    state: &dyn CatalogHost,
+    db: &crate::db::Database,
+    id: &str,
+    row: &ReleaseEvidence,
+) -> bool {
+    if !state.catalog().is_local_only(id) {
+        return false;
+    }
+    let tag = row.tag.clone().or_else(|| {
+        db.get_custom_app(id)
+            .ok()
+            .flatten()
+            .map(|e| e.item.default_version)
+    });
+    tag.is_some_and(|tag| state.catalog().apply_local_release(id, tag, row.date()))
 }
 
 /// 一次 `releases/latest` ETag 条件请求的完整上下文。
@@ -1404,7 +1413,11 @@ impl GithubReleaseProbe {
                 &self.endpoint,
             ))?;
             Ok(true)
-        })
+        })?;
+        if publish_local_release(state, &db, id, &ReleaseEvidence::default()) {
+            state.signals().notify_catalog_synced();
+        }
+        Ok(true)
     }
 
     fn stage_release(
@@ -1600,7 +1613,7 @@ pub async fn resolve_platforms_lite(
         .auth
         .scope(
             state.signals(),
-            batch.resolve(state, sources, clean_id, force_refresh),
+            Box::pin(batch.resolve(state, sources, clean_id, force_refresh)),
         )
         .await
 }
@@ -1709,9 +1722,9 @@ async fn remote_platforms(
         return Err("GitHub 授权失效或请求已限流，暂停本批平台补查".into());
     }
     let result = Scene::Platforms
-        .track(platforms_lite_from_github(
+        .track(Box::pin(platforms_lite_from_github(
             state, sources, clean_id, start, batch,
-        ))
+        )))
         .await?;
     if result.is_stale == Some(true) {
         Scene::Platforms.record(Sample::Stale);
@@ -2133,7 +2146,7 @@ async fn platforms_lite_from_github(
                     Ok(projection)
                 })?;
                 let changed =
-                    release.is_some_and(|row| publish_local_release(state, clean_id, &row));
+                    release.is_some_and(|row| publish_local_release(state, &db, clean_id, &row));
                 if let Some(projection) = projection {
                     state.catalog().publish_projection(projection);
                 }
@@ -2266,6 +2279,7 @@ async fn resolve_release(
             let _ = db.expire_app_detail_if_version_differs(clean_id, &info.tag_name);
         }
         return Ok(LightweightRelease {
+            target: None,
             release_id: None,
             tag: info.tag_name,
             body: info.body.unwrap_or_default(),
@@ -2292,6 +2306,7 @@ fn local_latest_release(
     kind: UpdateKind,
 ) -> Option<LightweightRelease> {
     let release = |tag: String, body: String| LightweightRelease {
+        target: None,
         release_id: None,
         tag,
         body,
@@ -2393,6 +2408,7 @@ async fn github_latest_release_lightweight(
                 .and_then(|db| db.get_app_detail(clean_id, None).ok().flatten());
             return match row {
                 Some(fallback) => Ok(LightweightRelease {
+                    target: None,
                     release_id: None,
                     tag: fallback.core.latest_version,
                     body: fallback.changelog,
@@ -2481,10 +2497,32 @@ async fn github_latest_release_lightweight(
             })?;
             let remote_confirmed = known.is_some();
             let row = known.unwrap_or_default();
-            if publish_local_release(state, clean_id, &row) {
+            if remote_confirmed && publish_local_release(state, &db, clean_id, &row) {
                 state.signals().notify_catalog_synced();
             }
             Ok(LightweightRelease {
+                target: row
+                    .release_id
+                    .as_ref()
+                    .map(|id| crate::models::ReleaseTarget {
+                        app_id: clean_id.to_owned(),
+                        repo: format!("{}/{}", probe.owner, probe.repo).to_ascii_lowercase(),
+                        id: id.clone(),
+                        tag: rel.tag.clone(),
+                        assets: None,
+                        default_asset: None,
+                        candidates: crate::github::update_releases::rest_asset_ids(&rel.assets),
+                        digests: rel
+                            .assets
+                            .iter()
+                            .filter_map(|a| {
+                                let digest = a.digest.as_deref()?.strip_prefix("sha256:")?;
+                                (digest.len() == 64
+                                    && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+                                .then(|| (a.name.clone(), digest.to_ascii_lowercase()))
+                            })
+                            .collect(),
+                    }),
                 release_id: row.release_id,
                 tag: rel.tag,
                 body: rel.body,

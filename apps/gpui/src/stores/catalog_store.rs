@@ -798,8 +798,14 @@ impl CatalogStore {
             if !detail.core.license.trim().is_empty() {
                 core.license = detail.core.license.clone();
             }
-            if !detail.core.latest_version.trim().is_empty() {
-                core.latest_version = detail.core.latest_version.clone();
+            if detail.is_stale != Some(true)
+                && (detail.release.is_some() || !detail.core.latest_version.trim().is_empty())
+            {
+                core.latest_version.clone_from(&detail.core.latest_version);
+                core.released_at = match &detail.release {
+                    Some(record) => record.date.clone(),
+                    None => detail.core.released_at.clone(),
+                };
             }
             if !detail.core.platforms.is_empty() {
                 core.platforms = detail.core.platforms.clone();

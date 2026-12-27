@@ -4368,6 +4368,7 @@ async fn external_installer_update_case(marker: Option<&'static [u8]>, reboot: b
         .db()
         .unwrap()
         .save_update_check(&yezi_db::update_results::UpdateCheckRow {
+            release_target: None,
             build_changed: None,
             published_at: None,
             app_id: "e2eowner/e2eexttool".into(),
@@ -5552,6 +5553,7 @@ async fn select_download_asset_revalidates_past_ttl_and_blocks_stale_downgrade()
         old.releases[0].size_bytes = 20_000_000;
         db.save_app_detail("acme/tool", &old).unwrap();
         db.save_update_check(&yezi_db::UpdateCheckRow {
+            release_target: None,
             build_changed: None,
             published_at: None,
             app_id: "acme/tool".to_string(),
@@ -11234,6 +11236,8 @@ async fn split_download_binds_displayed_release_and_asset_before_any_transfer() 
     })
     .await;
     let mut expected = ReleaseTarget {
+        default_asset: None,
+        candidates: None,
         digests: Default::default(),
         app_id: id.into(),
         repo: "yetone/cumora-releases".into(),
@@ -11345,10 +11349,26 @@ async fn split_managed_update_and_rustdesk_control_keep_source_ids_after_restart
         let (state, _, _) = setup_state(tmp.path());
         let id = item.id.clone();
         let repo = item.effective_release_repo().unwrap().to_ascii_lowercase();
-        state
-            .catalog
-            .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+        {
+            use crate::github::catalog_service::{CatalogSnapshot, CatalogVia};
+            let db = state.db().unwrap();
+            let url = crate::config::get_project_config()
+                .catalog
+                .default_source_url
+                .clone();
+            let direct = CatalogSnapshot {
+                url: url.clone(),
+                items: vec![item],
+                etag: Some("fixture".into()),
+                via: CatalogVia::Direct,
+            };
+            db.with_immediate_transaction(|| {
+                state
+                    .catalog
+                    .reconcile_sources(&db, Some(&url), &[], &[direct])
+            })
             .unwrap();
+        }
         drop(state);
         let (state, _, _) = setup_state(tmp.path());
         state.catalog.sync_from_db(&state.db().unwrap()).unwrap();
@@ -11364,9 +11384,15 @@ async fn split_managed_update_and_rustdesk_control_keep_source_ids_after_restart
             let url = format!("{}/{zip_name}", binary.base);
             let base = format!("/repos/{repo}/releases/latest");
             let raw = serde_json::json!({"node_id":version,"tag_name":version,"assets":[{"id":11,"name":zip_name,"size":2000000,"browser_download_url":url,"digest":format!("sha256:{sha}")}]});
+            let replaced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let phase = replaced.clone();
             let api = serve(move |req| {
                 if req.contains(&base) {
-                    Reply::ok(raw.to_string())
+                    let mut response = raw.clone();
+                    if phase.load(std::sync::atomic::Ordering::SeqCst) {
+                        response["assets"][0]["id"] = serde_json::json!(12);
+                    }
+                    Reply::ok(response.to_string())
                 } else if req.contains("/releases") {
                     Reply::status("404 Not Found")
                 } else {
@@ -11406,6 +11432,7 @@ async fn split_managed_update_and_rustdesk_control_keep_source_ids_after_restart
                 mode,
                 expected_version: (mode == InstallMode::Update).then(|| version.into()),
                 release_target: target,
+                quick_install: mode == InstallMode::Install,
                 ..Default::default()
             };
             if mode == InstallMode::Update {
@@ -11419,8 +11446,28 @@ async fn split_managed_update_and_rustdesk_control_keep_source_ids_after_restart
                         .await
                         .unwrap_err();
                 assert!(matches!(error, crate::AppError::ReleaseChanged), "{error}");
-                assert_eq!(binary.hits(), 0);
+                replaced.store(true, std::sync::atomic::Ordering::SeqCst);
+                let error = install_or_update_with_sources(
+                    None,
+                    &state,
+                    sources,
+                    request.clone(),
+                    win_host(),
+                )
+                .await
+                .unwrap_err();
+                assert!(matches!(error, crate::AppError::ReleaseChanged), "{error}");
+                replaced.store(false, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                let mut unbound = request.clone();
+                unbound.quick_install = false;
+                let error =
+                    install_or_update_with_sources(None, &state, sources, unbound, win_host())
+                        .await
+                        .unwrap_err();
+                assert!(matches!(error, crate::AppError::ReleaseChanged), "{error}");
             }
+            assert_eq!(binary.hits(), 0);
             let installed =
                 install_or_update_with_sources(None, &state, sources, request, win_host())
                     .await
@@ -11441,7 +11488,7 @@ async fn split_managed_update_and_rustdesk_control_keep_source_ids_after_restart
         }
         let latest = format!("/repos/{repo}/releases/latest");
         let release = serde_json::json!({
-            "id":494102258,"tag_name":tag,
+            "id":if id=="yetone/cumora" {494102258} else {9002},"tag_name":tag,
             "html_url":format!("https://github.com/{repo}/releases/tag/{tag}"),
             "assets":[{"id":12,"name":name,"size":5_000_000,
                 "browser_download_url": format!("https://github.com/{repo}/releases/download/{tag}/{name}")}]
@@ -11460,10 +11507,32 @@ async fn split_managed_update_and_rustdesk_control_keep_source_ids_after_restart
             github_api_base: Some(&api.base),
             forge: None,
         };
-        let detail =
+        let mut detail =
             crate::repositories::detail_service::resolve_app_detail(&state, sources, &id, true)
                 .await
                 .unwrap();
+        crate::installer::capabilities::for_host(&state)
+            .await
+            .unwrap()
+            .project(&mut detail, win_host());
+        crate::release_assets::rank::project_default_asset(&mut detail.releases, win_host());
+        crate::services::catalog_detail::project_release(&state, &id, &mut detail).unwrap();
+        assert_eq!(
+            detail
+                .release_target
+                .as_ref()
+                .unwrap()
+                .default_asset
+                .as_deref(),
+            Some(name)
+        );
+        if let Ok(dir) = std::env::var("YEZI_052_FIXTURE_DIR") {
+            std::fs::write(
+                Path::new(&dir).join(format!("{}.detail.json", detail.core.repo)),
+                serde_json::to_vec(&detail).unwrap(),
+            )
+            .unwrap();
+        }
         assert_eq!(detail.releases[0].name, name);
         assert_eq!(detail.core.id, id);
         assert!(api
@@ -11516,4 +11585,172 @@ async fn split_empty_assets_preserve_the_real_release_without_following_body_lin
     assert_eq!(detail.core.latest_version, "v0.21.1");
     assert!(detail.releases.is_empty());
     assert!(!api.requests().join("").contains("/cumora/releases"));
+}
+
+#[tokio::test]
+async fn split_update_rejects_replacement_and_removal_from_rest_graphql_and_cache_before_transfer()
+{
+    use crate::installer::download;
+    for (method, name) in [
+        ("setup_exe", "widget-setup.exe"),
+        ("portable_zip", "widget-windows-x64.zip"),
+        ("deb", "widget_2_amd64.deb"),
+        ("rpm", "widget-2.x86_64.rpm"),
+    ] {
+        let temp = yezi_net::test_support::private_tempdir();
+        let (state, _, _) = setup_state(temp.path());
+        let id = "acme/widget";
+        let mut item = split_fixture();
+        item.id = id.into();
+        item.owner = "acme".into();
+        item.repo = "widget".into();
+        item.release_repo = Some("acme/builds".into());
+        state
+            .catalog
+            .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+            .unwrap();
+        seed_installed(
+            &state,
+            InstalledApp {
+                app_id: id.into(),
+                app_name: "Widget".into(),
+                version: "1.0".into(),
+                version_source: Default::default(),
+                installed_at: 1,
+                install_method: method.into(),
+                install_scope: None,
+                install_path: temp.path().to_string_lossy().into_owned(),
+                asset_name: name.into(),
+                asset_sha256: String::new(),
+                uninstall_command: None,
+                icon: None,
+                icon_bg: None,
+            },
+        );
+        let file = serve(|_| Reply::ok("unexpected file request")).await;
+        let url = format!("{}/{name}", file.base);
+        let phase = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let changed = phase.clone();
+        let api=serve(move |req|{
+            let digest=format!("sha256:{}","a".repeat(64));
+            if req.starts_with("POST /graphql") {
+                assert!(req.contains("releaseAssets(first:100)") && req.contains("builds"));
+                return Reply::ok(serde_json::json!({"data":{"r0":{"isPrivate":false,"latestRelease":{
+                    "id":"R1","tagName":"v2.0.0","description":null,"publishedAt":null,
+                    "releaseAssets":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":name,"id":"A1","digest":digest}]}
+                }}}}).to_string());
+            }
+            if !req.contains("/repos/acme/builds/releases/latest") { return Reply::status("404 Not Found"); }
+            let phase=changed.load(std::sync::atomic::Ordering::SeqCst);
+            let assets=if phase==2 {vec![]}else{vec![serde_json::json!({
+                "id":if phase==1 {2}else{1}, "node_id":if phase==1 {"A2"}else{"A1"}, "name":name,
+                "size":5000000,"browser_download_url":url,"digest":if phase==3 {format!("sha256:{}","b".repeat(64))}else{digest}
+            })]};
+            Reply::ok(serde_json::json!({"node_id":"R1","tag_name":"v2.0.0","assets":assets}).to_string())
+        }).await;
+        let sources = DetailSources {
+            github_api_base: Some(&api.base),
+            forge: None,
+        };
+        let host = SourcesHost {
+            state: &state,
+            sources,
+            system_tools: false,
+        };
+        for logged_in in [false, true] {
+            phase.store(0, std::sync::atomic::Ordering::SeqCst);
+            *state.github_token.lock().unwrap() = logged_in.then(|| "fixture".into());
+            let check = |force| {
+                crate::services::updates_check::check_for_updates_inner(&state, force, sources)
+            };
+            let mut report = check(true).await.unwrap();
+            assert_eq!(
+                report.items.len(),
+                1,
+                "{method} logged_in={logged_in} report={report:?}"
+            );
+            let target = report.items.remove(0).release_target.unwrap();
+            let cached = check(false)
+                .await
+                .unwrap()
+                .items
+                .remove(0)
+                .release_target
+                .unwrap();
+            assert_eq!(target, cached);
+            assert_eq!(target.candidates.as_ref().unwrap()[name], "A1");
+            assert_eq!(target.digests[name], "a".repeat(64));
+            for change in 1..=3 {
+                phase.store(change, std::sync::atomic::Ordering::SeqCst);
+                let result =
+                    download::download_bound(state.events.as_ref(), &host, id, None, Some(&cached))
+                        .await;
+                assert!(
+                    matches!(result, Err(crate::AppError::ReleaseChanged)),
+                    "{method} {change} {result:?}"
+                );
+                assert_eq!(file.hits(), 0);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn split_default_cannot_switch_to_another_displayed_asset() {
+    let temp = yezi_net::test_support::private_tempdir();
+    let (state, _, _) = setup_state(temp.path());
+    let item = split_fixture();
+    let id = item.id.clone();
+    state
+        .catalog
+        .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+        .unwrap();
+    let file = serve(|_| Reply::ok("unexpected download")).await;
+    let base = file.base.clone();
+    let removed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let phase = removed.clone();
+    let api=serve(move |req| {
+        if !req.contains("/releases/latest"){return Reply::status("404 Not Found");}
+        let names=["Cumora-Setup-x64.exe","Cumora-portable-windows-x64.zip"];
+        let assets:Vec<_>=names.iter().enumerate().skip(usize::from(phase.load(std::sync::atomic::Ordering::SeqCst))).map(|(n,name)|serde_json::json!({"id":n+1,"name":name,"browser_download_url":format!("{base}/{name}"),"size":6000000})).collect();
+        Reply::ok(serde_json::json!({"id":1,"tag_name":"v2","assets":assets}).to_string())
+    }).await;
+    let sources = DetailSources {
+        github_api_base: Some(&api.base),
+        forge: None,
+    };
+    let mut detail =
+        crate::repositories::detail_service::resolve_app_detail(&state, sources, &id, true)
+            .await
+            .unwrap();
+    crate::installer::capabilities::for_host(&state)
+        .await
+        .unwrap()
+        .project(&mut detail, win_host());
+    crate::release_assets::rank::order_projected_assets(
+        &mut detail.releases,
+        &detail.core.repo,
+        win_host(),
+    );
+    crate::release_assets::rank::project_default_asset(&mut detail.releases, win_host());
+    crate::services::catalog_detail::project_release(&state, &id, &mut detail).unwrap();
+    let target = detail.release_target.unwrap();
+    assert_eq!(target.assets.as_ref().unwrap().len(), 2);
+    assert_eq!(
+        target.default_asset.as_deref(),
+        Some("Cumora-Setup-x64.exe")
+    );
+    removed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let req = InstallRequest {
+        app_id: id,
+        release_target: Some(target),
+        mode: InstallMode::Install,
+        ..Default::default()
+    };
+    let result = install_or_update_with_sources(None, &state, sources, req, win_host()).await;
+    assert!(
+        matches!(result, Err(crate::AppError::ReleaseChanged)),
+        "{result:?}"
+    );
+    assert_eq!(file.hits(), 0);
 }

@@ -11,7 +11,7 @@ import type {
   ViewType,
 } from '../../types';
 import { tauriApi } from '../../services/api';
-import { installArgs, releaseChanged, installErrorMessage, installPendingKind, isAlreadyCurrent } from '../../services/api/installer';
+import { releaseChanged, installErrorMessage, installPendingKind, isAlreadyCurrent } from '../../services/api/installer';
 import { normalizeId, normalizeIdLowerSet } from '../../services/normalizeId';
 import type { CatalogListsStore } from './useCatalogLists';
 import type { BatchInstallOutcome } from './useInstallState';
@@ -65,6 +65,7 @@ export function useUpdatesState({
   const ownsInventory = inventory !== undefined;
   const snapshotSeq = useRef(0);
   const session = useRef(0);
+  const streamInvalidated = useRef(false);
   const rulesSeq = useRef(0);
   const [updateRules, setUpdateRules] = useState<UpdateRule[]>([]);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
@@ -114,7 +115,7 @@ export function useUpdatesState({
     trackSubscription(
       ctx,
       tauriApi.onUpdateItemFound((item) => {
-        if (!ctx.mounted) return;
+        if (!ctx.mounted || streamInvalidated.current) return;
         ++snapshotSeq.current;
         invalidateDetailMemoryCache([item.app_id]);
         setUpdates((prev) => {
@@ -133,6 +134,7 @@ export function useUpdatesState({
       ctx,
       tauriApi.onUpdateCheckProgress((payload) => {
         if (!ctx.mounted) return;
+        if (payload.checked === 0) streamInvalidated.current = false;
         setUpdateCheckProgress(payload);
       }),
     );
@@ -141,6 +143,7 @@ export function useUpdatesState({
       ctx,
       tauriApi.onUpdateCheckFinished(() => {
         if (!ctx.mounted) return;
+        if (streamInvalidated.current) refreshUpdatesSnapshotFromDb();
         setIsCheckingUpdates(false);
         setUpdateCheckProgress(null);
       }),
@@ -156,6 +159,15 @@ export function useUpdatesState({
       snapshotSeq.current += 1;
       setUpdates(rows);
     });
+    const invalidateSnapshot = (id?: string) => {
+      ++session.current;
+      ++rulesSeq.current;
+      streamInvalidated.current = true;
+      setUpdates(prev => id ? prev.filter(item => normalizeId(item.app_id) !== normalizeId(id)) : []);
+      refreshUpdatesSnapshotFromDb();
+    };
+    listenWindowEvent(ctx, 'yezi:catalog-synced', () => invalidateSnapshot());
+    listenWindowEvent(ctx, 'yezi:update-invalidated', event => invalidateSnapshot((event as CustomEvent<string>).detail));
     listenWindowEvent(ctx, 'yezi:oauth-changed', (event) => {
       ++session.current;
       ++rulesSeq.current;
@@ -234,20 +246,22 @@ export function useUpdatesState({
 
   const handleApplyUpdate = useLatestCallback(async (id: string) => {
     const update = updatesRef.current.find(item => normalizeId(item.app_id) === normalizeId(id));
+    if (!update && session.current > 0) return;
     if (installExecutorRef.current) {
       if (update?.release_target) await installExecutorRef.current.applyUpdate(id, undefined, update.latest_version, update.release_target);
       else await installExecutorRef.current.applyUpdate(id);
       return;
     }
     try {
-      const updatedApp = await tauriApi.installApp(...installArgs(id, {
+      const updatedApp = await tauriApi.installApp(id, {
         mode: 'update', releaseTarget: update?.release_target, expectedVersion: update?.release_target?.tag,
-      }));
+      });
       const key = normalizeId(id);
       setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), updatedApp]);
       setUpdates((prev) => prev.filter((u) => normalizeId(u.app_id) !== key));
       showToastRef.current(tRef.current('toast.update_success', { name: updatedApp.app_name || id }), 'success');
     } catch (err) {
+      if (releaseChanged(err)) window.dispatchEvent(new CustomEvent('yezi:update-invalidated', { detail: id }));
       const error = installErrorMessage(err, tRef.current('install_confirm.unverified_source'));
       showToastRef.current(tRef.current('toast.update_failed', { error }), 'error');
     }
@@ -316,6 +330,12 @@ export function useUpdatesState({
 
       for (const u of targets) {
         if (!mounted.current) return;
+        if (session.current > 0 && !updatesRef.current.some(item =>
+          normalizeId(item.app_id) === normalizeId(u.app_id) && item.latest_version === u.latest_version &&
+          JSON.stringify(item.release_target) === JSON.stringify(u.release_target))) {
+          skipped++;
+          continue;
+        }
         try {
           if (executor) {
             const outcome = u.release_target
@@ -330,9 +350,9 @@ export function useUpdatesState({
               skipped++;
             }
           } else {
-            const updatedApp = await tauriApi.installApp(...installArgs(u.app_id, {
+            const updatedApp = await tauriApi.installApp(u.app_id, {
               mode: 'update', expectedVersion: u.latest_version, releaseTarget: u.release_target,
-            }));
+            });
             const key = normalizeId(u.app_id);
             setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), updatedApp]);
             updatedIds.add(key);
@@ -343,6 +363,7 @@ export function useUpdatesState({
             skipped++;
             updatedIds.add(normalizeId(u.app_id));
           } else if (releaseChanged(err)) {
+            window.dispatchEvent(new CustomEvent('yezi:update-invalidated', { detail: u.app_id }));
             skipped++;
             showToastRef.current(`${u.app_id} · ${tRef.current('detail.install.release_changed')}`, 'warning');
           } else if (installPendingKind(err)) pending++; else failCount++;

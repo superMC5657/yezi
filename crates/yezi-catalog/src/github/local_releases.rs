@@ -37,21 +37,62 @@ fn parse_repo(id: &str, repo: &Value) -> Option<LocalRelease> {
     })
 }
 
-fn batch_query(ids: &[String], targets: &[String]) -> (String, Value) {
-    let repos = ids.iter().enumerate().filter_map(|(i, id)| {
-        let (owner, repo) = id.split_once('/')?;
-        Some((i, owner, repo))
-    });
-    repository_query_with(repos, "isPrivate", |i, _, _| {
-        let mut fields = String::new();
-        if i < targets.len() {
-            fields.push_str(" stargazerCount forkCount");
+struct QueryRepo {
+    coord: String,
+    stats: bool,
+    release: bool,
+}
+
+#[derive(Default)]
+struct BatchPlan {
+    repos: Vec<QueryRepo>,
+    indices: std::collections::HashMap<String, usize>,
+    apps: Vec<(usize, usize)>,
+}
+
+impl BatchPlan {
+    fn index(&mut self, coord: &str) -> usize {
+        *self.indices.entry(coord.to_owned()).or_insert_with(|| {
+            self.repos.push(QueryRepo {
+                coord: coord.to_owned(),
+                stats: false,
+                release: false,
+            });
+            self.repos.len() - 1
+        })
+    }
+
+    fn add(&mut self, source: &str, target: &str) -> bool {
+        let needed = usize::from(!self.indices.contains_key(source))
+            + usize::from(target != source && !self.indices.contains_key(target));
+        if self.repos.len() + needed > BATCH_SIZE {
+            return false;
         }
-        if targets.contains(&ids[i]) {
-            fields.push_str(" latestRelease { id tagName publishedAt }");
-        }
-        fields
-    })
+        let source = self.index(source);
+        let target = self.index(target);
+        self.repos[source].stats = true;
+        self.repos[target].release = true;
+        self.apps.push((source, target));
+        true
+    }
+
+    fn query(&self) -> (String, Value) {
+        let repos = self.repos.iter().enumerate().filter_map(|(i, row)| {
+            let (owner, repo) = row.coord.split_once('/')?;
+            Some((i, owner, repo))
+        });
+        repository_query_with(repos, "isPrivate", |i, _, _| {
+            let row = &self.repos[i];
+            let mut fields = String::new();
+            if row.stats {
+                fields.push_str(" stargazerCount forkCount");
+            }
+            if row.release {
+                fields.push_str(" latestRelease { id tagName publishedAt }");
+            }
+            fields
+        })
+    }
 }
 
 /// 不持锁等待网络。目录成员或会话在请求期间变化时，丢弃这一轮的结果。
@@ -88,35 +129,16 @@ pub async fn refresh_local_releases(
     let mut release_ids = std::collections::HashMap::new();
     let mut remaining = ids.as_slice();
     while !remaining.is_empty() {
-        let mut coords = Vec::new();
-        let mut targets = Vec::new();
+        let mut plan = BatchPlan::default();
         for id in remaining {
-            let coords_for_app = state.catalog().get_release_coordinates(id)?;
-            let target =
-                format!("{}/{}", coords_for_app.owner, coords_for_app.repo).to_ascii_lowercase();
-            if coords.len()
-                + usize::from(!coords.contains(id))
-                + usize::from(target != *id && !coords.contains(&target))
-                > BATCH_SIZE
-            {
+            let target = state.catalog().get_release_coordinates(id)?;
+            let coord = format!("{}/{}", target.owner, target.repo).to_ascii_lowercase();
+            if !plan.add(id, &coord) {
                 break;
             }
-            if !coords.contains(id) {
-                coords.push(id.clone());
-            }
-            if !coords.contains(&target) {
-                coords.push(target.clone());
-            }
-            targets.push(target);
         }
-        let (batch, rest) = remaining.split_at(targets.len());
+        let (batch, rest) = remaining.split_at(plan.apps.len());
         remaining = rest;
-        coords = batch.to_vec();
-        for target in &targets {
-            if !coords.contains(target) {
-                coords.push(target.clone());
-            }
-        }
         auth.check_current(state)?;
         {
             let db = state.db()?;
@@ -124,7 +146,7 @@ pub async fn refresh_local_releases(
                 before.insert(id.as_str(), db.release_evidence(id)?);
             }
         }
-        let (query, vars) = batch_query(&coords, &targets);
+        let (query, vars) = plan.query();
         let response = auth
             .scope(
                 state.signals(),
@@ -151,11 +173,10 @@ pub async fn refresh_local_releases(
         {
             break;
         }
-        for (i, id) in batch.iter().enumerate() {
+        for (id, (i, index)) in batch.iter().zip(plan.apps) {
             let source = release_repository(&body, errors, i).filter(|r| r["isPrivate"] == false);
             let counts = source
                 .and_then(|r| Some((r["stargazerCount"].as_u64()?, r["forkCount"].as_u64()?)));
-            let index = coords.iter().position(|key| key == &targets[i]).unwrap();
             let Some(mut repo) = release_repository(&body, errors, index)
                 .filter(|repo| repo["isPrivate"] == false && repo.get("latestRelease").is_some())
                 .cloned()

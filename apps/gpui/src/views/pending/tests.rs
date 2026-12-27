@@ -711,6 +711,9 @@ fn split_draft_field_reports_invalid_coordinates_and_submission_keeps_source_id(
     let server = tokio.block_on(core.custom().serve_draft_releases(id, target, "v0.21.1"));
     item.release_repo = None;
     item.default_version = "v0".into();
+    item.aliases = (0..18)
+        .map(|n| format!("{}{}", "跨平台桌面应用".repeat(6), n))
+        .collect();
     core.custom()
         .write_custom_draft(item, yezi_core::services::DraftWrite::Create)
         .unwrap();
@@ -744,12 +747,27 @@ fn split_draft_field_reports_invalid_coordinates_and_submission_keeps_source_id(
     let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
     assert_eq!(value["id"], id);
     assert_eq!(value["release_repo"], "yetone/cumora-releases");
-    assert!(core
-        .custom()
-        .get_custom_app_pr_url(id)
-        .unwrap()
-        .contains("cumora-releases"));
+    let url = core.custom().get_custom_app_pr_url(id).unwrap();
+    assert!(url.contains("cumora-releases") && url.len() > 8000);
+    let mut copied = String::new();
+    let result = run_submit_prefill_with_effects(
+        Locale::EnUs,
+        &url,
+        Some(&payload),
+        |text| {
+            copied = text.to_owned();
+            Ok(())
+        },
+        |actual| {
+            assert_eq!(actual, url);
+            Ok(())
+        },
+    );
+    assert!(result.opened_url);
+    assert_eq!(copied, payload);
     if let Ok(dir) = std::env::var("YEZI_052_FIXTURE_DIR") {
+        std::fs::write(std::path::Path::new(&dir).join("gpui.url"), url).unwrap();
+        std::fs::write(std::path::Path::new(&dir).join("gpui.copy"), copied).unwrap();
         std::fs::write(std::path::Path::new(&dir).join("gpui.json"), payload).unwrap();
     }
 }

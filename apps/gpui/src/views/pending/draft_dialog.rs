@@ -46,7 +46,7 @@ pub fn catalog_items_differ(a: &CatalogItem, b: &CatalogItem) -> bool {
     serde_json::to_value(a).ok() != serde_json::to_value(b).ok()
 }
 
-/// 草稿表单的 10 个单行文本字段（顺序即 `PendingDraftDialog::inputs` 下标）。
+/// 草稿表单的单行文本字段（顺序即 `PendingDraftDialog::inputs` 下标）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DraftField {
     Owner,

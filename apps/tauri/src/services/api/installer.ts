@@ -47,9 +47,9 @@ function notifyHistoryChanged() {
   window.dispatchEvent(new Event('yezi:installation-history-changed'));
 }
 
-/** 将具名安装意图映射到现有调用签名，未设置的尾部选项不传递。 */
-export function installArgs(appId: string, request: {
-  mode: InstallMode;
+export interface InstallRequest {
+  quickInstall?: boolean;
+  mode?: InstallMode;
   assetName?: string;
   customInstallDir?: string;
   allowUnverified?: boolean;
@@ -59,30 +59,13 @@ export function installArgs(appId: string, request: {
   expectedVersion?: string;
   expectedInstallDir?: string;
   releaseTarget?: ReleaseTarget;
-}): Parameters<typeof installApp> {
-  const args: Parameters<typeof installApp> = [
-    appId, request.assetName, request.customInstallDir, request.allowUnverified, request.mode,
-    request.approval, request.placement, request.bindingToken, request.expectedVersion,
-    request.expectedInstallDir, request.releaseTarget,
-  ];
-  while (args.length > 5 && args.at(-1) === undefined) args.pop();
-  return args;
 }
 
-export async function installApp(
-  appId: string,
-  assetName?: string,
-  customInstallDir?: string,
-  // 无校验清单资产默认被后端拒绝，仅在用户确认后传 true 放行。
-  allowUnverified?: boolean,
-  mode?: InstallMode,
-  approval?: string,
-  placement?: InstallPlacement,
-  bindingToken?: string,
-  expectedVersion?: string,
-  expectedInstallDir?: string,
-  releaseTarget?: ReleaseTarget,
-): Promise<InstalledApp> {
+export async function installApp(appId: string, request: InstallRequest = {}): Promise<InstalledApp> {
+  const {
+    assetName, customInstallDir, allowUnverified, mode, approval, placement, bindingToken,
+    expectedVersion, expectedInstallDir, releaseTarget,
+  } = request;
   return withAttempt(appId, async (attemptId) => {
     try {
       return await tauriInvoke<InstalledApp>(CMD.installApp, {
@@ -92,6 +75,7 @@ export async function installApp(
       customInstallDir: customInstallDir || null,
       ...(placement !== undefined ? { placement } : {}),
       ...(bindingToken ? { bindingToken } : {}),
+      ...(request.quickInstall ? { quickInstall: true } : {}),
       ...(releaseTarget ? { releaseTarget } : {}),
       ...(expectedVersion !== undefined ? { expectedVersion } : {}),
       ...(expectedInstallDir !== undefined ? { expectedInstallDir } : {}),

@@ -734,9 +734,12 @@ pub fn render_detail_header(
                             if record.status == yezi_core::models::ReleaseStatus::Unavailable {
                                 row = row.child(
                                     div().id("retry-release")
-                                        .cursor_pointer()
+                                        .debug_selector(|| "detail-retry-release".into())
+                                        .when(!is_refreshing, |link| link.cursor_pointer())
                                         .child(t(locale, "detail.install.retry_release"))
-                                        .on_click(cx.listener(|modal, _, _, cx| modal.force_refresh(cx))),
+                                        .on_click(cx.listener(|modal, _, _, cx| {
+                                            if !modal.is_refreshing { modal.force_refresh(cx); }
+                                        })),
                                 );
                             }
                             row

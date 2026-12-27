@@ -217,6 +217,15 @@ pub fn release_changed(error: &AppError) -> bool {
     matches!(error, AppError::ReleaseChanged)
 }
 
+fn matches_digest(target: &ReleaseTarget, asset: &ReleaseAsset) -> bool {
+    target.digests.get(&asset.name).is_none_or(|known| {
+        asset
+            .sha256
+            .as_deref()
+            .is_some_and(|actual| known.eq_ignore_ascii_case(actual))
+    })
+}
+
 fn matches_target(detail: &AppDetail, expected: &ReleaseTarget) -> bool {
     detail.release.as_ref().is_some_and(|record| {
         detail.core.id.eq_ignore_ascii_case(&expected.app_id)
@@ -225,6 +234,11 @@ fn matches_target(detail: &AppDetail, expected: &ReleaseTarget) -> bool {
             && expected.tag == detail.core.latest_version
             && record.status == ReleaseStatus::Available
             && detail.is_stale != Some(true)
+            && (expected.assets.is_some()
+                || expected
+                    .candidates
+                    .as_ref()
+                    .is_some_and(|ids| !ids.is_empty() && *ids == record.asset_ids))
     })
 }
 
@@ -247,16 +261,7 @@ pub(super) fn verify_release_target(
         return Err(AppError::ReleaseChanged);
     }
     if let Some(expected) = expected {
-        if !matches_target(detail, expected) {
-            return Err(AppError::ReleaseChanged);
-        }
-        if !expected.digests.is_empty()
-            && !expected
-                .digests
-                .get(&asset.name)
-                .zip(asset.sha256.as_ref())
-                .is_some_and(|(known, actual)| known.eq_ignore_ascii_case(actual))
-        {
+        if !matches_target(detail, expected) || !matches_digest(expected, asset) {
             return Err(AppError::ReleaseChanged);
         }
         if let Some(tokens) = &expected.assets {
@@ -264,6 +269,12 @@ pub(super) fn verify_release_target(
             if tokens.get(&asset.name) != Some(&token) {
                 return Err(AppError::ReleaseChanged);
             }
+        } else if !expected
+            .candidates
+            .as_ref()
+            .is_some_and(|ids| ids.contains_key(&asset.name))
+        {
+            return Err(AppError::ReleaseChanged);
         }
     }
     Ok(())
@@ -284,10 +295,10 @@ async fn fetch_bound_detail(
     clean_id: &str,
     explicit_asset_name: Option<&str>,
     expected: Option<&ReleaseTarget>,
-    initial_install: bool,
+    quick_install: bool,
 ) -> AppResult<AppDetail> {
     // Quick install has no prior detail selection. Pin the source before resolving latest.
-    let quick_source = if initial_install && expected.is_none() && explicit_asset_name.is_none() {
+    let quick_source = if quick_install && expected.is_none() && explicit_asset_name.is_none() {
         Some(
             state
                 .db()?
@@ -303,6 +314,12 @@ async fn fetch_bound_detail(
             expected.is_some() || explicit_asset_name.is_none(),
         )
         .await?;
+    if detail.release.is_none()
+        && detail.is_stale == Some(true)
+        && detail.core.forge.as_deref() == Some("github")
+    {
+        return Err(AppError::ReleaseChanged);
+    }
     if let Some(record) = &detail.release {
         if record.status == ReleaseStatus::Unavailable || detail.is_stale == Some(true) {
             return Err("暂时无法获取发布信息，请重试".into());
@@ -323,19 +340,27 @@ async fn fetch_bound_detail(
     }
     if let Some(target) = expected {
         if !matches_target(&detail, target)
-            || (explicit_asset_name.is_some() && target.assets.is_none())
-            || !target.digests.iter().all(|(name, digest)| {
-                detail.releases.iter().any(|asset| {
-                    asset.name == *name
-                        && asset
-                            .sha256
-                            .as_ref()
-                            .is_some_and(|sha| sha.eq_ignore_ascii_case(digest))
-                })
-            })
-            || explicit_asset_name
-                .is_some_and(|name| !detail.releases.iter().any(|asset| asset.name == name))
+            || !detail
+                .releases
+                .iter()
+                .all(|asset| matches_digest(target, asset))
         {
+            return Err(AppError::ReleaseChanged);
+        }
+        if let Some(tokens) = &target.assets {
+            let selected = explicit_asset_name
+                .or(target.default_asset.as_deref())
+                .ok_or(AppError::ReleaseChanged)?;
+            let asset = detail
+                .releases
+                .iter()
+                .find(|asset| asset.name == selected)
+                .ok_or(AppError::ReleaseChanged)?;
+            let token = source_token(&target.tag, asset).ok_or(AppError::ReleaseChanged)?;
+            if tokens.get(selected) != Some(&token) {
+                return Err(AppError::ReleaseChanged);
+            }
+        } else if explicit_asset_name.is_some() {
             return Err(AppError::ReleaseChanged);
         }
     }
@@ -362,11 +387,13 @@ pub async fn select_download_asset_with_plan(
         explicit_asset_name,
         host,
         None,
+        false,
     )
     .await
     .map_err(|e| e.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn select_bound_asset_with_plan(
     state: &dyn InstallerHost,
     clean_id: &str,
@@ -375,6 +402,7 @@ pub(super) async fn select_bound_asset_with_plan(
     explicit_asset_name: Option<&str>,
     host: TargetHost,
     expected: Option<&ReleaseTarget>,
+    quick_install: bool,
 ) -> AppResult<(AppDetail, ReleaseAsset)> {
     if matches!(
         layout,
@@ -402,7 +430,7 @@ pub(super) async fn select_bound_asset_with_plan(
         clean_id,
         explicit_asset_name,
         expected,
-        mode == InstallMode::Install,
+        quick_install && mode == InstallMode::Install,
     )
     .await?;
     // Do not acquire or download a payload that we know the host cannot install.
@@ -592,6 +620,12 @@ pub(super) async fn select_bound_asset_with_plan(
     )
     .map_err(|e| e.to_user_message())?
     .clone();
+    if mode == InstallMode::Install
+        && explicit_asset_name.is_none()
+        && expected.is_some_and(|t| t.default_asset.as_ref() != Some(&asset.name))
+    {
+        return Err(AppError::ReleaseChanged);
+    }
     Ok((detail, asset))
 }
 

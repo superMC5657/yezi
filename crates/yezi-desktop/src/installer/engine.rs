@@ -41,6 +41,8 @@ pub struct InstallRequest {
     /// “全部更新”清单中用户确认的发布版本。
     pub expected_version: Option<String>,
     pub release_target: Option<yezi_model::models::ReleaseTarget>,
+    /// 只有未展示详情的快捷入口可以首次解析默认安装包。
+    pub quick_install: bool,
     /// Final directory shown in the confirmed location dialog, including any numbered suffix.
     pub expected_install_dir: Option<String>,
     pub asset_name: Option<String>,
@@ -707,6 +709,7 @@ impl InstallEngine {
                 req.asset_name.as_deref(),
                 host,
                 req.release_target.as_ref(),
+                req.quick_install,
             ))
             .await?;
 

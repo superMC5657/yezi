@@ -595,6 +595,7 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             db.save_installed_app(&app).unwrap();
         }
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
+            release_target: None,
             build_changed: None,
             published_at: None,
             app_id: "acme/final-update".to_string(),
@@ -677,6 +678,13 @@ async fn app_store_handles_all_10_core_events_and_8_app_events(cx: &mut TestAppC
             state: yezi_core::models::DownloadState::Downloading,
             message: None,
             file_name: Some("dl.zip".to_string()),
+        }));
+    core.events
+        .emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
+            checked: 0,
+            total: 3,
+            app_id: String::new(),
+            app_name: String::new(),
         }));
     core.events
         .emit(CoreEvent::UpdateCheckProgress(UpdateCheckProgress {
@@ -1887,7 +1895,14 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
             "acme/unverified",
             &yezi_core::models::AppDetail {
                 release_target: None,
-                release: None,
+                release: Some(yezi_core::models::ReleaseRecord {
+                    repo: "acme/unverified".into(),
+                    id: None,
+                    page: None,
+                    date: None,
+                    status: yezi_core::models::ReleaseStatus::Available,
+                    asset_ids: Default::default(),
+                }),
                 core: make_summary("acme/unverified", &["windows", "macos", "linux"]).core,
                 changelog: String::new(),
                 readme_markdown: String::new(),
@@ -1914,7 +1929,14 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
             "acme/retry-inst",
             &yezi_core::models::AppDetail {
                 release_target: None,
-                release: None,
+                release: Some(yezi_core::models::ReleaseRecord {
+                    repo: "acme/retry-inst".into(),
+                    id: None,
+                    page: None,
+                    date: None,
+                    status: yezi_core::models::ReleaseStatus::Available,
+                    asset_ids: Default::default(),
+                }),
                 core: make_summary("acme/retry-inst", &["windows", "macos", "linux"]).core,
                 changelog: String::new(),
                 readme_markdown: String::new(),

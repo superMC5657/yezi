@@ -45,7 +45,7 @@ impl DetailRepository {
                 }
             }
             let resolved_private = repo_private_flag(db, &detail.core, etag_writes);
-            let effective_private = resolved_private.unwrap_or(detail.is_private);
+            let effective_private = detail.is_private || resolved_private == Some(true);
             if effective_private != detail.is_private {
                 let mut detail_with_flag = detail.clone();
                 detail_with_flag.is_private = effective_private;
@@ -66,7 +66,7 @@ impl DetailRepository {
                     core: detail.core.clone(),
                 },
                 confirmed_other: detail.core.platforms.is_empty(),
-                is_private: resolved_private.or(Some(detail.is_private)),
+                is_private: Some(effective_private),
             };
             // 已收录（精选或本地库）id 由 DAO 跳过。
             db.upsert_repo_card(&card)?;
@@ -99,6 +99,7 @@ impl DetailRepository {
         db: &Database,
         raw_ids: &[String],
         card_fallback: bool,
+        catalog: Option<&CatalogService>,
     ) -> Vec<Option<AppSummary>> {
         let canonical: Vec<Option<String>> = raw_ids
             .iter()
@@ -125,12 +126,19 @@ impl DetailRepository {
                 let id = id?;
                 // 同 id 重复出现时详情行可再次投影（克隆），保持与单条查询一致。
                 if let Some(detail) = details.get(&id) {
-                    return Some(Self::detail_summary_without_icon(detail.clone()));
+                    let mut detail = detail.clone();
+                    if let Some(item) = catalog.and_then(|c| c.get_catalog_item(&id)) {
+                        item.overlay_detail(&mut detail);
+                    }
+                    return Some(Self::detail_summary_without_icon(detail));
                 }
-                cards
-                    .get(&id)
-                    .and_then(|s| s.card.as_ref())
-                    .map(|c| c.summary.clone())
+                cards.get(&id).and_then(|s| s.card.as_ref()).map(|c| {
+                    let mut summary = c.summary.clone();
+                    if let Some(item) = catalog.and_then(|c| c.get_catalog_item(&id)) {
+                        item.overlay_detail_core(&mut summary.core);
+                    }
+                    summary
+                })
             })
             .collect()
     }
@@ -342,11 +350,15 @@ mod tests {
             is_private: None,
         })
         .unwrap();
-        let summary =
-            DetailRepository::cached_detail_summaries_without_icon(&db, &["O/R".to_string()], true)
-                .pop()
-                .flatten()
-                .expect("repo card fallback");
+        let summary = DetailRepository::cached_detail_summaries_without_icon(
+            &db,
+            &["O/R".to_string()],
+            true,
+            None,
+        )
+        .pop()
+        .flatten()
+        .expect("repo card fallback");
         assert_eq!(summary.core.id, "o/r");
         assert_eq!(summary.core.stars, 888);
         assert_eq!(summary.core.platforms, vec!["windows", "linux"]);

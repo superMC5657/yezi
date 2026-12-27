@@ -124,6 +124,9 @@ pub struct ReleaseAsset {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseRecord {
+    /// REST 与 GraphQL 共用节点 ID，无节点 ID 的 REST 资产保留数字 ID。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub asset_ids: std::collections::BTreeMap<String, String>,
     pub repo: String,
     pub id: Option<String>,
     pub page: Option<String>,
@@ -531,6 +534,12 @@ pub struct InstalledApp {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseTarget {
+    /// 默认安装仍走自动规划，但规划结果必须是展示的主资产。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_asset: Option<String>,
+    /// 更新检查取得的完整资产身份。缺页、歧义或缺 ID 均不能授权自动更新。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<std::collections::BTreeMap<String, String>>,
     pub app_id: String,
     pub repo: String,
     pub id: String,

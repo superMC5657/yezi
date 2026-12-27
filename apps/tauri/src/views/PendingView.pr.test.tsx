@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import i18n from '../i18n';
@@ -389,4 +391,19 @@ describe('PendingView prefill open via tauriApi (hijack/open-fail/long-url)', ()
     // 仍尝试打开
     expect(openSpy).toHaveBeenCalledWith(longUrl);
   });
+});
+
+it.runIf(process.env.YEZI_052_FIXTURE_DIR)('split integration copies the IPC submission through the long URL branch', async () => {
+  const root = process.env.YEZI_052_FIXTURE_DIR!;
+  const url = fs.readFileSync(path.join(root, 'tauri.url'), 'utf8');
+  const payload = fs.readFileSync(path.join(root, 'tauri.json'), 'utf8');
+  expect(url.length).toBeGreaterThan(PREFILL_URL_LENGTH_LIMIT);
+  const open = vi.spyOn(tauriApi, 'openUrl').mockResolvedValue(undefined);
+  const write = stubClipboard();
+  await runSubmitPrefillFlow({ t: i18n.t.bind(i18n), notify: vi.fn() }, {
+    loadUrl: async () => url, loadPayload: async () => payload, failLabel: 'yetone/cumora',
+  });
+  expect(write).toHaveBeenCalledExactlyOnceWith(payload);
+  expect(open).toHaveBeenCalledWith(url);
+  fs.writeFileSync(path.join(root, 'tauri.copy'), write.mock.calls[0][0]);
 });

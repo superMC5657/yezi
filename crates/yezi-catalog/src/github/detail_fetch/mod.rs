@@ -271,6 +271,7 @@ fn reuse_304_cached(
     let payload: crate::github::models::GitHubReleaseResponse = serde_json::from_str(raw).ok()?;
     let tag = payload.tag_name.trim();
     if tag.is_empty()
+        || existing.release.is_none()
         || existing.release.as_ref().and_then(|r| r.id.as_ref())
             != payload
                 .node_id
@@ -295,6 +296,8 @@ fn reuse_304_cached(
         return None;
     }
     let mut detail = existing.clone();
+    detail.release.as_mut()?.asset_ids =
+        super::update_releases::rest_asset_ids(&payload.assets).unwrap_or_default();
     super::detail_assets::heal_cached_detail(&mut detail, catalog_item);
     detail.cached_at = Some(crate::github::http::now_secs());
     detail.is_stale = None;
@@ -605,6 +608,7 @@ pub async fn draft_release(
     let (owner, repo) = target.split_once('/').ok_or("release_repo")?;
     let endpoint = crate::github::github_latest_release_endpoint(owner, repo);
     let headers = super::http::token_headers(token);
+    let attempt = yezi_net::signals::AuthAttempt::for_headers(None, &headers);
     let (result, _, partial) = super::http::get_with_etag_diag_inner(
         &crate::forge::http::api_client(),
         &endpoint,
@@ -614,12 +618,21 @@ pub async fn draft_release(
         None,
     )
     .await;
+    if matches!(result, EtagGetOutcome::Unauthorized) {
+        attempt.check_401(401, "op=draft-release");
+    }
+    if partial {
+        return Err("release_repo: 发布响应不完整，请重试".into());
+    }
     let EtagGetOutcome::Fresh { text, .. } = result else {
         return Err("release_repo: 暂时无法获取发布信息".into());
     };
     let release: super::models::GitHubReleaseResponse =
         serde_json::from_str(&text).map_err(|_| "release_repo: 发布响应不完整")?;
-    if partial || release.draft || release.prerelease || release.tag_name.trim().is_empty() {
+    if release.tag_name.trim().is_empty() {
+        return Err("release_repo: 发布响应不完整，请重试".into());
+    }
+    if release.draft || release.prerelease {
         return Err("release_repo: 暂无可用发布版本".into());
     }
     let platforms = super::detail_assets::lite_platforms_for_github_assets(&release.assets, None);
@@ -998,6 +1011,8 @@ impl CatalogService {
             resolve_effective_descriptions(catalog_item.as_ref(), desc, repo_info.as_ref());
 
         let release = ReleaseRecord {
+            asset_ids: super::update_releases::rest_asset_ids(&release_resp.assets)
+                .unwrap_or_default(),
             repo: release_repo,
             id: release_resp
                 .node_id

@@ -319,8 +319,12 @@ fn cached_or_catalog_summaries_deferred(
     catalog: &crate::github::CatalogService,
     ids: &[String],
 ) -> (Vec<Option<AppSummary>>, Vec<crate::icons::DeferredIcon>) {
-    let cached =
-        crate::repositories::DetailRepository::cached_detail_summaries_without_icon(db, ids, true);
+    let cached = crate::repositories::DetailRepository::cached_detail_summaries_without_icon(
+        db,
+        ids,
+        true,
+        Some(catalog),
+    );
     let mut rows = Vec::with_capacity(ids.len());
     let mut pendings = Vec::with_capacity(ids.len());
     for (raw, cached) in ids.iter().zip(cached) {
@@ -336,9 +340,6 @@ fn cached_or_catalog_summaries_deferred(
                     &summary.core.repo,
                 )
             };
-            if let Some(cat_item) = cat_item {
-                cat_item.overlay_detail_core(&mut summary.core);
-            }
             catalog.stamp_summary(&mut summary);
             rows.push(Some(summary));
             pendings.push(pending);
@@ -387,6 +388,7 @@ fn cached_detail_summary(db: &crate::db::Database, raw_id: &str) -> Option<AppSu
         db,
         &[raw_id.to_string()],
         true,
+        None,
     )
     .pop()
     .flatten()

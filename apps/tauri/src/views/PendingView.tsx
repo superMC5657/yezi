@@ -253,7 +253,7 @@ export const PendingView: React.FC<PendingViewProps> = (props) => {
       case 'link':
         return setDialog({ kind: 'issue', entry });
       case 'duplicate':
-        return setDialog({ kind: 'draft', sourceId: null, item: { ...entry.item, id: '', owner: '', repo: '', added_at: undefined } });
+        return setDialog({ kind: 'draft', sourceId: null, item: { ...entry.item, id: '', owner: '', repo: '', release_repo: undefined, added_at: undefined } });
       case 'delete':
         return move(
           id,

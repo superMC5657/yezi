@@ -416,9 +416,7 @@ describe('useInstallState：安装流', () => {
     mocks.installApp.mockRejectedValueOnce(new Error(gateError)).mockResolvedValueOnce(makeInstalled('acme/tool'));
     await act(async () => rendered.result.current.handleInstallApp('acme/tool', 'tool.zip', '/bin', 'shared'));
     act(() => rendered.result.current.confirmUnverifiedInstall());
-    await waitFor(() => expect(mocks.installApp).toHaveBeenLastCalledWith(
-      'acme/tool', 'tool.zip', '/bin', true, 'install', token, 'shared',
-    ));
+    await waitFor(() => expect(mocks.installApp).toHaveBeenLastCalledWith('acme/tool', { assetName: 'tool.zip', customInstallDir: '/bin', allowUnverified: true, mode: 'install', approval: token, placement: 'shared' }));
   });
 
   it('成功：列表大小写不敏感去重替换 + success toast', async () => {
@@ -430,7 +428,7 @@ describe('useInstallState：安装流', () => {
       await rendered.result.current.handleInstallApp('acme/atlas');
     });
 
-    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', undefined, undefined, undefined, 'install');
+    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', { quickInstall: true, mode: 'install' });
 
     expect(rendered.result.current.installedApps).toHaveLength(1);
     expect(rendered.result.current.installedApps[0].app_name).toBe('Atlas');
@@ -453,7 +451,7 @@ describe('useInstallState：安装流', () => {
       await rendered.result.current.handleInstallApp('acme/atlas');
     });
 
-    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', undefined, undefined, undefined, 'install');
+    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', { quickInstall: true, mode: 'install' });
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -919,7 +917,7 @@ describe('useInstallState：批量安装无校验确认门禁', () => {
 
     await expect(outcomePromise).resolves.toBe('installed');
     expect(mocks.installApp).toHaveBeenCalledTimes(2);
-    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/unverified', undefined, undefined, true, 'install', token);
+    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/unverified', { quickInstall: true, allowUnverified: true, mode: 'install', approval: token });
     expect(rendered.result.current.unverifiedInstallPrompt).toBeNull();
   });
 
@@ -1087,11 +1085,12 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     const id = 'acme/observed';
     const asset = 'tool-windows-x64.msix';
     const choice = 'appx-choice:' + 'a1'.repeat(32);
+    const releaseTarget = { app_id: id, repo: 'acme/builds', id: 'R2', tag: 'v2', assets: { [asset]: 'asset-id' } };
     let rejectRetry!: (error: string) => void;
     mocks.installApp.mockRejectedValueOnce('Windows refused the first request')
       .mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }));
     await act(async () => {
-      await expect(rendered.result.current.handleObservedPackageUpdate(id, asset, choice)).rejects.toBeTruthy();
+      await expect(rendered.result.current.handleObservedPackageUpdate(id, asset, choice, releaseTarget)).rejects.toBeTruthy();
     });
     const failed = rendered.result.current.downloadTasksStore.getTask(id)!;
     expect(failed).toMatchObject({ status:'error', requestedAsset:asset, observedPackageChoice:choice });
@@ -1100,7 +1099,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     const button = screen.getByRole('button', { name:i18n.t('installed.retry_download') });
     act(() => { fireEvent.click(button); fireEvent.click(button); });
     expect(mocks.installApp).toHaveBeenCalledTimes(2);
-    expect(mocks.installApp).toHaveBeenLastCalledWith(id, asset, undefined, undefined, 'update', undefined, undefined, choice);
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, { assetName: asset, mode: 'update', bindingToken: choice, releaseTarget });
     expect(mocks.previewFileConsent).not.toHaveBeenCalled();
     await act(async () => rejectRetry('The observed generation changed; choose again'));
     expect(rendered.result.current.downloadTasksStore.getTask(id)).toMatchObject({status:'error', message:'The observed generation changed; choose again'});
@@ -1127,7 +1126,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
     await act(async () => { await rendered.result.current.handleRetryDownloadTask(failed); });
     expect(mocks.installApp).toHaveBeenCalledTimes(2);
-    expect(mocks.installApp).toHaveBeenLastCalledWith(id, asset, undefined, undefined, 'install');
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, { assetName: asset, mode: 'install' });
     expect(rendered.result.current.downloadTasksStore.getTask(id)).toMatchObject({ status: 'error', message: retryBlocked });
     expect(rendered.result.current.installedApps).toEqual([]);
   });
@@ -1158,7 +1157,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(rendered.result.current.installedApps).toEqual([]);
     mocks.installApp.mockResolvedValueOnce(makeInstalled('acme/tool'));
     await act(async () => { rendered.result.current.handleRetryDownloadTask(failed); });
-    expect(mocks.installApp).toHaveBeenLastCalledWith('Acme/Tool', undefined, undefined, undefined, 'install');
+    expect(mocks.installApp).toHaveBeenLastCalledWith('Acme/Tool', { quickInstall: true, mode: 'install' });
     act(() => { mocks.progressCb?.({ ...frame, state: 'installing' }); });
     expect(rendered.result.current.downloadTasksStore.getTasks()).toEqual([]);
     expect(rendered.result.current.installedApps).toHaveLength(1);
@@ -1255,11 +1254,12 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     const message = 'SHA-256 mismatch: observed bytes differ';
     const failure = { kind: 'integrity_mismatch', message };
     const command = mode === 'install' ? mocks.installApp : mocks.downloadAsset;
+    const releaseTarget = {app_id: 'acme/tool', repo: 'other/builds', id: 'R1', tag:'v2', default_asset:'tool.exe', assets:{'tool.exe':'token'}};
     command.mockRejectedValueOnce(failure);
     await act(async () => {
       const action = mode === 'install'
-        ? rendered.result.current.handleInstallApp('acme/tool')
-        : rendered.result.current.handleDownloadAsset('acme/tool');
+        ? rendered.result.current.handleInstallApp('acme/tool', undefined, undefined, undefined, undefined, releaseTarget, true)
+        : rendered.result.current.handleDownloadAsset('acme/tool', 'tool.exe', releaseTarget);
       if (mode === 'install') await expect(action).rejects.toThrow(message);
       else await expect(action).rejects.toBe(failure);
     });
@@ -1271,6 +1271,8 @@ describe('useInstallState：全局下载任务与协同取消', () => {
     expect(failed).toMatchObject({ status: 'error', isTampered: true, isCancelling: false, message });
     act(() => { rendered.result.current.handleRetryDownloadTask(failed); });
     expect(command).toHaveBeenCalledTimes(1);
+    if (mode === 'install') expect(command).toHaveBeenCalledWith('acme/tool', {mode, releaseTarget});
+    else expect(command).toHaveBeenCalledWith('acme/tool', 'tool.exe', releaseTarget);
     expect(rendered.result.current.installedApps).toEqual([]);
   });
 
@@ -1372,7 +1374,7 @@ describe('useInstallState：全局下载任务与协同取消', () => {
       await act(async () => {
         await rendered.result.current.handleUpdateApp('Acme/Atlas');
       });
-      expect(mocks.installApp).toHaveBeenCalledWith('Acme/Atlas', undefined, undefined, undefined, 'update');
+      expect(mocks.installApp).toHaveBeenCalledWith('Acme/Atlas', { mode: 'update' });
       expect(events).toContainEqual(['Acme/Atlas', 'acme/atlas']);
     } finally {
       window.removeEventListener('yezi:detail-cache-invalidate', listener);
@@ -1393,8 +1395,8 @@ describe('单次确认仅绑定当前请求', () => {
       confirm();
     });
     expect(mocks.installApp.mock.calls).toEqual([
-      ['acme/atlas', 'a.zip', '/target', undefined, 'install'],
-      ['acme/atlas', 'a.zip', '/target', true, 'install', token],
+      ['acme/atlas', { assetName: 'a.zip', customInstallDir: '/target', mode: 'install' }],
+      ['acme/atlas', { assetName: 'a.zip', customInstallDir: '/target', allowUnverified: true, mode: 'install', approval: token }],
     ]);
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('asset changed'), 'error');
     expect(rendered.result.current.unverifiedInstallPrompt).toBeNull();
@@ -1444,7 +1446,7 @@ describe('外部单文件按需确认', () => {
     expect(task.expectedInstallDir).toBe('D:/bin');
     act(() => result.current.handleRetryDownloadTask(task));
     await waitFor(() => expect(mocks.installApp).toHaveBeenCalledTimes(3));
-    expect(mocks.installApp.mock.calls.map((args) => args[9])).toEqual(['D:/bin', 'D:/bin', 'D:/bin']);
+    expect(mocks.installApp.mock.calls.map((args) => args[1].expectedInstallDir)).toEqual(['D:/bin', 'D:/bin', 'D:/bin']);
   });
 
   it('refreshes the local package and skips an already reached target without recording success', async () => {
@@ -1468,7 +1470,7 @@ describe('外部单文件按需确认', () => {
     expect(task.expectedVersion).toBe('v2');
     act(() => result.current.handleRetryDownloadTask(task));
     await waitFor(() => expect(mocks.installApp).toHaveBeenCalledTimes(2));
-    expect(mocks.installApp.mock.calls[1][8]).toBe('v2');
+    expect(mocks.installApp.mock.calls[1][1].expectedVersion).toBe('v2');
   });
 
   it('绑定前不下载，确认后仍需独立校验安装包，批量更新只执行一次', async () => {
@@ -1495,8 +1497,8 @@ describe('外部单文件按需确认', () => {
       await expect(pending).resolves.toBe('installed');
     });
     expect(mocks.previewFileConsent).toHaveBeenCalledTimes(1);
-    expect(mocks.installApp).toHaveBeenNthCalledWith(1, id, undefined, undefined, false, 'update', undefined, undefined, plan.token, 'v2');
-    expect(mocks.installApp).toHaveBeenLastCalledWith(id, undefined, undefined, true, 'update', token, undefined, undefined, 'v2');
+    expect(mocks.installApp).toHaveBeenNthCalledWith(1, id, { allowUnverified: false, mode: 'update', bindingToken: plan.token, expectedVersion: 'v2' });
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, { allowUnverified: true, mode: 'update', approval: token, expectedVersion: 'v2' });
   });
 
   it('A 的校验弹窗和 B 的迟到绑定按顺序完成，绑定凭据随更新提交一次', async () => {
@@ -1518,7 +1520,7 @@ describe('外部单文件按需确认', () => {
       await expect(pending).resolves.toBe('installed');
     });
     expect(mocks.installApp).toHaveBeenCalledTimes(2);
-    expect(mocks.installApp).toHaveBeenLastCalledWith(id, undefined, undefined, false, 'update', undefined, undefined, plan.token);
+    expect(mocks.installApp).toHaveBeenLastCalledWith(id, { allowUnverified: false, mode: 'update', bindingToken: plan.token });
     expect(result.current.installingAppIds.size).toBe(0);
   });
 

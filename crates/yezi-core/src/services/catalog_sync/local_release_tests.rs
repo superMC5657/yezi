@@ -564,7 +564,7 @@ async fn split_local_release_uses_independent_aliases_and_retains_last_success()
         .unwrap();
     let srv=serve(|_|Reply::ok(json!({"data":{
         "r0":{"isPrivate":false,"stargazerCount":12,"forkCount":2},
-        "r1":repo(),"r2":{"isPrivate":false,"latestRelease":{"id":"a2","tagName":"a-v2","publishedAt":"2026-02-02T03:00:00Z"}}
+        "r2":repo(),"r1":{"isPrivate":false,"latestRelease":{"id":"a2","tagName":"a-v2","publishedAt":"2026-02-02T03:00:00Z"}}
     }}).to_string())).await;
     assert!(refresh_local_releases(&state, "2026-02-03", &srv.base)
         .await
@@ -579,8 +579,8 @@ async fn split_local_release_uses_independent_aliases_and_retains_last_success()
         Reply::ok(
             json!({"data":{
         "r0":{"isPrivate":false,"stargazerCount":43,"forkCount":2},
-        "r1":repo(),"r2":null
-    },"errors":[{"path":["r2"]}]})
+        "r2":repo(),"r1":null
+    },"errors":[{"path":["r1"]}]})
             .to_string(),
         )
     })

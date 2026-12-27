@@ -58,9 +58,23 @@ pub(crate) fn project_release(
     detail: &mut AppDetail,
 ) -> crate::AppResult<()> {
     detail.release_target = None;
+    if detail.release.is_none() && detail.core.forge.as_deref().unwrap_or("github") == "github" {
+        // 旧库离线详情缺少发布凭据，只允许阅读。
+        detail.is_stale = Some(true);
+        detail.release = Some(crate::models::ReleaseRecord {
+            repo: clean_id.to_owned(),
+            id: None,
+            date: None,
+            page: None,
+            asset_ids: Default::default(),
+            status: crate::models::ReleaseStatus::Unavailable,
+        });
+    }
     if let Some(record) = detail.release.as_mut() {
         use crate::models::ReleaseStatus;
-        if detail.is_stale == Some(true) {
+        if detail.is_stale == Some(true)
+            || (record.status == ReleaseStatus::Available && record.id.is_none())
+        {
             record.status = ReleaseStatus::Unavailable;
         }
         if record.status == ReleaseStatus::Available {
@@ -72,6 +86,15 @@ pub(crate) fn project_release(
                 record.status = ReleaseStatus::NoMatch;
             }
             detail.release_target = record.id.as_ref().map(|id| crate::models::ReleaseTarget {
+                default_asset: detail
+                    .releases
+                    .iter()
+                    .find(|a| {
+                        a.actions
+                            .is_some_and(|caps| caps.default_selected == Some(true))
+                    })
+                    .map(|a| a.name.clone()),
+                candidates: None,
                 digests: Default::default(),
                 app_id: clean_id.to_owned(),
                 repo: record.repo.to_ascii_lowercase(),

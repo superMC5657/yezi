@@ -64,6 +64,7 @@ impl Approvals {
                 if token == item.token
                     && req.mode == item.request.mode
                     && req.release_target == item.request.release_target
+                    && req.quick_install == item.request.quick_install
                     && req.expected_version == item.request.expected_version
                     && req.expected_install_dir == item.request.expected_install_dir
                     && req.asset_name == item.request.asset_name

@@ -139,7 +139,7 @@ export const AppDetailModal: React.FC<AppDetailModalProps> = ({
     isInstalling ||
     isInstallingGlobal ||
     Boolean(activeDownloadTask && activeDownloadTask.mode !== 'download_only' && (isTaskDownloading || isTaskInstalling));
-  const readOnlyRelease = app.release?.status === 'unavailable' || app.release?.status === 'empty';
+  const readOnlyRelease = Boolean(app.is_stale && !app.release_target && app.forge === 'github') || app.release?.status === 'unavailable' || app.release?.status === 'empty';
   const effectiveIsBusy = readOnlyRelease || effectiveIsInstalling || effectiveIsDownloadingOnly || Boolean(app.isRefreshing && app.release);
   const canCancelDownload = Boolean(onCancelDownload && isTaskDownloading && !activeDownloadTask?.isTampered);
   const isCancellingDownload = Boolean(activeDownloadTask?.isCancelling);

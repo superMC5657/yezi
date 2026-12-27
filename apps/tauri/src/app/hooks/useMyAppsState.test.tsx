@@ -212,7 +212,7 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
     });
 
     await waitFor(() => expect(result.current.updates).toHaveLength(0));
-    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true, 'update', token);
+    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', { allowUnverified: true, mode: 'update', approval: token });
     expect(result.current.installedApps.find((a) => a.app_id === 'acme/win')?.version).toBe('2.0.0');
   });
 
@@ -254,7 +254,7 @@ describe('useMyAppsState：更新走无校验确认与全局锁', () => {
     expect(result.current.isUpdatingAll).toBe(false);
     expect(result.current.updates).toHaveLength(0);
     expect(mocks.installApp).toHaveBeenCalledTimes(3);
-    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', undefined, undefined, true, 'update', token, undefined, undefined, '2.0.0');
+    expect(mocks.installApp).toHaveBeenNthCalledWith(2, 'acme/win', { allowUnverified: true, mode: 'update', approval: token, expectedVersion: '2.0.0' });
   });
 });
 
@@ -312,10 +312,10 @@ describe('批量更新逐项授权', () => {
       await pending;
     });
     expect(mocks.installApp.mock.calls).toEqual([
-      ['acme/a', undefined, undefined, false, 'update', undefined, undefined, undefined, '2'],
-      ['acme/a', undefined, undefined, true, 'update', token, undefined, undefined, '2'],
-      ['acme/b', undefined, undefined, false, 'update', undefined, undefined, undefined, '2'],
-      ['acme/c', undefined, undefined, false, 'update', undefined, undefined, undefined, '2'],
+      ['acme/a', { allowUnverified: false, mode: 'update', expectedVersion: '2' }],
+      ['acme/a', { allowUnverified: true, mode: 'update', approval: token, expectedVersion: '2' }],
+      ['acme/b', { allowUnverified: false, mode: 'update', expectedVersion: '2' }],
+      ['acme/c', { allowUnverified: false, mode: 'update', expectedVersion: '2' }],
     ]);
     expect(result.current.updates).toEqual([targets[1]]);
     expect(result.current.isUpdatingAll).toBe(false);
@@ -441,4 +441,18 @@ describe('本地盘点优先', () => {
     expect(mocks.checkForUpdates).toHaveBeenCalledWith(true, true);
   });
 
+});
+
+it('drops the update count and old batch target after a catalog sync', async () => {
+  const old = {app_id:'acme/win', app_name:'win', current_version:'1.0.0', latest_version:'2.0.0', changelog:'',
+    release_target:{app_id:'acme/win', repo:'other/builds', id:'R1', tag:'2.0.0'}};
+  mocks.getCachedUpdates.mockResolvedValue([old]);
+  const {result}=renderMyApps('home');
+  await waitFor(() => expect(result.current.updatableInstalledCount).toBe(1));
+  mocks.getCachedUpdates.mockResolvedValue([]);
+  await act(async () => {window.dispatchEvent(new Event('yezi:catalog-synced'));});
+  expect(result.current.updatableInstalledCount).toBe(0);
+  expect(result.current.filteredUpdates).toEqual([]);
+  await act(async () => {await result.current.handleBatchUpdateAll([old]);});
+  expect(mocks.installApp).not.toHaveBeenCalled();
 });

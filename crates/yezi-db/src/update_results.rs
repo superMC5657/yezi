@@ -5,6 +5,7 @@ use yezi_model::models::UpdateItem;
 /// 更新中心检查结果持久化行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateCheckRow {
+    pub release_target: Option<yezi_model::models::ReleaseTarget>,
     pub app_id: String,
     pub app_name: String,
     pub installed_version: String,
@@ -23,7 +24,7 @@ pub struct UpdateCheckRow {
 impl UpdateCheckRow {
     pub fn item(&self) -> UpdateItem {
         UpdateItem {
-            release_target: None,
+            release_target: self.release_target.clone(),
             app_id: self.app_id.clone(),
             app_name: self.app_name.clone(),
             current_version: self.installed_version.clone(),
@@ -48,9 +49,9 @@ impl Database {
             row.checked_at
         };
         // 保存检查时的证据。详情或保鲜随后确认的同名新包不能替换用户看到的目标。
-        let target = self
-            .bind_update_target(row.item())?
+        let target = row
             .release_target
+            .as_ref()
             .map(|target| serde_json::to_string(&target))
             .transpose()
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
@@ -106,24 +107,14 @@ impl Database {
         })
     }
 
-    /// 为本轮检查固定当前发布节点及已确认的摘要。
-    pub fn bind_update_target(&self, mut item: UpdateItem) -> Result<UpdateItem> {
-        if let Some(known) = self
-            .release_evidence(&item.app_id)?
-            .filter(|e| e.tag.as_ref() == Some(&item.latest_version))
-        {
-            if let Some(id) = known.release_id {
-                item.release_target = Some(yezi_model::models::ReleaseTarget {
-                    app_id: item.app_id.clone(),
-                    repo: self.release_source(&item.app_id)?,
-                    id,
-                    tag: item.latest_version.clone(),
-                    digests: known.digests,
-                    assets: None,
-                });
+    /// 迟到的失败只能撤销原来那份检查，不能删除重新检查后的同 tag 目标。
+    pub fn discard_checked_target(&self, target: &yezi_model::models::ReleaseTarget) -> Result<()> {
+        self.in_write_scope(|| {
+            if self.checked_target(&target.app_id, &target.tag)?.as_ref() == Some(target) {
+                self.remove_update_result(&target.app_id)?;
             }
-        }
-        Ok(item)
+            Ok(())
+        })
     }
 
     pub fn checked_target(
@@ -313,6 +304,7 @@ mod update_results_tests {
 
     fn row(id: &str, installed: &str, latest: &str, has_update: bool) -> UpdateCheckRow {
         UpdateCheckRow {
+            release_target: None,
             build_changed: None,
             published_at: None,
             app_id: id.to_string(),
@@ -379,7 +371,7 @@ mod update_results_tests {
     #[test]
     fn split_cached_update_freezes_checked_digest_and_never_invents_a_legacy_target() {
         let db = Database::open_in_memory().unwrap();
-        let check = row("o/r", "v1", "v2", true);
+        let mut check = row("o/r", "v1", "v2", true);
         db.save_update_check(&check).unwrap();
         let mut evidence = crate::release_evidence::ReleaseEvidence {
             release_id: Some("node".into()),
@@ -389,6 +381,16 @@ mod update_results_tests {
         };
         db.confirm_release("o/r", &evidence, 1).unwrap();
         assert!(db.get_cached_updates().unwrap()[0].release_target.is_none());
+        check.release_target = Some(yezi_model::models::ReleaseTarget {
+            app_id: "o/r".into(),
+            repo: "o/r".into(),
+            id: "node".into(),
+            tag: "v2".into(),
+            digests: evidence.digests.clone(),
+            candidates: Some([("tool.deb".into(), "id".into())].into()),
+            assets: None,
+            default_asset: None,
+        });
         db.save_update_check(&check).unwrap();
         evidence.digests.insert("tool.deb".into(), "b".repeat(64));
         db.confirm_release("o/r", &evidence, 2).unwrap();
@@ -399,6 +401,17 @@ mod update_results_tests {
             db.checked_target("o/r", "v2").unwrap().as_ref(),
             Some(checked)
         );
+        let mut replacement = checked.clone();
+        replacement.candidates = Some([("tool.deb".into(), "new".into())].into());
+        check.release_target = Some(replacement.clone());
+        db.save_update_check(&check).unwrap();
+        db.discard_checked_target(checked).unwrap();
+        assert_eq!(
+            db.checked_target("o/r", "v2").unwrap().as_ref(),
+            Some(&replacement)
+        );
+        db.discard_checked_target(&replacement).unwrap();
+        assert!(db.get_cached_updates().unwrap().is_empty());
     }
 
     #[test]

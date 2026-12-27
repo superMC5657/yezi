@@ -17,7 +17,7 @@ it('invalidates history after an installation settles, including cancelled and f
   try {
     let finish!: () => void;
     transport.invoke.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
-    const update = installApp('Y/App', undefined, undefined, false, 'update');
+    const update = installApp('Y/App', { allowUnverified: false, mode: 'update' });
     expect(changed).not.toHaveBeenCalled();
     finish();
     await update;
@@ -176,7 +176,7 @@ it('sends the same displayed release on download, install and update', async () 
   transport.invoke.mockClear().mockResolvedValue({});
   await downloadAsset('yetone/cumora', 'setup.exe', target);
   for (const mode of ['install', 'update'] as const) {
-    await installApp('yetone/cumora', 'setup.exe', undefined, false, mode, undefined, undefined, undefined, target.tag, undefined, target);
+    await installApp('yetone/cumora', { assetName: 'setup.exe', allowUnverified: false, mode, expectedVersion: target.tag, releaseTarget: target });
   }
   expect(transport.invoke).toHaveBeenCalledTimes(3);
   for (const [,args] of transport.invoke.mock.calls) {

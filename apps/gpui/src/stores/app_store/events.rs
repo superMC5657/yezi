@@ -169,9 +169,13 @@ impl AppStore {
             }
             CoreEvent::UpdateCheckProgress(payload) => {
                 changes.resources.insert(Resource::UpdateCheck);
+                if payload.checked == 0 {
+                    self.update_stream_invalidated = false;
+                }
                 self.library.is_checking_updates = true;
                 self.library.update_check_progress = Some(payload.clone());
             }
+            CoreEvent::UpdateItemFound(_) if self.update_stream_invalidated => {}
             CoreEvent::UpdateItemFound(item) => {
                 self.updates_revision = self.updates_revision.wrapping_add(1);
                 changes.resources.insert(Resource::Updates);
@@ -190,6 +194,19 @@ impl AppStore {
         }
 
         self.pending_changes = Some(changes);
+    }
+
+    pub(super) fn invalidate_updates(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        self.update_source_revision = self.update_source_revision.wrapping_add(1);
+        self.updates_revision = self.updates_revision.wrapping_add(1);
+        self.update_stream_invalidated = true;
+        if let Some(id) = id {
+            self.library.remove_updates_for(id);
+        } else {
+            self.library.replace_updates(Vec::new());
+        }
+        self.refresh_cached_updates(cx);
+        cx.notify();
     }
 
     pub(super) fn deliver_catalog_sync(&mut self, token: Option<u64>, cx: &mut Context<Self>) {

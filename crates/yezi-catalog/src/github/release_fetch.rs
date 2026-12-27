@@ -14,8 +14,12 @@ pub(crate) async fn confirmed_empty(
     stop: Option<&super::http::BatchStop>,
 ) -> bool {
     let url = format!("{}?per_page=100", latest.trim_end_matches("/latest"));
+    let attempt = yezi_net::signals::AuthAttempt::for_headers(None, headers);
     let (result, _, more) =
         super::http::get_with_etag_diag_inner(client, &url, base, headers, None, stop).await;
+    if matches!(result, EtagGetOutcome::Unauthorized) {
+        attempt.check_401(401, "op=confirm-empty-releases");
+    }
     let EtagGetOutcome::Fresh { text, .. } = result else {
         return false;
     };

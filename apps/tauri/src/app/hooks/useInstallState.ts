@@ -13,7 +13,7 @@ import type {
 } from '../../types';
 import { isCancelledDownloadError, tauriApi } from '../../services/api';
 import { useReviewQueue, reviewToken, revokeUnused, type UnverifiedInstallPrompt } from './useReviewQueue';
-import { installArgs, cancellationStage, releaseChanged, installErrorMessage, installPendingKind, integrityFailureMessage, isAlreadyCurrent, packageCommandReport, readInstallApproval } from '../../services/api/installer';
+import { cancellationStage, releaseChanged, installErrorMessage, installPendingKind, integrityFailureMessage, isAlreadyCurrent, packageCommandReport, readInstallApproval } from '../../services/api/installer';
 import { normalizeId } from '../../services/normalizeId';
 import { invalidateDetailMemoryCache } from './useDetailCacheSync';
 import { useDownloadTasks } from './useDownloadTasks';
@@ -48,6 +48,7 @@ interface UseInstallStateParams {
 }
 
 interface InstallRunOptions {
+  fromDetail?: boolean;
   mode: 'install' | 'update';
   expectedVersion?: string;
   releaseTarget?: ReleaseTarget;
@@ -191,11 +192,14 @@ export function useInstallState({
         }
         beginDownloadTask(key, id, opts);
         started = true;
-        const installed = await tauriApi.installApp(...installArgs(id, {
-          ...opts,
+        const installed = await tauriApi.installApp(id, {
+          ...(opts.mode === 'install' && !opts.fromDetail && !opts.assetName && !opts.releaseTarget ? { quickInstall: true } : {}),
+          mode: opts.mode, assetName: opts.assetName, customInstallDir: opts.customInstallDir,
+          placement: opts.placement, approval: opts.approval, expectedVersion: opts.expectedVersion,
+          expectedInstallDir: opts.expectedInstallDir, releaseTarget: opts.releaseTarget,
           allowUnverified: opts.approval ? true : opts.batch ? false : undefined,
           bindingToken: opts.repairDetailsChoice ?? opts.observedPackageChoice ?? bindingToken,
-        }));
+        });
         if (!mounted.current) return { status: 'installed', app: installed };
         setInstalledApps((prev) => [...prev.filter((a) => normalizeId(a.app_id) !== key), installed]);
         invalidateDetailMemoryCache([id, installed.app_id]);
@@ -221,6 +225,7 @@ export function useInstallState({
         }
         const integrity = observedIntegrityFailure(key) ?? integrityFailureMessage(err);
         if (integrity === undefined && releaseChanged(err)) {
+          if (opts.mode === 'update') window.dispatchEvent(new CustomEvent('yezi:update-invalidated', { detail: id }));
           invalidateDetailMemoryCache([id], { reload: Boolean(opts.batch || !opts.rethrowOnFailure) });
           const message = t('detail.install.release_changed');
           markTaskError(key, message, false);
@@ -304,13 +309,13 @@ export function useInstallState({
   );
 
   const handleInstallApp = useCallback(
-    (id: string, assetName?: string, customInstallDir?: string, placement?: InstallPlacement, expectedInstallDir?: string, releaseTarget?: ReleaseTarget) =>
+    (id: string, assetName?: string, customInstallDir?: string, placement?: InstallPlacement, expectedInstallDir?: string, releaseTarget?: ReleaseTarget, fromDetail = false) =>
       runSingle(id, {
         mode: 'install',
         assetName,
         customInstallDir,
         placement,
-        expectedInstallDir, releaseTarget,
+        expectedInstallDir, releaseTarget, fromDetail,
         onSuccessToast: (installed) => showToast(t('toast.install_success', { name: installed.app_name }), 'success'),
         onError: (errStr) => showToast(t('toast.install_failed', { error: errStr }), 'error'),
         rethrowOnFailure: true,
@@ -673,7 +678,7 @@ export function useInstallState({
           || live.observedPackageChoice !== task.observedPackageChoice || live.requestedAsset !== task.requestedAsset
           || (live.status !== 'error' && live.status !== 'cancelled') || live.isTampered) return;
         void runSingle(task.rawAppId, { mode: 'update', assetName: task.requestedAsset,
-          observedPackageChoice: task.observedPackageChoice });
+          observedPackageChoice: live.observedPackageChoice, expectedVersion: live.expectedVersion, releaseTarget: live.releaseTarget });
         return;
       }
       if (task.mode !== 'download_only' && task.packageFailure?.reason_code === 'dependency_details' && task.packageFailure.repair_details) {
@@ -693,7 +698,7 @@ export function useInstallState({
           task.requestedAsset,
           task.customInstallDir,
           task.placement,
-          task.expectedInstallDir, task.releaseTarget,
+          task.expectedInstallDir, task.releaseTarget, task.fromDetail,
         ).catch(() => undefined);
       }
     },

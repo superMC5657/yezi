@@ -329,6 +329,7 @@ async fn a_linked_program_is_read_and_forgotten_but_never_changed() {
         .db()
         .unwrap()
         .save_update_check(&crate::db::UpdateCheckRow {
+            release_target: None,
             build_changed: None,
             published_at: None,
             app_id: ID.into(),

@@ -34,6 +34,7 @@ pub fn seed(runtime: &tokio::runtime::Runtime, dir: &Path) -> (Arc<CoreRuntime>,
     let raw: AppDetail = serde_json::from_value(json!({
         "id": ID, "owner": "domain27", "repo": "ordered", "name": "Ordered",
         "description": "", "icon": "", "icon_bg": "", "stars": 0, "forks": 0, "license": "MIT",
+        "release": {"repo": ID, "id": "R1", "status": "available"},
         "latest_version": "1.0.0", "category": "external", "category_name": "",
         "is_verified": false, "platforms": ["windows", "linux"],
         "forge": "github", "forge_host": "github.com",

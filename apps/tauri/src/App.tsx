@@ -771,7 +771,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
             platformLoading={isPlatformLoading(selectedApp, platformResolvedOtherIds)}
             oauthUser={oauthUser}
             onClose={closeSelectedDetail}
-            onInstall={handleInstallApp}
+            onInstall={(id, asset, dir, placement, expectedDir, target) => handleInstallApp(id, asset, dir, placement, expectedDir, target, true)}
             onUpdateAsset={myApps.handleDetailUpdate}
             onObservedPackageUpdate={myApps.handleObservedPackageUpdate}
             onLaunch={handleLaunchApp}

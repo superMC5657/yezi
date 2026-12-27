@@ -1,13 +1,45 @@
 //! 已登录的手动更新检查。批次内按别名隔离错误，部分发布数据不能替换 REST 正文及其验证器。
 use super::graphql::{
-    graphql_post_raw_with_timeout, rate_limited, release_repository, repository_query_with,
-    GqlError, GraphqlClient,
+    graphql_post_raw_with_timeout, rate_limited, release_repository, repository_query, GqlError,
+    GraphqlClient,
 };
 use super::metrics::Scene;
 use crate::db::release_evidence::asset_digests;
 use crate::repositories::detail_service::{parse_rfc3339_unix, LightweightRelease};
 use crate::{CatalogHost, RequestCredential};
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+fn unique_ids<'a>(
+    assets: impl Iterator<Item = (&'a str, Option<String>)>,
+) -> Option<BTreeMap<String, String>> {
+    let mut ids = BTreeMap::new();
+    for (name, id) in assets {
+        if name.is_empty()
+            || ids
+                .insert(name.to_owned(), id.filter(|id| !id.is_empty())?)
+                .is_some()
+        {
+            return None;
+        }
+    }
+    Some(ids)
+}
+
+pub(crate) fn rest_asset_ids(
+    assets: &[super::models::GitHubAssetResponse],
+) -> Option<BTreeMap<String, String>> {
+    unique_ids(assets.iter().map(|a| {
+        (
+            a.name.as_str(),
+            a.node_id
+                .clone()
+                .or_else(|| a.id.filter(|id| *id != 0).map(|id| id.to_string())),
+        )
+    }))
+}
 
 pub const BATCH_SIZE: usize = 50;
 
@@ -49,24 +81,16 @@ pub(crate) async fn fetch(
         token: auth.token().ok_or(GqlError::Unauthorized)?,
     };
     let fields = if kind.needs_changelog() {
-        "isPrivate latestRelease { id tagName publishedAt description }"
+        "isPrivate latestRelease { id tagName publishedAt description releaseAssets(first:100) { pageInfo { hasNextPage } nodes { id name digest } } }"
     } else {
         "isPrivate latestRelease { id tagName publishedAt }"
     };
-    let (query, vars) = repository_query_with(
+    let (query, vars) = repository_query(
         group
             .iter()
             .enumerate()
             .map(|(i, c)| (i, c.owner.as_str(), c.repo.as_str())),
         fields,
-        |i, defs, vars| {
-            let Some(name) = group[i].asset else {
-                return String::new();
-            };
-            defs.push(format!("$asset{i}:String!"));
-            vars[format!("asset{i}")] = json!(name);
-            format!("latestRelease {{ releaseAssets(first:2,name:$asset{i}) {{ pageInfo {{ hasNextPage }} nodes {{ name digest }} }} }}")
-        },
     );
     let request = graphql_post_raw_with_timeout(
         ctx,
@@ -99,7 +123,13 @@ pub(crate) async fn fetch(
         match repository.get("latestRelease") {
             Some(Value::Null) => releases.push((i, None, private)),
             Some(value) => {
-                if let Some(row) = parse_release(value, repo.asset, kind) {
+                if let Some(row) = parse_release(
+                    value,
+                    repo.asset,
+                    kind,
+                    &repo.id,
+                    &format!("{}/{}", repo.owner, repo.repo),
+                ) {
                     releases.push((i, Some(row), private));
                 }
             }
@@ -113,6 +143,8 @@ fn parse_release(
     release: &Value,
     asset: Option<&str>,
     kind: UpdateKind,
+    app_id: &str,
+    repo: &str,
 ) -> Option<LightweightRelease> {
     let tag = release["tagName"].as_str()?.trim();
     if tag.is_empty() {
@@ -150,7 +182,38 @@ fn parse_release(
         digests = asset_digests(&assets["nodes"]);
         digests.retain(|key, _| key == name);
     }
+    let target = release["id"]
+        .as_str()
+        .filter(|_| kind.needs_changelog())
+        .map(|id| {
+            let assets = &release["releaseAssets"];
+            let candidates = assets["nodes"]
+                .as_array()
+                .filter(|_| assets["pageInfo"]["hasNextPage"] == false)
+                .and_then(|nodes| {
+                    unique_ids(nodes.iter().map(|n| {
+                        (
+                            n["name"].as_str().unwrap_or_default(),
+                            n["id"]
+                                .as_str()
+                                .filter(|_| n.get("digest").is_some())
+                                .map(str::to_owned),
+                        )
+                    }))
+                });
+            crate::models::ReleaseTarget {
+                app_id: app_id.to_owned(),
+                repo: repo.to_ascii_lowercase(),
+                id: id.to_owned(),
+                tag: tag.to_owned(),
+                assets: None,
+                default_asset: None,
+                candidates,
+                digests: asset_digests(&assets["nodes"]),
+            }
+        });
     Some(LightweightRelease {
+        target,
         release_id: release["id"].as_str().map(str::to_owned),
         tag: tag.to_owned(),
         body,
@@ -181,7 +244,8 @@ mod tests {
         let asset = json!({"name":name, "digest":format!("sha256:{}", "b".repeat(64))});
         let mut release = json!({"tagName":"v1","publishedAt":null,"description":null,
             "releaseAssets":{"nodes":[asset,asset],"pageInfo":{"hasNextPage":false}}});
-        let parse = |row: &Value| parse_release(row, Some(name), UpdateKind::Installed);
+        let parse =
+            |row: &Value| parse_release(row, Some(name), UpdateKind::Installed, "a/b", "a/b");
         assert!(parse(&release).unwrap().asset_digests.is_empty());
         release["releaseAssets"]["nodes"] = json!([{"name":name,"digest":"sha256:bad"}]);
         assert!(parse(&release).unwrap().asset_digests.is_empty());

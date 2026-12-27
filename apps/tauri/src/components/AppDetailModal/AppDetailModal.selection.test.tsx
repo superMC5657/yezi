@@ -331,3 +331,67 @@ it('keeps stale asset names visible without selection or direct download', () =>
   for (const button of buttons) expect(button.disabled).toBe(true);
   expect(container.querySelector('.asset-list-scroll a')).toBeNull();
 });
+
+it.each(['cumora', 'rustdesk'])('split integration dispatches the displayed %s default without forcing a manual selector', async repo => {
+  const host = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+  onTestFinished(() => host.mockRestore());
+  const root = process.env.YEZI_052_FIXTURE_DIR;
+  const asset = FIXTURE_APP.releases[0];
+  const target = { app_id: FIXTURE_APP.id, repo: 'acme/builds', id: 'R1', tag: 'v1.4.0', default_asset: asset.name, assets: { [asset.name]: 'token' } };
+  const app: AppDetailViewModel = root
+    ? JSON.parse(fs.readFileSync(path.join(root, repo + '.detail.json'), 'utf8'))
+    : { ...FIXTURE_APP, release_target: target, release: { id: 'R1', repo: target.repo, status: 'available' } };
+  const onInstall = vi.fn(async (..._args: unknown[]) => {});
+  const onRefresh = vi.fn(async () => {});
+  const {container} = render(<AppDetailModal app={app} isInstalled={false} isManaged={false}
+    platformLoading={false} onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} onRefresh={onRefresh} />);
+  const button = container.querySelector<HTMLButtonElement>('.install-action-buttons button')!;
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>('.install-action-buttons button')];
+  const install = buttons.find(b => b.textContent?.includes('安装')) ?? button;
+  fireEvent.click(install);
+  await waitFor(() => expect(onInstall).toHaveBeenCalledExactlyOnceWith(app.id, undefined, undefined, undefined, undefined, app.release_target));
+  if (root) fs.writeFileSync(path.join(root, repo + '.tauri.json'), JSON.stringify(onInstall.mock.calls[0][5]));
+});
+
+it('drops a selected package when its token changes under the same repository, tag and file name', async () => {
+  const host = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+  onTestFinished(() => host.mockRestore());
+  const update = vi.fn();
+  const view = (token: string) => <AppDetailModal app={{
+    ...FIXTURE_APP, release: {repo: 'other/builds', id: 'R1', status:'available'},
+    release_target: {app_id: FIXTURE_APP.id, repo:'other/builds', id:'R1', tag:'v1.4.0', assets:{ [FIXTURE_APP.releases[1].name]:token }},
+  }} isInstalled isManaged platformLoading={false} onClose={() => {}} onInstall={async () => {}}
+    onUpdateAsset={update} onLaunch={() => {}} />;
+  const {container, rerender} = render(view('old'));
+  fireEvent.click(container.querySelector('.install-action-buttons button')!);
+  fireEvent.click(container.querySelector('.asset-list-scroll .settings-row button')!);
+  expect(screen.getByRole('button', { name: '更新所选包' })).toBeTruthy();
+  rerender(view('new'));
+  expect(screen.queryByRole('button', { name: '更新所选包' })).toBeNull();
+  expect(update).not.toHaveBeenCalled();
+});
+
+it('does not dispatch quick installation from a stale unbound GitHub detail', () => {
+  const onInstall = vi.fn();
+  const { container } = render(<AppDetailModal app={{...FIXTURE_APP, is_stale:true}}
+    isInstalled={false} isManaged={false} platformLoading={false} onClose={() => {}}
+    onInstall={onInstall} onLaunch={() => {}} />);
+  for (const button of container.querySelectorAll('.install-action-buttons button')) fireEvent.click(button);
+  expect(onInstall).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['unavailable', '暂时无法获取发布信息'],
+  ['empty', '暂无可用发布版本'],
+  ['no_match', '该版本暂无适用于当前设备的安装包'],
+] as const)('distinguishes %s without enabling installation', (status, message) => {
+  const app = { ...FIXTURE_APP, latest_version: status === 'no_match' ? 'latest' : '', releases: [],
+    release: { repo: 'other/builds', status } };
+  const onInstall = vi.fn();
+  const { container } = render(<AppDetailModal app={app} isInstalled={false} isManaged={false}
+    platformLoading={false} onClose={() => {}} onInstall={onInstall} onLaunch={() => {}} onRefresh={vi.fn()} />);
+  expect(container.textContent).toContain(message);
+  expect(Boolean(screen.queryByText('重试'))).toBe(status === 'unavailable');
+  expect(container.querySelector('.install-action-buttons button:enabled')).toBeNull();
+  expect(onInstall).not.toHaveBeenCalled();
+});

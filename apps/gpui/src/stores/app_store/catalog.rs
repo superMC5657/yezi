@@ -303,6 +303,7 @@ impl AppStore {
 
     /// 同步重拉权威目录 `full_catalog_apps` 与 `custom_app_entries`，并重标最近浏览行。
     pub fn reload_catalog_and_custom(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_updates(None, cx);
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };

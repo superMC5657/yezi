@@ -190,15 +190,7 @@ impl UpdateBatch {
                             db.mark_release_private(id)?;
                         }
                         if state.catalog().is_local_only(id) {
-                            let tag = match &incoming.tag {
-                                Some(tag) => Some(tag.clone()),
-                                None => db
-                                    .get_custom_app(id)?
-                                    .map(|entry| entry.item.default_version),
-                            };
-                            if let Some(tag) = tag {
-                                local.push((id, tag, incoming.date()));
-                            }
+                            local.push((id, incoming.clone()));
                         }
                         self.stamps().insert(id.clone(), incoming);
                         if let Some(row) = row {
@@ -208,8 +200,8 @@ impl UpdateBatch {
                     Ok(local)
                 })?;
                 let mut changed = false;
-                for (id, tag, date) in local {
-                    changed |= state.catalog().apply_local_release(id, tag, date);
+                for (id, release) in local {
+                    changed |= publish_local_release(state, &db, id, &release);
                 }
                 if changed {
                     state.signals().notify_catalog_synced();

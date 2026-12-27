@@ -965,10 +965,14 @@ impl AppDetailModal {
 
     fn read_only_release(&self) -> bool {
         use yezi_core::models::ReleaseStatus;
-        self.detail
-            .as_ref()
-            .and_then(|d| d.release.as_ref())
-            .is_some_and(|r| matches!(r.status, ReleaseStatus::Unavailable | ReleaseStatus::Empty))
+        self.detail.as_ref().is_some_and(|d| {
+            (d.is_stale == Some(true)
+                && d.release_target.is_none()
+                && d.core.forge.as_deref() == Some("github"))
+                || d.release.as_ref().is_some_and(|r| {
+                    matches!(r.status, ReleaseStatus::Unavailable | ReleaseStatus::Empty)
+                })
+        })
     }
 
     fn sorted_assets(&mut self, repo: &str) -> Rc<SortedAssetsResult> {
@@ -1449,6 +1453,8 @@ mod tests {
             let make = |repo: &str| {
                 let mut detail = make_detail(id, false, None);
                 detail.release_target = Some(yezi_core::models::ReleaseTarget {
+                    default_asset: None,
+                    candidates: None,
                     digests: Default::default(),
                     app_id: id.into(),
                     repo: repo.into(),
@@ -1457,6 +1463,7 @@ mod tests {
                     assets: Some(Default::default()),
                 });
                 detail.release = Some(yezi_core::models::ReleaseRecord {
+                    asset_ids: Default::default(),
                     repo: repo.into(),
                     id: Some("494102258".into()),
                     page: Some(format!("https://github.com/{repo}/releases/tag/v0.21.1")),
@@ -1484,6 +1491,14 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .contains("org/second"));
+            let mut replacement = make("org/second");
+            let name = "Cumora-Setup-0.21.1.exe";
+            replacement.release_target.as_mut().unwrap().assets =
+                Some([(name.into(), "replacement".into())].into());
+            m.select_asset(name.into(), cx);
+            assert_eq!(m.selected_asset_name(), Some(name));
+            assert!(m.apply_loaded_detail(next, replacement, cx));
+            assert!(m.selected_asset_name().is_none());
             let mut stale = make("org/second");
             stale.release.as_mut().unwrap().status = yezi_core::models::ReleaseStatus::Unavailable;
             stale.release_target = None;
@@ -1500,12 +1515,42 @@ mod tests {
                 recommended: false,
                 actions: None,
             });
+            let mut legacy = stale.clone();
+            legacy.release = None;
+            assert!(m.apply_loaded_detail(next, legacy, cx));
+            assert!(m.sorted_assets("cumora").primary.is_none());
             assert!(m.apply_loaded_detail(next, stale, cx));
             m.select_asset("cumora.zip".into(), cx);
             assert!(m.selected_asset_name().is_none());
             let assets = m.sorted_assets("cumora");
             assert_eq!(assets.all_sorted.len(), 1);
             assert!(assets.primary.is_none());
+        });
+    }
+
+    #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn split_detail_patches_version_and_date_together_and_ignores_stale_release(
+        cx: &mut TestAppContext,
+    ) {
+        let store = init_detail_test_store(cx);
+        store.update(cx,|store,_|{
+            let id="acme/tool";
+            let mut detail=make_detail(id,false,None);
+            detail.core.released_at=Some("2020-01-01".into());
+            store.catalog.full_catalog_apps=vec![yezi_core::models::AppSummary{core:detail.core.clone()}];
+            detail.core.latest_version="latest".into();
+            for date in [Some("2026-08-02"),None] {
+                detail.release=Some(serde_json::from_value(serde_json::json!({"repo":"other/builds","id":"R1","date":date,"status":"available"})).unwrap());
+                store.catalog.patch_detail_summary(&detail);
+                let mut stale=detail.clone();
+                stale.is_stale=Some(true);
+                stale.core.latest_version="v1".into();
+                store.catalog.patch_detail_summary(&stale);
+                let row=&store.catalog.full_catalog_apps[0].core;
+                assert_eq!(row.latest_version,"latest");
+                assert_eq!(row.released_at.as_deref(),date);
+            }
         });
     }
 
@@ -2152,6 +2197,53 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {selector}"));
         vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
         draw_detail(vcx);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn split_retry_and_empty_release_do_not_reactivate_old_assets(cx: &mut TestAppContext) {
+        let (mut vcx, modal) = portable_detail(cx);
+        let id = "acme/scrollable";
+        let detail = |status: &str| {
+            let mut row = make_detail(id, false, None);
+            row.core.latest_version = if status == "no_match" {
+                "latest".into()
+            } else {
+                String::new()
+            };
+            row.release = Some(
+                serde_json::from_value(serde_json::json!({
+                    "repo": "other/builds", "status": status,
+                    "page": "https://github.com/other/builds/releases/tag/latest"
+                }))
+                .unwrap(),
+            );
+            row
+        };
+        let first = modal.read_with(&vcx, |m, _| m.req_seq());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.apply_loaded_detail(first, detail("unavailable"), cx));
+            assert!(m.install_choice(cx).is_none());
+        });
+        draw_detail(&mut vcx);
+        click_detail(&mut vcx, "detail-retry-release");
+        let retry = modal.read_with(&vcx, |m, _| m.req_seq());
+        assert!(retry > first);
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.apply_loaded_detail(retry, detail("empty"), cx));
+            assert!(!m.apply_loaded_detail(first, detail("no_match"), cx));
+            assert!(m.snapshot(cx).latest_version.is_empty());
+            assert!(m.install_choice(cx).is_none());
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-retry-release").is_none());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.apply_loaded_detail(retry, detail("no_match"), cx));
+            assert_eq!(m.snapshot(cx).latest_version, "latest");
+            assert!(m.install_choice(cx).is_none());
+        });
+        draw_detail(&mut vcx);
+        assert!(vcx.debug_bounds("detail-header-version").is_some());
     }
 
     #[cfg(debug_assertions)]

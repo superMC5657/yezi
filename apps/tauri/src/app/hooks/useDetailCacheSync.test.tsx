@@ -456,10 +456,10 @@ describe('useDetailCacheSync：平台确认/治愈与 stale 语义', () => {
 
       expect(params.setPlatformResolvedOtherIds).not.toHaveBeenCalled();
       expect(heals.length).toBe(0);
-      // 列表平台保持空（loading 语义），但其余字段照常落定。
       const patched = applyListSetter(params.setApps, apps);
       expect(patched[0].platforms).toEqual([]);
-      expect(patched[0].latest_version).toBe('1.0.0');
+      expect(patched[0].latest_version).toBe(apps[0].latest_version);
+      expect(patched[0].released_at).toBe(apps[0].released_at);
     } finally {
       unsubscribe();
     }
@@ -1247,4 +1247,18 @@ it('refreshes a changed approval only while its detail is open', async () => {
   expect(mocks.getAppDetails).toHaveBeenCalledTimes(2);
   expect(mocks.getAppDetails).toHaveBeenLastCalledWith('acme/atlas', true);
   expect(mocks.recordAppView).toHaveBeenCalledOnce();
+});
+
+it.each(['2026-08-01', undefined])('keeps a real latest tag paired with its own date %s through stale responses', date => {
+  const id = 'acme/atlas';
+  const current = makeApp({ id, latest_version: 'v1', released_at: '2024-01-01' });
+  const { result, params } = renderSync({ appsRef: { current: [current] } });
+  act(() => result.current.patchDetailMemoryAndLists(id, makeDetail({
+    id, latest_version: 'latest', release: { repo: 'other/builds', status: 'available', id: 'R2', date },
+  })));
+  const live = applyListSetter(params.setApps, [current])[0];
+  expect([live.latest_version, live.released_at]).toEqual(['latest', date]);
+  act(() => result.current.patchDetailMemoryAndLists(id, makeDetail({id, latest_version: 'v1', is_stale: true})));
+  const after = applyListSetter(params.setApps, [live])[0];
+  expect([after.latest_version, after.released_at]).toEqual(['latest', date]);
 });

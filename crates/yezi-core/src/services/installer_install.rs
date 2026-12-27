@@ -114,8 +114,10 @@ pub async fn install_app_with_approval(
         .scope(async move {
             let app_id = super::require_app_id(&req.app_id).map_err(crate::AppError::from)?;
             let custom_install_dir = req.custom_install_dir.filter(|s| !s.trim().is_empty());
+            let checked = req.release_target.clone();
+            let updating = req.mode == crate::models::InstallMode::Update;
             // 堆上固定传输 Future，避免实例作用域、尝试编号和壳调度层反复搬移大状态。
-            Box::pin(InstallEngine::install_with_approval(
+            let result = Box::pin(InstallEngine::install_with_approval(
                 state.events.as_ref(),
                 state,
                 InstallRequest {
@@ -125,7 +127,17 @@ pub async fn install_app_with_approval(
                 },
                 approval,
             ))
-            .await
+            .await;
+            if updating
+                && result
+                    .as_ref()
+                    .is_err_and(|err| crate::installer::download::release_changed(&err.error))
+            {
+                if let (Some(target), Ok(db)) = (checked, state.db()) {
+                    let _ = db.discard_checked_target(&target);
+                }
+            }
+            result
         })
         .await
 }
@@ -310,7 +322,14 @@ mod unverified_gate_tests {
 
         let mut detail = crate::models::AppDetail {
             release_target: None,
-            release: None,
+            release: Some(crate::models::ReleaseRecord {
+                repo: "acme/unverified".into(),
+                id: None,
+                page: None,
+                date: None,
+                status: crate::models::ReleaseStatus::Available,
+                asset_ids: Default::default(),
+            }),
             core: crate::models::AppCore {
                 id: "acme/unverified".to_string(),
                 name: "Unverified".to_string(),
@@ -366,6 +385,7 @@ mod unverified_gate_tests {
             .unwrap();
 
         let mut request = crate::installer::InstallRequest {
+            quick_install: false,
             release_target: None,
             app_id: "acme/unverified".to_string(),
             expected_version: None,

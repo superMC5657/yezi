@@ -444,6 +444,30 @@ mod backfill_tests {
     }
 
     #[test]
+    fn split_rich_card_preserves_latest_and_its_own_date() {
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let catalog = crate::github::CatalogService::new_empty();
+        let mut item = curated_item();
+        item.released_at = Some("2024-01-01".into());
+        catalog.update_items(vec![item.clone()]);
+        for date in [None, Some("2026-06-02")] {
+            let mut detail:crate::models::AppDetail=serde_json::from_value(serde_json::json!({
+                "id":item.id,"owner":"acme","repo":"tool","name":"tool","description":"","icon":"","icon_bg":"",
+                "stars":1,"forks":0,"license":"MIT","is_verified":true,"latest_version":"latest",
+                "category":"dev","category_name":"","platforms":[],"readme_markdown":"","changelog":"","releases":[],
+                "release":{"id":"R2","repo":"acme/tool","status":"available","date":date}
+            })).unwrap();
+            detail.core.forge = Some("github".into());
+            db.save_app_detail(&item.id, &detail).unwrap();
+            let (mut rows, _) =
+                cached_or_catalog_summaries_deferred(&db, &catalog, &[item.id.clone()]);
+            let summary = rows.pop().flatten().unwrap();
+            assert_eq!(summary.core.latest_version, "latest");
+            assert_eq!(summary.core.released_at.as_deref(), date);
+        }
+    }
+
+    #[test]
     fn write_through_projects_curated_stages_uncataloged_and_respects_skip() {
         let db = crate::db::Database::open_in_memory().unwrap();
         let catalog = crate::github::CatalogService::new_empty();

@@ -119,11 +119,17 @@ impl AppStore {
                     .find(|u| canonical_lookup_id(&u.app_id) == canonical_lookup_id(app_id))
             })
             .flatten();
+        if is_update && self.update_source_revision > 0 && update.is_none() {
+            return;
+        }
         self.start_individual_install(
             InstallRequest {
                 app_id: app_id.into(),
                 asset_name,
+                quick_install: !is_update,
                 mode: install_mode_for_update_flag(is_update),
+                expected_version: update
+                    .and_then(|u| u.release_target.as_ref().map(|_| u.latest_version.clone())),
                 release_target: update.and_then(|u| u.release_target.clone()),
                 ..Default::default()
             },
@@ -371,6 +377,7 @@ impl AppStore {
                 name,
                 request: InstallRequest {
                     app_id,
+                    quick_install: true,
                     mode: InstallMode::Install,
                     ..Default::default()
                 },
@@ -422,7 +429,15 @@ impl AppStore {
         }
         while let Some(BatchItem { name, request }) = batch.remaining.next() {
             let key = canonical_lookup_id(&request.app_id);
-            if !self.can_install(&key)
+            let obsolete = request.mode == InstallMode::Update
+                && self.update_source_revision > 0
+                && !self.library.updates.iter().any(|u| {
+                    canonical_lookup_id(&u.app_id) == key
+                        && request.expected_version.as_ref() == Some(&u.latest_version)
+                        && request.release_target == u.release_target
+                });
+            if obsolete
+                || !self.can_install(&key)
                 || (batch.collection.is_some() && self.library.is_installed(&request.app_id))
             {
                 batch.record(Outcome::Skipped);
@@ -663,13 +678,8 @@ impl AppStore {
         self.downloads.remember_install_request(
             &request.app_id,
             attempt_id,
-            request.expected_version.as_deref(),
+            Some(request),
             request.release_target.clone(),
-            request.expected_install_dir.as_deref(),
-            request
-                .binding_token
-                .as_deref()
-                .filter(|t| t.starts_with("appx-choice:")),
         );
         attempt_id
     }
@@ -821,6 +831,9 @@ impl AppStore {
                 Outcome::NeedsReview
             }
             Err(err) if yezi_core::installer::download::release_changed(&err.error) => {
+                if is_update {
+                    self.invalidate_updates(Some(id), cx);
+                }
                 self.downloads.mark_command_error(id, &err.error);
                 cx.emit(AppEvent::detail_cache_invalidate(id.clone()));
                 if job.in_batch || !self.detail_visible(id) {

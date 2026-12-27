@@ -320,7 +320,7 @@ pub fn make_blank_draft_item() -> CatalogItem {
         install_dirs: Vec::new(),
         search_subdirs: Vec::new(),
         publishers: Vec::new(),
-        platforms: vec!["windows".to_string()],
+        platforms: Vec::new(),
         identifiers: HashMap::new(),
     }
 }
@@ -330,6 +330,7 @@ pub fn duplicate_archived_as_draft(source: &CatalogItem) -> CatalogItem {
     copy.id = String::new();
     copy.owner = String::new();
     copy.repo = String::new();
+    copy.release_repo = None;
     copy.added_at = None;
     copy.released_at = None;
     copy.is_verified = false;
@@ -623,5 +624,12 @@ mod tests {
             parse_pending_section_prefs(Some("not json")),
             PendingSectionPrefs::default()
         );
+    }
+    #[test]
+    fn split_new_and_duplicated_drafts_do_not_inherit_repository_defaults() {
+        let mut item = make_blank_draft_item();
+        assert!(item.platforms.is_empty());
+        item.release_repo = Some("old/builds".into());
+        assert!(duplicate_archived_as_draft(&item).release_repo.is_none());
     }
 }

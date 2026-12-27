@@ -207,7 +207,7 @@ describe('useUpdatesState：单项与规则动作', () => {
       else await rendered.result.current.handleBatchUpdateAll([item]);
     });
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
-    expect(mocks.installApp.mock.calls[0].slice(8)).toEqual([target.tag, undefined, target]);
+    expect(mocks.installApp.mock.calls[0][1]).toMatchObject({expectedVersion: target.tag, releaseTarget: target});
   });
 
   it('单项更新成功：installed 替换 + updates 剔除 + success toast', async () => {
@@ -219,7 +219,7 @@ describe('useUpdatesState：单项与规则动作', () => {
       await rendered.result.current.handleApplyUpdate('acme/atlas');
     });
 
-    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', undefined, undefined, undefined, 'update');
+    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', { mode: 'update' });
     expect(deps.setInstalledApps).toHaveBeenCalled();
     expect(rendered.result.current.updates).toEqual([makeUpdate('beta/bravo')]);
     expect(deps.showToast).toHaveBeenCalledWith(expect.stringContaining('toast.update_success'), 'success');
@@ -330,7 +330,7 @@ describe('useUpdatesState：批量升级与手动检查', () => {
       await rendered.result.current.handleBatchUpdateAll([a]);
     });
     expect(mocks.installApp).toHaveBeenCalledTimes(1);
-    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', undefined, undefined, undefined, 'update', undefined, undefined, undefined, a.latest_version);
+    expect(mocks.installApp).toHaveBeenCalledWith('acme/atlas', { mode: 'update', expectedVersion: a.latest_version });
     expect(rendered.result.current.updates).toEqual([b]);
   });
 
@@ -549,4 +549,27 @@ it('counts a changed target as skipped and continues the remaining batch', async
   await act(async () => { await rendered.result.current.handleBatchUpdateAll(items); });
   expect(mocks.installApp).toHaveBeenCalledTimes(2);
   expect(deps.showToast).toHaveBeenCalledWith('toast.batch_update_partial {"success":1,"failed":0,"skipped":1}', 'warning');
+});
+
+it('catalog sync invalidates old rows, pending checks, late streams and open batch targets', async () => {
+  const old = makeUpdate('acme/tool', {release_target: {app_id:'acme/tool', repo:'old/builds', id:'R1', tag:'2.0.0'}});
+  const next = makeUpdate('acme/tool', {release_target: {...old.release_target!, repo:'new/builds', id:'R2'}});
+  const { rendered } = renderUpdates([old]);
+  await flush();
+  let finish!: () => void;
+  mocks.checkForUpdates.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({items:[old], unconfirmed:1, rate_limited:false});
+  }));
+  let pending!: Promise<void>;
+  act(() => { pending = rendered.result.current.handleCheckUpdates(); });
+  mocks.getCachedUpdates.mockResolvedValue([]);
+  await act(async () => { window.dispatchEvent(new Event('yezi:catalog-synced')); });
+  await act(async () => { subs.updateItemFound.emit(old); finish(); await pending; });
+  expect(rendered.result.current.updates).toHaveLength(0);
+  await act(async () => { await rendered.result.current.handleApplyUpdate(old.app_id); });
+  mocks.getCachedUpdates.mockResolvedValue([next]);
+  await act(async () => { subs.updateCheckFinished.emit(null); });
+  expect(rendered.result.current.updates).toEqual([next]);
+  await act(async () => { await rendered.result.current.handleBatchUpdateAll([old]); });
+  expect(mocks.installApp).not.toHaveBeenCalled();
 });

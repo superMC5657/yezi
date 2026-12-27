@@ -60,7 +60,7 @@ pub(super) fn repository_query<'a>(
     repository_query_with(repos, fields, |_, _, _| String::new())
 }
 
-/// 附加的仓库选择与变量仅供需要按仓库筛选资产的更新检查使用。
+/// 按批次计划为不同仓库追加各自需要的字段和变量。
 pub(super) fn repository_query_with<'a>(
     repos: impl Iterator<Item = (usize, &'a str, &'a str)>,
     fields: &str,

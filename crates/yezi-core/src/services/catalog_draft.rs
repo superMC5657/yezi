@@ -598,6 +598,42 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn split_blank_draft_infers_linux_switches_and_rejects_incomplete_release() {
+        let (_dir, state) = mock_state();
+        let server=crate::test_support::serve(|req| {
+            let name=if req.contains("/linux/") {"editor-linux-x64.AppImage"} else {"editor-setup.exe"};
+            let reply=crate::test_support::Reply::ok(serde_json::json!({"id":1,"tag_name":"v2","assets":[{
+                "id":3,"name":name,"size":20000000,"browser_download_url":format!("https://example.org/{name}")
+            }]}).to_string());
+            if req.contains("/partial/"){reply.header("link",r#"<https://example.org>; rel="next""#)}else{reply}
+        }).await;
+        let mut item = crate::services::tests::sample_item("org/editor");
+        item.platforms.clear();
+        item.identifiers.clear();
+        let mut intent = super::super::DraftWrite::Create;
+        for (repo, platform) in [
+            (Some("org/linux"), "linux"),
+            (Some("org/windows"), "windows"),
+            (Some("org/linux"), "linux"),
+            (None, "windows"),
+        ] {
+            item.release_repo = repo.map(str::to_owned);
+            let saved = save_editor_draft(&state, item, intent, Some(&server.base))
+                .await
+                .unwrap();
+            assert_eq!(saved.item.platforms, [platform]);
+            item = saved.item;
+            intent = super::super::DraftWrite::Edit(saved.version_token);
+        }
+        item.release_repo = Some("org/partial".into());
+        let error = save_editor_draft(&state, item, intent, Some(&server.base))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("重试") && !error.contains("暂无"), "{error}");
+    }
+
     fn mock_state() -> (tempfile::TempDir, AppState) {
         let temp = tempfile::tempdir().unwrap();
         let state = AppState::test_with_dir(

@@ -303,7 +303,7 @@ impl CatalogItem {
         if self.added_at.is_some() {
             core.added_at = self.added_at.clone();
         }
-        core.released_at.clone_from(&self.released_at);
+
         core.alternatives = crate::alternatives::resolved_alternatives(self);
         if Self::is_concrete_license(&self.license) {
             core.license = self.license.trim().to_string();
@@ -323,6 +323,9 @@ impl CatalogItem {
             && Self::is_concrete_version(&self.default_version)
         {
             core.latest_version = self.default_version.trim().to_string();
+        }
+        if allow_fallback && core.latest_version.trim() == self.default_version.trim() {
+            core.released_at.clone_from(&self.released_at);
         }
     }
 
@@ -372,6 +375,7 @@ impl CatalogItem {
             let trimmed = detail.core.latest_version.trim();
             if self.default_version != trimmed {
                 self.default_version = trimmed.to_string();
+                self.released_at.clone_from(&detail.core.released_at);
                 changed = true;
             }
         }
@@ -523,6 +527,7 @@ pub struct GitHubReleaseResponse {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct GitHubAssetResponse {
+    pub node_id: Option<String>,
     #[serde(default)]
     pub id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -67,6 +67,8 @@ export interface ReadmeVariant {
 }
 
 export interface ReleaseTarget {
+  default_asset?: string;
+  candidates?: Record<string, string>;
   app_id: string;
   repo: string;
   id: string;
@@ -228,6 +230,7 @@ export interface DownloadTaskItem {
   requestedAsset?: string;
   /** 批量更新确认的版本，重试时仍需核对。 */
   expectedVersion?: string;
+  fromDetail?: boolean;
   releaseTarget?: ReleaseTarget;
   expectedInstallDir?: string;
   isVerifying?: boolean;

@@ -81,6 +81,19 @@ fn detail(id: &str, owner: &str, repo: &str) -> AppDetail {
     }
 }
 
+fn current_detail(id: &str, owner: &str, repo: &str) -> AppDetail {
+    let mut current = detail(id, owner, repo);
+    current.release = Some(crate::models::ReleaseRecord {
+        repo: id.into(),
+        id: Some("1".into()),
+        page: None,
+        date: None,
+        asset_ids: Default::default(),
+        status: crate::models::ReleaseStatus::Available,
+    });
+    current
+}
+
 fn card(id: &str, platforms: &[&str], confirmed_other: bool) -> RepoCardUpsert {
     let (owner, repo) = id.split_once('/').unwrap();
     let mut c = core(id, owner, repo, "github", "github.com");
@@ -227,7 +240,7 @@ async fn ttl_hit_serves_cached_detail_without_network() {
     state
         .db()
         .unwrap()
-        .save_app_detail("acme/tool", &detail("acme/tool", "acme", "tool"))
+        .save_app_detail("acme/tool", &current_detail("acme/tool", "acme", "tool"))
         .unwrap();
     let srv = serve(|_| Reply::status("500 Internal Server Error")).await;
 
@@ -245,10 +258,10 @@ async fn github_304_reuses_cached_detail_and_refreshes_repo_card_in_one_bundle()
     let state = test_state();
     {
         let db = state.db().unwrap();
-        let payload = release_json("v1.0.0", "app-setup.exe");
+        let payload = release_json("v1.0.0", "app-setup.exe").replacen('{', r#"{"id":1,"#, 1);
         let raw: crate::github::models::GitHubReleaseResponse =
             serde_json::from_str(&payload).unwrap();
-        let mut same = detail("acme/tool", "acme", "tool");
+        let mut same = current_detail("acme/tool", "acme", "tool");
         same.releases[0]
             .download_url
             .clone_from(&raw.assets[0].browser_download_url);
@@ -1611,6 +1624,7 @@ async fn ttl_hit_bypasses_when_update_results_or_etag_is_newer() {
         old.core.latest_version = "v0.2.1".to_string();
         db.save_app_detail("acme/tool", &old).unwrap();
         db.save_update_check(&crate::db::UpdateCheckRow {
+            release_target: None,
             build_changed: None,
             published_at: None,
             app_id: "acme/tool".to_string(),
@@ -2454,7 +2468,7 @@ async fn cached_projection_only_plans_platforms_atomic_async_backfill_rolls_back
         db.upsert_custom_app_payload(&item).unwrap();
         db.mark_custom_app_collected(id).unwrap();
         state.catalog().sync_from_db(&db).unwrap();
-        db.save_app_detail(id, &detail(id, "acme", "ttl-plan"))
+        db.save_app_detail(id, &current_detail(id, "acme", "ttl-plan"))
             .unwrap();
     }
     let project = project_from_cache(&state, id, true).unwrap();
@@ -2515,7 +2529,7 @@ fn old_cache_hint_cannot_apply_after_same_tag_replaces_platform_inputs_or_librar
         db.seed_catalog_apps_if_empty(&[catalog_item(id, &[])])
             .unwrap();
         state.catalog().sync_from_db(&db).unwrap();
-        db.save_app_detail(id, &detail(id, "acme", "late-platform"))
+        db.save_app_detail(id, &current_detail(id, "acme", "late-platform"))
             .unwrap();
     }
     let hint = project_from_cache(&state, id, true)
@@ -2537,7 +2551,7 @@ fn old_cache_hint_cannot_apply_after_same_tag_replaces_platform_inputs_or_librar
         .unwrap()
         .platforms
         .is_empty());
-    db.save_app_detail(id, &detail(id, "acme", "late-platform"))
+    db.save_app_detail(id, &current_detail(id, "acme", "late-platform"))
         .unwrap();
     drop(db);
     let hint = project_from_cache(&state, id, true)
@@ -3413,4 +3427,198 @@ async fn split_checksum_uses_only_the_release_repositories_manifest() {
         .requests()
         .iter()
         .any(|req| req.contains("/org/source/releases/")));
+}
+
+#[tokio::test]
+async fn split_old_same_repo_detail_bypasses_ttl_and_remains_stale_offline() {
+    let state = test_state();
+    let id = "acme/tool";
+    state
+        .db()
+        .unwrap()
+        .save_app_detail(id, &detail(id, "acme", "tool"))
+        .unwrap();
+    let offline = serve(|_| Reply::status("503 Unavailable")).await;
+    let old = resolve_app_detail(&state, github(&offline.base), id, false)
+        .await
+        .unwrap();
+    assert_eq!(old.is_stale, Some(true));
+    assert_eq!(old.core.latest_version, "v1.0.0");
+    assert!(offline.hits() > 0);
+    let server = serve(|req| {
+        if req.contains("/releases/latest") {
+            Reply::ok(r#"{"id":2,"tag_name":"v2","assets":[]}"#)
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+    let fresh = resolve_app_detail(&state, github(&server.base), id, false)
+        .await
+        .unwrap();
+    assert_eq!(fresh.release.unwrap().id.as_deref(), Some("2"));
+    assert_eq!(fresh.core.latest_version, "v2");
+}
+
+#[tokio::test]
+async fn split_private_release_survives_public_source_etag_until_logout() {
+    let state = test_state();
+    let id = "acme/tool";
+    let mut item = catalog_item(id, &[]);
+    item.release_repo = Some("acme/builds".into());
+    state
+        .catalog
+        .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+        .unwrap();
+    *state.github_token.lock().unwrap() = Some("fixture".into());
+    let server = serve(|req| {
+        if req.contains("/releases/latest") {
+            Reply::ok(r#"{"id":1,"tag_name":"secret","assets":[]}"#).header("etag", "private-rel")
+        } else if req.starts_with("GET /repos/acme/tool ") {
+            Reply::ok(r#"{"private":false}"#).header("etag", "public-src")
+        } else {
+            Reply::status("404 Not Found")
+        }
+    })
+    .await;
+    for force in [true, false] {
+        let got = resolve_app_detail(&state, github(&server.base), id, force)
+            .await
+            .unwrap();
+        assert!(got.is_private);
+    }
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.contains("/releases/latest"))
+            .count(),
+        1
+    );
+    let db = state.db().unwrap();
+    assert!(db.get_app_detail(id, None).unwrap().unwrap().is_private);
+    crate::oauth::revoke_oauth_session(
+        state.catalog_ctx(),
+        &db,
+        &state.github_token,
+        crate::oauth::RevokeReason::ManualLogout,
+    )
+    .unwrap();
+    assert!(db.get_app_detail(id, None).unwrap().is_none());
+    assert!(db.release_evidence(id).unwrap().is_none());
+    assert!(db
+        .get_etag(&crate::github::github_latest_release_endpoint(
+            "acme", "builds"
+        ))
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn split_draft_and_empty_probe_401_only_revoke_the_sending_session() {
+    for draft in [true, false] {
+        for late in [false, true] {
+            let (quota, _) = tokio::sync::mpsc::unbounded_channel();
+            let (auth, mut notices) = tokio::sync::mpsc::unbounded_channel();
+            let signals = crate::RuntimeSignals::with_channels(Arc::default(), quota, auth);
+            signals.replace_oauth_session(Some("fixture"));
+            let generation = signals.auth_generation();
+            let change = signals.clone();
+            let server = serve(move |_| {
+                if late {
+                    change.replace_oauth_session(Some("fixture"));
+                }
+                Reply::status("401 Unauthorized")
+            })
+            .await;
+            signals
+                .scope_request(generation, async {
+                    if draft {
+                        assert!(crate::github::detail_fetch::draft_release(
+                            &catalog_item("acme/tool", &[]),
+                            Some("fixture"),
+                            Some(&server.base)
+                        )
+                        .await
+                        .is_err());
+                    } else {
+                        assert!(
+                            !crate::github::release_fetch::confirmed_empty(
+                                &crate::shared_http_client(),
+                                &crate::github::github_latest_release_endpoint("acme", "tool"),
+                                Some(&server.base),
+                                &crate::github::http::token_headers(Some("fixture")),
+                                None
+                            )
+                            .await
+                        );
+                    }
+                })
+                .await;
+            assert_eq!(notices.try_recv().ok(), (!late).then_some(generation));
+        }
+    }
+}
+
+#[tokio::test]
+async fn split_rest_withdrawal_clears_local_date_and_notifies_all_readers() {
+    for mode in ["detail", "platforms", "updates"] {
+        let mut state = test_state();
+        let hub = Arc::new(crate::events::EventHub::default());
+        state.signals = crate::RuntimeSignals::with_hub(hub.clone());
+        let mut events = hub.subscribe();
+        let id = "acme/tool";
+        let mut item = catalog_item(id, &[]);
+        item.release_repo = Some("acme/binaries".into());
+        item.homepage = Some("https://example.org".into());
+        item.default_version = "manual".into();
+        {
+            let db = state.db().unwrap();
+            db.upsert_custom_app_payload(&item).unwrap();
+            db.mark_custom_app_collected(id).unwrap();
+            db.patch_local_release_version(id, Some("v2"), Some("2026-05-06"), 1, (1, 1))
+                .unwrap();
+            state.catalog.sync_from_db(&db).unwrap();
+        }
+        assert_eq!(
+            state.catalog.get_catalog_item(id).unwrap().default_version,
+            "v2"
+        );
+        let server = serve(|req| {
+            if req.contains("/releases?") {
+                Reply::ok("[]")
+            } else {
+                Reply::status("404 Not Found")
+            }
+        })
+        .await;
+        let sources = github(&server.base);
+        match mode {
+            "detail" => {
+                resolve_app_detail(&state, sources, id, true).await.unwrap();
+            }
+            "platforms" => {
+                resolve_platforms_lite(&state, sources, id, true)
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                assert!(
+                    resolve_latest_release_lightweight(&state, sources, id, true)
+                        .await
+                        .is_err()
+                );
+            }
+        }
+        let current = state.catalog.get_catalog_item(id).unwrap();
+        assert_eq!(current.default_version, "manual", "{mode}");
+        assert_eq!(current.released_at, None, "{mode}");
+        assert!(
+            matches!(
+                events.try_recv(),
+                Ok(crate::events::CoreEvent::CatalogSynced)
+            ),
+            "{mode}"
+        );
+    }
 }

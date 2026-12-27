@@ -83,11 +83,13 @@ fn row_to_app_detail(row: &rusqlite::Row<'_>) -> Result<AppDetail> {
     let cached_at: i64 = row.get(22)?;
     let is_private: i64 = row.get(23)?;
 
+    let release: Option<yezi_model::models::ReleaseRecord> = row
+        .get::<_, Option<String>>(24)?
+        .and_then(|json| serde_json::from_str(&json).ok());
+    let released_at = release.as_ref().and_then(|record| record.date.clone());
     Ok(AppDetail {
         release_target: None,
-        release: row
-            .get::<_, Option<String>>(24)?
-            .and_then(|json| serde_json::from_str(&json).ok()),
+        release,
         core: AppCore {
             id: app_id,
             name,
@@ -112,7 +114,7 @@ fn row_to_app_detail(row: &rusqlite::Row<'_>) -> Result<AppDetail> {
             source: None,
             status: None,
             added_at: None,
-            released_at: None,
+            released_at,
             alternatives: Vec::new(),
         },
         changelog,

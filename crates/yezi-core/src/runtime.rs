@@ -1247,6 +1247,7 @@ mod tests {
             })
             .unwrap();
             db.save_update_check(&crate::db::UpdateCheckRow {
+                release_target: None,
                 build_changed: None,
                 published_at: None,
                 app_id: "acme/tool".to_string(),

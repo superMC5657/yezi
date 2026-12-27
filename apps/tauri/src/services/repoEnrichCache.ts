@@ -421,6 +421,7 @@ export function fillMissingFromPrev(prev: AppSummary | undefined, merged: AppSum
   }
   if (isPlaceholderVersion(merged.latest_version) && !isPlaceholderVersion(prev.latest_version)) {
     merged.latest_version = prev.latest_version;
+    merged.released_at = prev.released_at;
   }
   const mc = richStr(merged.category);
   if (mc === '' || RICH_CATEGORY_PLACEHOLDERS.has(mc.toLowerCase())) {
@@ -591,6 +592,7 @@ export function hydrateRowFromSharedEnrich(row: AppSummary): AppSummary {
     patch.platforms = [...hit.platforms];
     if (isPlaceholderVersion(row.latest_version) && !isPlaceholderVersion(hit.latest_version)) {
       patch.latest_version = hit.latest_version;
+      patch.released_at = hit.released_at;
     }
   }
   if (isPlaceholderLicense(row.license) && !isPlaceholderLicense(hit.license)) {
@@ -646,7 +648,7 @@ export function recordSharedRepoPlatforms(
 /** 核心已核对当前发布，旧平台和旧 Other 均不能跨发布继承。 */
 export function resetRepoRelease(key: string, version: string): void {
   const cached = cardPool.get(key);
-  if (cached) cached.data = { ...cached.data, platforms: [], latest_version: version };
+  if (cached) cached.data = { ...cached.data, platforms: [], latest_version: version, released_at: undefined };
   unmarkRepoConfirmedOther(key);
 }
 
@@ -737,6 +739,7 @@ export function appSummaryFromDetail(detail: AppDetail): AppSummary {
     forks: detail.forks,
     license: detail.license,
     latest_version: detail.latest_version,
+    released_at: detail.release ? detail.release.date ?? undefined : detail.released_at,
     category: detail.category,
     category_name: detail.category_name,
     is_verified: detail.is_verified,
@@ -813,6 +816,10 @@ export function upsertRepoCardFromDetail(
     }
   }
   const merged = fillMissingFromPrev(prev, appSummaryFromDetail(detail));
+  if (detail.release) {
+    merged.latest_version = detail.latest_version;
+    merged.released_at = detail.release.date ?? undefined;
+  }
   if (isTransientIcon(merged.icon)) merged.icon = '';
   for (const k of keys) putCard(k, at, merged);
   if (detail.is_private === true) recordSharedPrivateRepos(keys);

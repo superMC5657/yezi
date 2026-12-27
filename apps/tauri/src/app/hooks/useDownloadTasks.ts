@@ -88,7 +88,7 @@ export function useDownloadTasks({
     (
       key: string,
       rawId: string,
-      { mode, assetName, customInstallDir, placement, observedPackageChoice, expectedVersion, expectedInstallDir, releaseTarget }: {
+      { mode, assetName, customInstallDir, placement, observedPackageChoice, expectedVersion, expectedInstallDir, releaseTarget, fromDetail }: {
         mode: DownloadTaskMode;
         assetName?: string;
         customInstallDir?: string;
@@ -97,6 +97,7 @@ export function useDownloadTasks({
         expectedVersion?: string;
         expectedInstallDir?: string;
         releaseTarget?: ReleaseTarget;
+        fromDetail?: boolean;
       },
     ) => {
       const meta = resolveTaskMeta(rawId, key);
@@ -110,6 +111,7 @@ export function useDownloadTasks({
         expectedVersion,
         expectedInstallDir,
         releaseTarget,
+        fromDetail,
         mode,
         status: 'downloading',
         downloadedBytes: 0,

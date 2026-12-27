@@ -84,7 +84,7 @@ async fn manual_inventory_batches_and_offline_checks_read_only_confirmed_rows() 
     assert_eq!(requests[0].matches(":repository(").count(), 50);
     assert_eq!(requests[1].matches(":repository(").count(), 1);
     assert!(requests.iter().all(|r| r.contains("description")
-        && !r.contains("releaseAssets")
+        && r.contains("releaseAssets(first:100)")
         && !r.contains("app50")));
     assert_eq!(run(false).await.unwrap().items.len(), 50);
     assert_eq!(srv.hits(), 2);
@@ -267,7 +267,7 @@ async fn watch_limit_stops_later_batches_and_unwatch_discards_delayed_release() 
 }
 
 #[tokio::test]
-async fn rebuild_query_limits_digest_lookup_to_exact_installed_asset() {
+async fn rebuild_comparison_uses_installed_name_alongside_full_candidate_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let (rt, mut app, _) = inventory_fixture(dir.path(), dir.path(), "deb");
     let state = &rt.state;
@@ -277,10 +277,8 @@ async fn rebuild_query_limits_digest_lookup_to_exact_installed_asset() {
         let data: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
         let query = data["query"].as_str().unwrap();
         assert!(!query.contains("widget"));
-        assert!(
-            query.contains("releaseAssets(first:2,name:$asset0)") && query.contains("name digest")
-        );
-        assert_eq!(data["variables"]["asset0"], "widget.deb");
+        assert!(query.contains("releaseAssets(first:100)") && query.contains("id name digest"));
+        assert!(!raw.contains("widget.deb"));
         body["data"]["r0"]["latestRelease"]["releaseAssets"] = json!({
             "pageInfo":{"hasNextPage":false},
             "nodes":[{"name":"widget.deb","digest":format!("sha256:{}", "A".repeat(64))}]

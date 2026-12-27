@@ -166,7 +166,7 @@ describe('ipc args naming (camelCase)', () => {
   });
 
   it('sends the chosen placement and never submits a target path to delete', async () => {
-    await installer.installApp('acme/tool', 'tool.zip', '/bin', false, 'install', undefined, 'shared');
+    await installer.installApp('acme/tool', { assetName: 'tool.zip', customInstallDir: '/bin', allowUnverified: false, mode: 'install', placement: 'shared' });
     expect(captured[0]).toMatchObject({ cmd: 'install_app', args: { placement: 'shared', customInstallDir: '/bin' } });
     await installer.uninstallApp('acme/tool', 'bound', false);
     await installer.cleanLeftovers('scan', [3]);
@@ -179,7 +179,7 @@ describe('ipc args naming (camelCase)', () => {
   });
 
   it('sends the one-shot binding independently of asset approval', async () => {
-    await installer.installApp('acme/tool', undefined, undefined, false, 'update', undefined, undefined, 'bind');
+    await installer.installApp('acme/tool', { allowUnverified: false, mode: 'update', bindingToken: 'bind' });
     expect(captured[0]).toMatchObject({
       cmd: 'install_app', args: { appId: 'acme/tool', bindingToken: 'bind', approval: null, allowUnverified: false },
     });
@@ -303,8 +303,8 @@ describe('ipc args naming (camelCase)', () => {
 
   it('安装确认仅另传单项凭据，自动选择器与目录不变', async () => {
     const approval = 'a'.repeat(64);
-    await installer.installApp('acme/a', undefined, '/target', false, 'update');
-    await installer.installApp('acme/a', undefined, '/target', true, 'update', approval);
+    await installer.installApp('acme/a', { customInstallDir: '/target', allowUnverified: false, mode: 'update' });
+    await installer.installApp('acme/a', { customInstallDir: '/target', allowUnverified: true, mode: 'update', approval });
     const args = { appId: 'acme/a', assetName: null, customInstallDir: '/target', mode: 'update', attemptId: expect.any(Number) };
     expect(captured[0].args.attemptId).not.toBe(captured[1].args.attemptId);
     expect(captured).toEqual([
@@ -321,7 +321,7 @@ describe('ipc args naming (camelCase)', () => {
       message: 'dpkg (exit 127): system refused authorization to start the package tool',
     };
     vi.mocked(clientModule.tauriInvoke).mockRejectedValueOnce(dto);
-    const error = await installer.installApp('acme/editor', undefined, undefined, false, 'update').catch((e) => e);
+    const error = await installer.installApp('acme/editor', { allowUnverified: false, mode: 'update' }).catch((e) => e);
     expect(error).toBeInstanceOf(Error);
     expect(installer.packageCommandReport(error)).toMatchObject(dto);
     expect(installer.installErrorMessage(error, 'Missing digest')).toBe(dto.message);
@@ -488,7 +488,7 @@ describe('ipc args naming (camelCase)', () => {
         // 同上
       }
     };
-    await swallow(installer.installApp('o/r', 'a.zip', '/tmp'));
+    await swallow(installer.installApp('o/r', { assetName: 'a.zip', customInstallDir: '/tmp' }));
     await swallow(installer.downloadAsset('o/r', 'a.zip'));
     await swallow(installer.cancelDownload('o/r'));
     await swallow(installer.showFileInFolder('/tmp'));

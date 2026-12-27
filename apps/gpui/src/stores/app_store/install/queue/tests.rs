@@ -577,8 +577,18 @@ fn integrity_failure_beats_late_cancel_and_ordinary_error_at_the_real_callback(
     store.update(cx, |s, cx| {
         for (id, install) in [("acme/tool", true), ("acme/other", false)] {
             let job = if install {
-                s.quick_install(id, cx);
-                Some(Recorder::take(cx, id, InstallMode::Install, None))
+                let target = serde_json::from_value(serde_json::json!({
+                    "app_id": id, "repo":"other/builds","id":"R1","tag":"v2",
+                    "default_asset":"tool.exe","assets":{"tool.exe":"asset1"}
+                }))
+                .unwrap();
+                s.install_detail_asset(id, None, Some(target), false, cx);
+                let job = Recorder::take(cx, id, InstallMode::Install, None);
+                assert_eq!(
+                    job.request.release_target.as_ref().unwrap().repo,
+                    "other/builds"
+                );
+                Some(job)
             } else {
                 s.downloads.begin_command(
                     id,
@@ -744,6 +754,8 @@ fn batch_updates_wait_for_exact_retry_then_cancel_only_b(cx: &mut TestAppContext
             let mut targets = ["Acme/A", "acme/b", "acme/c"].map(make_update).to_vec();
             targets[0].latest_version = "v3.1".into();
             targets[0].release_target = Some(yezi_core::models::ReleaseTarget {
+                default_asset: None,
+                candidates: None,
                 digests: Default::default(),
                 app_id: "acme/a".into(),
                 repo: "other/builds".into(),
@@ -1747,8 +1759,13 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
     };
     let a = asset("primary", true);
     let b = asset("other", false);
+    let target: yezi_core::models::ReleaseTarget = serde_json::from_value(serde_json::json!({
+        "app_id":id,"repo":"other/builds","id":"R1","tag":"v2","default_asset":a.name,
+        "assets":{(a.name.clone()):"one",(b.name.clone()):"two"}
+    }))
+    .unwrap();
     let detail = AppDetail {
-        release_target: None,
+        release_target: Some(target.clone()),
         release: None,
         core: make_summary(id, &[os]).core,
         changelog: String::new(),
@@ -1822,6 +1839,8 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
             );
             let job = Recorder::take(cx, id, InstallMode::Install, None);
             assert_eq!(job.request.asset_name.as_deref(), expected);
+            assert_eq!(job.request.release_target.as_ref(), Some(&target));
+            assert!(!job.request.quick_install);
             s.receive_install(
                 job,
                 Err(AppError::new("fixture transport unavailable").into()),
@@ -1835,6 +1854,8 @@ fn rendered_default_and_explicit_install_preserve_distinct_retry_intents(cx: &mu
             );
             let retry = Recorder::take(cx, id, InstallMode::Install, None);
             assert_eq!(retry.request.asset_name.as_deref(), expected);
+            assert_eq!(retry.request.release_target.as_ref(), Some(&target));
+            assert!(!retry.request.quick_install);
             s.receive_install(
                 retry,
                 Err(AppError::new("fixture transport unavailable").into()),
@@ -2073,7 +2094,9 @@ fn featured_and_installed_actions_emit_common_release_intents(cx: &mut TestAppCo
 fn split_batch_skips_changed_release_and_continues(cx: &mut TestAppContext) {
     let store = setup(cx);
     store.update(cx, |s, cx| {
-        s.batch_update_all(["a/one", "b/two"].map(make_update).to_vec(), cx)
+        let targets = ["a/one", "b/two"].map(make_update).to_vec();
+        s.library.replace_updates(targets.clone());
+        s.batch_update_all(targets, cx)
     });
     store.update(cx, |s, cx| {
         let first = Recorder::take(cx, "a/one", InstallMode::Update, None);
@@ -2088,4 +2111,74 @@ fn split_batch_skips_changed_release_and_continues(cx: &mut TestAppContext) {
             DownloadTaskStatus::Completed
         );
     });
+}
+
+#[gpui::test]
+fn split_catalog_sync_discards_stream_and_open_batch_even_at_same_version(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    let mut old = make_update("acme/tool");
+    old.release_target=Some(serde_json::from_value(serde_json::json!({"app_id":"acme/tool","repo":"old/builds","id":"R1","tag":old.latest_version})).unwrap());
+    store.update(cx, |s, cx| {
+        s.library.replace_updates(vec![old.clone()]);
+        s.handle_core_event(&yezi_core::events::CoreEvent::CatalogSynced, cx);
+        s.handle_core_event(
+            &yezi_core::events::CoreEvent::UpdateItemFound(old.clone()),
+            cx,
+        );
+        assert!(s.library.updates.is_empty());
+        assert_eq!(s.sidebar_updates_count(), 0);
+        s.apply_update("acme/tool", cx);
+        let mut next = old.clone();
+        next.release_target.as_mut().unwrap().repo = "new/builds".into();
+        s.library.replace_updates(vec![next]);
+        s.batch_update_all(vec![old], cx);
+    });
+    cx.run_until_parked();
+    cx.read(Recorder::idle);
+}
+
+#[gpui::test]
+#[ignore = "requires the catalog round trip in scripts/test-release-repo.mjs"]
+fn split_confirm_displayed_release_in_both_catalog_modes(cx: &mut TestAppContext) {
+    let dir = std::env::var("YEZI_052_FIXTURE_DIR").unwrap();
+    let root = std::path::Path::new(&dir);
+    let store = setup(cx);
+    for repo in ["cumora", "rustdesk"] {
+        let raw: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.join(format!("{repo}.detail.json"))).unwrap(),
+        )
+        .unwrap();
+        let mut detail: yezi_core::models::AppDetail = serde_json::from_value(raw.clone()).unwrap();
+        for (asset, row) in detail
+            .releases
+            .iter_mut()
+            .zip(raw["releases"].as_array().unwrap())
+        {
+            asset.actions = serde_json::from_value(row["actions"].clone()).unwrap();
+        }
+        let selected = crate::modals::app_detail::asset_list::prepare_sorted_assets_for_host(
+            &detail.releases,
+            Some(repo),
+            None,
+            "windows",
+            "x86_64",
+        )
+        .primary
+        .unwrap();
+        let target = detail.release_target.unwrap();
+        assert_eq!(target.default_asset.as_ref(), Some(&selected.name));
+        assert_eq!(detail.release.unwrap().id.as_ref(), Some(&target.id));
+        store.update(cx, |s, cx| {
+            s.install_detail_asset(&detail.core.id, None, Some(target), false, cx);
+            let job = Recorder::take(cx, &detail.core.id, InstallMode::Install, None);
+            assert!(job.request.asset_name.is_none());
+            assert!(!job.request.quick_install);
+            std::fs::write(
+                root.join(format!("{repo}.gpui.json")),
+                serde_json::to_vec(&job.request.release_target).unwrap(),
+            )
+            .unwrap();
+            s.receive_install(job, Err(AppError::ReleaseChanged.into()), cx);
+        });
+    }
 }

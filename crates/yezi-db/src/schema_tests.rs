@@ -1062,3 +1062,20 @@ fn split_v18_migration_preserves_updates_and_keeps_existing_platforms_manual() {
     assert!(db.record_exists("SELECT 1 FROM custom_apps WHERE id='o/r' AND version_token='draft-token' AND json_extract(payload_json, '$.platforms[0]')='linux'", []).unwrap());
     assert!(!db.draft_platforms_inferred("o/r").unwrap());
 }
+
+#[test]
+fn split_v17_same_repo_detail_survives_as_unbound_offline_data() {
+    let db = Database::open_in_memory().unwrap();
+    db.conn
+        .execute_batch(
+            "ALTER TABLE app_details DROP COLUMN release_json;
+    INSERT INTO app_details(app_id,name,owner,repo,latest_version,cached_at)
+    VALUES ('o/r','tool','o','r','v1',strftime('%s','now'));
+    PRAGMA user_version=17;",
+        )
+        .unwrap();
+    db.init_schema().unwrap();
+    let row = db.get_app_detail("o/r", None).unwrap().unwrap();
+    assert_eq!(row.core.latest_version, "v1");
+    assert!(row.release.is_none() && row.release_target.is_none());
+}

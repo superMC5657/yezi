@@ -834,7 +834,7 @@ describe('PendingView 新建草稿', () => {
 
   it('归档条目可复制为新草稿：换仓库后另存，不带走安装信息，原条目不变', async () => {
     const archived = draftEntry({ id: 'o/b', archived: true });
-    Object.assign(archived.item, { install_dirs: ['App'], publishers: ['Acme'], search_subdirs: ['bin'] });
+    Object.assign(archived.item, { release_repo: 'other/builds', install_dirs: ['App'], publishers: ['Acme'], search_subdirs: ['bin'] });
     const { backend } = await renderPending({ entries: [archived] });
     chooseMenu('o/b', '复制为新草稿');
     expect((dialog().getByLabelText('仓库所有者') as HTMLInputElement).value).toBe('');
@@ -845,6 +845,8 @@ describe('PendingView 新建草稿', () => {
     await dialogClosed();
     expect(backend.rows.map((r) => r.id)).toEqual(['o/b', 'o/copy']);
     expect(backend.rows[1].item).toMatchObject({ install_dirs: [], publishers: [], search_subdirs: [] });
+    expect(backend.rows[1].item.release_repo).toBeUndefined();
+    expect(archived.item.release_repo).toBe('other/builds');
     expect(rowIds()).toEqual(['o/copy']);
   });
 });
@@ -1001,4 +1003,8 @@ describe('PendingView 四个顶层 Tab + 全局设备平台筛选对齐', () => 
     expect(nums.slice(0, 3).reduce((a, b) => a + b, 0)).toBe(selectPendingFilteredCount(entries, selected));
     expect(nums).toEqual([1, 1, 1, 1]);
   });
+});
+
+it('starts a manual draft without a preselected platform', () => {
+  expect(PENDING_EMPTY_DRAFT.platforms).toEqual([]);
 });

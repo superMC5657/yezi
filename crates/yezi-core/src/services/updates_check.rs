@@ -29,6 +29,7 @@ pub struct CheckReport<T> {
 }
 
 struct VersionCheck {
+    release_target: Option<crate::models::ReleaseTarget>,
     latest_version: String,
     changelog: String,
     build_changed: Option<bool>,
@@ -72,6 +73,7 @@ async fn latest_version_for_app(
             .map(|r| r.body)
             .unwrap_or_default();
         return Ok(VersionCheck {
+            release_target: None,
             latest_version: version,
             changelog,
             build_changed: None,
@@ -97,6 +99,7 @@ async fn latest_version_for_app(
                 .ok_or("没有已确认的 npm 包版本")?
         };
         return Ok(VersionCheck {
+            release_target: None,
             latest_version,
             changelog: rel.body,
             build_changed: None,
@@ -145,6 +148,7 @@ async fn latest_version_for_app(
         };
     }
     Ok(VersionCheck {
+        release_target: rel.target,
         latest_version: rel.tag,
         changelog: rel.body,
         build_changed: changed,
@@ -323,6 +327,7 @@ pub(crate) async fn check_inventory_with_evidence(
                         .await
                     {
                         Ok(VersionCheck {
+                            release_target,
                             latest_version,
                             changelog,
                             build_changed,
@@ -336,6 +341,7 @@ pub(crate) async fn check_inventory_with_evidence(
                                 (app.icon.clone(), app.icon_bg.clone())
                             };
                             let row = crate::db::UpdateCheckRow {
+                                release_target,
                                 build_changed,
                                 published_at,
                                 app_id: app.app_id.clone(),
@@ -367,11 +373,7 @@ pub(crate) async fn check_inventory_with_evidence(
                                             == Some(&app)
                                 });
                                 if publish {
-                                    if let Ok(item) = state_ref.db().and_then(|db| {
-                                        db.bind_update_target(row.item()).map_err(|e| e.to_string())
-                                    }) {
-                                        hub.emit(CoreEvent::UpdateItemFound(item));
-                                    }
+                                    hub.emit(CoreEvent::UpdateItemFound(row.item()));
                                 }
                             }
                             result = Ok(Some(row));
@@ -521,10 +523,8 @@ fn reconcile_update_results(
         }
     }
     for item in updates {
-        if persist || db.get_cached_update_version(&item.app_id)?.is_some() {
+        if !persist {
             item.release_target = db.checked_target(&item.app_id, &item.latest_version)?;
-        } else {
-            *item = db.bind_update_target(item.clone())?;
         }
     }
     Ok(())
@@ -870,6 +870,7 @@ mod inventory_tests {
             icon_bg: None,
         };
         let row = crate::db::UpdateCheckRow {
+            release_target: None,
             build_changed: None,
             published_at: None,
             app_id: app.app_id.clone(),

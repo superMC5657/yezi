@@ -166,6 +166,7 @@ fn cached_update_finish_yields_to_ui_and_a_late_read_cannot_overwrite_a_live_res
         app.install_path = path.to_string_lossy().into_owned();
         db.save_installed_app(&app).unwrap();
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
+            release_target: None,
             build_changed: None,
             published_at: None,
             app_id: app.app_id,
@@ -270,6 +271,7 @@ fn watched_store_checks_locally_then_retries_manual_failures_without_overlap(
         let app = crate::stores::tests::make_installed(id, "portable_zip");
         db.save_installed_app(&app).unwrap();
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
+            release_target: None,
             app_id: id.into(),
             app_name: id.into(),
             installed_version: app.version,
@@ -375,6 +377,7 @@ fn clearing_skip_restores_same_release_rebuild_after_rest_renewal(cx: &mut TestA
                         SELECT 'test-deb',app_id,installation_id,generation,'deb_install',?2,'deb_done' FROM installation_instances WHERE app_id=?1",[id,&snapshot.to_string()]).unwrap();
         db.set_skip_version(id, Some("1.0.0")).unwrap();
         db.save_update_check(&yezi_core::db::UpdateCheckRow {
+            release_target: None,
             app_id: id.into(),
             app_name: id.into(),
             installed_version: app.version.clone(),

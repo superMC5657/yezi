@@ -1004,8 +1004,6 @@ impl Database {
         )
     }
 
-    /// GitHub README 的旧投影可能把文档引用转成 raw 图片，或把片段编码进文件名。
-    /// 只重建受影响的缓存。没有原文时使正文失效，保留版本、安装包和其他离线详情。
     fn migrate_v17_to_v18(&self) -> Result<()> {
         self.ensure_column(
             "catalog_apps",
@@ -1026,6 +1024,8 @@ impl Database {
         self.migrate_v14_to_v15()
     }
 
+    /// GitHub README 的旧投影可能把文档引用转成 raw 图片，或把片段编码进文件名。
+    /// 只重建受影响的缓存。没有原文时使正文失效，保留版本、安装包和其他离线详情。
     fn migrate_v16_to_v17(&self) -> Result<()> {
         if !self.record_exists(
             "SELECT count(*) FROM pragma_table_info('app_details')

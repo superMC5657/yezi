@@ -1387,3 +1387,79 @@ fn split_release_requires_trusted_manifest_even_after_official_withdrawal() {
     assert_eq!(db.release_source(id).unwrap(), id);
     assert_eq!(svc.get_release_coordinates(id).unwrap().repo, "tool");
 }
+
+#[test]
+fn split_graduation_keeps_installation_watch_and_rule_but_invalidates_old_targets() {
+    let db = Database::open_in_memory().unwrap();
+    let catalog = CatalogService::new_empty();
+    let id = "acme/tool";
+    let mut local = item(id);
+    local.release_repo = Some("acme/old".into());
+    catalog.save_custom_draft(&db, local).unwrap();
+    catalog.collect_local_app(&db, id).unwrap();
+    db.watch_app(id, true).unwrap();
+    db.add_favorite(id, true).unwrap();
+    db.set_skip_version(id, Some("v3")).unwrap();
+    let installed = crate::models::InstalledApp {
+        app_id: id.into(),
+        app_name: "Tool".into(),
+        version: "1.0".into(),
+        version_source: Default::default(),
+        installed_at: 1,
+        install_method: "portable_zip".into(),
+        install_scope: None,
+        install_path: "fixture".into(),
+        asset_name: "tool.zip".into(),
+        asset_sha256: String::new(),
+        uninstall_command: None,
+        icon: None,
+        icon_bg: None,
+    };
+    db.save_installed_app(&installed).unwrap();
+    db.confirm_release(
+        id,
+        &crate::db::release_evidence::ReleaseEvidence {
+            tag: Some("v2".into()),
+            release_id: Some("old".into()),
+            ..Default::default()
+        },
+        1,
+    )
+    .unwrap();
+    db.save_update_check(&crate::db::UpdateCheckRow {
+        app_id: id.into(),
+        app_name: "Tool".into(),
+        installed_version: "1.0".into(),
+        latest_version: "v2".into(),
+        has_update: true,
+        build_changed: None,
+        published_at: None,
+        changelog: String::new(),
+        icon: None,
+        icon_bg: None,
+        checked_at: 1,
+        release_target: Some(
+            serde_json::from_value(serde_json::json!({
+                "app_id":id,"repo":"acme/old","id":"old","tag":"v2","candidates":{"tool.zip":"A1"}
+            }))
+            .unwrap(),
+        ),
+    })
+    .unwrap();
+    assert_eq!(db.get_cached_updates().unwrap().len(), 1);
+    let official = sources::official_url();
+    let mut next = snapshot(official, "official", &[id]);
+    next.items[0].default_version = "v2".into();
+    next.items[0].release_repo = Some("other/builds".into());
+    assert_eq!(reconcile(&catalog, &db, Some(official), &[], &[next]), [id]);
+    assert_eq!(db.release_source(id).unwrap(), "other/builds");
+    assert!(db.get_cached_updates().unwrap().is_empty());
+    assert!(db.release_evidence(id).unwrap().is_none());
+    assert_eq!(db.get_installed_app(id).unwrap().unwrap(), installed);
+    assert!(fav_flag(&db, id));
+    assert_eq!(db.get_watched_apps().unwrap()[0].app_id, id);
+    assert_eq!(
+        db.get_rule(id).unwrap().unwrap().skipped_version.as_deref(),
+        Some("v3")
+    );
+}

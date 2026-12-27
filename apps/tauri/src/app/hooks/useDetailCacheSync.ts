@@ -406,6 +406,8 @@ export function useDetailCacheSync({
         app.id.toLowerCase() === idClean ||
         (detail.id && app.id.toLowerCase() === detail.id.toLowerCase());
       if (!isTarget || (isStaleDetail && app.source === 'local')) return app;
+      const version = isStaleDetail ? app.latest_version : detail.latest_version;
+      const date = isStaleDetail ? app.released_at : detail.release ? detail.release.date ?? undefined : detail.released_at;
       const nextIcon = patchedIcon ? patchedIcon : app.icon;
       const platforms = detailPlatforms ?? (app.is_stale || !isAppCataloged(app) ? heal?.summary.platforms : undefined);
       const nextPlatforms = platforms && !arePlatformsEqual(app.platforms, platforms) ? platforms : app.platforms;
@@ -439,7 +441,7 @@ export function useDetailCacheSync({
       if (
         app.stars === detail.stars &&
         app.forks === detail.forks &&
-        app.latest_version === detail.latest_version &&
+        app.latest_version === version && app.released_at === date &&
         app.icon === nextIcon &&
         app.platforms === nextPlatforms &&
         app.description === nextDescription &&
@@ -459,7 +461,7 @@ export function useDetailCacheSync({
         ...app,
         stars: detail.stars,
         forks: detail.forks,
-        latest_version: detail.latest_version,
+        latest_version: version, released_at: date,
         icon: nextIcon,
         platforms: nextPlatforms,
         description: nextDescription,
@@ -627,7 +629,7 @@ export function useDetailCacheSync({
           if (curatedCatalogHit.added_at !== undefined && cachedForShow.added_at !== curatedCatalogHit.added_at) {
             cachedForShow = { ...cachedForShow, added_at: curatedCatalogHit.added_at };
           }
-          if (!cachedForShow.release && cachedForShow.released_at !== curatedCatalogHit.released_at) {
+          if (!cachedForShow.release && cachedForShow.latest_version === curatedCatalogHit.latest_version && cachedForShow.released_at !== curatedCatalogHit.released_at) {
             cachedForShow = { ...cachedForShow, released_at: curatedCatalogHit.released_at };
           }
         }

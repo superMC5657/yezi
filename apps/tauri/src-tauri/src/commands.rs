@@ -155,10 +155,10 @@ pub async fn get_custom_app_pr_payload(rt: Rt<'_>, id: String) -> AppResult<Stri
 #[tauri::command]
 pub fn validate_custom_draft(
     rt: Rt<'_>,
-    item: CatalogItem,
+    item: serde_json::Value,
     strict: bool,
-) -> Vec<services::DraftValidationIssue> {
-    rt.custom().validate_custom_draft(&item, strict)
+) -> AppResult<Vec<services::DraftValidationIssue>> {
+    rt.custom().validate_custom_draft(item, strict)
 }
 
 #[tauri::command]
@@ -962,10 +962,12 @@ pub async fn install_app(
     binding_token: Option<String>,
     expected_version: Option<String>,
     expected_install_dir: Option<String>,
+    quick_install: Option<bool>,
     release_target: Option<yezi_core::models::ReleaseTarget>,
     attempt_id: Option<u64>,
 ) -> Result<InstalledApp, serde_json::Value> {
     let req = InstallRequest {
+        quick_install: quick_install.unwrap_or(false),
         app_id,
         expected_version,
         expected_install_dir,
@@ -1942,7 +1944,7 @@ fn async_command_future_sizes() {
         check_for_updates::<tauri::Wry>, uninstall_app,
     );
     check!(A, B, C, D, E; get_trend_board);
-    check!(A, B, C, D, E, F, G, H, I, J, K, L, M; install_app);
+    check!(A, B, C, D, E, F, G, H, I, J, K, L, M, N; install_app);
 }
 
 #[cfg(test)]
@@ -2191,6 +2193,20 @@ mod shared_data_tests {
             .unwrap();
             item.as_object_mut().unwrap().remove("release_repo");
             item["default_version"] = json!("v0");
+            for invalid in [json!("o/.."), json!(""), json!(false), json!(null)] {
+                let mut bad = item.clone();
+                bad["release_repo"] = invalid;
+                let issues =
+                    invoke("validate_custom_draft", json!({"item":bad,"strict":false})).unwrap();
+                assert_eq!(
+                    issues[0],
+                    json!({"field":"release_repo","code":"release_repo_invalid"})
+                );
+            }
+            assert_eq!(server.hits(), 0);
+            item["aliases"] = json!((0..18)
+                .map(|n| format!("{}{}", "跨平台桌面应用".repeat(6), n))
+                .collect::<Vec<_>>());
             let mut saved =
                 invoke("save_custom_app", json!({"item":item, "intent":"create"})).unwrap();
             for repo in [Some(target), None, Some(target)] {
@@ -2223,6 +2239,11 @@ mod shared_data_tests {
             assert_eq!(value["release_repo"], "yetone/cumora-releases");
             assert!(url.as_str().unwrap().contains("cumora-releases"));
             if let Ok(dir) = std::env::var("YEZI_052_FIXTURE_DIR") {
+                std::fs::write(
+                    std::path::Path::new(&dir).join("tauri.url"),
+                    url.as_str().unwrap(),
+                )
+                .unwrap();
                 std::fs::write(std::path::Path::new(&dir).join("tauri.json"), text).unwrap();
             }
         });

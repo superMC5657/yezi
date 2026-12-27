@@ -78,14 +78,8 @@ impl AppStore {
             Default::default(),
             meta,
         );
-        self.downloads.remember_install_request(
-            app_id,
-            attempt_id,
-            None,
-            target.clone(),
-            None,
-            None,
-        );
+        self.downloads
+            .remember_install_request(app_id, attempt_id, None, target.clone());
         cx.notify();
 
         let id_owned = app_id.to_string();
@@ -283,6 +277,7 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         let session = self.watch_snapshot_revision().0;
+        let source = self.update_source_revision;
         spawn_core(
             cx,
             async move {
@@ -298,7 +293,9 @@ impl AppStore {
             move |this, (check_res, cached_opt, rules_opt), cx| {
                 this.library.is_checking_updates = false;
                 this.library.update_check_progress = None;
-                if session != this.watch_snapshot_revision().0 {
+                if session != this.watch_snapshot_revision().0
+                    || source != this.update_source_revision
+                {
                     this.refresh_cached_updates(cx);
                     cx.notify();
                     return;
@@ -441,6 +438,7 @@ impl AppStore {
                 self.start_individual_install(
                     yezi_core::installer::InstallRequest {
                         app_id: raw_id,
+                        quick_install: task.quick_install,
                         asset_name: task.requested_asset,
                         expected_version: task.expected_version,
                         release_target: task.release_target,

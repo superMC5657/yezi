@@ -52,7 +52,7 @@ export const PENDING_EMPTY_DRAFT: PendingDraftItem = {
   install_dirs: [],
   search_subdirs: [],
   publishers: [],
-  platforms: ['windows'],
+  platforms: [],
   identifiers: {},
 };
 

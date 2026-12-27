@@ -442,10 +442,17 @@ impl CustomAppsFacade {
 
     pub fn validate_custom_draft(
         &self,
-        item: &CatalogItem,
+        mut item: serde_json::Value,
         strict: bool,
-    ) -> Vec<super::DraftValidationIssue> {
-        super::catalog_custom::validate_custom_draft(item, strict)
+    ) -> AppResult<Vec<super::DraftValidationIssue>> {
+        // 校验入口接收未校验的字段，清单解析和写入仍严格反序列化。
+        let release = item
+            .as_object_mut()
+            .and_then(|obj| obj.remove("release_repo"));
+        let mut draft: CatalogItem = serde_json::from_value(item)
+            .map_err(|e| crate::AppError::invalid_input(e.to_string()))?;
+        draft.release_repo = release.map(|v| v.as_str().unwrap_or_default().to_owned());
+        Ok(super::catalog_custom::validate_custom_draft(&draft, strict))
     }
 
     pub fn get_license_allowlist(&self) -> LicenseAllowlist {

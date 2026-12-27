@@ -161,13 +161,7 @@ describe('deeplink install guard (real App path)', () => {
     await waitFor(() => {
       expect(hooks.installApp).toHaveBeenCalledTimes(1);
     });
-    expect(hooks.installApp).toHaveBeenCalledWith(
-      'testowner/testrepo',
-      undefined,
-      undefined,
-      undefined,
-      'install',
-    );
+    expect(hooks.installApp).toHaveBeenCalledWith('testowner/testrepo', { quickInstall: true, mode: 'install' });
   });
 
   it('cancelling the confirm dialog aborts the deeplink install', async () => {
@@ -283,13 +277,13 @@ describe('collection install guard (real App and modal)', () => {
     expect(dialog.textContent).not.toContain(token);
     expect(document.body.textContent).not.toContain(token);
     expect(dialog.textContent).not.toContain('install-approval');
-    expect(hooks.installApp.mock.calls).toEqual([[first[0], undefined, undefined, false, 'install']]);
+    expect(hooks.installApp.mock.calls).toEqual([[first[0], { quickInstall: true, allowUnverified: false, mode: 'install' }]]);
     fireEvent.click(within(dialog).getByRole('button', { name: '确认安装' }));
     await waitFor(() => expect(hooks.installApp).toHaveBeenCalledTimes(3));
     expect(hooks.installApp.mock.calls).toEqual([
-      [first[0], undefined, undefined, false, 'install'],
-      [first[0], undefined, undefined, true, 'install', token],
-      [first[1], undefined, undefined, false, 'install'],
+      [first[0], { quickInstall: true, allowUnverified: false, mode: 'install' }],
+      [first[0], { quickInstall: true, allowUnverified: true, mode: 'install', approval: token }],
+      [first[1], { quickInstall: true, allowUnverified: false, mode: 'install' }],
     ]);
   });
 
