@@ -1,5 +1,4 @@
-//! 主窗口启动尺寸：优先恢复上次关闭时的窗口大小；没有记录时按界面缩放与屏幕可用宽度确定宽度，
-//! 屏幕放得下时让精选一打开就是一行 4 张卡片。
+//! 主窗口优先恢复上次关闭时的大小。首次启动在工作区内留出边距，空间充足时让精选显示 4 列。
 
 use yezi_net::config::{get_project_config, CardSize};
 
@@ -20,7 +19,7 @@ pub const MIN_WIDTH: f64 = 1120.0;
 pub const MIN_HEIGHT: f64 = 720.0;
 /// 内容列两侧边距与滚动条占用的宽度（逻辑 px），实测约 53，留出余量。
 const CONTENT_CHROME_WIDTH: f64 = 80.0;
-/// 窗口最多占屏幕可用宽度的比例。
+/// 首次启动时宽、高各自占工作区的上限，窗口最小尺寸优先。
 pub const MAX_WORK_AREA_RATIO: f64 = 0.9;
 
 /// 界面缩放倍数：非法值按 100% 处理。
@@ -33,17 +32,12 @@ pub fn ui_zoom_factor(ui_scale: Option<&str>) -> f64 {
     }
 }
 
-/// 启动窗口宽度（逻辑 px）：一行 4 张所需宽度超过默认宽度时放宽，但不超过屏幕可用宽度的 90%；
-/// 不需要放宽或屏幕放不下更宽的窗口时返回 `None`，保持默认宽度。
-pub fn startup_width(zoom: f64, work_area_width: f64) -> Option<f64> {
+/// 容纳默认布局或 4 张紧凑卡片的理想宽度（逻辑 px）。
+fn preferred_width(zoom: f64) -> f64 {
     let layout = &get_project_config().layout;
     let four_cards = layout.width_for_columns(CardSize::Compact, 4);
     let needed = (f64::from(four_cards + layout.sidebar_width) + CONTENT_CHROME_WIDTH) * zoom;
-    if needed <= DEFAULT_WIDTH {
-        return None;
-    }
-    let width = needed.min(work_area_width * MAX_WORK_AREA_RATIO).round();
-    (width > DEFAULT_WIDTH).then_some(width)
+    needed.max(DEFAULT_WIDTH)
 }
 
 /// 解析 `SAVED_SIZE_KEY` 的值（`<宽>x<高>`，逻辑 px）；格式错误或非正数返回 `None`。
@@ -70,7 +64,7 @@ pub fn restored_size(saved: (f64, f64), work_area: (f64, f64)) -> (f64, f64) {
 }
 
 /// 计算启动时主窗口逻辑尺寸：优先恢复合法的 `window_size` 记录并夹紧到 `[MIN, work_area]`；
-/// 无有效记录时按 `ui_scale` 放宽默认宽度以容纳 4 列卡片，高度取 `DEFAULT_HEIGHT`（并适配工作区）。
+/// 无有效记录时按界面缩放和可用工作区确定初始尺寸。
 pub fn compute_startup_window_size(db: &yezi_db::Database, work_area: (f64, f64)) -> (f64, f64) {
     let saved = db.get_setting(SAVED_SIZE_KEY).ok().flatten();
     let scale = db.get_setting(UI_SCALE_KEY).ok().flatten();
@@ -99,17 +93,17 @@ pub fn startup_size_from_inputs(
         };
     }
 
-    let zoom = ui_zoom_factor(ui_scale);
-    let width = if valid_work_area {
-        startup_width(zoom, work_area.0).unwrap_or(DEFAULT_WIDTH)
-    } else {
-        DEFAULT_WIDTH
-    };
-    if valid_work_area {
-        restored_size((width, DEFAULT_HEIGHT), work_area)
-    } else {
-        (width, DEFAULT_HEIGHT)
+    if !valid_work_area {
+        return (DEFAULT_WIDTH, DEFAULT_HEIGHT);
     }
+    let initial_limit = (
+        work_area.0 * MAX_WORK_AREA_RATIO,
+        work_area.1 * MAX_WORK_AREA_RATIO,
+    );
+    restored_size(
+        (preferred_width(ui_zoom_factor(ui_scale)), DEFAULT_HEIGHT),
+        initial_limit,
+    )
 }
 
 /// 关闭前持久化主窗口逻辑尺寸；最大化、最小化或无效尺寸时不写入，保留上一次常规尺寸。
@@ -146,6 +140,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_launch_leaves_room_on_laptop_work_area() {
+        let area = (1440.0, 820.0);
+        assert_eq!(startup_size_from_inputs(None, None, area), (1280.0, 738.0));
+        assert_eq!(
+            startup_size_from_inputs(Some("invalid"), Some("150"), (1366.0, 768.0)),
+            (1229.0, MIN_HEIGHT)
+        );
+        assert_eq!(
+            startup_size_from_inputs(Some("1400x800"), Some("150"), area),
+            (1400.0, 800.0)
+        );
+        assert_eq!(
+            startup_size_from_inputs(None, None, (0.0, f64::NAN)),
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        );
+    }
+
+    #[test]
     fn zoom_factor_maps_presets_and_falls_back_to_100() {
         assert_eq!(ui_zoom_factor(Some("100")), 1.0);
         assert_eq!(ui_zoom_factor(Some("110")), 1.1);
@@ -157,27 +169,26 @@ mod tests {
 
     #[test]
     fn default_width_already_fits_four_columns_at_100_and_110() {
-        assert_eq!(startup_width(1.0, 1920.0), None);
-        assert_eq!(startup_width(1.1, 1920.0), None);
+        assert_eq!(preferred_width(1.0), DEFAULT_WIDTH);
+        assert_eq!(preferred_width(1.1), DEFAULT_WIDTH);
     }
 
     #[test]
     fn larger_zoom_widens_the_window_on_a_large_screen() {
-        assert_eq!(startup_width(1.25, 1920.0), Some(1375.0));
-        assert_eq!(startup_width(1.5, 1920.0), Some(1650.0));
+        assert_eq!(preferred_width(1.25), 1375.0);
+        assert_eq!(preferred_width(1.5), 1650.0);
     }
 
     #[test]
-    fn width_is_capped_at_ninety_percent_of_the_work_area() {
-        // 1600 宽屏幕上限 1440
-        assert_eq!(startup_width(1.5, 1600.0), Some(1440.0));
-    }
-
-    #[test]
-    fn small_screens_keep_the_default_width() {
-        // 1280 / 1366 宽屏幕的 90% 都不超过默认宽度
-        assert_eq!(startup_width(1.25, 1280.0), None);
-        assert_eq!(startup_width(1.5, 1366.0), None);
+    fn small_screens_shrink_both_axes_down_to_the_window_minimum() {
+        assert_eq!(
+            startup_size_from_inputs(None, None, (1280.0, 800.0)),
+            (1152.0, 720.0)
+        );
+        assert_eq!(
+            startup_size_from_inputs(None, Some("125"), (1200.0, 750.0)),
+            (MIN_WIDTH, MIN_HEIGHT)
+        );
     }
 
     #[test]
@@ -242,7 +253,7 @@ mod tests {
         db.set_setting(UI_SCALE_KEY, "150").unwrap();
         assert_eq!(
             compute_startup_window_size(&db, (1600.0, 900.0)),
-            (1440.0, DEFAULT_HEIGHT)
+            (1440.0, 810.0)
         );
 
         // 无效保存值回退默认 / ui_scale 逻辑，不崩溃。

@@ -43,7 +43,7 @@ pub fn run() {
         .setup(move |app| {
             use tauri::Manager;
 
-            window_material::create_main_window(app)?;
+            let window = window_material::create_main_window(app)?;
 
             let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone())
                 .with_channel(TAURI_CHANNEL);
@@ -70,11 +70,12 @@ pub fn run() {
                 runtime.paths.data_dir.clone(),
                 runtime.paths.cache_dir.clone(),
             )));
-            window_size::apply_startup_size(app, &runtime);
+            window_size::apply_startup_size(&window, &runtime);
             if !event_bridge::spawn(app.handle().clone(), std::sync::Arc::clone(&runtime), ()) {
                 log::warn!(target: "app", "event bridge rejected during startup");
             }
             app.manage(runtime);
+            window.show()?;
 
             Ok(())
         })

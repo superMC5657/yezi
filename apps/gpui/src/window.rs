@@ -16,8 +16,7 @@ use gpui::{
 use gpui_component::Root;
 use yezi_core::runtime::CoreRuntime;
 use yezi_core::window_size::{
-    startup_size_from_inputs, window_size_to_save, DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT,
-    MIN_WIDTH,
+    startup_size_from_inputs, window_size_to_save, MIN_HEIGHT, MIN_WIDTH,
 };
 
 /// 初始化 `gpui-component` 全局组件体系与标题栏/弹窗快捷键。
@@ -27,7 +26,7 @@ pub fn init_components(cx: &mut App) {
     crate::modals::init_keybindings(cx);
 }
 
-/// 读取主显示器可用工作区逻辑尺寸（排除任务栏/Dock）；无可用显示器时回退默认尺寸。
+/// GPUI 已提供逻辑尺寸。没有显示器时传入空工作区，由共享逻辑回退到默认尺寸。
 pub fn primary_work_area(cx: &App) -> (f64, f64) {
     cx.primary_display()
         .map(|display| {
@@ -37,7 +36,7 @@ pub fn primary_work_area(cx: &App) -> (f64, f64) {
                 f32::from(visible.size.height) as f64,
             )
         })
-        .unwrap_or((DEFAULT_WIDTH, DEFAULT_HEIGHT))
+        .unwrap_or_default()
 }
 
 /// Compute window options from the prepared settings without querying storage.
@@ -45,7 +44,14 @@ pub fn compute_main_window_options(
     startup: &yezi_core::services::ShellStartupSettings,
     cx: &App,
 ) -> WindowOptions {
-    let work_area = primary_work_area(cx);
+    main_window_options_for_area(startup, primary_work_area(cx), cx)
+}
+
+fn main_window_options_for_area(
+    startup: &yezi_core::services::ShellStartupSettings,
+    work_area: (f64, f64),
+    cx: &App,
+) -> WindowOptions {
     let (width, height) = startup_size_from_inputs(
         startup.saved_window_size.as_deref(),
         startup.settings.get("ui_scale").map(String::as_str),
@@ -179,7 +185,7 @@ mod tests {
     use crate::app_runtime::build_tokio_runtime;
     use gpui::{TestAppContext, VisualTestContext, WindowBackgroundAppearance};
     use yezi_core::runtime::BootstrapOptions;
-    use yezi_core::window_size::SAVED_SIZE_KEY;
+    use yezi_core::window_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH, SAVED_SIZE_KEY};
 
     fn test_core() -> (
         tempfile::TempDir,
@@ -227,6 +233,12 @@ mod tests {
             assert_eq!(
                 bounds.size,
                 size(px(DEFAULT_WIDTH as f32), px(DEFAULT_HEIGHT as f32))
+            );
+            let laptop =
+                main_window_options_for_area(&YeziGlobal::global(cx).startup, (1440.0, 820.0), cx);
+            assert_eq!(
+                laptop.window_bounds.unwrap().get_bounds().size,
+                size(px(1280.), px(738.))
             );
 
             // Verify saved size overrides default when present in yezi.db.
