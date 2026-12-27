@@ -11,6 +11,7 @@ pub fn seed(
     endpoint.set_nonblocking(true).unwrap();
     let detail: yezi_core::models::AppDetail = serde_json::from_value(serde_json::json!({
         "id": APP, "name":"Tool","owner":"fixture","repo":"tool","icon":"","icon_bg":"",
+        "release":{"repo":APP,"status":"available"},
         "description":"","stars":0,"forks":0,"license":"","latest_version":"1.0","category":"test",
         "category_name":"test","is_verified":false,"platforms":[],"changelog":"","readme_markdown":"",
         "cached_at":yezi_core::now_secs(),"releases":[{"name":ASSET,"os":"linux","arch":"x86_64","size_bytes":8000000,

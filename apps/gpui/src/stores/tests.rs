@@ -1764,7 +1764,14 @@ fn download_and_install_commands_keep_cancellation_and_tamper_separate(cx: &mut 
                 id,
                 &yezi_core::models::AppDetail {
                     release_target: None,
-                    release: None,
+                    release: Some(yezi_core::models::ReleaseRecord {
+                        repo: id.into(),
+                        id: None,
+                        page: None,
+                        date: None,
+                        status: yezi_core::models::ReleaseStatus::Available,
+                        asset_ids: Default::default(),
+                    }),
                     core: make_summary(id, &["linux"]).core,
                     changelog: String::new(),
                     readme_markdown: String::new(),

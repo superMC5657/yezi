@@ -73,7 +73,7 @@ pub fn open_folder(path: &std::path::Path) -> AppResult<bool> {
     Ok(super::system::open_desktop_path(path, false)?)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod lifecycle_tests {
     use crate::installer::InstallRequest;
     use crate::models::{AppDetail, DownloadState};
@@ -84,6 +84,7 @@ mod lifecycle_tests {
     fn cached_release(id: &str, name: &str, url: &str) -> AppDetail {
         serde_json::from_value(serde_json::json!({
             "id":id, "name":"Tool", "owner":"fixture", "repo":"tool",
+            "release":{"repo":id,"status":"available"},
             "icon":"", "icon_bg":"", "description":"", "stars":0, "forks":0, "license":"",
             "latest_version":"v1", "category":"test", "category_name":"test", "is_verified":false,
             "platforms":["linux"], "changelog":"", "readme_markdown":"", "cached_at":crate::now_secs(),
@@ -93,6 +94,7 @@ mod lifecycle_tests {
     }
 
     #[cfg(all(
+        target_os = "linux",
         target_endian = "little",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
@@ -469,7 +471,11 @@ mod lifecycle_tests {
         let serve = |status: &'static str, body: Vec<u8>| {
             let listener = &listener;
             async move {
-                let (mut conn, _) = listener.accept().await.unwrap();
+                let (mut conn, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(15), listener.accept())
+                        .await
+                        .expect("expected a download request for the cached release")
+                        .unwrap();
                 let mut buf = [0; 1024];
                 let n = conn.read(&mut buf).await.unwrap();
                 assert!(buf[..n].starts_with(format!("GET /{name} ").as_bytes()));
@@ -524,6 +530,7 @@ mod lifecycle_tests {
         assert!(installer.get_installed_apps().await.unwrap().is_empty());
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn facade_mismatch_is_a_final_receipt_and_no_installer_is_called() {
         let data = tempfile::tempdir().unwrap();
@@ -612,6 +619,7 @@ mod lifecycle_tests {
         );
         serve.await.unwrap();
     }
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn facade_reports_cancel_or_idle_timeout_while_headers_are_pending() {
         let data = tempfile::tempdir().unwrap();
