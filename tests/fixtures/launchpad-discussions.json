@@ -1,0 +1,13 @@
+[
+  {"repo":"acme/new","number":22,"url":"https://github.com/acme/new/discussions/22","bound":true,"link":true},
+  {"repo":"Acme/New","number":2147483647,"url":"https://github.com/acme/new/discussions/2147483647","bound":true,"link":true},
+  {"repo":"bad/..","number":1,"url":"https://github.com/bad/../discussions/1","bound":false,"link":false},
+  {"repo":"bad/.","number":1,"url":"https://github.com/bad/./discussions/1","bound":false,"link":false},
+  {"repo":"acme/new","number":0,"url":"https://github.com/acme/new/discussions/0","bound":false,"link":false},
+  {"repo":"acme/new","number":2147483648,"url":"https://github.com/acme/new/discussions/2147483648","bound":false,"link":false},
+  {"repo":"acme/new","number":22,"url":"https://github.com/acme/old/discussions/22","bound":false,"link":false},
+  {"repo":"acme/new","number":22,"url":"https://github.com/acme/new/discussions/23","bound":false,"link":false},
+  {"repo":"acme/new","number":22,"url":"https://github.com/acme/new/discussions/22?x=1","bound":false,"link":false},
+  {"repo":"","number":0,"url":"","bound":false,"link":false},
+  {"repo":"","number":0,"url":"https://github.com/acme/new/discussions/22","bound":false,"link":true}
+]

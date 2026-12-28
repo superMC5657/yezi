@@ -1,6 +1,6 @@
 import React from 'react';
 import { CountBadge } from '../../components/CountBadge';
-import { Search, X } from 'lucide-react';
+import { SearchBox, type SearchBoxProps } from '../../components/SearchBox';
 
 export interface ManageFilterTab<T extends string = string> {
   id: T;
@@ -8,20 +8,12 @@ export interface ManageFilterTab<T extends string = string> {
   count?: number;
 }
 
-/** 即时筛选输入框的全部配置；四项同进同退，缺一则输入框无可读标签。 */
-interface ManageFilterSearch {
-  query: string;
-  onChange: (query: string) => void;
-  placeholder: string;
-  clearLabel: string;
-}
-
 interface ManageFilterBarProps<T extends string = string> {
   tabs?: ManageFilterTab<T>[];
   activeTab?: T;
   onTabChange?: (id: T) => void;
   tabsAriaLabel?: string;
-  search?: ManageFilterSearch;
+  search?: Omit<SearchBoxProps, 'className'>;
   rightExtra?: React.ReactNode;
 }
 
@@ -65,29 +57,7 @@ export function ManageFilterBar<T extends string = string>({
       {hasRight && (
         <div className="manage-controls-right">
           {rightExtra}
-          {search && (
-            <label className="manage-search-box">
-              <Search size={13} strokeWidth={1.5} aria-hidden="true" />
-              <input
-                type="text"
-                value={search.query}
-                onChange={(e) => search.onChange(e.target.value)}
-                placeholder={search.placeholder}
-                aria-label={search.placeholder}
-              />
-              {search.query.trim() !== '' && (
-                <button
-                  type="button"
-                  className="manage-search-clear"
-                  onClick={() => search.onChange('')}
-                  title={search.clearLabel}
-                  aria-label={search.clearLabel}
-                >
-                  <X size={12} strokeWidth={1.5} />
-                </button>
-              )}
-            </label>
-          )}
+          {search && <SearchBox {...search} />}
         </div>
       )}
     </div>

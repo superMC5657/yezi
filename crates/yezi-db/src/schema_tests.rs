@@ -882,8 +882,8 @@ fn v14_rollback_preserves_v13_then_backfills_before_reopen() {
             "discussion_number":55,"discussion_node_id":"D_55","discussion_upvotes":6,
             "discussion_comments_count":3,"stars":10} ]}"#;
         conn.execute(
-            "INSERT INTO launchpad_feed_cache VALUES('feed',?1,length(?1),80)",
-            [manifest],
+            "INSERT INTO launchpad_feed_cache VALUES('feed',?1,length(?1),?2)",
+            rusqlite::params![manifest, crate::now_secs()],
         )
         .unwrap();
         conn.execute(

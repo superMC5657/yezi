@@ -8,27 +8,23 @@ use crate::github::discussions::{self as gd, PulseFetched, PulseTarget};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-fn pulse_targets(
-    items: Vec<RawLaunchpadItem>,
-) -> (Vec<PulseTarget>, HashMap<String, RawLaunchpadItem>) {
+fn pulse_targets(items: Vec<RawLaunchpadItem>) -> Vec<PulseTarget> {
     let mut targets = Vec::with_capacity(items.len());
-    let mut raw_by_id = HashMap::with_capacity(items.len());
     for item in items {
         let Some(id) = canonical_id(&item.id) else {
             continue;
         };
         let forge = item.forge.trim();
         targets.push(PulseTarget {
-            id: id.clone(),
+            id,
             owner: item.owner.trim().to_string(),
             repo: item.repo.trim().to_string(),
             is_github: forge.is_empty() || forge.eq_ignore_ascii_case("github"),
             discussion_repo: item.discussion_repo.trim().to_string(),
             discussion_number: item.discussion_number,
         });
-        raw_by_id.insert(id, item);
     }
-    (targets, raw_by_id)
+    targets
 }
 
 /// 单事务写入脉冲表与 Star 状态，并在源仓星数/版本变化时批量写入未收录富卡。
@@ -190,7 +186,7 @@ pub async fn sync_discussions(
     let Some(manifest) = manifest else {
         return Ok(Vec::new());
     };
-    let (targets, raw_by_id) = pulse_targets(manifest.items);
+    let targets = pulse_targets(manifest.items);
     if targets.is_empty() {
         return Ok(Vec::new());
     }
@@ -237,8 +233,26 @@ pub async fn sync_discussions(
         if !request.current_pulse() {
             return Ok(Vec::new());
         }
+        // 脉冲与清单独立刷新。项目标识不变时，讨论也可能已经改绑或移除。
+        let Some(current) = snapshot_manifest(db, source_url) else {
+            return Ok(Vec::new());
+        };
+        let raw_by_id: HashMap<_, _> = current
+            .items
+            .into_iter()
+            .map(|item| (item.id.clone(), item))
+            .collect();
         let fetched = fetched
             .into_iter()
+            .filter(|f| {
+                raw_by_id.get(&f.target.id).is_some_and(|item| {
+                    item.discussion_number == f.target.discussion_number
+                        && item
+                            .discussion_repo
+                            .trim()
+                            .eq_ignore_ascii_case(&f.target.discussion_repo)
+                })
+            })
             .filter(|f| {
                 request.accept_pulse(
                     &f.target.id,
@@ -250,6 +264,21 @@ pub async fn sync_discussions(
                 )
             })
             .collect::<Vec<_>>();
+        for row in &fetched {
+            if let Some(node) = &row.node_id {
+                request.remember_node(
+                    super::social::thread_key(
+                        &row.target.discussion_repo,
+                        row.target.discussion_number,
+                    ),
+                    super::social::VerifiedTopic {
+                        id: node.clone(),
+                        locked: row.locked,
+                        can_upvote: row.viewer_can_upvote,
+                    },
+                );
+            }
+        }
         persist_pulse(db, catalog, &fetched, &raw_by_id, logged_in, now);
         Ok(project_pulse(db, fetched, logged_in))
     })?

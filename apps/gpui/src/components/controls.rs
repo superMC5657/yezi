@@ -9,10 +9,11 @@ use gpui::{
     ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{h_flex, Icon, Selectable};
+use gpui_component::{h_flex, Icon, Selectable, Sizable as _};
 
 /// 表单里输入框与下拉的统一高度，标准像素。
 pub(crate) const FORM_CONTROL_HEIGHT: f32 = 34.0;
@@ -80,6 +81,7 @@ pub(crate) struct ActionButton {
     label: SharedString,
     accessibility_label: Option<SharedString>,
     icon: Option<YeziIcon>,
+    icon_color: Option<gpui::Hsla>,
     trailing_icon: Option<YeziIcon>,
     copied: bool,
     tone: ButtonTone,
@@ -99,6 +101,7 @@ impl ActionButton {
             label: label.into(),
             accessibility_label: None,
             icon: None,
+            icon_color: None,
             trailing_icon: None,
             copied: false,
             tone: ButtonTone::Fill,
@@ -182,6 +185,12 @@ impl ActionButton {
         if copied {
             self.accessibility_label = Some(t(locale, "common.copied").into());
         }
+        self
+    }
+
+    /// 图标自身带状态时使用，例如已点亮的星标。
+    pub(crate) fn icon_color(mut self, color: gpui::Hsla) -> Self {
+        self.icon_color = Some(color);
         self
     }
 
@@ -289,7 +298,7 @@ impl RenderOnce for ActionButton {
             if self.copied {
                 copy_icon(true, icon, px(13.0), cx).into_any_element()
             } else {
-                status_icon(icon, px(13.0), None)
+                status_icon(icon, px(13.0), self.icon_color)
             }
         });
 
@@ -341,6 +350,37 @@ impl RenderOnce for ActionButton {
             })
             .reveal_on_focus()
     }
+}
+
+/// 与 [`ActionButton`] 填充外观一致的菜单触发按钮；菜单组件只接受组件库的按钮。
+pub(crate) fn fill_menu_trigger(
+    id: &'static str,
+    icon: YeziIcon,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Button {
+    let theme = YeziTheme::global(cx);
+    let palette = &theme.palette;
+    let label = label.into();
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(palette.text_secondary)
+                .hover_foreground(palette.text_primary)
+                .hover(palette.bg_fill_control_hover)
+                .active(palette.bg_fill_control_hover),
+        )
+        .h(theme.control(28.0))
+        .px(px(8.0))
+        .rounded(theme.radii.sm)
+        .bg(palette.bg_fill_control)
+        .border_1()
+        .border_color(transparent_black())
+        .small()
+        .icon(Icon::new(icon).size(px(13.0)))
+        .accessibility_label(label.clone())
+        // 组件库的 `label` 固定用自己的字号，这里直接放文字
+        .child(div().text_size(theme.typography.sm).child(label))
 }
 
 /// 常驻竖向滚动条浮层：内容放得下时不显示。放在滚动区域外、`relative` 的容器里。

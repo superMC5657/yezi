@@ -4,18 +4,29 @@ use crate::db::Database;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+#[derive(Clone)]
+pub(super) struct VerifiedTopic {
+    pub id: String,
+    pub locked: bool,
+    pub can_upvote: bool,
+}
+
 #[derive(Default)]
 pub struct SocialClock {
     serial: u64,
     session: u64,
     pulse: u64,
     revisions: HashMap<String, u64>,
+    // Persisted pulse rows can inherit a node from the manifest. Only a live
+    // query for this thread in this session can establish its mutation target.
+    verified_nodes: HashMap<String, VerifiedTopic>,
 }
 
 impl SocialClock {
     pub fn reset(&mut self) {
         self.session += 1;
         self.revisions.clear();
+        self.verified_nodes.clear();
     }
 
     pub fn begin(&mut self, pulse: bool) -> Stamp {
@@ -114,6 +125,33 @@ impl<'a> SocialRequest<'a> {
 
     pub fn current_pulse(&self) -> bool {
         self.clock.lock().unwrap_or_else(|e| e.into_inner()).pulse == self.stamp.serial
+    }
+
+    pub(super) fn verified_node(&self, key: &str) -> Option<VerifiedTopic> {
+        let clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        if clock.session != self.stamp.session {
+            return None;
+        }
+        clock.verified_nodes.get(key).cloned()
+    }
+
+    pub(super) fn remember_node(&self, key: String, topic: VerifiedTopic) {
+        if self.token.is_none() || topic.id.trim().is_empty() {
+            return;
+        }
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        if clock.session != self.stamp.session {
+            return;
+        }
+        let nodes = &mut clock.verified_nodes;
+        if nodes.len() >= crate::db::launchpad::LAUNCHPAD_DISCUSSION_CACHE_MAX_ROWS
+            && !nodes.contains_key(&key)
+        {
+            if let Some(expired) = nodes.keys().next().cloned() {
+                nodes.remove(&expired);
+            }
+        }
+        nodes.insert(key, topic);
     }
 
     pub fn publish(&self, key: String) {

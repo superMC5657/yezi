@@ -884,7 +884,7 @@ pub async fn fetch_discussion_anonymous(
 }
 
 /// 解析讨论节点 ID（并带回锁帖与可顶帖状态）。
-async fn resolve_discussion_node(
+pub(crate) async fn resolve_discussion_node(
     ctx: DiscussionClient<'_>,
     target: DiscussionRef<'_>,
 ) -> Result<(String, bool, bool), GqlError> {
@@ -904,11 +904,7 @@ async fn resolve_discussion_node(
     if id.is_empty() {
         return Err(GqlError::Other("讨论不存在或无权访问".to_string()));
     }
-    Ok((
-        id,
-        bool_field(d, "locked"),
-        bool_field(d, "viewerCanUpvote"),
-    ))
+    Ok((id, bool_field(d, "locked"), d["viewerCanUpvote"] != false))
 }
 
 /// 校验评论正文：去首尾空白后非空且不超过 `COMMENT_MAX_CHARS` 字符。
@@ -1033,21 +1029,25 @@ pub async fn toggle_upvote(
             (id, can)
         }
     };
+    vote_on_resolved_topic(ctx, &subject, can_upvote, currently_upvoted).await
+}
+
+pub(crate) async fn vote_on_resolved_topic(
+    ctx: DiscussionClient<'_>,
+    subject: &str,
+    can_upvote: bool,
+    currently_upvoted: bool,
+) -> Result<LaunchpadUpvoteResult, String> {
     if can_upvote {
-        match vote_once(ctx, &subject, currently_upvoted, LaunchpadVoteMode::Upvote).await {
+        match vote_once(ctx, subject, currently_upvoted, LaunchpadVoteMode::Upvote).await {
             Ok(r) => return Ok(r),
             Err(GqlError::Forbidden(_) | GqlError::UpvoteUnavailable(_)) => {}
             Err(e) => return Err(e.into_message()),
         }
     }
-    vote_once(
-        ctx,
-        &subject,
-        currently_upvoted,
-        LaunchpadVoteMode::Reaction,
-    )
-    .await
-    .map_err(GqlError::into_message)
+    vote_once(ctx, subject, currently_upvoted, LaunchpadVoteMode::Reaction)
+        .await
+        .map_err(GqlError::into_message)
 }
 
 /// 校验评论节点 ID：仅接受 `DC_` 前缀的 GraphQL 节点 ID（防止误把讨论主帖或任意节点当评论投票）。
@@ -1176,6 +1176,8 @@ pub struct PulseTarget {
 pub struct PulseFetched {
     pub target: PulseTarget,
     pub node_id: Option<String>,
+    pub locked: bool,
+    pub viewer_can_upvote: bool,
     pub upvote_count: u64,
     pub authoritative_upvotes: bool,
     pub comments_count: Option<u64>,
@@ -1257,7 +1259,7 @@ pub(crate) async fn fetch_pulse_while_current(
                 fields.push(format!(
                     "d{i}: repository(owner: $do{i}, name: $dn{i}) {{ \
                         discussion(number: $d{i}n) {{ \
-                            id upvoteCount viewerCanUpvote viewerHasUpvoted \
+                            id locked upvoteCount viewerCanUpvote viewerHasUpvoted \
                             reactionGroups {{ content viewerHasReacted reactors {{ totalCount }} }} \
                             comments(first: 100) {{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ id replies {{ totalCount }} }} }} \
                         }} \
@@ -1340,6 +1342,8 @@ pub(crate) async fn fetch_pulse_while_current(
             out.push(PulseFetched {
                 target: t.clone(),
                 node_id,
+                locked: disc_val.is_some_and(|d| bool_field(d, "locked")),
+                viewer_can_upvote: disc_val.is_some_and(|d| d["viewerCanUpvote"] != false),
                 upvote_count,
                 authoritative_upvotes: viewer_has_upvoted.is_some(),
                 comments_count,
@@ -1411,6 +1415,8 @@ pub async fn fetch_pulse_anonymous(
             Some(PulseFetched {
                 target,
                 node_id: (!detail.id.is_empty()).then_some(detail.id),
+                locked: detail.locked,
+                viewer_can_upvote: detail.viewer_can_upvote,
                 upvote_count: detail.upvote_count,
                 authoritative_upvotes,
                 comments_count: detail.comments_total,

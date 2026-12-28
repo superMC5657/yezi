@@ -7,7 +7,9 @@ import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
 import { tauriApi } from '../services/api';
 import { CountBadge } from '../components/CountBadge';
 import { PageHeader } from '../components/PageHeader';
+import { SearchBox } from '../components/SearchBox';
 import { SegmentedControl } from '../components/SegmentedControl';
+import { SelectMenu } from '../components/SelectMenu';
 import { FlyoutMenu } from '../components/FlyoutMenu';
 import { StatusBanner } from '../components/StatusBanner';
 import { EMPTY_IDS, FilterEmptyState, ViewShell, noopAction, resolvePlatformReset } from './ViewShell';
@@ -30,7 +32,14 @@ import {
 import { useMoveInToDraft } from '../app/hooks/useMoveInToDraft';
 import { normalizeId } from '../services/normalizeId';
 import type { LaunchpadEntry, LaunchpadSortMode } from '../types';
-import { hasDiscussion, useLaunchpadFeed } from './LaunchpadView/useLaunchpadFeed';
+import { LAUNCHPAD_CATEGORIES } from '../utils/launchpadSubmit';
+import {
+  EMPTY_LAUNCHPAD_FILTER,
+  isLaunchpadFilterActive,
+  matchesLaunchpadFilter,
+  type LaunchpadFilter,
+} from '../utils/launchpadFilter';
+import { discussionLink, hasDiscussion, useLaunchpadFeed } from './LaunchpadView/useLaunchpadFeed';
 import { scrollBehavior } from '../lib/motion';
 
 const LaunchpadSubmitModal = lazyNamed(() => import('./LaunchpadView/LaunchpadSubmitModal'), 'LaunchpadSubmitModal');
@@ -40,8 +49,9 @@ const ShareBadgeModal = lazyNamed(() => import('../components/ShareBadgeModal'),
 interface LaunchpadViewProps extends AppContextProps {
   /** 深链定位的新品 id（高亮并滚动到卡片后经 `onFocusConsumed` 清除）。 */
   focusAppId?: string | null;
+  onDismissNavigation?: () => void;
   onFocusConsumed?: () => void;
-  /** 向侧栏上报广场全量条目（置顶 ∪ 新品流）的平台分布；卸载时上报 `null`。 */
+  /** 向侧栏上报页内匹配条目在设备筛选前的平台分布；卸载时上报 `null`。 */
   onDisplayPlatformCounts?: (counts: Record<PlatformId, number> | null) => void;
 }
 
@@ -64,6 +74,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
     customIds,
     oauthUser = null,
     focusAppId,
+    onDismissNavigation,
     onFocusConsumed,
     onOpenDetail = noopAction,
     onQuickInstall = noopAction,
@@ -74,6 +85,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
   } = useAppContextProps(props, viewFields);
   const { t } = useTranslation();
   const [sortMode, setSortMode] = useState<LaunchpadSortMode>('recommended');
+  const [filter, setFilter] = useState<LaunchpadFilter>(EMPTY_LAUNCHPAD_FILTER);
   const [openSubmitMenu, setOpenSubmitMenu] = useState<'header' | 'empty' | null>(null);
   const [submitWizardOpen, setSubmitWizardOpen] = useState(false);
   const [shareEntry, setShareEntry] = useState<LaunchpadEntry | null>(null);
@@ -94,35 +106,26 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
     [allEntries, discussionAppId],
   );
 
-  // 侧栏平台面板：广场全量条目分布（不随平台勾选变化），离开视图恢复全库分布。
-  // 清单缺省的平台已经落定为 Other，不依赖其他列表的网络回填状态。
-  const platformResolvedOtherIds = useMemo(
-    () => new Set(allEntries.filter(e => !e.summary.platforms.length).map(e => e.summary.id.toLowerCase())),
-    [allEntries],
-  );
-  const platformCounts = useMemo(
-    () => (feed ? selectPlatformCounts(allEntries.map((e) => e.summary), platformResolvedOtherIds) : null),
-    [feed, allEntries, platformResolvedOtherIds],
-  );
-  useReportPlatformCounts(platformCounts, onDisplayPlatformCounts, { view: 'launchpad' });
+  // 页内匹配的作品计入平台分布，设备勾选只影响实际显示的卡片。
+  const page = useMemo(() => {
+    const matches = (e: LaunchpadEntry) => matchesLaunchpadFilter(e, filter);
+    const spotlight = feed?.spotlight.filter(matches) ?? [];
+    const items = feed?.items.filter(matches) ?? [];
+    const summaries = [...spotlight, ...items].map((e) => e.summary);
+    const other = new Set(summaries.filter((s) => !s.platforms.length).map((s) => s.id.toLowerCase()));
+    return { spotlight, items, counts: feed ? selectPlatformCounts(summaries, other) : null };
+  }, [feed, filter]);
+  useReportPlatformCounts(page.counts, onDisplayPlatformCounts, { view: 'launchpad', resetOnUnmount: true });
 
-  const matches = useCallback(
-    (e: LaunchpadEntry) =>
-      matchPlatformSet(e.summary, selectedPlatforms as ReadonlySet<string>),
+  const matchesDevice = useCallback(
+    (e: LaunchpadEntry) => matchPlatformSet(e.summary, selectedPlatforms as ReadonlySet<string>),
     [selectedPlatforms],
   );
-  const visibleSpotlight = useMemo(() => (feed ? feed.spotlight.filter(matches) : []), [feed, matches]);
+  const visibleSpotlight = useMemo(() => page.spotlight.filter(matchesDevice), [page, matchesDevice]);
   const visibleRecent = useMemo(
-    () => (feed ? sortLaunchpadItems(feed.items.filter(matches), sortMode) : []),
-    [feed, matches, sortMode],
+    () => sortLaunchpadItems(page.items.filter(matchesDevice), sortMode),
+    [page, matchesDevice, sortMode],
   );
-
-  // 深链定位：数据就绪后消费一次性焦点目标，写入本地 highlightId。
-  useEffect(() => {
-    if (!focusAppId || !feed) return;
-    setHighlightId(focusAppId.toLowerCase());
-    onFocusConsumed?.();
-  }, [focusAppId, feed, onFocusConsumed]);
 
   // 高亮滚动与自动清除定时器独立由 highlightId 驱动，避免 onFocusConsumed 清空 focusAppId 时立即取消定时器。
   useEffect(() => {
@@ -142,18 +145,47 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
     };
   }, [highlightId]);
 
-  const closeDiscussion = useCallback(() => setDiscussionAppId(null), []);
+  useEffect(() => {
+    if (!error || feed) return;
+    setDiscussionAppId(null);
+    setHighlightId(null);
+    setShareEntry(null);
+  }, [feed, error]);
+
+  const closeDiscussion = useCallback(() => {
+    setDiscussionAppId(null);
+  }, []);
 
   const handleOpenDiscussion = useLatestCallback((entry: LaunchpadEntry) => {
     if (hasDiscussion(entry)) setDiscussionAppId(entry.summary.id.toLowerCase());
-    else if (entry.discussion_url) void tauriApi.openUrl(entry.discussion_url);
+    else {
+      const link = discussionLink(entry);
+      if (link) void tauriApi.openUrl(link);
+    }
   });
 
-  // 卡片主点击：有绑定讨论时打开讨论弹窗（详情从讨论内跳转），否则直接打开应用详情。
+  // 卡片主点击：有绑定讨论时打开项目弹窗（详情从弹窗内跳转），否则直接打开应用详情。
   const handleOpenCard = useLatestCallback((entry: LaunchpadEntry) => {
-    if (hasDiscussion(entry)) setDiscussionAppId(entry.summary.id.toLowerCase());
+    const id = entry.summary.id.toLowerCase();
+    if (hasDiscussion(entry)) setDiscussionAppId(id);
     else onOpenDetail(entry.summary.id);
   });
+
+  // 深链定位：清单就绪后消费一次性焦点目标，与点击卡片同一结果；不在清单里的作品打开应用详情。
+  const consumeFocus = useLatestCallback((appId: string) => {
+    const key = appId.toLowerCase();
+    const target = allEntries.find((e) => e.summary.id.toLowerCase() === key);
+    setFilter(EMPTY_LAUNCHPAD_FILTER);
+    setHighlightId(key);
+    setDiscussionAppId(null);
+    if (target) handleOpenCard(target);
+    else onOpenDetail(appId);
+    onFocusConsumed?.();
+  });
+  const focusSettled = feed !== null || error !== null;
+  useEffect(() => {
+    if (focusAppId && focusSettled) consumeFocus(focusAppId);
+  }, [focusAppId, focusSettled, consumeFocus]);
 
   const handleUpvote = useLatestCallback((entry: LaunchpadEntry) => {
     // 未登录或无讨论绑定时不发写请求：转交讨论入口（弹窗登录引导或外链回落）。
@@ -218,7 +250,16 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
   const settled = !loading && !error;
   const rawEmpty = feed !== null && allEntries.length === 0;
   const filteredOut =
-    allEntries.length > 0 && visibleSpotlight.length === 0 && visibleRecent.length === 0;
+    selectedPlatforms.size === 0 || (allEntries.length > 0 && visibleSpotlight.length === 0 && visibleRecent.length === 0);
+  const pageFiltered = isLaunchpadFilterActive(filter);
+  const patchFilter = (patch: Partial<LaunchpadFilter>) => setFilter((prev) => ({ ...prev, ...patch }));
+  const categoryOptions = useMemo(
+    () => [
+      { value: '', label: t('launchpad.filter.all_categories') },
+      ...LAUNCHPAD_CATEGORIES.map((key) => ({ value: key as string, label: t(`categories.cat_${key}_name`) })),
+    ],
+    [t],
+  );
 
   const sortOptions = [
     { value: 'recommended' as const, label: t('launchpad.sort.recommended') },
@@ -228,7 +269,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
 
   const submitButton = (
     slot: 'header' | 'empty',
-    variant: 'secondary' | 'primary',
+    variant: 'fill' | 'primary',
     align: 'right' | 'center',
   ) => {
     const isOpen = openSubmitMenu === slot;
@@ -280,7 +321,6 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
     <ViewShell viewClass="launchpad-view">
       <PageHeader
         title={t('launchpad.title')}
-        subtitle={t('launchpad.subtitle')}
         actions={
           <>
             <button
@@ -293,7 +333,7 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
             >
               <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" className={loading ? 'icon-spin' : ''} />
             </button>
-            {submitButton('header', 'secondary', 'right')}
+            {submitButton('header', 'fill', 'right')}
           </>
         }
       />
@@ -313,6 +353,25 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
         </StatusBanner>
       )}
 
+      {allEntries.length > 0 && (
+        <div className="launchpad-toolbar" role="search">
+          <SearchBox
+            className="launchpad-search"
+            query={filter.query}
+            onChange={(query) => patchFilter({ query })}
+            placeholder={t('launchpad.filter.search')}
+            clearLabel={t('launchpad.filter.clear_search')}
+          />
+          <SelectMenu
+            value={filter.category}
+            options={categoryOptions}
+            onChange={(category) => patchFilter({ category })}
+            label={t('launchpad.filter.category')}
+            testId="launchpad-category-filter"
+          />
+        </div>
+      )}
+
       {error && allEntries.length === 0 ? (
         <FilterEmptyState
           className="launchpad-error"
@@ -323,12 +382,22 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
           onReset={() => load(true)}
         />
       ) : feed === null ? null : filteredOut ? (
-        <FilterEmptyState
-          title={t('launchpad.filter_empty_title')}
-          description={t('launchpad.filter_empty_desc')}
-          resetLabel={t('launchpad.reset_device_filter')}
-          onReset={resolvePlatformReset(onResetPlatformFilter)}
-        />
+        pageFiltered && selectedPlatforms.size > 0 ? (
+          <FilterEmptyState
+            title={t('launchpad.filter.empty_title')}
+            description={t('launchpad.filter.empty_desc')}
+            resetLabel={t('launchpad.filter.reset')}
+            onReset={() => setFilter(EMPTY_LAUNCHPAD_FILTER)}
+            variant="secondary"
+          />
+        ) : (
+          <FilterEmptyState
+            title={t('launchpad.filter_empty_title')}
+            description={t('launchpad.filter_empty_desc')}
+            resetLabel={t('launchpad.reset_device_filter')}
+            onReset={resolvePlatformReset(onResetPlatformFilter)}
+          />
+        )
       ) : rawEmpty ? (
         <div className="empty-state-card launchpad-empty">
           <Rocket size={32} strokeWidth={1.5} aria-hidden="true" />
@@ -374,13 +443,14 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
       {discussionEntry && (
         <React.Suspense fallback={null}>
           <LaunchpadDiscussionModal
-            key={`${authKey}:${discussionEntry.summary.id}:${discussionEntry.discussion_repo}#${discussionEntry.discussion_number}`}
+            key={`${authKey}:${discussionEntry.summary.id.toLowerCase()}`}
             entry={discussionEntry}
             oauthUser={oauthUser}
             actions={launchpad}
-            onClose={closeDiscussion}
+            onClose={() => { onDismissNavigation?.(); closeDiscussion(); }}
             onOpenDetail={onOpenDetail}
             onOpenDeveloper={onOpenDeveloper}
+            onOpenMaker={handleOpenMaker}
             onOpenAccount={onOpenAccount}
           />
         </React.Suspense>

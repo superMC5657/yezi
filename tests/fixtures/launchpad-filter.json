@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "id": "acme/clip",
+      "pinned": true,
+      "platforms": ["windows", "linux"],
+      "name": "示例剪贴板",
+      "category": "system",
+      "description": "最近三条文本",
+      "maker_note": "为了方便复制最近三条文本",
+      "maker": "acme"
+    },
+    {
+      "id": "acme/notes",
+      "pinned": false,
+      "platforms": ["windows", "android"],
+      "name": "Notes",
+      "category": "office",
+      "description": "Local notes",
+      "maker_note": "离线笔记",
+      "maker": "acme"
+    },
+    {
+      "id": "beta/term",
+      "pinned": false,
+      "platforms": [],
+      "name": "HyperTerm",
+      "category": "dev",
+      "description": "GPU terminal",
+      "maker_note": "重写了 WebGPU 渲染管线，万行滚动依旧丝滑。",
+      "maker": "beta"
+    }
+  ],
+  "distribution": {
+    "all": { "windows": 2, "linux": 1, "macos": 0, "android": 1, "ios": 0, "other": 1 },
+    "acme": { "windows": 2, "linux": 1, "macos": 0, "android": 1, "ios": 0, "other": 0 },
+    "clip": { "windows": 1, "linux": 1, "macos": 0, "android": 0, "ios": 0, "other": 0 }
+  },
+  "cases": [
+    { "name": "默认全部显示", "expect": ["acme/clip", "acme/notes", "beta/term"] },
+    { "name": "空白搜索不筛选", "query": "  ", "expect": ["acme/clip", "acme/notes", "beta/term"] },
+    { "name": "分类", "category": "dev", "expect": ["beta/term"] },
+    { "name": "搜索不区分大小写", "query": "HYPERterm", "expect": ["beta/term"] },
+    { "name": "多个词都要命中", "query": "acme 文本", "expect": ["acme/clip"] }
+  ]
+}

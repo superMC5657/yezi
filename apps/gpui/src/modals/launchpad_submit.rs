@@ -711,6 +711,7 @@ impl Render for LaunchpadSubmitModal {
 
         let preview_entry = build_preview_launchpad_entry(&form, current, oauth.as_ref());
         let noop_handler = LaunchpadCardHandlers {
+            on_open: Rc::new(|_, _| {}),
             on_toggle_upvote: Rc::new(|_, _| {}),
             on_toggle_star: Rc::new(|_, _| {}),
             on_open_discussion: Rc::new(|_, _| {}),

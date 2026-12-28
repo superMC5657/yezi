@@ -23,7 +23,8 @@ import { DiscussionMarkdown } from './DiscussionMarkdown';
 import { DISCUSSION_REACTIONS, formatRelativeTime, reactionEmoji } from './discussionFormat';
 import { scrollBehavior } from '../../lib/motion';
 import { useLaunchpadDiscussion } from './useLaunchpadDiscussion';
-import type { LaunchpadFeedActions } from './useLaunchpadFeed';
+import { discussionLink, hasDiscussion, type LaunchpadFeedActions } from './useLaunchpadFeed';
+import { discussionKey } from './useDiscussionWrites';
 
 interface LaunchpadDiscussionModalProps {
   entry: LaunchpadEntry;
@@ -34,16 +35,30 @@ interface LaunchpadDiscussionModalProps {
   /** 在讨论之上叠开应用详情弹窗；关闭详情即回到讨论。 */
   onOpenDetail: (id: string) => void;
   onOpenDeveloper: (login: string) => void;
+  /** 作者主页：GitHub 作者打开应用内主页，其他托管源打开对应网页。 */
+  onOpenMaker: (entry: LaunchpadEntry) => void;
   onOpenAccount: () => void;
 }
 
-export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> = ({
+export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> = (props) => {
+  // 同一项目改绑时只保留草稿文本，回复目标、回执和确认状态全部归当前讨论。
+  const [draft, setDraft] = useState('');
+  return <DiscussionPanel key={discussionKey(props.entry)} {...props} draft={draft} setDraft={setDraft} />;
+};
+
+const DiscussionPanel: React.FC<LaunchpadDiscussionModalProps & {
+  draft: string;
+  setDraft: React.Dispatch<React.SetStateAction<string>>;
+}> = ({
+  draft,
+  setDraft,
   entry,
   oauthUser,
   actions,
   onClose,
   onOpenDetail,
   onOpenDeveloper,
+  onOpenMaker,
   onOpenAccount,
 }) => {
   const { t, i18n } = useTranslation();
@@ -52,7 +67,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
   const [openReactionFor, setOpenReactionFor] = useState<string | null>(null);
   const openReactionRef = useRef<string | null>(null);
   openReactionRef.current = openReactionFor;
-  const [draft, setDraft] = useState('');
+  const [confirmDraft, setConfirmDraft] = useState(() => Boolean(draft.trim()));
   const [replyTo, setReplyTo] = useState<{ threadId: string; targetLogin: string; seq: number } | null>(null);
   const [loginNudge, setLoginNudge] = useState(false);
 
@@ -75,9 +90,11 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
     reactingSubjects,
     sending,
   } = discussion;
+  const bound = hasDiscussion(entry);
   const isStarring = actions.isStarring(app.id);
   const canWrite = loggedIn && detail !== null && !detail.auth_required_for_write;
-  const webUrl = detail?.url || entry.discussion_url;
+  const canConfirmDraft = confirmDraft && canWrite && !detail?.locked;
+  const webUrl = bound ? detail?.url || discussionLink(entry) : null;
   const commentsTotal = detail?.comments_total ?? null;
   const isGithub = (app.forge || 'github') === 'github';
   const badgeVariant = resolveVerifiedBadgeVariant(app as { is_verified?: unknown; source?: unknown; status?: unknown });
@@ -154,6 +171,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
 
   const { sendComment } = discussion;
   const handleSend = useCallback(async () => {
+    if (confirmDraft) return;
     const created = await sendComment(draft.trim(), replyTo?.threadId);
     if (!created) return;
     setDraft('');
@@ -164,7 +182,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
         .find((n) => n.dataset.testid === `launchpad-comment-${created.id}`)
         ?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
     }, 30);
-  }, [draft, replyTo, sendComment]);
+  }, [confirmDraft, draft, replyTo, sendComment, setDraft]);
 
   const goLogin = () => {
     onClose();
@@ -396,7 +414,7 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
               className="launchpad-maker-link"
               title={t('launchpad.maker_profile', { login: makerLogin })}
               aria-label={t('launchpad.maker_profile', { login: makerLogin })}
-              onClick={() => onOpenDeveloper(makerLogin)}
+              onClick={() => onOpenMaker(entry)}
             >
               <CachedAvatar src={entry.maker.avatar_url} login={makerLogin} size={18} />
               <span>@{makerLogin}</span>
@@ -428,37 +446,41 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
                 onClick={() => void actions.toggleStar(entry)}
               />
             )}
-            <button
-              type="button"
-              className="btn-fluent btn-secondary btn-compact"
-              title={t('launchpad.open_on_github')}
-              onClick={openWeb}
-            >
-              <ExternalLink size={13} strokeWidth={1.5} aria-hidden="true" />
-              <span>{t('launchpad.open_on_github')}</span>
-            </button>
+            {webUrl && (
+              <button
+                type="button"
+                className="btn-fluent btn-secondary btn-compact"
+                title={t('launchpad.open_on_github')}
+                onClick={openWeb}
+              >
+                <ExternalLink size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t('launchpad.open_on_github')}</span>
+              </button>
+            )}
             {inviteButton(entry.qq_group_url, t('launchpad.join_qq_group'))}
             {inviteButton(entry.discord_invite_url, t('launchpad.join_discord'))}
           </div>
         </div>
         <div className="launchpad-dm-side">
           <div className="launchpad-dm-side-top">
-            <button
-              type="button"
-              className="modal-header-btn"
-              data-testid="launchpad-discussion-refresh"
-              title={t('launchpad.refresh')}
-              aria-label={t('launchpad.refresh')}
-              disabled={loading || refreshing}
-              onClick={() => void discussion.refresh()}
-            >
-              <RefreshCw
-                size={14}
-                strokeWidth={1.5}
-                aria-hidden="true"
-                className={loading || refreshing ? 'icon-spin' : ''}
-              />
-            </button>
+            {bound && (
+              <button
+                type="button"
+                className="modal-header-btn"
+                data-testid="launchpad-discussion-refresh"
+                title={t('launchpad.refresh')}
+                aria-label={t('launchpad.refresh')}
+                disabled={loading || refreshing}
+                onClick={() => void discussion.refresh()}
+              >
+                <RefreshCw
+                  size={14}
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                  className={loading || refreshing ? 'icon-spin' : ''}
+                />
+              </button>
+            )}
             <button
               type="button"
               className="modal-header-btn modal-close-btn"
@@ -469,28 +491,33 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
               <X size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
           </div>
-          <button
-            type="button"
-            className={`launchpad-vote-box${upvoted ? ' active' : ''}`}
-            data-testid="launchpad-discussion-upvote"
-            aria-pressed={upvoted}
-            disabled={loading || refreshing || upvoting}
-            title={upvoteLabel}
-            aria-label={upvoteLabel}
-            onClick={handleUpvote}
-          >
-            <ArrowBigUp
-              size={20}
-              strokeWidth={1.5}
-              fill={upvoted ? 'currentColor' : 'none'}
-              aria-hidden="true"
-            />
-            <span>{upvoteCount}</span>
-          </button>
+          {bound && (
+            <button
+              type="button"
+              className={`launchpad-vote-box${upvoted ? ' active' : ''}`}
+              data-testid="launchpad-discussion-upvote"
+              aria-pressed={upvoted}
+              disabled={loading || refreshing || upvoting}
+              title={upvoteLabel}
+              aria-label={upvoteLabel}
+              onClick={handleUpvote}
+            >
+              <ArrowBigUp
+                size={20}
+                strokeWidth={1.5}
+                fill={upvoted ? 'currentColor' : 'none'}
+                aria-hidden="true"
+              />
+              <span>{upvoteCount}</span>
+            </button>
+          )}
         </div>
       </header>
 
       <div className="launchpad-dm-body">
+        {confirmDraft && !canConfirmDraft && (
+          <p className="launchpad-modal-muted" role="status">{t('launchpad.discussion_changed')}</p>
+        )}
         {loading ? (
           <div className="launchpad-dm-skeleton" role="status" aria-label={t('launchpad.loading_discussion')}>
             <span />
@@ -554,34 +581,43 @@ export const LaunchpadDiscussionModal: React.FC<LaunchpadDiscussionModalProps> =
         ) : null}
       </div>
 
-      <footer className="launchpad-dm-footer">
-        {detail?.locked ? (
-          <p className="launchpad-modal-muted">{t('launchpad.locked_notice')}</p>
-        ) : loading && loggedIn ? null : canWrite ? (
-          <DiscussionComposer
-            draft={draft}
-            onDraftChange={setDraft}
-            sending={sending}
-            onSend={() => void handleSend()}
-            viewerLogin={viewerLogin}
-            viewerAvatar={oauthUser?.avatar_url ?? undefined}
-            replyToLogin={replyTo ? replyTo.targetLogin : null}
-            replyKey={replyTo?.seq}
-            onCancelReply={() => setReplyTo(null)}
-          />
-        ) : (
-          <div className={`launchpad-login-bar${loginNudge ? ' nudged' : ''}`} data-testid="launchpad-login-bar">
-            <span>{t('launchpad.login_bar')}</span>
-            <button type="button" className="btn-fluent btn-primary btn-compact" onClick={goLogin}>
-              <LogIn size={13} strokeWidth={1.5} aria-hidden="true" />
-              <span>{t('launchpad.go_login')}</span>
-            </button>
-            <button type="button" className="btn-fluent btn-secondary btn-compact" onClick={openWeb}>
-              {t('launchpad.join_on_github')}
-            </button>
-          </div>
-        )}
-      </footer>
+      {bound && (
+        <footer className="launchpad-dm-footer">
+          {canConfirmDraft ? (
+            <div className="launchpad-login-bar" role="status">
+              <span>{t('launchpad.discussion_changed')}</span>
+              <button type="button" className="btn-fluent btn-secondary btn-compact" onClick={() => setConfirmDraft(false)}>
+                {t('launchpad.discussion_use_draft')}
+              </button>
+            </div>
+          ) : detail?.locked ? (
+            <p className="launchpad-modal-muted">{t('launchpad.locked_notice')}</p>
+          ) : loading && loggedIn ? null : canWrite ? (
+            <DiscussionComposer
+              draft={draft}
+              onDraftChange={setDraft}
+              sending={sending}
+              onSend={() => void handleSend()}
+              viewerLogin={viewerLogin}
+              viewerAvatar={oauthUser?.avatar_url ?? undefined}
+              replyToLogin={replyTo ? replyTo.targetLogin : null}
+              replyKey={replyTo?.seq}
+              onCancelReply={() => setReplyTo(null)}
+            />
+          ) : (
+            <div className={`launchpad-login-bar${loginNudge ? ' nudged' : ''}`} data-testid="launchpad-login-bar">
+              <span>{t('launchpad.login_bar')}</span>
+              <button type="button" className="btn-fluent btn-primary btn-compact" onClick={goLogin}>
+                <LogIn size={13} strokeWidth={1.5} aria-hidden="true" />
+                <span>{t('launchpad.go_login')}</span>
+              </button>
+              <button type="button" className="btn-fluent btn-secondary btn-compact" onClick={openWeb}>
+                {t('launchpad.join_on_github')}
+              </button>
+            </div>
+          )}
+        </footer>
+      )}
     </ModalShell>
   );
 };

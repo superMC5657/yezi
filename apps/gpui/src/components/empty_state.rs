@@ -5,7 +5,8 @@ use crate::components::status_icon;
 use crate::theme::{YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, App, ClickEvent, ElementId,
-    IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    Styled as _, Window,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::v_flex;
@@ -228,7 +229,9 @@ impl RenderOnce for FilterEmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = YeziTheme::global(cx);
         let on_reset = self.on_reset;
+        let selector = self.id.to_string();
         let btn = Button::new(self.id)
+            .debug_selector(move || selector)
             .label(self.reset_label)
             .h(theme.space(if self.compact_action { 28.0 } else { 30.0 }))
             .px(px(if self.compact_action { 8.0 } else { 12.0 }))

@@ -2,11 +2,16 @@
 
 use super::{
     parse_manifest, parse_rfc3339_secs, partition_spotlight_and_recent, sanitize_manifest,
-    validate_manifest_strict, LaunchpadEntry, LaunchpadFeedResponse, RawLaunchpadManifest,
+    validate_manifest_strict, LaunchpadEntry, LaunchpadFeedResponse, RawLaunchpadItem,
+    RawLaunchpadManifest,
 };
 use crate::db::Database;
 use crate::CatalogHost;
 use std::sync::Mutex;
+
+// ETag 只证明远端字节未变。与快照一同写入本地格式标记，避免在升级时
+// 用丢失了未知字段的旧 DTO 响应 304。没有标记的快照仍可离线读取。
+const SNAPSHOT_FORMAT: &str = r#"{"launchpad_snapshot":1}"#;
 
 /// 清单装载结果（尚未分流与水合）。
 #[derive(Debug)]
@@ -18,10 +23,10 @@ pub(crate) struct LaunchpadManifestLoad {
 
 pub(super) fn with_db<T>(
     db: &Mutex<Database>,
-    f: impl FnOnce(&Database) -> T,
+    f: impl FnOnce(&mut Database) -> T,
 ) -> Result<T, String> {
-    let guard = db.lock().map_err(|e| e.to_string())?;
-    Ok(f(&guard))
+    let mut guard = db.lock().map_err(|e| e.to_string())?;
+    Ok(f(&mut guard))
 }
 
 fn parse_snapshot(payload: &str) -> Option<RawLaunchpadManifest> {
@@ -30,19 +35,26 @@ fn parse_snapshot(payload: &str) -> Option<RawLaunchpadManifest> {
 
 /// 读取本地广场快照（已规整）。
 pub(crate) fn snapshot_manifest(db: &Database, source_url: &str) -> Option<RawLaunchpadManifest> {
+    snapshot(db, source_url).map(|(manifest, _)| manifest)
+}
+
+fn snapshot(db: &Database, source_url: &str) -> Option<(RawLaunchpadManifest, i64)> {
     db.get_launchpad_feed_cache(source_url)
         .ok()
         .flatten()
-        .and_then(|(payload, _)| parse_snapshot(&payload))
+        .and_then(|(payload, at)| parse_snapshot(&payload).map(|manifest| (manifest, at)))
 }
 
-/// 本地广场快照是否已含该规范标识。
-pub(crate) fn is_id_in_snapshot(db: &Database, source_url: &str, canonical_id: &str) -> bool {
-    snapshot_manifest(db, source_url).is_some_and(|m| {
-        m.items
-            .iter()
-            .any(|item| item.id.eq_ignore_ascii_case(canonical_id))
-    })
+/// 本地广场快照中该规范标识对应的条目。
+pub(crate) fn snapshot_item(
+    db: &Database,
+    source_url: &str,
+    canonical_id: &str,
+) -> Option<RawLaunchpadItem> {
+    snapshot_manifest(db, source_url)?
+        .items
+        .into_iter()
+        .find(|item| item.id.eq_ignore_ascii_case(canonical_id))
 }
 
 /// 清单解析与镜像严格校验（UTF-8 + JSON 结构，仅镜像通道追加严格规范校验）。
@@ -66,38 +78,49 @@ pub(crate) async fn load_launchpad_manifest(
     mirror_prefix: Option<&str>,
     force_refresh: bool,
 ) -> Result<LaunchpadManifestLoad, String> {
-    let (snapshot, cached_etag) = with_db(db, |db| {
-        let snap = db.get_launchpad_feed_cache(url).ok().flatten();
-        let etag = if !crate::github::refresh::Resource::Launchpad
+    let (request, candidate) = with_db(db, |db| {
+        let request = db.begin_launchpad_feed_request(url);
+        let conditional = crate::github::refresh::Resource::Launchpad
             .mode(force_refresh)
-            .allow_etag()
-        {
-            None
+            .allow_etag();
+        let candidate = if conditional {
+            db.get_etag_and_payload(url)
+                .ok()
+                .flatten()
+                .filter(|(_, format)| format == SNAPSHOT_FORMAT)
+                .and_then(|(etag, _)| {
+                    db.get_launchpad_feed_cache(url)
+                        .ok()
+                        .flatten()
+                        .map(|(payload, _)| (etag, payload))
+                })
         } else {
-            db.get_etag(url).ok().flatten()
+            None
         };
-        (snap, etag)
+        (request, candidate)
     })?;
+    let validated = candidate
+        .and_then(|(etag, payload)| parse_snapshot(&payload).map(|manifest| (etag, manifest)));
 
-    let snapshot = snapshot.and_then(|(payload, at)| parse_snapshot(&payload).map(|m| (m, at)));
-    let cached_etag = cached_etag.filter(|_| snapshot.is_some());
+    // 请求在途时，快照可能被其他读取更新、撤回或清理。回退只能使用当前有效版本。
+    let current = |is_stale, reason: String| {
+        let (manifest, at) = with_db(db, |db| snapshot(db, url))?.ok_or(reason)?;
+        Ok(LaunchpadManifestLoad {
+            manifest,
+            cached_at: Some(at),
+            is_stale,
+        })
+    };
     let fallback = |reason: String| -> Result<LaunchpadManifestLoad, String> {
         log::warn!(target: "launchpad", "feed degraded: {}", crate::log_support::short_reason(&reason));
-        match snapshot.clone() {
-            Some((manifest, at)) => Ok(LaunchpadManifestLoad {
-                manifest,
-                cached_at: Some(at),
-                is_stale: true,
-            }),
-            None => Err(reason),
-        }
+        current(true, reason)
     };
 
     let fetched = match crate::forge::http::fetch_manifest_with_mirror_fallback(
         client,
         crate::forge::http::ManifestRequest {
             url,
-            cached_etag: cached_etag.as_deref(),
+            cached_etag: validated.as_ref().map(|(etag, _)| etag.as_str()),
             mirror_prefix,
             max_bytes: crate::db::launchpad::LAUNCHPAD_FEED_CACHE_MAX_BYTES,
             label: "广场清单",
@@ -111,17 +134,30 @@ pub(crate) async fn load_launchpad_manifest(
     };
 
     let Some(raw_manifest) = fetched.payload else {
-        let (manifest, _) = snapshot.ok_or_else(|| "304 但本地无可用广场快照".to_string())?;
-        let now = crate::now_secs();
-        let _ = with_db(db, |db| {
-            let _ = db.touch_etag(url, now);
-            let _ = db.touch_launchpad_feed_cache(url);
-        });
-        return Ok(LaunchpadManifestLoad {
-            manifest,
-            cached_at: Some(now),
-            is_stale: false,
-        });
+        let Some((etag, manifest)) = validated else {
+            return fallback("未发条件请求却返回 304".to_string());
+        };
+        let touched = with_db(db, |db| {
+            db.commit_launchpad_feed_request(request, |db, url| {
+                let matches = db
+                    .get_etag_and_payload(url)?
+                    .is_some_and(|(tag, format)| tag == etag && format == SNAPSHOT_FORMAT);
+                if !matches || !db.touch_launchpad_feed_cache(url)? {
+                    return Ok(false);
+                }
+                db.touch_etag(url, crate::now_secs())?;
+                Ok(true)
+            })
+        })?;
+        return match touched {
+            Ok(true) => Ok(LaunchpadManifestLoad {
+                manifest,
+                cached_at: Some(crate::now_secs()),
+                is_stale: false,
+            }),
+            Ok(false) => current(false, "304 但本地无可用广场快照".to_string()),
+            Err(e) => fallback(format!("广场快照续期失败: {e}")),
+        };
     };
 
     let manifest = sanitize_manifest(raw_manifest);
@@ -132,17 +168,19 @@ pub(crate) async fn load_launchpad_manifest(
     let now = crate::now_secs();
     let etag = fetched.etag.filter(|_| !fetched.via_mirror);
     let saved = with_db(db, |db| {
-        db.with_immediate_transaction(|| {
+        db.commit_launchpad_feed_request(request, |db, url| {
             db.save_launchpad_feed_cache(url, &payload)?;
             match etag.as_deref() {
-                Some(et) => db.save_etag(url, et, "", now)?,
+                Some(et) => db.save_etag(url, et, SNAPSHOT_FORMAT, now)?,
                 None => db.delete_etag(url)?,
             }
-            Ok(())
+            Ok(true)
         })
     })?;
-    if let Err(e) = saved {
-        return fallback(format!("广场快照落盘失败: {}", e));
+    match saved {
+        Ok(true) => {}
+        Ok(false) => return current(false, "广场快照已失效".to_string()),
+        Err(e) => return fallback(format!("广场快照落盘失败: {e}")),
     }
     Ok(LaunchpadManifestLoad {
         manifest,
@@ -229,17 +267,34 @@ pub async fn load_feed(
     force_refresh: bool,
 ) -> Result<LaunchpadFeedResponse, String> {
     let cfg = &crate::config::get_project_config().launchpad;
-    let url = cfg.default_source_url.trim().to_string();
+    let url = cfg.default_source_url.trim();
     // 仅当启用了非 direct 加速镜像时，首跳可重试失败才经镜像回退一次。
     let mirror_prefix = state
         .mirror()
         .lock()
         .ok()
         .and_then(|m| m.active_mirror_prefix());
+    load_feed_from(
+        state,
+        &crate::forge::http::manifest_client(),
+        url,
+        mirror_prefix,
+        force_refresh,
+    )
+    .await
+}
+
+pub(super) async fn load_feed_from(
+    state: &dyn CatalogHost,
+    client: &reqwest::Client,
+    url: &str,
+    mirror_prefix: Option<String>,
+    force_refresh: bool,
+) -> Result<LaunchpadFeedResponse, String> {
     struct FeedFlight;
     let auth = crate::RequestCredential::github(state).map_err(|e| e.to_string())?;
     let key = (
-        url.clone(),
+        url.to_owned(),
         mirror_prefix.clone(),
         force_refresh,
         auth.key(),
@@ -252,7 +307,14 @@ pub async fn load_feed(
     auth.scope(state.signals(), async {
         let result = table
             .run(key, || {
-                load_feed_once(state, force_refresh, &url, mirror_prefix.as_deref(), &auth)
+                load_feed_once(
+                    state,
+                    client,
+                    force_refresh,
+                    url,
+                    mirror_prefix.as_deref(),
+                    &auth,
+                )
             })
             .await;
         auth.check_current(state)?;
@@ -263,20 +325,16 @@ pub async fn load_feed(
 
 async fn load_feed_once(
     state: &dyn CatalogHost,
+    client: &reqwest::Client,
     force_refresh: bool,
     url: &str,
     mirror_prefix: Option<&str>,
     auth: &crate::RequestCredential,
 ) -> Result<LaunchpadFeedResponse, String> {
     let cfg = &crate::config::get_project_config().launchpad;
-    let load = load_launchpad_manifest(
-        state.db_handle(),
-        &crate::forge::http::manifest_client(),
-        url,
-        mirror_prefix,
-        force_refresh,
-    )
-    .await?;
+    let load =
+        load_launchpad_manifest(state.db_handle(), client, url, mirror_prefix, force_refresh)
+            .await?;
 
     let manifest_ts = load
         .manifest

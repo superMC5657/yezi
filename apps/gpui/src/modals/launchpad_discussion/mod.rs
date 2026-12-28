@@ -1,4 +1,4 @@
-//! 广场社区讨论弹窗（`LaunchpadDiscussionModal`）。
+//! 广场项目的 GitHub 讨论。
 //!
 //! - 调用 `get_launchpad_discussion(repo, number)`（已登录走 GraphQL，未登录自动降级匿名 REST 只读）；
 //! - 主贴与全部评论复用 `MarkdownView`（ADR-0025 全图走 `AssetImageCache`）；
@@ -16,7 +16,7 @@ use crate::modals::developer_profile::model::format_relative_push_time;
 use crate::modals::{modal_icon_button, ModalShell, ModalSize};
 use crate::stores::{AppStore, AssetImageCache, OpenModal, ViewFocus, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
-use crate::views::launchpad::launchpad_card::resolve_maker_note;
+use crate::views::launchpad::launchpad_card::{resolve_maker_note, MakerHome};
 use crate::views::launchpad::LaunchpadView;
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, transparent_black, AnyElement, App,
@@ -48,6 +48,13 @@ enum DiscussionUpdate {
     Replace(LaunchpadDiscussionDetail),
     Append(LaunchpadDiscussionDetail),
     Created(Option<String>, LaunchpadDiscussionComment),
+}
+
+struct CommentTarget {
+    repo: String,
+    number: u64,
+    discussion_id: Option<String>,
+    reply_to_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +102,7 @@ pub struct LaunchpadDiscussionModal {
     composer_preview_doc: Option<crate::components::markdown_view::MarkdownDocument>,
     composer_popover: Option<ComposerPopover>,
     draft_text: String,
+    draft_needs_confirmation: bool,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -135,27 +143,17 @@ impl LaunchpadDiscussionModal {
                 }
             },
         );
-        let sub_store = cx.observe(&app_store, |_, _, cx| cx.notify());
+        let sub_store = cx.observe(&app_store, |_, _, cx| {
+            cx.notify();
+        });
         let account = cx.subscribe_in(
             &app_store,
             window,
             |this, _, event: &crate::stores::AppEvent, window, cx| {
                 if matches!(event, crate::stores::AppEvent::OAuthChanged) {
-                    this.req_seq += 1;
-                    this.waiting_for_vote = false;
-                    this.login_nudged = false;
-                    this.detail = None;
-                    this.documents.clear();
-                    this.reset_pending_actions();
-                    this.loading = false;
-                    this.refreshing = false;
-                    this.error = None;
-                    this.reply_to = None;
-                    this.composer_preview = false;
-                    this.composer_preview_doc = None;
-                    this.composer_popover = None;
-                    this.image_url_error = None;
+                    this.reset_discussion(cx);
                     this.draft_text.clear();
+                    this.draft_needs_confirmation = false;
                     this.composer_input
                         .update(cx, |input, cx| input.set_value(String::new(), window, cx));
                     this.load_discussion(false, cx);
@@ -166,7 +164,9 @@ impl LaunchpadDiscussionModal {
         let mut subs = vec![sub_input, sub_store, account];
         if let Some(view) = source.upgrade() {
             subs.push(cx.observe(&view, |this, source, cx| {
-                if this.waiting_for_vote && !this.card_vote_pending(cx) {
+                if this.sync_binding(cx) {
+                    this.load_discussion(false, cx);
+                } else if this.waiting_for_vote && !this.card_vote_pending(cx) {
                     this.waiting_for_vote = false;
                     this.load_discussion(true, cx);
                 }
@@ -220,9 +220,11 @@ impl LaunchpadDiscussionModal {
             composer_preview_doc: None,
             composer_popover: None,
             draft_text: String::new(),
+            draft_needs_confirmation: false,
             focus_handle: cx.focus_handle(),
             _subscriptions: subs,
         };
+        modal.sync_binding(cx);
         modal.load_discussion(false, cx);
         modal
     }
@@ -305,6 +307,7 @@ impl LaunchpadDiscussionModal {
         let oauth = self.app_store.read(cx).library.oauth_user.as_ref();
         let logged_in = oauth.is_some_and(|u| !u.is_expired);
         logged_in
+            && self.binding_is_current(cx)
             && !self.refreshing
             && self
                 .detail
@@ -317,6 +320,28 @@ impl LaunchpadDiscussionModal {
             && self
                 .discussion_repo
                 .eq_ignore_ascii_case(&entry.discussion_repo)
+    }
+
+    /// 同批次中清单可以先于观察器更新。写入和回执都要对照此刻的项目绑定。
+    fn binding_is_current(&self, cx: &App) -> bool {
+        let (Some(source), Some(id)) = (self.source.upgrade(), self.app_id.as_deref()) else {
+            return true;
+        };
+        source
+            .read(cx)
+            .discussion_binding(id)
+            .is_none_or(|(repo, number)| {
+                self.discussion_number == number && self.discussion_repo.eq_ignore_ascii_case(repo)
+            })
+    }
+
+    fn accepts_receipt(&self, seq: u64, cx: &App) -> bool {
+        self.req_seq == seq && self.binding_is_current(cx)
+    }
+
+    /// 没有绑定讨论的项目只显示清单内容。
+    fn has_discussion(&self) -> bool {
+        self.discussion_number > 0 && !self.discussion_repo.trim().is_empty()
     }
 
     fn sync_write_lifetime(&self, cx: &mut Context<Self>) {
@@ -345,6 +370,46 @@ impl LaunchpadDiscussionModal {
         self.sending_comment = false;
     }
 
+    fn reset_discussion(&mut self, cx: &mut Context<Self>) {
+        self.req_seq += 1;
+        self.read_epoch = self.read_epoch.wrapping_add(1);
+        self.discussion_read.cancel();
+        self.comments_read.cancel();
+        self.waiting_for_vote = false;
+        self.login_nudged = false;
+        self.detail = None;
+        self.documents.clear();
+        self.reset_pending_actions();
+        // 旧写入的回执已作废，在替换坐标前释放旧讨论的保留引用。
+        self.sync_write_lifetime(cx);
+        self.loading = false;
+        self.refreshing = false;
+        self.error = None;
+        self.reply_to = None;
+        self.composer_preview = false;
+        self.composer_preview_doc = None;
+        self.composer_popover = None;
+        self.image_url_error = None;
+    }
+
+    fn sync_binding(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(source), Some(id)) = (self.source.upgrade(), self.app_id.as_deref()) else {
+            return false;
+        };
+        let Some((repo, number)) = source.read(cx).discussion_binding(id) else {
+            return false;
+        };
+        if number == self.discussion_number && repo.eq_ignore_ascii_case(&self.discussion_repo) {
+            return false;
+        }
+        let repo = repo.to_owned();
+        self.reset_discussion(cx);
+        self.draft_needs_confirmation = !self.draft_text.trim().is_empty();
+        self.discussion_repo = repo;
+        self.discussion_number = number;
+        true
+    }
+
     pub(crate) fn close_reads(&mut self) {
         self.reads_closed = true;
         self.read_epoch = self.read_epoch.wrapping_add(1);
@@ -363,7 +428,7 @@ impl LaunchpadDiscussionModal {
     }
 
     pub fn load_discussion(&mut self, force_refresh: bool, cx: &mut Context<Self>) {
-        if self.reads_closed {
+        if self.reads_closed || !self.has_discussion() {
             return;
         }
         if force_refresh
@@ -413,24 +478,30 @@ impl LaunchpadDiscussionModal {
                     .get_launchpad_discussion(&repo, num, None, force_refresh)
                     .await
             },
-            move |this, res, cx| {
-                if this.reads_closed || this.read_epoch != read_epoch || this.req_seq != seq {
-                    return;
-                }
-                this.loading = false;
-                this.refreshing = false;
-                match res {
-                    Ok(detail) => {
-                        this.apply_detail(detail, cx);
-                    }
-                    Err(err) => {
-                        this.error = Some(err.to_string());
-                        cx.notify();
-                    }
-                }
-            },
+            move |this, res, cx| this.finish_discussion_read(seq, read_epoch, res, cx),
         );
         self.discussion_read.replace(task);
+    }
+
+    fn finish_discussion_read(
+        &mut self,
+        seq: u64,
+        read_epoch: u64,
+        result: yezi_core::AppResult<LaunchpadDiscussionDetail>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reads_closed || self.read_epoch != read_epoch || !self.accepts_receipt(seq, cx) {
+            return;
+        }
+        self.loading = false;
+        self.refreshing = false;
+        match result {
+            Ok(detail) => self.apply_detail(detail, cx),
+            Err(err) => {
+                self.error = Some(err.to_string());
+                cx.notify();
+            }
+        }
     }
 
     fn update_content(&mut self, update: DiscussionUpdate, cx: &mut Context<Self>) {
@@ -587,7 +658,10 @@ impl LaunchpadDiscussionModal {
                     .await
             },
             move |this, res, cx| {
-                if this.reads_closed || this.read_epoch != read_epoch || this.req_seq != seq {
+                if this.reads_closed
+                    || this.read_epoch != read_epoch
+                    || !this.accepts_receipt(seq, cx)
+                {
                     return;
                 }
                 this.loading_more = false;
@@ -650,7 +724,7 @@ impl LaunchpadDiscussionModal {
                     .await
             },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if !this.accepts_receipt(seq, cx) {
                     return;
                 }
                 this.upvoting_topic = false;
@@ -724,7 +798,7 @@ impl LaunchpadDiscussionModal {
                     .await
             },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if !this.accepts_receipt(seq, cx) {
                     return;
                 }
                 this.voting_comments.remove(&comment_id);
@@ -789,7 +863,7 @@ impl LaunchpadDiscussionModal {
                     .await
             },
             move |this, res, cx| {
-                if this.req_seq != seq {
+                if !this.accepts_receipt(seq, cx) {
                     return;
                 }
                 this.reacting_subjects.remove(&subject_id);
@@ -810,6 +884,19 @@ impl LaunchpadDiscussionModal {
         .detach();
     }
 
+    fn comment_target(&self) -> Option<CommentTarget> {
+        if self.draft_needs_confirmation || !self.has_discussion() {
+            return None;
+        }
+        let detail = self.detail.as_ref()?;
+        Some(CommentTarget {
+            repo: self.discussion_repo.clone(),
+            number: self.discussion_number,
+            discussion_id: (!detail.id.is_empty()).then(|| detail.id.clone()),
+            reply_to_id: self.reply_to.as_ref().map(|r| r.thread_id.clone()),
+        })
+    }
+
     pub fn send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_write(cx) {
             self.nudge_login(cx);
@@ -819,19 +906,14 @@ impl LaunchpadDiscussionModal {
         if body.is_empty() || self.sending_comment {
             return;
         }
+        let Some(target) = self.comment_target() else {
+            return;
+        };
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
         let core = Arc::clone(&global.core);
-        let repo = self.discussion_repo.clone();
-        let num = self.discussion_number;
-        let disc_id = self
-            .detail
-            .as_ref()
-            .filter(|d| !d.id.is_empty())
-            .map(|d| d.id.clone());
-        let reply_to_id = self.reply_to.as_ref().map(|r| r.thread_id.clone());
-        let reply_target_clone = reply_to_id.clone();
+        let reply_to_id = target.reply_to_id.clone();
         let seq = self.req_seq;
         self.sending_comment = true;
         self.sync_write_lifetime(cx);
@@ -843,43 +925,49 @@ impl LaunchpadDiscussionModal {
             async move {
                 core.launchpad()
                     .add_launchpad_comment(
-                        &repo,
-                        num,
-                        disc_id.as_deref(),
+                        &target.repo,
+                        target.number,
+                        target.discussion_id.as_deref(),
                         &body,
-                        reply_to_id.as_deref(),
+                        target.reply_to_id.as_deref(),
                     )
                     .await
             },
-            move |this, res, cx| {
-                if this.req_seq != seq {
-                    return;
-                }
-                this.sending_comment = false;
-                match res {
-                    Ok(created) => {
-                        this.update_content(
-                            DiscussionUpdate::Created(reply_target_clone, created),
-                            cx,
-                        );
-                        if let Some(d) = this.detail.as_ref() {
-                            this.publish_summary(None, Some(d.comments_total), cx);
-                        }
-                        this.draft_text.clear();
-                        this.composer_preview_doc = None;
-                        this.reply_to = None;
-                        let input = this.composer_input.clone();
-                        let _ = wh.update(cx, |_, window, cx| {
-                            input.update(cx, |st, cx| st.set_value(String::new(), window, cx));
-                        });
-                    }
-                    Err(err) => this.toast_error(err.to_string(), cx),
-                }
-                this.sync_write_lifetime(cx);
-                cx.notify();
-            },
+            move |this, res, cx| this.finish_comment(seq, reply_to_id, wh, res, cx),
         )
         .detach();
+    }
+
+    fn finish_comment(
+        &mut self,
+        seq: u64,
+        reply_to_id: Option<String>,
+        window: gpui::AnyWindowHandle,
+        result: yezi_core::AppResult<LaunchpadDiscussionComment>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accepts_receipt(seq, cx) {
+            return;
+        }
+        self.sending_comment = false;
+        match result {
+            Ok(created) => {
+                self.update_content(DiscussionUpdate::Created(reply_to_id, created), cx);
+                if let Some(d) = self.detail.as_ref() {
+                    self.publish_summary(None, Some(d.comments_total), cx);
+                }
+                self.draft_text.clear();
+                self.composer_preview_doc = None;
+                self.reply_to = None;
+                let input = self.composer_input.clone();
+                let _ = window.update(cx, |_, window, cx| {
+                    input.update(cx, |st, cx| st.set_value(String::new(), window, cx));
+                });
+            }
+            Err(err) => self.toast_error(err.to_string(), cx),
+        }
+        self.sync_write_lifetime(cx);
+        cx.notify();
     }
 
     fn toast_error(&self, msg: String, cx: &mut Context<Self>) {
@@ -922,11 +1010,6 @@ impl LaunchpadDiscussionModal {
         });
     }
 
-    pub fn open_developer(&mut self, login: String, cx: &mut Context<Self>) {
-        self.app_store.update(cx, |s, cx| {
-            s.open_modal(OpenModal::DeveloperProfile { login }, cx);
-        });
-    }
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.app_store.update(cx, |s, cx| {
             s.close_top_modal(cx);

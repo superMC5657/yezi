@@ -41,6 +41,29 @@ fn manifest(items: Vec<RawLaunchpadItem>, pinned: Vec<RawLaunchpadPin>) -> RawLa
 const FUTURE: &str = "2027-02-01T00:00:00Z";
 const PAST: &str = "2027-01-01T00:00:00Z";
 
+#[test]
+fn cached_gitlab_subgroups_use_the_declared_host_for_entries_and_pins() {
+    let id = "gitlab:gitlab/team/tool";
+    for (host, owner, expected) in [
+        (
+            "gitlab.com",
+            "GitLab/team",
+            "gitlab:gitlab.com/gitlab/team/tool",
+        ),
+        ("gitlab", "team", id),
+    ] {
+        let project = RawLaunchpadItem {
+            forge: "gitlab".into(),
+            forge_host: host.into(),
+            owner: owner.into(),
+            ..item(id)
+        };
+        let feed = sanitize_manifest(manifest(vec![project], vec![pin(id, FUTURE, 1)]));
+        assert_eq!(feed.items[0].id, expected);
+        assert_eq!(feed.pinned[0].id, expected);
+    }
+}
+
 fn ids(entries: &[LaunchpadEntry]) -> Vec<String> {
     entries.iter().map(|e| e.summary.core.id.clone()).collect()
 }

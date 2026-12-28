@@ -3,7 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, relative, AnyElement, App, ElementId, Entity, MouseButton, SharedString,
+    div, prelude::*, px, relative, AnyElement, App, Div, ElementId, Entity, MouseButton,
+    SharedString, Stateful,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Icon;
@@ -13,8 +14,8 @@ use crate::assets::YeziIcon;
 use crate::components::app_card::CardFocus as _;
 use crate::components::{
     card_description, format_stars, localized_category_label, resolve_move_in_state, AppIconFrame,
-    AppIconFrameSize, CachedAvatar, InstallActionButton, InstallStatus, MoveInState, StarTag,
-    StatusTag, VerifiedBadge, VerifiedBadgeSize,
+    AppIconFrameSize, CachedAvatar, InstallActionButton, InstallStatus, MoveInState, StatusTag,
+    VerifiedBadge, VerifiedBadgeSize,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::stores::app_store::AppStore;
@@ -30,6 +31,8 @@ pub type LaunchpadCardCallback = Rc<dyn Fn(&str, &mut App)>;
 pub struct LaunchpadCardHandlers {
     pub on_toggle_upvote: LaunchpadCardCallback,
     pub on_toggle_star: LaunchpadCardCallback,
+    /// 点击卡片：打开项目弹窗，没有讨论时打开应用详情。
+    pub on_open: LaunchpadCardCallback,
     pub on_open_discussion: LaunchpadCardCallback,
     pub preview_disabled: bool,
 }
@@ -102,6 +105,93 @@ fn build_source_url(entry: &LaunchpadEntry) -> String {
     format!("https://{host}/{}", entry.summary.core.id)
 }
 
+/// 作者主页：GitHub 作者在应用内打开，其他平台的作者打开清单给出的主页。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MakerHome {
+    Profile(String),
+    External(String),
+}
+
+impl MakerHome {
+    pub(crate) fn of(entry: &LaunchpadEntry) -> Self {
+        if is_github(entry) {
+            Self::Profile(maker_login(entry))
+        } else {
+            Self::External(entry.maker.html_url.clone())
+        }
+    }
+
+    pub(crate) fn open(&self, store: &Entity<AppStore>, cx: &mut App) {
+        match self {
+            Self::Profile(login) => {
+                let login = login.clone();
+                store.update(cx, |s, cx| {
+                    s.open_modal(OpenModal::DeveloperProfile { login }, cx);
+                });
+            }
+            Self::External(url) if !url.trim().is_empty() => {
+                crate::utils::external::open_external_url(url, cx);
+            }
+            Self::External(_) => {}
+        }
+    }
+}
+
+pub(crate) fn maker_login(entry: &LaunchpadEntry) -> String {
+    let login = entry.maker.login.trim();
+    if login.is_empty() {
+        entry.summary.core.owner.clone()
+    } else {
+        login.to_owned()
+    }
+}
+
+fn is_github(entry: &LaunchpadEntry) -> bool {
+    let forge = entry.summary.core.forge.as_deref().map(str::trim);
+    forge.is_none_or(|f| f.is_empty() || f.eq_ignore_ascii_case("github"))
+}
+
+/// 卡片底部的互动按钮：平时没有底色，悬停时填充。`busy` 时不响应也不进焦点序列。
+fn card_action(
+    id: String,
+    tip: SharedString,
+    busy: bool,
+    preview: bool,
+    theme: &YeziTheme,
+) -> Stateful<Div> {
+    let palette = &theme.palette;
+    let (hover_bg, hover_text) = (palette.bg_fill_control, palette.text_primary);
+    div()
+        .debug_selector({
+            let id = id.clone();
+            move || id
+        })
+        .id(ElementId::Name(id.into()))
+        .when(!preview, |d| {
+            d.card_focus(palette.focus_ring, tip.clone())
+                .tab_stop(!busy)
+        })
+        .h(theme.space(28.0))
+        .min_w(theme.space(28.0))
+        .px(px(7.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.0))
+        .rounded(theme.radii.sm)
+        .text_size(theme.typography.sm)
+        .font_weight(FONT_WEIGHT_MEDIUM)
+        .font_features(crate::components::count_badge::tabular_nums())
+        .text_color(palette.text_secondary)
+        .when(busy, |d| d.opacity(0.6).cursor_default())
+        .when(!busy, |d| {
+            d.cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).text_color(hover_text))
+        })
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 /// 作品和预览都按清单 URL 取图，避免继承其他页面按仓库选择的图标。
 fn launchpad_icon_frame(entry: &LaunchpadEntry) -> AppIconFrame {
     let core = &entry.summary.core;
@@ -156,12 +246,8 @@ pub fn render_launchpad_card(
 
     let maker_note = resolve_maker_note(entry, locale);
     let launched_label = format_launched_label(&entry.launched_at, now_ms, locale);
-    let maker_login = if entry.maker.login.trim().is_empty() {
-        entry.summary.core.owner.clone()
-    } else {
-        entry.maker.login.clone()
-    };
-    let profile_login = maker_login.clone();
+    let maker_login = maker_login(entry);
+    let maker_home = MakerHome::of(entry);
     let maker_tooltip: SharedString = t_args(
         locale,
         "launchpad.maker_profile",
@@ -171,7 +257,6 @@ pub fn render_launchpad_card(
 
     let card_id = format!("lp-card-{section}-{lower_id}");
     let summary = entry.summary.clone();
-    let summary_id_detail = entry.summary.core.id.clone();
     let summary_id_detail_btn = entry.summary.core.id.clone();
     let summary_id_install = entry.summary.core.id.clone();
     let summary_id_launch = entry.summary.core.id.clone();
@@ -182,9 +267,9 @@ pub fn render_launchpad_card(
 
     let source_url = build_source_url(entry);
 
-    let store_detail = app_store.clone();
     let store_detail_btn = app_store.clone();
     let store_maker = app_store.clone();
+    let open_card = handlers.on_open.clone();
     let open_discussion = handlers.on_open_discussion.clone();
     let store_badge = app_store.clone();
     let store_move = app_store.clone();
@@ -194,14 +279,7 @@ pub fn render_launchpad_card(
     let on_star = handlers.on_toggle_star.clone();
     let preview_disabled = handlers.preview_disabled;
 
-    let is_github = entry
-        .summary
-        .core
-        .forge
-        .as_deref()
-        .map(str::trim)
-        .is_none_or(|f| f.is_empty() || f.eq_ignore_ascii_case("github"));
-    let has_discussion = !entry.discussion_repo.trim().is_empty() && entry.discussion_number > 0;
+    let is_github = is_github(entry);
     let badge = VerifiedBadge::from_app(
         entry.summary.core.is_verified,
         if is_local_collected {
@@ -228,6 +306,12 @@ pub fn render_launchpad_card(
         let count = format_stars(entry.stars_7d_delta.max(0) as u64);
         t_args(locale, "launchpad.stars_week", &[("count", &count)])
     });
+    let platform_icons: Vec<YeziIcon> = if entry.summary.core.platforms.is_empty() {
+        vec![YeziIcon::PlatformOther]
+    } else {
+        let platforms = entry.summary.core.platforms.iter();
+        platforms.map(|p| YeziIcon::for_platform(p)).collect()
+    };
     let forge_tag = (!is_github).then(|| {
         let forge = entry.summary.core.forge.as_deref().unwrap_or("github");
         let host = entry
@@ -240,8 +324,7 @@ pub fn render_launchpad_card(
         (forge.to_string(), host.to_string())
     });
 
-    let open_card = open_discussion.clone();
-    let summary_id_card_disc = summary_id_disc.clone();
+    let summary_id_card = entry.summary.core.id.clone();
     let upvote_tip: SharedString = t(
         locale,
         if entry.viewer_has_upvoted {
@@ -291,22 +374,8 @@ pub fn render_launchpad_card(
         .gap(px(12.0))
         .cursor_pointer()
         .on_click(move |_, _, cx| {
-            if preview_disabled {
-                return;
-            }
-            if has_discussion {
-                open_card(&summary_id_card_disc, cx);
-            } else {
-                let id = summary_id_detail.clone();
-                store_detail.update(cx, |s, cx| {
-                    s.open_modal(
-                        OpenModal::AppDetail {
-                            app_id: id,
-                            force_refresh: false,
-                        },
-                        cx,
-                    );
-                });
+            if !preview_disabled {
+                open_card(&summary_id_card, cx);
             }
         })
         .child(
@@ -376,16 +445,9 @@ pub fn render_launchpad_card(
                                         })
                                         .on_click(move |_, _, cx| {
                                             cx.stop_propagation();
-                                            if preview_disabled {
-                                                return;
+                                            if !preview_disabled {
+                                                maker_home.open(&store_maker, cx);
                                             }
-                                            let login = profile_login.clone();
-                                            store_maker.update(cx, |s, cx| {
-                                                s.open_modal(
-                                                    OpenModal::DeveloperProfile { login },
-                                                    cx,
-                                                );
-                                            });
                                         })
                                         .child(
                                             CachedAvatar::new(maker_login.clone(), px(18.0))
@@ -426,9 +488,6 @@ pub fn render_launchpad_card(
             this.child(
                 div()
                     .w_full()
-                    .pl(px(8.0))
-                    .border_l_2()
-                    .border_color(palette.border_nav_active)
                     .text_size(theme.typography.sm)
                     .line_height(relative(1.45))
                     .line_clamp(2)
@@ -455,365 +514,202 @@ pub fn render_launchpad_card(
             div()
                 .w_full()
                 .mt_auto()
-                .pt(px(8.0))
-                .border_t_1()
-                .border_color(palette.border_subtle)
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(px(6.0))
                 .child(
+                    // 平台、版本与涨星是弱一级的说明文字，不用标签底色
                     div()
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(10.0))
                         .flex_wrap()
-                        .when(entry.summary.core.platforms.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(theme.radii.xs)
-                                    .bg(palette.bg_fill_control)
-                                    .child(
-                                        Icon::new(YeziIcon::PlatformOther)
-                                            .size(px(11.0))
-                                            .text_color(palette.text_secondary),
-                                    ),
-                            )
-                        })
-                        .when(!entry.summary.core.platforms.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(theme.radii.xs)
-                                    .bg(palette.bg_fill_control)
-                                    .children(entry.summary.core.platforms.iter().map(|p| {
-                                        Icon::new(YeziIcon::for_platform(p))
-                                            .size(px(11.0))
-                                            .text_color(palette.text_secondary)
-                                    })),
-                            )
-                        })
-                        .when_some(version_label, |this, ver| this.child(StatusTag::new(ver)))
-                        .when_some(delta_7d_label, |this, delta| {
-                            this.child(
-                                div()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(theme.radii.xs)
-                                    .bg(palette.bg_fill_control)
-                                    .text_size(theme.typography.xs)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .font_features(crate::components::count_badge::tabular_nums())
-                                    .line_height(relative(1.2))
-                                    .text_color(palette.text_primary)
-                                    .child(delta),
-                            )
-                        })
+                        .text_size(theme.typography.xs)
+                        .line_height(relative(1.4))
+                        .text_color(palette.text_tertiary)
+                        .font_features(crate::components::count_badge::tabular_nums())
+                        .child(div().flex().items_center().gap(px(4.0)).children(
+                            platform_icons.into_iter().map(|icon| {
+                                Icon::new(icon)
+                                    .size(px(11.0))
+                                    .text_color(palette.text_tertiary)
+                            }),
+                        ))
+                        .children(version_label)
+                        .children(delta_7d_label)
                         .when_some(forge_tag, |this, (forge, host)| {
                             this.child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(theme.radii.xs)
-                                    .bg(palette.bg_fill_control)
-                                    .text_size(theme.typography.xs)
-                                    .text_color(palette.text_secondary)
                                     .child(
                                         Icon::new(YeziIcon::for_forge(&forge))
                                             .size(px(12.0))
-                                            .text_color(palette.text_secondary),
+                                            .text_color(palette.text_tertiary),
                                     )
                                     .child(host),
                             )
                         }),
                 )
                 .child(
+                    // 不设宽度：负边距让行左移，右缘仍贴住卡片内边距
                     div()
-                        .w_full()
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(2.0))
+                        // 无底色按钮的图标与上方文字左对齐
+                        .ml(px(-7.0))
                         .child(
-                            div()
-                                .debug_selector(|| format!("lp-upvote-{section}-{lower_id}"))
-                                .id(ElementId::Name(
-                                    format!("lp-upvote-{section}-{lower_id}").into(),
-                                ))
-                                .when(!preview_disabled, |d| {
-                                    d.card_focus(palette.focus_ring, upvote_tip.clone())
-                                        .tab_stop(!upvote_busy)
-                                })
-                                .h(theme.space(28.0))
-                                .px(px(8.0))
-                                .rounded(theme.radii.sm)
-                                .border_1()
-                                .border_color(palette.btn_secondary_border)
-                                .bg(palette.btn_secondary_bg)
-                                .text_color(if entry.viewer_has_upvoted {
-                                    palette.brand_primary
-                                } else {
-                                    palette.btn_secondary_text
-                                })
-                                .hover(|s| {
-                                    s.bg(palette.btn_secondary_hover)
-                                        .border_color(palette.btn_secondary_hover_border)
-                                        .text_color(palette.btn_secondary_hover_text)
-                                })
-                                .when(upvote_busy, |button| button.opacity(0.6).cursor_default())
-                                .when(!upvote_busy, |button| button.cursor_pointer())
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .text_size(theme.typography.sm)
-                                .font_weight(FONT_WEIGHT_MEDIUM)
-                                .font_features(crate::components::count_badge::tabular_nums())
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(upvote_tip.clone()).build(window, cx)
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    if preview_disabled || upvote_busy {
-                                        return;
-                                    }
+                            card_action(
+                                format!("lp-upvote-{section}-{lower_id}"),
+                                upvote_tip,
+                                upvote_busy,
+                                preview_disabled,
+                                theme,
+                            )
+                            .when(entry.viewer_has_upvoted, |d| {
+                                d.text_color(palette.brand_primary)
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                if !(preview_disabled || upvote_busy) {
                                     on_upvote(&summary_id_upvote, cx);
-                                })
-                                .child(
-                                    Icon::new(YeziIcon::upvote(entry.viewer_has_upvoted))
-                                        .size(px(13.0)),
-                                )
-                                .child(entry.discussion_upvotes.to_string()),
+                                }
+                            })
+                            .child(
+                                Icon::new(YeziIcon::upvote(entry.viewer_has_upvoted))
+                                    .size(px(13.0)),
+                            )
+                            .child(entry.discussion_upvotes.to_string()),
                         )
                         .child(
-                            div()
-                                .debug_selector(|| format!("lp-disc-{section}-{lower_id}"))
-                                .id(ElementId::Name(
-                                    format!("lp-disc-{section}-{lower_id}").into(),
-                                ))
-                                .when(!preview_disabled, |d| {
-                                    d.card_focus(palette.focus_ring, disc_tip.clone())
-                                })
-                                .h(theme.space(28.0))
-                                .px(px(8.0))
-                                .rounded(theme.radii.sm)
-                                .border_1()
-                                .border_color(palette.btn_secondary_border)
-                                .bg(palette.btn_secondary_bg)
-                                .text_color(palette.btn_secondary_text)
-                                .hover(|s| {
-                                    s.bg(palette.btn_secondary_hover)
-                                        .border_color(palette.btn_secondary_hover_border)
-                                        .text_color(palette.btn_secondary_hover_text)
-                                })
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .text_size(theme.typography.sm)
-                                .font_weight(FONT_WEIGHT_MEDIUM)
-                                .font_features(crate::components::count_badge::tabular_nums())
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(disc_tip.clone()).build(window, cx)
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    if preview_disabled {
-                                        return;
-                                    }
+                            card_action(
+                                format!("lp-disc-{section}-{lower_id}"),
+                                disc_tip,
+                                false,
+                                preview_disabled,
+                                theme,
+                            )
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                if !preview_disabled {
                                     open_discussion(&summary_id_disc, cx);
-                                })
-                                .child(Icon::new(YeziIcon::MessageSquare).size(px(13.0)))
-                                .child(
-                                    entry
-                                        .discussion_comments_count
-                                        .map_or_else(|| "–".to_string(), |n| n.to_string()),
-                                ),
+                                }
+                            })
+                            .child(Icon::new(YeziIcon::MessageSquare).size(px(13.0)))
+                            .child(
+                                entry
+                                    .discussion_comments_count
+                                    .map_or_else(|| "–".to_string(), |n| n.to_string()),
+                            ),
                         )
                         .when(is_github, |this| {
                             this.child(
-                                div()
-                                    .debug_selector(|| format!("lp-star-{section}-{lower_id}"))
-                                    .id(ElementId::Name(
-                                        format!("lp-star-{section}-{lower_id}").into(),
-                                    ))
-                                    .when(!preview_disabled, |d| {
-                                        d.card_focus(palette.focus_ring, star_tip.clone())
-                                            .tab_stop(!star_busy)
-                                    })
-                                    .h(theme.space(28.0))
-                                    .px(px(8.0))
-                                    .rounded(theme.radii.sm)
-                                    .border_1()
-                                    .border_color(palette.btn_secondary_border)
-                                    .bg(palette.btn_secondary_bg)
-                                    .text_color(if entry.viewer_has_starred {
-                                        palette.text_primary
-                                    } else {
-                                        palette.btn_secondary_text
-                                    })
-                                    .hover(|s| {
-                                        s.bg(palette.btn_secondary_hover)
-                                            .border_color(palette.btn_secondary_hover_border)
-                                            .text_color(palette.btn_secondary_hover_text)
-                                    })
-                                    .when(star_busy, |button| button.opacity(0.6).cursor_default())
-                                    .when(!star_busy, |button| button.cursor_pointer())
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .text_size(theme.typography.sm)
-                                    .font_weight(FONT_WEIGHT_MEDIUM)
-                                    .font_features(crate::components::count_badge::tabular_nums())
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(star_tip.clone()).build(window, cx)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        if preview_disabled || star_busy {
-                                            return;
-                                        }
+                                card_action(
+                                    format!("lp-star-{section}-{lower_id}"),
+                                    star_tip,
+                                    star_busy,
+                                    preview_disabled,
+                                    theme,
+                                )
+                                .when(entry.viewer_has_starred, |d| {
+                                    d.text_color(palette.text_primary)
+                                })
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    if !(preview_disabled || star_busy) {
                                         on_star(&summary_id_star, cx);
+                                    }
+                                })
+                                .child(
+                                    Icon::new(if entry.viewer_has_starred {
+                                        YeziIcon::StarFill
+                                    } else {
+                                        YeziIcon::Star
                                     })
-                                    .child(
-                                        Icon::new(if entry.viewer_has_starred {
-                                            YeziIcon::StarFill
-                                        } else {
-                                            YeziIcon::Star
-                                        })
-                                        .size(px(13.0))
-                                        .when(entry.viewer_has_starred, |ic| {
-                                            ic.text_color(palette.accent_star)
-                                        }),
-                                    )
-                                    .child(format_stars(entry.summary.core.stars)),
+                                    .size(px(13.0))
+                                    .when(entry.viewer_has_starred, |ic| {
+                                        ic.text_color(palette.accent_star)
+                                    }),
+                                )
+                                .child(format_stars(entry.summary.core.stars)),
                             )
                         })
                         .when(!is_github, |this| {
-                            let url_ext = source_url.clone();
                             this.when(entry.summary.core.stars > 0, |d| {
-                                d.child(StarTag::new(entry.summary.core.stars))
+                                d.child(
+                                    div()
+                                        .px(px(7.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .text_size(theme.typography.sm)
+                                        .text_color(palette.text_tertiary)
+                                        .child(Icon::new(YeziIcon::Star).size(px(13.0)))
+                                        .child(format_stars(entry.summary.core.stars)),
+                                )
                             })
                             .child(
-                                div()
-                                    .id(ElementId::Name(
-                                        format!("lp-source-{section}-{lower_id}").into(),
-                                    ))
-                                    .when(!preview_disabled, |d| {
-                                        d.card_focus(palette.focus_ring, source_tip.clone())
-                                    })
-                                    .size(theme.space(28.0))
-                                    .rounded(theme.radii.sm)
-                                    .text_color(palette.text_secondary)
-                                    .hover(|s| {
-                                        s.bg(palette.bg_hover).text_color(palette.text_primary)
-                                    })
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(source_tip.clone()).build(window, cx)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        if preview_disabled {
-                                            return;
-                                        }
-                                        crate::utils::external::open_external_url(&url_ext, cx);
-                                    })
-                                    .child(Icon::new(YeziIcon::ExternalLink).size(px(13.0))),
+                                card_action(
+                                    format!("lp-source-{section}-{lower_id}"),
+                                    source_tip,
+                                    false,
+                                    preview_disabled,
+                                    theme,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    if !preview_disabled {
+                                        crate::utils::external::open_external_url(&source_url, cx);
+                                    }
+                                })
+                                .child(Icon::new(YeziIcon::ExternalLink).size(px(13.0))),
                             )
                         })
                         .when(move_in_state == MoveInState::Available, |this| {
-                            let app_for_move = summary.clone();
                             this.child(
-                                div()
-                                    .id(ElementId::Name(
-                                        format!("lp-move-{section}-{lower_id}").into(),
-                                    ))
-                                    .when(!preview_disabled, |d| {
-                                        d.card_focus(palette.focus_ring, move_tip.clone())
-                                            .tab_stop(!is_moving_in)
-                                    })
-                                    .size(theme.space(28.0))
-                                    .rounded(theme.radii.sm)
-                                    .text_color(palette.text_secondary)
-                                    .when(is_moving_in, |d| d.opacity(0.45).cursor_default())
-                                    .when(!is_moving_in, |d| {
-                                        d.cursor_pointer().hover(|s| {
-                                            s.bg(palette.bg_hover).text_color(palette.text_primary)
-                                        })
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(move_tip.clone()).build(window, cx)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        if preview_disabled || is_moving_in {
-                                            return;
-                                        }
-                                        let app = app_for_move.clone();
-                                        store_move.update(cx, |s, cx| {
-                                            s.move_in_to_draft(app, cx);
-                                        });
-                                    })
-                                    .child(Icon::new(YeziIcon::Inbox).size(px(13.0))),
+                                card_action(
+                                    format!("lp-move-{section}-{lower_id}"),
+                                    move_tip,
+                                    is_moving_in,
+                                    preview_disabled,
+                                    theme,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    if preview_disabled || is_moving_in {
+                                        return;
+                                    }
+                                    let app = summary.clone();
+                                    store_move.update(cx, |s, cx| {
+                                        s.move_in_to_draft(app, cx);
+                                    });
+                                })
+                                .child(Icon::new(YeziIcon::Inbox).size(px(13.0))),
                             )
                         })
                         .child(
-                            div()
-                                .id(ElementId::Name(
-                                    format!("lp-badge-{section}-{lower_id}").into(),
-                                ))
-                                .when(!preview_disabled, |d| {
-                                    d.card_focus(palette.focus_ring, share_tip.clone())
-                                })
-                                .size(theme.space(28.0))
-                                .rounded(theme.radii.sm)
-                                .text_color(palette.text_secondary)
-                                .hover(|s| s.bg(palette.bg_hover).text_color(palette.text_primary))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(share_tip.clone()).build(window, cx)
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    if preview_disabled {
-                                        return;
-                                    }
-                                    let id = summary_id_badge.clone();
-                                    store_badge.update(cx, |s, cx| {
-                                        s.open_modal(OpenModal::ShareBadge { app_id: id }, cx);
-                                    });
-                                })
-                                .child(Icon::new(YeziIcon::Share2).size(px(13.0))),
+                            card_action(
+                                format!("lp-badge-{section}-{lower_id}"),
+                                share_tip,
+                                false,
+                                preview_disabled,
+                                theme,
+                            )
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                if preview_disabled {
+                                    return;
+                                }
+                                let id = summary_id_badge.clone();
+                                store_badge.update(cx, |s, cx| {
+                                    s.open_modal(OpenModal::ShareBadge { app_id: id }, cx);
+                                });
+                            })
+                            .child(Icon::new(YeziIcon::Share2).size(px(13.0))),
                         )
                         .child(
                             div()
@@ -899,10 +795,14 @@ mod tests {
         use gpui::size;
         use yezi_core::config::CardSize;
 
-        struct Grid(Entity<AppStore>, Rc<std::cell::Cell<usize>>);
+        struct Grid(
+            Entity<AppStore>,
+            Rc<std::cell::Cell<usize>>,
+            Rc<std::cell::RefCell<Vec<String>>>,
+        );
         impl Render for Grid {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let cards = (0..4)
+                let cards = (0..6)
                     .map(|i| {
                         let mut entry =
                             make_entry(&format!("org/tool{i}"), true, &["linux", "windows"]);
@@ -912,7 +812,17 @@ mod tests {
                         entry.summary.core.stars = 1_234_567;
                         entry.discussion_comments_count = Some(12_345);
                         entry.discussion_upvotes = 34_567;
+                        if i >= 2 {
+                            entry.discussion_number = 0;
+                            entry.discussion_repo.clear();
+                            if i == 3 {
+                                entry.discussion_url = "https://example.com/forum".into();
+                            } else if i == 5 {
+                                entry.discussion_url = "no link".into();
+                            }
+                        }
                         let votes = self.1.clone();
+                        let discussions = self.2.clone();
                         render_launchpad_card(
                             LaunchpadCardProps {
                                 entry: &entry,
@@ -927,7 +837,10 @@ mod tests {
                             &LaunchpadCardHandlers {
                                 on_toggle_upvote: Rc::new(move |_, _| votes.set(votes.get() + 1)),
                                 on_toggle_star: Rc::new(|_, _| {}),
-                                on_open_discussion: Rc::new(|_, _| panic!("vote bubbled to card")),
+                                on_open: Rc::new(|_, _| panic!("vote bubbled to card")),
+                                on_open_discussion: Rc::new(move |id, _| {
+                                    discussions.borrow_mut().push(id.to_owned());
+                                }),
                                 preview_disabled: false,
                             },
                             cx,
@@ -939,20 +852,33 @@ mod tests {
         }
 
         let votes = Rc::new(std::cell::Cell::new(0));
-        let handle = cx.open_window(gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            let grid = cx.new(|_| Grid(store, votes.clone()));
+        let discussions = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (store, handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                gpui_component::init(cx);
+                Locale::init(cx, Locale::EnUs);
+                crate::theme::init(cx);
+                let store = AppStore::init(cx);
+                let grid = cx.new(|_| Grid(store.clone(), votes.clone(), discussions.clone()));
 
-            Root::new(grid, window, cx)
-        });
+                (store, Root::new(grid, window, cx))
+            });
         let mut vcx = VisualTestContext::from_window(handle.into(), cx);
         for scale in [
             crate::theme::UiScale::Scale100,
             crate::theme::UiScale::Scale150,
         ] {
+            store.update(&mut vcx, |s, _| {
+                s.library.oauth_user = (scale == crate::theme::UiScale::Scale150).then(|| {
+                    yezi_core::oauth::OAuthUser {
+                        login: "alice".into(),
+                        avatar_url: String::new(),
+                        has_list_scope: false,
+                        has_org_scope: true,
+                        is_expired: false,
+                    }
+                });
+            });
             vcx.update(|w, cx| crate::theme::set_ui_scale(scale, Some(w), cx));
             // 刚好放得下两张：每张都是最窄的样子
             vcx.simulate_resize(size(px(800. * scale.factor()), px(1300.)));
@@ -966,6 +892,18 @@ mod tests {
             assert_eq!(second.top(), card.top());
             assert!(second.left() > card.right());
             assert!(third.top() > card.bottom());
+            for id in [
+                "lp-upvote-grid-org/tool2",
+                "lp-disc-grid-org/tool2",
+                "lp-upvote-grid-org/tool3",
+                "lp-disc-grid-org/tool3",
+                "lp-upvote-grid-org/tool4",
+                "lp-disc-grid-org/tool4",
+                "lp-upvote-grid-org/tool5",
+                "lp-disc-grid-org/tool5",
+            ] {
+                assert!(vcx.debug_bounds(id).is_some(), "{id}");
+            }
             for id in [
                 "lp-upvote-grid-org/tool0",
                 "lp-disc-grid-org/tool0",
@@ -998,6 +936,16 @@ mod tests {
                 before + 1,
                 "unrelated card must stay interactive"
             );
+            assert!(discussions.borrow().is_empty());
+            for id in [
+                "lp-disc-grid-org/tool0",
+                "lp-disc-grid-org/tool1",
+                "lp-disc-grid-org/tool3",
+            ] {
+                let button = vcx.debug_bounds(id).unwrap();
+                vcx.simulate_click(button.center(), gpui::Modifiers::none());
+            }
+            assert_eq!(discussions.take(), ["org/tool0", "org/tool1", "org/tool3"]);
         }
     }
 
@@ -1032,6 +980,7 @@ mod tests {
                     &LaunchpadCardHandlers {
                         on_toggle_upvote: Rc::new(|_, _| {}),
                         on_toggle_star: Rc::new(|_, _| {}),
+                        on_open: Rc::new(|_, _| {}),
                         on_open_discussion: Rc::new(|_, _| {}),
                         preview_disabled: self.preview,
                     },

@@ -6,6 +6,7 @@ import type { LaunchpadEntry, LaunchpadFeedResponse, LaunchpadPulseItem, OAuthUs
 import type { PlatformId } from '../lib/platformFilter';
 import { PLATFORM_IDS } from '../lib/platformFilter';
 import { sortLaunchpadItems } from './LaunchpadView/sortLaunchpad';
+import filterSample from '../../../../tests/fixtures/launchpad-filter.json';
 
 (globalThis as Record<string, unknown>)['IS_REACT_ACT_ENVIRONMENT'] = true;
 
@@ -74,7 +75,7 @@ function entry(
     discussion_repo: 'superMC5657/yezi-launchpad',
     discussion_number: 1,
     discussion_node_id: 'D_1',
-    discussion_url: 'https://github.com/superMC5657/yezi-launchpad/discussions/1',
+    discussion_url: 'https://github.com/superMC5657/yezi-launchpad/discussions/' + (opts.discussion_number ?? 1),
     discussion_comments_count: 0,
     discussion_upvotes: 0,
     is_pinned: false,
@@ -297,6 +298,20 @@ describe('LaunchpadView', () => {
     await waitFor(() => expect(screen.getByTestId('launchpad-upvote-acme/hyper').textContent).toBe('4'));
     expect(screen.getByTestId('launchpad-upvote-acme/hyper').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByTestId('launchpad-upvote-acme/hyper').querySelector('svg')?.getAttribute('fill')).toBe('currentColor');
+  });
+
+  it.each(['', 'https://example.com/forum'])('没有绑定讨论时保留顶帖和评论按钮，只转交有效外链 %s', async (url) => {
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('solo/tool', {
+      discussion_repo: '', discussion_number: 0, discussion_url: url, discussion_node_id: null,
+    })]));
+    const { props } = renderView();
+    fireEvent.click(await screen.findByTestId('launchpad-upvote-solo/tool'));
+    fireEvent.click(screen.getByTestId('launchpad-discussion-solo/tool'));
+    expect(api.toggleLaunchpadUpvote).not.toHaveBeenCalled();
+    expect(api.getLaunchpadDiscussion).not.toHaveBeenCalled();
+    expect(api.openUrl.mock.calls).toEqual(url ? [[url], [url]] : []);
+    expect(props.onOpenDetail).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('点击卡片默认打开讨论弹窗，详情从讨论内跳转；无讨论绑定的卡片直接打开详情', async () => {
@@ -859,4 +874,209 @@ it('发评论和主帖 👍 后立即关闭重开：回执更新原卡片，等�
   expect(cardVote.getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByTestId('launchpad-discussion-upvote').textContent).toBe('16');
   expect(open.textContent).toBe('34');
+});
+
+describe('LaunchpadView 筛选与讨论', () => {
+  const cards = () => Array.from(document.querySelectorAll('[data-launchpad-id]')).map((el) => el.getAttribute('data-launchpad-id'));
+
+  function sampleFeed() {
+    const entries = filterSample.entries.map((raw) => {
+      const item = entry(raw.id, {
+        platforms: raw.platforms,
+        is_pinned: raw.pinned,
+        maker_note: raw.maker_note,
+      });
+      Object.assign(item.summary, { name: raw.name, category: raw.category, description: raw.description });
+      return item;
+    });
+    return feed(entries.filter((item) => item.is_pinned), entries.filter((item) => !item.is_pinned));
+  }
+
+  it('平台分布先筛页内条件，再按设备显示卡片和数量，排序不改变分布，离页清除', async () => {
+    api.getLaunchpadFeed.mockResolvedValue(sampleFeed());
+    const onDisplayPlatformCounts = vi.fn();
+    const { props, rerender, unmount } = renderView({ onDisplayPlatformCounts });
+    const counts = () => onDisplayPlatformCounts.mock.calls.at(-1)?.[0];
+    const badges = () => Array.from(document.querySelectorAll('.launchpad-section-title .count-badge')).map((b) => b.textContent);
+    const search = await screen.findByLabelText('搜索作品或作者');
+    expect(counts()).toEqual(filterSample.distribution.all);
+    expect(badges()).toEqual(['1', '2']);
+    fireEvent.change(search, { target: { value: 'acme' } });
+    expect(counts()).toEqual(filterSample.distribution.acme);
+    expect(cards()).toEqual(['acme/clip', 'acme/notes']);
+    expect(badges()).toEqual(['1', '1']);
+    rerender(<LaunchpadView {...props} selectedPlatforms={new Set<PlatformId>(['linux'])} />);
+    fireEvent.click(screen.getByRole('tab', { name: '讨论热度' }));
+    expect(counts()).toEqual(filterSample.distribution.acme);
+    expect(cards()).toEqual(['acme/clip']);
+    expect(badges()).toEqual(['1', '0']);
+    fireEvent.change(search, { target: { value: 'missing' } });
+    expect(Object.values(counts())).toEqual([0, 0, 0, 0, 0, 0]);
+    fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
+    expect(counts()).toEqual(filterSample.distribution.all);
+    expect(cards()).toEqual(['acme/clip']);
+    unmount();
+    expect(counts()).toBeNull();
+  });
+
+  it('原始清单为空也优先提供设备重置，恢复后显示投稿入口', async () => {
+    api.getLaunchpadFeed.mockResolvedValue(feed([], []));
+    const {props, rerender} = renderView({selectedPlatforms: new Set<PlatformId>()});
+    fireEvent.click(await screen.findByRole('button', { name: '重置设备筛选' }));
+    expect(props.onResetPlatformFilter).toHaveBeenCalledTimes(1);
+    rerender(<LaunchpadView {...props} selectedPlatforms={new Set<PlatformId>(PLATFORM_IDS)} />);
+    expect(document.querySelector('.launchpad-empty')).toBeTruthy();
+  });
+
+  it('不同项目之间不继承讨论草稿', async () => {
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('a/first'), entry('b/second')]));
+    api.getLaunchpadDiscussion.mockResolvedValue({
+      id: 'D_1', number: 1, title: 'title', body: 'body', created_at: '', locked: false, closed: false,
+      viewer_can_comment: true, auth_required_for_write: false, comments: [],
+    });
+    const { props, rerender } = renderView({ focusAppId: 'a/first' });
+    fireEvent.change(await screen.findByTestId('launchpad-comment-input'), { target: { value: 'private draft' } });
+    rerender(<LaunchpadView {...props} focusAppId="b/second" />);
+    await waitFor(() => expect(api.getLaunchpadDiscussion).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/讨论已变更/)).toBeNull();
+    expect((await screen.findByTestId('launchpad-comment-input') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('同项目 A→B→A 后迟到的首次读取不能覆盖重返 A 时的新状态', async () => {
+    const id = 'test/return';
+    const project = (number: number) => feed([], [entry(id, { discussion_number: number, discussion_node_id: null })]);
+    let finish!: (value: unknown) => void;
+    api.getLaunchpadFeed.mockResolvedValueOnce(project(1)).mockResolvedValueOnce(project(2)).mockResolvedValueOnce(project(1));
+    api.getLaunchpadDiscussion.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockRejectedValueOnce(Error('offline B')).mockRejectedValueOnce(Error('offline A'));
+    api.toggleLaunchpadUpvote.mockResolvedValueOnce({ subject_id: 'D_1', upvote_count: 1, viewer_has_upvoted: true });
+    renderView();
+    const refresh = await screen.findByRole('button', { name: '刷新' });
+    fireEvent.click(await screen.findByTestId('launchpad-discussion-' + id));
+    await waitFor(() => expect(api.getLaunchpadDiscussion).toHaveBeenCalledTimes(1));
+    for (const count of [2, 3]) {
+      await act(async () => { fireEvent.click(refresh); });
+      expect(api.getLaunchpadDiscussion).toHaveBeenCalledTimes(count);
+    }
+    await act(async () => {
+      finish({ id: 'D_old', number: 1, comments: [], comments_total: 51, upvote_count: 88, viewer_has_upvoted: true });
+    });
+    const vote = screen.getByTestId('launchpad-upvote-' + id);
+    expect(vote.textContent).toBe('0');
+    expect(vote.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => { fireEvent.click(vote); });
+    expect(api.toggleLaunchpadUpvote.mock.calls).toEqual([[{
+      discussionRepo: 'superMC5657/yezi-launchpad', discussionNumber: 1, subjectId: null, currentlyUpvoted: false,
+    }]]);
+  });
+
+  it('新清单与旧详情同批完成，新帖加载失败时投票不能携带旧节点或本人态', async () => {
+    const id = 'test/rebind';
+    const old = entry(id);
+    const next = entry(id, { discussion_repo: 'acme/new', discussion_number: 22, discussion_node_id: null,
+      discussion_url: 'https://github.com/acme/new/discussions/22', viewer_has_upvoted: false });
+    let finish!: (value: unknown) => void;
+    api.getLaunchpadFeed.mockResolvedValueOnce(feed([], [old])).mockResolvedValueOnce(feed([], [next]));
+    api.getLaunchpadDiscussion.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockRejectedValueOnce(Error('new unavailable'));
+    api.toggleLaunchpadUpvote.mockResolvedValueOnce({ subject_id: 'D_22', upvote_count: 1, viewer_has_upvoted: true });
+    renderView();
+    const refresh = await screen.findByRole('button', { name: '刷新' });
+    fireEvent.click(await screen.findByTestId('launchpad-discussion-' + id));
+    await waitFor(() => expect(api.getLaunchpadDiscussion).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fireEvent.click(refresh);
+      finish({ id: 'D_1', number: 1, comments: [], comments_total: 21, upvote_count: 89, viewer_has_upvoted: true });
+    });
+    await waitFor(() => expect(api.getLaunchpadDiscussion).toHaveBeenCalledWith('acme/new',22));
+    await act(async () => { fireEvent.click(screen.getByTestId('launchpad-upvote-' + id)); });
+    expect(api.toggleLaunchpadUpvote.mock.calls).toEqual([[{
+      discussionRepo:'acme/new', discussionNumber:22, subjectId:null, currentlyUpvoted:false,
+    }]]);
+  });
+
+  it('刷新改绑时丢弃旧读取与评论回执，确认后才把草稿交给新讨论', async () => {
+    const project = (repo: string, number: number) => entry('test/change', {
+      discussion_repo: repo, discussion_number: number, discussion_url: '',
+    });
+    const detail = (id: string, number: number) => ({
+      id, number, title: id, body: 'body ' + id, created_at: '', locked: false, closed: false,
+      upvote_count: 0, viewer_has_upvoted: false, viewer_can_upvote: true, viewer_can_comment: true,
+      auth_required_for_write: false, comments_total: number, has_next_page: false, comments: [],
+    });
+    let lateRead!: (result: unknown) => void;
+    let lateWrite!: (result: unknown) => void;
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [project('a/forum', 1)]));
+    api.getLaunchpadDiscussion.mockResolvedValueOnce(detail('A1', 1))
+      .mockImplementationOnce(() => new Promise((resolve) => { lateRead = resolve; }))
+      .mockResolvedValueOnce(detail('B2', 2))
+      .mockResolvedValueOnce({ ...detail('B3', 3), auth_required_for_write: true });
+    api.addLaunchpadComment.mockImplementationOnce(() => new Promise((resolve) => { lateWrite = resolve; }))
+      .mockRejectedValueOnce(new Error('offline'));
+    renderView();
+    const open = await screen.findByTestId('launchpad-discussion-test/change');
+    const refresh = screen.getByRole('button', { name: '刷新' });
+    const rebind = async (repo: string, number: number) => {
+      api.getLaunchpadFeed.mockResolvedValue(feed([], [project(repo, number)]));
+      await act(async () => { fireEvent.click(refresh); });
+    };
+    fireEvent.click(open);
+    fireEvent.change(await screen.findByTestId('launchpad-comment-input'), { target: { value: 'old draft' } });
+    fireEvent.click(screen.getByTestId('launchpad-comment-send'));
+    expect(api.addLaunchpadComment).toHaveBeenCalledWith(expect.objectContaining({
+      discussionRepo: 'a/forum', discussionNumber: 1, discussionId: 'A1',
+    }));
+    await rebind('a/forum', 2);
+    await rebind('b/forum', 2);
+    expect(api.getLaunchpadDiscussion.mock.calls).toEqual([['a/forum', 1], ['a/forum', 2], ['b/forum', 2]]);
+    await act(async () => {
+      lateRead(detail('A2', 2));
+      lateWrite({ id: 'late', body: 'stale comment', comments_total: 99 });
+    });
+    expect(screen.getByText('body B2')).toBeTruthy();
+    expect(screen.queryByText('stale comment')).toBeNull();
+    expect(open.textContent).toBe('2');
+    expect(screen.getByText(/讨论已变更/)).toBeTruthy();
+    expect(screen.queryByTestId('launchpad-comment-send')).toBeNull();
+    expect(api.addLaunchpadComment).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '使用此草稿' }));
+    expect((screen.getByTestId('launchpad-comment-input') as HTMLTextAreaElement).value).toBe('old draft');
+    await act(async () => { fireEvent.click(screen.getByTestId('launchpad-comment-send')); });
+    expect(api.addLaunchpadComment).toHaveBeenLastCalledWith({
+      discussionRepo: 'b/forum', discussionNumber: 2, discussionId: 'B2', body: 'old draft', replyToId: undefined,
+    });
+    await rebind('b/forum', 3);
+    expect(screen.getByText(/讨论已变更/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '使用此草稿' })).toBeNull();
+    expect(screen.getByTestId('launchpad-login-bar')).toBeTruthy();
+    await rebind('', 0);
+    expect(screen.getByText(/讨论已变更/)).toBeTruthy();
+    expect(screen.queryByTestId('launchpad-comment-send')).toBeNull();
+    expect(api.getLaunchpadDiscussion).toHaveBeenCalledTimes(4);
+  });
+
+  it('深链与点击卡片打开同一项目；不在清单或清单不可用时打开应用详情', async () => {
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('a/clip')]));
+    api.getLaunchpadDiscussion.mockRejectedValue(new Error('offline'));
+    const onFocusConsumed = vi.fn();
+    const first = renderView({ focusAppId: 'A/clip', onFocusConsumed });
+    expect(await screen.findByTestId('launchpad-open-detail')).toBeTruthy();
+    expect(onFocusConsumed).toHaveBeenCalledTimes(1);
+    expect(first.props.onOpenDetail).not.toHaveBeenCalled();
+    cleanup();
+
+    const missing = renderView({ focusAppId: 'x/gone', onFocusConsumed });
+    await waitFor(() => expect(missing.props.onOpenDetail).toHaveBeenCalledWith('x/gone'));
+    cleanup();
+
+    api.getLaunchpadFeed.mockRejectedValue(new Error('offline'));
+    const offline = renderView({ focusAppId: 'a/clip', onFocusConsumed });
+    await waitFor(() => expect(offline.props.onOpenDetail).toHaveBeenCalledWith('a/clip'));
+    offline.rerender(<LaunchpadView {...offline.props} focusAppId={null} />);
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('a/clip')]));
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('launchpad.retry') }));
+    await screen.findByTestId('launchpad-card-a/clip');
+    expect(screen.queryByTestId('launchpad-open-detail')).toBeNull();
+    expect(offline.props.onOpenDetail).toHaveBeenCalledTimes(1);
+  });
 });

@@ -37,7 +37,7 @@ export interface LaunchpadFeedActions extends Pick<ReturnType<typeof useDiscussi
   toggleStar(entry: LaunchpadEntry): Promise<void>;
   /** 顶帖 / 取消：成功写回清单并返回结果；失败提示并返回 `null`。 */
   upvote(entry: LaunchpadEntry, opts?: UpvoteOptions): Promise<LaunchpadUpvoteResult | null>;
-  patchDiscussionState(id: string, patch: DiscussionStatePatch): void;
+  patchDiscussionState(id: string, patch: DiscussionStatePatch, origin: LaunchpadEntry): void;
 }
 
 interface LaunchpadFeedState extends LaunchpadFeedActions {
@@ -83,12 +83,16 @@ export function applyDiscussionPatch(e: LaunchpadEntry, patch: DiscussionStatePa
 
 /** 后台脉冲并入条目：局部缺失的计数保留原值。 */
 function mergePulse(e: LaunchpadEntry, p: LaunchpadPulseItem, loggedIn: boolean): LaunchpadEntry {
+  const sameThread = e.discussion_number === p.discussion_number
+    && e.discussion_repo.toLowerCase() === p.discussion_repo.toLowerCase();
   return {
     ...e,
-    discussion_node_id: p.discussion_node_id ?? e.discussion_node_id,
-    discussion_upvotes: p.discussion_upvotes ?? e.discussion_upvotes,
-    discussion_comments_count: p.comments_unavailable ? null : (p.discussion_comments_count ?? e.discussion_comments_count),
-    viewer_has_upvoted: loggedIn ? (p.viewer_has_upvoted ?? e.viewer_has_upvoted) : false,
+    ...(sameThread && {
+      discussion_node_id: p.discussion_node_id ?? e.discussion_node_id,
+      discussion_upvotes: p.discussion_upvotes ?? e.discussion_upvotes,
+      discussion_comments_count: p.comments_unavailable ? null : (p.discussion_comments_count ?? e.discussion_comments_count),
+      viewer_has_upvoted: loggedIn ? (p.viewer_has_upvoted ?? e.viewer_has_upvoted) : false,
+    }),
     viewer_has_starred: loggedIn && (p.viewer_has_starred ?? e.viewer_has_starred),
     summary: {
       ...e.summary,
@@ -108,7 +112,25 @@ function withId(set: ReadonlySet<string>, id: string, on: boolean): ReadonlySet<
 }
 
 export function hasDiscussion(entry: LaunchpadEntry): boolean {
-  return entry.discussion_number > 0 && entry.discussion_repo.trim() !== '';
+  const { discussion_number: n, discussion_repo: repo, discussion_url: url } = entry;
+  if (!Number.isInteger(n) || n < 1 || n > 2147483647 || repo.includes('..') || repo.split('/').includes('.')
+    || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(repo)) return false;
+  return !url || url.replace(/\/$/, '').toLowerCase() === ('https://github.com/' + repo + '/discussions/' + n).toLowerCase();
+}
+
+/** 卡片只展示系统浏览器可打开的讨论链接。 */
+export function discussionLink(entry: LaunchpadEntry): string | null {
+  if ((entry.discussion_repo || entry.discussion_number) && !hasDiscussion(entry)) return null;
+  const link = entry.discussion_url.trim();
+  if (/^https?:\/\/[^\s\x00-\x1f\x7f]+$/i.test(link)) {
+    try {
+      const url = new URL(link);
+      if (url.hostname && !url.username && !url.password) return link;
+    } catch { /* 无有效外链时回落到绑定的讨论。 */ }
+  }
+  return hasDiscussion(entry)
+    ? `https://github.com/${entry.discussion_repo}/discussions/${entry.discussion_number}`
+    : null;
 }
 
 export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunchpadFeedParams): LaunchpadFeedState {
@@ -134,8 +156,10 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
   }, []);
 
   const patchDiscussionState = useCallback(
-    (id: string, patch: DiscussionStatePatch) => {
-      writeEntry(id, (e) => applyDiscussionPatch(e, patch, loggedInRef.current));
+    (id: string, patch: DiscussionStatePatch, origin: LaunchpadEntry) => {
+      const viewer = account.current;
+      writeEntry(id, (e) => viewer !== account.current || discussionKey(origin) !== discussionKey(e)
+        ? e : applyDiscussionPatch(e, patch, loggedInRef.current));
     },
     [writeEntry],
   );
@@ -163,7 +187,7 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
             const key = e.summary.id.toLowerCase();
             const old = existing.get(key);
             if (!old || snapVer.get(key) === mutationVerRef.current.get(key)) return e;
-            const sameThread = e.discussion_number === old.discussion_number && e.discussion_repo === old.discussion_repo;
+            const sameThread = discussionKey(e) === discussionKey(old);
             return {
               ...e,
               summary: { ...e.summary, stars: old.summary.stars },
@@ -206,6 +230,7 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
       })
       .catch((e) => {
         if (reqRef.current !== req) return;
+        setFeed(null);
         setError(String(e));
       })
       .finally(() => {
@@ -268,6 +293,7 @@ export function useLaunchpadFeed({ loggedIn, authKey, onRequireLogin }: UseLaunc
 
   const upvote = useCallback(
     async (entry: LaunchpadEntry, opts?: UpvoteOptions): Promise<LaunchpadUpvoteResult | null> => {
+      if (!hasDiscussion(entry)) return null;
       const finish = beginDiscussionWrite(entry, 'topic');
       if (!finish) return null;
       try {

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::components::app_card::CardFocus as _;
-use crate::components::{format_stars, FloatingSurface as _, RevealOnFocus as _};
+use crate::components::{format_stars, ActionButton, FloatingSurface as _, RevealOnFocus as _};
 use crate::theme::motion::{EnterExt as _, ENTER_MENU};
 use crate::views::launchpad::launchpad_card::format_launched_label;
 use gpui_component::scroll::ScrollableElement as _;
@@ -317,7 +317,7 @@ impl LaunchpadDiscussionModal {
                 .rounded_full()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_developer(l.clone(), cx);
+                    MakerHome::Profile(l.clone()).open(&this.app_store, cx);
                 }))
             })
             .child(if raw_login.is_some() {
@@ -367,7 +367,8 @@ impl LaunchpadDiscussionModal {
                                             .cursor_pointer()
                                             .hover(|h| h.underline())
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_developer(l.clone(), cx);
+                                                MakerHome::Profile(l.clone())
+                                                    .open(&this.app_store, cx);
                                             }))
                                     })
                                     .child(author_label),
@@ -598,6 +599,7 @@ impl Render for LaunchpadDiscussionModal {
                 })
             });
 
+        let bound = self.has_discussion();
         let is_spotlight = entry.is_some_and(|e| e.is_pinned);
         let maker_login = entry
             .map(|e| {
@@ -614,6 +616,10 @@ impl Render for LaunchpadDiscussionModal {
                     .and_then(|d| d.author.as_ref().map(|a| a.login.clone()))
                     .filter(|s| !s.trim().is_empty())
             });
+        // 清单作者按来源平台打开；只剩讨论信息时发帖人一定是 GitHub 用户。
+        let maker_home = entry
+            .map(MakerHome::of)
+            .or_else(|| maker_login.clone().map(MakerHome::Profile));
         let maker_avatar = entry
             .map(|e| e.maker.avatar_url.clone())
             .filter(|s| !s.trim().is_empty())
@@ -707,16 +713,12 @@ impl Render for LaunchpadDiscussionModal {
             hero_icon = hero_icon.icon_source(&entry.summary.core.icon);
         }
 
-        let invites = entry.filter(|e| self.same_discussion(e));
+        let invites = entry
+            .filter(|e| self.same_discussion(e) || (!e.has_discussion() && !self.has_discussion()));
         let invite_button = |id: &'static str, label: &'static str, url: &str| {
             let url = url.to_owned();
-            Button::new(id)
-                .debug_selector(move || id.into())
-                .secondary()
-                .small()
-                .h(px(28.0))
-                .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
-                .label(SharedString::from(t(locale, label)))
+            ActionButton::new(id, t(locale, label))
+                .icon(YeziIcon::ExternalLink)
                 .tooltip(url.clone())
                 .on_click(cx.listener(move |_this, _, _, cx| {
                     let opened = crate::utils::external::try_open_external_url(&url, cx);
@@ -764,10 +766,7 @@ impl Render for LaunchpadDiscussionModal {
                                 r.child(VerifiedBadge::new(v).size(VerifiedBadgeSize::Sm))
                             })
                             .when(is_spotlight, |r| {
-                                r.child(
-                                    StatusTag::new(t(locale, "launchpad.spotlight_tag"))
-                                        .brand_accent(),
-                                )
+                                r.child(StatusTag::new(t(locale, "launchpad.spotlight_tag")))
                             }),
                     )
                     .child(
@@ -779,7 +778,7 @@ impl Render for LaunchpadDiscussionModal {
                             .text_color(palette.text_tertiary)
                             .when_some(maker_login.clone(), |r, login| {
                                 let av = maker_avatar.clone();
-                                let open_login = login.clone();
+                                let home = maker_home.clone();
                                 r.child(
                                     h_flex()
                                         .id("lp-disc-maker-link")
@@ -799,7 +798,9 @@ impl Render for LaunchpadDiscussionModal {
                                         .cursor_pointer()
                                         .hover(|h| h.text_color(palette.text_primary).underline())
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_developer(open_login.clone(), cx);
+                                            if let Some(home) = &home {
+                                                home.open(&this.app_store, cx);
+                                            }
                                         }))
                                         .child(
                                             CachedAvatar::new(login.clone(), px(18.0))
@@ -834,64 +835,60 @@ impl Render for LaunchpadDiscussionModal {
                             .gap(px(6.0))
                             .when(self.app_id.is_some(), |r| {
                                 r.child(
-                                    Button::new("lp-disc-open-detail")
-                                        .debug_selector(|| "lp-disc-open-detail".into())
-                                        .secondary()
-                                        .small()
-                                        .h(px(28.0))
-                                        .icon(Icon::new(YeziIcon::AppWindow).size(px(13.0)))
-                                        .label(SharedString::from(t(
-                                            locale,
-                                            "launchpad.view_app_detail",
-                                        )))
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    ActionButton::new(
+                                        "lp-disc-open-detail",
+                                        t(locale, "launchpad.view_app_detail"),
+                                    )
+                                    .icon(YeziIcon::AppWindow)
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.open_app_detail(cx);
-                                        })),
+                                        },
+                                    )),
                                 )
                             })
                             .when_some(star_count.filter(|_| is_github_app), |r, count| {
+                                let selector = format!("lp-disc-stars-{count}");
+                                let star_accessible = format!("{star_label} {count}");
                                 r.child(
-                                    Button::new("lp-disc-star-btn")
-                                        .secondary()
-                                        .small()
-                                        .h(px(28.0))
-                                        .disabled(star_busy)
-                                        .icon(
-                                            Icon::new(if is_starred {
+                                    div().debug_selector(move || selector).child(
+                                        ActionButton::new("lp-disc-star-btn", count)
+                                            .disabled(star_busy)
+                                            .icon(if is_starred {
                                                 YeziIcon::StarFill
                                             } else {
                                                 YeziIcon::Star
                                             })
-                                            .size(px(12.0))
-                                            .text_color(if is_starred {
+                                            .icon_color(if is_starred {
                                                 palette.accent_star
                                             } else {
                                                 palette.text_secondary
-                                            }),
-                                        )
-                                        .debug_selector(|| format!("lp-disc-stars-{count}"))
-                                        .tooltip(star_label)
-                                        .accessibility_label(format!("{star_label} {count}"))
-                                        .label(count)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_app_star(cx);
-                                        })),
+                                            })
+                                            .tooltip(star_label)
+                                            .accessibility_label(star_accessible)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_app_star(cx);
+                                            })),
+                                    ),
                                 )
                             })
-                            .child(
-                                Button::new("lp-disc-open-web")
-                                    .secondary()
-                                    .small()
-                                    .h(px(28.0))
-                                    .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
-                                    .label(SharedString::from(t(
-                                        locale,
-                                        "launchpad.open_on_github",
-                                    )))
-                                    .on_click(move |_, _, cx| {
-                                        crate::utils::external::open_external_url(&web_url_hdr, cx);
-                                    }),
-                            )
+                            .when(bound, |r| {
+                                r.child(
+                                    ActionButton::new(
+                                        "lp-disc-open-web",
+                                        t(locale, "launchpad.open_on_github"),
+                                    )
+                                    .icon(YeziIcon::ExternalLink)
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            crate::utils::external::open_external_url(
+                                                &web_url_hdr,
+                                                cx,
+                                            );
+                                        },
+                                    ),
+                                )
+                            })
                             .when_some(
                                 invites.and_then(|e| e.qq_group_url.as_deref()),
                                 |row, url| {
@@ -923,27 +920,29 @@ impl Render for LaunchpadDiscussionModal {
                         h_flex()
                             .items_center()
                             .gap(px(4.0))
-                            .child(
-                                modal_icon_button(
-                                    "lp-disc-refresh",
-                                    t(locale, "launchpad.refresh"),
-                                    if self.refreshing {
-                                        YeziIcon::LoaderCircle
-                                    } else {
-                                        YeziIcon::RefreshCw
-                                    },
-                                    palette.text_secondary,
-                                    refresh_disabled,
-                                    &theme,
+                            .when(bound, |row| {
+                                row.child(
+                                    modal_icon_button(
+                                        "lp-disc-refresh",
+                                        t(locale, "launchpad.refresh"),
+                                        if self.refreshing {
+                                            YeziIcon::LoaderCircle
+                                        } else {
+                                            YeziIcon::RefreshCw
+                                        },
+                                        palette.text_secondary,
+                                        refresh_disabled,
+                                        &theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if !refresh_disabled {
+                                                this.load_discussion(true, cx);
+                                            }
+                                        },
+                                    )),
                                 )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if !refresh_disabled {
-                                            this.load_discussion(true, cx);
-                                        }
-                                    },
-                                )),
-                            )
+                            })
                             .child(
                                 modal_icon_button(
                                     "lp-disc-close",
@@ -960,50 +959,55 @@ impl Render for LaunchpadDiscussionModal {
                                 )),
                             ),
                     )
-                    .child(
-                        // 56×58px 竖向顶帖卡片（对齐 Tauri .launchpad-vote-box）
-                        v_flex()
-                            .id("lp-topic-upvote-btn")
-                            .debug_selector(|| format!("lp-disc-upvotes-{topic_upvote_count}"))
-                            .card_focus(
-                                palette.focus_ring,
-                                format!("{vote_label} {topic_upvote_count}"),
-                            )
-                            .tab_stop(!vote_disabled)
-                            .tooltip(move |window, cx| Tooltip::new(vote_label).build(window, cx))
-                            .w(px(56.0))
-                            .h(px(58.0))
-                            .items_center()
-                            .justify_center()
-                            .gap(px(2.0))
-                            .rounded(theme.radii.md)
-                            .border_1()
-                            .border_color(palette.border_subtle)
-                            .bg(palette.bg_card)
-                            .text_color(if topic_upvoted {
-                                palette.brand_primary
-                            } else {
-                                palette.text_secondary
-                            })
-                            .when(vote_disabled, |d| d.opacity(0.55).cursor_default())
-                            .when(!vote_disabled, |d| {
-                                d.cursor_pointer()
-                                    .hover(|h| {
-                                        h.bg(palette.bg_hover).border_color(palette.border_default)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_topic_upvote(cx);
-                                    }))
-                            })
-                            .child(Icon::new(YeziIcon::upvote(topic_upvoted)).size(px(20.0)))
-                            .child(
-                                div()
-                                    .text_size(theme.typography.md)
-                                    .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                    .font_features(crate::components::count_badge::tabular_nums())
-                                    .child(topic_upvote_count.to_string()),
-                            ),
-                    ),
+                    .when(bound, |side| {
+                        side.child(
+                            // 竖向顶帖按钮
+                            v_flex()
+                                .id("lp-topic-upvote-btn")
+                                .debug_selector(|| format!("lp-disc-upvotes-{topic_upvote_count}"))
+                                .card_focus(
+                                    palette.focus_ring,
+                                    format!("{vote_label} {topic_upvote_count}"),
+                                )
+                                .tab_stop(!vote_disabled)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(vote_label).build(window, cx)
+                                })
+                                .w(px(56.0))
+                                .h(px(58.0))
+                                .items_center()
+                                .justify_center()
+                                .gap(px(2.0))
+                                .rounded(theme.radii.lg)
+                                .bg(palette.bg_fill_control)
+                                .text_color(if topic_upvoted {
+                                    palette.brand_primary
+                                } else {
+                                    palette.text_secondary
+                                })
+                                .when(vote_disabled, |d| d.opacity(0.55).cursor_default())
+                                .when(!vote_disabled, |d| {
+                                    d.cursor_pointer()
+                                        .hover(|h| {
+                                            h.bg(palette.bg_fill_control_hover)
+                                                .text_color(palette.text_primary)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_topic_upvote(cx);
+                                        }))
+                                })
+                                .child(Icon::new(YeziIcon::upvote(topic_upvoted)).size(px(20.0)))
+                                .child(
+                                    div()
+                                        .text_size(theme.typography.md)
+                                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                                        .font_features(
+                                            crate::components::count_badge::tabular_nums(),
+                                        )
+                                        .child(topic_upvote_count.to_string()),
+                                ),
+                        )
+                    }),
             )
             .into_any_element();
 
@@ -1023,14 +1027,14 @@ impl Render for LaunchpadDiscussionModal {
                 .p(px(20.0))
                 .child(
                     StatusBanner::new(NoticeTone::Error, err).action(
-                        Button::new("lp-disc-err-github")
-                            .secondary()
-                            .small()
-                            .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
-                            .label(SharedString::from(t(locale, "launchpad.open_on_github")))
-                            .on_click(move |_, _, cx| {
-                                crate::utils::external::open_external_url(&err_url, cx);
-                            }),
+                        ActionButton::new(
+                            "lp-disc-err-github",
+                            t(locale, "launchpad.open_on_github"),
+                        )
+                        .icon(YeziIcon::ExternalLink)
+                        .on_click(move |_, _, cx| {
+                            crate::utils::external::open_external_url(&err_url, cx);
+                        }),
                     ),
                 )
                 .into_any_element()
@@ -1122,19 +1126,18 @@ impl Render for LaunchpadDiscussionModal {
                                         .child(t(locale, "launchpad.read_on_github_hint")),
                                 )
                                 .child(
-                                    Button::new("lp-post-empty-github")
-                                        .secondary()
-                                        .small()
-                                        .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
-                                        .label(SharedString::from(t(
-                                            locale,
-                                            "launchpad.open_on_github",
-                                        )))
-                                        .on_click(move |_, _, cx| {
+                                    ActionButton::new(
+                                        "lp-post-empty-github",
+                                        t(locale, "launchpad.open_on_github"),
+                                    )
+                                    .icon(YeziIcon::ExternalLink)
+                                    .on_click(
+                                        move |_, _, cx| {
                                             crate::utils::external::open_external_url(
                                                 &post_url, cx,
                                             );
-                                        }),
+                                        },
+                                    ),
                                 )
                                 .into_any_element()
                         })
@@ -1187,10 +1190,6 @@ impl Render for LaunchpadDiscussionModal {
                                 .items_center()
                                 .justify_center()
                                 .gap(px(8.0))
-                                .rounded(theme.radii.lg)
-                                .border_1()
-                                .border_dashed()
-                                .border_color(palette.border_subtle)
                                 .text_color(palette.text_tertiary)
                                 .child(Icon::new(YeziIcon::MessageSquare).size(px(22.0)))
                                 .child(
@@ -1212,18 +1211,16 @@ impl Render for LaunchpadDiscussionModal {
                             |col| {
                                 col.child(
                                     h_flex().w_full().mt(px(12.0)).justify_center().child(
-                                        Button::new("lp-disc-load-more")
-                                            .secondary()
-                                            .small()
-                                            .h(px(28.0))
-                                            .disabled(self.loading_more)
-                                            .label(SharedString::from(t(
-                                                locale,
-                                                "launchpad.load_more_comments",
-                                            )))
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                        ActionButton::new(
+                                            "lp-disc-load-more",
+                                            t(locale, "launchpad.load_more_comments"),
+                                        )
+                                        .disabled(self.loading_more)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
                                                 this.load_more_comments(cx);
-                                            })),
+                                            }),
+                                        ),
                                     ),
                                 )
                             },
@@ -1242,7 +1239,33 @@ impl Render for LaunchpadDiscussionModal {
                     .detail
                     .as_ref()
                     .is_some_and(|d| !d.locked && !d.auth_required_for_write));
-        let footer = if show_composer {
+        let draft_notice = || {
+            div()
+                .text_size(theme.typography.sm)
+                .text_color(palette.text_secondary)
+                .child(t(locale, "launchpad.discussion_changed"))
+        };
+        let footer = if self.draft_needs_confirmation && show_composer {
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(draft_notice())
+                .when(can_write, |row| {
+                    row.child(
+                        ActionButton::new(
+                            "lp-disc-use-draft",
+                            t(locale, "launchpad.discussion_use_draft"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.draft_needs_confirmation = false;
+                            cx.notify();
+                        })),
+                    )
+                })
+                .into_any_element()
+        } else if show_composer {
             let reply_label = self.reply_to.as_ref().map(|r| {
                 t_args(
                     locale,
@@ -1706,19 +1729,7 @@ impl Render for LaunchpadDiscussionModal {
                                                 .child(t(locale, "launchpad.composer_hint")),
                                         )
                                         .child(
-                                            Button::new("lp-disc-send-btn")
-                                                .primary()
-                                                .small()
-                                                .h(px(28.0))
-                                                .icon(Icon::new(YeziIcon::Send).size(px(12.0)))
-                                                .label(SharedString::from(t(
-                                                    locale,
-                                                    if is_replying {
-                                                        "launchpad.send_reply"
-                                                    } else {
-                                                        "launchpad.send_comment"
-                                                    },
-                                                )))
+                                            ActionButton::new("lp-disc-send-btn", t(locale, if is_replying { "launchpad.send_reply" } else { "launchpad.send_comment" })).icon(YeziIcon::Send).primary()
                                                 .disabled(
                                                     !can_write || self.sending_comment
                                                         || self.draft_text.trim().is_empty(),
@@ -1759,34 +1770,39 @@ impl Render for LaunchpadDiscussionModal {
                             .items_center()
                             .gap(px(8.0))
                             .child(
-                                Button::new("lp-disc-go-login")
-                                    .primary()
-                                    .small()
-                                    .h(px(28.0))
-                                    .icon(Icon::new(YeziIcon::LogIn).size(px(13.0)))
-                                    .label(SharedString::from(t(locale, "launchpad.go_login")))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                ActionButton::new(
+                                    "lp-disc-go-login",
+                                    t(locale, "launchpad.go_login"),
+                                )
+                                .icon(YeziIcon::LogIn)
+                                .primary()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.open_account_settings(cx);
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                Button::new("lp-disc-join-github")
-                                    .secondary()
-                                    .small()
-                                    .h(px(28.0))
-                                    .icon(Icon::new(YeziIcon::ExternalLink).size(px(12.0)))
-                                    .label(SharedString::from(t(
-                                        locale,
-                                        "launchpad.join_on_github",
-                                    )))
-                                    .on_click(move |_, _, cx| {
-                                        crate::utils::external::open_external_url(&join_url, cx);
-                                    }),
+                                ActionButton::new(
+                                    "lp-disc-join-github",
+                                    t(locale, "launchpad.join_on_github"),
+                                )
+                                .icon(YeziIcon::ExternalLink)
+                                .on_click(move |_, _, cx| {
+                                    crate::utils::external::open_external_url(&join_url, cx);
+                                }),
                             ),
                     )
                 })
                 .into_any_element()
         };
+
+        let body = v_flex()
+            .w_full()
+            .when(self.draft_needs_confirmation && !show_composer, |col| {
+                col.child(draft_notice().px(px(20.0)).pt(px(20.0)))
+            })
+            .child(body);
 
         ModalShell::new("yezi-launchpad-discussion-modal")
             .focus_handle(self.focus_handle.clone())
@@ -1795,6 +1811,6 @@ impl Render for LaunchpadDiscussionModal {
             .flush()
             .custom_header(header)
             .body(body)
-            .footer(footer)
+            .when(bound, |shell| shell.footer(footer))
     }
 }

@@ -1,6 +1,7 @@
 /** Canonical App Id 归一与 `canonicalAppId` 对齐测试。 */
 import { describe, expect, it } from 'vitest';
 import canonicalUrls from '../../../../tests/fixtures/canonical-repo-urls.json';
+import projects from '../../../../tests/fixtures/launchpad-projects.json';
 import {
   canonicalAppId,
   normalizeId,
@@ -9,6 +10,14 @@ import {
   parseCanonicalCoord,
   parseGithubRepo,
 } from './normalizeId';
+
+it.each(projects)('投稿项目保留完整主机和子组 $url', ({ url, id, host, owner, repo }) => {
+  expect(parseCanonicalCoord(url)?.id ?? null).toBe(id);
+  if (id) {
+    expect(parseCanonicalCoord(id)).toMatchObject({ id, forge_host: host, owner, repo });
+    expect(parseCanonicalCoord(url)).toEqual(parseCanonicalCoord(id));
+  }
+});
 
 describe('normalizeId（canonical 深度，与后端 canonical_lookup_id 同值）', () => {
   it('裸 owner/repo 与大小写漂移归一', () => {

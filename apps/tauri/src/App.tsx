@@ -100,11 +100,19 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
   const hostQuotas = useHostQuotas(startupSnapshot);
   const [currentView, setCurrentView] = useState<ViewType>('home');
   const pendingRoute = usePendingRoute(currentView === 'pending');
+  const [launchpadFocus, setLaunchpadFocus] = useState<{ appId: string } | null>(null);
+  const navigationVersion = useRef(0);
+  const clearLaunchpadFocus = useCallback(() => setLaunchpadFocus(null), []);
   // 集中导航入口：全部视图切换（Sidebar/搜索回跳/深链 open_view/账号设置/趋势跳转）唯一收口，
   // 合法 ViewType 校验收口于 types（非法视图拒绝，不回落 home）。
   const navigate = useMemo(
-    () => createNavigate(view => React.startTransition(() => setCurrentView(view))),
-    [],
+    () => createNavigate(view => {
+      // 切页可能被延迟，先同步取消仍在解析或等待清单的项目定位。
+      navigationVersion.current += 1;
+      clearLaunchpadFocus();
+      React.startTransition(() => setCurrentView(view));
+    }),
+    [clearLaunchpadFocus],
   );
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const catalogLists = useCatalogLists();
@@ -127,9 +135,6 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
   const [activeCollection, setActiveCollection] = useState<CollectionModalData | null>(null);
   // 一次性落点请求：深链要求「我的应用」落在「有更新」签；InstalledView 消费后复位
   const [focusMyAppsUpdates, setFocusMyAppsUpdates] = useState(false);
-  // 广场深链定位目标（`yezi://launchpad/{id}`），视图高亮后清除。
-  const [launchpadFocusId, setLaunchpadFocusId] = useState<string | null>(null);
-  const clearLaunchpadFocus = useCallback(() => setLaunchpadFocusId(null), []);
   const {
     theme,
     settings,
@@ -246,7 +251,14 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
       focusView: (focus) => {
         if (focus === 'updates') setFocusMyAppsUpdates(true);
       },
-      focusLaunchpadApp: setLaunchpadFocusId,
+      navigationVersion: () => navigationVersion.current,
+      cancelLaunchpadFocus: clearLaunchpadFocus,
+      focusLaunchpadApp: (appId) => {
+        // 项目弹窗位于最底层，先收起已打开的详情与开发者主页。
+        closeSelectedDetail();
+        setSelectedDeveloper(null);
+        setLaunchpadFocus({ appId });
+      },
       openCollection: setActiveCollection,
     },
     showToast,
@@ -625,8 +637,12 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
 
             {currentView === 'launchpad' && (
               <LaunchpadView
-                focusAppId={launchpadFocusId}
-                onFocusConsumed={clearLaunchpadFocus}
+                onDismissNavigation={() => {
+                  navigationVersion.current += 1;
+                  clearLaunchpadFocus();
+                }}
+                focusAppId={launchpadFocus?.appId}
+                onFocusConsumed={() => setLaunchpadFocus((current) => current === launchpadFocus ? null : current)}
               />
             )}
 

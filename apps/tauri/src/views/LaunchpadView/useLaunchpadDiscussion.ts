@@ -3,7 +3,7 @@
  * 评论 / 回复 / 表情 / 顶帖写入的树形纯函数 reducer；加载与写入结果经
  * `LaunchpadFeedActions` 写回广场清单。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { repositoryStar } from '../../services/repositoryStar';
 import { tauriApi } from '../../services/api';
@@ -17,7 +17,7 @@ import type {
   LaunchpadReactionResult,
   LaunchpadUpvoteResult,
 } from '../../types';
-import type { DiscussionStatePatch, LaunchpadFeedActions } from './useLaunchpadFeed';
+import { hasDiscussion, type DiscussionStatePatch, type LaunchpadFeedActions } from './useLaunchpadFeed';
 
 /* 纯函数 reducer */
 
@@ -119,7 +119,9 @@ interface UseLaunchpadDiscussionParams {
 export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: UseLaunchpadDiscussionParams) {
   const { t } = useTranslation();
   const [detail, setDetail] = useState<LaunchpadDiscussionDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  // 没有绑定讨论时不发请求，弹窗只显示清单里的内容。
+  const bound = hasDiscussion(entry);
+  const [loading, setLoading] = useState(bound);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -139,7 +141,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
 
   const writeBack = useCallback((patch: DiscussionStatePatch) => {
     const { entry: e, actions: a } = ctxRef.current;
-    a.patchDiscussionState(e.summary.id, patch);
+    a.patchDiscussionState(e.summary.id, patch, e);
   }, []);
 
   const applyDetail = useCallback(
@@ -165,7 +167,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     [writeBack],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const seq = ++fetchSeqRef.current;
     detailRef.current = null;
     setDetail(null);
@@ -175,12 +177,13 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     setReactingSubjects(new Set());
     setUpvoteCount(ctxRef.current.entry.discussion_upvotes);
     setUpvoted(Boolean(ctxRef.current.loggedIn && ctxRef.current.entry.viewer_has_upvoted));
-    if (loggedIn && (ctxRef.current.entry.summary.forge ?? 'github') === 'github') {
+    if (bound && loggedIn && (ctxRef.current.entry.summary.forge ?? 'github') === 'github') {
       void repositoryStar(appId, authKey).catch(() => {});
     }
-    setLoading(true);
+    setLoading(bound);
     setRefreshing(false);
     setError(null);
+    if (!bound) return;
     const open = async () => {
       const { entry: current, actions: feed } = ctxRef.current;
       let pending = feed.pendingDiscussion(current);
@@ -205,7 +208,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     return () => {
       fetchSeqRef.current += 1;
     };
-  }, [repo, number, authKey, appId, loggedIn, applyDetail]);
+  }, [bound, repo, number, authKey, appId, loggedIn, applyDetail]);
 
   useEffect(() => {
     setUpvoteCount(entry.discussion_upvotes);
@@ -213,7 +216,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
   }, [entry.discussion_upvotes, entry.viewer_has_upvoted, loggedIn]);
 
   const refresh = useCallback(async () => {
-    if (loading || refreshing || sending || votingComments.size || reactingSubjects.size || actions.isUpvoting(appId)) return;
+    if (!bound || loading || refreshing || sending || votingComments.size || reactingSubjects.size || actions.isUpvoting(appId)) return;
     const seq = ++fetchSeqRef.current;
     const hadDetail = detailRef.current !== null;
     setLoadingMore(false);
@@ -234,7 +237,7 @@ export function useLaunchpadDiscussion({ entry, loggedIn, authKey, actions }: Us
     } finally {
       if (fetchSeqRef.current === seq) setRefreshing(false);
     }
-  }, [loading, refreshing, sending, votingComments, reactingSubjects, actions, appId, authKey, loggedIn, repo, number, applyDetail, t]);
+  }, [bound, loading, refreshing, sending, votingComments, reactingSubjects, actions, appId, authKey, loggedIn, repo, number, applyDetail, t]);
 
   const loadMore = useCallback(async () => {
     const cur = detailRef.current;

@@ -149,6 +149,7 @@ function renderModal(overrides: Partial<React.ComponentProps<typeof LaunchpadDis
     onClose: vi.fn(),
     onOpenDetail: vi.fn(),
     onOpenDeveloper: vi.fn(),
+    onOpenMaker: vi.fn(),
     onOpenAccount: vi.fn(),
     ...overrides,
   };
@@ -184,13 +185,13 @@ describe('LaunchpadDiscussionModal', () => {
     const props = renderModal();
     await screen.findByTestId('launchpad-comment-DC_1');
     expect(document.querySelector('.launchpad-comments-title')?.textContent).toContain('102');
-    expect(props.actions.patchDiscussionState).toHaveBeenCalledWith('acme/hyper', expect.objectContaining({ commentsCount: 102 }));
+    expect(props.actions.patchDiscussionState).toHaveBeenCalledWith('acme/hyper', expect.objectContaining({ commentsCount: 102 }), props.entry);
     cleanup();
     api.getLaunchpadDiscussion.mockResolvedValueOnce(detail({ comments_total: null }));
     const partial = renderModal({ entry: { ...entry, discussion_comments_count: 0 } });
     await screen.findByTestId('launchpad-comment-DC_1');
     expect(document.querySelector('.launchpad-comments-title')?.textContent).not.toContain('0');
-    expect(partial.actions.patchDiscussionState).toHaveBeenCalledWith('acme/hyper', expect.not.objectContaining({ commentsCount: 0 }));
+    expect(partial.actions.patchDiscussionState).toHaveBeenCalledWith('acme/hyper', expect.not.objectContaining({ commentsCount: 0 }), partial.entry);
   });
 
   it('已登录顶帖经共享顶帖动作调用 toggleLaunchpadUpvote 并写回广场计数', async () => {
@@ -593,7 +594,7 @@ describe('LaunchpadDiscussionModal', () => {
       commentsCount: 3,
       viewerHasUpvoted: true,
       nodeId: 'D_7',
-    });
+    }, expect.objectContaining({ discussion_number: 7 }));
     expect(refreshBtn.disabled).toBe(false);
     expect(refreshBtn.querySelector('.icon-spin')).toBeNull();
   });
@@ -694,5 +695,29 @@ describe('LaunchpadDiscussionModal', () => {
     fireEvent.mouseDown(backdrop);
     fireEvent.click(backdrop);
     expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('LaunchpadDiscussionModal 讨论绑定', () => {
+  it('共享坐标样例只开放可核对的动作', async () => {
+    const rows = (await import('../../../../../tests/fixtures/launchpad-discussions.json')).default;
+    for (const row of rows) {
+      vi.clearAllMocks();
+      api.getLaunchpadDiscussion.mockResolvedValue(detail({ number: row.number, url: row.url }));
+      renderModal({
+        entry: { ...entry, discussion_repo: row.repo, discussion_number: row.number, discussion_url: row.url },
+      });
+      await act(async () => {});
+      expect(api.getLaunchpadDiscussion.mock.calls).toEqual(row.bound ? [[row.repo, row.number]] : []);
+      expect(Boolean(screen.queryByTestId('launchpad-discussion-upvote'))).toBe(row.bound);
+      expect(Boolean(screen.queryByTestId('launchpad-comment-input'))).toBe(row.bound);
+      const link = screen.queryByTitle(i18n.t('launchpad.open_on_github'));
+      expect(Boolean(link)).toBe(row.bound);
+      if (link) fireEvent.click(link);
+      expect(api.openUrl.mock.calls).toEqual(row.bound ? [[row.url]] : []);
+      expect(api.toggleLaunchpadUpvote).not.toHaveBeenCalled();
+      expect(api.addLaunchpadComment).not.toHaveBeenCalled();
+      cleanup();
+    }
   });
 });

@@ -72,7 +72,53 @@ beforeEach(() => {
 });
 
 describe('useDeepLink：五类动作分发', () => {
-  it('launchpad_app：切至广场、定位卡片并打开详情，绝不暂存安装', async () => {
+  it.each(['open_view','app_detail','install_app','search','developer_profile','collection','fail'])('挂起的 %s 不干扰较新的项目', async (action) => {
+    const { rendered, handlers } = renderDeepLink();
+    let release!: () => void;
+    mocks.handleDeepLink.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      if (action === 'fail') throw Error('late');
+      return { action, payload: { view: 'settings', app_id: 'a/old', owner: 'a', query: 'old' } };
+    }).mockResolvedValueOnce({ action: 'launchpad_app', payload: { app_id: 'b/current' } });
+    await act(async () => {
+      const first = rendered.result.current.handleDispatchDeepLink('yezi://old');
+      await rendered.result.current.handleDispatchDeepLink('yezi://launchpad/b/current');
+      release();
+      await first;
+    });
+    expect(handlers.navigate.mock.calls).toEqual([['launchpad']]);
+    expect(rendered.result.current.stagedDeepLinkInstall).toBeNull();
+    for (const fn of [handlers.handleOpenDetail, handlers.handleSearchChange, handlers.setSelectedDeveloper, handlers.openCollection, handlers.showToast]) expect(fn).not.toHaveBeenCalled();
+  });
+  it.each(['a/old', 'b/current'])('乱序解析或重复发送时只交付最新项目，旧目标 %s', async (oldId) => {
+    const { rendered, handlers } = renderDeepLink();
+    let release!: (result: unknown) => void;
+    mocks.handleDeepLink.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }))
+      .mockResolvedValueOnce({ action: 'launchpad_app', payload: { app_id: 'b/current' } });
+    await act(async () => {
+      const first = rendered.result.current.handleDispatchDeepLink('yezi://launchpad/' + oldId);
+      await rendered.result.current.handleDispatchDeepLink('yezi://launchpad/b/current');
+      release({ action: 'launchpad_app', payload: { app_id: oldId } });
+      await first;
+    });
+    expect(handlers.onFocusLaunchpadApp.mock.calls).toEqual([['b/current']]);
+    expect(handlers.navigate.mock.calls).toEqual([['launchpad']]);
+  });
+
+  it('迟到的冷启动项目链接不取代已经收到的新项目', async () => {
+    let release!: (url: string) => void;
+    mocks.getCliDeepLink.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    mocks.handleDeepLink.mockResolvedValueOnce({ action: 'launchpad_app', payload: { app_id: 'b/current' } })
+      .mockResolvedValueOnce({ action: 'launchpad_app', payload: { app_id: 'a/old' } });
+    const { rendered, handlers } = renderDeepLink();
+    await act(async () => {
+      await rendered.result.current.handleDispatchDeepLink('yezi://launchpad/b/current');
+      release('yezi://launchpad/a/old');
+    });
+    expect(handlers.onFocusLaunchpadApp.mock.calls).toEqual([['b/current']]);
+  });
+
+  it('launchpad_app：切至广场并交由广场打开项目，绝不暂存安装', async () => {
     const { rendered, handlers } = renderDeepLink();
     mocks.handleDeepLink.mockResolvedValue({ action: 'launchpad_app', payload: { app_id: 'acme/hyper-term' } });
 
@@ -82,7 +128,7 @@ describe('useDeepLink：五类动作分发', () => {
 
     expect(handlers.navigate).toHaveBeenCalledWith('launchpad');
     expect(handlers.onFocusLaunchpadApp).toHaveBeenCalledWith('acme/hyper-term');
-    expect(handlers.handleOpenDetail).toHaveBeenCalledWith('acme/hyper-term');
+    expect(handlers.handleOpenDetail).not.toHaveBeenCalled();
     expect(rendered.result.current.stagedDeepLinkInstall).toBeNull();
   });
 

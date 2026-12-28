@@ -25,7 +25,7 @@ vi.mock('../../services/api', async (importOriginal) => {
 
 import { useDetailStarVerify } from '../../components/AppDetailModal/useDetailStarVerify';
 import { repositoryStarStatus } from '../../services/repositoryStar';
-import { applyDiscussionPatch, useLaunchpadFeed } from './useLaunchpadFeed';
+import { applyDiscussionPatch, useLaunchpadFeed, hasDiscussion, discussionLink } from './useLaunchpadFeed';
 
 function entry(id: string, overrides: Partial<LaunchpadEntry> = {}): LaunchpadEntry {
   const [owner, repo] = id.split('/');
@@ -101,6 +101,19 @@ beforeEach(() => {
 });
 
 describe('useLaunchpadFeed', () => {
+  it('同项目旧讨论的脉冲只能更新仓库信息，不能替换当前讨论节点和计数', async () => {
+    const id = 'acme/changed';
+    api.getLaunchpadFeed.mockResolvedValue(feedOf([entry(id)]));
+    api.syncLaunchpadDiscussions.mockResolvedValueOnce([pulse(id, {
+      discussion_repo: 'old/forum', discussion_node_id: 'D_old', discussion_upvotes: 19, stars: 42,
+    })]);
+    const { result } = renderHook(() => useLaunchpadFeed({ loggedIn: true, authKey: '1:changed', onRequireLogin: vi.fn() }));
+    await waitFor(() => expect(result.current.allEntries[0]?.summary.stars).toBe(42));
+    expect(result.current.allEntries[0]).toMatchObject({
+      discussion_node_id: 'D_7', discussion_upvotes: 3, discussion_comments_count: 2,
+    });
+  });
+
   it('网络恢复后广场强刷重启未知 Star；后续详情失败不回写旧值', async () => {
     const id = 'acme/recover';
     const authKey = '1:recovered';
@@ -346,7 +359,7 @@ describe('useLaunchpadFeed', () => {
     );
     await waitFor(() => expect(result.current.feed).not.toBeNull());
     act(() => {
-      result.current.patchDiscussionState('ACME/A', { commentsCount: 3, upvotes: 8, viewerHasUpvoted: true });
+      result.current.patchDiscussionState('ACME/A', { commentsCount: 3, upvotes: 8, viewerHasUpvoted: true }, entry('acme/a'));
     });
     const a = find(result.current.feed, 'acme/a')!;
     expect(a.discussion_comments_count).toBe(3);
@@ -380,4 +393,76 @@ it('同应用改绑讨论后旧回执、重复完成都不能污染新主题；�
   await act(async () => { await result.current.upvote(next); });
   expect(result.current.pendingDiscussion(next)).toBeUndefined();
   expect(result.current.isUpvoting(next.summary.id)).toBe(false);
+});
+
+it('讨论坐标与跨仓发布样例一致', async () => {
+  const rows = (await import('../../../../../tests/fixtures/launchpad-discussions.json')).default;
+  for (const row of rows) {
+    const item = entry('acme/a',{ discussion_repo: row.repo, discussion_number: row.number, discussion_url: row.url });
+    expect(hasDiscussion(item)).toBe(row.bound);
+    expect(Boolean(discussionLink(item))).toBe(row.link);
+  }
+});
+
+it('同批次刷新改绑隔离旧节点，核心拒绝后移除失效快照', async () => {
+  const old = entry('acme/a');
+  const next = entry('acme/a',{ discussion_number: 9, discussion_node_id: null, viewer_has_upvoted: false });
+  api.getLaunchpadFeed.mockResolvedValueOnce(feedOf([old])).mockResolvedValueOnce(feedOf([next])).mockRejectedValueOnce(Error('expired'));
+  api.syncLaunchpadDiscussions.mockResolvedValue([]);
+  const { result } = renderHook(() => useLaunchpadFeed({ loggedIn: true, authKey: 'test', onRequireLogin: vi.fn() }));
+  await waitFor(() => expect(result.current.allEntries).toHaveLength(1));
+  await act(async () => {
+    result.current.load(true);
+    await Promise.resolve();
+    result.current.patchDiscussionState('acme/a',{nodeId:'D_1',upvotes:44,viewerHasUpvoted:true},old);
+  });
+  expect(result.current.allEntries[0]).toMatchObject({discussion_number:9,discussion_node_id:null,viewer_has_upvoted:false});
+  await act(async () => result.current.load(true));
+  expect(result.current.allEntries).toEqual([]);
+  expect(result.current.error).toContain('expired');
+});
+
+it('编译产物换仓、换号和重新配帖只使用当前节点', async () => {
+  const { items } = (await import('../../../../../tests/fixtures/launchpad-projects-feed.json')).default;
+  const rows = items.map((item) => entry(item.id, {
+    discussion_repo: item.discussion_repo, discussion_number: item.discussion_number,
+    discussion_url: item.discussion_url, discussion_node_id: item.discussion_node_id ?? null,
+    discussion_upvotes: item.discussion_upvotes,
+  }));
+  const topics = [
+    ['team/tool', 1, 'D_old_1'], ['gitlab:team/tool', 2, null],
+    ['gitlab:team/sub/tool', 3, null], ['gitlab:team/sub/group/tool', 11, 'D_11'],
+  ] as const;
+  const repo = 'superMC5657/yezi-launchpad';
+  let stale!: (items: LaunchpadPulseItem[]) => void;
+  const updates = topics.map(([id, number, node]) => pulse(id, {
+    discussion_repo: repo, discussion_number: number, discussion_node_id: node ?? 'D_' + number,
+  }));
+  api.getLaunchpadFeed.mockResolvedValue(feedOf(rows));
+  api.syncLaunchpadDiscussions
+    .mockImplementationOnce(() => new Promise((resolve) => { stale = resolve; }))
+    .mockRejectedValueOnce(Error('offline'))
+    .mockResolvedValueOnce(updates);
+  api.toggleLaunchpadUpvote.mockResolvedValue({ upvote_count: 1, viewer_has_upvoted: true });
+  const { result, rerender } = renderHook((authKey) =>
+    useLaunchpadFeed({ loggedIn: true, authKey, onRequireLogin: vi.fn() }), { initialProps: '1:me' });
+  await waitFor(() => expect(result.current.allEntries).toHaveLength(items.length));
+  const voteAll = async (verified: boolean) => {
+    api.toggleLaunchpadUpvote.mockClear();
+    for (const [id, number, node] of topics) {
+      const current = result.current.allEntries.find((e) => e.summary.id === id)!;
+      await act(async () => { await result.current.upvote(current); });
+      expect(api.toggleLaunchpadUpvote).toHaveBeenLastCalledWith({
+        discussionRepo: repo, discussionNumber: number, subjectId: node ?? (verified ? 'D_' + number : null),
+        currentlyUpvoted: false,
+      });
+    }
+    expect(api.toggleLaunchpadUpvote).toHaveBeenCalledTimes(topics.length);
+  };
+  await voteAll(false);
+  await act(async () => rerender('2:other'));
+  await act(async () => stale(updates.map((item) => ({ ...item, discussion_node_id: 'D_stale', viewer_has_upvoted: true }))));
+  await voteAll(false);
+  await act(async () => result.current.load(true));
+  await voteAll(true);
 });

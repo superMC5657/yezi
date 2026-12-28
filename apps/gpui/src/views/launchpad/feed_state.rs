@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use yezi_core::launchpad::{LaunchpadEntry, LaunchpadFeedResponse, LaunchpadPulseItem};
+use yezi_core::launchpad::{
+    LaunchpadEntry, LaunchpadFeedResponse, LaunchpadFilter, LaunchpadPulseItem,
+};
 use yezi_core::models::AppSummary;
 
 use crate::stores::platform_filter::{match_platform_set, PlatformCounts, PlatformId};
@@ -18,6 +20,8 @@ pub struct LaunchpadFeedState {
     pub refreshing: bool,
     pub error: Option<String>,
     pub sort_mode: LaunchpadSortMode,
+    /// 页内搜索与分类条件，置顶与新品流共用。
+    pub filter: LaunchpadFilter,
     /// 单调代际计数：用于图标加载门禁与废弃过时 Feed 响应。
     pub feed_gen: u64,
     pub content_revision: u64,
@@ -27,6 +31,14 @@ pub struct LaunchpadFeedState {
     pending_stars: HashMap<String, u64>,
     pending_votes: HashMap<String, u64>,
     loading_versions: HashMap<String, u64>,
+}
+
+pub(super) struct CardVote {
+    pub repo: String,
+    pub number: u64,
+    pub node: Option<String>,
+    pub upvoted: bool,
+    pub version: u64,
 }
 
 impl LaunchpadFeedState {
@@ -56,12 +68,18 @@ impl LaunchpadFeedState {
         self.refreshing = false;
         self.error = None;
         let mut response = response;
+        // 顶帖属于当时的讨论。项目改绑或被移除后，旧请求不再阻塞新帖或接收回执。
+        let pending_votes = std::mem::take(&mut self.pending_votes);
         for next in response.spotlight.iter_mut().chain(&mut response.items) {
             let key = normalize_id(&next.summary.core.id);
-            if self.loading_versions.get(&key) != self.mutation_ver.get(&key) {
+            let mutated = self.loading_versions.get(&key) != self.mutation_ver.get(&key);
+            let vote = pending_votes.get(&key);
+            if mutated || vote.is_some() {
                 if let Some(old) = self.entry(&key) {
-                    next.summary.core.stars = old.summary.core.stars;
-                    next.viewer_has_starred = old.viewer_has_starred;
+                    if mutated {
+                        next.summary.core.stars = old.summary.core.stars;
+                        next.viewer_has_starred = old.viewer_has_starred;
+                    }
                     if next
                         .discussion_repo
                         .eq_ignore_ascii_case(&old.discussion_repo)
@@ -70,6 +88,9 @@ impl LaunchpadFeedState {
                         next.discussion_upvotes = old.discussion_upvotes;
                         next.viewer_has_upvoted = old.viewer_has_upvoted;
                         next.discussion_comments_count = old.discussion_comments_count;
+                        if let Some(version) = vote {
+                            self.pending_votes.insert(key, *version);
+                        }
                     }
                 }
             }
@@ -86,6 +107,8 @@ impl LaunchpadFeedState {
         }
         self.loading = false;
         self.refreshing = false;
+        self.feed = None;
+        self.invalidate_projection();
         self.error = Some(err.into());
         true
     }
@@ -124,22 +147,28 @@ impl LaunchpadFeedState {
                 continue;
             }
             if let Some(pulse) = by_id.get(&key) {
-                if let Some(node_id) = pulse
-                    .discussion_node_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                if entry.discussion_number == pulse.discussion_number
+                    && entry
+                        .discussion_repo
+                        .eq_ignore_ascii_case(&pulse.discussion_repo)
                 {
-                    entry.discussion_node_id = Some(node_id.to_string());
-                }
-                if let Some(v) = pulse.discussion_upvotes {
-                    entry.discussion_upvotes = v;
-                }
-                if pulse.comments_unavailable || pulse.discussion_comments_count.is_some() {
-                    entry.discussion_comments_count = pulse.discussion_comments_count;
-                }
-                if let Some(v) = pulse.viewer_has_upvoted {
-                    entry.viewer_has_upvoted = v;
+                    if let Some(node_id) = pulse
+                        .discussion_node_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        entry.discussion_node_id = Some(node_id.to_string());
+                    }
+                    if let Some(v) = pulse.discussion_upvotes {
+                        entry.discussion_upvotes = v;
+                    }
+                    if pulse.comments_unavailable || pulse.discussion_comments_count.is_some() {
+                        entry.discussion_comments_count = pulse.discussion_comments_count;
+                    }
+                    if let Some(v) = pulse.viewer_has_upvoted {
+                        entry.viewer_has_upvoted = v;
+                    }
                 }
                 if accept_star(pulse) {
                     if let Some(v) = pulse.stars {
@@ -243,7 +272,23 @@ impl LaunchpadFeedState {
         self.pending_votes.contains_key(&normalize_id(app_id))
     }
 
-    pub fn begin_vote(&mut self, app_id: &str) -> Option<(bool, u64)> {
+    /// 同步取得同一绑定的写入目标和本人状态，不能混用旧详情。
+    pub(super) fn begin_card_vote(&mut self, app_id: &str) -> Option<CardVote> {
+        let entry = self.entry(app_id).filter(|e| e.has_discussion())?;
+        let repo = entry.discussion_repo.clone();
+        let number = entry.discussion_number;
+        let node = entry.discussion_node_id.clone();
+        let (upvoted, version) = self.begin_vote(app_id)?;
+        Some(CardVote {
+            repo,
+            number,
+            node,
+            upvoted,
+            version,
+        })
+    }
+
+    fn begin_vote(&mut self, app_id: &str) -> Option<(bool, u64)> {
         let key = normalize_id(app_id);
         if self.upvote_pending(&key) {
             return None;
@@ -294,23 +339,7 @@ impl LaunchpadFeedState {
         self.invalidate_projection();
     }
 
-    /// 从当前 Feed 收集去重 `spotlight ∪ items` 摘要用于侧栏平台分布计数。
-    pub fn deduplicated_summaries(&self) -> Vec<AppSummary> {
-        let Some(feed) = self.feed.as_ref() else {
-            return Vec::new();
-        };
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for entry in feed.spotlight.iter().chain(feed.items.iter()) {
-            let key = normalize_id(&entry.summary.core.id);
-            if seen.insert(key) {
-                out.push(entry.summary.clone());
-            }
-        }
-        out
-    }
-
-    /// 计算展示用置顶清单、排序后的最新清单以及全局未过滤平台分布计数。
+    /// 页内匹配的作品计入平台分布，设备勾选只影响实际显示的卡片。
     pub fn partitioned_views(
         &self,
         selected_platforms: &BTreeSet<PlatformId>,
@@ -322,32 +351,37 @@ impl LaunchpadFeedState {
         usize,
     ) {
         crate::frame_trace::count("28.launchpad.partition");
-        let dedup = self.deduplicated_summaries();
-        let other = dedup
-            .iter()
-            .filter(|a| a.core.platforms.is_empty())
-            .map(|a| normalize_id(&a.core.id))
-            .collect();
-        let counts = select_platform_counts(&dedup, &other);
         let Some(feed) = self.feed.as_ref() else {
-            return (Vec::new(), Vec::new(), counts, 0);
+            return (Vec::new(), Vec::new(), PlatformCounts::default(), 0);
         };
         let total_unfiltered = feed.spotlight.len() + feed.items.len();
-        let sorted_items = sort_launchpad_items(&feed.items, self.sort_mode, now_ms);
-
-        let filter_fn = |entry: &LaunchpadEntry| {
+        let mut seen = HashSet::new();
+        let mut other = HashSet::new();
+        let mut summaries: Vec<AppSummary> = Vec::new();
+        let mut visible = |entry: &LaunchpadEntry| {
+            if !self.filter.matches(entry) {
+                return false;
+            }
+            let key = normalize_id(&entry.summary.core.id);
+            if seen.insert(key.clone()) {
+                if entry.summary.core.platforms.is_empty() {
+                    other.insert(key);
+                }
+                summaries.push(entry.summary.clone());
+            }
             match_platform_set(&entry.summary.core.platforms, selected_platforms)
         };
-
-        let visible_spotlight: Vec<LaunchpadEntry> = feed
+        let visible_spotlight = feed
             .spotlight
             .iter()
-            .filter(|e| filter_fn(e))
+            .filter(|e| visible(e))
             .cloned()
             .collect();
-        let visible_items: Vec<LaunchpadEntry> =
-            sorted_items.into_iter().filter(filter_fn).collect();
-
+        let visible_items = sort_launchpad_items(&feed.items, self.sort_mode, now_ms)
+            .into_iter()
+            .filter(visible)
+            .collect();
+        let counts = select_platform_counts(&summaries, &other);
         (visible_spotlight, visible_items, counts, total_unfiltered)
     }
 
@@ -480,6 +514,55 @@ mod tests {
             ),
             (71, false, false)
         );
+    }
+
+    #[test]
+    fn compiled_rebindings_only_submit_the_new_topic() {
+        use yezi_core::launchpad::{
+            parse_manifest, partition_spotlight_and_recent, sanitize_manifest,
+        };
+        let manifest = sanitize_manifest(
+            parse_manifest(include_str!(
+                "../../../../../tests/fixtures/launchpad-projects-feed.json"
+            ))
+            .unwrap(),
+        );
+        let (_, items) = partition_spotlight_and_recent(&manifest, 0);
+        let mut feed = sample_feed();
+        feed.items = items;
+        let mut state = LaunchpadFeedState::default();
+        let gen = state.begin_load(false);
+        state.apply_feed_response(gen, feed);
+        for (id, number, node) in [
+            ("team/tool", 1, Some("D_old_1")),
+            ("gitlab:team/tool", 2, None),
+            ("gitlab:team/sub/tool", 3, None),
+            ("gitlab:team/sub/group/tool", 11, Some("D_11")),
+        ] {
+            let target = state.begin_card_vote(id).unwrap();
+            assert_eq!(target.repo, "superMC5657/yezi-launchpad");
+            assert_eq!(
+                (target.number, target.node.as_deref(), target.upvoted),
+                (number, node, false)
+            );
+            state.finish_vote(id, target.version);
+        }
+    }
+
+    #[test]
+    fn rebound_card_does_not_wait_for_an_old_vote_or_accept_its_receipt() {
+        let mut state = LaunchpadFeedState::default();
+        let gen = state.begin_load(false);
+        state.apply_feed_response(gen, sample_feed());
+        let (_, old) = state.begin_vote("maker/app1").unwrap();
+        let gen = state.begin_load(true);
+        let mut rebound = sample_feed();
+        rebound.items[0].discussion_repo = "another/forum".into();
+        state.apply_feed_response(gen, rebound);
+        assert!(!state.upvote_pending("maker/app1"));
+        let (_, current) = state.begin_vote("maker/app1").unwrap();
+        assert!(!state.finish_vote("maker/app1", old));
+        assert!(state.finish_vote("maker/app1", current));
     }
 
     #[test]

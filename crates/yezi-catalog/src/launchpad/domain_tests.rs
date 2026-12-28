@@ -1,6 +1,6 @@
 //! 广场领域接口测试：清单装载（304 / 镜像 / 快照降级）、本地水合、脉冲同步与讨论写透。
 
-use super::feed::{hydrate_entries, is_id_in_snapshot, load_launchpad_manifest};
+use super::feed::{hydrate_entries, load_launchpad_manifest, snapshot_item};
 use super::preflight::resolve_preflight_icon;
 use super::pulse::sync_discussions;
 use crate::db::Database;
@@ -64,22 +64,27 @@ async fn invalid_feed_snapshot_skips_validator_and_recovers() {
         if req.to_ascii_lowercase().contains("if-none-match") {
             Reply::status("304 Not Modified")
         } else {
-            Reply::ok(MANIFEST)
+            Reply::ok(MANIFEST).header("ETag", r#""old""#)
         }
     })
     .await;
     let url = format!("{}{}", server.base, URL_PATH);
     let db = mem_db();
+    load_launchpad_manifest(&db, &client(), &url, None, false)
+        .await
+        .unwrap();
     {
         let d = db.lock().unwrap();
         d.save_launchpad_feed_cache(&url, "{broken").unwrap();
-        d.save_etag(&url, "old", "", 1).unwrap();
     }
     let load = load_launchpad_manifest(&db, &client(), &url, None, false)
         .await
         .unwrap();
     assert!(!load.is_stale);
-    assert_eq!(server.hits(), 1);
+    assert_eq!(server.hits(), 2);
+    assert!(!server.requests()[1]
+        .to_ascii_lowercase()
+        .contains("if-none-match"));
 }
 
 #[tokio::test]
@@ -125,6 +130,235 @@ async fn not_modified_reuses_snapshot_without_rewriting_payload() {
 }
 
 #[tokio::test]
+async fn late_feed_cannot_restore_old_project_data_or_touch_another_version() {
+    use crate::test_support::serve_concurrent;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    for late in [200, 304, 500] {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let server = serve_concurrent({
+            let calls = AtomicUsize::new(0);
+            let (started, release) = (started.clone(), release.clone());
+            move |req| {
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                let (started, release) = (started.clone(), release.clone());
+                async move {
+                    let original = || {
+                        Reply::ok(
+                            MANIFEST.replace(r#""maker_note": "hi""#, r#""maker_note": "old""#),
+                        )
+                        .header("ETag", r#""old""#)
+                    };
+                    match call {
+                        0 => original(),
+                        1 => {
+                            assert!(req.to_lowercase().contains("if-none-match: \"old\""));
+                            started.notify_one();
+                            release.notified().await;
+                            match late {
+                                200 => original(),
+                                304 => Reply::status("304 Not Modified"),
+                                _ => Reply::status("500 Internal Server Error"),
+                            }
+                        }
+                        2 => {
+                            assert!(!req.to_lowercase().contains("if-none-match"));
+                            Reply::ok(MANIFEST).header("ETag", r#""withdrawn""#)
+                        }
+                        _ => Reply::status("500 Internal Server Error"),
+                    }
+                }
+            }
+        })
+        .await;
+        let other = serve(|_| Reply::ok(MANIFEST).header("ETag", r#""independent""#)).await;
+        let url = format!("{}{}", server.base, URL_PATH);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cache.db");
+        let db = Mutex::new(Database::open(&path).unwrap());
+        let http = client();
+        let fetch = |force| load_launchpad_manifest(&db, &http, &url, None, force);
+        assert!(fetch(false).await.unwrap().manifest.items[0].maker_note == "old");
+        let refresh = async {
+            started.notified().await;
+            assert!(fetch(true).await.unwrap().manifest.items[0].maker_note == "hi");
+            load_launchpad_manifest(&db, &http, &other.base, None, false)
+                .await
+                .unwrap();
+            // 用独立时间戳区分迟到的 304 与同一秒内成功的强刷。
+            db.lock().unwrap().conn().execute(
+                "UPDATE launchpad_feed_cache SET cached_at = cached_at - 60 WHERE source_url = ?1",
+                [&url],
+            ).unwrap();
+            let accepted = db
+                .lock()
+                .unwrap()
+                .get_launchpad_feed_cache(&url)
+                .unwrap()
+                .unwrap();
+            release.notify_one();
+            accepted
+        };
+        let (old_result, accepted) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(fetch(false), refresh)
+            })
+            .await
+            .expect("another request must be able to finish during HTTP");
+        {
+            let guard = db.lock().unwrap();
+            assert_eq!(
+                guard.get_etag(&url).unwrap().as_deref(),
+                Some(r#""withdrawn""#)
+            );
+            assert_eq!(
+                guard.get_etag(&other.base).unwrap().as_deref(),
+                Some(r#""independent""#)
+            );
+            assert_eq!(
+                guard.get_launchpad_feed_cache(&url).unwrap().unwrap(),
+                accepted
+            );
+            assert!(
+                snapshot_item(&guard, &url, "acme/hyper-term")
+                    .unwrap()
+                    .maker_note
+                    == "hi"
+            );
+        }
+        let (_, entries) = super::partition_spotlight_and_recent(&old_result.unwrap().manifest, 0);
+        assert!(entries[0].maker_note == "hi", "late {late} reached the UI");
+        drop(db);
+        let restarted = Mutex::new(Database::open(&path).unwrap());
+        let offline = load_launchpad_manifest(&restarted, &http, &url, None, false)
+            .await
+            .unwrap();
+        assert!(offline.is_stale);
+        assert!(offline.manifest.items[0].maker_note == "hi");
+    }
+}
+
+#[tokio::test]
+async fn separate_account_and_catalog_flights_share_feed_write_order() {
+    use super::feed::load_feed_from;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use tokio::sync::Notify;
+
+    for switch_account in [true, false] {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let server = crate::test_support::serve_concurrent({
+            let first = AtomicBool::new(true);
+            let (started, release) = (started.clone(), release.clone());
+            move |req| {
+                let earlier = first.swap(false, Ordering::SeqCst);
+                let (started, release) = (started.clone(), release.clone());
+                async move {
+                    assert!(!req.to_lowercase().contains("authorization:"));
+                    if earlier {
+                        started.notify_one();
+                        release.notified().await;
+                        Reply::ok(
+                            MANIFEST.replace(r#""maker_note": "hi""#, r#""maker_note": "old""#),
+                        )
+                    } else {
+                        Reply::ok(MANIFEST).header("ETag", r#""new""#)
+                    }
+                }
+            }
+        })
+        .await;
+        let host = crate::TestCatalogHost::test_with(
+            Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        let http = client();
+        let fetch = || load_feed_from(&host, &http, &server.base, None, false);
+        let next = async {
+            started.notified().await;
+            if switch_account {
+                *host.github_token.lock().unwrap() = Some("fixture".to_owned());
+                host.signals.replace_oauth_session(Some("fixture"));
+            } else {
+                host.catalog.update_items(Vec::new());
+            }
+            let newer = fetch().await.unwrap();
+            assert!(newer.items[0].maker_note == "hi");
+            release.notify_one();
+        };
+        let (old, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(fetch(), next)
+        })
+        .await
+        .unwrap();
+        if switch_account {
+            assert!(old.is_err(), "the old session cannot publish viewer state");
+        } else {
+            assert!(old.unwrap().items[0].maker_note == "hi");
+        }
+        let guard = host.db.lock().unwrap();
+        assert_eq!(
+            guard.get_etag(&server.base).unwrap().as_deref(),
+            Some(r#""new""#)
+        );
+        assert!(
+            snapshot_item(&guard, &server.base, "acme/hyper-term")
+                .unwrap()
+                .maker_note
+                == "hi"
+        );
+    }
+}
+
+#[tokio::test]
+async fn not_modified_does_not_renew_a_snapshot_that_expired_in_flight() {
+    let db = std::sync::Arc::new(mem_db());
+    let server = serve({
+        let db = db.clone();
+        move |req| {
+            if req.to_lowercase().contains("if-none-match") {
+                let guard = db.lock().unwrap();
+                guard
+                    .conn()
+                    .execute(
+                        "UPDATE launchpad_feed_cache SET cached_at=?1",
+                        [crate::now_secs() - 14 * 86400],
+                    )
+                    .unwrap();
+                guard
+                    .conn()
+                    .execute("UPDATE api_etag_cache SET last_checked_at=42", [])
+                    .unwrap();
+                Reply::status("304 Not Modified")
+            } else {
+                Reply::ok(MANIFEST).header("ETag", r#""v1""#)
+            }
+        }
+    })
+    .await;
+    let url = format!("{}{}", server.base, URL_PATH);
+    let http = client();
+    load_launchpad_manifest(&db, &http, &url, None, false)
+        .await
+        .unwrap();
+    assert!(load_launchpad_manifest(&db, &http, &url, None, false)
+        .await
+        .is_err());
+    let guard = db.lock().unwrap();
+    assert!(guard.get_launchpad_feed_cache(&url).unwrap().is_none());
+    let tags = guard
+        .get_etag_entries_batch(std::slice::from_ref(&url))
+        .unwrap();
+    assert_eq!(tags[&url].last_checked_at, 42);
+}
+
+#[tokio::test]
 async fn force_refresh_skips_conditional_header() {
     let server = serve(|_| Reply::ok(MANIFEST).header("ETag", "W/\"v1\"")).await;
     let url = format!("{}{}", server.base, URL_PATH);
@@ -153,6 +387,32 @@ async fn upstream_failure_falls_back_to_stale_snapshot() {
         .unwrap();
     assert!(load.is_stale);
     assert_eq!(load.manifest.items.len(), 2);
+}
+
+#[tokio::test]
+async fn expired_snapshot_cannot_back_preflight_or_failed_refresh() {
+    let server = serve(|_| Reply::status("500 Internal Server Error")).await;
+    for url in [
+        format!("{}{}", server.base, URL_PATH),
+        format!("http://{}{}", dead_addr(), URL_PATH),
+    ] {
+        let db = mem_db();
+        {
+            let guard = db.lock().unwrap();
+            guard.save_launchpad_feed_cache(&url, MANIFEST).unwrap();
+            guard
+                .conn()
+                .execute(
+                    "UPDATE launchpad_feed_cache SET cached_at = ?1",
+                    [crate::now_secs() - 14 * 86400],
+                )
+                .unwrap();
+            assert_eq!(count(&guard, "launchpad_feed_cache"), 1);
+        }
+        let result = load_launchpad_manifest(&db, &client(), &url, None, false).await;
+        assert!(result.is_err(), "expired rows cannot serve as offline data");
+        assert!(snapshot_item(&db.lock().unwrap(), &url, "acme/hyper-term").is_none());
+    }
 }
 
 #[tokio::test]
@@ -371,6 +631,69 @@ fn persisted_discussion_state_survives_restart_hydration_and_clears_viewer_flag_
     assert_eq!(logged_out[0].discussion_comments_count, Some(2));
     assert!(!logged_out[0].viewer_has_upvoted);
     assert!(!logged_out[0].viewer_has_starred);
+}
+
+#[tokio::test]
+async fn pulse_ignores_rebound_discussion_before_persistence_and_projection() {
+    use std::sync::Arc;
+    let db = Arc::new(mem_db());
+    let source = "https://example.test/launchpad.json";
+    let original = r#"{"version":1,"items":[
+        {"id":"o/a","owner":"o","repo":"a","discussion_repo":"o/board","discussion_number":1},
+        {"id":"o/b","owner":"o","repo":"b","discussion_repo":"o/board","discussion_number":2}
+    ]}"#;
+    db.lock()
+        .unwrap()
+        .save_launchpad_feed_cache(source, original)
+        .unwrap();
+    let server = serve({
+        let db = db.clone();
+        move |_| {
+            let rebound = original.replace(r#""discussion_number":1"#, r#""discussion_number":3"#);
+            db.lock()
+                .unwrap()
+                .save_launchpad_feed_cache(source, &rebound)
+                .unwrap();
+            Reply::ok(
+                r#"{"data":{
+                "d0":{"discussion":{"id":"D_old","upvoteCount":7,"viewerHasUpvoted":true}},
+                "d1":{"discussion":{"id":"D_kept","upvoteCount":8,"viewerHasUpvoted":true}}
+            }}"#,
+            )
+        }
+    })
+    .await;
+    let token = Mutex::new(Some("fixture".to_string()));
+    let pulses = sync_discussions(
+        &db,
+        &crate::github::CatalogService::new_empty(),
+        &client(),
+        &server.base,
+        source,
+        super::social::SocialRequest::begin(
+            &token,
+            &Default::default(),
+            Some("fixture".to_string()),
+            true,
+        ),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pulses.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["o/b"]
+    );
+    assert_eq!(pulses[0].discussion_node_id.as_deref(), Some("D_kept"));
+    let guard = db.lock().unwrap();
+    assert!(guard
+        .get_launchpad_discussion_state("o/board", 1)
+        .unwrap()
+        .is_none());
+    assert!(guard
+        .get_launchpad_discussion_state("o/board", 3)
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]
@@ -629,9 +952,9 @@ fn is_id_in_launchpad_snapshot_detects_existing_entries() {
     let db = Database::open_in_memory().unwrap();
     let url = "https://example.com/launchpad.json";
     db.save_launchpad_feed_cache(url, MANIFEST).unwrap();
-    assert!(is_id_in_snapshot(&db, url, "acme/hyper-term"));
-    assert!(is_id_in_snapshot(&db, url, "RustDesk/RustDesk"));
-    assert!(!is_id_in_snapshot(&db, url, "other/missing"));
+    assert!(snapshot_item(&db, url, "acme/hyper-term").is_some());
+    assert!(snapshot_item(&db, url, "RustDesk/RustDesk").is_some());
+    assert!(snapshot_item(&db, url, "other/missing").is_none());
 }
 
 #[tokio::test]
@@ -738,8 +1061,241 @@ fn seed_anonymous_cache(db: &Mutex<Database>, number: u64) {
 }
 
 #[tokio::test]
+async fn legacy_manifest_node_cannot_redirect_a_topic_write() {
+    use serde_json::json;
+    let server = crate::test_support::serve_concurrent(|request| async move {
+        let body: serde_json::Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let vars = &body["variables"];
+        if request.contains("addUpvote") {
+            let subject = json!({"id": vars["subjectId"], "upvoteCount": 2, "viewerHasUpvoted": true});
+            return Reply::ok(json!({"data": {"addUpvote": {"subject": subject}}}).to_string());
+        }
+        if vars != &json!({"owner":"acme","repo":"new","number":22}) {
+            return Reply::status("400 Bad Request");
+        }
+        Reply::ok(r#"{"data":{"repository":{"discussion":{"id":"D_22","viewerCanUpvote":true,"locked":false}}}}"#)
+    }).await;
+    let source = "https://demo.invalid/feed.json";
+    let legacy = r#"{"version":1,"items":[{"id":"acme/demo","discussion_repo":"acme/new",
+        "discussion_number":22,"discussion_url":"https://github.com/acme/new/discussions/22","discussion_node_id":"D_1"}]}"#;
+    let db = mem_db();
+    let entry = {
+        let guard = db.lock().unwrap();
+        guard.save_launchpad_feed_cache(source, legacy).unwrap();
+        // 旧客户端可能还把错误节点写进了正确坐标的脉冲行。
+        guard
+            .record_launchpad_upvote("acme/new", 22, "D_1", 9, false, 1)
+            .unwrap();
+        snapshot_item(&guard, source, "acme/demo").unwrap()
+    };
+    let clock = Default::default();
+    let tokens = Mutex::new(Some("tok".to_string()));
+    let open = || super::discussion::LaunchpadDiscussions {
+        db: &db,
+        client: client(),
+        api_base: &server.base,
+        request: super::social::SocialRequest::begin(&tokens, &clock, Some("tok".into()), false),
+    };
+    let old = entry.discussion_node_id.as_deref();
+    assert!(open()
+        .toggle_upvote("acme/new", 22, old, false)
+        .await
+        .is_err());
+    assert!(open()
+        .add_comment("acme/new", 22, old, "body", None)
+        .await
+        .is_err());
+    assert!(open()
+        .toggle_reaction("acme/new", 22, "D_1", "THUMBS_UP", false)
+        .await
+        .is_err());
+    assert_eq!(
+        server.hits(),
+        1,
+        "unverified or conflicting hints cannot be used for a mutation"
+    );
+    assert!(!server.requests()[0].contains("mutation"));
+    let voted = open()
+        .toggle_upvote("acme/new", 22, Some("D_22"), false)
+        .await
+        .unwrap();
+    assert_eq!(voted.subject_id, "D_22");
+    assert_eq!(
+        server.hits(),
+        2,
+        "verified node should not require another lookup"
+    );
+    let row = db
+        .lock()
+        .unwrap()
+        .get_launchpad_discussion_state("acme/new", 22)
+        .unwrap()
+        .unwrap();
+    assert_eq!((row.node_id.as_str(), row.upvote_count), ("D_22", 2));
+}
+
+#[tokio::test]
+async fn exported_bindings_resolve_into_their_own_votes_and_cache_rows() {
+    use serde_json::json;
+    let server = crate::test_support::serve_concurrent(|req| async move {
+        let body: serde_json::Value =
+            serde_json::from_str(req.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let vars = &body["variables"];
+        let data = if req.contains("addUpvote") {
+            json!({"addUpvote":{"subject":{"id":vars["subjectId"],"upvoteCount":1,"viewerHasUpvoted":true}}})
+        } else {
+            let owner = vars["owner"].as_str().unwrap_or("");
+            if !owner.eq_ignore_ascii_case("superMC5657") || vars["repo"] != "yezi-launchpad" {
+                return Reply::status("400 Bad Request");
+            }
+            let node = match vars["number"].as_u64() {
+                Some(1) => "D_old_1",
+                Some(2) => "D_2",
+                Some(3) => "D_3",
+                Some(11) => "D_11",
+                _ => return Reply::status("400 Bad Request"),
+            };
+            json!({"repository":{"discussion":{"id":node,"locked":false,"viewerCanUpvote":true}}})
+        };
+        Reply::ok(json!({"data":data}).to_string())
+    }).await;
+    let db = mem_db();
+    let source = "https://demo.invalid/feed.json";
+    let feed = include_str!("../../../../tests/fixtures/launchpad-projects-feed.json");
+    db.lock()
+        .unwrap()
+        .save_launchpad_feed_cache(source, feed)
+        .unwrap();
+    let clock = Default::default();
+    let tokens = Mutex::new(Some("tok".into()));
+    for (project, expected) in [
+        ("team/tool", "D_old_1"),
+        ("gitlab:team/tool", "D_2"),
+        ("gitlab:team/sub/tool", "D_3"),
+        ("gitlab:team/sub/group/tool", "D_11"),
+    ] {
+        let item = snapshot_item(&db.lock().unwrap(), source, project).unwrap();
+        let repo = &item.discussion_repo;
+        let number = item.discussion_number;
+        let service = super::discussion::LaunchpadDiscussions {
+            db: &db,
+            client: client(),
+            api_base: &server.base,
+            request: super::social::SocialRequest::begin(
+                &tokens,
+                &clock,
+                Some("tok".into()),
+                false,
+            ),
+        };
+        let vote = service
+            .toggle_upvote(repo, number, item.discussion_node_id.as_deref(), false)
+            .await
+            .unwrap();
+        assert_eq!(vote.subject_id, expected);
+        let state = db
+            .lock()
+            .unwrap()
+            .get_launchpad_discussion_state(repo, number)
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.node_id, expected);
+    }
+    assert_eq!(server.hits(), 8, "one lookup and one mutation per binding");
+}
+
+#[tokio::test]
+async fn pulse_proof_avoids_a_second_lookup_but_does_not_survive_session_reset() {
+    let server = crate::test_support::serve_concurrent(|req| async move {
+        if req.contains("d0: repository") {
+            return Reply::ok(r#"{"data":{"d0":{"discussion":{"id":"D_7","upvoteCount":2,"viewerCanUpvote":true,"viewerHasUpvoted":false,"comments":{"totalCount":0,"nodes":[]}}}}}"#);
+        }
+        if req.contains("addUpvote") {
+            return Reply::ok(r#"{"data":{"addUpvote":{"subject":{"id":"D_7","upvoteCount":3,"viewerHasUpvoted":true}}}}"#);
+        }
+        Reply::status("500 Internal Server Error")
+    }).await;
+    let source = "https://demo.invalid/board.json";
+    let db = mem_db();
+    let feed =
+        r#"{"version":1,"items":[{"id":"o/app","discussion_repo":"o/r","discussion_number":7}]}"#;
+    db.lock()
+        .unwrap()
+        .save_launchpad_feed_cache(source, feed)
+        .unwrap();
+    let clock = Default::default();
+    let tokens = Mutex::new(Some("tok".to_string()));
+    let request =
+        |pulse| super::social::SocialRequest::begin(&tokens, &clock, Some("tok".into()), pulse);
+    let open = || super::discussion::LaunchpadDiscussions {
+        db: &db,
+        client: client(),
+        api_base: &server.base,
+        request: request(false),
+    };
+    let catalog = crate::github::CatalogService::new_empty();
+    let pulse = sync_discussions(
+        &db,
+        &catalog,
+        &client(),
+        &server.base,
+        source,
+        request(true),
+        true,
+    )
+    .await
+    .unwrap();
+    let hint = pulse[0].discussion_node_id.as_deref();
+    assert_eq!(hint, Some("D_7"));
+    assert!(open().toggle_upvote("O/R", 7, hint, false).await.is_ok());
+    assert_eq!(server.hits(), 2, "one live pulse, one mutation");
+    clock.lock().unwrap().reset();
+    assert!(open().toggle_upvote("o/r", 7, hint, false).await.is_err());
+    assert_eq!(server.hits(), 3);
+    assert!(!server.requests()[2].contains("mutation"));
+}
+
+#[tokio::test]
+async fn verified_topic_preserves_lock_and_reaction_fallback() {
+    let server = serve(|req| {
+        if req.contains("discussion(number:") {
+            return Reply::ok(r#"{"data":{"repository":{"discussion":{"id":"D_7","locked":true,"viewerCanUpvote":false}}}}"#);
+        }
+        if req.contains("addReaction") {
+            return Reply::ok(r#"{"data":{"addReaction":{"subject":{"id":"D_7","reactionGroups":[{"content":"THUMBS_UP","viewerHasReacted":true,"reactors":{"totalCount":4}}]}}}}"#);
+        }
+        Reply::status("400 Bad Request")
+    }).await;
+    let db = mem_db();
+    let clock = Default::default();
+    let tokens = Mutex::new(Some("tok".into()));
+    let open = || super::discussion::LaunchpadDiscussions {
+        db: &db,
+        client: client(),
+        api_base: &server.base,
+        request: super::social::SocialRequest::begin(&tokens, &clock, Some("tok".into()), false),
+    };
+    for hint in [None, Some("D_7")] {
+        let error = open()
+            .add_comment("o/r", 7, hint, "hi", None)
+            .await
+            .unwrap_err();
+        assert!(error.contains("锁定"), "{error}");
+    }
+    let vote = open()
+        .toggle_upvote("o/r", 7, Some("D_7"), false)
+        .await
+        .unwrap();
+    assert_eq!(vote.mode, super::LaunchpadVoteMode::Reaction);
+    assert_eq!(server.hits(), 2, "one lookup and one reaction");
+}
+
+#[tokio::test]
 async fn upvote_writes_through_and_invalidates_only_discussion_cache() {
-    let server = serve(|_| {
+    let server = serve(|req| {
+        if req.contains("discussion(number:") {
+            return Reply::ok(r#"{"data":{"repository":{"discussion":{"id":"D_1","locked":false,"viewerCanUpvote":true}}}}"#);
+        }
         Reply::ok(r#"{"data":{"addUpvote":{"subject":{"id":"D_1","upvoteCount":13,"viewerHasUpvoted":true}}}}"#)
     })
     .await;
@@ -773,7 +1329,10 @@ async fn upvote_writes_through_and_invalidates_only_discussion_cache() {
 
 #[tokio::test]
 async fn comment_writes_through_and_invalidates_discussion_and_comment_caches() {
-    let server = serve(|_| {
+    let server = serve(|req| {
+        if req.contains("discussion(number:") {
+            return Reply::ok(r#"{"data":{"repository":{"discussion":{"id":"D_1","locked":false,"viewerCanUpvote":true}}}}"#);
+        }
         Reply::ok(r#"{"data":{"addDiscussionComment":{"comment":{"id":"DC_9","body":"hi","discussion":{"comments":{"totalCount":1,"nodes":[{"replies":{"totalCount":11}}]}}}}}}"#)
     })
     .await;
@@ -838,7 +1397,12 @@ async fn late_vote_from_previous_viewer_cannot_repopulate_the_cache() {
 
 #[tokio::test]
 async fn fallback_topic_reaction_persists_its_actual_vote_not_a_star() {
-    let server = serve(|_| Reply::ok(r#"{"data":{"addReaction":{"subject":{"id":"D_1","viewerCanUpvote":false,"reactionGroups":[{"content":"THUMBS_UP","viewerHasReacted":true,"reactors":{"totalCount":19}}]}}}}"#)).await;
+    let server = serve(|req| {
+        if req.contains("discussion(number:") {
+            return Reply::ok(r#"{"data":{"repository":{"discussion":{"id":"D_1","locked":false,"viewerCanUpvote":false}}}}"#);
+        }
+        Reply::ok(r#"{"data":{"addReaction":{"subject":{"id":"D_1","viewerCanUpvote":false,"reactionGroups":[{"content":"THUMBS_UP","viewerHasReacted":true,"reactors":{"totalCount":19}}]}}}}"#)
+    }).await;
     let db = mem_db();
     let clock = Default::default();
     let tokens = std::sync::Mutex::new(Some("first".to_owned()));
@@ -920,6 +1484,14 @@ async fn partial_or_misdirected_votes_never_replace_a_confirmed_vote() {
         api_base: &server.base,
         request: super::social::SocialRequest::begin(&tokens, &clock, Some("tok".into()), false),
     };
+    lp.request.remember_node(
+        "o/r#7".into(),
+        super::social::VerifiedTopic {
+            id: "D_1".into(),
+            locked: false,
+            can_upvote: true,
+        },
+    );
     for mine in [true, false] {
         assert!(lp.toggle_upvote("o/r", 7, Some("D_1"), mine).await.is_err());
         let state = db

@@ -567,6 +567,7 @@ pub(crate) struct SettingsField {
     readonly: bool,
     full_width: bool,
     form: bool,
+    icon: Option<YeziIcon>,
     actions: Vec<ActionButton>,
 }
 
@@ -579,6 +580,7 @@ impl SettingsField {
             readonly: false,
             full_width: false,
             form: false,
+            icon: None,
             actions: Vec::new(),
         }
     }
@@ -601,6 +603,12 @@ impl SettingsField {
     /// 用在表单里：更高、字号更大，并占满整列。
     pub(crate) fn form(mut self) -> Self {
         self.form = true;
+        self
+    }
+
+    /// 输入框左侧的图标，用于搜索框。
+    pub(crate) fn icon(mut self, icon: YeziIcon) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -638,7 +646,22 @@ impl RenderOnce for SettingsField {
                     field.w(theme.space(300.0)).max_w_full()
                 }
             })
-            .child(div().flex_1().min_w_0().px(px(inset)).child(input))
+            .when_some(self.icon, |field, icon| {
+                field.child(
+                    div().flex_shrink_0().pl(px(inset)).child(
+                        Icon::new(icon)
+                            .size(px(13.0))
+                            .text_color(theme.palette.text_tertiary),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(if self.icon.is_some() { 6.0 } else { inset }))
+                    .child(input),
+            )
             .child(
                 h_flex()
                     .flex_shrink_0()

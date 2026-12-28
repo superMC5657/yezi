@@ -635,7 +635,6 @@
   },
   "launchpad": {
     "title": "广场",
-    "subtitle": "独立开发者近期发布的开源作品，可 Star、顶帖与讨论",
     "refresh": "刷新",
     "submit": "提交作品",
     "submit_wizard": "应用内预检投稿（推荐）",
@@ -784,7 +783,18 @@
     "reaction_confused": "困惑",
     "reaction_heart": "喜欢",
     "reaction_rocket": "火箭",
-    "reaction_eyes": "关注"
+    "reaction_eyes": "关注",
+    "discussion_changed": "讨论已变更。请确认是否在当前讨论中使用旧草稿。",
+    "discussion_use_draft": "使用此草稿",
+    "filter": {
+      "search": "搜索作品或作者",
+      "clear_search": "清空搜索",
+      "category": "分类",
+      "all_categories": "全部分类",
+      "empty_title": "没有符合条件的作品",
+      "empty_desc": "换个关键词，或清除筛选条件",
+      "reset": "清除筛选"
+    }
   },
   "trends": {
     "title": "趋势榜单",

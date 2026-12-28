@@ -227,6 +227,6 @@ describe('useLaunchpadDiscussion', () => {
       commentsCount: 4,
       viewerHasUpvoted: false,
       nodeId: 'D_7',
-    });
+    }, expect.objectContaining({ discussion_number: 7 }));
   });
 });

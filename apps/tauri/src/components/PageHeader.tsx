@@ -7,13 +7,12 @@ interface PageHeaderProps {
   icon?: React.ReactNode;
   /** 标题角标；数据未就绪时传 `undefined` / `null`，不渲染。 */
   count?: number | null;
-  subtitle?: string;
   /** 右侧动作区：按钮或页内搜索框。 */
   actions?: React.ReactNode;
 }
 
-/** 视图顶部的页面大标题：左侧标题、数量角标与副标题，右侧动作区。 */
-export const PageHeader: React.FC<PageHeaderProps> = ({ title, icon, count, subtitle, actions }) => (
+/** 视图顶部的页面大标题：左侧标题与数量角标，右侧动作区。 */
+export const PageHeader: React.FC<PageHeaderProps> = ({ title, icon, count, actions }) => (
   <header className="page-header">
     <div className="page-header-main">
       <h2 className="page-title">
@@ -21,7 +20,6 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ title, icon, count, subt
         <span>{title}</span>
         {typeof count === 'number' && <CountBadge value={count} />}
       </h2>
-      {subtitle ? <p className="page-subtitle">{subtitle}</p> : null}
     </div>
     {actions ? <div className="page-header-actions">{actions}</div> : null}
   </header>

@@ -53,6 +53,7 @@ pub struct Database {
     pub(crate) conn: Connection,
     // 仅当前连接的盘点视图；不改变磁盘管理记录、用户规则或备份格式。
     inventory: apps::Inventory,
+    launchpad_loads: std::collections::HashMap<String, launchpad::FeedOrder>,
 }
 
 /// 连接级预编译语句 LRU 容量：覆盖各 DAO 的静态高频 SQL；动态 `IN (...)` 语句走 `*_uncached` 不入缓存。
@@ -114,6 +115,7 @@ impl Database {
         Self {
             conn,
             inventory: Default::default(),
+            launchpad_loads: Default::default(),
         }
     }
 

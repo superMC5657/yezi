@@ -119,9 +119,9 @@ impl DeepLinkRouter {
                 let _ = s.navigate_str(&view, cx);
             }
             DeepLinkAction::LaunchpadApp { app_id } => {
-                // 切至广场视图、高亮对应卡片并弹出详情（不进入 InstallConfirm 态）
-                s.open_launchpad_item(app_id.clone(), cx);
-                s.replace_or_open_app_detail(app_id, false, cx);
+                // 切至广场，由视图在清单就绪后定位并打开该作品，与点击卡片同一结果
+                s.close_detail_modals(cx);
+                s.open_launchpad_item(app_id, cx);
             }
             DeepLinkAction::Collection {
                 title,
@@ -237,7 +237,7 @@ mod tests {
             assert_eq!(toast_after, toast_before);
         });
 
-        // 5. LaunchpadApp (opens Launchpad + focuses + AppDetail, NOT InstallConfirm)
+        // 5. LaunchpadApp (opens Launchpad + focuses; the view opens the project once its feed settles)
         cx.update(|cx| {
             router.update(cx, |r, cx| {
                 r.dispatch_raw_url("yezi://launchpad/acme/hyper", cx)
@@ -247,14 +247,7 @@ mod tests {
                 store.read(cx).navigation.launchpad_focus_id.as_deref(),
                 Some("acme/hyper")
             );
-            assert_eq!(
-                store.read(cx).navigation.top_modal(),
-                Some(&OpenModal::AppDetail {
-                    app_id: "acme/hyper".into(),
-                    force_refresh: false
-                })
-            );
-            assert!(!store.read(cx).has_blocking_modal());
+            assert_eq!(store.read(cx).navigation.top_modal(), None);
         });
 
         // 6. Collection (only opens CollectionPreview, never triggers install or InstallConfirm)

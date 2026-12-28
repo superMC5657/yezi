@@ -1,4 +1,4 @@
-/* components-launchpad.css · 广场：置顶推荐 + 新品流卡片与讨论弹窗（去彩单色，仅用设计令牌） */
+/* components-launchpad.css · 广场：筛选栏、置顶推荐与新品流卡片、项目讨论弹窗 */
 
 .launchpad-submit {
   position: relative;
@@ -7,6 +7,19 @@
 
 .launchpad-stale-bar {
   margin-bottom: 16px;
+}
+
+.launchpad-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.launchpad-search.search-box {
+  flex: 0 1 260px;
 }
 
 .launchpad-section {
@@ -125,8 +138,6 @@
 
 .launchpad-maker-note {
   margin: 0;
-  padding: 0 0 0 8px;
-  border-left: 2px solid var(--border-nav-active);
   color: var(--text-primary);
   font-size: var(--font-sm);
   line-height: 1.45;
@@ -140,16 +151,32 @@
 .launchpad-card-footer.app-card-footer {
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
+  gap: 6px;
 }
 
+/* 平台、版本与涨星是弱一级的说明文字，不用标签底色 */
+.launchpad-card .app-tags {
+  gap: 10px;
+}
+
+.launchpad-card .app-tag {
+  padding: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-weight: inherit;
+}
+
+.launchpad-card .app-tag-star {
+  padding: 0 8px;
+}
+
+/* 无底色按钮的图标与上方文字左对齐 */
 .launchpad-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
+  margin-left: -8px;
 }
 
 .launchpad-actions .btn-install {
@@ -177,7 +204,7 @@
   text-align: center;
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-xl);
   color: var(--text-tertiary);
 }
 
@@ -273,9 +300,9 @@
   width: 56px;
   height: 58px;
   padding: 0;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  background: var(--bg-card);
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--bg-fill-control);
   color: var(--text-secondary);
   font: inherit;
   font-size: var(--font-md);
@@ -287,9 +314,8 @@
 }
 
 .launchpad-vote-box:hover:not(:disabled) {
-  border-color: var(--border-highlight);
   color: var(--text-primary);
-  background: var(--bg-acrylic-hover);
+  background: var(--bg-fill-control-hover);
 }
 
 .launchpad-vote-box:active:not(:disabled) {
@@ -396,8 +422,6 @@
   align-items: center;
   gap: 6px;
   padding: 24px 12px;
-  border: 1px dashed var(--border-subtle);
-  border-radius: var(--radius-lg);
   color: var(--text-tertiary);
 }
 

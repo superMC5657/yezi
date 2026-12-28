@@ -31,13 +31,6 @@
   color: var(--text-secondary);
 }
 
-.page-subtitle {
-  margin: 4px 0 0;
-  font-size: var(--font-sm);
-  line-height: 1.5;
-  color: var(--text-secondary);
-}
-
 .page-header-actions {
   display: flex;
   align-items: center;

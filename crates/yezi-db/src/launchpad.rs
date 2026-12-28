@@ -11,6 +11,22 @@ pub const LAUNCHPAD_DISCUSSION_CACHE_MAX_ROWS: usize = 500;
 /// 快照离线保留期：14 天。
 pub const LAUNCHPAD_SNAPSHOT_RETENTION_SECS: i64 = 14 * 86400;
 
+fn feed_cutoff(now: i64) -> i64 {
+    now.saturating_sub(LAUNCHPAD_SNAPSHOT_RETENTION_SECS)
+}
+
+#[derive(Default)]
+pub(crate) struct FeedOrder {
+    started: u64,
+    committed: std::cell::Cell<u64>,
+}
+
+/// 同一清单源的请求按启动顺序排序，独立于账号、强刷和目录版本。
+pub struct FeedRequest {
+    source: String,
+    serial: u64,
+}
+
 /// 单条广场讨论与源仓脉冲持久化状态（与 `catalog_apps` / `custom_apps` 物理隔离）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchpadDiscussionState {
@@ -58,6 +74,7 @@ struct ManifestDiscussionBaseline {
 // cached feeds must not win merely because the newest three lack the project.
 const TOP_FEEDS: &str = "WITH feeds AS (
     SELECT source_url, cached_at, rowid AS feed_order FROM launchpad_feed_cache
+    WHERE cached_at > ?2
     ORDER BY cached_at DESC, feed_order ASC LIMIT ?1
 )";
 const BASELINE_ORDER: &str =
@@ -134,13 +151,51 @@ fn row_to_discussion_state(row: &rusqlite::Row<'_>) -> Result<LaunchpadDiscussio
 }
 
 impl Database {
-    /// 读取某清单源的最近快照，返回 `(payload_json, cached_at)`。
+    pub fn begin_launchpad_feed_request(&mut self, source_url: &str) -> FeedRequest {
+        let source = clean(source_url).to_owned();
+        let order = self.launchpad_loads.entry(source.clone()).or_default();
+        order.started += 1;
+        FeedRequest {
+            source,
+            serial: order.started,
+        }
+    }
+
+    /// 在同一数据库锁内仲裁并提交快照和 ETag。失败或取消的请求不阻止其他成功结果落库。
+    pub fn commit_launchpad_feed_request(
+        &self,
+        request: FeedRequest,
+        write: impl FnOnce(&Database, &str) -> Result<bool>,
+    ) -> Result<bool> {
+        let Some(order) = self.launchpad_loads.get(&request.source) else {
+            return Ok(false);
+        };
+        if order.committed.get() >= request.serial {
+            return Ok(false);
+        }
+        let written = self.with_immediate_transaction(|| write(self, &request.source))?;
+        if written {
+            order.committed.set(request.serial);
+        }
+        Ok(written)
+    }
+
+    /// 只返回未满 14 天的快照，读取不依赖后台清理的运行时间。
     pub fn get_launchpad_feed_cache(&self, source_url: &str) -> Result<Option<(String, i64)>> {
+        self.launchpad_feed_cache_at(source_url, now_secs())
+    }
+
+    fn launchpad_feed_cache_at(&self, source_url: &str, now: i64) -> Result<Option<(String, i64)>> {
         let key = clean(source_url);
         if key.is_empty() {
             return Ok(None);
         }
-        self.query_row_opt_cached("SELECT payload_json, cached_at FROM launchpad_feed_cache WHERE source_url = ?1 LIMIT 1", params![key], |r|Ok((r.get(0)?,r.get(1)?)))
+        self.query_row_opt_cached(
+            "SELECT payload_json, cached_at FROM launchpad_feed_cache
+             WHERE source_url = ?1 AND cached_at > ?2",
+            params![key, feed_cutoff(now)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     /// 写入（覆盖）某清单源快照；载荷超过 `LAUNCHPAD_FEED_CACHE_MAX_BYTES` 时拒绝。
@@ -213,16 +268,16 @@ impl Database {
     }
 
     /// 刷新快照时间戳（304 命中时调用，延长离线窗口而不重写载荷）。
-    pub fn touch_launchpad_feed_cache(&self, source_url: &str) -> Result<()> {
+    pub fn touch_launchpad_feed_cache(&self, source_url: &str) -> Result<bool> {
         let key = clean(source_url);
         if key.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
-        self.exec_write(
-            "UPDATE launchpad_feed_cache SET cached_at = ?2 WHERE source_url = ?1",
-            params![key, now_secs()],
-        )?;
-        Ok(())
+        let now = now_secs();
+        Ok(self.exec_write(
+            "UPDATE launchpad_feed_cache SET cached_at = ?2 WHERE source_url = ?1 AND cached_at > ?3",
+            params![key, now, feed_cutoff(now)],
+        )? != 0)
     }
 
     /// 读取单条讨论脉冲缓存。
@@ -293,10 +348,11 @@ impl Database {
                 "{TOP_FEEDS}
                 SELECT b.node_id, b.base_upvotes, b.base_comments
                 FROM feeds f JOIN launchpad_feed_baselines b ON b.feed_key=f.source_url
-                WHERE b.discussion_repo=?2 AND b.discussion_number=?3 {BASELINE_ORDER}"
+                WHERE b.discussion_repo=?3 AND b.discussion_number=?4 {BASELINE_ORDER}"
             ),
             params![
                 LAUNCHPAD_FEED_CACHE_MAX_ROWS as i64,
+                feed_cutoff(now_secs()),
                 repo_key,
                 number as i64
             ],
@@ -525,9 +581,13 @@ impl Database {
                     SELECT b.discussion_repo, b.discussion_number, b.node_id, b.base_upvotes,
                            b.base_comments, b.base_stars, b.base_forks, b.latest_version
                     FROM feeds f JOIN launchpad_feed_baselines b ON b.feed_key=f.source_url
-                    WHERE b.repo_id=?2 {BASELINE_ORDER}"
+                    WHERE b.repo_id=?3 {BASELINE_ORDER}"
                 ),
-                params![LAUNCHPAD_FEED_CACHE_MAX_ROWS as i64, target_id],
+                params![
+                    LAUNCHPAD_FEED_CACHE_MAX_ROWS as i64,
+                    feed_cutoff(now),
+                    target_id
+                ],
                 |r| {
                     Ok(LaunchpadDiscussionState {
                         discussion_repo: r.get(0)?,
@@ -617,7 +677,7 @@ impl Database {
 
     /// 清扫超过 14 天离线窗口的快照与讨论脉冲行，并限制容量上限。
     pub fn prune_launchpad_feed_cache(&self, now: i64) -> Result<usize> {
-        let cutoff = now.saturating_sub(LAUNCHPAD_SNAPSHOT_RETENTION_SECS);
+        let cutoff = feed_cutoff(now);
         let expired = self.conn.execute(
             "DELETE FROM launchpad_feed_cache WHERE cached_at <= ?1",
             params![cutoff],
@@ -673,25 +733,48 @@ mod tests {
     }
 
     #[test]
-    fn prune_drops_expired_and_overflow_rows() {
+    fn expired_feed_is_unavailable_before_maintenance() {
         let db = Database::open_in_memory().unwrap();
+        let feed = r#"{"version":1,"items":[{"id":"o/r","discussion_repo":"board/feed","discussion_number":7}]}"#;
+        db.save_launchpad_feed_cache("feed", feed).unwrap();
+        let at = now_secs() - 14 * 86400;
+        db.exec_write("UPDATE launchpad_feed_cache SET cached_at=?1", [at])
+            .unwrap();
+        for (age, visible) in [(1_209_599, true), (1_209_600, false), (1_209_601, false)] {
+            assert_eq!(
+                db.launchpad_feed_cache_at("feed", at + age)
+                    .unwrap()
+                    .is_some(),
+                visible
+            );
+        }
+        assert!(db.get_launchpad_feed_cache("feed").unwrap().is_none());
+        assert!(db
+            .manifest_baseline_for_discussion("board/feed", 7)
+            .is_none());
+        db.touch_launchpad_feed_cache("feed").unwrap();
+        assert!(db.get_launchpad_feed_cache("feed").unwrap().is_none());
+        assert_eq!(
+            db.prune_launchpad_feed_cache(at + 14 * 86400 - 1).unwrap(),
+            0
+        );
+        assert_eq!(db.prune_launchpad_feed_cache(at + 14 * 86400).unwrap(), 1);
+    }
+
+    #[test]
+    fn prune_drops_overflow_rows_without_expiry() {
+        let db = Database::open_in_memory().unwrap();
+        let now = now_secs();
         for (i, url) in ["a", "b", "c", "d"].iter().enumerate() {
             db.conn
                 .execute(
                     "INSERT INTO launchpad_feed_cache (source_url, payload_json, payload_bytes, cached_at) VALUES (?1, '{}', 2, ?2)",
-                    params![url, 1_000_000 + i as i64],
+                    params![url, now - 4 + i as i64],
                 )
                 .unwrap();
         }
-        db.conn
-            .execute(
-                "INSERT INTO launchpad_feed_cache (source_url, payload_json, payload_bytes, cached_at) VALUES ('old', '{}', 2, 1)",
-                [],
-            )
-            .unwrap();
-        let removed = db.prune_launchpad_feed_cache(1_000_010).unwrap();
-        assert_eq!(removed, 2);
-        assert!(db.get_launchpad_feed_cache("old").unwrap().is_none());
+        let removed = db.prune_launchpad_feed_cache(now).unwrap();
+        assert_eq!(removed, 1);
         assert!(db.get_launchpad_feed_cache("a").unwrap().is_none());
         assert!(db.get_launchpad_feed_cache("d").unwrap().is_some());
     }

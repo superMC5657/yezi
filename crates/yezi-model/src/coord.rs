@@ -49,11 +49,22 @@ pub struct UniversalRepoCoord {
     pub repo: String,
 }
 
+// The single-label host "gitlab" is valid on private networks. A matching
+// top-level group on gitlab.com needs the same disambiguation as a dotted group.
+fn gitlab_host_prefix(first: &str) -> bool {
+    first.contains(['.', ':']) || first.eq_ignore_ascii_case("gitlab")
+}
+
 impl UniversalRepoCoord {
     pub fn to_app_id(&self) -> String {
+        let ambiguous_group = self.forge == ForgeType::GitLab
+            && self
+                .owner
+                .split_once('/')
+                .is_some_and(|(first, _)| gitlab_host_prefix(first));
         if self.forge == ForgeType::GitHub && self.host == "github.com" {
             format!("{}/{}", self.owner, self.repo)
-        } else if self.host == self.forge.default_host() {
+        } else if self.host == self.forge.default_host() && !ambiguous_group {
             format!("{}:{}/{}", self.forge.as_str(), self.owner, self.repo)
         } else {
             format!(
@@ -132,7 +143,7 @@ pub fn repo_id_from_api_endpoint(endpoint: &str) -> Option<String> {
     } else {
         let project = path.strip_prefix("api/v4/projects/")?.split('/').next()?;
         let decoded = urlencoding::decode(project).ok()?;
-        let (owner, repo) = decoded.split_once('/')?;
+        let (owner, repo) = decoded.rsplit_once('/')?;
         return checked_coord(ForgeType::GitLab, &host, owner, repo)
             .and_then(|coord| canonical_app_id(&coord.to_app_id()));
     };
@@ -203,7 +214,9 @@ pub fn is_valid_repo_segment(s: &str) -> bool {
 
 fn repo_name(segment: &str) -> &str {
     let raw = segment.trim().split(['?', '#']).next().unwrap_or_default();
-    raw.strip_suffix(".git").unwrap_or(raw)
+    raw.split_at_checked(raw.len().saturating_sub(4))
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case(".git"))
+        .map_or(raw, |(name, _)| name)
 }
 
 /// 解析出口唯一构造点：四条解析分支经此校验收敛，脏段一律 `None`。
@@ -213,7 +226,15 @@ fn checked_coord(
     owner: &str,
     repo: &str,
 ) -> Option<UniversalRepoCoord> {
-    if !valid_host_segment(host) || !is_valid_repo_segment(owner) || !is_valid_repo_segment(repo) {
+    let valid_owner = if forge == ForgeType::GitLab {
+        !repo.starts_with('.')
+            && owner
+                .split('/')
+                .all(|group| !group.starts_with('.') && is_valid_repo_segment(group))
+    } else {
+        is_valid_repo_segment(owner)
+    };
+    if !valid_host_segment(host) || !valid_owner || !is_valid_repo_segment(repo) {
         return None;
     }
     Some(UniversalRepoCoord {
@@ -222,6 +243,12 @@ fn checked_coord(
         owner: owner.to_string(),
         repo: repo.to_string(),
     })
+}
+
+fn gitlab_project(host: &str, path: &str) -> Option<UniversalRepoCoord> {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let (owner, repo) = path.rsplit_once('/')?;
+    checked_coord(ForgeType::GitLab, host, owner, repo_name(repo))
 }
 
 /// Web URL 的 host 归一：小写、去单个尾部 FQDN 点、去默认端口（https 443 / http 80）。
@@ -265,8 +292,14 @@ impl RepositoryUrlParser {
                     ForgeType::GitHub
                 } else if ForgeType::Codeberg.matches_host(&host) {
                     ForgeType::Codeberg
-                } else if ForgeType::GitLab.matches_host(&host) {
-                    ForgeType::GitLab
+                } else if ForgeType::GitLab.matches_host(&host)
+                    || parse_valid_hostname(&host)?
+                        .split('.')
+                        .any(|segment| segment == "gitlab")
+                {
+                    let (_, path) = rest.split_once('/')?;
+                    let path = path.split(['?', '#']).next()?;
+                    return gitlab_project(&host, path.split("/-/").next()?);
                 } else {
                     // 自建域名默认遵循 Gitea / Forgejo REST API 体系
                     ForgeType::Gitea
@@ -287,6 +320,15 @@ impl RepositoryUrlParser {
             };
 
             if let Some(forge) = forge_opt {
+                if forge == ForgeType::GitLab {
+                    let (first, tail) = rest.split_once('/')?;
+                    return if gitlab_host_prefix(first) && tail.trim_end_matches('/').contains('/')
+                    {
+                        gitlab_project(first, tail)
+                    } else {
+                        gitlab_project(forge.default_host(), rest)
+                    };
+                }
                 let mut parts = rest.split('/').filter(|p| !p.is_empty());
                 let first = parts.next()?.trim();
                 let second = parts.next()?;

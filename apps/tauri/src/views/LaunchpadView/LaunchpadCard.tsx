@@ -69,7 +69,7 @@ export const LaunchpadStarButton: React.FC<LaunchpadStarButtonProps> = ({
 }) => (
   <button
     type="button"
-    className={`btn-fluent btn-secondary btn-compact launchpad-action${starred ? ' starred' : ''}`}
+    className={`btn-fluent btn-ghost btn-compact launchpad-action${starred ? ' starred' : ''}`}
     data-testid={testId}
     aria-pressed={starred}
     disabled={disabled}
@@ -253,7 +253,7 @@ export const LaunchpadCard = React.memo(function LaunchpadCard({
         <div className="launchpad-actions" onClick={stop} onKeyDown={stop}>
           <button
             type="button"
-            className={`btn-fluent btn-secondary btn-compact launchpad-action${upvoted ? ' active' : ''}`}
+            className={`btn-fluent btn-ghost btn-compact launchpad-action${upvoted ? ' active' : ''}`}
             data-testid={`launchpad-upvote-${app.id}`}
             aria-pressed={upvoted}
             disabled={isUpvoting}
@@ -271,7 +271,7 @@ export const LaunchpadCard = React.memo(function LaunchpadCard({
           </button>
           <button
             type="button"
-            className="btn-fluent btn-secondary btn-compact launchpad-action"
+            className="btn-fluent btn-ghost btn-compact launchpad-action"
             data-testid={`launchpad-discussion-${app.id}`}
             title={t('launchpad.discussion')}
             aria-label={t('launchpad.discussion')}
@@ -293,6 +293,7 @@ export const LaunchpadCard = React.memo(function LaunchpadCard({
             <>
               {app.stars > 0 && (
                 <span className="app-tag app-tag-star" data-testid={`launchpad-stars-${app.id}`}>
+                  <StarGlyph size={13} active={false} />
                   <span>{formatStars(app.stars)}</span>
                 </span>
               )}

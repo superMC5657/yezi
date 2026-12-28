@@ -8,6 +8,8 @@ interface DeepLinkRoutes {
   openDetail: (id: string) => void;
   search: (q: string) => Promise<void> | void;
   selectDeveloper: (dev: string | null) => void;
+  navigationVersion?: () => number;
+  cancelLaunchpadFocus?: () => void;
   /** 广场深链定位：切至 `launchpad` 后高亮对应新品卡片。 */
   focusLaunchpadApp?: (appId: string) => void;
   /** 视图内落点（如「我的应用」的「有更新」签）；导航之后调用。 */
@@ -44,9 +46,14 @@ export function useDeepLink({
   // 深链安装守卫：`install_app` 深链仅暂存待确认状态——安装必须经由用户显式点击确认方可启动。
   const [stagedDeepLinkInstall, setStagedDeepLinkInstall] = useState<string | null>(null);
 
-  const handleDispatchDeepLink = async (rawUrl: string) => {
+  const live = useRef(true);
+  const lastDispatch = useRef(0);
+  const handleDispatchDeepLink = async (rawUrl: string, request = ++lastDispatch.current, navigation = routes.navigationVersion?.()) => {
+    const isCurrent = () => live.current && request === lastDispatch.current && navigation === routes.navigationVersion?.();
+    if (isCurrent()) routes.cancelLaunchpadFocus?.();
     try {
       const action = await tauriApi.handleDeepLink(rawUrl);
+      if (!isCurrent()) return;
       if (action.action === 'app_detail') {
         handleOpenDetail(action.payload.app_id);
       } else if (action.action === 'install_app') {
@@ -65,16 +72,16 @@ export function useDeepLink({
           if (target.focus) focusView?.(target.focus);
         }
       } else if (action.action === 'launchpad_app') {
-        // 广场定位：切视图、高亮卡片并打开详情；绝不进入安装确认态。
+        if (!isCurrent()) return;
+        // 广场定位：切视图后由广场高亮卡片并打开项目，与点击卡片同一结果；绝不进入安装确认态。
         navigate('launchpad');
         onFocusLaunchpadApp?.(action.payload.app_id);
-        handleOpenDetail(action.payload.app_id);
       } else if (action.action === 'collection') {
         // 合集深链：仅弹出合集预览弹窗，绝不触碰 stagedDeepLinkInstall 或自动安装。
         openCollection?.(action.payload);
       }
     } catch (e) {
-      showToast(String(e), 'error');
+      if (isCurrent()) showToast(String(e), 'error');
     }
   };
 
@@ -84,20 +91,24 @@ export function useDeepLink({
   const cliCheckedRef = useRef(false);
 
   useEffect(() => {
+    live.current = true;
     window.dispatchYeZiDeepLink = (rawUrl: string) =>
       void handleDispatchDeepLinkRef.current(rawUrl);
 
     if (!cliCheckedRef.current) {
       cliCheckedRef.current = true;
       // 检查 CLI 参数是否带有唤起协议 (如外部双击链接拉起新进程)
+      const request = lastDispatch.current;
+      const navigation = routes.navigationVersion?.();
       tauriApi.getCliDeepLink().then((cliLink) => {
         if (cliLink) {
-          void handleDispatchDeepLinkRef.current(cliLink);
+          void handleDispatchDeepLinkRef.current(cliLink, request, navigation);
         }
       }).catch(() => {});
     }
 
     return () => {
+      live.current = false;
       delete window.dispatchYeZiDeepLink;
     };
   }, []);

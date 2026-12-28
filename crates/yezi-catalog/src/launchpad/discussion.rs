@@ -1,6 +1,7 @@
 //! 广场讨论读写：已登录 GraphQL、未登录匿名 REST 只读降级；读写结果写透本地脉冲表，
 //! 写操作成功后由本模块失效对应的匿名 REST `ETag Cache`。
 
+use super::social::VerifiedTopic;
 use super::{
     LaunchpadDiscussionComment, LaunchpadDiscussionDetail, LaunchpadReactionResult,
     LaunchpadUpvoteResult,
@@ -99,6 +100,52 @@ impl LaunchpadDiscussions<'_> {
         self.with_db(|db| gd::invalidate_anonymous_cache(db, target.as_ref(), scope));
     }
 
+    /// 清单与本地快照可能带有旧帖节点。冲突时等待用户刷新确认，不能把本次操作转给另一帖。
+    async fn resolve_topic(
+        &self,
+        ctx: gd::DiscussionClient<'_>,
+        target: &DiscussionTarget,
+        hint: Option<&str>,
+    ) -> Result<VerifiedTopic, String> {
+        let key = super::social::thread_key(&target.coord(), target.number);
+        let cached = {
+            let db = self.db.lock().map_err(|e| e.to_string())?;
+            self.request.check(&db)?;
+            self.request.verified_node(&key)
+        };
+        let resolved = if let Some(topic) = cached {
+            topic
+        } else {
+            let (id, locked, can_upvote) = gd::resolve_discussion_node(ctx, target.as_ref())
+                .await
+                .map_err(gd::GqlError::into_message)?;
+            let db = self.db.lock().map_err(|e| e.to_string())?;
+            self.request.check(&db)?;
+            if !self.request.current(&key)
+                || self
+                    .request
+                    .verified_node(&key)
+                    .is_some_and(|topic| topic.id != id)
+            {
+                return Err("讨论已变化，请刷新后重试".into());
+            }
+            let topic = VerifiedTopic {
+                id,
+                locked,
+                can_upvote,
+            };
+            self.request.remember_node(key, topic.clone());
+            topic
+        };
+        if hint
+            .map(str::trim)
+            .is_some_and(|id| !id.is_empty() && id != resolved.id)
+        {
+            return Err("讨论已变化，请刷新后重试".into());
+        }
+        Ok(resolved)
+    }
+
     /// 读取讨论：已登录 GraphQL（首页结果回写脉冲表）；未登录仅首页走匿名 REST，
     /// 回写后以库内合并值夹紧顶帖数，续页返回非 stale 的空壳（续页需登录）。
     pub async fn get(
@@ -120,8 +167,19 @@ impl LaunchpadDiscussions<'_> {
                 gd::fetch_discussion_authed(ctx, target.as_ref(), cursor, || self.current(target))
                     .await
                     .map_err(gd::GqlError::into_message)?;
+            if detail.number != target.number {
+                return Err("讨论编号与请求不符".into());
+            }
             if is_first_page {
                 self.publish(target, false, |db| {
+                    self.request.remember_node(
+                        super::social::thread_key(&target.coord(), target.number),
+                        VerifiedTopic {
+                            id: detail.id.clone(),
+                            locked: detail.locked,
+                            can_upvote: detail.viewer_can_upvote,
+                        },
+                    );
                     let resolved = db.merge_launchpad_discussion_state(
                         &LaunchpadDiscussionUpsert {
                             discussion_repo: target.coord(),
@@ -202,6 +260,12 @@ impl LaunchpadDiscussions<'_> {
     ) -> Result<LaunchpadDiscussionComment, String> {
         let ctx = self.authed("请先登录 GitHub 账号后再发表评论")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
+        gd::validate_comment_body(body)?;
+        let topic = self.resolve_topic(ctx, target, discussion_id).await?;
+        if topic.locked {
+            return Err("该讨论已被维护者锁定，无法发表评论".into());
+        }
+        let discussion_id = Some(topic.id.as_str());
         let mut comment = gd::add_comment(
             ctx,
             target.as_ref(),
@@ -256,7 +320,9 @@ impl LaunchpadDiscussions<'_> {
     ) -> Result<LaunchpadUpvoteResult, String> {
         let ctx = self.authed("请先登录 GitHub 账号后再顶帖")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
-        let result = gd::toggle_upvote(ctx, target.as_ref(), subject_id, currently_upvoted).await?;
+        let topic = self.resolve_topic(ctx, target, subject_id).await?;
+        let result =
+            gd::vote_on_resolved_topic(ctx, &topic.id, topic.can_upvote, currently_upvoted).await?;
         self.publish(target, true, |db| {
             let _ = db.record_launchpad_upvote(
                 &target.coord(),
@@ -298,6 +364,11 @@ impl LaunchpadDiscussions<'_> {
     ) -> Result<LaunchpadReactionResult, String> {
         let ctx = self.authed("请先登录 GitHub 账号后再添加表情回应")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
+        if subject_id.trim().starts_with("D_") {
+            gd::validate_discussion_subject_id(subject_id)?;
+            gd::validate_reaction_content(content)?;
+            self.resolve_topic(ctx, target, Some(subject_id)).await?;
+        }
         let receipt = gd::toggle_reaction(ctx, subject_id, content, currently_reacted).await?;
         self.publish(target, true, |db| {
             if let Some(vote) = &receipt.topic_vote {

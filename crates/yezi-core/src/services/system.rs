@@ -102,7 +102,7 @@ pub fn get_cli_deep_link() -> Option<String> {
         .take()
 }
 
-pub use yezi_desktop::browser::open_external_url;
+pub use yezi_desktop::browser::{open_external_url, validate_external_http_url};
 
 pub(crate) use crate::installer::paths::is_windows_network_path;
 

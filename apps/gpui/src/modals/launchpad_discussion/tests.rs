@@ -359,6 +359,116 @@ fn composer_formats_selections_and_preserves_unicode_offsets() {
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn batched_rebind_rejects_old_details_before_the_view_observer_runs(cx: &mut TestAppContext) {
+    use crate::stores::AppEvent;
+    use crate::views::launchpad::tests::{make_entry, make_feed};
+
+    let ((store, source, modal), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+            let modal = cx.new(|cx| {
+                LaunchpadDiscussionModal::new(
+                    store.clone(),
+                    source.downgrade(),
+                    "yezi/discussions".into(),
+                    5,
+                    Some("acme/demo".into()),
+                    window,
+                    cx,
+                )
+            });
+            ((store, source, modal.clone()), Root::new(modal, window, cx))
+        });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    let first = make_entry("acme/demo", false, &["windows"]);
+    let mut next = first.clone();
+    next.discussion_repo = "acme/new".into();
+    next.discussion_number = 22;
+    next.discussion_upvotes = 0;
+    next.discussion_comments_count = None;
+    source.update(&mut vcx, |v, cx| {
+        v.set_test_feed(make_feed(vec![first.clone()]), cx)
+    });
+    let old = modal.update(&mut vcx, |m, _| {
+        m.draft_text = "only for A".into();
+        (m.req_seq, m.read_epoch)
+    });
+    let stale = || {
+        let mut d = sample_discussion(false);
+        d.number = 5;
+        d.viewer_has_upvoted = true;
+        d.upvote_count = 89;
+        d
+    };
+    // 同一批回调先改清单，再交付原请求。观察器尚未收到通知。
+    vcx.update(|_, cx| {
+        source.update(cx, |v, cx| {
+            v.set_test_feed(make_feed(vec![next.clone()]), cx)
+        });
+        modal.update(cx, |m, cx| {
+            m.finish_discussion_read(old.0, old.1, Ok(stale()), cx);
+            assert!(m.detail.is_none() && m.comment_target().is_none());
+        });
+    });
+    vcx.run_until_parked();
+    let middle = modal.update(&mut vcx, |m, cx| {
+        assert!(m.same_discussion(&next) && m.draft_needs_confirmation);
+        m.finish_discussion_read(
+            m.req_seq,
+            m.read_epoch,
+            Err(yezi_core::AppError::new("offline")),
+            cx,
+        );
+        assert!(m.error.as_ref().is_some_and(|e| e.contains("offline")));
+        (m.req_seq, m.read_epoch)
+    });
+    source.read_with(&vcx, |v, _| {
+        let row = v.discussion_entry("acme/demo").unwrap();
+        assert_eq!((row.discussion_upvotes, row.viewer_has_upvoted), (0, false));
+        assert!(row.discussion_node_id.is_none() && row.discussion_comments_count.is_none());
+    });
+    source.update(&mut vcx, |v, cx| {
+        v.set_test_feed(make_feed(vec![first.clone()]), cx)
+    });
+    vcx.run_until_parked();
+    let previous_viewer = modal.update(&mut vcx, |m, cx| {
+        assert!(m.same_discussion(&first));
+        m.finish_discussion_read(old.0, old.1, Ok(stale()), cx);
+        m.finish_discussion_read(
+            middle.0,
+            middle.1,
+            Err(yezi_core::AppError::new("late")),
+            cx,
+        );
+        assert!(m.error.is_none() && m.detail.is_none());
+        assert!(m.draft_needs_confirmation && m.comment_target().is_none());
+        (m.req_seq, m.read_epoch)
+    });
+    store.update(&mut vcx, |_, cx| cx.emit(AppEvent::OAuthChanged));
+    vcx.run_until_parked();
+    modal.update(&mut vcx, |m, cx| {
+        m.finish_discussion_read(previous_viewer.0, previous_viewer.1, Ok(stale()), cx);
+        assert!(m.detail.is_none() && m.draft_text.is_empty());
+        let mut current = sample_discussion(false);
+        current.number = 5;
+        current.id = "D_current".into();
+        m.finish_discussion_read(m.req_seq, m.read_epoch, Ok(current), cx);
+        let target = m.comment_target().unwrap();
+        assert_eq!(
+            (target.repo.as_str(), target.number),
+            ("yezi/discussions", 5)
+        );
+        assert_eq!(target.discussion_id.as_deref(), Some("D_current"));
+        assert!(target.reply_to_id.is_none());
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
     cx: &mut TestAppContext,
 ) {
@@ -370,7 +480,7 @@ fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
     use yezi_core::launchpad::LaunchpadFeedResponse;
 
     let failed = Rc::new(Cell::new(false));
-    let (source, handle) =
+    let ((source, modal), handle) =
         crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
             Locale::init(cx, Locale::EnUs);
@@ -399,7 +509,7 @@ fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
                 )
             });
 
-            (source, Root::new(modal, window, cx))
+            ((source, modal.clone()), Root::new(modal, window, cx))
         });
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
     vcx.simulate_resize(size(px(1080.), px(760.)));
@@ -440,11 +550,92 @@ fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
     show(entry.clone(), &mut vcx);
     assert!(vcx.debug_bounds("lp-disc-join-qq").is_some());
     assert!(vcx.debug_bounds("lp-disc-join-discord").is_some());
+    let old = modal.update(&mut vcx, |m, cx| {
+        m.app_store.update(cx, |store, _| {
+            store.library.oauth_user = Some(OAuthUser {
+                login: "alice".into(),
+                avatar_url: String::new(),
+                has_list_scope: false,
+                has_org_scope: true,
+                is_expired: false,
+            });
+        });
+        let mut initial = sample_discussion(false);
+        initial.number = 5;
+        m.apply_detail(initial, cx);
+        m.draft_text = "draft for old thread".into();
+        let target = m.comment_target().unwrap();
+        assert_eq!(
+            (target.repo.as_str(), target.number),
+            ("yezi/discussions", 5)
+        );
+        m.sending_comment = true;
+        m.sync_write_lifetime(cx);
+        (m.req_seq, m.read_epoch)
+    });
     let mut rebound = entry.clone();
     rebound.discussion_number = 6;
+    show(rebound.clone(), &mut vcx);
+    assert!(vcx.debug_bounds("lp-disc-join-qq").is_some());
+    assert!(vcx.debug_bounds("lp-disc-join-discord").is_some());
+    assert!(source.read_with(&vcx, |view, _| view
+        .writing_discussion("yezi/discussions", 5, Some("acme/demo"))
+        .is_none()));
+    let pending_read = modal.read_with(&vcx, |m, _| {
+        assert!(m.same_discussion(&rebound));
+        assert!(m.detail.is_none() && !m.sending_comment);
+        assert_ne!(m.req_seq, old.0);
+        assert_ne!(m.read_epoch, old.1);
+        (m.req_seq, m.read_epoch)
+    });
+    modal.update(&mut vcx, |m, cx| {
+        m.apply_detail(sample_discussion(true), cx)
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("lp-disc-go-login").is_some());
+    assert!(vcx.debug_bounds("lp-disc-use-draft").is_none());
+    rebound.discussion_repo = "other/repo".into();
+    show(rebound.clone(), &mut vcx);
+    modal.update(&mut vcx, |m, cx| {
+        assert!(m.same_discussion(&rebound));
+        let mut current = sample_discussion(false);
+        current.number = 6;
+        current.id = "D_6".into();
+        m.finish_discussion_read(m.req_seq, m.read_epoch, Ok(current), cx);
+        let stale = sample_discussion(false);
+        m.finish_discussion_read(pending_read.0, pending_read.1, Ok(stale.clone()), cx);
+        m.finish_comment(
+            old.0,
+            None,
+            handle.into(),
+            Ok(stale.comments[0].clone()),
+            cx,
+        );
+        assert_eq!(m.detail.as_ref().unwrap().id, "D_6");
+        assert_eq!(m.detail.as_ref().unwrap().comments.len(), 1);
+        assert!(m.comment_target().is_none());
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let confirm = vcx.debug_bounds("lp-disc-use-draft").unwrap().center();
+    vcx.simulate_click(confirm, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("lp-disc-use-draft").is_none());
+    modal.read_with(&vcx, |m, _| {
+        assert_eq!(m.draft_text, "draft for old thread");
+        let target = m.comment_target().unwrap();
+        assert_eq!((target.repo.as_str(), target.number), ("other/repo", 6));
+        assert_eq!(target.discussion_id.as_deref(), Some("D_6"));
+        assert!(target.reply_to_id.is_none());
+    });
+    rebound.discussion_number = 0;
+    rebound.discussion_repo.clear();
     show(rebound, &mut vcx);
-    assert!(vcx.debug_bounds("lp-disc-join-qq").is_none());
-    assert!(vcx.debug_bounds("lp-disc-join-discord").is_none());
+    modal.read_with(&vcx, |m, cx| {
+        assert!(!m.has_discussion() && m.detail.is_none() && !m.can_write(cx));
+    });
+    assert!(vcx.debug_bounds("lp-disc-use-draft").is_none());
     entry.qq_group_url = None;
     show(entry.clone(), &mut vcx);
     assert!(vcx.debug_bounds("lp-disc-join-qq").is_none());

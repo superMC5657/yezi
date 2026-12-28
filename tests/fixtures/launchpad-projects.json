@@ -1,0 +1,15 @@
+[
+  {"url":"https://github.com/Team/Tool.git","id":"team/tool","host":"github.com","owner":"team","repo":"tool"},
+  {"url":"https://gitlab.com/team/tool","id":"gitlab:team/tool","host":"gitlab.com","owner":"team","repo":"tool"},
+  {"url":"https://gitlab.com/team/sub/tool","id":"gitlab:team/sub/tool","host":"gitlab.com","owner":"team/sub","repo":"tool"},
+  {"url":"https://gitlab.com/Team/Sub/Group/Tool.git","id":"gitlab:team/sub/group/tool","host":"gitlab.com","owner":"team/sub/group","repo":"tool"},
+  {"url":"https://gitlab.com/team/sub/group/tool2/-/tree/main","id":"gitlab:team/sub/group/tool2","host":"gitlab.com","owner":"team/sub/group","repo":"tool2"},
+  {"url":"https://gitlab.example.org/team/tool","id":"gitlab:gitlab.example.org/team/tool","host":"gitlab.example.org","owner":"team","repo":"tool"},
+  {"url":"https://gitlab.example.org/team/sub/group/tool","id":"gitlab:gitlab.example.org/team/sub/group/tool","host":"gitlab.example.org","owner":"team/sub/group","repo":"tool"},
+  {"url":"https://gitlab.com/gitlab.example.org/team/tool","id":"gitlab:gitlab.com/gitlab.example.org/team/tool","host":"gitlab.com","owner":"gitlab.example.org/team","repo":"tool"},
+  {"url":"https://gitlab.com./GitLab/team/tool.GIT","id":"gitlab:gitlab.com/gitlab/team/tool","host":"gitlab.com","owner":"gitlab/team","repo":"tool"},
+  {"url":"https://GitLab./team/tool.git","id":"gitlab:gitlab/team/tool","host":"gitlab","owner":"team","repo":"tool"},
+  {"url":"https://gitlab.com/team//tool","id":null},
+  {"url":"https://gitlab.com/team/../tool","id":null},
+  {"url":"https://gitlab.com/team/%2Fsub/tool","id":null}
+]

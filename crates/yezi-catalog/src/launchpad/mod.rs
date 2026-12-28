@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 pub const SPOTLIGHT_MAX_SLOTS: usize = 4;
 pub use yezi_model::launchpad_models::{
     canonical_id, days_since_launch, normalize_platforms, parse_manifest, sanitize_icon,
-    sort_launchpad_entries, LaunchpadSortMode, LAUNCHPAD_MANIFEST_VERSION,
+    sort_launchpad_entries, LaunchpadFilter, LaunchpadSortMode, LAUNCHPAD_MANIFEST_VERSION,
 };
 
 /// RFC3339 时间戳转 Unix 秒；无法解析返回 `None`。
@@ -82,15 +82,53 @@ fn admit_unique_id(seen: &mut HashSet<String>, raw_id: &str) -> Option<String> {
 /// 规整清单：`id` 归一、剥离 `data:` 图标、丢弃非法与重复条目，返回可安全落盘的副本。
 pub fn sanitize_manifest(mut manifest: RawLaunchpadManifest) -> RawLaunchpadManifest {
     let mut seen = HashSet::new();
+    let mut aliases = HashMap::new();
     manifest.items.retain_mut(|item| {
+        // 旧快照的多级 GitLab.com 路径可能以自建主机名开头。仅在完整坐标
+        // 能证明是同一项目时消歧，不能把讨论绑定套到同名自建项目上。
+        if item.forge.eq_ignore_ascii_case("gitlab")
+            && item.forge_host.eq_ignore_ascii_case("gitlab.com")
+            && item.owner.contains('/')
+            && item
+                .id
+                .eq_ignore_ascii_case(&format!("gitlab:{}/{}", item.owner, item.repo))
+        {
+            let Some(id) = canonical_id(&format!("gitlab:gitlab.com/{}/{}", item.owner, item.repo))
+            else {
+                return false;
+            };
+            if !item.id.eq_ignore_ascii_case(&id) {
+                aliases.insert(item.id.to_ascii_lowercase(), id.clone());
+                item.id = id;
+            }
+        }
         let Some(id) = admit_unique_id(&mut seen, &item.id) else {
             return false;
         };
         item.id = id;
+        if !models::discussion_binding(
+            &item.discussion_repo,
+            item.discussion_number,
+            &item.discussion_url,
+        ) {
+            if !item.discussion_repo.is_empty() || item.discussion_number != 0 {
+                item.discussion_url.clear();
+            }
+            item.discussion_repo.clear();
+            item.discussion_number = 0;
+            item.discussion_node_id = None;
+            item.discussion_comments_count = 0;
+            item.discussion_upvotes = 0;
+        }
         item.icon = sanitize_icon(&item.icon);
         item.maker.avatar_url = sanitize_icon(&item.maker.avatar_url);
         true
     });
+    for pin in &mut manifest.pinned {
+        if let Some(id) = aliases.get(&pin.id.to_ascii_lowercase()) {
+            pin.id.clone_from(id);
+        }
+    }
     manifest
 }
 

@@ -3,7 +3,7 @@
 | 规划规格 | 状态与依赖 |
 | --- | --- |
 | [052 · GitHub 源码仓与安装包发布仓分离](./052-github-release-repo/spec.md) | 已实施 · [自动化验收与未执行项](./052-github-release-repo/acceptance.md) |
-| [053 · 广场第一阶段 · 作品与创作过程](./053-launchpad-creation/spec.md) | 需求待评审，UI 重构完成后启动 |
+| [053 · 广场第一阶段 · 作品发现与讨论体验优化](./053-launchpad-creation/spec.md) | 已实施 · [本地验收与未执行项](./053-launchpad-creation/acceptance.md) |
 | [054 · 广场第二阶段 · 实时交流](./054-launchpad-chat/spec.md) | 服务方案、预算和试点规模待评审，须先通过[第一阶段验收](./053-launchpad-creation/issues/05-discovery.md) |
 | [055 · 桌面插件宿主与运行时装卸](./055-plugin-runtime/spec.md) | 待评审，GUI 重构完成后实施 |
 | [056 · 插件市场与独立发布](./056-plugin-market/spec.md) | 待评审，沿用 055 的安装与信任流程 |

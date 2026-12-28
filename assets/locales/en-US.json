@@ -635,7 +635,6 @@
   },
   "launchpad": {
     "title": "Launchpad",
-    "subtitle": "Recent open-source releases from indie developers — star, upvote, and discuss",
     "refresh": "Refresh",
     "submit": "Submit project",
     "submit_wizard": "In-app preflight & submit (recommended)",
@@ -784,7 +783,18 @@
     "reaction_confused": "Confused",
     "reaction_heart": "Heart",
     "reaction_rocket": "Rocket",
-    "reaction_eyes": "Eyes"
+    "reaction_eyes": "Eyes",
+    "discussion_changed": "The discussion has changed. Confirm before sending your draft to the current discussion.",
+    "discussion_use_draft": "Use this draft",
+    "filter": {
+      "search": "Search projects or authors",
+      "clear_search": "Clear search",
+      "category": "Category",
+      "all_categories": "All categories",
+      "empty_title": "No matching projects",
+      "empty_desc": "Try another keyword, or clear the filters",
+      "reset": "Clear filters"
+    }
   },
   "trends": {
     "title": "Trending",

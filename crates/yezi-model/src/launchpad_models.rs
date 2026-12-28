@@ -577,3 +577,79 @@ pub fn sort_launchpad_entries(
     });
     rows.into_iter().map(|row| row.0.clone()).collect()
 }
+
+/// 旧清单可以省略链接。提供链接时必须与同一个讨论完全对应。
+pub fn discussion_binding(repo: &str, number: u64, url: &str) -> bool {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+    };
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    if !valid(owner)
+        || !valid(name)
+        || repo.contains("..")
+        || !(1..=i32::MAX as u64).contains(&number)
+    {
+        return false;
+    }
+    url.is_empty()
+        || url
+            .strip_suffix('/')
+            .unwrap_or(url)
+            .eq_ignore_ascii_case(&format!("https://github.com/{repo}/discussions/{number}"))
+}
+
+impl LaunchpadEntry {
+    /// 是否绑定了讨论主题。
+    pub fn has_discussion(&self) -> bool {
+        discussion_binding(
+            &self.discussion_repo,
+            self.discussion_number,
+            &self.discussion_url,
+        )
+    }
+}
+
+/// 广场页内筛选；置顶与新品流用同一份条件。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct LaunchpadFilter {
+    /// 以空白分隔的多个词须全部命中。
+    pub query: String,
+    /// 标准分类键；空串表示全部分类。
+    pub category: String,
+}
+
+impl LaunchpadFilter {
+    pub fn is_active(&self) -> bool {
+        !self.category.is_empty() || !self.query.trim().is_empty()
+    }
+
+    pub fn matches(&self, entry: &LaunchpadEntry) -> bool {
+        let core = &entry.summary.core;
+        if !self.category.is_empty() && core.category != self.category {
+            return false;
+        }
+        let query = self.query.to_lowercase();
+        if query.trim().is_empty() {
+            return true;
+        }
+        let text = [
+            core.name.as_str(),
+            &core.owner,
+            &core.repo,
+            &core.description,
+            core.description_en.as_deref().unwrap_or_default(),
+            &entry.maker_note,
+            entry.maker_note_en.as_deref().unwrap_or_default(),
+            &entry.maker.login,
+        ]
+        .join("\n")
+        .to_lowercase();
+        query.split_whitespace().all(|word| text.contains(word))
+    }
+}

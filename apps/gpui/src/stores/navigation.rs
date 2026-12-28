@@ -211,6 +211,7 @@ impl NavigationStore {
 
     /// 切换至合法视图；离开 `Categories` 自动清除分类聚焦；返回视图是否发生变化。
     pub fn navigate(&mut self, view: ViewType) -> bool {
+        self.consume_launchpad_focus();
         if self.current_view == view {
             return false;
         }
@@ -239,9 +240,9 @@ impl NavigationStore {
     }
 
     pub fn open_launchpad_item(&mut self, app_id: impl Into<String>) {
+        let _ = self.navigate(ViewType::Launchpad);
         self.launchpad_focus_id = Some(app_id.into());
         self.view_focus = Some(ViewFocus::LaunchpadItem);
-        let _ = self.navigate(ViewType::Launchpad);
     }
 
     pub fn consume_view_focus(&mut self) -> Option<ViewFocus> {
@@ -249,6 +250,9 @@ impl NavigationStore {
     }
 
     pub fn consume_launchpad_focus(&mut self) -> Option<String> {
+        if self.view_focus == Some(ViewFocus::LaunchpadItem) {
+            self.view_focus = None;
+        }
         self.launchpad_focus_id.take()
     }
 

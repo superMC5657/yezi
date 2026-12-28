@@ -94,6 +94,29 @@ impl AppStore {
         }
     }
 
+    /// 收起应用详情与开发者主页，露出下面的页面；正在填写的弹窗保留。
+    pub fn close_detail_modals(&mut self, cx: &mut Context<Self>) {
+        self.navigation.modal_stack.retain(|open| {
+            !matches!(
+                open,
+                OpenModal::AppDetail { .. } | OpenModal::DeveloperProfile { .. }
+            )
+        });
+        cx.notify();
+    }
+
+    /// 打开广场项目弹窗：同一项目已经打开时保持原样，评论草稿不丢；其他项目的弹窗被替换。
+    pub fn open_launchpad_project(&mut self, modal: OpenModal, cx: &mut Context<Self>) {
+        let stack = &mut self.navigation.modal_stack;
+        stack.retain(|open| {
+            open == &modal || !matches!(open, OpenModal::LaunchpadDiscussion { .. })
+        });
+        if !stack.contains(&modal) {
+            self.navigation.push_modal(modal);
+        }
+        cx.notify();
+    }
+
     pub fn replace_or_open_app_detail(
         &mut self,
         app_id: String,

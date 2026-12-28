@@ -1,5 +1,18 @@
 //! 广场（Launchpad）服务门面：参数透传至 `crate::launchpad` 领域接口。
 
+/// 离页后重新使用内存快照时与数据库采用同一个截止点。
+pub fn current_snapshot(cached_at: i64, now: i64) -> bool {
+    cached_at > now.saturating_sub(crate::db::launchpad::LAUNCHPAD_SNAPSHOT_RETENTION_SECS)
+}
+
+#[test]
+fn snapshot_boundary_is_exclusive() {
+    let now = 100 + crate::db::launchpad::LAUNCHPAD_SNAPSHOT_RETENTION_SECS;
+    assert!(current_snapshot(101, now));
+    assert!(!current_snapshot(100, now));
+    assert!(!current_snapshot(99, now));
+}
+
 use crate::launchpad::discussion::LaunchpadDiscussions;
 pub use crate::launchpad::submission::{validate_launchpad_invites, LaunchpadInviteValidation};
 use crate::launchpad::{

@@ -145,12 +145,12 @@ pub(super) fn evaluate_with_license(
         (true, true) => PreflightCheckItem {
             key: PreflightCheckKey::Duplicate,
             status: PreflightCheckStatus::Warn,
-            detail: "该应用已在精选库与广场中，建议确认无需重复提交".to_string(),
+            detail: "已在精选库与广场中，再次提交会更新广场资料".to_string(),
         },
         (true, false) => PreflightCheckItem {
             key: PreflightCheckKey::Duplicate,
             status: PreflightCheckStatus::Warn,
-            detail: "已在广场上架，重复投稿可能会被维护者关闭".to_string(),
+            detail: "已在广场上架，再次提交会更新现有资料".to_string(),
         },
         (false, true) => PreflightCheckItem {
             key: PreflightCheckKey::Duplicate,
@@ -460,10 +460,8 @@ pub async fn preflight_submission(
 
     let cfg = crate::config::get_project_config();
     let source_url = cfg.launchpad.default_source_url.trim().to_string();
-    let already_in_catalog = state.catalog().is_cataloged(&canonical_id);
-    let (already_in_launchpad, github_token, host_token) = {
+    let (github_token, host_token) = {
         let db = state.db()?;
-        let in_lp = super::feed::is_id_in_snapshot(&db, &source_url, &canonical_id);
         let host_tok = crate::oauth::resolve_host_token(
             &db,
             coord.forge,
@@ -471,7 +469,7 @@ pub async fn preflight_submission(
             state.github_token_slot(),
         );
         let gh_tok = crate::oauth::resolve_github_token(&db, state.github_token_slot());
-        (in_lp, gh_tok, host_tok)
+        (gh_tok, host_tok)
     };
 
     let icon_client = crate::forge::http::new_icon_client()?;
@@ -508,12 +506,17 @@ pub async fn preflight_submission(
         }
     }
 
+    // 仓库探测期间可能刷新了清单，汇总时再取当前条目。
+    let listed = {
+        let db = state.db()?;
+        super::feed::snapshot_item(&db, &source_url, &canonical_id)
+    };
     Ok(evaluate_with_license(
         LaunchpadPreflightInput {
             coord: &coord,
             canonical_id: &canonical_id,
-            already_in_launchpad,
-            already_in_catalog,
+            already_in_launchpad: listed.is_some(),
+            already_in_catalog: state.catalog().is_cataloged(&canonical_id),
             repo_res: repo_res.as_ref().map_err(String::as_str),
             release_res: release_res.as_ref().map_err(String::as_str),
             icon_outcome,
@@ -521,4 +524,85 @@ pub async fn preflight_submission(
         },
         evidence,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_preflight_coord;
+    use crate::db::Database;
+    use crate::launchpad::feed::{load_launchpad_manifest, snapshot_item};
+    use crate::test_support::{dead_addr, serve, Reply};
+    use std::sync::Mutex;
+
+    const PROJECTS: &str = include_str!("../../../../tests/fixtures/launchpad-projects.json");
+    const EXPORTED: &[u8] =
+        include_bytes!("../../../../tests/fixtures/launchpad-projects-feed.json");
+
+    #[tokio::test]
+    async fn launchpad_project_export_survives_direct_mirror_and_offline_reads() {
+        let projects: Vec<serde_json::Value> = serde_json::from_str(PROJECTS).unwrap();
+        let count = projects.iter().filter(|row| !row["id"].is_null()).count();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for mirrored in [false, true] {
+            let db = Mutex::new(Database::open_in_memory().unwrap());
+            let served = std::sync::atomic::AtomicBool::new(false);
+            let server = serve(move |_| {
+                if served.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    Reply::ok("offline")
+                } else {
+                    Reply::ok(EXPORTED)
+                }
+            })
+            .await;
+            let url = if mirrored {
+                format!("http://{}/launchpad.json", dead_addr())
+            } else {
+                format!("{}/launchpad.json", server.base)
+            };
+            for offline in [false, true] {
+                let prefix = (mirrored && !offline).then_some(server.base.as_str());
+                let response = load_launchpad_manifest(&db, &client, &url, prefix, false)
+                    .await
+                    .unwrap();
+                assert_eq!(response.is_stale, offline);
+                assert_eq!(response.manifest.items.len(), count);
+                for row in &projects {
+                    let parsed = parse_preflight_coord(row["url"].as_str().unwrap());
+                    let Some(id) = row["id"].as_str() else {
+                        assert!(parsed.is_none());
+                        continue;
+                    };
+                    let (coord, canonical) = parsed.unwrap();
+                    assert_eq!(id, canonical);
+                    let item = snapshot_item(&db.lock().unwrap(), &url, id).unwrap();
+                    assert_eq!(item.forge_host, coord.host);
+                    assert_eq!(item.owner, coord.owner);
+                    assert_eq!(item.repo, coord.repo);
+                    let binding = (
+                        item.discussion_number,
+                        item.discussion_node_id.as_deref(),
+                        item.discussion_comments_count,
+                        item.discussion_upvotes,
+                    );
+                    assert_eq!(item.discussion_repo, "superMC5657/yezi-launchpad");
+                    assert_eq!(
+                        item.discussion_url,
+                        format!(
+                            "https://github.com/{}/discussions/{}",
+                            item.discussion_repo, item.discussion_number
+                        )
+                    );
+                    match id {
+                        "team/tool" => assert_eq!(binding, (1, Some("D_old_1"), 21, 32)),
+                        "gitlab:team/tool" => assert_eq!(binding, (2, None, 0, 0)),
+                        "gitlab:team/sub/tool" => assert_eq!(binding, (3, None, 0, 0)),
+                        "gitlab:team/sub/group/tool" => {
+                            assert_eq!(binding, (11, Some("D_11"), 0, 0))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
 }

@@ -58,7 +58,7 @@ function forgeFromHost(hostname: string): CanonicalForge {
     const domain = FORGE_DEFAULT_HOSTS[forge];
     if (hostname === domain || hostname.endsWith('.' + domain)) return forge;
   }
-  return 'gitea';
+  return hostname.split('.').includes('gitlab') ? 'gitlab' : 'gitea';
 }
 
 function validCoordSegment(s: string): boolean {
@@ -66,13 +66,18 @@ function validCoordSegment(s: string): boolean {
 }
 
 function cleanRepoPart(repo: string): string {
-  return repo.split(/[?#]/, 1)[0].replace(/\.git$/, '');
+  return repo.split(/[?#]/, 1)[0].replace(/\.git$/i, '');
+}
+
+function gitlabHostPrefix(first: string): boolean {
+  return /[.:]/.test(first) || first.toLowerCase() === 'gitlab';
 }
 
 /** canonical id 构造（后端 `UniversalRepoCoord::to_app_id` 镜像，调用方统一小写）。 */
 function toAppId(forge: CanonicalForge, host: string, owner: string, repo: string): string {
   if (forge === 'github' && host === 'github.com') return `${owner}/${repo}`;
-  if (host === FORGE_DEFAULT_HOSTS[forge]) return `${forge}:${owner}/${repo}`;
+  const ambiguousGroup = forge === 'gitlab' && owner.includes('/') && gitlabHostPrefix(owner.split('/')[0]);
+  if (host === FORGE_DEFAULT_HOSTS[forge] && !ambiguousGroup) return `${forge}:${owner}/${repo}`;
   return `${forge}:${host}/${owner}/${repo}`;
 }
 
@@ -82,7 +87,10 @@ function buildParsedCoord(
   owner: string,
   repo: string,
 ): ParsedCanonicalCoord | null {
-  if (!validCoordSegment(owner) || !validCoordSegment(repo)) return null;
+  if (!validCoordSegment(repo)) return null;
+  if (forge === 'gitlab') {
+    if (repo.startsWith('.') || owner.split('/').some(group => group.startsWith('.') || !validCoordSegment(group))) return null;
+  } else if (!validCoordSegment(owner)) return null;
   return {
     id: toAppId(forge, host, owner, repo).toLowerCase(),
     forge,
@@ -92,24 +100,45 @@ function buildParsedCoord(
   };
 }
 
+function gitlabProject(host: string, path: string): ParsedCanonicalCoord | null {
+  const sections = path.replace(/\/$/, '').split('/');
+  const repo = sections.pop();
+  if (!repo || !sections.length) return null;
+  return buildParsedCoord('gitlab', host, sections.join('/'), cleanRepoPart(repo));
+}
+
 /** 保留填写时的仓库大小写，查询键与 Rust RepositoryUrlParser 对齐。 */
 function parseRepoCoord(input: unknown): ParsedCanonicalCoord | null {
   if (typeof input !== 'string' || /\p{Cc}/u.test(input)) return null;
   const s = input.trim();
   const https = s.startsWith('https://');
   if (https || s.startsWith('http://')) {
-    const parts = s.slice(https ? 8 : 7).split('/').filter(Boolean);
+    const raw = s.slice(https ? 8 : 7);
+    const parts = raw.split('/').filter(Boolean);
     if (parts.length < 3) return null;
     const host = normalizeUrlHost(parts[0], https);
     const hostname = hostnameOf(host);
     if (!hostname) return null;
-    return buildParsedCoord(forgeFromHost(hostname), host, parts[1].trim(), cleanRepoPart(parts[2].trim()));
+    const forge = forgeFromHost(hostname);
+    if (forge === 'gitlab') {
+      const path = raw.slice(raw.indexOf('/') + 1).split(/[?#]/, 1)[0].split('/-/', 1)[0];
+      return gitlabProject(host, path);
+    }
+    return buildParsedCoord(forge, host, parts[1].trim(), cleanRepoPart(parts[2].trim()));
   }
 
   const colon = s.indexOf(':');
   const forge = colon < 0 ? 'github' : FORGE_PREFIX_ALIASES[s.slice(0, colon).toLowerCase()];
   if (typeof forge !== 'string' || (colon < 0 && s.includes(' '))) return null;
-  const parts = s.slice(colon + 1).split('/').filter(Boolean);
+  const path = s.slice(colon + 1);
+  if (forge === 'gitlab') {
+    const [first, ...rest] = path.split('/');
+    if (rest.length >= 2 && rest[1] && gitlabHostPrefix(first)) {
+      return hostnameOf(first) ? gitlabProject(first.toLowerCase(), rest.join('/')) : null;
+    }
+    return gitlabProject(FORGE_DEFAULT_HOSTS.gitlab, path);
+  }
+  const parts = path.split('/').filter(Boolean);
   const customHost = colon >= 0 && parts.length === 3;
   if (!customHost && parts.length !== 2) return null;
   const host = customHost ? parts[0].trim().toLowerCase() : FORGE_DEFAULT_HOSTS[forge];
