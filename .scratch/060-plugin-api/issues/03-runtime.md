@@ -1,6 +1,6 @@
 # 03　实现 SDK v2、宿主执行与开发工具
 
-Status: needs-triage
+Status: resolved
 
 [060 规格](../spec.md) · [接口契约](../contract.md) · 前置 [02](02-selection.md)
 
@@ -17,3 +17,5 @@ Status: needs-triage
 - 返回类型不符、恶意标记、重复键、重复行、未知引用及超限内容不能导致执行或部分交付。诊断、事件、备份和缓存不含测试敏感标记。
 
 ## Comments
+
+SDK v2、独立模板、作者校验、IPC 2 与共享 Worker 已通过。真实 Bun 覆盖空/重复选项、移除设置、检查失败、取消、共用预算、表格排序和整表拒绝。兼容 v1 双包及强制回收。固定构建复跑见 05。

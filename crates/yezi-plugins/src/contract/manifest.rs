@@ -1,0 +1,267 @@
+use super::*;
+use std::collections::BTreeSet;
+
+/// The host stores the two author formats as a single, typed display and dispatch model.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Loopback {
+    pub kind: String,
+    pub service: String,
+    pub host: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ResultType {
+    Text,
+    Markdown,
+    Table,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capabilities {
+    #[default]
+    Production,
+    #[cfg(test)]
+    SyntheticCatalog,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum Field {
+    License,
+    LatestVersion,
+    Platforms,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum Input {
+    #[serde(rename = "content.readme")]
+    Readme {},
+    #[serde(rename = "content.changelog")]
+    Changelog {},
+    #[serde(rename = "catalog.selection")]
+    Selection {
+        min: u8,
+        max: u8,
+        fields: Vec<Field>,
+    },
+}
+
+impl Input {
+    fn validate(
+        &self,
+        location: &str,
+        result: ResultType,
+        support: Capabilities,
+    ) -> Result<Option<Kind>> {
+        let kind = match self {
+            Self::Readme {} => Kind::Readme,
+            Self::Changelog {} => Kind::Changelog,
+            Self::Selection { min, max, fields } => {
+                if support == Capabilities::Production
+                    || location != "app.detail.actions"
+                    || result == ResultType::Markdown
+                    || *min < 2
+                    || min > max
+                    || *max > 4
+                    || fields
+                        .iter()
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        != fields.len()
+                {
+                    return Err(Error::UnsupportedCapability);
+                }
+                return Ok(None);
+            }
+        };
+        if location != kind.location() || result == ResultType::Table {
+            return Err(Error::UnsupportedCapability);
+        }
+        Ok(Some(kind))
+    }
+}
+
+fn only(row: &Value, fields: &[&str]) -> Result<()> {
+    if row.as_object().is_some_and(|obj| {
+        obj.iter()
+            .all(|(k, v)| fields.contains(&k.as_str()) && !v.is_null())
+    }) {
+        Ok(())
+    } else {
+        Err(Error::InvalidPackage)
+    }
+}
+
+impl Manifest {
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        Self::parse_with(bytes, Capabilities::Production)
+    }
+
+    pub(crate) fn parse_with(bytes: &[u8], support: Capabilities) -> Result<Self> {
+        reject_duplicate_keys(bytes)?;
+        let raw: Value = serde_json::from_slice(bytes).map_err(|_| Error::InvalidPackage)?;
+        let manifest = match raw["api"].as_u64() {
+            Some(1) => Self::parse_v1(raw)?,
+            Some(2) => Self::parse_v2(raw, support)?,
+            _ => return Err(Error::UnsupportedApi),
+        };
+        manifest.validate_common()?;
+        Ok(manifest)
+    }
+
+    fn parse_v1(raw: Value) -> Result<Self> {
+        only(&raw["permissions"], &["content", "network"])?;
+        if raw["commands"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|c| c.get("input").is_some() || c.get("result").is_some())
+        }) || raw["settings"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|s| s.get("required").is_some() || s["kind"] == "boolean")
+        }) {
+            return Err(Error::UnsupportedCapability);
+        }
+        let m: Self = serde_json::from_value(raw).map_err(|_| Error::InvalidPackage)?;
+        if !m.requires.is_empty() {
+            return Err(Error::UnsupportedCapability);
+        }
+        Ok(m)
+    }
+
+    fn parse_v2(mut raw: Value, support: Capabilities) -> Result<Self> {
+        if raw["permissions"].get("content").is_some() {
+            return Err(Error::UnsupportedApi);
+        }
+        only(
+            &raw,
+            &[
+                "api",
+                "id",
+                "entry",
+                "name",
+                "name_en",
+                "version",
+                "publisher",
+                "purpose",
+                "paid",
+                "forwarding",
+                "commands",
+                "requires",
+                "permissions",
+                "settings",
+            ],
+        )?;
+        only(&raw["permissions"], &["network"])?;
+        if !raw["forwarding"].is_boolean()
+            || !raw["paid"].is_boolean()
+            || !raw["purpose"].as_str().is_some_and(label)
+            || raw["publisher"].as_str().is_some_and(|s| !label(s))
+        {
+            return Err(Error::InvalidPackage);
+        }
+        let services: Vec<Loopback> = serde_json::from_value(raw["permissions"]["network"].take())
+            .map_err(|_| Error::InvalidPackage)?;
+        if services.len() > 1
+            || services
+                .iter()
+                .any(|s| s.kind != "loopback" || s.host != "127.0.0.1" || !key(&s.service))
+        {
+            return Err(Error::UnsupportedCapability);
+        }
+        raw["permissions"] = json!({"network":[], "services":services, "content":[]});
+        for c in raw["commands"].as_array().ok_or(Error::InvalidPackage)? {
+            only(
+                c,
+                &["id", "title", "title_en", "location", "input", "result"],
+            )?;
+        }
+        for s in raw["settings"]
+            .as_array_mut()
+            .ok_or(Error::InvalidSetting)?
+        {
+            only(
+                s,
+                &[
+                    "id", "title", "title_en", "kind", "default", "options", "required",
+                ],
+            )?;
+            if s["kind"] == "boolean" {
+                let v = match s.get("default") {
+                    None => false,
+                    Some(v) => v.as_bool().ok_or(Error::InvalidSetting)?,
+                };
+                s["default"] = Value::String(v.to_string());
+            } else if s["kind"] == "dynamic" && s.get("default").is_some() {
+                return Err(Error::InvalidSetting);
+            }
+        }
+        let mut m: Self = serde_json::from_value(raw).map_err(|_| Error::InvalidPackage)?;
+        if !unique(m.requires.iter().map(String::as_str)) {
+            return Err(Error::UnsupportedCapability);
+        }
+        let mut selection = false;
+        for c in &m.commands {
+            let input = c.input.as_ref().ok_or(Error::UnsupportedCapability)?;
+            let result = c.result.ok_or(Error::UnsupportedCapability)?;
+            if let Some(kind) = input.validate(&c.location, result, support)? {
+                if !m.permissions.content.contains(&kind) {
+                    m.permissions.content.push(kind);
+                }
+            } else {
+                selection = true;
+            }
+        }
+        if selection
+            && (!m.permissions.content.is_empty()
+                || !m.permissions.services.is_empty()
+                || m.forwarding
+                || m.paid)
+        {
+            return Err(Error::UnsupportedCapability);
+        }
+        if m.capabilities() != m.requires.iter().map(String::as_str).collect() {
+            return Err(Error::UnsupportedCapability);
+        }
+        Ok(m)
+    }
+
+    /// Derived from actual usage, including v1 packages with no requires array.
+    pub fn capabilities(&self) -> BTreeSet<&'static str> {
+        let mut used = BTreeSet::new();
+        for kind in &self.permissions.content {
+            used.insert(match kind {
+                Kind::Readme => "content.readme",
+                Kind::Changelog => "content.changelog",
+            });
+        }
+        for command in &self.commands {
+            if matches!(command.input, Some(Input::Selection { .. })) {
+                used.insert("catalog.selection");
+            }
+            match command.result {
+                Some(ResultType::Table) => {
+                    used.insert("result.table");
+                }
+                Some(ResultType::Text) => {
+                    used.insert("result.text");
+                }
+                Some(ResultType::Markdown) => {
+                    used.insert("result.markdown");
+                }
+                None => used.extend(["result.text", "result.markdown"]),
+            }
+        }
+        if self.settings.iter().any(|s| s.kind == SettingKind::Dynamic) {
+            used.insert("settings.dynamic");
+        }
+        if !self.permissions.services.is_empty() {
+            used.insert("network.loopback");
+        }
+        if !self.permissions.network.is_empty() {
+            used.insert("network.https");
+        }
+        used
+    }
+}

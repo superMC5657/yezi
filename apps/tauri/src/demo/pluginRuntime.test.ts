@@ -1,3 +1,4 @@
+import { createPluginDemo } from './handlers/runtime';
 import { expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -63,4 +64,21 @@ it('runs the plugin demo exclusively in memory and signals only snapshot revisio
     stop();
     vi.unstubAllGlobals();
   }
+});
+
+it('models required v2 options without selecting a route or sending any text', () => {
+  const pkg = createPluginDemo().choose().package;
+  pkg.manifest.api = 2;
+  pkg.manifest.settings = [{ id: 'route', title: 'Route', required: true, kind: 'dynamic', default: '', options: [] }];
+  const demo = createPluginDemo(pkg);
+  const { id, token } = demo.choose();
+  demo.dispatch({ action: 'install', token, enable: true });
+  const source = { appId: 'org/project', digest: 'a'.repeat(64), kind: 'readme', language: '' } as const;
+  const auth = () => demo.dispatch({ action: 'authorize', id, request: 'run', command: 'view', locale: 'en', reference: source });
+  expect(auth).toThrow('configuration_required');
+  const values = demo.dispatch({ action: 'options', id, key: 'route', request: 'o', locale: 'en' });
+  expect(values).toContainEqual({ label: 'Demo', value: 'demo/A' });
+  expect(auth).toThrow('configuration_required');
+  demo.dispatch({ action: 'configure', id, settings: { route: 'demo/A' } });
+  expect(auth()).toMatchObject({ granted: false });
 });

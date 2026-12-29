@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { observePlugins, pluginAction, type Named, type Package, type Snapshot } from '../../services/api/plugins';
 import './plugins.css';
@@ -74,7 +75,14 @@ export function useRequest() {
 
 export function PluginError({ error }: { error: string }) {
   const { t } = useTranslation();
-  const help = ['stale', 'expired', 'cancelled'].includes(error) ? t('plugins.expired')
+  const specific: Record<string, string> = {
+    busy: t('plugins.queue_busy'),
+    unsupported_api: t('plugins.missing_api'), unsupported_capability: t('plugins.missing_capability'),
+    configuration_required: t('plugins.configuration_required'), service_unavailable: t('plugins.service_unavailable'),
+    invalid_output: t('plugins.invalid_output'), rate_limited: t('plugins.rate_limited'), gateway_auth: t('plugins.gateway_auth'),
+    gateway_timeout: t('plugins.gateway_timeout'), limit: t('plugins.limit'),
+  };
+  const help = Object.prototype.hasOwnProperty.call(specific, error) ? specific[error] : ['stale', 'expired', 'cancelled'].includes(error) ? t('plugins.expired')
     : ['denied', 'missing_evidence'].includes(error) ? t('plugins.unverified')
     : ['unsupported', 'download', 'integrity'].includes(error) ? t('plugins.runtime_error')
     : ['host', 'protocol', 'load', 'execution', 'timeout', 'paused'].includes(error) ? t('plugins.fault')
@@ -89,21 +97,55 @@ export function name(pkg: Package, locale: string) {
   return locale.startsWith('en') && pkg.manifest.name_en || pkg.manifest.name;
 }
 
-export function Disclosure({ pkg, settings }: { pkg: Package; settings?: Record<string, string> }) {
+export function serviceNames(pkg: Package) {
+  const { network, services = [] } = pkg.manifest.permissions;
+  return [...network, ...services.map(s => s.service + ' · ' + s.host)].join(', ');
+}
+
+export function ServiceRisk({ pkg }: { pkg: Package }) {
+  const { t } = useTranslation();
+  const m = pkg.manifest;
+  return <div className="plugin-service">
+    {serviceNames(pkg) && <span>{serviceNames(pkg)}</span>}
+    {m.forwarding && <span>{t('plugins.forward')}</span>}
+    {m.paid && <span>{t('plugins.paid')}</span>}
+  </div>;
+}
+
+export function TrustNotice() {
+  const { t } = useTranslation();
+  return <div className="plugin-trust">
+    <ShieldAlert size={16} strokeWidth={1.6} aria-hidden /><span>{t('plugins.trust_note')}</span>
+  </div>;
+}
+
+export function Disclosure({ pkg, settings, technical = false }: {
+  pkg: Package; settings?: Record<string, string>; technical?: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const m = pkg.manifest;
+  const capabilities = pkg.capabilities ?? m.requires;
   const none = t('plugins.none');
   return <div className="plugin-disclosure">
-    <strong>{name(pkg, i18n.language)} · {m.version} · {t(`plugins.${pkg.source}`)}</strong>
-    <div>{m.id} · {t('plugins.publisher')} · {m.publisher || none}</div>
-    <div>{t('plugins.commands')} · {m.commands.map(c => title(c, i18n.language)).join(', ')}</div>
-    <div>{t('plugins.access')} · {m.permissions.content.map(k => t(`plugins.${k}`)).join(', ')}</div>
-    <div>{t('plugins.purpose')} · {m.purpose || none}</div>
-    <div>{t('plugins.network')} · {m.permissions.network.join(', ') || none}</div>
-    {m.forwarding && <strong>{t('plugins.forward')}</strong>}
-    {m.paid && <strong>{t('plugins.paid')}</strong>}
-    {m.settings.map(s => <div key={s.id}>{title(s, i18n.language)} · {settings?.[s.id] ?? s.default} {s.options.join(' / ')}</div>)}
-    <small>SHA-256 · {pkg.digest}</small>
+    {!technical && <div className="plugin-package-label">
+      <strong>{name(pkg, i18n.language)}</strong>
+      <span className="status-tag">{t(`plugins.${pkg.source}`)}</span>
+      <span>v{m.version}</span>
+    </div>}
+    <dl className="plugin-facts">
+      <dt>{t('plugins.publisher')}</dt><dd>{m.publisher || none}</dd>
+      <dt>{t('plugins.purpose')}</dt><dd>{m.purpose || none}</dd>
+      <dt>{t('plugins.commands')}</dt><dd>{m.commands.map(c => title(c, i18n.language)).join(', ')}</dd>
+      {m.permissions.content.length > 0 && <><dt>{t('plugins.access')}</dt>
+        <dd>{m.permissions.content.map(k => t(`plugins.${k}`)).join(', ')}</dd></>}
+      {!technical && <><dt>{t('plugins.network')}</dt><dd>{serviceNames(pkg) || m.paid || m.forwarding
+        ? <ServiceRisk pkg={pkg} /> : none}</dd></>}
+      {settings && m.settings.length > 0 && <><dt>{t('plugins.settings')}</dt>
+        <dd>{m.settings.map(s => <div key={s.id}>{title(s, i18n.language)} · {(settings[s.id] ?? s.default) || t('plugins.choose')}</div>)}</dd></>}
+      <dt>{t('plugins.plugin_id')}</dt><dd>{m.id} · API v{m.api}</dd>
+      {capabilities.length > 0 && <><dt>{t('plugins.capabilities')}</dt><dd>{capabilities.join(', ')}</dd></>}
+      <dt>SHA-256</dt><dd className="plugin-digest">{pkg.digest}</dd>
+    </dl>
   </div>;
 }
 

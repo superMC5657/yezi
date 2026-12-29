@@ -1,6 +1,35 @@
 # 用 TypeScript 编写本地插件
 
-## 在空目录创建回显插件
+## 选择 SDK 主版本
+
+两端使用同一份 ZIP。已验证的执行目标为 Windows x64，应用能否准备 Bun、用户是否授权及所需服务是否可用分别判断。安装、启用、设置页和预览都不会加载模块。
+
+| 命令 | 清单与上下文 |
+| --- | --- |
+| `bun packages/plugin-sdk/create.ts ../tool --api=2` | API v2，正文使用 `ctx.input`，选项返回稳定值和名称 |
+| `bun packages/plugin-sdk/create.ts ../local-echo` | API v1，命令保留顶层 `text` 和 `source`，选项返回字符串数组 |
+
+独立模板中的 `@yezi/plugin-sdk` 与 `@yezi/plugin-sdk/testing` 指向所选版本。直接使用仓库包时，v2 通过 `@yezi/plugin-sdk/v2` 与 `@yezi/plugin-sdk/v2/testing` 导入。两个模板共用下文的安装、测试和构建步骤。
+
+## v2 正文命令
+
+[清单样例](../../tests/fixtures/plugins/content-v2.json)和[独立模板](../../packages/plugin-sdk/template-v2/src/index.ts)展示两种配置。一个包只声明一个主版本。每条命令都要写 `input`、`location` 和 `result`。按实际使用的输入、结果、动态选项和服务填写 `requires`，每个标识只写一次。未知字段、能力缺失或多报都会使预检失败。
+
+| 位置 | 输入 | 结果 |
+| --- | --- | --- |
+| `app.readme.actions` | `content.readme` | `text` 或 `markdown` |
+| `app.changelog.actions` | `content.changelog` | `text` 或 `markdown` |
+
+`permissions.network` 为空或声明一个 `{kind:"loopback", service:"sample", host:"127.0.0.1"}`，后者要求 `network.loopback`。填写 `purpose`、`forwarding` 和 `paid`，明确说明回环服务是否可能继续转发或收费。地址限制只描述约定，运行的代码有当前用户的文件和网络权限。只安装信任的代码。
+
+1. `text`、`enum` 和 `boolean` 设置可设默认值。`dynamic` 不允许默认值，声明 `settings.dynamic`，并在 `options` 中实现同名函数。用户主动读取时返回 `{value,label}[]`，名称可重复，值必须唯一。空列表表示暂无可用选项。未选的动态设置缺席，开关在回调中是布尔值。
+2. 必填项设置 `required:true`。缺少必填值时，叶子引导用户进入设置。含必填动态项的插件必须提供 `preflight({command, settings, signal})`，按实际稳定值核实可用性。返回 `ready`、`configuration_required` 或 `service_unavailable`。检查只发生在用户同意执行之后，选项和检查都拿不到正文。
+3. 叶子复核会话、授权和证据后才交付 `input`，含 `kind`、`text` 和 `source: {repo, language}`。检查和命令共用一个 `AbortSignal` 和超时预算。若服务或设置已变，在发送前停止，请用户重试。不得静默替换设置、重试请求或转发未经授权的数据。
+4. 返回与声明一致的 `{type,content}`。两端保留 Markdown 源结构，以不可执行的文本展示并支持复制。错误用 [PluginError](../../packages/plugin-sdk/src/v2.ts) 的稳定类别，避免包含输入、设置与服务响应。永远不要把正文、凭据、选择或结果写入日志和偏好。
+
+[选择样例](../../packages/plugin-sdk/fixtures/selection-v2.ts)可在隔离测试中用 `mockSelection` 验证，生产预检暂不接受 `catalog.selection`。作者可以在测试中调用 [validateResult 和 validateOptions](../../packages/plugin-sdk/tools/results.ts)，以独立模板的 `sdk/limits.json` 核对宿主限额。设备实际执行以 Rust 复核为准。
+
+## v1 在空目录创建回显插件
 
 准备 Bun 1.5.0，在叶子仓库根执行以下命令。目标目录可不存在或为空。脚手架复制 SDK 源码、工具、锁文件及当前包大小限制。生成项目可单独移动，开发不需要编译叶子或发布 npm 包。
 
@@ -21,7 +50,7 @@ bun run build
 3. 编辑 `src/index.ts`，重新运行 `bun run dev`，成功后在客户端重新加载。输出目录内只能有构建工具生成的四个文件。若构建失败，修正后再重试。
 4. 修改 `plugin.json` 的身份、发布者、用途和版本，检查 README 和许可。构建命令在 `dist` 生成 `<id>-<version>.zip`，发布时只分发这一个跨平台包。
 
-## 清单与命令
+## v1 清单与命令
 
 参考[最小清单](../../tests/fixtures/plugins/valid.json)、[模板清单](../../packages/plugin-sdk/template/plugin.json)和[模板入口](../../packages/plugin-sdk/template/src/index.ts)。入口使用默认导出。
 
@@ -43,7 +72,7 @@ export default definePlugin({
 - `permissions.network` 列出外部服务 HTTPS 地址。如会发送数据，填写 `purpose`，并用 `forwarding`、`paid` 如实标明转发和可能收费。网络声明供用户审阅。插件能以当前用户身份读写文件和联网，Worker 无法提供系统权限或同进程数据隔离。只构建和信任经过审查的代码。
 - `settings` 的 `kind` 可选 `text`、`enum` 和 `dynamic`。固定枚举的 `default` 必须在 `options` 中。每个动态枚举对应一个同名的 `options` 函数，主动读取时直接返回字符串数组或其 Promise。
 
-## 上下文、错误与取消
+## v1 上下文、错误与取消
 
 命令收到 `text` 与 `source`（仓库 `repo`、正文类型 `kind`、文种 `language`）。选项调用没有这两个字段。两者都有界面语言 `locale`、字符串设置 `settings`、`AbortSignal` 类型的 `signal`、同步私有存储 `storage` 与 `diagnostic`。使用 [mockCommand 和 mockOptions](../../packages/plugin-sdk/src/testing.ts) 在测试中直接调用回调。
 
@@ -57,6 +86,6 @@ export default definePlugin({
 
 ZIP 文件顺序固定为 `plugin.json`、`index.js`、`README.md`、`LICENSE`，时间固定为 1980 年 1 月 1 日。同一输入及工具链可重复生成相同摘要。更改包内容须提升 SemVer 版本，并保持同一来源、插件 ID 和发布者。升级前再次核对权限与设置。
 
-清单的 `api` 为 SDK 主版本，独立于包的 `version` 和内部通信版本。同一主版本只新增可选字段。废弃项应在类型声明与指南中标注替代方式并保留到下一主版本。v1 尚无废弃项，`requires` 只支持省略或空数组。新主版本或未知必需能力会在预检阶段被拒绝。
+清单的 `api` 为 SDK 主版本，独立于包的 `version` 和内部通信版本。同一主版本只新增可选字段。废弃项应在类型声明与指南中标注替代方式并保留到下一主版本。v1 尚无废弃项，`requires` 只支持省略或空数组。只支持 v1 的旧客户端会拒绝 v2。升级到 v2 时更新清单、命令输入、选项和检查函数并提升包版本。旧授权不会迁移。
 
 SDK 本身的测试和双包故障样例复现步骤见 [SDK README](../../packages/plugin-sdk/README.md)。

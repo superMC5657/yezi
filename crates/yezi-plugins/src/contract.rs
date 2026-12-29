@@ -1,6 +1,8 @@
 use super::*;
-pub const API: u32 = 1;
-pub const IPC: u32 = 1;
+mod manifest;
+pub use manifest::*;
+pub const API: u32 = 2;
+pub const IPC: u32 = 2;
 pub type Result<T> = std::result::Result<T, Error>;
 pub type Settings = Map<String, String>;
 
@@ -13,6 +15,12 @@ pub enum Error {
     UnsupportedCapability,
     Identity,
     InvalidSetting,
+    ConfigurationRequired,
+    ServiceUnavailable,
+    InvalidOutput,
+    RateLimited,
+    GatewayAuth,
+    GatewayTimeout,
     Expired,
     Denied,
     MissingEvidence,
@@ -45,6 +53,8 @@ impl From<zip::result::ZipError> for Error {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Policy {
+    #[serde(skip)]
+    pub(crate) support: Capabilities,
     pub zip_bytes: usize,
     pub unpacked_bytes: usize,
     pub entries: usize,
@@ -56,6 +66,9 @@ pub struct Policy {
     pub frame_bytes: usize,
     pub input_bytes: usize,
     pub output_bytes: usize,
+    pub table_columns: usize,
+    pub table_title_bytes: usize,
+    pub table_cell_bytes: usize,
     pub queue: usize,
     pub handshake_ms: u64,
     pub timeout_ms: u64,
@@ -115,6 +128,8 @@ pub struct Manifest {
 pub struct Permissions {
     pub content: Vec<Kind>,
     pub network: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<Loopback>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Copy)]
 #[serde(rename_all = "lowercase")]
@@ -134,6 +149,10 @@ impl Kind {
 pub struct Command {
     pub id: String,
     pub location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Input>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ResultType>,
     pub title: String,
     #[serde(default)]
     pub title_en: Option<String>,
@@ -144,6 +163,7 @@ pub enum SettingKind {
     Text,
     Enum,
     Dynamic,
+    Boolean,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -154,6 +174,8 @@ pub struct Setting {
     #[serde(default)]
     pub title_en: Option<String>,
     pub kind: SettingKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
     #[serde(default)]
     pub options: Vec<String>,
     #[serde(default)]
@@ -178,56 +200,54 @@ impl Setting {
     pub fn valid(&self, v: &str) -> bool {
         v.len() <= 1024
             && !v.chars().any(char::is_control)
+            && (self.kind != SettingKind::Boolean || matches!(v, "true" | "false"))
             && (self.kind != SettingKind::Enum || self.options.iter().any(|o| o == v))
     }
 }
-impl Manifest {
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
-        // Reject repeated object members even for optional extensions.
-        let mut stack = vec![];
-        let mut string = None;
-        let mut escaped = false;
-        for (i, b) in bytes.iter().enumerate() {
-            if let Some(start) = string {
-                if escaped {
-                    escaped = false;
-                    continue;
-                }
-                if *b == b'\\' {
-                    escaped = true;
-                    continue;
-                }
-                if *b == b'"' {
-                    if bytes[i + 1..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b':') {
-                        let name: String = serde_json::from_slice(&bytes[start..=i])
-                            .map_err(|_| Error::InvalidPackage)?;
-                        if !stack
-                            .last_mut()
-                            .is_some_and(|s: &mut std::collections::HashSet<String>| s.insert(name))
-                        {
-                            return Err(Error::InvalidPackage);
-                        }
+pub(crate) fn reject_duplicate_keys(bytes: &[u8]) -> Result<()> {
+    // Reject repeated object members even for optional extensions.
+    let mut stack = vec![];
+    let mut string = None;
+    let mut escaped = false;
+    for (i, b) in bytes.iter().enumerate() {
+        if let Some(start) = string {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if *b == b'\\' {
+                escaped = true;
+                continue;
+            }
+            if *b == b'"' {
+                if bytes[i + 1..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b':') {
+                    let name: String = serde_json::from_slice(&bytes[start..=i])
+                        .map_err(|_| Error::InvalidPackage)?;
+                    if !stack
+                        .last_mut()
+                        .is_some_and(|s: &mut std::collections::HashSet<String>| s.insert(name))
+                    {
+                        return Err(Error::InvalidPackage);
                     }
-                    string = None;
                 }
-            } else {
-                match b {
-                    b'{' => stack.push(std::collections::HashSet::new()),
-                    b'}' => {
-                        stack.pop();
-                    }
-                    b'"' => string = Some(i),
-                    _ => (),
+                string = None;
+            }
+        } else {
+            match b {
+                b'{' => stack.push(std::collections::HashSet::new()),
+                b'}' => {
+                    stack.pop();
                 }
+                b'"' => string = Some(i),
+                _ => (),
             }
         }
-        let m: Self = serde_json::from_slice(bytes).map_err(|_| Error::InvalidPackage)?;
-        if m.api != API {
-            return Err(Error::UnsupportedApi);
-        }
-        if !m.requires.is_empty() {
-            return Err(Error::UnsupportedCapability);
-        }
+    }
+    Ok(())
+}
+impl Manifest {
+    fn validate_common(&self) -> Result<()> {
+        let m = self;
         let invalid = Err(Error::InvalidPackage);
         if !m.id.contains('.')
             || m.id.len() > 128
@@ -243,7 +263,7 @@ impl Manifest {
             || !unique(m.permissions.content.iter().map(|c| c.location()))
             || m.permissions.network.iter().any(|v| {
                 !v.starts_with("https://")
-                    || v.len() < 9
+                    || url::Url::parse(v).is_err()
                     || v.contains(['@', '?', '#'])
                     || v.chars().any(char::is_whitespace)
             })
@@ -252,11 +272,12 @@ impl Manifest {
                 !key(&c.id)
                     || !label(&c.title)
                     || c.title_en.as_deref().is_some_and(|s| !label(s))
-                    || !m
-                        .permissions
-                        .content
-                        .iter()
-                        .any(|k| k.location() == c.location)
+                    || (m.api == 1
+                        && !m
+                            .permissions
+                            .content
+                            .iter()
+                            .any(|k| k.location() == c.location))
             })
         {
             return invalid;
@@ -267,7 +288,9 @@ impl Manifest {
                 || s.title_en.as_deref().is_some_and(|s| !label(s))
                 || !s.valid(&s.default)
                 || match s.kind {
-                    SettingKind::Text | SettingKind::Dynamic => !s.options.is_empty(),
+                    SettingKind::Text | SettingKind::Dynamic | SettingKind::Boolean => {
+                        !s.options.is_empty()
+                    }
                     SettingKind::Enum => {
                         s.options.is_empty()
                             || !s.options.iter().all(|o| label(o))
@@ -278,19 +301,22 @@ impl Manifest {
                 return Err(Error::InvalidSetting);
             }
         }
-        Ok(m)
+        Ok(())
+    }
+    pub fn requires_preflight(&self) -> bool {
+        self.settings
+            .iter()
+            .any(|s| s.required && s.kind == SettingKind::Dynamic)
     }
     pub(crate) fn migrate(&self, old: &Settings) -> Settings {
         self.settings
             .iter()
-            .map(|s| {
-                (
-                    s.id.clone(),
-                    old.get(&s.id)
-                        .filter(|v| s.valid(v))
-                        .unwrap_or(&s.default)
-                        .clone(),
-                )
+            .filter_map(|s| {
+                let value = old.get(&s.id).filter(|v| s.valid(v)).unwrap_or(&s.default);
+                if self.api == 2 && s.kind == SettingKind::Dynamic && value.trim().is_empty() {
+                    return None;
+                }
+                Some((s.id.clone(), value.clone()))
             })
             .collect()
     }
@@ -303,11 +329,45 @@ pub enum Source {
     Bundled,
     Development,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Package {
     pub manifest: Manifest,
     pub digest: String,
     pub source: Source,
+}
+// Keep the exact v1 grant encoding independent of display-only capabilities.
+#[derive(Serialize)]
+pub(crate) struct PackageIdentity<'a> {
+    manifest: &'a Manifest,
+    digest: &'a str,
+    source: &'a Source,
+}
+impl Package {
+    pub(crate) fn identity(&self) -> PackageIdentity<'_> {
+        PackageIdentity {
+            manifest: &self.manifest,
+            digest: &self.digest,
+            source: &self.source,
+        }
+    }
+}
+impl Serialize for Package {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct DisplayPackage<'a> {
+            #[serde(flatten)]
+            identity: PackageIdentity<'a>,
+            capabilities: std::collections::BTreeSet<&'static str>,
+        }
+        DisplayPackage {
+            identity: self.identity(),
+            capabilities: self.manifest.capabilities(),
+        }
+        .serialize(serializer)
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Installed {
@@ -318,12 +378,40 @@ pub struct Installed {
     pub generation: String,
     #[serde(default)]
     pub grants: Vec<Grant>,
+    #[serde(default)]
+    pub needs_configuration: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<ErrorText>,
     #[serde(default)]
     pub purge_pending: bool,
 }
 impl Installed {
+    pub(crate) fn check_settings(&mut self) {
+        self.needs_configuration = self
+            .package
+            .manifest
+            .settings
+            .iter()
+            .filter(|s| {
+                s.required
+                    && self
+                        .settings
+                        .get(&s.id)
+                        .is_none_or(|v| v.trim().is_empty() || !s.valid(v))
+            })
+            .map(|s| s.id.clone())
+            .collect();
+    }
+    pub(crate) fn context(&self, locale: &str) -> Value {
+        let mut settings = json!(self.settings);
+        for field in &self.package.manifest.settings {
+            if field.kind == SettingKind::Boolean {
+                settings[&field.id] =
+                    json!(self.settings.get(&field.id).is_some_and(|v| v == "true"));
+            }
+        }
+        json!({"settings":settings,"locale":locale})
+    }
     pub fn can_read_options(&self, runtime: RuntimeState) -> bool {
         self.enabled && self.paused.is_none() && runtime != RuntimeState::Unsupported
     }
@@ -360,7 +448,30 @@ pub struct Evidence {
     pub session: String,
     pub repo: String,
 }
+/// Only a trusted provider can supply these fields. No application DTO crosses into a Worker.
+pub struct PublicApp {
+    pub id: String,
+    pub name: String,
+    pub release_repo: String,
+    pub license: Option<String>,
+    pub latest_version: Option<String>,
+    pub platforms: Option<Vec<String>>,
+}
+pub struct SelectionEvidence {
+    pub account: String,
+    pub session: String,
+    pub apps: Vec<PublicApp>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct SelectionRow {
+    pub reference: String,
+    pub name: String,
+    pub values: Map<String, Value>,
+}
 pub trait Provider: Send + Sync {
+    fn project(&self, _: &[String]) -> Result<SelectionEvidence> {
+        Err(Error::UnsupportedCapability)
+    }
     fn resolve(&self, reference: &Reference) -> Result<Evidence>;
 }
 pub trait Events: Send + Sync {
@@ -376,6 +487,7 @@ pub struct Preview {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Prompt {
+    pub selection: Vec<SelectionRow>,
     pub permit: String,
     pub granted: bool,
     pub repo: String,
@@ -480,6 +592,14 @@ pub enum Action {
         id: String,
         command: String,
         reference: Reference,
+        request: String,
+        locale: String,
+    },
+    Select {
+        id: String,
+        command: String,
+        current: String,
+        items: Vec<String>,
         request: String,
         locale: String,
     },

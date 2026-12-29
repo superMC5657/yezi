@@ -11036,6 +11036,7 @@ dependencies = [
  "tokio-util",
  "tree-sitter",
  "tree-sitter-javascript",
+ "url",
  "uuid",
  "windows-sys 0.59.0",
  "yezi-model",

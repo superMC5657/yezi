@@ -1,4 +1,5 @@
 use super::*;
+mod permissions;
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the pinned release ZIP in YEZI_TEST_BUN_ZIP"]
@@ -64,6 +65,29 @@ async fn managed_runtime() {
 }
 
 const VALID: &str = include_str!("../../../tests/fixtures/plugins/valid.json");
+const CONTENT_V2: &str = include_str!("../../../tests/fixtures/plugins/content-v2.json");
+const SELECTION_V2: &str = include_str!("../../../tests/fixtures/plugins/selection-v2.json");
+
+#[test]
+fn only_the_test_provider_supports_catalog_selection() {
+    assert_eq!(
+        Manifest::parse(SELECTION_V2.as_bytes()),
+        Err(Error::UnsupportedCapability)
+    );
+    let m = Manifest::parse_with(SELECTION_V2.as_bytes(), Capabilities::SyntheticCatalog).unwrap();
+    assert_eq!(
+        m.capabilities().into_iter().collect::<Vec<_>>(),
+        ["catalog.selection", "result.table"]
+    );
+}
+
+#[test]
+fn author_can_declare_two_different_results_and_a_loopback_dependency() {
+    let manifest = Manifest::parse(CONTENT_V2.as_bytes()).unwrap();
+    assert_eq!(manifest.api, 2);
+    assert_eq!(manifest.commands.len(), 2);
+    assert_eq!(manifest.requires.len(), 6);
+}
 const BODY: &str = "Private marker 055 中文";
 struct Fake;
 impl Provider for Fake {
@@ -1001,4 +1025,74 @@ async fn long_windows_paths_support_install_upgrade_and_rollback() {
             .version,
         "1.0.0"
     );
+}
+
+#[test]
+fn author_and_host_reject_the_same_incompatible_combinations() {
+    let rows: Vec<(String, String, Value)> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/plugins/invalid-combinations.json"
+    ))
+    .unwrap();
+    for (name, path, change) in rows {
+        let source = match name.as_str() {
+            "valid" => VALID,
+            "content-v2" => CONTENT_V2,
+            "selection-v2" => SELECTION_V2,
+            _ => panic!("unknown fixture"),
+        };
+        let mut row: Value = serde_json::from_str(source).unwrap();
+        if !path[1..].contains('/') {
+            row[&path[1..]] = change;
+        } else {
+            *row.pointer_mut(&path).unwrap() = change;
+        }
+        assert!(
+            Manifest::parse_with(&encode(&row), Capabilities::SyntheticCatalog).is_err(),
+            "{name} {path}"
+        );
+    }
+}
+
+#[test]
+fn v1_https_disclosure_needs_a_valid_destination_and_has_real_capabilities() {
+    let mut m: Value = serde_json::from_str(VALID).unwrap();
+    m["purpose"] = json!("Send text");
+    m["permissions"]["network"] = json!(["https://:bad"]);
+    assert!(Manifest::parse(&encode(&m)).is_err());
+    m["permissions"]["network"] = json!(["https://example.org"]);
+    let v1 = Manifest::parse(&encode(&m)).unwrap();
+    assert_eq!(
+        v1.capabilities().into_iter().collect::<Vec<_>>(),
+        [
+            "content.readme",
+            "network.https",
+            "result.markdown",
+            "result.text"
+        ]
+    );
+}
+
+#[test]
+fn display_includes_v1_derived_capabilities_without_changing_stored_scopes() {
+    let mut manifest: Value = serde_json::from_str(VALID).unwrap();
+    manifest["purpose"] = json!("Remote");
+    manifest["permissions"]["network"] = json!(["https://example.org"]);
+    manifest["settings"] = json!([{"id":"route","title":"Route","kind":"dynamic"}]);
+    let p = package::inspect(
+        &zip(&manifest.to_string()),
+        Source::Local,
+        &Policy::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        json!(p)["capabilities"],
+        json!([
+            "content.readme",
+            "network.https",
+            "result.markdown",
+            "result.text",
+            "settings.dynamic"
+        ])
+    );
+    assert!(p.manifest.requires.is_empty());
 }

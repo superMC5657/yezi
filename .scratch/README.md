@@ -5,10 +5,11 @@
 | [052 · GitHub 源码仓与安装包发布仓分离](./052-github-release-repo/spec.md) | 已实施 · [自动化验收与未执行项](./052-github-release-repo/acceptance.md) |
 | [053 · 广场第一阶段 · 作品发现与讨论体验优化](./053-launchpad-creation/spec.md) | 已实施 · [本地验收与未执行项](./053-launchpad-creation/acceptance.md) |
 | [054 · 广场第二阶段 · 实时交流](./054-launchpad-chat/spec.md) | 服务方案、预算和试点规模待评审，须先通过[第一阶段验收](./053-launchpad-creation/issues/05-discovery.md) |
-| [055 · 独立插件子系统与共享 Bun 宿主](./055-plugin-runtime/spec.md) | 首版第一阶段 · 先验证专用 IPC 与 Worker 回收，再实现独立 crate、TypeScript SDK 和双端接入 |
-| [056 · 官方插件、离线发现与 Magpie](./056-text-plugins/spec.md) | 首版第二阶段 · 依赖 055 验收，随客户端交付基础翻译和要点提炼，无需在线市场 |
-| [057 · 第三方插件市场与独立发布](./057-plugin-market/spec.md) | 后续阶段 · 暂缓实施，056 验收后另行排期 |
+| [055 · 独立插件子系统与共享 Bun 宿主](./055-plugin-runtime/spec.md) | 已实施 · [Windows x64 双端基线](./055-plugin-runtime/acceptance.md) |
+| [056 · 官方插件、离线发现与 Magpie](./056-text-plugins/spec.md) | 依赖 060-05 · 两款官方包直接使用公开 SDK v2 |
+| [057 · 第三方插件市场与独立发布](./057-plugin-market/spec.md) | 依赖 056-06、060-06 与 060-07 · 仅验收本机签名测试源 |
 | [058 · Release 构建资产匹配](./058-release-asset-matching/spec.md) | 已实施 · [真实样本与回放验收](./058-release-asset-matching/acceptance.md) |
+| [060 · 叶子插件开放 API](./060-plugin-api/spec.md) | [阶段验收](./060-plugin-api/acceptance.md) · 正文 API → 056 → 公开目录 → 执行边界评估 |
 
 **部分验收：40/48；原生及条件项见记录，未发布** · [049 共享核心与双壳优化执行计划](./049-core-and-dual-shell-optimization/executor.md) · [分规格](./049-core-and-dual-shell-optimization/specs/) · [验收记录](./049-core-and-dual-shell-optimization/verification.md)
 

@@ -2117,6 +2117,49 @@ mod shared_data_tests {
                 assert_eq!(*pid.get_or_insert(next), next);
                 println!("Tauri {id} · PID {next}");
             }
+            if let Some(v2) = std::env::var_os("YEZI_TEST_V2") {
+                let references = yezi_core::services::plugins::fixtures::seed(&rt);
+                let path = std::path::PathBuf::from(v2).join("content.zip");
+                let Reply::Preview(preview) = runtime
+                    .block_on(rt.plugins.dispatch(Action::Preview { path }))
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                let id = preview.id.clone();
+                call(json!({"action":"install","token":preview.token,"enable":true}));
+                let choices = call(
+                    json!({"action":"options","id":id,"key":"route","request":"load","locale":"en-US"}),
+                );
+                assert_eq!(choices[0]["value"], "team/A");
+                call(
+                    json!({"action":"configure","id":id,"settings":{"compact":"true","route":"team/A"}}),
+                );
+                for (command, r) in ["echo", "changes"].into_iter().zip(references) {
+                    let reference = json!({"appId":r.app_id,"kind":r.kind,"language":r.language,"digest":r.digest,"releaseId":r.release_id,"tag":r.tag});
+                    let prompt = call(
+                        json!({"action":"authorize","id":id,"command":command,"request":command,"locale":"en-US","reference":reference}),
+                    );
+                    assert_eq!(prompt["granted"], false);
+                    let reply =
+                        call(json!({"action":"run","permit":prompt["permit"],"access":"session"}));
+                    assert_eq!(
+                        reply["type"],
+                        if command == "echo" {
+                            "text"
+                        } else {
+                            "markdown"
+                        }
+                    );
+                    assert_eq!(reply["content"], format!("verified {command}"));
+                }
+                assert_eq!(
+                    call(json!({"action":"snapshot"}))["runtime"]["pid"].as_u64(),
+                    pid
+                );
+                println!("Tauri v2 {id} · 2 commands, shared pid={pid:?}");
+                call(json!({"action":"remove","id":id,"purge":true}));
+            }
             for (id, _) in entries {
                 call(json!({"action":"remove","id":id,"purge":true}));
             }

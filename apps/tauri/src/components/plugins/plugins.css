@@ -13,10 +13,12 @@
   padding: 12px 16px;
   gap: 4px;
 }
-.plugin-disclosure strong { color: var(--text-primary); }
-.plugin-disclosure > strong:first-child { font-size: var(--font-md); margin-bottom: 4px; }
-.plugin-disclosure small { font-size: var(--font-sm); user-select: text; }
-.plugin-trust { line-height: 1.65; }
+.plugin-trust { display: flex; gap: 8px; align-items: flex-start; line-height: 1.65; }
+.plugin-trust svg { color: var(--status-warning); margin-top: 3px; flex: none; }
+.plugin-confirm-footer { flex-wrap: wrap; gap: 12px; }
+.plugin-confirm-footer .modal-footer-start { align-items: center; gap: 8px; }
+.plugin-confirm-footer .plugin-select { flex: 0 1 auto; }
+.plugin-confirm-footer input { accent-color: var(--brand-primary); }
 .plugin-actions {
   display: flex;
   align-items: center;
@@ -25,7 +27,7 @@
   margin-block: 6px;
 }
 .plugin-body [role=alert] { color: var(--status-warning); }
-.plugin-body input:not([type=checkbox]), .plugin-body select {
+.plugin-body input:not([type=checkbox]):not(.settings-input), .plugin-select select {
   min-width: 0;
   font: inherit;
   color: var(--text-primary);
@@ -107,3 +109,85 @@
 .plugin-paused { display: block; font-size: var(--font-sm); }
 .plugin-progress { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .plugin-progress progress { flex: 1; min-width: 0; accent-color: var(--brand-primary); }
+
+.plugin-heading-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.plugin-glyph.plugin-hero { width: 44px; height: 44px; border-radius: var(--radius-xl); color: var(--text-primary); }
+.plugin-editor { gap: 16px; }
+.plugin-editor .settings-section { margin: 0; }
+.plugin-section-title {
+  margin: 0 0 8px;
+  font-size: var(--font-base);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-secondary);
+}
+.plugin-editor .settings-group { background: var(--bg-fill-control); border-radius: var(--radius-lg); }
+.plugin-editor .settings-row { padding: 12px 16px; font-size: var(--font-md); }
+.plugin-editor .settings-row-controls { flex: 1 1 55%; }
+.plugin-editor .settings-row-controls .btn-fluent { flex-shrink: 0; }
+.plugin-editor .settings-input { font-size: var(--font-base); min-height: 32px; }
+.plugin-select { position: relative; min-width: 0; flex: 1; display: inline-flex; align-items: center; }
+.plugin-select > svg { position: absolute; right: 10px; color: var(--text-secondary); pointer-events: none; }
+.plugin-select select {
+  flex: 1;
+  display: block;
+  width: 100%;
+  appearance: none;
+  font-size: var(--font-base);
+  min-height: 32px;
+  text-overflow: ellipsis;
+  padding-right: 32px;
+  background: var(--bg-input);
+  border-color: var(--border-color);
+}
+.plugin-select select:disabled { color: var(--text-secondary); }
+.plugin-select select:enabled:hover { border-color: var(--border-highlight); }
+.plugin-access { display: flex; flex-direction: column; gap: 8px; }
+.plugin-access-line, .plugin-grants, .plugin-details, .plugin-package-label, .plugin-service {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.plugin-access-line > svg, .plugin-details > svg { flex: none; color: var(--text-secondary); }
+.plugin-access-line .plugin-note { margin-left: auto; }
+.plugin-access .plugin-note { font-size: var(--font-sm); }
+.plugin-scope { color: var(--text-secondary); }
+.plugin-service { gap: 4px 12px; }
+.plugin-service span + span { color: var(--text-primary); font-weight: var(--font-weight-medium); }
+.plugin-grants { justify-content: space-between; font-size: var(--font-sm); color: var(--text-secondary); }
+.plugin-details {
+  width: 100%;
+  color: var(--text-primary);
+  font: inherit;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  border: none;
+}
+.plugin-details:hover { color: var(--text-secondary); }
+.plugin-details > svg:last-child { margin-left: auto; }
+.plugin-details + .plugin-disclosure { margin-top: 12px; }
+.plugin-facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 18px;
+}
+.plugin-package-label { margin-bottom: 8px; }
+.plugin-package-label strong { font-size: var(--font-lg); color: var(--text-primary); }
+.plugin-facts dt { color: var(--text-secondary); }
+.plugin-facts dd { margin: 0; color: var(--text-primary); user-select: text; }
+.plugin-facts .plugin-digest { font-size: var(--font-sm); font-family: ui-monospace, monospace; color: var(--text-secondary); }
+.plugin-confirm { display: flex; flex-direction: column; gap: 8px; }
+.plugin-editor-footer { flex-wrap: wrap; }
+.plugin-editor-footer .modal-footer-start { gap: 0; flex-wrap: wrap; }
+.plugin-editor-footer .modal-footer-actions button { padding-inline: 20px; }
+.plugin-table { display: grid; overflow-x: auto; user-select: text; }
+.plugin-table table { border-collapse: collapse; }
+.plugin-table th, .plugin-table td {
+  padding: 8px 12px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: pre-wrap;
+}

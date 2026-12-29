@@ -9,18 +9,25 @@ export interface Reference {
   appId: string; kind: Kind; language: string; digest: string; releaseId?: string; tag?: string;
 }
 export interface Named { title: string; title_en?: string | null; id: string }
+export type Choice = string | { value: string; label: string };
+export type Field = 'license' | 'latestVersion' | 'platforms';
+export type CommandInput = { kind: 'content.readme' | 'content.changelog' }
+  | { kind: 'catalog.selection'; min: number; max: number; fields: Field[] };
 export interface Package {
+  capabilities?: string[];
   source: Source;
   digest: string;
   manifest: {
+    api: 1 | 2; requires: string[];
     id: string; version: string; name: string; name_en?: string | null;
     publisher: string; purpose: string; forwarding: boolean; paid: boolean;
-    permissions: { content: Kind[]; network: string[] };
-    commands: (Named & { location: string })[];
-    settings: (Named & { kind: 'text' | 'enum' | 'dynamic'; options: string[]; default: string })[];
+    permissions: { content: Kind[]; network: string[]; services?: { kind: string; service: string; host: string }[] };
+    commands: (Named & { location: string; input?: CommandInput; result?: Output['type'] })[];
+    settings: (Named & { kind: 'text' | 'enum' | 'dynamic' | 'boolean'; required?: boolean; options: string[]; default: string })[];
   };
 }
 export interface Installed {
+  needs_configuration?: string[];
   package: Package; previous?: Package | null; generation: string; settings: Record<string, string>;
   enabled: boolean; purge_pending?: boolean; paused?: string; grants: { account: string; command: string; kind: Kind; duration: Access }[];
 }
@@ -37,8 +44,14 @@ export interface Snapshot {
   diagnostics: { id: string; version: string; phase: string; elapsed_ms: number; error?: string | null }[];
 }
 export interface Preview { settings: Record<string, string>; package: Package; current?: Installed | null; token: string; id: string }
-export interface Prompt { plugin: Installed; repo: string; command: string; account: string; permit: string; granted: boolean }
-export interface Output { type: 'text' | 'markdown'; content: string }
+export interface SelectionRow { reference: string; name: string; values: Record<string, string | string[] | null> }
+export interface Prompt { selection?: SelectionRow[]; plugin: Installed; repo: string; command: string; account: string; permit: string; granted: boolean }
+export interface Table {
+  type: 'table';
+  columns: { key: string; title: string }[];
+  rows: { ref: string; name: string; cells: Record<string, string | null> }[];
+}
+export type Output = { type: 'text' | 'markdown'; content: string } | Table;
 export type Action =
   | { action: 'snapshot' | 'clean' }
   | { action: 'bundled'; name: string }

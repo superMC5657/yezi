@@ -1,6 +1,6 @@
 # 04　两端接入通用设置、授权与结果
 
-Status: needs-triage
+Status: resolved
 
 [060 规格](../spec.md) · [接口契约](../contract.md) · 前置 [03](03-runtime.md)
 
@@ -17,3 +17,5 @@ GPUI、Tauri 使用同一 Core 判定，分别渲染命令入口、必填设置�
 - 中英文、键盘焦点、主题、缩放、长名称、计数、IPC 和 Demo 无真实请求均通过。打开管理、安装、重启和打开设置不执行插件。
 
 ## Comments
+
+Tauri 通过命令跳转、必填选择、布尔开关、重名选项、表格及旧版状态回归，GPUI 通过对应视图与选项、复制文本、焦点及错误测试。Demo 只在内存中模拟。使用现有 plugin_action 桥。

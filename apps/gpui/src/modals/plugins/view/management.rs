@@ -1,7 +1,7 @@
 use super::*;
 use crate::{components::status_icon, theme::FONT_WEIGHT_SEMIBOLD};
 
-fn glyph(icon: YeziIcon, large: bool, theme: &YeziTheme) -> gpui::Div {
+pub(super) fn glyph(icon: YeziIcon, large: bool, theme: &YeziTheme) -> gpui::Div {
     h_flex()
         .flex_shrink_0()
         .size(theme.space(if large { 56. } else { 38. }))
@@ -19,7 +19,7 @@ fn glyph(icon: YeziIcon, large: bool, theme: &YeziTheme) -> gpui::Div {
         ))
 }
 
-fn secondary(theme: &YeziTheme, text: String) -> gpui::Div {
+pub(super) fn secondary(theme: &YeziTheme, text: String) -> gpui::Div {
     div()
         .text_size(theme.typography.base)
         .text_color(theme.palette.text_secondary)
@@ -392,6 +392,9 @@ impl PluginDialog {
                         .gap_1()
                         .child(div().truncate().child(name.to_owned()))
                         .child(secondary(theme, meta).text_size(theme.typography.sm))
+                        .when(!p.needs_configuration.is_empty(), |col| {
+                            col.child(secondary(theme, tr(l, "configuration_required")))
+                        })
                         .when_some(p.paused.as_deref(), |column, reason| {
                             column.child(
                                 div()

@@ -23,8 +23,8 @@ function host() {
     if (jsonrpc !== "2.0" || !Number.isSafeInteger(id) || id <= lastId || !params)
       fail();
     lastId = id;
-    if (method === "hello" && id === 1 && params.ipc === 1) {
-      return finish(id, { ipc: 1, version: Bun.version, pid: process.pid });
+    if (method === "hello" && id === 1 && params.ipc === 2) {
+      return finish(id, { ipc: 2, version: Bun.version, pid: process.pid });
     }
     if (method === "shutdown")
       return socket.end(() => process.exit(0));
@@ -50,7 +50,7 @@ function host() {
         fail();
       if (method === "load")
         return finish(id, true);
-      if (method !== "command" && method !== "options")
+      if (method !== "command" && method !== "options" && method !== "preflight")
         fail();
       slot.pending = frame;
       slot.worker.postMessage(frame);
@@ -107,27 +107,34 @@ function host() {
 }
 function worker() {
   let plugin;
+  let api = 1;
   let abort;
-  const matches = (table, expected) => Object.keys(table ?? {}).length === expected.length && expected.every((k) => Object.hasOwn(table, k) && typeof table[k] === "function");
+  const matches = (table, expected) => table != null && typeof table === "object" && !Array.isArray(table) && Object.keys(table).length === expected.length && expected.every((k) => Object.hasOwn(table, k) && typeof table[k] === "function");
   self.onmessage = async ({ data: { id, method, params } }) => {
     if (method === "cancel") {
       abort?.abort();
       return;
     }
+    let retain = false;
     try {
       if (method === "load") {
         const url = URL.createObjectURL(new Blob([params.script], { type: "text/javascript" }));
         try {
-          plugin = (await import(url)).default;
+          const entry = await import(url);
+          plugin = entry.default;
+          api = params.api ?? 1;
+          if (api === 2 && (Object.keys(entry).length !== 1 || Object.keys(plugin).some((k) => !["commands", "options", "preflight"].includes(k)) || (params.preflight ? typeof plugin.preflight !== "function" : Object.hasOwn(plugin, "preflight"))))
+            throw Error();
         } finally {
           URL.revokeObjectURL(url);
         }
-        if (!matches(plugin.commands, params.commands) || !matches(plugin.options, params.options))
+        if (!matches(plugin.commands, params.commands) || !matches(plugin.options ?? {}, params.options))
           throw Error();
         postMessage({ id, result: true });
         return;
       }
-      abort = new AbortController;
+      if (method !== "command" || !abort)
+        abort = new AbortController;
       const data = new Map(Object.entries(params.data));
       const storage = {
         get: (key) => structuredClone(data.get(key)),
@@ -152,17 +159,22 @@ function worker() {
           noted = categories.indexOf(code) + 1;
         }
       };
-      const fn = (method === "command" ? plugin.commands : plugin.options)[params.name];
+      const fn = method === "preflight" ? plugin.preflight : (method === "command" ? plugin.commands : plugin.options)[params.name];
       const value = await fn(ctx);
       if (Buffer.byteLength(JSON.stringify(value)) > params.output_bytes)
-        throw Error();
+        throw { code: "limit" };
+      retain = method === "preflight" && value === "ready";
       postMessage({ id, result: { value, data: Object.fromEntries(data), noted } });
     } catch (error) {
       const codes = ["invalid_input", "unavailable", "cancelled", "storage"];
-      const index = codes.indexOf(error?.code ?? "");
+      if (api === 2)
+        codes.push("limit", "configuration_required", "invalid_output", "rate_limited", "gateway_auth", "gateway_timeout");
+      const code = error?.code ?? "";
+      const index = api === 1 && code === "unavailable" ? -1 : codes.indexOf(code);
       postMessage({ id, error: method === "load" ? -32001 : index < 0 ? -32002 : -32003 - index });
     } finally {
-      abort = undefined;
+      if (!retain)
+        abort = undefined;
     }
   };
   postMessage("ready");

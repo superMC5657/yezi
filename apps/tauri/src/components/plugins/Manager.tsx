@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, CodeXml, Cpu, FolderOpen, Package, Plus, Puzzle, Settings2 } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, CodeXml, Cpu, FolderOpen, Package, Plus, Puzzle, Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { choosePlugin, pluginAction, type Action, type Installed, type Preview, type Snapshot } from '../../services/api/plugins';
+import { choosePlugin, pluginAction, type Action, type Choice, type Preview, type Snapshot } from '../../services/api/plugins';
 import { ModalHeader } from '../ModalHeader';
 import { ModalShell } from '../ModalShell';
+import { Editor } from './Editor';
 import { SettingsIconButton, SettingsRow } from '../SettingsRow';
 import { ToggleSwitch } from '../ToggleSwitch';
-import { Disclosure, mib, name, Paused, PluginError, Runtime, runtimeFailure, title, useRequest, useSnapshot } from './shared';
+import { Disclosure, mib, name, Paused, PluginError, Runtime, runtimeFailure, TrustNotice, useRequest, useSnapshot } from './shared';
 
 const btn = 'btn-fluent btn-secondary btn-compact';
 const ghost = 'btn-fluent btn-ghost btn-compact';
@@ -23,19 +24,20 @@ export function PluginsRow() {
 
 type Page = { preview: Preview } | { id: string } | { tools: true } | undefined;
 
-function Manager({ close }: { close: () => void }) {
+export function Manager({ close, initialId }: { close: () => void; initialId?: string }) {
   const { t, i18n } = useTranslation();
   const { snapshot, refresh, failed } = useSnapshot();
   const job = useRequest();
-  const [page, set] = useState<Page>();
+  const [page, set] = useState<Page>(initialId ? { id: initialId } : undefined);
   const [expanded, expand] = useState(false);
   const [enable, setEnable] = useState(false);
-  const [options, setOptions] = useState<{ generation: string; items: Record<string, string[]> }>();
+  const [options, setOptions] = useState<{ generation: string; items: Record<string, Choice[]> }>();
   const preview = page && 'preview' in page ? page.preview : null;
   const id = page && 'id' in page ? page.id : '';
   const selected = snapshot?.plugins[id];
   function back() {
     job.cancel();
+    if (initialId) { close(); return; }
     setOptions(undefined);
     setEnable(false);
     set(undefined);
@@ -49,7 +51,7 @@ function Manager({ close }: { close: () => void }) {
   function loadOptions(key: string) {
     if (!selected) return;
     const generation = selected.generation;
-    job.perform(request => pluginAction<string[]>({ action: 'options', id, key, request, locale: i18n.language }),
+    job.perform(request => pluginAction<Choice[]>({ action: 'options', id, key, request, locale: i18n.language }),
       values => setOptions(old => ({ generation,
         items: { ...(old?.generation === generation ? old.items : {}), [key]: [...new Set(values)] },
       })));
@@ -63,12 +65,7 @@ function Manager({ close }: { close: () => void }) {
   const empty = entries.length === 0;
   const install = <button disabled={job.busy} className={empty ? 'btn-fluent btn-primary' : btn} onClick={() => pick(false)}>
     <Plus aria-hidden />{t('plugins.preview')}</button>;
-  return <ModalShell layer="top" size="md" fillHeight onClose={onClose} ariaLabel={heading}>
-    <ModalHeader title={heading} closeLabel={t('plugins.close')} onClose={close} closeDisabled={committing}
-      actions={page ? <button className={ghost} disabled={committing} onClick={back}>{t('plugins.back')}</button>
-        : snapshot?.development && <button className={ghost} disabled={job.busy} onClick={() => set({ tools: true })}>
-          <CodeXml aria-hidden />{t('plugins.tools')}</button>} />
-    <div className="modal-body plugin-body plugin-manager" aria-busy={job.busy}>
+  const feedback = <>
       {snapshot?.storage_error && <span role="alert">{t('plugins.storage_error')}</span>}
       {failed && <button className={btn} onClick={refresh}>{t('plugins.retry')}</button>}
       {selected && runtime && runtime.state !== 'ready' && <Runtime runtime={runtime} />}
@@ -77,6 +74,23 @@ function Manager({ close }: { close: () => void }) {
         <span role="status">{t('plugins.busy')}</span>
         {job.canCancel && <button className={btn} onClick={job.cancel}>{t('common.cancel')}</button>}
       </div>}
+  </>;
+  const pkg = selected?.package;
+  const display = pkg && name(pkg, i18n.language);
+  return <ModalShell layer="top" size="md" fillHeight={!id && (!preview || !!preview.current)} onClose={onClose} ariaLabel={heading}>
+    <ModalHeader title={display ? <span className="plugin-heading-name" title={display}>{display}</span> : heading}
+      icon={pkg && <span className="plugin-glyph plugin-hero"><Puzzle size={24} strokeWidth={1.5} aria-hidden /></span>}
+      subtitle={pkg && [pkg.manifest.publisher, 'v' + pkg.manifest.version, t(`plugins.${pkg.source}`)].filter(Boolean).join('  ·  ')}
+      closeLabel={t('plugins.close')} onClose={close} closeDisabled={committing}
+      actions={page ? <button className={ghost} disabled={committing} onClick={back}><ArrowLeft aria-hidden />{t('plugins.back')}</button>
+        : snapshot?.development && <button className={ghost} disabled={job.busy} onClick={() => set({ tools: true })}>
+          <CodeXml aria-hidden />{t('plugins.tools')}</button>} />
+    {selected && !selected.purge_pending
+      ? <Editor key={selected.generation} {...{ id, selected, submit, loadOptions, back }} feedback={feedback} busy={job.busy}
+          options={options?.generation === selected.generation ? options.items : {}}
+          canRun={selected.enabled && !selected.paused && runtime?.state !== 'unsupported'} />
+      : <div className="modal-body plugin-body plugin-manager" aria-busy={job.busy}>
+      {feedback}
       {snapshot && !page && <>
         <div className={empty ? 'plugin-empty' : 'plugin-list-heading'}>
           {empty ? <>
@@ -95,6 +109,7 @@ function Manager({ close }: { close: () => void }) {
             <span className="plugin-glyph"><Package size={19} strokeWidth={1.5} aria-hidden /></span>
             <div className="plugin-identity"><div title={label}>{label}</div>
               <small>{p.package.manifest.version} · {t(`plugins.${p.package.source}`)}</small>
+              {!!p.needs_configuration?.length && <div className="plugin-note">{t('plugins.configuration_required')}</div>}
               {p.paused && <Paused reason={p.paused} />}
             </div>
             {p.purge_pending
@@ -128,22 +143,22 @@ function Manager({ close }: { close: () => void }) {
           <Disclosure pkg={preview.current.package} settings={preview.current.settings} /></>}
         {preview.current && <strong>{t('plugins.selected')}</strong>}
         <Disclosure pkg={preview.package} settings={preview.settings} />
-        <span className="plugin-trust">{t('plugins.trust_note')}</span>
-        {!preview.current && <label><input type="checkbox" checked={enable}
-          onChange={e => setEnable(e.target.checked)} />{t('plugins.enable_install')}</label>}
-        <div className="plugin-actions">
-          <button className="btn-fluent btn-primary" disabled={job.busy}
-            onClick={() => submit({ action: 'install', token: preview.token, enable })}>
-            {preview.current ? t('plugins.trust_update') : t('plugins.trust')}</button>
-          {!job.busy && <button className={btn} onClick={back}>{t('common.cancel')}</button>}
-        </div>
+        <TrustNotice />
       </>}
       {selected?.purge_pending && !job.busy && <button className={btn}
         onClick={() => submit({ action: 'remove', id, purge: true })}>{t('plugins.retry_purge')}</button>}
-      {selected && !selected.purge_pending && <Editor key={selected.generation} {...{ id, selected, submit, loadOptions }} busy={job.busy}
-        options={options?.generation === selected.generation ? options.items : {}}
-        canRun={selected.enabled && !selected.paused && runtime?.state !== 'unsupported'} />}
-    </div>
+    </div>}
+    {preview && <div className="modal-footer plugin-confirm-footer">
+      {!preview.current && <label className="modal-footer-start">
+        <input type="checkbox" checked={enable} disabled={job.busy}
+          onChange={e => setEnable(e.target.checked)} />{t('plugins.enable_install')}</label>}
+      <div className="modal-footer-actions">
+        {!job.busy && <button className="btn-fluent btn-secondary" onClick={back}>{t('common.cancel')}</button>}
+        <button className="btn-fluent btn-primary" disabled={job.busy}
+          onClick={() => submit({ action: 'install', token: preview.token, enable })}>
+          {preview.current ? t('plugins.trust_update') : t('plugins.trust')}</button>
+      </div>
+    </div>}
     {!page && snapshot && runtime && <RuntimeFooter runtime={runtime} error={job.runtimeError} expanded={expanded} expand={expand} busy={job.busy}
       diagnostics={!snapshot.development && snapshot.diagnostics.length ? () => set({ tools: true }) : undefined}
       clean={() => submit({ action: 'clean' })}
@@ -204,50 +219,4 @@ function RuntimeActions({ runtime, diagnostics, clean, repair }: RuntimeActionsP
     {diagnostics && <button className={ghost} onClick={diagnostics}>{t('plugins.diagnostics')}</button>}
     {runtime.disk > 0 && <button ref={cleanButton} className={btn} onClick={() => setConfirm('clean')}>{t('plugins.clean')}</button>}
   </div>;
-}
-
-function Editor({ id, selected, options, submit, loadOptions, busy, canRun }: {
-  id: string; selected: Installed; options: Record<string, string[]>; submit: (action: Action) => void;
-  loadOptions: (key: string) => void; busy: boolean; canRun: boolean;
-}) {
-  const { t, i18n } = useTranslation();
-  const [settings, set] = useState(selected.settings);
-  const [confirm, show] = useState<'remove' | 'rollback'>();
-  const [purge, clear] = useState(false);
-  return <>
-    <Disclosure pkg={selected.package} settings={selected.settings} />
-    {selected.package.manifest.settings.length > 0 && <>
-      <span>{t('plugins.no_secret')}</span>
-      {selected.package.manifest.settings.map(s => {
-        const value = settings[s.id] ?? '';
-        const update = (next: string) => set({ ...settings, [s.id]: next });
-        const values = s.kind === 'dynamic' ? options[s.id] ?? [] : s.options;
-        return <div key={s.id} className="plugin-actions"><label>{title(s, i18n.language)}
-          {s.kind === 'text' ? <input value={value} onChange={e => update(e.target.value)} />
-            : <select value={value} onChange={e => update(e.target.value)}>
-              {!values.includes(value) && <option value={value}>{value}</option>}
-              {values.map(v => <option key={v} value={v}>{v}</option>)}
-            </select>}</label>
-          {s.kind === 'dynamic' && <button className={btn} disabled={busy || !canRun}
-            onClick={() => loadOptions(s.id)}>{t('plugins.options')}</button>}</div>;
-      })}
-    </>}
-    {selected.grants.map((g, i) => <span key={i}>{g.account} · {g.command} · {t(`plugins.${g.kind}`)} · {t(`plugins.${g.duration}`)}</span>)}
-    <div className="plugin-actions">
-      {selected.package.manifest.settings.length > 0 &&
-        <button className={primary} disabled={busy} onClick={() => submit({ action: 'configure', id, settings })}>{t('common.save')}</button>}
-      <button className={btn} disabled={busy} onClick={() => submit({ action: 'revoke', id })}>{t('plugins.revoke')}</button>
-      {selected.previous && <button className={btn} disabled={busy} onClick={() => show('rollback')}>{t('plugins.rollback')}</button>}
-      <button className={btn} disabled={busy} onClick={() => show('remove')}>{t('plugins.remove')}</button>
-    </div>
-    {confirm && <>
-      {confirm === 'remove' ? <><span>{t('plugins.remove_note')}</span>
-        <label><input type="checkbox" checked={purge} onChange={e => clear(e.target.checked)} />{t('plugins.purge')}</label></>
-        : selected.previous && <Disclosure pkg={selected.previous} />}
-      <div className="plugin-actions">
-        <button className={btn} disabled={busy} onClick={() => submit(confirm === 'remove' ? { action: 'remove', id, purge } : { action: 'rollback', id })}>{t('plugins.confirm')}</button>
-        {!busy && <button className={btn} onClick={() => show(undefined)}>{t('common.cancel')}</button>}
-      </div>
-    </>}
-  </>;
 }

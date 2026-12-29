@@ -12,12 +12,12 @@ export function checkDemoReference(ref: Record<string, unknown>) {
 }
 
 // In-memory fixtures only. No access to local packages, Bun or application text.
-export function createPluginDemo() {
-  const id = 'example.preview';
-  const sample: Package = {
+export function createPluginDemo(fixture?: Package) {
+  const id = fixture?.manifest.id ?? 'example.preview';
+  const sample: Package = fixture ?? {
     source: 'local', digest: 'demo',
     manifest: {
-      id, name: '示例插件', name_en: 'Sample plugin', version: '1.0.0',
+      id, api: 1, requires: [], name: '示例插件', name_en: 'Sample plugin', version: '1.0.0',
       publisher: 'Demo', purpose: 'Demo', forwarding: false, paid: false,
       permissions: { content: ['readme', 'changelog'], network: [] },
       commands: [
@@ -36,7 +36,11 @@ export function createPluginDemo() {
   };
   const permits = new Map<string, Extract<Action, { action: 'authorize' }>>();
   let preview: Preview | null = null;
-  let retained = { format: 'Text' } as Record<string, string>;
+  const defaults = () => Object.fromEntries(sample.manifest.settings.filter(s =>
+    s.kind !== 'dynamic' || s.default).map(s => [s.id, s.default]));
+  let retained = defaults();
+  const missing = (settings: Record<string, string>) =>
+    sample.manifest.settings.filter(s => s.required && !settings[s.id]?.trim()).map(s => s.id);
   function ready() {
     state.runtime.state = 'ready';
     state.runtime.disk = runtimeBuild.size;
@@ -61,12 +65,12 @@ export function createPluginDemo() {
       case 'install':
         if (!preview || preview.token !== a.token) throw 'expired';
         state.plugins[id] = { generation: next(), grants: [], enabled: p?.enabled ?? a.enable,
-          previous: p?.package, settings: preview.settings, package: preview.package };
+          previous: p?.package, settings: preview.settings, needs_configuration: missing(preview.settings), package: preview.package };
         preview = null;
         break;
       case 'enable': p.enabled = a.enabled; break;
       case 'remove':
-        retained = a.purge ? { format: 'Text' } : p.settings;
+        retained = a.purge ? defaults() : p.settings;
         delete state.plugins[id];
         preview = null;
         break;
@@ -77,18 +81,21 @@ export function createPluginDemo() {
         break;
       case 'revoke': break;
       case 'configure':
-        if (!['Text', 'Markdown'].includes(a.settings.format)) throw 'invalid_setting';
-        p.settings = { format: a.settings.format };
+        if (sample.manifest.api === 1 && !['Text', 'Markdown'].includes(a.settings.format)) throw 'invalid_setting';
+        p.settings = { ...a.settings };
+        p.needs_configuration = missing(p.settings);
         break;
       case 'clean': state.runtime.state = 'missing'; state.runtime.disk = 0; return changed();
       case 'repair': return ready();
       case 'options':
-        if (!p.enabled || a.key !== 'format') throw 'disabled';
+        if (!p.enabled || !sample.manifest.settings.some(s => s.id === a.key && s.kind === 'dynamic')) throw 'disabled';
         ready();
-        return ['Text', 'Markdown'];
+        return sample.manifest.api === 2 ? [{ value: 'demo/A', label: 'Demo' }, { value: 'demo/B', label: 'Demo' }]
+          : ['Text', 'Markdown'];
       case 'authorize': {
         checkDemoReference({ ...a.reference });
         if (!p.enabled) throw 'disabled';
+        if (p.needs_configuration?.length) throw 'configuration_required';
         if (!p.package.manifest.commands.some(c =>
           c.id === a.command && c.location === 'app.' + a.reference.kind + '.actions')) throw 'denied';
         const permit = next();

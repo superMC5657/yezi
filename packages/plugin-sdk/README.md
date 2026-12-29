@@ -2,7 +2,7 @@
 
 See the [author guide](../../docs/guides/plugin-sdk.md) for the API and development workflow.
 
-From the repository root, run `bun packages/plugin-sdk/create.ts <empty-directory>` to create an independent project. Tooling requires Bun 1.5.0.
+From the repository root, run `bun packages/plugin-sdk/create.ts <empty-directory>` to create an independent project. Append `--api=2` for the v2 template with structured options, required settings, preflight and typed inputs. Tooling requires Bun 1.5.0.
 
 For the offline two-plugin acceptance fixture, run these commands after recording both client hashes.
 

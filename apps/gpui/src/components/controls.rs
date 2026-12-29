@@ -92,6 +92,7 @@ pub(crate) struct ActionButton {
     held: bool,
     disabled: bool,
     on_click: Option<ClickHandler>,
+    focus_handle: Option<gpui::FocusHandle>,
 }
 
 impl ActionButton {
@@ -112,6 +113,7 @@ impl ActionButton {
             held: false,
             disabled: false,
             on_click: None,
+            focus_handle: None,
         }
     }
 
@@ -147,6 +149,11 @@ impl ActionButton {
     pub(crate) fn toggled(mut self, open: bool) -> Self {
         self.expanded = Some(open);
         self.held = open;
+        self
+    }
+
+    pub(crate) fn track_focus(mut self, handle: &gpui::FocusHandle) -> Self {
+        self.focus_handle = Some(handle.clone());
         self
     }
 
@@ -331,6 +338,9 @@ impl RenderOnce for ActionButton {
             .whitespace_nowrap()
             // 点击后转为停用时焦点仍留在按钮上，否则 Esc 等按键送不到所在的弹窗
             .focusable()
+            .when_some(self.focus_handle.as_ref(), |button, handle| {
+                button.track_focus(handle)
+            })
             .when(self.disabled, |button| button.tab_stop(false).opacity(0.45))
             .when(!self.disabled, |button| {
                 button

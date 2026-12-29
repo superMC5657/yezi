@@ -1,17 +1,17 @@
 import { valid } from "semver"
-import { api } from "../src/index"
 
 type Row = Record<string, unknown>
 type Named = { id: string, title: string, title_en?: string }
 export interface Manifest {
   id: string
   version: string
-  api: typeof api
+  api: 1 | 2
   name: string
   entry: "index.js"
-  permissions: { content: ("readme" | "changelog")[], network: string[] }
-  commands: (Named & { location: string })[]
-  settings: (Named & { kind: "text" | "enum" | "dynamic", default?: string, options?: string[] })[]
+  permissions: { content?: ("readme" | "changelog")[], network: (string | { kind: "loopback", service: string, host: "127.0.0.1" })[] }
+  requires?: string[]
+  commands: (Named & { location: string, input?: {kind: string, fields?: string[], min?: number, max?: number}, result?: "markdown" | "text" | "table" })[]
+  settings: (Named & { kind: "text" | "enum" | "dynamic" | "boolean", required?: boolean, default?: string | boolean, options?: string[] })[]
 }
 
 function check(condition: unknown, field: string): asserts condition {
@@ -60,12 +60,70 @@ function rejectDuplicates(text: string) {
   }
 }
 
+function fields(row: Row, allowed: string[], name: string) {
+  check(Object.keys(row).every(k => allowed.includes(k)), name + " field")
+}
+
+function validateV1(m: Row, permissions: Row, commands: Row[]) {
+  check(m.requires === undefined || (Array.isArray(m.requires) && !m.requires.length), "unsupported requirement")
+  fields(permissions, ["network", "content"], "permissions")
+  const { network, content } = permissions
+  check(distinct(content) && content.every(v => v === "readme" || v === "changelog"), "content")
+  check(distinct(network) && network.every(url => /^https:\/\/[^\s@?#]+$/.test(url) && URL.canParse(url)), "network")
+  check(!network.length || label(m.purpose), "purpose")
+  check(commands.every(c => !("input" in c || "result" in c)
+    && content.some(k => c.location === "app." + k + ".actions")), "command location")
+}
+
+function validateV2(m: Row, permissions: Row, commands: Row[], settings: Row[]) {
+  check(!("content" in permissions), "API v2 uses command input")
+  fields(m, ["api", "id", "entry", "name", "name_en", "version", "publisher", "purpose", "paid",
+    "forwarding", "commands", "requires", "permissions", "settings"], "manifest")
+  check(distinct(m.requires), "requires")
+  check(label(m.purpose) && (m.publisher === undefined || label(m.publisher))
+    && typeof m.forwarding === "boolean" && typeof m.paid === "boolean", "risk declarations")
+  fields(permissions, ["network"], "permissions")
+  const { network } = permissions
+  check(Array.isArray(network) && network.length <= 1, "network")
+  const used = new Set<string>()
+  for (const s of network) {
+    check(record(s) && s.kind === "loopback" && key(s.service) && s.host === "127.0.0.1", "service")
+    fields(s, ["kind", "service", "host"], "service")
+    used.add("network.loopback")
+  }
+  for (const c of commands) {
+    fields(c, ["id", "title", "title_en", "location", "input", "result"], "command")
+    check(record(c.input), "input")
+    const { kind } = c.input
+    if (kind === "catalog.selection") {
+      fields(c.input, ["kind", "fields", "min", "max"], "selection")
+      const { min, max, fields: selected } = c.input
+      check(c.location === "app.detail.actions" && !network.length && !m.forwarding && !m.paid, "selection scope")
+      check(typeof min === "number" && typeof max === "number" && Number.isInteger(min) && Number.isInteger(max)
+        && min >= 2 && min <= max && max <= 4, "selection range")
+      check(distinct(selected) && selected.every(f => ["license", "latestVersion", "platforms"].includes(f)), "selection fields")
+      check(c.result === "text" || c.result === "table", "selection result")
+      used.add(kind)
+      used.add("result." + c.result)
+      continue
+    }
+    fields(c.input, ["kind"], "input")
+    check((kind === "content.readme" && c.location === "app.readme.actions")
+      || (kind === "content.changelog" && c.location === "app.changelog.actions"), "command input")
+    check(c.result === "text" || c.result === "markdown", "result")
+    used.add(kind)
+    used.add("result." + c.result)
+  }
+  if (used.has("catalog.selection")) check(!used.has("content.readme") && !used.has("content.changelog"), "mixed inputs")
+  if (settings.some(s => s.kind === "dynamic")) used.add("settings.dynamic")
+  check(used.size === m.requires.length && m.requires.every(v => used.has(v)), "requires must match usage")
+}
+
 export function parseManifest(text: string): Manifest {
   const m: unknown = JSON.parse(text)
   rejectDuplicates(text)
   check(record(m), "object expected")
-  check(m.api === api, "unsupported API, expected " + api)
-  check(m.requires === undefined || (Array.isArray(m.requires) && !m.requires.length), "unsupported requirement")
+  check(m.api === 1 || m.api === 2, "unsupported API")
   check(typeof m.id === "string" && m.id.includes(".") && m.id.length <= 128 && m.id.split(".").every(key), "id")
   check(label(m.name) && (m.name_en === undefined || label(m.name_en)), "name")
   check(typeof m.version === "string" && /^\d/.test(m.version) && m.version === m.version.trim() && valid(m.version), "version")
@@ -73,17 +131,21 @@ export function parseManifest(text: string): Manifest {
   for (const k of ["publisher", "purpose"]) check(m[k] === undefined || typeof m[k] === "string", k)
   for (const k of ["forwarding", "paid"]) check(m[k] === undefined || typeof m[k] === "boolean", k)
 
-  const permissions = m.permissions
-  check(record(permissions) && Object.keys(permissions).length === 2, "permissions")
-  const { network, content } = permissions
-  check(distinct(content) && content.every(v => v === "readme" || v === "changelog"), "content")
-  check(distinct(network) && network.every(url => /^https:\/\/[^\s@?#]+$/.test(url) && URL.canParse(url)), "network")
-  check(!network.length || label(m.purpose), "purpose")
+  check(record(m.permissions), "permissions")
   named(m.commands, "commands")
-  check(m.commands.length && m.commands.every(c => content.some(k => c.location === "app." + k + ".actions")), "command location")
+  check(m.commands.length, "commands")
   named(m.settings, "settings")
+  if (m.api === 1) validateV1(m, m.permissions, m.commands)
+  else validateV2(m, m.permissions, m.commands, m.settings)
   for (const s of m.settings) {
-    check(Object.keys(s).every(k => ["id", "title", "title_en", "kind", "default", "options"].includes(k)), "setting field")
+    fields(s, ["id", "title", "title_en", "kind", "default", "options", ...(m.api === 2 ? ["required"] : [])], "setting")
+    check(s.required === undefined || typeof s.required === "boolean", "required")
+    if (m.api === 2 && s.kind === "boolean") {
+      check((s.default === undefined || typeof s.default === "boolean") &&
+        (s.options === undefined || (Array.isArray(s.options) && !s.options.length)), "boolean setting")
+      continue
+    }
+    if (m.api === 2 && s.kind === "dynamic") check(s.default === undefined, "dynamic default")
     const value = s.default === undefined ? "" : s.default
     check(typeof value === "string" && Buffer.byteLength(value) <= 1024 && !/\p{Cc}/u.test(value), "setting default")
     const choices = s.options === undefined ? [] : s.options

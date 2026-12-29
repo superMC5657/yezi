@@ -1,3 +1,4 @@
+mod editor;
 mod management;
 use super::*;
 use crate::assets::YeziIcon;
@@ -54,98 +55,21 @@ fn kind(k: Kind) -> &'static str {
     }
 }
 
-fn info(
-    id: &'static str,
-    locale: Locale,
-    pkg: &Package,
-    settings: Option<&Settings>,
-    cx: &App,
-) -> gpui::Div {
-    let theme = YeziTheme::global(cx);
-    let m = &pkg.manifest;
-    let label = |s: &str| {
-        if s.is_empty() {
-            tr(locale, "none")
-        } else {
-            s.to_owned()
-        }
-    };
-    let mut lines = vec![
-        format!(
-            "{} · {} · {}",
-            m.id,
-            tr(locale, "publisher"),
-            label(&m.publisher)
-        ),
-        format!(
-            "{} · {}",
-            tr(locale, "commands"),
-            m.commands
-                .iter()
-                .map(|c| localized(locale, &c.title, &c.title_en))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        format!(
-            "{} · {}",
-            tr(locale, "access"),
-            m.permissions
-                .content
-                .iter()
-                .map(|k| tr(locale, kind(*k)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        format!("{} · {}", tr(locale, "purpose"), label(&m.purpose)),
-        format!(
-            "{} · {}",
-            tr(locale, "network"),
-            label(&m.permissions.network.join(", "))
-        ),
-    ];
-    if m.forwarding {
-        lines.push(tr(locale, "forward"));
-    }
-    if m.paid {
-        lines.push(tr(locale, "paid"));
-    }
-    for s in &m.settings {
-        lines.push(format!(
-            "{} · {} {}",
-            localized(locale, &s.title, &s.title_en),
-            settings.and_then(|v| v.get(&s.id)).unwrap_or(&s.default),
-            s.options.join(" / ")
-        ));
-    }
-    lines.push(format!("SHA-256 · {}", pkg.digest));
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .px(theme.space(16.))
-        .py(theme.space(12.))
-        .rounded(theme.radii.lg)
-        .bg(theme.palette.bg_fill_control)
-        .child(
-            div()
-                .font_weight(crate::theme::FONT_WEIGHT_SEMIBOLD)
-                .child(format!(
-                    "{} · {} · {}",
-                    localized(locale, &m.name, &m.name_en),
-                    m.version,
-                    source(locale, pkg)
-                )),
-        )
-        .child(
-            div()
-                .text_size(theme.typography.base)
-                .text_color(theme.palette.text_secondary)
-                .child(selectable_text(id, lines.join("\n"))),
-        )
-}
+mod confirmation;
+use confirmation::info;
 
 fn error_key(e: Error) -> &'static str {
     match e {
+        Error::Busy => "queue_busy",
+        Error::ConfigurationRequired => "configuration_required",
+        Error::ServiceUnavailable => "service_unavailable",
+        Error::InvalidOutput => "invalid_output",
+        Error::RateLimited => "rate_limited",
+        Error::GatewayAuth => "gateway_auth",
+        Error::GatewayTimeout => "gateway_timeout",
+        Error::Limit => "limit",
+        Error::UnsupportedApi => "missing_api",
+        Error::UnsupportedCapability => "missing_capability",
         Error::Stale | Error::Expired | Error::Cancelled => "expired",
         Error::MissingEvidence | Error::Denied => "unverified",
         Error::Download | Error::Integrity | Error::Unsupported => "runtime_error",
@@ -191,15 +115,29 @@ impl PluginDialog {
                     localized(l, &m.name, &m.name_en),
                     localized(l, &c.title, &c.title_en)
                 );
-                body = body.child(
-                    action(
-                        cx,
-                        SharedString::from(format!("command-{id}-{command}")),
-                        title,
-                        move |this, cx| {
-                            let Some(reference) = this.source.clone() else {
-                                return;
-                            };
+                let control = SharedString::from(format!("command-{id}-{command}"));
+                let configure = !p.needs_configuration.is_empty();
+                let selected = self
+                    .origin
+                    .as_ref()
+                    .is_some_and(|(i, c)| *i == id && *c == command);
+                let title = if configure {
+                    format!("{} · {}", title, tr(l, "configure"))
+                } else {
+                    title
+                };
+                let button = ActionButton::new(control, title)
+                    .disabled(!configure && s.runtime.state == RuntimeState::Unsupported)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let Some(reference) = this.source.clone() else {
+                            return;
+                        };
+                        this.origin = Some((id.clone(), command.clone()));
+                        this.focus_on_return = true;
+                        window.focus(&this.focus, cx);
+                        if configure {
+                            this.edit(id.clone(), window, cx);
+                        } else {
                             this.generation = Some((id.clone(), generation.clone()));
                             this.submit(
                                 Action::Authorize {
@@ -211,270 +149,21 @@ impl PluginDialog {
                                 },
                                 cx,
                             );
-                        },
-                    )
-                    .disabled(s.runtime.state == RuntimeState::Unsupported),
-                );
+                        }
+                    }));
+                body = body.child(if selected {
+                    button.track_focus(&self.command_focus)
+                } else {
+                    button
+                });
             }
         }
         body
     }
-
-    fn permission(&self, p: &Prompt, l: Locale, cx: &Context<Self>) -> gpui::Div {
-        let mut body = v_flex()
-            .gap_2()
-            .child(format!("{} · {} · {}", p.account, p.repo, p.command))
-            .children(self.source.as_ref().map(|r| {
-                format!(
-                    "{} · {} {}",
-                    tr(l, kind(r.kind)),
-                    r.language,
-                    r.tag.as_deref().unwrap_or("")
-                )
-            }))
-            .child(info(
-                "permission-details",
-                l,
-                &p.plugin.package,
-                Some(&p.plugin.settings),
-                cx,
-            ))
-            .child(tr(l, "scope"));
-        if !p.granted && p.plugin.package.source != Source::Development {
-            let mut buttons = h_flex().flex_wrap().gap_2();
-            for access in [Access::Once, Access::Session, Access::Always] {
-                let b = action(
-                    cx,
-                    duration(access),
-                    tr(l, duration(access)),
-                    move |this, _| this.access = access,
-                );
-                buttons = buttons.child(if self.access == access {
-                    b.primary()
-                } else {
-                    b
-                });
-            }
-            body = body.child(buttons);
-        }
-        let permit = p.permit.clone();
-        body.child(
-            action(
-                cx,
-                "run",
-                tr(l, if p.granted { "granted" } else { "run" }),
-                move |this, cx| {
-                    this.submit(
-                        Action::Run {
-                            permit: permit.clone(),
-                            access: this.access,
-                        },
-                        cx,
-                    );
-                },
-            )
-            .primary(),
-        )
-    }
-
-    fn preview(&self, p: &Preview, l: Locale, cx: &Context<Self>) -> gpui::Div {
-        let mut body = v_flex().gap_3();
-        if let Some(current) = &p.current {
-            body = body.child(tr(l, "current")).child(info(
-                "current",
-                l,
-                &current.package,
-                Some(&current.settings),
-                cx,
-            ));
-        }
-        body = body
-            .when(p.current.is_some(), |b| b.child(tr(l, "selected")))
-            .child(info("preview", l, &p.package, Some(&p.settings), cx))
-            .child(
-                div()
-                    .text_size(YeziTheme::global(cx).typography.base)
-                    .child(tr(l, "trust_note")),
-            );
-        let token = p.token.clone();
-        if p.current.is_none() {
-            body = body.child(
-                h_flex()
-                    .gap_2()
-                    .child(settings_switch(
-                        "plugin-start",
-                        tr(l, "enable_install"),
-                        self.enable_on_install,
-                        false,
-                        YeziTheme::global(cx),
-                        cx.listener(|this, checked: &bool, _, cx| {
-                            this.enable_on_install = *checked;
-                            cx.notify()
-                        }),
-                    ))
-                    .child(tr(l, "enable_install")),
-            );
-        }
-        body.child(
-            h_flex()
-                .gap_2()
-                .child(
-                    action(
-                        cx,
-                        "install",
-                        tr(
-                            l,
-                            if p.current.is_some() {
-                                "trust_update"
-                            } else {
-                                "trust"
-                            },
-                        ),
-                        move |this, cx| {
-                            this.submit(
-                                Action::Install {
-                                    token: token.clone(),
-                                    enable: this.enable_on_install,
-                                },
-                                cx,
-                            )
-                        },
-                    )
-                    .primary()
-                    .in_dialog(),
-                )
-                .child(
-                    action(cx, "cancel-preview", t(l, "common.cancel"), |this, cx| {
-                        this.reset(cx)
-                    })
-                    .in_dialog(),
-                ),
-        )
-    }
-
-    fn editor(
-        &self,
-        p: &Installed,
-        e: &Editor,
-        runtime: RuntimeState,
-        l: Locale,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
-        let mut body =
-            v_flex()
-                .gap_2()
-                .child(info("settings-info", l, &p.package, Some(&p.settings), cx));
-        if !p.package.manifest.settings.is_empty() {
-            body = body.child(tr(l, "no_secret"));
-        }
-        for s in &p.package.manifest.settings {
-            let mut row = h_flex()
-                .gap_2()
-                .flex_wrap()
-                .child(localized(l, &s.title, &s.title_en).to_owned());
-            if let Some(field) = e.fields.get(&s.id) {
-                row = row.child(div().flex_1().min_w_0().child(Input::new(field)));
-            } else {
-                let values = e.options.get(&s.id).unwrap_or(&s.options);
-                for (index, v) in values.iter().enumerate() {
-                    let value = v.clone();
-                    let key = s.id.clone();
-                    let button = action(
-                        cx,
-                        SharedString::from(format!("opt-{key}-{index}")),
-                        value.clone(),
-                        move |this, _| {
-                            if let Page::Editor(edit) = &mut this.page {
-                                edit.settings.insert(key.clone(), value.clone());
-                            }
-                        },
-                    );
-                    row = row.child(if e.settings.get(&s.id) == Some(v) {
-                        button.primary()
-                    } else {
-                        button
-                    });
-                }
-                if s.kind == SettingKind::Dynamic {
-                    let key = s.id.clone();
-                    let id = e.id.clone();
-                    row = row.child(
-                        action(
-                            cx,
-                            SharedString::from(format!("load-{key}")),
-                            tr(l, "options"),
-                            move |this, cx| {
-                                this.submit(
-                                    Action::Options {
-                                        id: id.clone(),
-                                        key: key.clone(),
-                                        locale: l.as_str().into(),
-                                        request: request_id(),
-                                    },
-                                    cx,
-                                );
-                            },
-                        )
-                        .disabled(!p.can_read_options(runtime)),
-                    );
-                }
-            }
-            body = body.child(row);
-        }
-        let mut buttons = h_flex().gap_2().flex_wrap();
-        if !p.package.manifest.settings.is_empty() {
-            buttons = buttons.child(
-                action(cx, "save", t(l, "common.save"), |this, cx| {
-                    if let Page::Editor(edit) = &this.page {
-                        let mut settings = edit.settings.clone();
-                        for (key, field) in &edit.fields {
-                            settings.insert(key.clone(), field.read(cx).value().to_string());
-                        }
-                        this.submit(
-                            Action::Configure {
-                                id: edit.id.clone(),
-                                settings,
-                            },
-                            cx,
-                        );
-                    }
-                })
-                .primary(),
-            );
-        }
-        for g in &p.grants {
-            body = body.child(format!(
-                "{} · {} · {} · {}",
-                g.account,
-                g.command,
-                tr(l, kind(g.kind)),
-                tr(l, duration(g.duration))
-            ));
-        }
-        let id = e.id.clone();
-        buttons = buttons.child(action(cx, "revoke", tr(l, "revoke"), move |this, cx| {
-            this.submit(Action::Revoke { id: id.clone() }, cx)
-        }));
-        if p.previous.is_some() {
-            let id = e.id.clone();
-            buttons = buttons.child(action(cx, "rollback", tr(l, "rollback"), move |this, _| {
-                this.page = Page::ConfirmRollback(id.clone())
-            }));
-        }
-        let id = e.id.clone();
-        body.child(
-            buttons.child(
-                action(cx, "remove", tr(l, "remove"), move |this, _| {
-                    this.page = Page::ConfirmRemove(id.clone())
-                })
-                .danger(),
-            ),
-        )
-    }
 }
 
 impl Render for PluginDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let mut body = v_flex()
@@ -487,9 +176,56 @@ impl Render for PluginDialog {
             self.source.is_none() && matches!(self.page, Page::List | Page::ConfirmRuntime(_));
         let mut shell = ModalShell::new("plugins")
             .size(ModalSize::Md)
-            .fill_height()
+            .when(
+                home || matches!(&self.page, Page::Preview(p) if p.current.is_some()),
+                ModalShell::fill_height,
+            )
             .focus_handle(self.focus.clone());
+        let mut heading = tr(
+            l,
+            match self.page {
+                Page::Output(_) => "result",
+                Page::Permission(_) => "access",
+                Page::Editor(_) => "editor_title",
+                Page::Tools if snapshot.as_ref().is_some_and(|s| s.development) => "tools",
+                Page::Tools => "diagnostics",
+                Page::Preview(_) => "install_title",
+                _ if self.source.is_none() => "manager",
+                _ => "title",
+            },
+        );
         if let Some(ref s) = snapshot {
+            if !self.busy {
+                match &self.page {
+                    Page::Permission(p) => {
+                        shell = shell
+                            .icon(management::glyph(YeziIcon::Shield, false, theme))
+                            .subtitle(self.permission_context(p, l))
+                            .footer(self.permission_footer(p, l, cx));
+                    }
+                    Page::Preview(p) => shell = shell.footer(self.preview_footer(p, l, cx)),
+                    _ => {}
+                }
+            }
+            if let Page::Editor(e) = &self.page {
+                if let Some(p) = s.plugins.get(&e.id) {
+                    let m = &p.package.manifest;
+                    heading = localized(l, &m.name, &m.name_en).to_owned();
+                    let subtitle = [
+                        m.publisher.clone(),
+                        format!("v{}", m.version),
+                        source(l, &p.package),
+                    ]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    shell = shell
+                        .icon(management::glyph(YeziIcon::Puzzle, false, theme))
+                        .subtitle(subtitle)
+                        .footer(self.editor_footer(p, e, l, cx));
+                }
+            }
             if home {
                 shell = shell.footer(self.runtime_footer(s, l, cx));
                 if s.development && cfg!(debug_assertions) {
@@ -505,9 +241,12 @@ impl Render for PluginDialog {
                 if s.plugins.is_empty() && !self.busy {
                     body = body.flex_grow(1.).flex_shrink_0().justify_center();
                 }
-            } else if self.source.is_none() && !self.busy {
+            } else if (self.source.is_none() || matches!(self.page, Page::Editor(_))) && !self.busy
+            {
                 shell = shell.header_extra(
-                    action(cx, "back", tr(l, "back"), |this, cx| this.reset(cx)).ghost(),
+                    action(cx, "back", tr(l, "back"), |this, cx| this.reset(cx))
+                        .ghost()
+                        .icon(YeziIcon::ArrowLeft),
                 );
             }
             if s.storage_error {
@@ -530,20 +269,41 @@ impl Render for PluginDialog {
                         .child(format!("{} · {e:?}", tr(l, error_key(e)))),
                 );
             }
-            if self.busy {
+            if self.busy && !matches!(self.page, Page::Editor(_)) {
                 body = body.child(tr(l, "busy"));
                 if self.source.is_some() {
                     body = body.child(tr(l, "cancel_note"));
                 }
                 if self.can_cancel() {
                     body = body.child(action(cx, "cancel", t(l, "common.cancel"), |this, cx| {
-                        this.reset(cx)
+                        this.cancel_operation(cx)
                     }));
                 }
             } else {
                 let page = match &self.page {
                     Page::List | Page::ConfirmRuntime(_) => {
                         if let Some(r) = &self.source {
+                            if self.focus_on_return {
+                                self.focus_on_return = false;
+                                let exists = self.verified
+                                    && self.origin.as_ref().is_some_and(|(id, cmd)| {
+                                        s.plugins.get(id).is_some_and(|p| {
+                                            p.enabled
+                                                && p.paused.is_none()
+                                                && p.package.manifest.commands.iter().any(|c| {
+                                                    &c.id == cmd && c.location == r.kind.location()
+                                                })
+                                        })
+                                    });
+                                window.focus(
+                                    if exists {
+                                        &self.command_focus
+                                    } else {
+                                        &self.focus
+                                    },
+                                    cx,
+                                );
+                            }
                             self.commands(s, r, l, cx)
                         } else {
                             self.management(s, l, cx)
@@ -598,9 +358,25 @@ impl Render for PluginDialog {
                                 .warning(),
                             )
                     }
-                    Page::Output(text) => v_flex()
+                    Page::Output(output) => v_flex()
                         .gap_2()
-                        .child(selectable_text("output", text))
+                        .child(
+                            self.generation
+                                .as_ref()
+                                .and_then(|(id, _)| s.plugins.get(id))
+                                .map(|p| {
+                                    let m = &p.package.manifest;
+                                    format!(
+                                        "{} · {} · {} · {}",
+                                        tr(l, "generated"),
+                                        localized(l, &m.name, &m.name_en),
+                                        source(l, &p.package),
+                                        m.publisher
+                                    )
+                                })
+                                .unwrap_or_else(|| tr(l, "generated")),
+                        )
+                        .child(output.body(l, cx))
                         .child(
                             Button::new("copy")
                                 .small()
@@ -619,16 +395,21 @@ impl Render for PluginDialog {
                                         "copy"
                                     },
                                 ))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Page::Output(text) = &this.page {
-                                        let text = text.clone();
+                                        let text = text.copy_text(l);
                                         CopyMark::copy(this, |d| &mut d.copied, (), text, cx);
                                     }
                                 })),
                         ),
                 };
                 body = body.child(page);
-                if self.source.is_some() && !matches!(self.page, Page::List) {
+                if self.source.is_some()
+                    && !matches!(
+                        self.page,
+                        Page::List | Page::Editor(_) | Page::Permission(_)
+                    )
+                {
                     body = body.child(action(cx, "back", tr(l, "back"), |this, cx| this.reset(cx)));
                 }
             }
@@ -636,19 +417,7 @@ impl Render for PluginDialog {
             body = body.child(tr(l, "busy"));
         }
         shell
-            .title(tr(
-                l,
-                match self.page {
-                    Page::Output(_) => "result",
-                    Page::Permission(_) => "access",
-                    Page::Editor(_) => "editor_title",
-                    Page::Tools if snapshot.as_ref().is_some_and(|s| s.development) => "tools",
-                    Page::Tools => "diagnostics",
-                    Page::Preview(_) => "install_title",
-                    _ if self.source.is_none() => "manager",
-                    _ => "title",
-                },
-            ))
+            .title(heading)
             .body(body)
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
     }

@@ -1,0 +1,23 @@
+{
+  "id": "example.content",
+  "name": "正文工具",
+  "name_en": "Content tools",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.js",
+  "publisher": "Example",
+  "purpose": "Format the approved text",
+  "forwarding": true,
+  "paid": true,
+  "requires": ["content.readme", "content.changelog", "result.text", "result.markdown", "settings.dynamic", "network.loopback"],
+  "permissions": { "network": [{ "kind": "loopback", "service": "sample", "host": "127.0.0.1" }] },
+  "commands": [
+    { "id": "echo", "title": "原文", "location": "app.readme.actions", "input": { "kind": "content.readme" }, "result": "text" },
+    { "id": "changes", "title": "日志", "location": "app.changelog.actions", "input": { "kind": "content.changelog" }, "result": "markdown" }
+  ],
+  "settings": [
+    { "id": "route", "kind": "dynamic", "title": "路由", "required": true },
+    { "id": "format", "kind": "enum", "title": "格式", "options": ["plain", "short"], "default": "plain" },
+    { "id": "compact", "kind": "boolean", "title": "紧凑", "default": false }
+  ]
+}

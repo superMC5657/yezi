@@ -1,0 +1,40 @@
+import { useTranslation } from 'react-i18next';
+import type { Output, Package } from '../../services/api/plugins';
+import { CopyIcon } from '../CopyIcon';
+import { useCopy } from '../useCopy';
+import { name } from './shared';
+
+function tsvCell(text: string) {
+  return /["\t\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
+export function PluginResult({ output, pkg }: { output: Output; pkg: Package }) {
+  const { t, i18n } = useTranslation();
+  const { copiedKey, copy, failedKey } = useCopy();
+  const unknown = t('plugins.no_data');
+  const heading = t('plugins.application');
+  const text = output.type === 'table' ? [
+    [heading, ...output.columns.map(c => c.title)],
+    ...output.rows.map(row => [row.name, ...output.columns.map(c => row.cells[c.key] ?? unknown)]),
+  ].map(cells => cells.map(tsvCell).join('\t')).join('\n') : output.content;
+  return <>
+    <div className="plugin-actions">
+      <span className="status-tag">{t('plugins.generated')}</span>
+      {name(pkg, i18n.language)} · {t(`plugins.${pkg.source}`)} · {pkg.manifest.publisher}
+    </div>
+    {output.type === 'table' ? <div className="plugin-table"><table>
+      <thead><tr><th scope="col">{heading}</th>
+        {output.columns.map(c => <th key={c.key} scope="col">{c.title}</th>)}</tr></thead>
+      <tbody>{output.rows.map(row => <tr key={row.ref}>
+        <th scope="row">{row.name}</th>
+        {output.columns.map(c => <td key={c.key}>{row.cells[c.key] ?? unknown}</td>)}
+      </tr>)}</tbody>
+    </table></div> : <div className="plugin-result">{output.content}</div>}
+    <div className="plugin-actions">
+      <button className="btn-fluent btn-secondary btn-compact" aria-label={copiedKey ? t('plugins.copied') : undefined}
+        onClick={() => void copy('result', text)}>
+        <CopyIcon copied={!!copiedKey} />{t('plugins.copy')}</button>
+      {failedKey && <span role="alert">{t('common.copy_failed')}</span>}
+    </div>
+  </>;
+}

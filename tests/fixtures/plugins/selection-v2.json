@@ -1,0 +1,21 @@
+{
+  "id": "example.compare",
+  "name": "应用对比",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.js",
+  "publisher": "Example",
+  "purpose": "Compare the selected apps",
+  "forwarding": false,
+  "paid": false,
+  "requires": ["catalog.selection", "result.table"],
+  "permissions": { "network": [] },
+  "commands": [
+    {
+      "id": "compare", "title": "对比", "location": "app.detail.actions",
+      "input": { "kind": "catalog.selection", "min": 2, "max": 4, "fields": ["license", "latestVersion", "platforms"] },
+      "result": "table"
+    }
+  ],
+  "settings": []
+}

@@ -188,7 +188,17 @@ fn plugin_manager_places_actions_and_runtime_in_separate_regions(cx: &mut TestAp
     assert!(vcx.debug_bounds("plugin-switch").is_none());
     assert!(vcx.debug_bounds("resume").is_some());
     click(&mut vcx, "plugin-settings");
-    assert!(vcx.debug_bounds("load-route").is_some());
+    let load = vcx.debug_bounds("load-route").unwrap();
+    let save = vcx.debug_bounds("save").unwrap();
+    let remove = vcx.debug_bounds("remove").unwrap();
+    assert!(load.bottom() < save.top() && remove.center().x < save.center().x);
+    assert!(vcx.debug_bounds("modal-shell").unwrap().size.height < shell.size.height);
+    assert!(vcx.debug_bounds("plugin-technical").is_none());
+    assert!(vcx.debug_bounds("revoke").is_none());
+    click(&mut vcx, "plugin-details");
+    assert!(vcx.debug_bounds("plugin-technical").is_some());
+    click(&mut vcx, "plugin-details");
+    assert!(vcx.debug_bounds("plugin-technical").is_none());
 }
 
 #[gpui::test]
@@ -234,6 +244,7 @@ fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut Test
         d.verified = true;
         d.receive(
             Ok(Reply::Prompt(Box::new(Prompt {
+                selection: vec![],
                 permit: "test".into(),
                 granted: false,
                 repo: "org/repo".into(),
@@ -246,6 +257,14 @@ fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut Test
         cx.notify();
     });
     draw(&mut vcx);
+    let back = vcx.debug_bounds("back").unwrap();
+    let run = vcx.debug_bounds("run").unwrap();
+    assert_eq!(back.center().y, run.center().y);
+    assert!(
+        back.center().x < run.center().x
+            && run.bottom() < vcx.debug_bounds("modal-shell").unwrap().bottom()
+    );
+    assert!(vcx.debug_bounds("access-duration").is_some());
     for access in [Access::Once, Access::Session, Access::Always] {
         dialog.update(&mut vcx, |d, cx| {
             d.access = access;
@@ -347,7 +366,13 @@ fn plugin_options_keep_previous_settings_on_failure(cx: &mut TestAppContext) {
             let Page::Editor(editor) = &d.page else {
                 panic!("lost editor")
             };
-            assert_eq!(editor.options["route"], ["first", "second"]);
+            assert_eq!(
+                editor.options["route"]
+                    .iter()
+                    .map(Choice::display)
+                    .collect::<Vec<_>>(),
+                ["first", "second"]
+            );
         });
     });
 }
@@ -469,10 +494,250 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
         assert_eq!(*pid.get_or_insert(next), next);
         println!("GPUI {id} · PID {next}");
     }
+    if let Some(v2) = std::env::var_os("YEZI_TEST_V2") {
+        let references = yezi_core::services::plugins::fixtures::seed(&core);
+        submit(
+            cx,
+            Action::Preview {
+                path: std::path::PathBuf::from(v2).join("content.zip"),
+            },
+        );
+        let (id, token) = cx.read(|cx| {
+            let Page::Preview(p) = &dialog.read(cx).page else {
+                panic!()
+            };
+            (p.id.clone(), p.token.clone())
+        });
+        submit(
+            cx,
+            Action::Install {
+                token,
+                enable: true,
+            },
+        );
+        cx.update(|cx| {
+            dialog.update(cx, |d, _| {
+                d.page = Page::Editor(Editor {
+                    id: id.clone(),
+                    settings: Default::default(),
+                    fields: Default::default(),
+                    options: Default::default(),
+                })
+            })
+        });
+        submit(
+            cx,
+            Action::Options {
+                id: id.clone(),
+                key: "route".into(),
+                request: request_id(),
+                locale: "en-US".into(),
+            },
+        );
+        cx.read(|cx| {
+            let Page::Editor(e) = &dialog.read(cx).page else {
+                panic!()
+            };
+            assert_eq!(e.options["route"][0].value, "team/A");
+        });
+        submit(
+            cx,
+            Action::Configure {
+                id: id.clone(),
+                settings: [
+                    ("compact".into(), "true".into()),
+                    ("route".into(), "team/A".into()),
+                ]
+                .into(),
+            },
+        );
+        for (command, reference) in ["echo", "changes"].into_iter().zip(references) {
+            submit(
+                cx,
+                Action::Authorize {
+                    id: id.clone(),
+                    command: command.into(),
+                    reference,
+                    request: request_id(),
+                    locale: "en-US".into(),
+                },
+            );
+            let permit = cx.read(|cx| {
+                let Page::Permission(p) = &dialog.read(cx).page else {
+                    panic!()
+                };
+                assert!(!p.granted);
+                p.permit.clone()
+            });
+            submit(
+                cx,
+                Action::Run {
+                    permit,
+                    access: Access::Session,
+                },
+            );
+            cx.read(|cx| {
+                let Page::Output(result) = &dialog.read(cx).page else {
+                    panic!()
+                };
+                assert_eq!(
+                    result.copy_text(Locale::EnUs),
+                    format!("verified {command}")
+                );
+            });
+        }
+        assert_eq!(core.plugins.snapshot().runtime.pid, pid);
+        println!("GPUI v2 {id} · 2 commands, shared pid={pid:?}");
+        submit(cx, Action::Remove { id, purge: true });
+    }
     for (id, _) in entries {
         submit(cx, Action::Remove { id, purge: true });
     }
     assert!(core.plugins.snapshot().plugins.is_empty());
     assert!(runtime.block_on(core.shutdown()));
     assert!(core.plugins.snapshot().runtime.pid.is_none());
+}
+
+#[gpui::test]
+fn plugin_v2_options_keep_ids_independent_from_labels(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::ZhCn);
+        crate::theme::init(cx);
+        let store = AppStore::init(cx);
+        let dialog = cx.new(|cx| PluginDialog::new(store, None, cx));
+        dialog.update(cx, |d, cx| {
+            d.page = Page::Editor(Editor {
+                id: "sample.one".into(),
+                settings: Settings::new(),
+                fields: Default::default(),
+                options: Default::default(),
+            });
+            d.receive(
+                Ok(Reply::Output(
+                    json!([{"label":"Same","value":"group/A"},{"label":"Same","value":"group/B"}]),
+                )),
+                Some("route".into()),
+            );
+            assert_eq!(d.error, None);
+            let Page::Editor(editor) = &d.page else {
+                panic!()
+            };
+            assert!(!editor.settings.contains_key("route"));
+            assert_eq!(editor.options["route"][1].value, "group/B");
+            assert_eq!(editor.options["route"][1].display(), "Same · group/B");
+            d.generation = Some(("sample.one".into(), "first".into()));
+            d.request = Some("options".into());
+            d.busy = true;
+            let old = d.epoch;
+            d.cancel_operation(cx);
+            assert!(!d.busy && d.generation.is_some() && d.epoch > old);
+            assert!(matches!(&d.page, Page::Editor(editor) if editor.options["route"].len()==2));
+        });
+    });
+}
+
+#[gpui::test]
+fn plugin_table_keeps_trusted_names_and_localizes_missing_cells(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        Locale::init(cx, Locale::EnUs);
+        crate::theme::init(cx);
+        let store = AppStore::init(cx);
+        let dialog = cx.new(|cx| PluginDialog::new(store, None, cx));
+        dialog.update(cx, |d, _| {
+            d.receive(
+                Ok(Reply::Output(
+                    json!({"type":"table","columns":[{"key":"v","title":"Version"}],
+                "rows":[{"name":"Example","ref":"short","cells":{"v":null}}]}),
+                )),
+                None,
+            );
+            let Page::Output(output) = &d.page else {
+                panic!("table unavailable")
+            };
+            assert_eq!(
+                output.copy_text(Locale::EnUs),
+                "Application\tVersion\nExample\tNo data"
+            );
+            assert_eq!(
+                output.copy_text(Locale::ZhCn),
+                "应用\tVersion\nExample\t暂无数据"
+            );
+            let multi: Output = serde_json::from_value(
+                json!({"type":"table","columns":[{"key":"v","title":"A\tB"}],
+              "rows":[{"name":"Ex\"ample","cells":{"v":"one\ntwo"}}]}),
+            )
+            .unwrap();
+            assert_eq!(
+                multi.copy_text(Locale::EnUs),
+                "Application\t\"A\tB\"\n\"Ex\"\"ample\"\t\"one\ntwo\""
+            );
+        })
+    });
+}
+
+#[gpui::test]
+fn plugin_back_restores_the_second_command_and_falls_back_when_removed(cx: &mut TestAppContext) {
+    use crate::components::app_card::press_card_key;
+    let ((store, host), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                let mut snap = snapshot();
+                let mut sample = example();
+                sample.package.manifest.id = "sample.two".into();
+                sample.needs_configuration = vec!["route".into()];
+                Arc::make_mut(&mut snap)
+                    .plugins
+                    .insert("sample.two".into(), sample);
+                s.plugins = Some(snap);
+                cx.notify();
+            });
+            let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+            ((store, host.clone()), Root::new(host, window, cx))
+        });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    let r = Reference {
+        app_id: "org/repo".into(),
+        language: "".into(),
+        digest: "abc".into(),
+        kind: Kind::Readme,
+        release_id: None,
+        tag: None,
+    };
+    store.update(&mut vcx, |s, cx| {
+        s.open_modal(OpenModal::Plugins(Some(r)), cx)
+    });
+    draw(&mut vcx);
+    let dialog = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+        ModalViewInstance::Plugins(dialog) => dialog.clone(),
+        _ => panic!(),
+    });
+    dialog.update(&mut vcx, |d, cx| {
+        d.verified = true;
+        cx.notify()
+    });
+    draw(&mut vcx);
+    for key in ["command-sample.two-echo", "back"] {
+        let center = vcx.debug_bounds(key).unwrap().center();
+        vcx.simulate_click(center, gpui::Modifiers::none());
+        draw(&mut vcx);
+    }
+    press_card_key(&mut vcx, "enter");
+    draw(&mut vcx);
+    dialog.read_with(&vcx, |d, _| {
+        assert!(matches!(&d.page,Page::Editor(e) if e.id=="sample.two"))
+    });
+    store.update(&mut vcx, |s, cx| {
+        Arc::make_mut(s.plugins.as_mut().unwrap())
+            .plugins
+            .remove("sample.two");
+        cx.notify();
+    });
+    draw(&mut vcx);
+    vcx.update(|window, cx| assert!(dialog.read(cx).focus.is_focused(window)));
 }

@@ -1,7 +1,9 @@
 //! User-owned permission prompts and local package management.
+mod result;
 #[cfg(all(test, debug_assertions))]
 mod tests;
 mod view;
+use result::{Choice, Output};
 
 use crate::{
     app_runtime::{spawn_core, YeziGlobal},
@@ -12,11 +14,7 @@ use crate::{
     theme::YeziTheme,
 };
 use gpui::{div, prelude::*, App, Context, Entity, FocusHandle, Focusable, SharedString, Window};
-use gpui_component::{
-    h_flex,
-    input::{Input, InputState},
-    v_flex,
-};
+use gpui_component::{h_flex, input::InputState, v_flex};
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicU64, Ordering},
@@ -64,19 +62,22 @@ enum Page {
     ConfirmRollback(String),
     Tools,
     Permission(Box<Prompt>),
-    Output(String),
+    Output(Output),
 }
 
 struct Editor {
     id: String,
     settings: Settings,
     fields: BTreeMap<String, Entity<InputState>>,
-    options: BTreeMap<String, Vec<String>>,
+    options: BTreeMap<String, Vec<Choice>>,
 }
 
 pub struct PluginDialog {
     store: Entity<AppStore>,
     focus: FocusHandle,
+    command_focus: FocusHandle,
+    origin: Option<(String, String)>,
+    focus_on_return: bool,
     source: Option<Reference>,
     verified: bool,
     page: Page,
@@ -85,6 +86,7 @@ pub struct PluginDialog {
     epoch: u64,
     busy: bool,
     runtime_expanded: bool,
+    expanded_details: bool,
     maintenance_error: Option<Error>,
     enable_on_install: bool,
     access: Access,
@@ -144,6 +146,9 @@ impl PluginDialog {
             store,
             source,
             focus: cx.focus_handle(),
+            command_focus: cx.focus_handle().tab_stop(true),
+            origin: None,
+            focus_on_return: false,
             verified: false,
             page: Page::List,
             request: None,
@@ -151,6 +156,7 @@ impl PluginDialog {
             epoch: 0,
             busy: false,
             runtime_expanded: false,
+            expanded_details: false,
             maintenance_error: None,
             enable_on_install: false,
             access: Access::Once,
@@ -203,6 +209,17 @@ impl PluginDialog {
             g.tokio.spawn(async move {
                 let _ = plugins.dispatch(Action::Cancel { request }).await;
             });
+        }
+    }
+
+    fn cancel_operation(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::Editor(_)) {
+            let generation = self.generation.take();
+            self.cancel(cx);
+            self.generation = generation;
+            cx.notify();
+        } else {
+            self.reset(cx);
         }
     }
 
@@ -310,14 +327,14 @@ impl PluginDialog {
             Ok(Reply::Output(data)) => {
                 if let Some(key) = option {
                     if let Page::Editor(editor) = &mut self.page {
-                        if let Ok(values) = serde_json::from_value::<Vec<String>>(data) {
+                        if let Ok(values) = serde_json::from_value::<Vec<Choice>>(data) {
                             editor.options.insert(key, values);
                         } else {
                             self.error = Some(Error::Protocol)
                         }
                     }
-                } else if let Some(text) = data.get("content").and_then(|v| v.as_str()) {
-                    self.page = Page::Output(text.to_owned());
+                } else if let Ok(output) = serde_json::from_value(data) {
+                    self.page = Page::Output(output);
                 } else {
                     self.error = Some(Error::Protocol)
                 }
@@ -326,7 +343,7 @@ impl PluginDialog {
             Ok(Reply::Snapshot(_)) => {}
             Err(err) => {
                 self.error = Some(err);
-                if self.source.is_some() {
+                if self.source.is_some() && !matches!(self.page, Page::Editor(_)) {
                     self.page = Page::List;
                     self.access = Access::Once;
                 }
@@ -382,10 +399,12 @@ impl PluginDialog {
                     );
                     state
                 });
+                cx.observe(&field, |_, _, cx| cx.notify()).detach();
                 (s.id.clone(), field)
             })
             .collect();
         self.generation = Some((id.clone(), p.generation.clone()));
+        self.expanded_details = false;
         self.page = Page::Editor(Editor {
             id,
             settings: p.settings.clone(),

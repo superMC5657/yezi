@@ -1,6 +1,6 @@
 # 01　冻结 v1 基线与 v2 能力契约
 
-Status: needs-triage
+Status: resolved
 
 [060 规格](../spec.md) · [接口契约](../contract.md) · 前置 [055-10](../../055-plugin-runtime/issues/10-acceptance.md)
 
@@ -15,3 +15,5 @@ Status: needs-triage
 - 无实际官方包或网关时即可验收。正式能力表不含测试专属能力，Demo 和本地配置不能提升生产权限。
 
 ## Comments
+
+Rust 与 SDK 共用正文、目录、旧版和 34 个组合反例。`Manifest::capabilities` 从实际用途推导含 v1 在内的能力。生产预检拒绝目录，测试能力仅在测试构建可构造。包、运行目标、准备状态、配置、服务和授权分别由校验错误、运行时快照与请求状态表达。

@@ -81,6 +81,8 @@ it.each(['once', 'session', 'always'] as const)('requires a click and binds %s t
   await click(command);
   const select = await screen.findByRole<HTMLSelectElement>('combobox');
   expect(select.value).toBe('once');
+  expect(screen.getByRole('dialog').classList.contains('modal-fill-height')).toBe(false);
+  expect(screen.getByRole('button', { name: '允许并运行' }).closest('.modal-footer')).toBeTruthy();
   expect(screen.getByText(/当前账户下所有已核实公开的仓库/)).toBeTruthy();
   expect(actions.some(a => a.action === 'run')).toBe(false);
   const auth = actions.find(a => a.action === 'authorize')!;
@@ -108,6 +110,7 @@ it('loads dynamic options on demand, updates active commands and preserves grant
   await click('从 ZIP 安装');
   expect(await screen.findByText(/Worker 无法隔离数据/)).toBeTruthy();
   expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false);
+  expect(screen.getByRole('button', { name: '信任并安装' }).closest('.modal-footer')).toBeTruthy();
   expect(actions.every(a => a.action === 'snapshot')).toBe(true);
   await click('信任并安装');
   await togglePlugin(false);
@@ -444,4 +447,112 @@ it.each([
   expect(button('恢复')).toBeTruthy();
   expect(screen.queryByText('开发者工具')).toBeNull();
   expect(screen.queryByRole('switch')).toBeNull();
+});
+
+it('opens v2 settings from a command, keeps duplicate labels distinct and sends only stable values', async () => {
+  seed();
+  const state = snapshot();
+  const p = state.plugins[id];
+  Object.assign(p.package.manifest, {
+    api: 2, requires: ['content.readme', 'result.text', 'network.loopback', 'settings.dynamic'],
+    permissions: { content: ['readme'], network: [], services: [{ kind: 'loopback', service: 'sample', host: '127.0.0.1' }] },
+    settings: [
+      { id: 'route', title: '路由', kind: 'dynamic', required: true, default: '', options: [] },
+      { id: 'compact', title: '紧凑', kind: 'boolean', default: 'false', options: [] },
+    ],
+  });
+  p.settings = { compact: 'false' };
+  p.needs_configuration = ['route'];
+  dispatch = a => {
+    if (a.action === 'snapshot') return state;
+    if (a.action === 'options') return [{ label: '同名', value: 'group/A' }, { label: '同名', value: 'group/B' }];
+    return null;
+  };
+  render(<PluginCommands {...source} />);
+  await click(command);
+  expect((await screen.findByRole<HTMLSelectElement>('combobox')).value).toBe('');
+  expect(screen.getByText(/sample · 127.0.0.1/)).toBeTruthy();
+  expect(actions.some(a => ['authorize', 'run', 'options'].includes(a.action))).toBe(false);
+  await click('读取选项');
+  await screen.findByRole('option', { name: '同名 · group/B' });
+  const routes = screen.getByRole<HTMLSelectElement>('combobox');
+  expect(routes.value).toBe('');
+  fireEvent.change(routes, { target: { value: 'group/B' } });
+  fireEvent.click(screen.getByRole('switch', { name: '紧凑' }));
+  await click('保存');
+  expect(actions).toContainEqual({ action: 'configure', id, settings: { route: 'group/B', compact: 'true' } });
+});
+
+it('renders trusted names and nulls in a native table with inert values and a copy action', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+  seed();
+  dispatch = a => a.action === 'run' ? {
+    type: 'table', columns: [{ key: 'version', title: 'Version' }],
+    rows: [{ ref: 'a', name: '甲', cells: { version: '<img src=x>\n"\t' } }, { ref: 'b', name: '乙', cells: { version: null } }],
+  } : demo.dispatch(a);
+  render(<PluginCommands {...source} />);
+  await click(command);
+  await click('允许并运行');
+  const table = await screen.findByRole('table');
+  expect(table.textContent).toContain('暂无数据');
+  expect(table.textContent).toContain('甲<img src=x>');
+  expect(table.querySelector('img,a,script')).toBeNull();
+  await click('复制');
+  expect(writeText).toHaveBeenCalledWith('应用\tVersion\n甲\t"<img src=x>\n""\t"\n乙\t暂无数据');
+  expect(screen.getByText(/插件生成/)).toBeTruthy();
+  await click('返回');
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('can clear an unavailable optional dynamic setting after an empty response', async () => {
+  seed();
+  const state = snapshot();
+  const p = state.plugins[id];
+  p.package.manifest.api = 2;
+  p.needs_configuration = ['format'];
+  dispatch = a => a.action === 'snapshot' ? state : a.action === 'options' ? [] : null;
+  render(<PluginsRow />);
+  await click('管理');
+  await click('设置 · 示例插件');
+  await click('读取选项');
+  expect(await screen.findByText('暂无可用选项')).toBeTruthy();
+  await click('清除选择');
+  await click('保存');
+  expect(actions).toContainEqual({ action: 'configure', id, settings: {} });
+});
+
+it('shares derived v1 capabilities and reports a busy queue once', async () => {
+  seed();
+  const state = snapshot();
+  const p = state.plugins[id];
+  p.package.capabilities = ['content.readme', 'network.https', 'result.markdown', 'result.text', 'settings.dynamic'];
+  p.package.manifest.permissions.network = ['https://example.org'];
+  dispatch = a => {
+    if (a.action === 'snapshot') return state;
+    if (a.action === 'options') throw 'busy';
+    return demo.dispatch(a);
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  await click('设置 · 示例插件');
+  await click('插件详情');
+  expect(await screen.findByText(/network.https/)).toBeTruthy();
+  await click('读取选项');
+  expect((await screen.findByRole('alert')).textContent).toContain('插件任务繁忙');
+});
+
+it('keeps identity and editable controls visible while secondary package details are collapsed', async () => {
+  seed();
+  render(<PluginsRow />);
+  await click('管理');
+  await click('设置 · 示例插件');
+  expect(await screen.findByRole('heading', { name: '示例插件' })).toBeTruthy();
+  expect(screen.getByRole('dialog').classList.contains('modal-fill-height')).toBe(false);
+  expect(screen.queryByText(/SHA-256/)).toBeNull();
+  expect(screen.queryByRole('button', { name: '撤销授权' })).toBeNull();
+  expect(screen.getByRole('combobox', { name: '格式' })).toBeTruthy();
+  await click('插件详情');
+  expect(screen.getByText(/SHA-256/)).toBeTruthy();
+  expect(actions.some(a => ['run','options'].includes(a.action))).toBe(false);
 });

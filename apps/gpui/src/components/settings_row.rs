@@ -397,30 +397,30 @@ impl RenderOnce for SwitchFrame {
 }
 
 /// 下拉选项：取值、名称与可选图标。
-pub(crate) type SelectOption = (&'static str, SharedString, Option<YeziIcon>);
+pub(crate) type SelectOption<T = &'static str> = (T, SharedString, Option<YeziIcon>);
 
-type SelectHandler = Rc<dyn Fn(&&'static str, &mut Window, &mut App)>;
+type SelectHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
 /// 下拉选择：平时只显示当前值，点开才列出全部选项。
 #[derive(IntoElement)]
-pub(crate) struct SettingsSelect {
+pub(crate) struct SettingsSelect<T: Clone + PartialEq + 'static = &'static str> {
     id: &'static str,
     label: SharedString,
-    active: &'static str,
+    active: T,
     placeholder: SharedString,
     disabled: bool,
     form: bool,
-    options: Vec<SelectOption>,
-    on_select: SelectHandler,
+    options: Vec<SelectOption<T>>,
+    on_select: SelectHandler<T>,
 }
 
-impl SettingsSelect {
+impl<T: Clone + PartialEq + 'static> SettingsSelect<T> {
     pub(crate) fn new(
         id: &'static str,
         label: impl Into<SharedString>,
-        active: &'static str,
-        options: Vec<SelectOption>,
-        on_select: impl Fn(&&'static str, &mut Window, &mut App) + 'static,
+        active: T,
+        options: Vec<SelectOption<T>>,
+        on_select: impl Fn(&T, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             id,
@@ -452,7 +452,7 @@ impl SettingsSelect {
     }
 }
 
-impl RenderOnce for SettingsSelect {
+impl<T: Clone + PartialEq + 'static> RenderOnce for SettingsSelect<T> {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
@@ -509,7 +509,7 @@ impl RenderOnce for SettingsSelect {
                         }
                     })
                     .when_some(icon, |row, icon| row.child(Icon::new(icon).size(px(13.0))))
-                    .child(current)
+                    .child(div().min_w_0().truncate().child(current))
                     .child(
                         Icon::new(YeziIcon::ChevronDown)
                             .size(px(13.0))
@@ -522,12 +522,13 @@ impl RenderOnce for SettingsSelect {
             .into_iter()
             .map(|(value, label, icon)| {
                 let on_select = Rc::clone(&self.on_select);
+                let checked = value == active;
                 let item = FlyoutMenuItem::action(label, move |_, window, cx| {
-                    if value != active {
+                    if !checked {
                         on_select(&value, window, cx);
                     }
                 })
-                .checked(value == active);
+                .checked(checked);
                 match icon {
                     Some(icon) => item.icon(icon),
                     None => item,

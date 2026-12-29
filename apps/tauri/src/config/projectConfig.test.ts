@@ -21,6 +21,7 @@ describe('projectConfig (SSOT from config/yezi.toml)', () => {
   it('reads the locked plugin limits and pinned target from TOML', () => {
     const { limits, targets } = PROJECT_CONFIG.plugins;
     expect(limits.frame_bytes).toBeGreaterThan(limits.input_bytes);
+    for (const key of ['table_columns', 'table_title_bytes', 'table_cell_bytes']) expect(limits[key]).toBeGreaterThan(0);
     expect(limits.storage_bytes).toBeGreaterThan(limits.value_bytes);
     const windows = targets['windows-x86_64'];
     expect(windows.url).toContain(windows.version);

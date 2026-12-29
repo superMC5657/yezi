@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $env:YEZI_TEST_BUN_ZIP = (Resolve-Path -LiteralPath $BunZip).Path
 $env:YEZI_TEST_BUN_EXE = (Resolve-Path -LiteralPath $BunExe).Path
-$work = Join-Path ([IO.Path]::GetTempPath()) ("yezi-055-" + [guid]::NewGuid())
+$work = Join-Path ([IO.Path]::GetTempPath()) ("yezi-plugins-" + [guid]::NewGuid())
 $env:YEZI_TEST_PACKAGES = Join-Path $work packages
 $null = New-Item -ItemType Directory -Path $work
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
@@ -54,14 +54,14 @@ $tauri = Get-PluginTestBinary yezi-tauri '--lib'
 $gpui = Get-PluginTestBinary yezi-gpui '--bin=yezi-gpui'
 $plugins = Get-PluginTestBinary yezi-plugins '--lib'
 $files = @((Join-Path $target debug/yezi.exe), (Join-Path $target debug/yezi-gpui.exe), $tauri, $gpui, $plugins)
+$files += @('crates/yezi-plugins/host/host.js', 'config/yezi.toml', 'packages/plugin-sdk/src/v2.ts', 'packages/plugin-sdk/tools/manifest.ts')
 $hashes = Get-FileHash -LiteralPath $files
 $hashes | Format-List Path, Hash
 bun packages/plugin-sdk/acceptance.ts $env:YEZI_TEST_PACKAGES
 foreach ($test in @($tauri, $gpui)) {
     & $test plugin_ --nocapture
-    & $test fixed_plugin_packages --ignored --nocapture
 }
-& $plugins --include-ignored --test-threads=1 --nocapture
+& $env:YEZI_TEST_BUN_EXE packages/plugin-sdk/acceptance-v2.ts (Join-Path $work v2) $tauri $gpui $plugins
 foreach ($initial in $hashes) {
     if ((Get-FileHash -LiteralPath $initial.Path).Hash -ne $initial.Hash) {
         throw "Binary changed during acceptance: $($initial.Path)"

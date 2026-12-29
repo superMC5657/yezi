@@ -1577,6 +1577,9 @@ fn plugin_limits_and_pinned_binary_ignore_external_overrides() {
         r#"
         [plugins]
         frame_bytes = 1
+        table_columns = 1
+        table_title_bytes = 1
+        table_cell_bytes = 1
         [plugins.windows-x86_64]
         url = "https://untrusted.invalid/bun.zip"
         [plugins.linux-x86_64]
@@ -1585,5 +1588,8 @@ fn plugin_limits_and_pinned_binary_ignore_external_overrides() {
         &embedded,
     )
     .unwrap();
+    for key in ["table_columns", "table_title_bytes", "table_cell_bytes"] {
+        assert!(merged.plugins[key].as_integer().is_some_and(|v| v > 1));
+    }
     assert_eq!(merged.plugins, embedded.plugins);
 }

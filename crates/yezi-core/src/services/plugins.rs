@@ -13,6 +13,8 @@ pub use yezi_plugins::{
 };
 use yezi_plugins::{Events, Evidence, Plugins, Policy, Provider};
 
+#[cfg(feature = "test-isolated-config")]
+pub mod fixtures;
 #[cfg(test)]
 mod tests;
 

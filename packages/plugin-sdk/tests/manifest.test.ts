@@ -5,6 +5,15 @@ import { parseManifest } from "../tools/manifest"
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, "../../../tests/fixtures/plugins", name + ".json"), "utf8")
 const manifest = JSON.parse(fixture("valid"))
+test("selection packages can be built before deployment support", () => {
+  expect(parseManifest(fixture("selection-v2")).requires).toContain("catalog.selection")
+})
+
+test("v2 declares distinct content results, a boolean and a loopback dependency", () => {
+  const m = parseManifest(fixture("content-v2"))
+  expect(m.api).toBe(2)
+  expect(m.settings[2].default).toBe(false)
+})
 
 test("Rust and SDK fixtures accept additive metadata and reject an unknown API", () => {
   expect(parseManifest(fixture("valid")).version).toBe("1.0.0")
@@ -13,7 +22,7 @@ test("Rust and SDK fixtures accept additive metadata and reject an unknown API",
 })
 
 test("internal hello fixtures distinguish IPC version from API and package version", () => {
-  const hello = { jsonrpc: "2.0", id: 1, method: "hello", params: { ipc: 1 } }
+  const hello = { jsonrpc: "2.0", id: 1, method: "hello", params: { ipc: 2 } }
   expect(JSON.parse(fixture("rpc-valid"))).toEqual(hello)
   expect(JSON.parse(fixture("rpc-invalid"))).not.toEqual(hello)
 })
@@ -30,6 +39,7 @@ test("valid external declaration and fixed choices", () => {
 
 test.each([
   { requires: ["next"] },
+  { permissions: { content: ["readme"], network: ["https://:bad"] }, purpose: "Send text" },
   { id: "single" },
   { id: "example.CON" },
   { id: "example.prototype" },
@@ -50,3 +60,13 @@ test.each([
 ])("rejects invalid manifest %#", change => {
   expect(() => parseManifest(JSON.stringify({ ...manifest, ...change }))).toThrow()
 })
+
+test.each(JSON.parse(fixture("invalid-combinations")) as [string, string, unknown][])(
+  "shared rejection %s %s %#", (name, pointer, value) => {
+    const row = JSON.parse(fixture(name))
+    const keys = pointer.slice(1).split("/")
+    const key = keys.pop()!
+    keys.reduce((r, k) => r[k], row)[key] = value
+    expect(() => parseManifest(JSON.stringify(row))).toThrow()
+  },
+)

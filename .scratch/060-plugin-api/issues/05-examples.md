@@ -1,6 +1,6 @@
 # 05　第一阶段验收并交付 SDK v2
 
-Status: needs-triage
+Status: resolved
 
 [060 规格](../spec.md) · [接口契约](../contract.md) · 前置 [04](04-shells.md)
 
@@ -17,3 +17,5 @@ Status: needs-triage
 - 无插件 ID 特判。第一阶段验收通过后才能启动 [056-01](../../056-text-plugins/issues/01-inputs.md)。通用缺陷回到所属工单修复。
 
 ## Comments
+
+[第一阶段验收](../acceptance.md)覆盖 V01–V08 和两份独立审查。Windows x64 固定构建运行相同 v2 正文包、未修改 v1 包及仅测试可用的目录包。模拟服务 5 次配置检查、4 次授权执行，变更端口时未交付正文。SDK 2.0.0 和 v2 模板可交给 056。

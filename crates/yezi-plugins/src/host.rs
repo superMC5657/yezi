@@ -23,6 +23,7 @@ fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 fn response(line: &str) -> Result<(u64, Result<Value>)> {
+    reject_duplicate_keys(line.as_bytes()).map_err(|_| Error::Protocol)?;
     let mut v: Value = serde_json::from_str(line).map_err(|_| Error::Protocol)?;
     let id = v["id"].as_u64().ok_or(Error::Protocol)?;
     if v["jsonrpc"] != "2.0" || v.get("result").is_some() == v.get("error").is_some() {
@@ -36,9 +37,15 @@ fn response(line: &str) -> Result<(u64, Result<Value>)> {
                 Some(-32001) => Error::Load,
                 Some(-32002) => Error::Execution,
                 Some(-32003) => Error::InvalidSetting,
-                Some(-32004) => Error::Execution,
+                Some(-32004) => Error::ServiceUnavailable,
                 Some(-32005) => Error::Cancelled,
                 Some(-32006) => Error::Storage,
+                Some(-32007) => Error::Limit,
+                Some(-32008) => Error::ConfigurationRequired,
+                Some(-32009) => Error::InvalidOutput,
+                Some(-32010) => Error::RateLimited,
+                Some(-32011) => Error::GatewayAuth,
+                Some(-32012) => Error::GatewayTimeout,
                 _ => return Err(Error::Protocol),
             }),
         },
@@ -92,6 +99,21 @@ impl Host {
         params: Value,
         cancel: &CancellationToken,
     ) -> Result<Value> {
+        self.call_until(
+            method,
+            params,
+            cancel,
+            tokio::time::Instant::now() + ms(self.policy.timeout_ms),
+        )
+        .await
+    }
+    pub async fn call_until(
+        &self,
+        method: &'static str,
+        params: Value,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value> {
         let generation = params["generation"]
             .as_str()
             .ok_or(Error::Protocol)?
@@ -99,10 +121,10 @@ impl Host {
         let error = tokio::select! {
         biased;
         _=cancel.cancelled()=>Error::Cancelled,
-        reply=timeout(ms(self.policy.timeout_ms),self.rpc(method,params))=>match reply{
-        Ok(Err(Error::Load))=>Error::Load,
-        Ok(v)=>return v,
-        Err(_)=>Error::Timeout,
+        _=tokio::time::sleep_until(deadline)=>Error::Timeout,
+        reply=self.rpc(method,params)=>match reply{
+        Err(Error::Load)=>Error::Load,
+        v=>return v,
         }
         };
         self.release(&generation, true).await;
@@ -163,6 +185,8 @@ impl Host {
             "TEMP",
             "TMP",
             "USERPROFILE",
+            "HOME",
+            "XDG_CONFIG_HOME",
             "APPDATA",
             "LOCALAPPDATA",
         ] {

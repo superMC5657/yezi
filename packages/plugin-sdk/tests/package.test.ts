@@ -92,3 +92,19 @@ test("inspect final emitted JavaScript including computed imports", () => {
   ]) expect(() => checkBundle(code)).toThrow("Runtime imports")
   checkBundle('export default { description: "import(name)" }')
 })
+
+test("standalone v2 project packs structured options and requires preflight", async () => {
+  const root = scaffold(emptyDir(), 2)
+  const files = unzipSync(readFileSync(await build(root, true)))
+  expect(JSON.parse(Buffer.from(files["plugin.json"]).toString()).api).toBe(2)
+  const plugin = (await import("data:text/javascript;base64," + Buffer.from(files["index.js"]).toString("base64"))).default
+  const signal = new AbortController().signal
+  expect(await plugin.options.style({ signal })).toEqual([{ value: "local/lines", label: "Lines" }])
+  expect(await plugin.preflight({ settings: {}, signal, command: "echo" })).toBe("configuration_required")
+  expect(await plugin.preflight({ settings: {style: "local/lines"}, signal, command: "echo" })).toBe("ready")
+  expect(await plugin.commands.echo({ input: { kind: "content.readme", text: "Hi" }, signal, settings: {} }))
+    .toEqual({ type: "text", content: "Hi" })
+  const entry = join(root, "src/index.ts")
+  writeFileSync(entry, readFileSync(entry, "utf8").replace("preflight(", "different("))
+  await expect(build(root, true)).rejects.toThrow("exports")
+}, 30000)

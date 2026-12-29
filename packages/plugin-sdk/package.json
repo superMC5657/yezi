@@ -1,12 +1,14 @@
 {
   "name": "@yezi/plugin-sdk",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "private": true,
   "packageManager": "bun@1.5.0",
   "exports": {
     ".": "./src/index.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./v2": "./src/v2.ts",
+    "./v2/testing": "./src/testing-v2.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

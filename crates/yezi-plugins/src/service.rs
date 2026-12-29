@@ -5,6 +5,22 @@ use tokio::sync::{Mutex as Gate, RwLock};
 use yezi_model::now_secs;
 
 type Registry = Map<String, Installed>;
+#[derive(Clone)]
+struct VerifiedDevelopment {
+    package: Package,
+    settings: Settings,
+    needs_configuration: Vec<String>,
+}
+impl From<&Installed> for VerifiedDevelopment {
+    fn from(item: &Installed) -> Self {
+        Self {
+            package: item.package.clone(),
+            settings: item.settings.clone(),
+            needs_configuration: item.needs_configuration.clone(),
+        }
+    }
+}
+
 // Generation changes invalidate old grants even when removing the grant file fails.
 type SavedGrants = Map<String, Vec<Grant>>;
 struct Pending {
@@ -13,24 +29,26 @@ struct Pending {
     expires: Instant,
     created: Option<std::time::SystemTime>,
 }
-struct Permit {
-    id: String,
-    request: String,
-    reference: Reference,
-    locale: String,
-    session: String,
-    repo: String,
-    generation: String,
-    expires: Instant,
-    grant: Grant,
-    epoch: u64,
-    granted: bool,
+mod output;
+mod permission;
+use permission::{Permit, Target};
+
+enum Invocation<'a> {
+    Options {
+        id: &'a str,
+        request: &'a str,
+        locale: &'a str,
+        key: &'a str,
+    },
+    Command(&'a Permit),
 }
+
 #[derive(Default)]
 struct State {
     registry: Registry,
-    verified_dev: Map<String, (Package, Settings)>,
+    verified_dev: Map<String, VerifiedDevelopment>,
     previews: HashMap<String, Pending>,
+    choices: Map<String, Map<String, std::collections::HashSet<String>>>,
     permits: HashMap<String, Permit>,
     jobs: HashMap<String, (String, CancellationToken, u64)>,
     gates: HashMap<String, Arc<Gate<()>>>,
@@ -46,14 +64,42 @@ impl State {
         self.diagnostics.insert(0, diagnostic);
         self.diagnostics.truncate(policy.diagnostics);
     }
-    fn fallback(&self, id: &str, old: &Installed) -> Option<(Package, Settings)> {
-        let (package, settings) = self.verified_dev.get(id)?;
-        let effective = if package.digest == old.package.digest {
-            &old.settings
+    fn fallback(&self, id: &str, old: &Installed) -> Option<VerifiedDevelopment> {
+        let verified = self.verified_dev.get(id)?;
+        Some(if verified.package.digest == old.package.digest {
+            old.into()
         } else {
-            settings
-        };
-        Some((package.clone(), effective.clone()))
+            verified.clone()
+        })
+    }
+
+    fn check_choices(&self, id: &str, current: &Installed, settings: &Settings) -> Result<()> {
+        if current.package.manifest.api != 2 {
+            return Ok(());
+        }
+        for field in current
+            .package
+            .manifest
+            .settings
+            .iter()
+            .filter(|f| f.kind == SettingKind::Dynamic)
+        {
+            let key = &field.id;
+            let Some(value) = settings.get(key) else {
+                continue;
+            };
+            let known = self.choices.get(id).and_then(|options| options.get(key));
+            if let Some(values) = known {
+                if !values.contains(value) {
+                    return Err(Error::ConfigurationRequired);
+                }
+            } else if current.needs_configuration.contains(key)
+                && current.settings.get(key) == Some(value)
+            {
+                return Err(Error::ConfigurationRequired);
+            }
+        }
+        Ok(())
     }
 
     fn gate(&mut self, id: &str) -> Arc<Gate<()>> {
@@ -73,6 +119,8 @@ impl State {
         Ok(plugin)
     }
     fn cancel(&mut self, id: Option<&str>) {
+        self.choices
+            .retain(|plugin, _| id.is_some_and(|id| id != plugin));
         self.permits.retain(|_, p| id.is_some_and(|i| i != p.id));
         for (key, c, _) in self.jobs.values() {
             if id.is_none_or(|id| id == key) {
@@ -382,6 +430,7 @@ impl Plugins {
         let root = &self.0.root;
         let p = &self.0.p;
         let mut purge = false;
+        let configuring = matches!(&action, Action::Configure { .. });
         let (id, next) = match action {
             Action::Install { token, enable } => {
                 let pending = self.lock().previews.remove(&token).ok_or(Error::Expired)?;
@@ -411,7 +460,7 @@ impl Plugins {
                     let s = self.lock();
                     old.as_ref()
                         .and_then(|o| s.fallback(&id, o))
-                        .map(|(pkg, _)| pkg)
+                        .map(|verified| verified.package)
                 } else {
                     old.as_ref().map(|o| o.package.clone())
                 };
@@ -427,6 +476,7 @@ impl Plugins {
                         enabled,
                         settings,
                         grants: vec![],
+                        needs_configuration: vec![],
                         paused: None,
                     }),
                 )
@@ -462,6 +512,7 @@ impl Plugins {
                         }
                         pkg::load(root, &previous, p)?;
                         item.settings = previous.manifest.migrate(&item.settings);
+                        item.needs_configuration.clear();
                         item.previous = Some(std::mem::replace(&mut item.package, previous));
                     }
                     Action::Configure { settings, .. } => {
@@ -470,6 +521,7 @@ impl Plugins {
                             return Err(Error::InvalidSetting);
                         }
                         item.settings = effective;
+                        item.needs_configuration.clear();
                     }
                     Action::Remove { purge: clear, .. } => {
                         purge = clear;
@@ -488,8 +540,21 @@ impl Plugins {
                 (id, (!remove).then_some(item))
             }
         };
+        let mut next = next;
+        if let Some(next) = &mut next {
+            if next.needs_configuration.is_empty() {
+                next.check_settings();
+            }
+        }
         let (gate, old) = {
             let mut s = self.lock();
+            if let Some(next) = next.as_ref().filter(|_| configuring) {
+                s.check_choices(
+                    &id,
+                    s.registry.get(&id).ok_or(Error::Disabled)?,
+                    &next.settings,
+                )?;
+            }
             s.changing = Some(id.clone());
             s.cancel(Some(&id));
             (s.gate(&id), s.registry.get(&id).cloned())
@@ -553,174 +618,22 @@ impl Plugins {
         }
         Ok(Reply::Done)
     }
-    fn evidence(&self, reference: &Reference) -> Result<Evidence> {
-        let e = self.0.provider.resolve(reference)?;
-        if e.text.is_empty() || e.text.len() > self.0.p.input_bytes {
-            return Err(Error::Limit);
-        }
-        if e.session.is_empty()
-            || e.account.is_empty()
-            || e.repo.is_empty()
-            || digest(e.text.as_bytes()) != reference.digest
-        {
-            return Err(Error::MissingEvidence);
-        }
-        Ok(e)
-    }
-    fn authorize(
-        &self,
-        id: String,
-        command: String,
-        reference: Reference,
-        request: String,
-        locale: String,
-    ) -> Result<Reply> {
-        validate_request(&request)?;
-        validate_request(&locale)?;
-        let epoch = self.lock().epoch;
-        let e = self.evidence(&reference)?;
-        let mut s = self.lock();
-        if epoch != s.epoch {
-            return Err(Error::Stale);
-        }
-        let plugin = s.active(&id)?.clone();
-        let manifest = &plugin.package.manifest;
-        let cmd = manifest
-            .commands
-            .iter()
-            .find(|c| c.id == command && c.location == reference.kind.location())
-            .ok_or(Error::Denied)?;
-        let scope = digest(&encode(&(
-            &plugin.package,
-            cmd,
-            reference.kind,
-            &e.account,
-            &plugin.settings,
-        )));
-        let grant = Grant {
-            account: e.account.clone(),
-            command: command.clone(),
-            kind: reference.kind,
-            scope,
-            duration: Access::Once,
-        };
-        let granted = plugin.grants.iter().any(|g| g.scope == grant.scope);
-        s.permits.retain(|_, v| v.expires > Instant::now());
-        if s.permits.len() >= self.0.p.queue
-            || s.permits.values().any(|p| p.request == request)
-            || s.jobs.contains_key(&request)
-        {
-            return Err(Error::Busy);
-        }
-        let permit = nonce();
-        s.permits.insert(
-            permit.clone(),
-            Permit {
+    async fn invoke(&self, call: Invocation<'_>) -> Result<Reply> {
+        let (id, request, locale, name, permit) = match call {
+            Invocation::Options {
                 id,
-                reference,
-                locale,
                 request,
-                session: e.session,
-                repo: e.repo.clone(),
-                grant,
-                generation: plugin.generation.clone(),
-                epoch,
-                granted,
-                expires: Instant::now() + Duration::from_secs(self.0.p.permit_seconds),
-            },
-        );
-        Ok(Reply::Prompt(Box::new(Prompt {
-            permit,
-            granted,
-            repo: e.repo,
-            account: e.account,
-            plugin,
-            command,
-        })))
-    }
-    fn validate(&self, permit: &Permit) -> Result<Evidence> {
-        let e = self.evidence(&permit.reference)?;
-        if permit.session != e.session || permit.repo != e.repo || permit.grant.account != e.account
-        {
-            return Err(Error::Stale);
-        }
-        let s = self.lock();
-        if permit.epoch != s.epoch || s.active(&permit.id)?.generation != permit.generation {
-            return Err(Error::Stale);
-        }
-        Ok(e)
-    }
-    async fn run(&self, token: String, access: Access) -> Result<Reply> {
-        // Transfer ownership to the active request before the provider can block.
-        // Cancel must always see either the permit or the running job.
-        let permit = {
-            let mut state = self.lock();
-            let permit = state.permits.remove(&token).ok_or(Error::Expired)?;
-            if permit.expires <= Instant::now() {
-                return Err(Error::Expired);
-            }
-            state.register(
-                &permit.id,
-                &permit.request,
-                &self.0.p,
-                self.0.runtime.epoch(),
-            )?;
-            permit
+                locale,
+                key,
+            } => (id, request, locale, key, None),
+            Invocation::Command(p) => (
+                p.id.as_str(),
+                p.request.as_str(),
+                p.locale.as_str(),
+                p.command.as_str(),
+                Some(p),
+            ),
         };
-        let request = permit.request.clone();
-        let result = self.run_registered(permit, access).await;
-        self.lock().jobs.remove(&request);
-        result
-    }
-    async fn run_registered(&self, mut permit: Permit, access: Access) -> Result<Reply> {
-        self.validate(&permit)?;
-        if access != Access::Once && !permit.granted {
-            let mut s = self.lock();
-            let item = s.active(&permit.id)?;
-            if s.jobs
-                .get(&permit.request)
-                .is_none_or(|(_, token, _)| token.is_cancelled())
-            {
-                return Err(Error::Cancelled);
-            }
-            if item.generation != permit.generation || item.package.source == Source::Development {
-                return Err(Error::Denied);
-            }
-            permit.grant.duration = access;
-            let mut records = s.registry.clone();
-            let item = records.get_mut(&permit.id).ok_or(Error::Stale)?;
-            if !item.grants.iter().any(|g| g.scope == permit.grant.scope) {
-                item.grants.push(permit.grant.clone());
-            }
-            if access == Access::Always {
-                if s.revocation_pending {
-                    return Err(Error::Io);
-                }
-                self.persist(&records)?;
-                self.save_grants(&records)?;
-            }
-            s.registry = records;
-            drop(s);
-            self.notify();
-        }
-        self.invoke(
-            &permit.id,
-            &permit.request,
-            &permit.locale,
-            &permit.grant.command,
-            Some(&permit),
-        )
-        .await
-    }
-
-    async fn invoke(
-        &self,
-        id: &str,
-        request: &str,
-        locale: &str,
-        name: &str,
-        permit: Option<&Permit>,
-    ) -> Result<Reply> {
         validate_request(locale)?;
         let started = Instant::now();
         let (gate, item, cancel, epoch) = {
@@ -772,6 +685,8 @@ impl Plugins {
         } else {
             result
         };
+        let result =
+            self.record_configuration(&mut s, &item, request, name, permit.is_none(), result);
         if let Err(
             e @ (Error::Load
             | Error::Timeout
@@ -789,10 +704,14 @@ impl Plugins {
                 let restore = active.package.source == Source::Development
                     && matches!(e, Error::Load | Error::Integrity | Error::InvalidPackage)
                     && active.previous.is_some();
-                if let Some((previous, settings)) = fallback.filter(|_| restore) {
+                if let Some(previous) = fallback.filter(|_| restore) {
                     active.generation = nonce();
-                    active.settings = settings;
-                    active.package = previous;
+                    active.settings = previous.settings;
+                    active.package = previous.package;
+                    active.needs_configuration = previous.needs_configuration;
+                    if active.needs_configuration.is_empty() {
+                        active.check_settings();
+                    }
                     active.previous = None;
                 } else {
                     active.paused = Some(format!("{e:?}"));
@@ -818,6 +737,80 @@ impl Plugins {
         }
         drop(s);
         self.notify();
+        result
+    }
+    fn record_configuration(
+        &self,
+        s: &mut State,
+        item: &Installed,
+        request: &str,
+        name: &str,
+        options: bool,
+        result: Result<Reply>,
+    ) -> Result<Reply> {
+        if item.package.manifest.api != 2 {
+            return result;
+        }
+        let id = pkg::identity(&item.package);
+        let id = id.as_str();
+        let invalid: Vec<String> = match &result {
+            Ok(Reply::Output(list)) if options => {
+                let values = s
+                    .choices
+                    .entry(id.to_owned())
+                    .or_default()
+                    .entry(name.to_owned())
+                    .or_default();
+                *values = list
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v["value"].as_str().map(str::to_owned))
+                    .collect();
+                if item
+                    .settings
+                    .get(name)
+                    .is_none_or(|saved| values.contains(saved))
+                {
+                    return result;
+                }
+                vec![name.into()]
+            }
+            Err(Error::ConfigurationRequired) => item
+                .package
+                .manifest
+                .settings
+                .iter()
+                .filter(|f| f.required && f.kind == SettingKind::Dynamic)
+                .map(|f| f.id.clone())
+                .collect(),
+            _ => return result,
+        };
+        let Some(active) = s
+            .registry
+            .get_mut(id)
+            .filter(|a| a.generation == item.generation)
+        else {
+            return Err(Error::Stale);
+        };
+        for key in invalid {
+            if !options {
+                if let Some(list) = s.choices.get_mut(id) {
+                    list.remove(&key);
+                }
+            }
+            if !active.needs_configuration.contains(&key) {
+                active.needs_configuration.push(key);
+            }
+        }
+        active.grants.clear();
+        s.permits.retain(|_, p| p.id != id);
+        for (req, (plugin, stop, _)) in &s.jobs {
+            if plugin == id && req != request {
+                stop.cancel()
+            }
+        }
+        self.revoke_saved(s);
         result
     }
     async fn execute(
@@ -862,7 +855,7 @@ impl Plugins {
             .collect::<Vec<_>>();
         let load = json!({
             "generation": item.generation, "script": script,
-            "commands": commands, "options": options,
+            "commands": commands, "options": options, "api":m.api, "preflight":m.requires_preflight(),
         });
         host.call("load", load, cancel).await?;
         if item.package.source == Source::Development {
@@ -870,46 +863,51 @@ impl Plugins {
             if cancel.is_cancelled() || state.active(id)?.generation != item.generation {
                 return Err(Error::Cancelled);
             }
-            state
-                .verified_dev
-                .insert(id.clone(), (item.package.clone(), item.settings.clone()));
+            state.verified_dev.insert(id.clone(), item.into());
         }
-        let mut context = json!({"settings":item.settings,"locale":locale});
-        if let Some(permit) = permit {
-            if permit.expires <= Instant::now() {
-                return Err(Error::Expired);
-            }
-            let e = self.validate(permit)?;
-            context["text"] = Value::String(e.text);
-            context["source"] = json!({"repo":e.repo,"kind":permit.reference.kind,"language":permit.reference.language});
-        }
-        let params = json!({
-            "generation": item.generation, "name": name, "context": context, "data": data,
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(p.timeout_ms);
+        let mut params = json!({
+            "generation": item.generation, "name": name, "context": item.context(locale), "data": data,
             "value_bytes": p.value_bytes, "storage_bytes": p.storage_bytes, "output_bytes": p.output_bytes,
         });
-        let mut reply = host.call(phase, params, cancel).await?;
         if let Some(permit) = permit {
-            self.validate(permit)?;
+            if m.requires_preflight() {
+                self.validate(permit)?;
+                let mut check = params.clone();
+                check["context"]["command"] = json!(name);
+                let mut response = host
+                    .call_until("preflight", check, cancel, deadline)
+                    .await?;
+                match response["value"].as_str() {
+                    Some("ready") => params["data"] = response["data"].take(),
+                    Some("configuration_required") => return Err(Error::ConfigurationRequired),
+                    Some("service_unavailable") => return Err(Error::ServiceUnavailable),
+                    _ => return Err(Error::Protocol),
+                }
+            }
+            let verified = self.validate(permit).and_then(|verified| {
+                if m.requires_preflight() {
+                    self.remember(permit)?;
+                }
+                Ok(verified)
+            });
+            if verified.is_err() && m.requires_preflight() {
+                host.release(&item.generation, true).await;
+            }
+            verified?.attach(&mut params["context"], m.api);
         }
-        let value = reply["value"].take();
+        let mut reply = host
+            .call_until(phase, params.clone(), cancel, deadline)
+            .await?;
+        let verified = permit.map(|permit| self.validate(permit)).transpose()?;
+        let mut value = reply["value"].take();
         if encode(&value).len() > p.output_bytes {
             return Err(Error::Limit);
         }
-        if permit.is_none() {
-            if !value.as_array().is_some_and(|vs| {
-                vs.iter().all(|s| {
-                    s.as_str().is_some_and(|v| {
-                        !v.is_empty() && v.len() <= 1024 && !v.chars().any(char::is_control)
-                    })
-                })
-            }) {
-                return Err(Error::Protocol);
-            }
-        } else if !matches!(value["type"].as_str(), Some("text" | "markdown"))
-            || !value["content"].is_string()
-            || value.as_object().is_none_or(|v| v.len() != 2)
-        {
-            return Err(Error::Protocol);
+        if let (Some(permit), Some(verified)) = (permit, verified) {
+            output::validate(&mut value, m, permit, p, &verified.selection)?;
+        } else {
+            output::options(&value, m.api)?;
         }
         let updated: pkg::Data =
             serde_json::from_value(reply["data"].take()).map_err(|_| Error::Storage)?;
@@ -918,10 +916,28 @@ impl Plugins {
             return Err(Error::Cancelled);
         }
         if updated != data {
-            let forbidden = [
-                context["text"].as_str().unwrap_or_default(),
+            let mut forbidden = vec![
+                params["context"]["text"].as_str().unwrap_or_default(),
+                params["context"]["input"]["text"]
+                    .as_str()
+                    .unwrap_or_default(),
                 value["content"].as_str().unwrap_or_default(),
             ];
+            if let Some(items) = params["context"]["input"]["items"].as_array() {
+                for row in items {
+                    forbidden.extend([
+                        row["ref"].as_str().unwrap_or_default(),
+                        row["name"].as_str().unwrap_or_default(),
+                    ]);
+                }
+            }
+            if let Some(rows) = value["rows"].as_array() {
+                for row in rows {
+                    if let Some(cells) = row["cells"].as_object() {
+                        forbidden.extend(cells.values().filter_map(Value::as_str));
+                    }
+                }
+            }
             if updated
                 .iter()
                 .any(|(k, v)| data.get(k) != Some(v) && pkg::private_value(v, &forbidden))
@@ -977,14 +993,36 @@ impl Plugins {
                 reference,
                 request,
                 locale,
-            } => self.authorize(id, command, reference, request, locale),
+            } => self.authorize(id, command, Target::Content(reference), request, locale),
+            Action::Select {
+                id,
+                command,
+                current,
+                items,
+                request,
+                locale,
+            } => self.authorize(
+                id,
+                command,
+                Target::Selection { current, items },
+                request,
+                locale,
+            ),
             Action::Run { permit, access } => self.run(permit, access).await,
             Action::Options {
                 id,
                 key,
                 request,
                 locale,
-            } => self.invoke(&id, &request, &locale, &key, None).await,
+            } => {
+                self.invoke(Invocation::Options {
+                    id: &id,
+                    request: &request,
+                    locale: &locale,
+                    key: &key,
+                })
+                .await
+            }
             Action::Cancel { request } => {
                 let mut s = self.lock();
                 s.permits.retain(|_, p| p.request != request);

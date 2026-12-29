@@ -1,0 +1,21 @@
+{
+  "api": 2,
+  "id": "example.echo",
+  "version": "1.0.0",
+  "name": "回显",
+  "name_en": "Echo",
+  "entry": "index.js",
+  "publisher": "Example",
+  "purpose": "Return the selected README as text",
+  "paid": false,
+  "forwarding": false,
+  "requires": ["content.readme", "result.text", "settings.dynamic"],
+  "permissions": { "network": [] },
+  "commands": [
+    { "id": "echo", "title": "回显", "title_en": "Echo", "location": "app.readme.actions", "input": { "kind": "content.readme" }, "result": "text" }
+  ],
+  "settings": [
+    { "id": "style", "kind": "dynamic", "title": "格式", "title_en": "Style", "required": true },
+    { "id": "trim", "kind": "boolean", "title": "去除首尾空格", "title_en": "Trim", "default": false }
+  ]
+}
