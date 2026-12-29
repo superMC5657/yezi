@@ -38,6 +38,11 @@ async function click(name: string) {
   await waitFor(() => expect(button(name).disabled).toBe(false));
   fireEvent.click(button(name));
 }
+async function togglePlugin(checked: boolean) {
+  const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: '示例插件', checked });
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  fireEvent.click(toggle);
+}
 const snapshot = () => demo.dispatch({ action: 'snapshot' }) as api.Snapshot;
 
 beforeEach(() => {
@@ -100,14 +105,14 @@ it.each(['once', 'session', 'always'] as const)('requires a click and binds %s t
 it('loads dynamic options on demand, updates active commands and preserves grants only until changes', async () => {
   render(<><PluginsRow /><PluginCommands {...source} /></>);
   await click('管理');
-  await click('选择本地 ZIP');
+  await click('从 ZIP 安装');
   expect(await screen.findByText(/Worker 无法隔离数据/)).toBeTruthy();
   expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false);
   expect(actions.every(a => a.action === 'snapshot')).toBe(true);
   await click('信任并安装');
-  await click('启用');
+  await togglePlugin(false);
   expect(await screen.findByText(command)).toBeTruthy();
-  await click('设置');
+  await click('设置 · 示例插件');
   let first = true;
   dispatch = a => {
     if (a.action === 'options' && first) { first = false; throw 'download'; }
@@ -122,13 +127,13 @@ it('loads dynamic options on demand, updates active commands and preserves grant
   fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Markdown' } });
   await click('保存');
   await waitFor(() => expect(snapshot().plugins[id].settings.format).toBe('Markdown'));
-  await click('停用');
+  await togglePlugin(true);
   await waitFor(() => expect(screen.queryByText(command)).toBeNull());
-  await click('设置');
+  await click('设置 · 示例插件');
   await click('卸载');
   fireEvent.click(screen.getByRole('checkbox'));
   await click('确认');
-  expect(await screen.findByText('未安装插件')).toBeTruthy();
+  expect(await screen.findByText('还没有安装插件')).toBeTruthy();
   expect(actions).toContainEqual({ action: 'remove', id, purge: true });
 });
 
@@ -232,12 +237,12 @@ it('shows migrated settings and offers a purge retry only after the initial oper
   demo.dispatch({ action: 'configure', id, settings: { format: 'Markdown' } });
   render(<PluginsRow />);
   await click('管理');
-  await click('选择本地 ZIP');
+  await click('从 ZIP 安装');
   await screen.findByText('所选版本');
   expect(screen.getAllByText(/格式 · Markdown/)).toHaveLength(2);
   expect(document.querySelector('.modal-fill-height')).toBeTruthy();
   await click('返回');
-  await click('设置');
+  await click('设置 · 示例插件');
   await click('卸载');
   fireEvent.click(screen.getByRole('checkbox'));
   const pending = deferred<void>();
@@ -263,7 +268,7 @@ it('shows migrated settings and offers a purge retry only after the initial oper
   await act(async () => pending.resolve());
   await screen.findByRole('alert');
   await click('重试清除插件数据');
-  await screen.findByText('未安装插件');
+  await screen.findByText('还没有安装插件');
   expect(actions.filter(a => a.action === 'remove')).toHaveLength(2);
 });
 
@@ -278,4 +283,165 @@ it('keeps the copy label while announcing success', async () => {
   const done = await screen.findByRole('button', { name: '已复制' });
   expect(done.textContent).toBe('复制');
   expect(writeText).toHaveBeenCalledWith('Demo · test/repo');
+});
+
+it('keeps ready runtime details collapsed, confirms cleanup, and shows download size on demand', async () => {
+  demo.dispatch({ action: 'repair', request: 'fixture' });
+  dispatch = action => {
+    if (action.action !== 'snapshot') return demo.dispatch(action);
+    const state = snapshot();
+    Object.assign(state.runtime, { version: '1.5.0', target: 'windows-x86_64', bytes: 81664439 });
+    if (state.runtime.state === 'ready') state.runtime.disk = 162563160;
+    return state;
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  await screen.findByText('还没有安装插件');
+  expect(screen.queryByText(/Bun/)).toBeNull();
+  expect(screen.queryByText('开发者工具')).toBeNull();
+  expect(button('插件运行环境 已就绪').getAttribute('aria-expanded')).toBe('false');
+  await click('插件运行环境 已就绪');
+  expect(screen.getByText(/Bun 1.5.0 · Windows x64 · 已占用 155.0 MiB/)).toBeTruthy();
+  expect(screen.queryByText(/77.9 MiB/)).toBeNull();
+  button('修复').focus();
+  await click('修复');
+  expect(screen.getByRole('status').textContent).toContain('重新下载 77.9 MiB 的 Bun 安装包');
+  expect(document.activeElement).toBe(button('取消'));
+  expect(actions.some(a => a.action === 'repair')).toBe(false);
+  await click('取消');
+  expect(document.activeElement).toBe(button('修复'));
+  expect(actions.some(a => a.action === 'repair')).toBe(false);
+  button('清理运行环境').focus();
+  await click('清理运行环境');
+  expect(document.activeElement).toBe(button('取消'));
+  await click('取消');
+  expect(document.activeElement).toBe(button('清理运行环境'));
+  expect(actions.some(a => a.action === 'clean')).toBe(false);
+  await click('清理运行环境');
+  await click('确认清理');
+  expect(await screen.findByText(/下载 77.9 MiB/)).toBeTruthy();
+  await click('准备运行环境');
+  await screen.findByText('已就绪');
+  expect(actions.filter(a => a.action === 'repair')).toHaveLength(1);
+});
+
+it('keeps progress visible without opening details and offers repair after failure', async () => {
+  let state: api.Snapshot['runtime']['state'] = 'preparing';
+  dispatch = action => {
+    if (action.action !== 'snapshot') return demo.dispatch(action);
+    const data = snapshot();
+    Object.assign(data.runtime, { state, downloaded: 1048576, bytes: 2097152 });
+    return data;
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  expect((await screen.findByRole<HTMLProgressElement>('progressbar')).position).toBe(0.5);
+  expect(screen.queryByText(/Bun/)).toBeNull();
+  await click('插件运行环境 正在准备');
+  expect(screen.queryByText('修复')).toBeNull();
+  expect(screen.getAllByText(/2.0 MiB/)).toHaveLength(1);
+  state = 'failed';
+  act(publish);
+  await screen.findByText('修复');
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.getByRole('alert').textContent).toContain('修复 Bun');
+});
+
+it('keeps release diagnostics available without exposing directory loading', async () => {
+  const diagnostics = [{ id, version: '1.0.0', phase: 'load', elapsed_ms: 12 }];
+  dispatch = a => a.action === 'snapshot' ? { ...snapshot(), diagnostics } : demo.dispatch(a);
+  render(<PluginsRow />);
+  await click('管理');
+  await click('插件运行环境 按需下载');
+  await click('诊断');
+  expect(screen.getByText(/load · 12 ms/)).toBeTruthy();
+  expect(screen.queryByText('选择目录')).toBeNull();
+});
+
+it('groups loading and diagnostics behind the debug-only tools button', async () => {
+  dispatch = a => a.action === 'snapshot' ? { ...snapshot(), development: true } : demo.dispatch(a);
+  render(<PluginsRow />);
+  await click('管理');
+  await screen.findByText('开发者工具');
+  expect(screen.queryByText('选择目录')).toBeNull();
+  await click('开发者工具');
+  expect(screen.getByText('暂无诊断记录')).toBeTruthy();
+  expect(screen.queryByText('插件运行环境')).toBeNull();
+  await click('选择目录');
+  await screen.findByText('信任并安装');
+  expect(client.tauriInvoke).toHaveBeenCalledWith('plugin_preview', { development: true });
+  await click('取消');
+  expect(await screen.findByText('从 ZIP 安装')).toBeTruthy();
+});
+
+it('dismisses a pending runtime confirmation on another operation, including a cancelled picker', async () => {
+  seed();
+  demo.dispatch({ action: 'repair', request: 'fixture' });
+  render(<PluginsRow />);
+  await click('管理');
+  await click('插件运行环境 已就绪');
+  await click('清理运行环境');
+  await togglePlugin(true);
+  await screen.findByRole('switch', { checked: false });
+  expect(screen.queryByText('确认清理')).toBeNull();
+  await click('修复');
+  vi.spyOn(api, 'choosePlugin').mockResolvedValueOnce(null);
+  await click('从 ZIP 安装');
+  await screen.findByText('修复');
+  expect(screen.queryByText('确认修复')).toBeNull();
+  expect(actions.some(a => a.action === 'clean' || a.action === 'repair')).toBe(false);
+});
+
+it.each([
+  ['download', '下载失败'], ['io', '磁盘空间'], ['integrity', '完整性校验失败'], ['host', '启动失败'],
+])('reports %s once in the footer when both the repair and the snapshot fail', async (error, message) => {
+  demo.dispatch({ action: 'repair', request: 'fixture' });
+  const failure = deferred<void>();
+  let failed = false;
+  dispatch = async action => {
+    if (action.action === 'repair') {
+      await failure.promise;
+      throw error;
+    }
+    const data = snapshot();
+    if (failed) Object.assign(data.runtime, { state: 'failed', error });
+    return data;
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  await click('插件运行环境 已就绪');
+  await click('修复');
+  await click('确认修复');
+  expect(actions.filter(a => a.action === 'repair')).toHaveLength(1);
+  failed = true;
+  act(publish);
+  await screen.findByText('准备失败');
+  await act(async () => failure.resolve());
+  await screen.findByText('修复');
+  const alert = screen.getByRole('alert');
+  expect(alert.closest('.plugin-runtime')).toBeTruthy();
+  expect(alert.textContent).toContain(message);
+  expect(alert.textContent).toContain(error);
+  await click('关闭');
+  await click('管理');
+  await click('插件运行环境 准备失败');
+  expect(screen.getByRole('alert').textContent).toContain(message);
+});
+
+it.each([
+  ['Timeout', '运行超时'], ['Load', '加载失败'], ['Execution', '执行失败'],
+  ['Integrity', '完整性校验失败'], ['InvalidPackage', '插件包无效'],
+])('shows the persisted %s pause reason even without developer diagnostics', async (reason, expected) => {
+  seed();
+  dispatch = () => {
+    const state = snapshot();
+    state.plugins[id].paused = reason;
+    return state;
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  await screen.findByText('已暂停 · ' + expected);
+  expect(button('恢复')).toBeTruthy();
+  expect(screen.queryByText('开发者工具')).toBeNull();
+  expect(screen.queryByRole('switch')).toBeNull();
 });

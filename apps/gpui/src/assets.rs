@@ -170,6 +170,7 @@ define_yezi_icons! {
         Pin => "pin.svg",
         Play => "play.svg",
         Plus => "plus.svg",
+        Puzzle => "puzzle.svg",
         Quote => "quote.svg",
         RefreshCw => "refresh-cw.svg",
         Reply => "reply.svg",

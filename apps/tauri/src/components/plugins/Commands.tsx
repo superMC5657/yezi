@@ -5,7 +5,7 @@ import { ModalHeader } from '../ModalHeader';
 import { ModalShell } from '../ModalShell';
 import { CopyIcon } from '../CopyIcon';
 import { useCopy } from '../useCopy';
-import { Disclosure, name, PluginError, Runtime, title, useRequest, useSnapshot } from './shared';
+import { Disclosure, name, PluginError, Runtime, runtimeFailure, title, useRequest, useSnapshot } from './shared';
 
 type Props = Omit<Reference, 'digest'> & { text: string };
 const btn = 'btn-fluent btn-secondary btn-compact';
@@ -82,13 +82,13 @@ function Run({ id, command, reference, runtime, paused, close }: {
           <CopyIcon copied={!!copiedKey} />{t('plugins.copy')}</button>
         {failedKey && <span role="alert">{t('common.copy_failed')}</span>}
       </> : <>
-        <Runtime runtime={runtime} />
+        {runtime.state !== 'ready' && <Runtime runtime={runtime} />}
         {paused ? <><PluginError error="paused" />
           <button className={btn} disabled={busy}
             onClick={() => perform(() => pluginAction({ action: 'enable', id, enabled: true }), close)}>
             {t('plugins.resume')}
           </button>
-        </> : error ? <><PluginError error={error} />
+        </> : error ? <>{error !== runtimeFailure(runtime) && <PluginError error={error} />}
           <button className={btn} onClick={() => { set(undefined); allow('once'); prepare(); }}>{t('plugins.retry')}</button>
         </> : busy ? <span role="status">{t('plugins.busy')} · {t('plugins.cancel_note')}</span>
           : prompt && <>

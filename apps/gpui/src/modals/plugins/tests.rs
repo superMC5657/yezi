@@ -43,6 +43,155 @@ fn draw(vcx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn plugin_manager_places_actions_and_runtime_in_separate_regions(cx: &mut TestAppContext) {
+    use crate::components::app_card::press_card_key;
+    let ((store, host), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            let mut snap = snapshot();
+            let data = Arc::make_mut(&mut snap);
+            data.plugins.clear();
+            data.runtime.state = RuntimeState::Ready;
+            data.runtime.disk = 162563160;
+            data.runtime.version = "1.5.0".into();
+            data.runtime.target = "windows-x86_64".into();
+            store.update(cx, |s, cx| {
+                s.plugins = Some(snap);
+                cx.notify();
+            });
+            let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+            ((store, host.clone()), Root::new(host, window, cx))
+        });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(size(px(900.), px(800.)));
+    store.update(&mut vcx, |s, cx| s.open_modal(OpenModal::Plugins(None), cx));
+    draw(&mut vcx);
+    let dialog = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+        ModalViewInstance::Plugins(dialog) => dialog.clone(),
+        _ => panic!("plugin dialog missing"),
+    });
+    let shell = vcx.debug_bounds("modal-shell").unwrap();
+    let choose = vcx.debug_bounds("choose").unwrap();
+    let footer = vcx.debug_bounds("plugin-runtime-toggle").unwrap();
+    assert!(
+        choose.center().y > shell.center().y && choose.center().y < footer.origin.y,
+        "{shell:?} {choose:?} {footer:?}"
+    );
+    assert!((choose.center().x - shell.center().x).abs() < px(3.));
+    assert!(vcx.debug_bounds("plugin-runtime-details").is_none());
+    assert!(vcx.debug_bounds("development").is_none());
+    let click = |vcx: &mut VisualTestContext, selector: &'static str| {
+        let point = vcx.debug_bounds(selector).unwrap().center();
+        vcx.simulate_click(point, gpui::Modifiers::none());
+        draw(vcx);
+    };
+    let runtime = |vcx: &mut VisualTestContext, state| {
+        store.update(vcx, |s, cx| {
+            let data = Arc::make_mut(s.plugins.as_mut().unwrap());
+            data.revision += 1;
+            data.runtime.state = state;
+            data.runtime.bytes = 81_664_439;
+            data.runtime.downloaded = 40_000_000;
+            data.runtime.error = (state == RuntimeState::Failed).then_some(Error::Io);
+            cx.notify();
+        });
+        draw(vcx);
+    };
+    runtime(&mut vcx, RuntimeState::Preparing);
+    assert!(vcx.debug_bounds("plugin-runtime-progress").is_some());
+    assert!(vcx.debug_bounds("plugin-runtime-details").is_none());
+    click(&mut vcx, "plugin-runtime-toggle");
+    assert!(vcx.debug_bounds("repair").is_none());
+    runtime(&mut vcx, RuntimeState::Ready);
+    assert!(vcx.debug_bounds("plugin-runtime-progress").is_none());
+    assert!(vcx.debug_bounds("repair").is_some());
+    click(&mut vcx, "clean");
+    assert!(vcx.debug_bounds("clean-now").is_some());
+    press_card_key(&mut vcx, "enter");
+    assert!(
+        vcx.debug_bounds("clean-now").is_none(),
+        "Cancel keeps keyboard focus"
+    );
+    press_card_key(&mut vcx, "enter");
+    assert!(
+        vcx.debug_bounds("clean-now").is_some(),
+        "focus returns to Clean"
+    );
+    press_card_key(&mut vcx, "enter");
+    click(&mut vcx, "repair");
+    assert!(vcx.debug_bounds("plugin-maintenance-note").is_some());
+    assert!(vcx.debug_bounds("repair-now").is_some());
+    assert!(!dialog.read_with(&vcx, |d, _| d.busy));
+    press_card_key(&mut vcx, "enter");
+    assert!(vcx.debug_bounds("repair-now").is_none());
+    runtime(&mut vcx, RuntimeState::Failed);
+    dialog.update(&mut vcx, |d, cx| {
+        d.finish_maintenance(Err(Error::Io));
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("plugin-runtime-error").is_some());
+    assert!(vcx.debug_bounds("plugin-operation-error").is_none());
+    dialog.update(&mut vcx, |d, cx| d.reset(cx));
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("plugin-runtime-error").is_some());
+    runtime(&mut vcx, RuntimeState::Ready);
+    click(&mut vcx, "clean");
+    click(&mut vcx, "plugin-tools");
+    assert!(vcx.debug_bounds("development").is_some());
+    assert!(vcx.debug_bounds("plugin-runtime-toggle").is_none());
+    click(&mut vcx, "back");
+    assert!(vcx.debug_bounds("clean-now").is_none());
+    store.update(&mut vcx, |s, cx| {
+        let mut snap = snapshot();
+        let data = Arc::make_mut(&mut snap);
+        data.development = false;
+        data.diagnostics
+            .push(yezi_core::services::plugins::Diagnostic {
+                id: "sample.one".into(),
+                version: "1.0.0".into(),
+                phase: "load".into(),
+                elapsed_ms: 12,
+                at: 0,
+                error: None,
+            });
+        s.plugins = Some(snap);
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("plugin-tools").is_none());
+    click(&mut vcx, "diagnostics");
+    assert!(vcx.debug_bounds("development").is_none());
+    click(&mut vcx, "back");
+    assert!(vcx.debug_bounds("plugin-switch").is_some());
+    store.update(&mut vcx, |s, cx| {
+        let data = Arc::make_mut(s.plugins.as_mut().unwrap());
+        data.diagnostics.clear();
+        data.runtime.disk = 162_563_160;
+        data.runtime.state = RuntimeState::Ready;
+        cx.notify();
+    });
+    draw(&mut vcx);
+    click(&mut vcx, "clean");
+    click(&mut vcx, "plugin-switch");
+    assert!(vcx.debug_bounds("clean-now").is_none());
+    store.update(&mut vcx, |s, cx| {
+        let data = Arc::make_mut(s.plugins.as_mut().unwrap());
+        data.plugins.get_mut("sample.one").unwrap().paused = Some("Timeout".into());
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("plugin-paused").is_some());
+    assert!(vcx.debug_bounds("plugin-switch").is_none());
+    assert!(vcx.debug_bounds("resume").is_some());
+    click(&mut vcx, "plugin-settings");
+    assert!(vcx.debug_bounds("load-route").is_some());
+}
+
+#[gpui::test]
 fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut TestAppContext) {
     let ((store, host), handle) =
         crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {

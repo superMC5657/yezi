@@ -47,18 +47,24 @@ pub(crate) fn has_commands(kind: Kind, cx: &App) -> bool {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Maintenance {
+    Clean,
+    Repair,
+}
+
 #[derive(Default)]
 enum Page {
     #[default]
     List,
+    ConfirmRuntime(Maintenance),
     Preview(Box<Preview>),
     Editor(Editor),
     ConfirmRemove(String),
     ConfirmRollback(String),
-    ConfirmClean,
+    Tools,
     Permission(Box<Prompt>),
     Output(String),
-    Diagnostics,
 }
 
 struct Editor {
@@ -78,6 +84,9 @@ pub struct PluginDialog {
     generation: Option<(String, String)>,
     epoch: u64,
     busy: bool,
+    runtime_expanded: bool,
+    maintenance_error: Option<Error>,
+    enable_on_install: bool,
     access: Access,
     copied: CopyMark<()>,
     error: Option<Error>,
@@ -104,6 +113,15 @@ impl PluginDialog {
             ) {
                 this.cancel(cx);
                 this.page = Page::List;
+            }
+            if let (Page::ConfirmRuntime(action), Some(snap)) = (&this.page, &snapshot) {
+                let r = &snap.runtime;
+                if matches!(r.state, RuntimeState::Preparing | RuntimeState::Unsupported)
+                    || (*action == Maintenance::Clean && r.disk == 0)
+                    || (*action == Maintenance::Repair && r.state == RuntimeState::Missing)
+                {
+                    this.dismiss_confirmation(cx);
+                }
             }
             if let (Some((id, generation)), Some(snap)) = (&this.generation, snapshot) {
                 if !snap.plugins.get(id).is_some_and(|p| {
@@ -132,6 +150,9 @@ impl PluginDialog {
             generation: None,
             epoch: 0,
             busy: false,
+            runtime_expanded: false,
+            maintenance_error: None,
+            enable_on_install: false,
             access: Access::Once,
             copied: Default::default(),
             error: None,
@@ -188,6 +209,7 @@ impl PluginDialog {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.cancel(cx);
         self.page = Page::List;
+        self.maintenance_error = None;
         self.copied = Default::default();
         self.access = Access::Once;
         self.error = None;
@@ -207,13 +229,23 @@ impl PluginDialog {
         self.busy && self.request.is_some()
     }
 
+    fn dismiss_confirmation(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::ConfirmRuntime(_)) {
+            self.page = Page::List;
+            cx.notify();
+        }
+    }
+
     fn submit(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
+        self.dismiss_confirmation(cx);
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
+        self.maintenance_error = None;
+        let maintenance = matches!(action, Action::Repair { .. } | Action::Clean);
         let service = global.core.plugins.clone();
         let mut option = None;
         match &action {
@@ -242,7 +274,11 @@ impl PluginDialog {
                     return;
                 }
                 this.busy = false;
-                this.receive(res, option);
+                if maintenance {
+                    this.finish_maintenance(res);
+                } else {
+                    this.receive(res, option);
+                }
                 cx.notify();
             },
         )
@@ -256,12 +292,20 @@ impl PluginDialog {
                 == Some(&OpenModal::Plugins(self.source.clone()))
     }
 
+    fn finish_maintenance(&mut self, result: Result<Reply>) {
+        self.request = None;
+        self.maintenance_error = result.err();
+    }
+
     fn receive(&mut self, res: Result<Reply>, option: Option<String>) {
         if !matches!(res, Ok(Reply::Prompt(_))) {
             self.request = None;
         }
         match res {
-            Ok(Reply::Preview(p)) => self.page = Page::Preview(p),
+            Ok(Reply::Preview(p)) => {
+                self.enable_on_install = false;
+                self.page = Page::Preview(p);
+            }
             Ok(Reply::Prompt(p)) => self.page = Page::Permission(p),
             Ok(Reply::Output(data)) => {
                 if let Some(key) = option {
@@ -291,6 +335,7 @@ impl PluginDialog {
     }
 
     fn choose(&mut self, development: bool, cx: &mut Context<Self>) {
+        self.dismiss_confirmation(cx);
         let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: !development,
             directories: development,

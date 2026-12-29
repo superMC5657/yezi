@@ -32,12 +32,14 @@ export function useRequest() {
   const cancellable = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [runtimeError, setRuntimeError] = useState('');
   const cancel = useCallback(() => {
     const request = owner.current;
     owner.current = '';
     if (request && cancellable.current) void pluginAction({ action: 'cancel', request }).catch(() => {});
     setBusy(false);
     setError('');
+    setRuntimeError('');
   }, []);
   useEffect(() => {
     const changed = () => { if (cancellable.current) cancel(); };
@@ -46,17 +48,20 @@ export function useRequest() {
   }, [cancel]);
 
   function perform<T>(job: (request: string) => Promise<T>, done: (result: T) => void,
-    options: { request?: string; retain?: boolean; cancellable?: boolean } = {}) {
+    options: { request?: string; retain?: boolean; cancellable?: boolean; runtime?: boolean } = {}) {
     if (busy || options.request === '') return;
     const request = options.request ?? crypto.randomUUID();
     cancellable.current = options.cancellable ?? true;
     owner.current = request;
     setBusy(true);
     setError('');
+    setRuntimeError('');
     void job(request).then(value => {
       if (owner.current === request) done(value);
     }).catch(reason => {
-      if (owner.current === request) setError(typeof reason === 'string' ? reason : 'error');
+      if (owner.current !== request) return;
+      const report = options.runtime ? setRuntimeError : setError;
+      report(typeof reason === 'string' ? reason : 'error');
     }).finally(() => {
       if (owner.current === request) {
         if (!options.retain) owner.current = '';
@@ -64,7 +69,7 @@ export function useRequest() {
       }
     });
   }
-  return { busy, error, cancel, perform, owner, canCancel: busy && cancellable.current };
+  return { busy, error, runtimeError, cancel, perform, owner, canCancel: busy && cancellable.current };
 }
 
 export function PluginError({ error }: { error: string }) {
@@ -102,14 +107,37 @@ export function Disclosure({ pkg, settings }: { pkg: Package; settings?: Record<
   </div>;
 }
 
-export function Runtime({ runtime: r }: { runtime: Snapshot['runtime'] }) {
+export const mib = (size: number) => (size / 1048576).toFixed(1) + ' MiB';
+
+export function Paused({ reason }: { reason: string }) {
   const { t } = useTranslation();
-  const mib = (size: number) => (size / 1048576).toFixed(1) + ' MiB';
-  return <div className="plugin-disclosure">
-    <strong>Bun {r.version} · {r.target} · {t(`plugins.${r.state}`)}</strong>
-    <div>{t('plugins.download')} · {mib(r.bytes)} · {t('plugins.disk')} · {mib(r.disk)}</div>
-    {r.state === 'preparing' && <progress aria-label={t('plugins.preparing')} value={r.downloaded} max={r.bytes} />}
-    {r.state !== 'ready' && <span>{t('plugins.runtime')}</span>}
-    {r.error && <PluginError error={r.error} />}
+  const key = reason === 'InvalidPackage' ? 'invalid_package' : reason.toLowerCase();
+  return <span className="plugin-paused">{t('plugins.paused')} · {t(`plugins.pause_${key}`, { defaultValue: reason })}</span>;
+}
+
+export function runtimeFailure(r: Snapshot['runtime']) {
+  return r.state === 'failed' ? r.error || 'download' : undefined;
+}
+
+export function Runtime({ runtime: r, compact = false, error }: {
+  runtime: Snapshot['runtime']; compact?: boolean; error?: string;
+}) {
+  const { t } = useTranslation();
+  const progress = r.state === 'preparing' && <div className="plugin-progress">
+    <progress aria-label={t('plugins.preparing')} value={r.downloaded} max={r.bytes} />
+    {mib(r.downloaded)} / {mib(r.bytes)}
+  </div>;
+  const failure = error || runtimeFailure(r);
+  const alert = failure && <div role="alert">{t(`plugins.runtime_${failure}`, { defaultValue: t('plugins.runtime_failed') })} · {failure}</div>;
+  if (compact) return error ? alert : progress;
+  if (r.state === 'unsupported') return <div className="plugin-note">{t('plugins.unsupported')} · {r.target}</div>;
+  const target = r.target === 'windows-x86_64' ? 'Windows x64' : r.target;
+  return <div className="plugin-note">
+    <div>Bun {r.version} · {target}
+      {r.disk > 0 && <> · {t('plugins.disk')} {mib(r.disk)}</>}
+      {r.state !== 'ready' && !progress && r.bytes > 0 && <> · {t('plugins.download')} {mib(r.bytes)}</>}
+    </div>
+    {progress || <div>{t(r.state === 'ready' ? 'plugins.shared' : 'plugins.runtime')}</div>}
+    {alert}
   </div>;
 }

@@ -1,3 +1,4 @@
+import { PROJECT_CONFIG } from '../../config/projectConfig';
 import type { Action, Package, Preview, Prompt, Snapshot } from '../../services/api/plugins';
 import { emitDemoEvent } from '../demoState';
 
@@ -28,16 +29,17 @@ export function createPluginDemo() {
   };
   let serial = 0;
   const next = () => String(++serial);
+  const runtimeBuild = PROJECT_CONFIG.plugins.targets['windows-x86_64'];
   const state: Snapshot = {
     storage_error: false, revision: 0, plugins: {}, bundled: [], diagnostics: [], development: false,
-    runtime: { state: 'missing', version: 'Demo', target: 'Web', bytes: 0, downloaded: 0, disk: 0 },
+    runtime: { state: 'missing', version: runtimeBuild.version, target: 'Demo', bytes: runtimeBuild.bytes, downloaded: 0, disk: 0 },
   };
   const permits = new Map<string, Extract<Action, { action: 'authorize' }>>();
   let preview: Preview | null = null;
   let retained = { format: 'Text' } as Record<string, string>;
   function ready() {
     state.runtime.state = 'ready';
-    state.runtime.disk = 1;
+    state.runtime.disk = runtimeBuild.size;
     return changed();
   }
   function changed() {
