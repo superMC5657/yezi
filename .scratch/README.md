@@ -6,8 +6,8 @@
 | [053 · 广场第一阶段 · 作品发现与讨论体验优化](./053-launchpad-creation/spec.md) | 已实施 · [本地验收与未执行项](./053-launchpad-creation/acceptance.md) |
 | [054 · 广场第二阶段 · 实时交流](./054-launchpad-chat/spec.md) | 服务方案、预算和试点规模待评审，须先通过[第一阶段验收](./053-launchpad-creation/issues/05-discovery.md) |
 | [055 · 独立插件子系统与共享 Bun 宿主](./055-plugin-runtime/spec.md) | 首版第一阶段 · 先验证专用 IPC 与 Worker 回收，再实现独立 crate、TypeScript SDK 和双端接入 |
-| [056 · 插件市场与独立发布](./056-plugin-market/spec.md) | 待评审，沿用 055 的安装与信任流程 |
-| [057 · 自研基础翻译与要点提炼插件](./057-text-plugins/spec.md) | 待评审，可按 055 的协议样例独立开发，再接入 056 市场 |
+| [056 · 官方插件、离线发现与 Magpie](./056-text-plugins/spec.md) | 首版第二阶段 · 依赖 055 验收，随客户端交付基础翻译和要点提炼，无需在线市场 |
+| [057 · 第三方插件市场与独立发布](./057-plugin-market/spec.md) | 后续阶段 · 暂缓实施，056 验收后另行排期 |
 | [058 · Release 构建资产匹配](./058-release-asset-matching/spec.md) | 已实施 · [真实样本与回放验收](./058-release-asset-matching/acceptance.md) |
 
 **部分验收：40/48；原生及条件项见记录，未发布** · [049 共享核心与双壳优化执行计划](./049-core-and-dual-shell-optimization/executor.md) · [分规格](./049-core-and-dual-shell-optimization/specs/) · [验收记录](./049-core-and-dual-shell-optimization/verification.md)
