@@ -2,6 +2,7 @@
 mod bundle;
 mod contract;
 mod host;
+mod market;
 mod package;
 mod runtime;
 mod service;

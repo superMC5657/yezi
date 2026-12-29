@@ -1,16 +1,16 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ChevronDown, ChevronUp, CodeXml, Cpu, FolderOpen, Plus, Puzzle, Settings2 } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, CodeXml, Cpu, FolderOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { choosePlugin, pluginAction, type Action, type Choice, type Package, type Preview, type Setup, type Snapshot } from '../../services/api/plugins';
+import { choosePlugin, pluginAction, type Action, type Choice, type Offer, type Preview, type Setup, type Snapshot } from '../../services/api/plugins';
 import { ModalHeader } from '../ModalHeader';
 import { ModalShell } from '../ModalShell';
-import { CountLabel } from '../CountBadge';
-import { SegmentedControl } from '../SegmentedControl';
-import { Discovery, PluginGlyph } from './Discovery';
+import { PluginLibrary, type Shelf } from './PluginLibrary';
+import { PluginGlyph } from './Discovery';
+import { Transfers, MarketReason } from './Market';
+import { InstallReview } from './UpgradeReview';
 import { Editor } from './Editor';
-import { SettingsIconButton, SettingsRow } from '../SettingsRow';
-import { ToggleSwitch } from '../ToggleSwitch';
-import { Disclosure, mib, name, title, Paused, PluginError, Runtime, runtimeFailure, TrustNotice, useRequest, useSnapshot } from './shared';
+import { SettingsRow } from '../SettingsRow';
+import { mib, name, title, PluginError, Runtime, runtimeFailure, useRequest, useSnapshot } from './shared';
 
 const btn = 'btn-fluent btn-secondary btn-compact';
 const ghost = 'btn-fluent btn-ghost btn-compact';
@@ -25,14 +25,15 @@ export function PluginsRow() {
   </SettingsRow>;
 }
 
-type Page = { samples: true } | { preview: Preview } | { id: string } | { tools: true } | undefined;
+type Page = { samples: true } | { preview: Preview; request?: string } | { id: string } | { tools: true } | undefined;
 
 export function Manager({ close, initialId }: { close: () => void; initialId?: string }) {
   const { t, i18n } = useTranslation();
   const { snapshot, refresh, failed } = useSnapshot();
   const job = useRequest();
   const [page, set] = useState<Page>(initialId ? { id: initialId } : undefined);
-  const [showInstalled, setShowInstalled] = useState(false);
+  const [shelf, setShelf] = useState<Shelf>('discover');
+  const [query, setQuery] = useState('');
   const [pendingSetup, setPendingSetup] = useState<Setup>();
   useLayoutEffect(() => {
     if (!pendingSetup || !snapshot || snapshot.revision < pendingSetup.revision) return;
@@ -44,6 +45,7 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
   const [enable, setEnable] = useState(false);
   const [options, setOptions] = useState<{ generation: string; items: Record<string, Choice[]> }>();
   const preview = page && 'preview' in page ? page.preview : null;
+  const withdrawn = page && 'preview' in page && page.request && !job.busy && !snapshot?.market.reviews.includes(page.request);
   const id = page && 'id' in page ? page.id : '';
   const selected = snapshot?.plugins[id];
   function back() {
@@ -58,11 +60,12 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
     job.perform(() => pluginAction<Setup | null>(action), result => {
       back();
       if (!initialId && (action.action === 'install' || (action.action === 'enable' && action.enabled))) {
-        setShowInstalled(true);
+        setShelf('installed');
+        setQuery('');
         if (result) setPendingSetup(result);
       }
       void refresh();
-    }, { cancellable: false, runtime: action.action === 'clean' });
+    }, { cancellable: false, runtime: action.action === 'clean', market: preview?.package.source === 'market' });
   }
   function pick(development: boolean, example?: string) {
     if (!development && !example && snapshot?.sample_files?.length) {
@@ -83,30 +86,38 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
   const committing = job.busy && !job.canCancel;
   const onClose = committing ? () => {} : page ? back : close;
   const tools = page && 'tools' in page;
-  const heading = t(tools ? (snapshot?.development ? 'plugins.tools' : 'plugins.diagnostics') : preview ? 'plugins.install_title' : id ? 'plugins.editor_title' : 'plugins.manager');
-  const entries = Object.entries(snapshot?.plugins ?? {});
-  const empty = entries.length === 0;
-  const offers = snapshot?.discovery ?? [];
-  function offerFor(key: string, pkg: Package) {
-    return offers.find(o => o.package.manifest.id === key && o.package.source === pkg.source);
-  }
-  const browsing = !showInstalled && offers.length > 0;
-  function bundled(name: string) {
-    job.perform(() => pluginAction<Preview>({ action: 'bundled', name }), p => set({ preview: p }), { cancellable: false });
+  const heading = t(tools ? (snapshot?.development ? 'plugins.tools' : 'plugins.diagnostics') : preview?.current ? 'plugins.review_update' : preview ? 'plugins.install_title' : id ? 'plugins.editor_title' : 'plugins.manager');
+  function review(offer: Offer) {
+    const { source, digest, manifest: { id } } = offer.package;
+    if (source === 'market') {
+      job.perform(async request => {
+        const preview = await pluginAction<Preview>({ action: 'download', id, digest, request });
+        await refresh();
+        return { preview, request };
+      }, next => set(next), { retain: true, market: true });
+    } else {
+      job.perform(() => pluginAction<Preview>({ action: 'bundled', name: id }),
+        p => set({ preview: p }), { cancellable: false });
+    }
   }
   function edit(id: string) {
     back();
     set({ id });
   }
-  const install = <button disabled={job.busy} className={!offers.length && empty ? 'btn-fluent btn-primary' : btn} onClick={() => pick(false)}>
-    <Plus aria-hidden />{t('plugins.preview')}</button>;
+  const notices = snapshot?.market.installed[id];
+  const transfers = !!snapshot && !page && Object.keys(snapshot.market.downloads).length > 0;
   const feedback = <>
+      {notices && <MarketReason reason={notices.reason} />}
+      {transfers && <Transfers market={snapshot.market} cancel={request => {
+        if (job.owner.current === request) job.cancel();
+        else void pluginAction({ action: 'cancel', request }).catch(() => {});
+      }} />}
       {snapshot?.bundle_error && !page && <span role="alert">{t('plugins.bundle_error')}</span>}
       {snapshot?.storage_error && <span role="alert">{t('plugins.storage_error')}</span>}
       {failed && <button className={btn} onClick={refresh}>{t('plugins.retry')}</button>}
       {selected && runtime && runtime.state !== 'ready' && <Runtime runtime={runtime} />}
-      {job.error && !(selected && runtime && job.error === runtimeFailure(runtime)) && <PluginError error={job.error} />}
-      {(job.busy || (!snapshot && !failed)) && <div className="plugin-actions">
+      {job.error && !(selected && runtime && job.error === runtimeFailure(runtime)) && <PluginError error={job.error} market={job.market} />}
+      {!transfers && (job.busy || (!snapshot && !failed)) && <div className="plugin-actions">
         <span role="status">{t('plugins.busy')}</span>
         {job.canCancel && <button className={btn} onClick={job.cancel}>{t('common.cancel')}</button>}
       </div>}
@@ -115,7 +126,7 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
   const display = pkg && name(pkg, i18n.language);
   return <ModalShell layer="top" size="md" fillHeight={!page || !!preview?.current} onClose={onClose} ariaLabel={heading}>
     <ModalHeader title={display ? <span className="plugin-heading-name" title={display}>{display}</span> : heading}
-      icon={pkg && <PluginGlyph hero icon={offerFor(id, pkg)?.icon} />}
+      icon={pkg && <PluginGlyph hero icon={snapshot?.discovery.find(o => o.package.manifest.id === id)?.icon} />}
       subtitle={pkg && [pkg.manifest.publisher, 'v' + pkg.manifest.version, t(`plugins.${pkg.source}`)].filter(Boolean).join('  ·  ')}
       closeLabel={t('plugins.close')} onClose={close} closeDisabled={committing}
       actions={page ? <button className={ghost} disabled={committing} onClick={back}><ArrowLeft aria-hidden />{t('plugins.back')}</button>
@@ -124,6 +135,7 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
     {selected && !selected.purge_pending
       ? <Editor key={selected.generation} {...{ id, selected, submit, loadOptions, back }} feedback={feedback} busy={job.busy}
           options={options?.generation === selected.generation ? options.items : {}}
+          blocked={!!notices?.blocked} rollbackError={snapshot?.market.rollback[id]}
           canRun={selected.enabled && !selected.paused && runtime?.state !== 'unsupported'} />
       : <div className="modal-body plugin-body plugin-manager" aria-busy={job.busy}>
       {feedback}
@@ -131,50 +143,9 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
         {snapshot?.sample_files?.map(example => <button type="button" className={btn} disabled={job.busy}
           key={example.id} onClick={() => pick(false, example.id)}>
           {title(example, i18n.language)} · {example.id}.zip</button>)}</>}
-      {snapshot && !page && <>
-        {!!offers.length && <div className="plugin-shelf-heading">
-          <SegmentedControl size="compact" ariaLabel={t('plugins.title')} value={showInstalled ? 'installed' : 'discover'}
-            onChange={v => { setPendingSetup(undefined); setShowInstalled(v === 'installed'); }} options={[
-              { value: 'discover', label: t('plugins.discover') },
-              { value: 'installed', label: <CountLabel label={t('plugins.installed')} count={entries.length} active={showInstalled} /> },
-            ]} />
-          {install}
-        </div>}
-        {browsing ? <Discovery offers={offers} busy={job.busy} preview={bundled} manage={edit} /> : <>
-        {empty ? <div className="plugin-empty">
-          <span className="plugin-glyph"><Puzzle size={28} strokeWidth={1.5} aria-hidden /></span>
-          <h4>{t('plugins.empty')}</h4>
-          <span>{t('plugins.empty_hint')}</span>
-          {offers.length ? <button className="btn-fluent btn-primary" onClick={() => setShowInstalled(false)}>{t('plugins.discover')}</button> : install}
-        </div> : !offers.length && <div className="plugin-list-heading"><strong>{t('plugins.installed')}</strong>{install}</div>}
-        {!empty && <div>{entries.map(([key, p]) => {
-          const label = name(p.package, i18n.language);
-          const offer = offerFor(key, p.package);
-          return <div className="plugin-row" key={key}>
-            <PluginGlyph icon={offer?.icon} />
-            <div className="plugin-identity"><div title={label}>{label}</div>
-              <small>{p.package.manifest.version} · {t(`plugins.${p.package.source}`)}</small>
-              {p.enabled && !!p.needs_configuration?.length && <span className="plugin-paused">{t('plugins.needs_setup')}</span>}
-              {p.paused && <Paused reason={p.paused} />}
-            </div>
-            {offer?.action === 'update' && <button className={btn} disabled={job.busy}
-              onClick={() => bundled(key)}>{t('plugins.update')} · v{offer.package.manifest.version}</button>}
-            {p.purge_pending
-              ? <button className={btn} disabled={job.busy} onClick={() => submit({ action: 'remove', id: key, purge: true })}>
-                  {t('plugins.retry_purge')}</button>
-              : <>
-                {p.paused
-                  ? <button className={btn} disabled={job.busy} onClick={() => submit({ action: 'enable', id: key, enabled: true })}>
-                      {t('plugins.resume')}</button>
-                  : <ToggleSwitch label={label} checked={p.enabled} disabled={job.busy}
-                      onChange={enabled => submit({ action: 'enable', id: key, enabled })} />}
-                <SettingsIconButton disabled={job.busy} label={t('plugins.settings') + ' · ' + label}
-                  onClick={() => edit(key)}><Settings2 aria-hidden /></SettingsIconButton>
-              </>}
-          </div>;
-        })}</div>}
-        </>}
-      </>}
+      {snapshot && !page && <PluginLibrary snapshot={snapshot} reload={refresh} shelf={shelf} query={query}
+        navigate={next => { setPendingSetup(undefined); setShelf(next); }} search={setQuery}
+        busy={job.busy} preview={review} edit={edit} submit={submit} pick={() => pick(false)} />}
       {snapshot && tools && <>
         {snapshot.development && <>
           <span className="plugin-note">{t('plugins.develop_hint')}</span>
@@ -186,17 +157,15 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
         {snapshot.diagnostics.map((d, i) => <div className="plugin-note" key={i}>
           {d.id} · {d.version} · {d.phase} · {d.elapsed_ms} ms{d.error && ' · ' + d.error}</div>)}
       </>}
-      {preview && <>
-        {preview.current && <><strong>{t('plugins.current')}</strong>
-          <Disclosure pkg={preview.current.package} settings={preview.current.settings} /></>}
-        {preview.current && <strong>{t('plugins.selected')}</strong>}
-        <Disclosure pkg={preview.package} settings={preview.settings} />
-        <TrustNotice />
-      </>}
+      {preview && <InstallReview preview={preview} />}
       {selected?.purge_pending && !job.busy && <button className={btn}
         onClick={() => submit({ action: 'remove', id, purge: true })}>{t('plugins.retry_purge')}</button>}
     </div>}
-    {preview && <div className="modal-footer plugin-confirm-footer">
+    {withdrawn && <div className="modal-footer plugin-confirm-footer">
+      <span className="plugin-note modal-footer-start" role="status">{t('plugins.expired')}</span>
+      <button className="btn-fluent btn-secondary" onClick={back}>{t('plugins.back')}</button>
+    </div>}
+    {preview && !withdrawn && <div className="modal-footer plugin-confirm-footer">
       {!preview.current && <label className="modal-footer-start">
         <input type="checkbox" checked={enable} disabled={job.busy}
           onChange={e => setEnable(e.target.checked)} />{t('plugins.enable_install')}</label>}

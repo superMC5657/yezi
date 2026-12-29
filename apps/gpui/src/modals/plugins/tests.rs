@@ -1,4 +1,5 @@
 use super::*;
+mod market;
 use crate::modals::{ModalHost, ModalViewInstance};
 use gpui::{px, size, TestAppContext, VisualTestContext};
 use gpui_component::Root;
@@ -21,6 +22,7 @@ fn example() -> Installed {
 
 fn snapshot() -> Arc<Snapshot> {
     Arc::new(Snapshot {
+        market: Default::default(),
         storage_error: false,
         revision: 1,
         development: true,
@@ -1025,6 +1027,31 @@ fn discovery_and_installed_are_one_merged_entry_and_do_not_start_runtime(cx: &mu
     click(&mut vcx, "segment-item-0");
     assert!(vcx.debug_bounds("offer-settings-sample.one").is_some());
     assert!(vcx.debug_bounds("bundled-sample.one").is_none());
+    dialog.update(&mut vcx, |d, cx| {
+        use yezi_core::services::plugins::{Change, Field, ResultType};
+        let mut pkg = example().package;
+        let cmd = &mut pkg.manifest.commands[0];
+        cmd.location = "app.detail.actions".into();
+        cmd.input = Some(Input::Selection {
+            min: 2,
+            max: 4,
+            fields: vec![Field::Platforms],
+        });
+        cmd.result = Some(ResultType::Table);
+        let preview = Preview {
+            changes: vec![Change::SelectionRange, Change::SelectionFields],
+            id: pkg.manifest.id.clone(),
+            package: pkg,
+            current: Some(example()),
+            settings: Default::default(),
+            token: "review".into(),
+        };
+        d.receive(Ok(Reply::Preview(Box::new(preview))), None);
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("plugin-changes").is_some());
+    assert!(vcx.debug_bounds("plugin-selection-scope").is_some());
     assert!(store.read_with(&vcx, |s, _| s
         .plugins
         .as_ref()

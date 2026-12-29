@@ -227,6 +227,16 @@ download_seconds = 300
 diagnostics = 50
 retention_seconds = 1800
 
+# No production registry is configured. Trust and limits are part of the binary.
+[plugins.market]
+index_url = ""
+root_key = ""
+official_key = ""
+index_bytes = 4194304
+timeout_seconds = 15
+lifetime_seconds = 604800
+downloads = 2
+
 [plugins.windows-x86_64]
 version = "1.5.0"
 url = "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-windows-x64.zip"

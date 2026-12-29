@@ -221,9 +221,9 @@ impl Plugins {
             )
         };
         let prepared: Result<_> = (|| {
-            self.0
-                .bundled
-                .verify_installed(&plugin.package, &self.0.p)?;
+            self.lock()
+                .market
+                .installed(&plugin.package, &self.0.bundled, &self.0.p)?;
             let cmd = plugin
                 .package
                 .manifest

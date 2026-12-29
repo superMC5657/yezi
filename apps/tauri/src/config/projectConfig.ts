@@ -14,6 +14,10 @@ export interface ProjectConfigSnapshot {
   compileLocks: string[];
   plugins: {
     bundledIndexSha256: string;
+    market: Readonly<{
+      indexUrl: string; rootKey: string; officialKey: string;
+      indexBytes: number; timeoutSeconds: number; lifetimeSeconds: number; downloads: number;
+    }>;
     limits: Readonly<Record<string, number>>;
     targets: Readonly<Record<string, { version: string; bytes: number; size: number; url: string; entry: string; sha256: string; binary: string }>>;
   };
@@ -51,7 +55,9 @@ export interface ProjectConfigSnapshot {
 }
 
 const FALLBACK_CONFIG: ProjectConfigSnapshot = {
-  plugins: { bundledIndexSha256: '', limits: {}, targets: {} },
+  plugins: { bundledIndexSha256: '', limits: {}, targets: {}, market: {
+    indexUrl: '', rootKey: '', officialKey: '', indexBytes: 0, timeoutSeconds: 0, lifetimeSeconds: 0, downloads: 0,
+  } },
   compileLocks: ['app', 'plugins', 'updater', 'layout', 'license_gate', 'launchpad', 'trends', 'site'],
   limits: {
     onlineSearchPageSize: 20,
@@ -158,7 +164,7 @@ function pluginConfig(sections: ReturnType<typeof parseTomlSections>): ProjectCo
     .filter(key => key !== 'bundled_index_sha256')
     .map(key => [key, intField(sections.plugins, key, 0)]));
   const targets = Object.fromEntries(Object.entries(sections)
-    .filter(([name]) => name.startsWith('plugins.'))
+    .filter(([name]) => name.startsWith('plugins.') && name !== 'plugins.market')
     .map(([name, section]) => [name.slice('plugins.'.length), {
       version: strField(section, 'version', ''),
       bytes: intField(section, 'bytes', 0),
@@ -168,7 +174,14 @@ function pluginConfig(sections: ReturnType<typeof parseTomlSections>): ProjectCo
       sha256: strField(section, 'sha256', ''),
       binary: strField(section, 'binary', ''),
     }]));
-  return { bundledIndexSha256, limits, targets };
+  const section = sections['plugins.market'];
+  const market = {
+    indexUrl: strField(section, 'index_url', ''), rootKey: strField(section, 'root_key', ''),
+    officialKey: strField(section, 'official_key', ''), indexBytes: intField(section, 'index_bytes', 0),
+    timeoutSeconds: intField(section, 'timeout_seconds', 0), lifetimeSeconds: intField(section, 'lifetime_seconds', 0),
+    downloads: intField(section, 'downloads', 0),
+  };
+  return { bundledIndexSha256, limits, targets, market };
 }
 
 /** 解析 `config/yezi.toml` 原文为前端只读配置快照（缺段回退基线默认）。 */

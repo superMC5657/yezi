@@ -678,3 +678,331 @@ it('shows an invalid command input without claiming the package is broken', asyn
   expect(alert.textContent).not.toContain(i18n.t('plugins.invalid'));
   expect(button('重试')).toBeTruthy();
 });
+
+it('explains the command, changed selection cap and extra fields before upgrade approval', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  const candidate = structuredClone(demoOffers[0].package);
+  const row = candidate.manifest;
+  const selection = (max: number, fields: api.Field[]): api.Package['manifest']['commands'] => [{
+    id: 'compare', location: 'app.detail.actions', title: '对比',
+    input: { kind: 'catalog.selection', min: 2, max, fields }, result: 'table',
+  }];
+  row.commands = selection(4, ['license', 'platforms']);
+  const previous = structuredClone(candidate);
+  previous.manifest.commands = selection(2, ['license']);
+  dispatch = action => action.action === 'bundled'
+    ? { id: row.id, token: 'review', package: candidate, settings: {},
+        current: { package: previous, enabled: true, generation: 'before', grants: [], settings: {} },
+        changes: ['selection_range', 'selection_fields'] }
+    : demo.dispatch(action);
+  render(<PluginsRow />);
+  await click('管理');
+  await click('安装 · 基础翻译');
+  const summary = await screen.findByLabelText('权限变化');
+  expect(summary.textContent).toContain('选择数量');
+  expect(summary.textContent).toContain('读取字段');
+  expect(summary.textContent).toContain('2 → 2–4');
+  expect(summary.textContent).toContain('许可证 → 许可证、已知支持平台');
+  const facts = screen.getAllByLabelText('数据访问');
+  expect(facts[1].textContent).toContain('共选 2 款');
+  expect(facts[0].textContent).toContain('共选 2 至 4 款');
+  expect(facts[0].textContent).toContain('应用详情');
+  expect(facts[0].textContent).toContain('表格');
+  expect(facts[0].textContent).toContain('平台');
+  expect(actions.some(a => a.action === 'install')).toBe(false);
+});
+
+it('filters offline offers locally and a late search cannot replace a different selection', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  const late = deferred<api.Snapshot>();
+  dispatch = a => a.action === 'discover' && a.query === 'translate' ? late.promise : demo.dispatch(a);
+  render(<PluginsRow />);
+  await click('管理');
+  const search = await screen.findByRole('textbox', { name: '搜索插件或发布者' });
+  expect(screen.queryByRole('button', { name: '刷新市场' })).toBeNull();
+  fireEvent.change(search, { target: { value: 'translate' } });
+  await waitFor(() => expect(actions).toContainEqual({ action: 'discover', query: 'translate' }));
+  fireEvent.change(search, { target: { value: 'YeZi  digest' } });
+  await click('安装 · 要点提炼');
+  await act(async () => late.resolve(snapshot()));
+  expect(screen.queryByText('基础翻译')).toBeNull();
+  expect(screen.getByText('要点提炼')).toBeTruthy();
+  expect(actions.some(a => ['download', 'refresh_market', 'run', 'install'].includes(a.action))).toBe(false);
+});
+
+function signedSnapshot(): api.Snapshot {
+  const data = snapshot();
+  const old = structuredClone(demoOffers[0]);
+  const latest = structuredClone(demoOffers[0]);
+  latest.package.source = 'market';
+  latest.package.manifest.version = '1.1.0';
+  latest.package.digest = 'a'.repeat(64);
+  latest.action = 'update';
+  const key = old.package.manifest.id;
+  data.plugins[key] = { generation: 'before', enabled: true, settings: {}, grants: [], package: old.package };
+  data.discovery = [latest, structuredClone(demoOffers[1])];
+  data.market = {
+    state: 'verified', sequence: 1, refreshing: false, verified_at: 1700000000,
+    publications: { [key]: { official: true, notes: 'Release notes', app: '>=0.4.2', target: 'windows-x86_64', bytes: 800 } },
+    reviews: [], downloads: {}, installed: {}, rollback: {}, notices: {
+      'example.another': { name: '未知能力', name_en: 'New capability', publisher: 'Example Studio', version: '2.1.0',
+        reason: 'unsupported_capability', api: 2, requires: ['asset.write'] },
+    },
+  };
+  return data;
+}
+
+it('shows signed updates, cancels a download and discards its late preview after opening settings', async () => {
+  const data = signedSnapshot();
+  const key = data.discovery[0].package.manifest.id;
+  const late = deferred<api.Preview>();
+  dispatch = action => {
+    if (action.action === 'snapshot') return structuredClone(data);
+    if (action.action === 'download') {
+      data.market.downloads[key] = { request: action.request, received: 200, total: 800 };
+      data.revision++;
+      publish();
+      return late.promise;
+    }
+    if (action.action === 'cancel') {
+      delete data.market.downloads[key];
+      data.revision++;
+      publish();
+      return;
+    }
+    if (action.action === 'refresh_market') return;
+    throw Error('Unexpected ' + action.action);
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  expect(await screen.findByText('未知能力')).toBeTruthy();
+  expect(screen.getByText(/Example Studio/)).toBeTruthy();
+  expect(screen.getByText(/asset\.write/)).toBeTruthy();
+  expect(screen.getByText(/已验证/)).toBeTruthy();
+  expect(screen.getByText(/2023/)).toBeTruthy();
+  await click('刷新市场');
+  expect(actions.some(a => a.action === 'refresh_market')).toBe(true);
+  const tab = await screen.findByRole('tab', { name: /可更新/ });
+  expect(tab.querySelector('.count-badge')?.textContent).toBe('1');
+  fireEvent.click(tab);
+  expect(screen.queryByText('要点提炼')).toBeNull();
+  expect(screen.getByText('Release notes')).toBeTruthy();
+  await click('更新 · 基础翻译');
+  const request = actions.find(a => a.action === 'download')!;
+  expect(request).toMatchObject({ id: key, digest: 'a'.repeat(64) });
+  expect((await screen.findByRole<HTMLProgressElement>('progressbar')).position).toBe(.25);
+  await click('取消下载');
+  expect(actions).toContainEqual({ action: 'cancel', request: request.request });
+  fireEvent.click(screen.getByRole('tab', { name: /已安装/ }));
+  await click('设置 · 基础翻译');
+  await act(async () => late.resolve({ id: key, token: 'late', package: data.discovery[0].package, settings: {} }));
+  expect(screen.queryByText('信任并安装')).toBeNull();
+  expect(button('卸载')).toBeTruthy();
+});
+
+it.each(['expired', 'offline', 'history'] as const)('keeps installed management available during %s', async state => {
+  const data = signedSnapshot();
+  data.market.state = state;
+  data.discovery = [];
+  const key = demoOffers[0].package.manifest.id;
+  data.plugins[key].enabled = false;
+  data.plugins[key].paused = 'Revoked';
+  data.market.installed[key] = { reason: 'revoked', blocked: true };
+  dispatch = () => data;
+  render(<PluginsRow />);
+  await click('管理');
+  await screen.findByText(new RegExp(state === 'expired' ? '快照已过期' : state === 'offline' ? '市场暂不可用' : '信任记录损坏'));
+  fireEvent.click(screen.getByRole('tab', { name: /已安装/ }));
+  expect(screen.getByText(/已撤销/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /恢复运行/ })).toBeNull();
+  await click('设置 · 基础翻译');
+  expect(button('卸载')).toBeTruthy();
+  expect(actions.every(a => a.action === 'snapshot')).toBe(true);
+});
+
+it.each([
+  ['download', '插件下载失败'], ['timeout', '插件下载失败'], ['integrity', '无法验证该插件'], ['signature', '签名验证失败'],
+  ['delisted', '已下架，无法继续安装'],
+] as const)('explains market %s independently of runtime repair', async (reason, expected) => {
+  const data = signedSnapshot();
+  dispatch = action => {
+    if (action.action === 'download') throw reason;
+    if (action.action === 'snapshot') return data;
+    throw Error(action.action);
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  await click('更新 · 基础翻译');
+  expect((await screen.findByRole('alert')).textContent).toContain(expected);
+  expect(screen.queryByText(/修复 Bun/)).toBeNull();
+});
+
+it('withdraws the install action when an open upgrade loses its signed review', async () => {
+  const data = signedSnapshot();
+  const pkg = data.discovery[0].package;
+  const key = pkg.manifest.id;
+  dispatch = action => {
+    if (action.action === 'snapshot') return structuredClone(data);
+    if (action.action === 'download') {
+      data.market.reviews = [action.request];
+      data.revision++;
+      return { id: key, token: 'upgrade', package: pkg, current: data.plugins[key], changes: [], settings: {} };
+    }
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  await click('更新 · 基础翻译');
+  await waitFor(() => expect(button('信任并替换').disabled).toBe(false));
+  const warning = screen.getByText(/以当前用户权限运行/);
+  const firstCard = document.querySelector('.plugin-disclosure')!;
+  expect(warning.compareDocumentPosition(firstCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await act(async () => {
+    Object.assign(data.market, { reviews: [], state: 'expired' });
+    data.revision++;
+    publish();
+  });
+  expect(screen.queryByRole('button', { name: '信任并替换' })).toBeNull();
+  expect(screen.getByText(/预览已失效/)).toBeTruthy();
+  expect(actions.some(a => a.action === 'install')).toBe(false);
+});
+
+it('keeps search counts aligned with the visible list and withholds badges while searching or on error', async () => {
+  const data = signedSnapshot();
+  const result = deferred<api.Snapshot>();
+  dispatch = action => {
+    if (action.action === 'snapshot') return data;
+    if (action.action === 'discover' && action.query === 'none') return result.promise;
+    throw 'invalid_input';
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  const search = await screen.findByRole('textbox', { name: '搜索插件或发布者' });
+  function counts() {
+    return ['已安装', '可更新'].map(name => screen.getByRole('tab', { name: new RegExp(name) })
+      .querySelector('.count-badge')?.textContent);
+  }
+  expect(counts()).toEqual(['1', '1']);
+  fireEvent.change(search, { target: { value: 'none' } });
+  expect(counts()).toEqual([undefined, undefined]);
+  await act(async () => result.resolve({ ...data, plugins: {}, discovery: [], market: { ...data.market, notices: {} } }));
+  await screen.findByText('没有匹配的插件');
+  expect(counts()).toEqual(['0', '0']);
+  fireEvent.change(search, { target: { value: 'invalid' } });
+  await screen.findByText(/无法读取本地插件列表/);
+  expect(counts()).toEqual([undefined, undefined]);
+});
+
+it('explains a blocked higher release beside the compatible offer without duplicating the plugin', async () => {
+  const data = signedSnapshot();
+  const id = data.discovery[0].package.manifest.id;
+  data.market.notices[id] = { ...data.market.notices['example.another'], api: 3, version: '2.5.0',
+    requires: ['library.personal'], reason: 'unsupported_api', target: 'linux-x86_64', app: '>=17.0.0' };
+  dispatch = () => data;
+  render(<PluginsRow />);
+  await click('管理');
+  const card = await screen.findByRole('article', { name: '基础翻译' });
+  for (const word of ['>=0.4.2', '2.5.0', 'API v3', '>=17.0.0', 'linux-x86_64', 'library.personal']) {
+    expect(card.textContent).toContain(word);
+  }
+  expect(button('更新 · 基础翻译')).toBeTruthy();
+});
+
+it('keeps market replacement explicit through delayed commit, disable, rollback, re-enable and complete removal', async () => {
+  const data = signedSnapshot();
+  const remote = data.discovery[0];
+  const id = remote.package.manifest.id;
+  const previous = data.plugins[id];
+  const save = deferred<void>();
+  dispatch = async a => {
+    switch (a.action) {
+      case 'snapshot': return structuredClone(data);
+      case 'discover': return structuredClone(data);
+      case 'download':
+        data.market.reviews = [a.request];
+        data.revision++;
+        return { id, package: remote.package, token: 'reviewed', current: previous, settings: {}, changes: ['source'] };
+      case 'install':
+        data.market.reviews = [];
+        data.revision++;
+        publish();
+        await save.promise;
+        data.plugins[id] = { ...previous, generation: 'new', package: remote.package, previous: previous.package };
+        remote.action = 'installed';
+        break;
+      case 'enable':
+        data.plugins[id].enabled = a.enabled;
+        break;
+      case 'rollback':
+        data.plugins[id] = { ...previous, enabled: false, generation: 'rollback', previous: remote.package };
+        remote.action = 'update';
+        break;
+      case 'remove':
+        delete data.plugins[id];
+        remote.action = 'install';
+        break;
+      default: throw Error('Unexpected ' + a.action);
+    }
+    data.revision++;
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  await click('更新 · 基础翻译');
+  await screen.findByText('所选版本');
+  expect(actions.some(a => a.action === 'install')).toBe(false);
+  await click('信任并替换');
+  await waitFor(() => expect(button('返回').disabled).toBe(true));
+  expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(actions.filter(a => a.action === 'install')).toEqual([{ action: 'install', token: 'reviewed', enable: false }]);
+  await act(async () => save.resolve());
+  fireEvent.click(await screen.findByRole('switch', { name: '基础翻译', checked: true }));
+  await screen.findByRole('switch', { name: '基础翻译', checked: false });
+  await click('设置 · 基础翻译');
+  await click('回退');
+  expect(actions.some(a => a.action === 'rollback')).toBe(false);
+  await click('确认');
+  const toggle = await screen.findByRole('switch', { name: '基础翻译', checked: false });
+  const search = screen.getByRole('textbox', { name: '搜索插件或发布者' });
+  fireEvent.change(search, { target: { value: 'YeZi' } });
+  await waitFor(() => expect(toggle.isConnected).toBe(false));
+  fireEvent.click(await screen.findByRole('switch', { name: '基础翻译', checked: false }));
+  await screen.findByRole('switch', { name: '基础翻译', checked: true });
+  expect(search).toHaveProperty('value', '');
+  await click('设置 · 基础翻译');
+  await click('卸载');
+  fireEvent.click(screen.getByRole('checkbox'));
+  await click('确认');
+  await screen.findByText('还没有安装插件');
+  expect(actions.filter(a => ['enable', 'rollback', 'remove'].includes(a.action))).toEqual([
+    { action: 'enable', id, enabled: false }, { action: 'rollback', id },
+    { action: 'enable', id, enabled: true }, { action: 'remove', id, purge: true },
+  ]);
+  expect(actions.some(a => ['run', 'authorize', 'options', 'cancel'].includes(a.action))).toBe(false);
+});
+
+it('withdraws an open rollback when only the previous release is revoked', async () => {
+  const data = signedSnapshot();
+  const { package: pkg } = data.discovery[0];
+  const id = pkg.manifest.id;
+  const plugin = data.plugins[id];
+  plugin.previous = plugin.package;
+  plugin.package = pkg;
+  data.discovery[0].action = 'installed';
+  dispatch = () => structuredClone(data);
+  render(<PluginsRow />);
+  await click('管理');
+  await click('管理 · 基础翻译');
+  await click('回退');
+  expect(button('确认')).toBeTruthy();
+  await act(async () => {
+    data.market.rollback[id] = 'revoked';
+    data.revision++;
+    publish();
+  });
+  expect(screen.queryByRole('button', { name: '确认' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '回退' })).toBeNull();
+  expect(screen.getByText(/旧版已撤销/)).toBeTruthy();
+  expect(button('卸载')).toBeTruthy();
+  expect(actions.some(a => a.action === 'rollback')).toBe(false);
+});

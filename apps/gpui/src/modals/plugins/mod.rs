@@ -66,9 +66,22 @@ pub(crate) fn has_catalog_commands(cx: &App) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum Shelf {
+    Discover,
+    Installed,
+    Updates,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Maintenance {
     Clean,
     Repair,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarketJob {
+    Refresh,
+    Package,
 }
 
 #[derive(Default)]
@@ -109,7 +122,9 @@ pub struct PluginDialog {
     busy: bool,
     runtime_expanded: bool,
     expanded_details: bool,
-    library: bool,
+    shelf: Shelf,
+    market_search: Option<Entity<InputState>>,
+    market_job: Option<MarketJob>,
     guide_setup: Option<Setup>,
     maintenance_error: Option<Error>,
     enable_on_install: bool,
@@ -189,7 +204,9 @@ impl PluginDialog {
             busy: false,
             runtime_expanded: false,
             expanded_details: false,
-            library: false,
+            shelf: Shelf::Discover,
+            market_search: None,
+            market_job: None,
             guide_setup: None,
             maintenance_error: None,
             enable_on_install: false,
@@ -248,6 +265,7 @@ impl PluginDialog {
 
     fn cancel(&mut self, cx: &App) {
         self.epoch += 1;
+        self.market_job = None;
         self.busy = false;
         self.generation = None;
         if let (Some(request), Some(g)) = (self.request.take(), YeziGlobal::try_global(cx)) {
@@ -299,8 +317,12 @@ impl PluginDialog {
         });
     }
 
+    pub(super) fn committing_install(&self) -> bool {
+        self.busy && matches!(&self.page, Page::Preview(_))
+    }
+
     fn can_cancel(&self) -> bool {
-        self.busy && self.request.is_some()
+        self.busy && self.request.is_some() && !self.committing_install()
     }
 
     fn dismiss_confirmation(&mut self, cx: &mut Context<Self>) {
@@ -325,8 +347,19 @@ impl PluginDialog {
         let maintenance = matches!(action, Action::Repair { .. } | Action::Clean);
         let service = global.core.plugins.clone();
         let installing = matches!(&action, Action::Install { .. });
+        let show_installed = installing || matches!(&action, Action::Enable { enabled: true, .. });
+        self.market_job = match &action {
+            Action::RefreshMarket => Some(MarketJob::Refresh),
+            Action::Download { .. } => Some(MarketJob::Package),
+            Action::Install { .. } if matches!(&self.page, Page::Preview(p) if p.package.source == Source::Market) => {
+                Some(MarketJob::Package)
+            }
+            _ => None,
+        };
         let mut option = None;
         match &action {
+            // The confirmation consumes the preview. It cannot cancel a committed install.
+            Action::Install { .. } => self.request = None,
             Action::Options { request, key, .. } => {
                 self.request = Some(request.clone());
                 option = Some(key.clone());
@@ -335,7 +368,9 @@ impl PluginDialog {
                 self.generation = None;
                 self.page = Page::List;
             }
-            Action::Repair { request } => self.request = Some(request.clone()),
+            Action::Repair { request } | Action::Download { request, .. } => {
+                self.request = Some(request.clone())
+            }
             Action::Authorize { request, .. } | Action::Select { request, .. } => {
                 self.request = Some(request.clone())
             }
@@ -357,8 +392,9 @@ impl PluginDialog {
                 if maintenance {
                     this.finish_maintenance(res);
                 } else {
-                    if installing && res.is_ok() && this.manager() {
-                        this.library = true;
+                    if show_installed && res.is_ok() && this.manager() {
+                        this.shelf = Shelf::Installed;
+                        this.market_search = None;
                     }
                     let command = matches!(this.page, Page::Permission(_)) && this.in_catalog();
                     this.receive(res, option);
@@ -384,6 +420,12 @@ impl PluginDialog {
     }
 
     fn receive(&mut self, res: Result<Reply>, option: Option<String>) {
+        if self.market_job == Some(MarketJob::Refresh) {
+            // The market status carries refresh outcomes. Only a refused job has no snapshot.
+            self.market_job = None;
+            self.error = res.err().filter(|e| *e == Error::Busy);
+            return;
+        }
         if let Some(catalog) = self.catalog.as_mut() {
             catalog.refocus = !matches!(res, Ok(Reply::Catalog(_))) && option.is_none();
         }
@@ -393,7 +435,7 @@ impl PluginDialog {
                 return;
             }
         }
-        if !matches!(res, Ok(Reply::Prompt(_))) {
+        if !matches!(res, Ok(Reply::Prompt(_) | Reply::Preview(_))) {
             self.request = None;
         }
         match res {
@@ -420,7 +462,8 @@ impl PluginDialog {
             Ok(Reply::Setup(commit)) => {
                 self.page = Page::List;
                 if self.manager() {
-                    self.library = true;
+                    self.shelf = Shelf::Installed;
+                    self.market_search = None;
                     self.guide_setup = Some(commit);
                 }
             }

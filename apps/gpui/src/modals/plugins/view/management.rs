@@ -326,23 +326,72 @@ impl PluginDialog {
 
     pub(super) fn management(&self, s: &Snapshot, l: Locale, cx: &Context<Self>) -> gpui::Div {
         let theme = YeziTheme::global(cx);
-        let empty = s.plugins.is_empty();
+        let query = self
+            .market_search
+            .as_ref()
+            .map(|field| field.read(cx).value().to_string())
+            .unwrap_or_default();
+        let searching = !query.trim().is_empty();
+        let has_offers = market::visible(s);
+        let has_updates = market::updates(s) > 0;
+        let mut subset;
+        let listed = if searching {
+            subset = s.clone();
+            subset.search(&query).ok().map(|_| &subset)
+        } else {
+            Some(s)
+        };
         let install = action(cx, "choose", tr(l, "preview"), |this, cx| {
             this.choose(false, cx)
         })
         .icon(YeziIcon::Plus);
         let mut body = v_flex().w_full().gap_3();
-        let has_offers = !s.discovery.is_empty();
         if has_offers {
-            body = body.child(self.shelves(s, l, cx));
-            if !self.library {
-                return body.children(s.discovery.iter().map(|o| self.offer_card(o, l, cx)));
-            }
+            body = body.child(self.shelves(listed, has_updates, l, cx));
         }
-        if empty {
+        if has_offers || !s.plugins.is_empty() || searching {
+            body = body.child(self.search_bar(theme));
+        }
+        if s.market.state != yezi_core::services::plugins::MarketState::Unconfigured {
+            body = body.child(self.market_status(s, l, cx));
+        }
+        let Some(listed) = listed else {
+            return body.child(secondary(theme, tr(l, "market_search_error")));
+        };
+        let update_list = self.shelf == Shelf::Updates && has_updates;
+        if has_offers && (self.shelf == Shelf::Discover || update_list) {
+            let mut any = false;
+            for item in &listed.discovery {
+                if !update_list || item.action == yezi_core::services::plugins::OfferAction::Update
+                {
+                    any = true;
+                    body = body.child(self.offer_card(s, item, l, cx));
+                }
+            }
+            if !update_list {
+                for (id, n) in &listed.market.notices {
+                    if listed
+                        .discovery
+                        .iter()
+                        .any(|item| &item.package.manifest.id == id)
+                    {
+                        continue;
+                    }
+                    any = true;
+                    body = body.child(market::unavailable(n, l, theme));
+                }
+            }
+            return body.when(!any && searching, |v| {
+                v.child(secondary(theme, tr(l, "market_empty")))
+            });
+        }
+        if listed.plugins.is_empty() && searching {
+            return body.child(secondary(theme, tr(l, "market_empty")));
+        }
+        if listed.plugins.is_empty() {
             let button = if has_offers {
                 action(cx, "discover", tr(l, "discover"), |this, _| {
-                    this.library = false
+                    this.shelf = Shelf::Discover
                 })
             } else {
                 install
@@ -378,10 +427,20 @@ impl PluginDialog {
                     .child(install),
             );
         }
-        for (id, p) in &s.plugins {
+        for (id, p) in &listed.plugins {
+            let reason = s.market.installed.get(id);
+            let blocked = reason.is_some_and(|r| r.blocked);
             let m = &p.package.manifest;
             let name = localized(l, &m.name, &m.name_en);
-            let meta = format!("{} · {}", m.version, source(l, &p.package));
+            let meta = [
+                m.publisher.clone(),
+                format!("v{}", m.version),
+                source(l, &p.package),
+            ]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
             let mut row = h_flex()
                 .id(SharedString::from(format!("plugin-{id}")))
                 .w_full()
@@ -408,15 +467,21 @@ impl PluginDialog {
                                     .text_color(theme.palette.status_warning),
                             )
                         })
-                        .when_some(p.paused.as_deref(), |column, reason| {
-                            column.child(
-                                div()
-                                    .debug_selector(|| "plugin-paused".into())
-                                    .text_size(theme.typography.sm)
-                                    .text_color(theme.palette.status_warning)
-                                    .child(pause_message(l, reason)),
-                            )
-                        }),
+                        .when_some(reason, |col, r| {
+                            col.child(market::restriction(r.reason, l, theme))
+                        })
+                        .when_some(
+                            p.paused.as_deref().filter(|_| !blocked),
+                            |column, reason| {
+                                column.child(
+                                    div()
+                                        .debug_selector(|| "plugin-paused".into())
+                                        .text_size(theme.typography.sm)
+                                        .text_color(theme.palette.status_warning)
+                                        .child(pause_message(l, reason)),
+                                )
+                            },
+                        ),
                 );
             let key = id.clone();
             if p.purge_pending {
@@ -441,7 +506,7 @@ impl PluginDialog {
             {
                 row = row.child(discovery::preview_button(item, l, cx));
             }
-            if p.paused.is_some() {
+            if p.paused.is_some() && !blocked {
                 row = row.child(
                     action(cx, "resume", tr(l, "resume"), move |this, cx| {
                         this.submit(
@@ -454,7 +519,7 @@ impl PluginDialog {
                     })
                     .warning(),
                 );
-            } else {
+            } else if !blocked {
                 row = row.child(settings_switch(
                     "plugin-switch",
                     name.to_owned(),

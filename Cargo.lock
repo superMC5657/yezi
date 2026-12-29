@@ -11029,6 +11029,8 @@ name = "yezi-plugins"
 version = "0.4.3"
 dependencies = [
  "futures-util",
+ "hex",
+ "ring",
  "semver",
  "serde",
  "serde_json",

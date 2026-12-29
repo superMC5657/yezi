@@ -34,6 +34,12 @@ pub enum Error {
     Download,
     Integrity,
     Bundle,
+    Signature,
+    History,
+    Revoked,
+    Unreviewed,
+    Incompatible,
+    Delisted,
     Host,
     Timeout,
     Protocol,
@@ -55,6 +61,7 @@ impl From<zip::result::ZipError> for Error {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Policy {
+    pub(crate) market: market::Config,
     pub(crate) bundled_index_sha256: String,
     pub zip_bytes: usize,
     pub unpacked_bytes: usize,
@@ -196,6 +203,14 @@ pub struct Setting {
     pub default: String,
 }
 
+pub(crate) fn host_target() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.len() <= 128 && id.contains('.') && id.split('.').all(key)
+}
+
 pub(crate) fn key(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.as_bytes()[0].is_ascii_lowercase()
@@ -203,7 +218,7 @@ pub(crate) fn key(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
         && !matches!(s, "constructor" | "prototype")
 }
-fn label(s: &str) -> bool {
+pub(crate) fn label(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)
 }
 fn unique<'a>(values: impl Iterator<Item = &'a str>) -> bool {
@@ -263,9 +278,7 @@ impl Manifest {
     fn validate_common(&self) -> Result<()> {
         let m = self;
         let invalid = Err(Error::InvalidPackage);
-        if !m.id.contains('.')
-            || m.id.len() > 128
-            || !m.id.split('.').all(key)
+        if !valid_id(&m.id)
             || !label(&m.name)
             || m.name_en.as_deref().is_some_and(|s| !label(s))
             || m.entry != "index.js"
@@ -341,6 +354,7 @@ impl Manifest {
 pub enum Source {
     Local,
     Bundled,
+    Market,
     Development,
 }
 #[derive(Clone, Debug, Deserialize)]
@@ -523,6 +537,7 @@ pub trait Events: Send + Sync {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Preview {
+    pub changes: Vec<Change>,
     pub token: String,
     pub id: String,
     pub package: Package,
@@ -606,8 +621,75 @@ pub struct Offer {
     pub icon: OfferIcon,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MarketState {
+    #[default]
+    Unconfigured,
+    Idle,
+    Verified,
+    Cached,
+    Offline,
+    Expired,
+    History,
+}
+
+/// Metadata for an admitted offer only. A signed flag alone never earns an official badge.
+#[derive(Clone, Debug, Serialize)]
+pub struct Publication {
+    pub official: bool,
+    pub notes: String,
+    pub app: String,
+    pub target: String,
+    pub bytes: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MarketNotice {
+    pub app: Option<String>,
+    pub target: Option<String>,
+    pub name: String,
+    pub name_en: Option<String>,
+    pub publisher: String,
+    pub version: String,
+    pub api: u32,
+    pub requires: Vec<String>,
+    pub reason: Error,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MarketRestriction {
+    pub reason: Error,
+    pub blocked: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DownloadProgress {
+    pub request: String,
+    pub received: usize,
+    pub total: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MarketInfo {
+    /// Request IDs only. Confirmation tokens stay with the requesting view.
+    pub reviews: Vec<String>,
+    pub downloads: Map<String, DownloadProgress>,
+    pub state: MarketState,
+    pub refreshing: bool,
+    pub error: Option<Error>,
+    pub verified_at: Option<u64>,
+    pub expires_at: Option<u64>,
+    pub sequence: Option<u64>,
+    pub publications: Map<String, Publication>,
+    pub notices: Map<String, MarketNotice>,
+    pub installed: Map<String, MarketRestriction>,
+    pub rollback: Map<String, Error>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
+    pub market: MarketInfo,
     pub storage_error: bool,
     pub bundle_error: bool,
     pub discovery: Vec<Offer>,
@@ -621,6 +703,15 @@ pub struct Snapshot {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Snapshot,
+    Discover {
+        query: String,
+    },
+    RefreshMarket,
+    Download {
+        id: String,
+        digest: String,
+        request: String,
+    },
     Preview {
         path: PathBuf,
     },

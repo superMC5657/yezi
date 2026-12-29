@@ -1582,6 +1582,14 @@ fn plugin_limits_and_pinned_binary_ignore_external_overrides() {
         table_columns = 1
         table_title_bytes = 1
         table_cell_bytes = 1
+        [plugins.market]
+        index_url = "https://untrusted.invalid/index.json"
+        root_key = "external"
+        official_key = "external"
+        index_bytes = 1
+        timeout_seconds = 1
+        lifetime_seconds = 1
+        downloads = 1
         [plugins.windows-x86_64]
         url = "https://untrusted.invalid/bun.zip"
         [plugins.linux-x86_64]
@@ -1597,6 +1605,19 @@ fn plugin_limits_and_pinned_binary_ignore_external_overrides() {
         "table_cell_bytes",
     ] {
         assert!(merged.plugins[key].as_integer().is_some_and(|v| v > 1));
+    }
+    for field in ["index_url", "root_key", "official_key"] {
+        assert_eq!(merged.plugins["market"][field].as_str(), Some(""));
+    }
+    for key in [
+        "index_bytes",
+        "timeout_seconds",
+        "lifetime_seconds",
+        "downloads",
+    ] {
+        assert!(merged.plugins["market"][key]
+            .as_integer()
+            .is_some_and(|v| v > 1));
     }
     let pin = merged.plugins["bundled_index_sha256"].as_str().unwrap();
     assert_eq!(pin.len(), 64);

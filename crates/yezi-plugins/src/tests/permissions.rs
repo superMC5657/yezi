@@ -45,7 +45,7 @@ async fn missing_required_route_blocks_before_bun_and_failed_checks_never_grant(
 }
 
 #[derive(Default)]
-struct Catalog(std::sync::atomic::AtomicBool, std::sync::atomic::AtomicI64);
+pub(super) struct Catalog(std::sync::atomic::AtomicBool, std::sync::atomic::AtomicI64);
 impl Provider for Catalog {
     fn resolve(&self, _: &Reference) -> Result<Evidence> {
         Err(Error::Denied)
@@ -141,7 +141,7 @@ async fn selection_order_is_bound_to_a_single_use_preview_and_current_evidence()
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn provision(dir: &Path) {
+pub(super) fn provision(dir: &Path) {
     let policy = Policy::default();
     let build = &policy.targets["windows-x86_64"];
     let path = dir.join("plugins/preview/runtime").join(&build.version);
@@ -154,7 +154,7 @@ fn provision(dir: &Path) {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn options(id: &str) -> Action {
+pub(super) fn options(id: &str) -> Action {
     Action::Options {
         id: id.into(),
         request: nonce(),
@@ -163,7 +163,7 @@ fn options(id: &str) -> Action {
     }
 }
 #[cfg(all(windows, target_arch = "x86_64"))]
-async fn configure(s: &Plugins, id: &str, route: &str) {
+pub(super) async fn configure(s: &Plugins, id: &str, route: &str) {
     s.dispatch(Action::Configure {
         id: id.into(),
         settings: Map::from([("route".into(), route.into())]),

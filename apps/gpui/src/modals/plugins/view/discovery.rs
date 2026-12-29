@@ -16,9 +16,12 @@ fn icon(item: &Offer) -> YeziIcon {
 }
 
 pub(super) fn for_package<'a>(s: &'a Snapshot, id: &str, p: &Package) -> Option<&'a Offer> {
-    s.discovery
-        .iter()
-        .find(|o| o.package.manifest.id == id && o.package.source == p.source)
+    s.discovery.iter().find(|o| {
+        o.package.manifest.id == id
+            && (o.package.source == p.source
+                || o.action == OfferAction::Update
+                || o.action == OfferAction::Installed)
+    })
 }
 pub(super) fn installed_icon(s: &Snapshot, id: &str, p: &Package) -> YeziIcon {
     for_package(s, id, p).map(icon).unwrap_or(YeziIcon::Package)
@@ -51,13 +54,27 @@ pub(super) fn preview_button(item: &Offer, l: Locale, cx: &Context<PluginDialog>
     } else {
         ("update", YeziIcon::RefreshCw)
     };
+    let remote = item.package.source == Source::Market;
+    let digest = item.package.digest.clone();
+    let prefix = if remote { "market" } else { "bundled" };
     let text = tr(l, label);
     let name = format!("{text} · {}", localized(l, &m.name, &m.name_en));
     action(
         cx,
-        SharedString::from(format!("bundled-{id}")),
+        SharedString::from(format!("{prefix}-{id}")),
         text,
-        move |this, cx| this.submit(Action::Bundled { name: id.clone() }, cx),
+        move |this, cx| {
+            let action = if remote {
+                Action::Download {
+                    id: id.clone(),
+                    digest: digest.clone(),
+                    request: request_id(),
+                }
+            } else {
+                Action::Bundled { name: id.clone() }
+            };
+            this.submit(action, cx);
+        },
     )
     .icon(icon)
     .accessibility_label(name)
@@ -65,16 +82,37 @@ pub(super) fn preview_button(item: &Offer, l: Locale, cx: &Context<PluginDialog>
 }
 
 impl PluginDialog {
-    pub(super) fn shelves(&self, s: &Snapshot, l: Locale, cx: &Context<Self>) -> gpui::Div {
+    pub(super) fn shelves(
+        &self,
+        listed: Option<&Snapshot>,
+        has_updates: bool,
+        l: Locale,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let mut installed = SegmentedOption::new(Shelf::Installed, tr(l, "installed"));
+        let mut updates = SegmentedOption::new(Shelf::Updates, tr(l, "market_updates"));
+        if let Some(s) = listed {
+            installed = installed.count(s.plugins.len());
+            updates = updates.count(market::updates(s));
+        }
+        let mut options = vec![
+            SegmentedOption::new(Shelf::Discover, tr(l, "discover")),
+            installed,
+        ];
+        if has_updates {
+            options.push(updates);
+        }
+        let active = if self.shelf == Shelf::Updates && !has_updates {
+            Shelf::Installed
+        } else {
+            self.shelf
+        };
         let tabs = SegmentedControl::new(
             "plugin-shelves",
-            self.library,
-            vec![
-                SegmentedOption::new(false, tr(l, "discover")),
-                SegmentedOption::new(true, tr(l, "installed")).count(s.plugins.len()),
-            ],
-            cx.listener(|this, installed: &bool, _, cx| {
-                this.library = *installed;
+            active,
+            options,
+            cx.listener(|this, shelf: &Shelf, _, cx| {
+                this.shelf = *shelf;
                 this.guide_setup = None;
                 this.error = None;
                 cx.notify();
@@ -95,13 +133,32 @@ impl PluginDialog {
             )
     }
 
-    pub(super) fn offer_card(&self, item: &Offer, l: Locale, cx: &Context<Self>) -> gpui::Div {
+    pub(super) fn offer_card(
+        &self,
+        s: &Snapshot,
+        item: &Offer,
+        l: Locale,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let theme = YeziTheme::global(cx);
         let palette = &theme.palette;
         let m = &item.package.manifest;
         let id = m.id.clone();
         let name = localized(l, &m.name, &m.name_en).to_owned();
         let note = notes(item, l);
+        let publication = s.market.publications.get(&id);
+        let warning = s.market.notices.get(&id);
+        let official =
+            item.package.source == Source::Bundled || publication.is_some_and(|r| r.official);
+        let version = if let Some(current) = s
+            .plugins
+            .get(&id)
+            .filter(|_| item.action == OfferAction::Update)
+        {
+            format!("v{} → v{}", current.package.manifest.version, m.version)
+        } else {
+            format!("v{}", m.version)
+        };
         let heading = h_flex()
             .gap_2()
             .flex_wrap()
@@ -112,7 +169,7 @@ impl PluginDialog {
                     .font_weight(FONT_WEIGHT_SEMIBOLD)
                     .child(name.clone()),
             )
-            .when(item.package.source == Source::Bundled, |h| {
+            .when(official, |h| {
                 h.child(
                     h_flex()
                         .gap_1()
@@ -130,7 +187,7 @@ impl PluginDialog {
                         ),
                 )
             })
-            .child(secondary(theme, format!("v{}", m.version)).text_size(theme.typography.sm));
+            .child(secondary(theme, version).text_size(theme.typography.sm));
         let content = v_flex()
             .flex_1()
             .min_w_0()
@@ -139,7 +196,22 @@ impl PluginDialog {
             .child(secondary(
                 theme,
                 localized(l, &item.summary, &item.summary_en).to_owned(),
-            ));
+            ))
+            .when_some(publication, |v, r| {
+                v.child(
+                    secondary(
+                        theme,
+                        market::compatibility(
+                            Some(&m.publisher),
+                            m.api,
+                            Some(&r.target),
+                            Some(&r.app),
+                            l,
+                        ),
+                    )
+                    .text_size(theme.typography.sm),
+                )
+            });
         let mut row = h_flex()
             .gap_3()
             .w_full()
@@ -151,7 +223,9 @@ impl PluginDialog {
             .child(content);
         row = match item.action {
             OfferAction::Install | OfferAction::Update => row.child(preview_button(item, l, cx)),
-            OfferAction::Conflict => row.child(secondary(theme, tr(l, "conflict"))),
+            OfferAction::Conflict => row.when(warning.is_none(), |row| {
+                row.child(secondary(theme, tr(l, "conflict")))
+            }),
             OfferAction::Installed => row.child(
                 ActionButton::new(
                     SharedString::from(format!("offer-settings-{id}")),
@@ -173,6 +247,15 @@ impl PluginDialog {
             .rounded(theme.radii.lg)
             .gap_3()
             .child(row)
+            .when_some(publication, |card, r| {
+                card.child(
+                    secondary(theme, format!("{} · {}", tr(l, "market_review"), r.notes))
+                        .text_size(theme.typography.sm),
+                )
+            })
+            .when_some(warning, |card, n| {
+                card.child(market::requirements(n, true, l, theme))
+            })
             .when(!note.is_empty(), |card| {
                 card.child(
                     h_flex()
@@ -191,7 +274,13 @@ impl PluginDialog {
                                 .flex_1()
                                 .min_w_0()
                                 .text_size(theme.typography.sm),
-                        ),
+                        )
+                        .when(publication.is_none(), |line| {
+                            line.child(
+                                secondary(theme, format!("{} · API v{}", m.publisher, m.api))
+                                    .text_size(theme.typography.sm),
+                            )
+                        }),
                 )
             })
     }

@@ -167,6 +167,17 @@ impl Manifest {
                 c,
                 &["id", "title", "title_en", "location", "input", "result"],
             )?;
+            if c["input"]["kind"].as_str().is_some_and(|kind| {
+                !matches!(
+                    kind,
+                    "content.readme" | "content.changelog" | "catalog.selection"
+                )
+            }) || c["result"]
+                .as_str()
+                .is_some_and(|kind| !matches!(kind, "text" | "markdown" | "table"))
+            {
+                return Err(Error::UnsupportedCapability);
+            }
         }
         for s in raw["settings"]
             .as_array_mut()
@@ -277,5 +288,83 @@ impl Manifest {
             used.insert("network.https");
         }
         used
+    }
+}
+
+/// Both clients highlight the same differences, including changes invisible in "requires".
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Source,
+    Api,
+    Commands,
+    Content,
+    SelectionRange,
+    SelectionFields,
+    Network,
+    Forwarding,
+    Paid,
+    Purpose,
+    Settings,
+}
+
+impl Manifest {
+    fn command_routes(&self) -> Map<&str, (&str, Option<ResultType>)> {
+        self.commands
+            .iter()
+            .map(|c| (c.id.as_str(), (c.location.as_str(), c.result)))
+            .collect()
+    }
+    fn selections(&self) -> impl Iterator<Item = (&str, u8, u8, &[Field])> {
+        self.commands.iter().filter_map(|c| match &c.input {
+            Some(Input::Selection { min, max, fields }) => {
+                Some((c.id.as_str(), *min, *max, fields.as_slice()))
+            }
+            _ => None,
+        })
+    }
+}
+
+impl Package {
+    pub(crate) fn changes(&self, current: Option<&Installed>) -> Vec<Change> {
+        let Some(old) = current else { return vec![] };
+        let a = &old.package.manifest;
+        let b = &self.manifest;
+        let ranges = |m: &Manifest| {
+            m.selections()
+                .map(|(id, min, max, _)| (id.to_owned(), (min, max)))
+                .collect::<Map<_, _>>()
+        };
+        let fields = |m: &Manifest| {
+            m.selections()
+                .map(|(id, _, _, columns)| (id.to_owned(), columns.to_vec()))
+                .collect::<Map<_, _>>()
+        };
+        [
+            (Change::Source, self.source != old.package.source),
+            (Change::Api, a.api != b.api),
+            (Change::Commands, a.command_routes() != b.command_routes()),
+            (
+                Change::Content,
+                a.permissions.content != b.permissions.content,
+            ),
+            (Change::SelectionRange, ranges(a) != ranges(b)),
+            (Change::SelectionFields, fields(a) != fields(b)),
+            (
+                Change::Network,
+                a.permissions.services != b.permissions.services
+                    || a.permissions.network != b.permissions.network,
+            ),
+            (Change::Forwarding, a.forwarding != b.forwarding),
+            (Change::Paid, a.paid != b.paid),
+            (
+                Change::Purpose,
+                a.purpose != b.purpose || a.purpose_en != b.purpose_en,
+            ),
+            (Change::Settings, a.settings != b.settings),
+        ]
+        .into_iter()
+        .filter_map(|(field, changed)| changed.then_some(field))
+        .collect()
     }
 }

@@ -49,6 +49,7 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
   const catalog = createCatalogDemo(next);
   const runtimeBuild = PROJECT_CONFIG.plugins.targets['windows-x86_64'];
   const state: Snapshot = {
+    market: { state: 'unconfigured', refreshing: false, reviews: [], downloads: {}, installed: {}, rollback: {}, notices: {}, publications: {} },
     sample_files: import.meta.env.VITE_DEMO ? sampleFiles : undefined,
     storage_error: false, revision: 0, plugins: {}, bundle_error: false, discovery: structuredClone(discovery), diagnostics: [], development: false,
     runtime: { state: 'missing', version: runtimeBuild.version, target: 'Demo', bytes: runtimeBuild.bytes, downloaded: 0, disk: 0 },
@@ -85,6 +86,7 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
   function dispatch(a: Action) {
     const id = 'id' in a ? a.id : a.action === 'install' ? preview?.id ?? ''
       : a.action === 'run' ? permits.get(a.permit)?.id ?? '' : '';
+    if (a.action === 'download' || a.action === 'refresh_market') throw 'denied';
     const p = state.plugins[id];
     if ('id' in a && !p) throw 'identity';
     switch (a.action) {
@@ -94,6 +96,19 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
         return previewPackage(structuredClone(offer.package));
       }
       case 'snapshot': return structuredClone(state);
+      case 'discover': {
+        const result = structuredClone(state);
+        const words = a.query.trim().toLowerCase().split(/\s+/);
+        const match = (pkg: Package, ...extra: (string | undefined | null)[]) => {
+          const m = pkg.manifest;
+          const text = [m.id, m.publisher, m.name, m.name_en, m.purpose, m.purpose_en, ...(pkg.capabilities ?? m.requires), ...extra].join(' ').toLowerCase();
+          return words.every(word => text.includes(word));
+        };
+        result.discovery = result.discovery.filter(o => match(o.package, o.summary, o.summary_en));
+        const ids = new Set(result.discovery.map(o => o.package.manifest.id));
+        result.plugins = Object.fromEntries(Object.entries(result.plugins).filter(([key, item]) => ids.has(key) || match(item.package)));
+        return result;
+      }
       case 'install':
         if (!preview || preview.token !== a.token) throw 'expired';
         state.plugins[id] = { generation: next(), grants: [], enabled: p?.enabled ?? a.enable,

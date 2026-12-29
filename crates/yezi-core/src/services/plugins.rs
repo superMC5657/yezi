@@ -10,10 +10,12 @@ use std::{
     sync::{Arc, Weak},
 };
 pub use yezi_plugins::{
-    Access, Action, CatalogEntry, CatalogPage, CatalogResult, Command, Diagnostic, Error, Field,
-    Grant, Input, Installed, Kind, Manifest, Offer, OfferAction, OfferIcon, Package, Permissions,
-    Preview, Prompt, PublicApp, Reference, Reply, Result, ResultType, RuntimeInfo, RuntimeState,
-    SelectionRow, Setting, SettingKind, Settings, Setup, Snapshot, Source,
+    Access, Action, CatalogEntry, CatalogPage, CatalogResult, Change, Command, Diagnostic,
+    DownloadProgress, Error, Field, Grant, Input, Installed, Kind, Manifest, MarketInfo,
+    MarketNotice, MarketRestriction, MarketState, Offer, OfferAction, OfferIcon, Package,
+    Permissions, Preview, Prompt, PublicApp, Publication, Reference, Reply, Result, ResultType,
+    RuntimeInfo, RuntimeState, SelectionRow, Setting, SettingKind, Settings, Setup, Snapshot,
+    Source,
 };
 use yezi_plugins::{Events, Evidence, Plugins, Policy, Provider};
 
@@ -94,13 +96,14 @@ impl PluginFacade {
         state: &Arc<AppState>,
         runtime: tokio::runtime::Handle,
         resources: Option<PathBuf>,
+        policy: Policy,
     ) -> Self {
         let bundled = resources.unwrap_or_else(default_plugin_resources);
         let service = Arc::new(Plugins::new(
             state.data_dir.clone(),
             state.channel.as_str(),
             bundled,
-            Policy::default(),
+            policy,
             Arc::new(Content(Arc::downgrade(state))),
             Arc::new(Revisions(Arc::downgrade(&state.events))),
         ));

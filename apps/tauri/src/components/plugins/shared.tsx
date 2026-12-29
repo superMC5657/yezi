@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { observePlugins, pluginAction, type Named, type Package, type Snapshot } from '../../services/api/plugins';
+import { marketError } from './Market';
 import './plugins.css';
 
 export function useSnapshot() {
@@ -33,14 +34,14 @@ export function useRequest() {
   const owner = useRef('');
   const cancellable = useRef(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [failure, setFailure] = useState<{ error: string; market?: boolean }>();
   const [runtimeError, setRuntimeError] = useState('');
   const cancel = useCallback(() => {
     const request = owner.current;
     owner.current = '';
     if (request && cancellable.current) void pluginAction({ action: 'cancel', request }).catch(() => {});
     setBusy(false);
-    setError('');
+    setFailure(undefined);
     setRuntimeError('');
   }, []);
   useEffect(() => {
@@ -50,20 +51,21 @@ export function useRequest() {
   }, [cancel]);
 
   function perform<T>(job: (request: string) => Promise<T>, done: (result: T) => void,
-    options: { request?: string; retain?: boolean; cancellable?: boolean; runtime?: boolean } = {}) {
+    options: { request?: string; retain?: boolean; cancellable?: boolean; runtime?: boolean; market?: boolean } = {}) {
     if (busy || options.request === '') return;
     const request = options.request ?? crypto.randomUUID();
     cancellable.current = options.cancellable ?? true;
     owner.current = request;
     setBusy(true);
-    setError('');
+    setFailure(undefined);
     setRuntimeError('');
     void job(request).then(value => {
       if (owner.current === request) done(value);
     }).catch(reason => {
       if (owner.current !== request) return;
-      const report = options.runtime ? setRuntimeError : setError;
-      report(typeof reason === 'string' ? reason : 'error');
+      const error = typeof reason === 'string' ? reason : 'error';
+      if (options.runtime) setRuntimeError(error);
+      else setFailure({ error, market: options.market });
     }).finally(() => {
       if (owner.current === request) {
         if (!options.retain) owner.current = '';
@@ -71,11 +73,14 @@ export function useRequest() {
       }
     });
   }
-  return { busy, error, runtimeError, cancel, perform, owner, canCancel: busy && cancellable.current };
+  return { busy, error: failure?.error ?? '', market: failure?.market, runtimeError, cancel, perform, owner,
+    canCancel: busy && cancellable.current };
 }
 
-export function PluginError({ error }: { error: string }) {
+export function PluginError({ error, market = false }: { error: string; market?: boolean }) {
   const { t } = useTranslation();
+  const key = marketError(error, market);
+  if (key) return <div role="alert">{t(`plugins.${key}`)}</div>;
   const specific: Record<string, string> = {
     bundle: t('plugins.bundle_error'), busy: t('plugins.queue_busy'),
     unsupported_api: t('plugins.missing_api'), unsupported_capability: t('plugins.missing_capability'),
@@ -125,14 +130,18 @@ export function TrustNotice() {
   </div>;
 }
 
+export function commandLabels(c: Package['manifest']['commands'][number]) {
+  const page = c.location === 'app.detail.actions' ? 'app_detail' : c.location === 'app.changelog.actions' ? 'changelog' : 'readme';
+  return { page: `plugins.${page}`, result: `plugins.result_${c.result || 'legacy'}` } as const;
+}
+
 export function Disclosure({ pkg, command, settings, technical = false }: {
   pkg: Package; command?: string; settings?: Record<string, string>; technical?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const m = pkg.manifest;
   const capabilities = pkg.capabilities ?? m.requires;
-  const fields = new Set(m.commands.filter(c => !command || c.id === command).flatMap(c => c.input?.kind === 'catalog.selection'
-    ? [t('plugins.catalog_base'), ...c.input.fields.map(field => t(`plugins.${fieldKey(field)}`))] : []));
+  const commands = m.commands.filter(c => !command || c.id === command);
   const none = t('plugins.none');
   const purpose = (i18n.language.startsWith('en') && m.purpose_en) || m.purpose || none;
   return <div className="plugin-disclosure">
@@ -144,10 +153,19 @@ export function Disclosure({ pkg, command, settings, technical = false }: {
     {!technical && <p className="plugin-purpose" aria-label={t('plugins.purpose')}>{purpose}</p>}
     <dl className="plugin-facts" aria-label={t('plugins.permission_summary')}>
       {technical && <><dt>{t('plugins.purpose')}</dt><dd>{purpose}</dd></>}
-      <dt>{t('plugins.commands')}</dt><dd>{m.commands.map(c => title(c, i18n.language)).join(', ')}</dd>
+      <dt>{t('plugins.commands')}</dt><dd>{commands.map(c => {
+        const { page, result } = commandLabels(c);
+        const selected = c.input?.kind === 'catalog.selection' ? c.input : null;
+        return <div key={c.id} className="plugin-command-info">
+          <span>{title(c, i18n.language)} · {t(page)} → {t(result)}</span>
+          {selected && <>
+            <span>{t(selected.min === selected.max ? 'plugins.catalog_fixed' : 'plugins.catalog_range', { min: selected.min, max: selected.max })}</span>
+            <span>{t('plugins.catalog_summary')} · {[t('plugins.catalog_base'), ...selected.fields.map(field => t(`plugins.${fieldKey(field)}`))].join(' · ')}</span>
+          </>}
+        </div>;
+      })}</dd>
       {m.permissions.content.length > 0 && <><dt>{t('plugins.access')}</dt>
         <dd>{m.permissions.content.map(k => t(`plugins.${k}`)).join(', ')}</dd></>}
-      {fields.size > 0 && <><dt>{t('plugins.catalog_summary')}</dt><dd>{[...fields].join(' · ')}</dd></>}
       {!technical && <><dt>{t('plugins.network')}</dt><dd>{serviceNames(pkg) || m.paid || m.forwarding
         ? <ServiceRisk pkg={pkg} /> : none}</dd></>}
       {settings && m.settings.length > 0 && <><dt>{t('plugins.settings')}</dt>

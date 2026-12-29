@@ -1,6 +1,7 @@
 mod discovery;
 mod editor;
 mod management;
+mod market;
 mod picker;
 use super::*;
 use crate::assets::YeziIcon;
@@ -47,6 +48,7 @@ fn source(locale: Locale, pkg: &Package) -> String {
         match pkg.source {
             Source::Local => "local",
             Source::Bundled => "bundled",
+            Source::Market => "market",
             Source::Development => "development",
         },
     )
@@ -73,6 +75,12 @@ use confirmation::info;
 fn error_key(e: Error) -> &'static str {
     match e {
         Error::Bundle => "bundle_error",
+        Error::Delisted => "market_withdrawn",
+        Error::Revoked
+        | Error::Unreviewed
+        | Error::Signature
+        | Error::History
+        | Error::Incompatible => market::reason(e),
         Error::Busy => "queue_busy",
         Error::ConfigurationRequired => "configuration_required",
         Error::ServiceUnavailable => "service_unavailable",
@@ -189,6 +197,11 @@ impl Render for PluginDialog {
         {
             window.focus(&self.focus, cx);
         }
+        if let (Some(s), Page::ConfirmRollback(id)) = (&snapshot, &self.page) {
+            if !self.busy && s.market.rollback.contains_key(id) {
+                self.edit(id.clone(), window, cx);
+            }
+        }
         if let (Some(s), Some(commit)) = (&snapshot, &self.guide_setup) {
             if s.revision >= commit.revision {
                 let open = matches!(self.page, Page::List)
@@ -203,6 +216,9 @@ impl Render for PluginDialog {
                     self.edit(id, window, cx);
                 }
             }
+        }
+        if self.manager() && self.market_search.is_none() && matches!(self.page, Page::List) {
+            self.init_market_input(window, cx);
         }
         let l = Locale::current(cx);
         let theme = YeziTheme::global(cx);
@@ -234,6 +250,7 @@ impl Render for PluginDialog {
                 Page::Editor(_) => "editor_title",
                 Page::Tools if snapshot.as_ref().is_some_and(|s| s.development) => "tools",
                 Page::Tools => "diagnostics",
+                Page::Preview(ref p) if p.current.is_some() => "review_update",
                 Page::Preview(_) => "install_title",
                 _ if self.manager() => "manager",
                 _ => "title",
@@ -261,7 +278,7 @@ impl Render for PluginDialog {
                             .subtitle(self.permission_context(p, l))
                             .footer(self.permission_footer(p, s.runtime.state, l, cx));
                     }
-                    Page::Preview(p) => shell = shell.footer(self.preview_footer(p, l, cx)),
+                    Page::Preview(p) => shell = shell.footer(self.preview_footer(p, s, l, cx)),
                     _ => {}
                 }
             }
@@ -285,7 +302,22 @@ impl Render for PluginDialog {
                             theme,
                         ))
                         .subtitle(subtitle)
-                        .footer(self.editor_footer(p, e, l, cx));
+                        .footer(self.editor_footer(p, e, &s.market, l, cx));
+                    if let Some(reason) = s.market.rollback.get(&e.id) {
+                        let label = if *reason == Error::Revoked {
+                            "market_previous_revoked"
+                        } else {
+                            "market_previous_unavailable"
+                        };
+                        body = body.child(
+                            management::secondary(theme, tr(l, label))
+                                .text_color(theme.palette.status_warning)
+                                .debug_selector(|| "market-rollback-blocked".into()),
+                        );
+                    }
+                    if let Some(reason) = s.market.installed.get(&e.id) {
+                        body = body.child(market::restriction(reason.reason, l, theme));
+                    }
                 }
             }
             if home {
@@ -306,7 +338,7 @@ impl Render for PluginDialog {
                             .text_color(theme.palette.status_warning),
                     );
                 }
-                if s.discovery.is_empty() && s.plugins.is_empty() && !self.busy {
+                if !market::visible(s) && s.plugins.is_empty() && !self.busy {
                     body = body.flex_grow(1.).flex_shrink_0().justify_center();
                 }
             } else if (self.manager() || matches!(self.page, Page::Editor(_))) && !self.busy {
@@ -349,6 +381,8 @@ impl Render for PluginDialog {
                                     )
                                 {
                                     "catalog_failed"
+                                } else if self.market_job == Some(MarketJob::Package) {
+                                    market::operation_error(e)
                                 } else {
                                     error_key(e)
                                 }
@@ -356,7 +390,26 @@ impl Render for PluginDialog {
                         )),
                 );
             }
-            if self.busy && !matches!(self.page, Page::Editor(_)) {
+            if home && !s.market.downloads.is_empty() {
+                body = body.child(self.transfers(s, l, cx));
+            }
+            if self.busy && self.market_job.is_some() && home {
+                if s.market.downloads.is_empty() {
+                    body = body.child(tr(
+                        l,
+                        if self.request.is_some() {
+                            "market_download"
+                        } else {
+                            "market_refreshing"
+                        },
+                    ));
+                    if self.can_cancel() {
+                        body = body.child(action(cx, "cancel", tr(l, "market_cancel"), |d, cx| {
+                            d.cancel_operation(cx)
+                        }));
+                    }
+                }
+            } else if self.busy && !matches!(self.page, Page::Editor(_)) {
                 body = body.child(tr(l, "busy"));
                 if self.source.is_some() {
                     body = body.child(tr(l, "cancel_note"));
@@ -511,6 +564,7 @@ impl Render for PluginDialog {
         }
         shell
             .title(heading)
+            .close_disabled(self.committing_install())
             .body(body)
             .on_close(cx.listener(|this, _, _, cx| {
                 if this.in_catalog() {

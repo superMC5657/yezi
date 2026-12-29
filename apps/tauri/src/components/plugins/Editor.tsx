@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronUp, Info, RefreshCw, RotateCcw, Shield, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Action, Choice, Installed } from '../../services/api/plugins';
@@ -55,13 +55,16 @@ function FieldRow({ field, selected, settings, set, loaded, busy, canRun, load }
   </SettingsRow>;
 }
 
-export function Editor({ id, selected, options, submit, loadOptions, busy, canRun, feedback, back }: {
+export function Editor({ id, selected, options, submit, loadOptions, busy, canRun, feedback, back, blocked, rollbackError }: {
   id: string; selected: Installed; options: Record<string, Choice[]>; submit: (action: Action) => void;
-  loadOptions: (key: string) => void; busy: boolean; canRun: boolean; feedback: ReactNode; back: () => void;
+  loadOptions: (key: string) => void; busy: boolean; canRun: boolean; feedback: ReactNode; back: () => void; blocked?: boolean; rollbackError?: string;
 }) {
   const { t } = useTranslation();
   const [settings, set] = useState(selected.settings);
   const [confirm, show] = useState<'remove' | 'rollback'>();
+  useLayoutEffect(() => {
+    if (rollbackError && confirm === 'rollback') show(undefined);
+  }, [confirm, rollbackError]);
   const [purge, clear] = useState(false);
   const [expanded, expand] = useState(false);
   const pkg = selected.package;
@@ -77,6 +80,9 @@ export function Editor({ id, selected, options, submit, loadOptions, busy, canRu
   return <>
     <div className="modal-body plugin-body plugin-editor" aria-busy={busy}>
       {feedback}
+      {rollbackError && <span className="plugin-paused" role="status">
+        {t(rollbackError === 'revoked' ? 'plugins.market_previous_revoked' : 'plugins.market_previous_unavailable')}
+      </span>}
       {m.settings.length > 0 && <section className="settings-section">
         <h4 className="plugin-section-title">{t('plugins.preferences')}</h4>
         <div className="settings-group">{m.settings.map(field =>
@@ -119,12 +125,12 @@ export function Editor({ id, selected, options, submit, loadOptions, busy, canRu
       </> : <>
         <div className="modal-footer-start">
           <button className={ghost} disabled={busy} onClick={() => show('remove')}><Trash2 aria-hidden />{t('plugins.remove')}</button>
-          {selected.previous && <button className={ghost} disabled={busy} onClick={() => show('rollback')}>
+          {selected.previous && !rollbackError && <button className={ghost} disabled={busy} onClick={() => show('rollback')}>
             <RotateCcw aria-hidden />{t('plugins.rollback')}</button>}
         </div>
         {m.settings.length > 0 && <div className="modal-footer-actions">
           {!busy && <button className="btn-fluent btn-secondary" onClick={back}>{t('common.cancel')}</button>}
-          <button className="btn-fluent btn-primary" disabled={busy || invalid}
+          <button className="btn-fluent btn-primary" disabled={busy || invalid || blocked}
             onClick={() => submit({ action: 'configure', id, settings })}>{t('common.save')}</button>
         </div>}
       </>}

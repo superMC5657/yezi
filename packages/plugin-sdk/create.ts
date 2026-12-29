@@ -3,6 +3,13 @@ import { join, resolve } from "node:path"
 import sdk from "./package.json"
 import config from "./tsconfig.json"
 
+export function pluginLimits() {
+  const raw = readFileSync(join(import.meta.dir, "../../config/yezi.toml"), "utf8")
+  const { plugins } = Bun.TOML.parse(raw) as { plugins: Record<string, number> }
+  const { manifest_bytes, unpacked_bytes, zip_bytes, output_bytes, table_columns, table_title_bytes, table_cell_bytes } = plugins
+  return { manifest_bytes, unpacked_bytes, zip_bytes, output_bytes, table_columns, table_title_bytes, table_cell_bytes }
+}
+
 const localName = "yezi-local-plugin"
 export function scaffold(destination: string, api: 1 | 2 = 1) {
   const dir = resolve(destination)
@@ -38,9 +45,7 @@ export function scaffold(destination: string, api: 1 | 2 = 1) {
   })
   const read = (name: string) => readFileSync(join(import.meta.dir, name), "utf8")
   writeFileSync(join(dir, "bun.lock"), read("bun.lock").replace(sdk.name, localName))
-  const { plugins } = Bun.TOML.parse(read("../../config/yezi.toml")) as { plugins: Record<string, number> }
-  const { manifest_bytes, unpacked_bytes, zip_bytes, output_bytes, table_columns, table_title_bytes, table_cell_bytes } = plugins
-  json("sdk/limits.json", { manifest_bytes, unpacked_bytes, zip_bytes, output_bytes, table_columns, table_title_bytes, table_cell_bytes })
+  json("sdk/limits.json", pluginLimits())
   writeFileSync(join(dir, ".gitignore"), "node_modules/\ndist/\n")
   return dir
 }

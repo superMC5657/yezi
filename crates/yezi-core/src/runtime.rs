@@ -366,8 +366,13 @@ impl CoreRuntime {
     }
 
     /// 使用已准备的目录引导核心。外部日志器应在此之前挂载。
-    pub fn bootstrap_prepared(
+    pub fn bootstrap_prepared(prepared: PreparedBootstrap) -> Result<Arc<Self>, BootstrapError> {
+        Self::with_plugin_policy(prepared, yezi_plugins::Policy::default())
+    }
+
+    pub(crate) fn with_plugin_policy(
         mut prepared: PreparedBootstrap,
+        policy: yezi_plugins::Policy,
     ) -> Result<Arc<Self>, BootstrapError> {
         prepared.prepare_logging();
         let PreparedBootstrap {
@@ -496,6 +501,7 @@ impl CoreRuntime {
             &state,
             opts.tokio.clone(),
             opts.plugin_resources.clone(),
+            policy,
         );
 
         if let Err(error) = crate::installer::startup::reconcile(state.as_ref()) {

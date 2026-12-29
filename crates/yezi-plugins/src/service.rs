@@ -25,10 +25,12 @@ impl From<&Installed> for VerifiedDevelopment {
 type SavedGrants = Map<String, Vec<Grant>>;
 struct Pending {
     preview: Preview,
+    download: Option<distribution::Staged>,
     path: PathBuf,
     expires: Instant,
     created: Option<std::time::SystemTime>,
 }
+mod distribution;
 mod output;
 mod permission;
 use permission::{Permit, Target};
@@ -45,6 +47,9 @@ enum Invocation<'a> {
 
 #[derive(Default)]
 struct State {
+    market: market::Store,
+    market_expiration: Option<tokio_util::sync::DropGuard>,
+    downloads: Map<String, DownloadProgress>,
     registry: Registry,
     verified_dev: Map<String, VerifiedDevelopment>,
     previews: HashMap<String, Pending>,
@@ -111,6 +116,7 @@ impl State {
             return Err(Error::Stale);
         }
         let plugin = self.registry.get(id).ok_or(Error::Disabled)?;
+        self.market.executable(&plugin.package)?;
         if plugin.paused.is_some() {
             return Err(Error::Paused);
         }
@@ -140,7 +146,14 @@ impl State {
         epoch: u64,
     ) -> Result<CancellationToken> {
         validate_request(request)?;
-        if self.closed || self.jobs.len() >= p.queue || self.jobs.contains_key(request) {
+        if self.closed
+            || self.jobs.len() >= p.queue
+            || self.jobs.contains_key(request)
+            || self
+                .previews
+                .values()
+                .any(|q| q.download.as_ref().is_some_and(|d| d.request == request))
+        {
             return Err(Error::Busy);
         }
         let cancel = CancellationToken::new();
@@ -223,8 +236,12 @@ impl Plugins {
             item.package.source != Source::Development && id == &pkg::identity(&item.package)
         });
         let bundled = crate::bundle::Bundles::open(bundled_dir, &p);
+        let market = market::Store::open(&root, channel, &p, &bundled);
         for item in registry.values_mut() {
-            if let Err(error) = bundled.verify_installed(&item.package, &p) {
+            if market.executable(&item.package).is_err() {
+                continue;
+            }
+            if let Err(error) = market.installed(&item.package, &bundled, &p) {
                 item.paused = Some(
                     if error == Error::Bundle {
                         "Bundle"
@@ -237,6 +254,7 @@ impl Plugins {
             }
         }
         let state = State {
+            market,
             registry_unreadable,
             revocation_pending,
             registry,
@@ -254,8 +272,13 @@ impl Plugins {
             maintenance: RwLock::new(()),
             runtime,
         }));
-        if revocation_pending {
-            service.revoke_saved(&mut service.lock());
+        {
+            let mut s = service.lock();
+            service.schedule_expiration(&mut s);
+            let revoked = s.apply_market_policy(false);
+            if revocation_pending || !revoked.is_empty() {
+                service.revoke_saved(&mut s);
+            }
         }
         service
     }
@@ -335,6 +358,7 @@ impl Plugins {
                 self.revoke_saved(&mut s);
             }
             s.closed = true;
+            s.market_expiration = None;
             s.cancel(None);
             s.previews.clear();
             for i in s.registry.values_mut() {
@@ -350,11 +374,19 @@ impl Plugins {
         let mut s = self.lock();
         s.diagnostics
             .retain(|d| now_secs() - d.at <= self.0.p.retention_seconds as i64);
+        let (discovery, mut market) = s.market.discovery(&self.0.bundled, &s.registry);
+        market.downloads.clone_from(&s.downloads);
+        market.reviews = s
+            .previews
+            .values()
+            .filter_map(|p| p.download.as_ref().map(|d| d.request.clone()))
+            .collect();
         Snapshot {
+            market,
             storage_error: s.revocation_pending || s.registry_unreadable,
             revision,
             bundle_error: self.0.bundled.error(),
-            discovery: self.0.bundled.discovery(&s.registry),
+            discovery,
             runtime,
             plugins: s.registry.clone(),
             diagnostics: s.diagnostics.clone(),
@@ -373,52 +405,6 @@ impl Plugins {
         };
         Ok(package.manifest.migrate(&saved))
     }
-    fn preview(&self, path: PathBuf, source: Source) -> Result<Reply> {
-        let p = &self.0.p;
-        let created = pkg::regular(&path)?.created().ok();
-        let package = pkg::inspect(&pkg::bytes(&path, &source, p)?, source.clone(), p)?;
-        self.0.bundled.verify_install(&package, p)?;
-        if source == Source::Bundled && path != self.0.bundled.path(&package.manifest.id)? {
-            return Err(Error::Identity);
-        }
-        let id = pkg::identity(&package);
-        let mut s = self.lock();
-        let current = s.registry.get(&id).cloned();
-        if let Some(old) = &current {
-            if old.purge_pending {
-                return Err(Error::Storage);
-            }
-            if !pkg::same(&old.package, &package) {
-                return Err(Error::Identity);
-            }
-            if package.source != Source::Development
-                && !pkg::newer(&package.manifest.version, &old.package.manifest.version)
-            {
-                return Err(Error::Identity);
-            }
-        }
-        s.previews.retain(|_, v| v.expires > Instant::now());
-        if s.previews.len() >= p.queue {
-            return Err(Error::Busy);
-        }
-        let preview = Preview {
-            settings: self.effective_settings(&package, current.as_ref())?,
-            id,
-            token: nonce(),
-            package,
-            current,
-        };
-        s.previews.insert(
-            preview.token.clone(),
-            Pending {
-                preview: preview.clone(),
-                path,
-                created,
-                expires: Instant::now() + Duration::from_secs(p.preview_seconds),
-            },
-        );
-        Ok(Reply::Preview(Box::new(preview)))
-    }
     async fn change(&self, action: Action) -> Result<Reply> {
         let _serial = self.0.changes.lock().await;
         if self.lock().registry_unreadable {
@@ -426,6 +412,9 @@ impl Plugins {
         }
         let root = &self.0.root;
         let p = &self.0.p;
+        let installing = matches!(&action, Action::Install { .. });
+        let mut sequence = None;
+        let mut deadline = None;
         let mut purge = false;
         let configuring = matches!(&action, Action::Configure { .. });
         let activating = matches!(
@@ -435,9 +424,14 @@ impl Plugins {
         let (id, next) = match action {
             Action::Install { token, enable } => {
                 let pending = self.lock().previews.remove(&token).ok_or(Error::Expired)?;
+                if pending.download.is_some() {
+                    self.notify();
+                }
                 if pending.expires <= Instant::now() {
                     return Err(Error::Expired);
                 }
+                sequence = pending.download.as_ref().map(|d| d.sequence);
+                deadline = Some(pending.expires);
                 let Preview {
                     id,
                     package,
@@ -449,12 +443,16 @@ impl Plugins {
                 if old.as_ref().map(|o| &o.generation) != current.as_ref().map(|o| &o.generation) {
                     return Err(Error::Stale);
                 }
-                self.0.bundled.verify_install(&package, p)?;
+                self.lock()
+                    .market
+                    .verify_new(&package, sequence, &self.0.bundled, p)?;
                 if pkg::regular(&pending.path)?.created().ok() != pending.created {
                     return Err(Error::Identity);
                 }
                 let bytes = pkg::bytes(&pending.path, &package.source, p)?;
-                pkg::script(&bytes, &package, p)?;
+                self.lock()
+                    .market
+                    .verify_bytes(&package, sequence, &bytes, p)?;
                 if self.effective_settings(&package, old.as_ref())? != settings {
                     return Err(Error::Stale);
                 }
@@ -505,17 +503,22 @@ impl Plugins {
                 match other {
                     Action::Enable { enabled, .. } => {
                         if enabled {
-                            self.0.bundled.verify_installed(&item.package, p)?;
+                            self.lock()
+                                .market
+                                .installed(&item.package, &self.0.bundled, p)?;
                         }
                         item.enabled = enabled;
                         item.paused = None;
                     }
                     Action::Rollback { .. } => {
                         let previous = item.previous.take().ok_or(Error::InvalidPackage)?;
-                        if !pkg::same(&item.package, &previous) {
+                        if !market::compatible_identity(&item.package, &previous) {
                             return Err(Error::Identity);
                         }
-                        self.0.bundled.verify_installed(&previous, p)?;
+                        self.lock()
+                            .market
+                            .installed(&previous, &self.0.bundled, p)?;
+                        item.paused = None;
                         pkg::load(root, &previous, p)?;
                         item.settings = previous.manifest.migrate(&item.settings);
                         item.needs_configuration.clear();
@@ -575,6 +578,31 @@ impl Plugins {
             if s.closed {
                 return Err(Error::Cancelled);
             }
+            if next.is_some()
+                && s.registry.get(&id).map(|item| &item.generation)
+                    != old.as_ref().map(|item| &item.generation)
+            {
+                return Err(Error::Stale);
+            }
+            if let Some(candidate) = next.as_ref() {
+                if installing {
+                    if deadline.is_none_or(|at| Instant::now() >= at) {
+                        return Err(Error::Expired);
+                    }
+                    s.market
+                        .verify_new(&candidate.package, sequence, &self.0.bundled, p)?;
+                    let bytes = pkg::read(&pkg::version(root, &candidate.package), p.zip_bytes)?;
+                    s.market
+                        .verify_bytes(&candidate.package, sequence, &bytes, p)?;
+                } else if candidate.enabled
+                    || configuring
+                    || old
+                        .as_ref()
+                        .is_some_and(|i| i.package.digest != candidate.package.digest)
+                {
+                    s.market.installed(&candidate.package, &self.0.bundled, p)?;
+                }
+            }
             if purge {
                 // Keep a disabled retry record until all files are gone, including across restarts.
                 let mut records = s.registry.clone();
@@ -585,14 +613,16 @@ impl Plugins {
                 item.paused = None;
                 item.grants.clear();
                 item.settings.clear();
-                let dir = pkg::path(root, &item.package);
+                let dirs = pkg::purge_paths(root, &item.package);
                 self.persist(&records)?;
                 s.registry = records;
                 s.verified_dev.remove(&id);
                 drop(s);
                 self.notify();
-                if dir.try_exists()? {
-                    fs::remove_dir_all(dir)?;
+                for dir in dirs {
+                    if dir.try_exists()? {
+                        fs::remove_dir_all(dir)?;
+                    }
                 }
                 s = self.lock();
             }
@@ -859,7 +889,9 @@ impl Plugins {
         if epoch != self.0.runtime.epoch() {
             return Err(Error::Host);
         }
-        self.0.bundled.verify_installed(&item.package, p)?;
+        self.lock()
+            .market
+            .installed(&item.package, &self.0.bundled, p)?;
         let script = pkg::load(&self.0.root, &item.package, p)?;
         let data = pkg::storage(&self.0.root, &item.package, p)?;
         let m = &item.package.manifest;
@@ -907,7 +939,9 @@ impl Plugins {
                 }
             }
             let verified = self.validate(permit).and_then(|verified| {
-                self.0.bundled.verify_installed(&item.package, p)?;
+                self.lock()
+                    .market
+                    .installed(&item.package, &self.0.bundled, p)?;
                 if m.requires_preflight() {
                     self.remember(permit)?;
                 }
@@ -1017,6 +1051,17 @@ impl Plugins {
         }
         match action {
             Action::Snapshot => Ok(Reply::Snapshot(Box::new(self.snapshot()))),
+            Action::Discover { query } => {
+                let mut snapshot = self.snapshot();
+                snapshot.search(&query)?;
+                Ok(Reply::Snapshot(Box::new(snapshot)))
+            }
+            Action::RefreshMarket => self.refresh_market().await,
+            Action::Download {
+                id,
+                digest,
+                request,
+            } => self.download(id, digest, request).await,
             Action::Preview { path } => self.preview(path, Source::Local),
             Action::Bundled { name } => self.preview(
                 self.0.bundled.checked_path(&name, &self.0.p)?,
@@ -1079,10 +1124,21 @@ impl Plugins {
             }
             Action::Cancel { request } => {
                 let mut s = self.lock();
+                let count = s.previews.len();
+                s.previews.retain(|_, pending| {
+                    pending
+                        .download
+                        .as_ref()
+                        .is_none_or(|d| d.request != request)
+                });
                 s.permits.retain(|_, p| p.binding.request != request);
                 s.results.retain(|_, r| r.binding.request != request);
                 if let Some((_, cancel, _)) = s.jobs.get(&request) {
                     cancel.cancel()
+                }
+                if count != s.previews.len() {
+                    drop(s);
+                    self.notify();
                 }
                 Ok(Reply::Done)
             }

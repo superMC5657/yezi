@@ -5,8 +5,10 @@
 ## 开发指南
 
 - [TypeScript 插件开发](guides/plugin-sdk.md) 介绍本地模板、授权上下文、调试、测试、可重复打包和随附插件发行校验。
+- [插件市场本机审核](guides/plugin-market.md) 说明签名演练、发布者与 ID 归属、密钥轮换和撤销。
 - [Release 构建资产匹配与样本回放](guides/release-asset-matching.md) 说明文件名解析、同版证据、六种宿主的推荐和离线样本更新。
 - [插件信任与宿主生命周期](adr/0042-plugin-trust.md) 说明本地代码、正文授权和故障回收的边界。
+- [本机签名插件市场](adr/0043-plugin-market.md) 规定联调来源、累计撤销和官方更新的边界。
 - [核心事件的所有权与滞后恢复](adr/0041-core-event-ownership.md) 说明两端共用的事件契约、架构守卫和本地基准。
 - [GPUI 的 Windows 构建](guides/gpui-build.md) 说明如何选择发布配置、核验离线清单和打包预览版。
 - [卸载、残留与恢复](guides/uninstall.md) 说明双端的单文件管理、用户 PATH、卸载与恢复。外部程序的授权例外见 [ADR-0039](adr/0039-external-single-file-consent.md)。

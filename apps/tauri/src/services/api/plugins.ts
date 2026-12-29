@@ -4,7 +4,7 @@ import { tauriInvoke } from './client';
 
 export type Access = 'once' | 'session' | 'always';
 export type Kind = 'readme' | 'changelog';
-export type Source = 'development' | 'local' | 'bundled';
+export type Source = 'development' | 'local' | 'bundled' | 'market';
 export interface Reference {
   appId: string; kind: Kind; language: string; digest: string; releaseId?: string; tag?: string;
 }
@@ -38,7 +38,25 @@ export interface Offer {
   summary: string;
   summary_en?: string | null;
 }
+export interface Publication {
+  official: boolean; notes: string; app: string; target: string; bytes: number;
+}
+export interface MarketNotice {
+  app?: string | null; target?: string | null;
+  name: string; name_en?: string | null; publisher: string; version: string; api: number; requires: string[]; reason: string;
+}
+export interface MarketInfo {
+  reviews: string[];
+  state: 'unconfigured' | 'idle' | 'verified' | 'cached' | 'offline' | 'expired' | 'history';
+  refreshing: boolean; error?: string | null; verified_at?: number | null; expires_at?: number | null; sequence?: number | null;
+  publications: Record<string, Publication>;
+  notices: Record<string, MarketNotice>;
+  installed: Record<string, { reason: string; blocked: boolean }>;
+  rollback: Record<string, string>;
+  downloads: Record<string, { request: string; received: number; total: number }>;
+}
 export interface Snapshot {
+  market: MarketInfo;
   sample_files?: Named[];
   storage_error: boolean;
   revision: number;
@@ -53,7 +71,9 @@ export interface Snapshot {
   diagnostics: { id: string; version: string; phase: string; elapsed_ms: number; error?: string | null }[];
 }
 export interface Setup { id: string; generation: string; revision: number }
-export interface Preview { settings: Record<string, string>; package: Package; current?: Installed | null; token: string; id: string }
+export type Change = 'source' | 'api' | 'commands' | 'content' | 'selection_range' | 'selection_fields'
+  | 'network' | 'forwarding' | 'paid' | 'purpose' | 'settings';
+export interface Preview { changes?: Change[]; settings: Record<string, string>; package: Package; current?: Installed | null; token: string; id: string }
 export interface CatalogEntry { id: string; name: string }
 export interface CatalogPage { current: CatalogEntry; items: CatalogEntry[]; has_more: boolean }
 export interface CatalogDetail extends CatalogEntry {
@@ -70,7 +90,9 @@ export interface Table {
 }
 export type Output = { type: 'text' | 'markdown'; content: string } | Table;
 export type Action =
-  | { action: 'snapshot' | 'clean' }
+  | { action: 'snapshot' | 'clean' | 'refresh_market' }
+  | { action: 'discover'; query: string }
+  | { action: 'download'; id: string; digest: string; request: string }
   | { action: 'bundled'; name: string }
   | { action: 'install'; token: string; enable: boolean }
   | { action: 'enable'; id: string; enabled: boolean }

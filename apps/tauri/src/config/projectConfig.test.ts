@@ -25,17 +25,28 @@ describe('projectConfig (SSOT from config/yezi.toml)', () => {
     expect(PROJECT_CONFIG.plugins.limits).not.toHaveProperty('bundled_index_sha256');
   });
 
+  it('reads the separate market section with empty production trust and locked limits', () => {
+    expect(PROJECT_CONFIG.plugins.market).toEqual({
+      indexUrl: '', rootKey: '', officialKey: '',
+      indexBytes: 4194304, timeoutSeconds: 15, lifetimeSeconds: 604800, downloads: 2,
+    });
+    const fixture = parseProjectConfig('[plugins.market]\nindex_url="https://market.invalid/index.json"\nroot_key="root"\nofficial_key="official"\ndownloads=3');
+    expect(fixture.plugins.market).toMatchObject({ indexUrl: 'https://market.invalid/index.json', rootKey: 'root', officialKey: 'official', downloads: 3 });
+    expect(fixture.plugins.targets).toEqual({});
+  });
+
   it('reads the locked plugin limits and pinned target from TOML', () => {
     const { limits, targets } = PROJECT_CONFIG.plugins;
     expect(limits.frame_bytes).toBeGreaterThan(limits.input_bytes);
     for (const key of ['table_columns', 'table_title_bytes', 'table_cell_bytes']) expect(limits[key]).toBeGreaterThan(0);
     expect(limits.storage_bytes).toBeGreaterThan(limits.value_bytes);
+    expect(targets).not.toHaveProperty('market');
     const windows = targets['windows-x86_64'];
     expect(windows.url).toContain(windows.version);
     expect(windows.binary).toMatch(/^[a-f0-9]{64}$/);
     expect(windows.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(windows.size).toBeGreaterThan(windows.bytes);
-    expect(parseProjectConfig('[plugins]\nqueue=9').plugins).toEqual({ bundledIndexSha256: '', limits: { queue: 9 }, targets: {} });
+    expect(parseProjectConfig('[plugins]\nqueue=9').plugins).toMatchObject({ bundledIndexSha256: '', limits: { queue: 9 }, targets: {}, market: { indexUrl: '', downloads: 0 } });
   });
 
   it('parses valid structural config from embedded config/yezi.toml without hardcoding literals', () => {

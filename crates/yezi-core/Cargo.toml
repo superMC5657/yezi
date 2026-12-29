@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-test-isolated-config = ["yezi-net/test-support", "yezi-net/test-isolated-config", "yezi-catalog/test-isolated-config"]
+test-isolated-config = ["yezi-plugins/test-isolated-config", "yezi-net/test-support", "yezi-net/test-isolated-config", "yezi-catalog/test-isolated-config"]
 
 [dependencies]
 yezi-model.workspace = true

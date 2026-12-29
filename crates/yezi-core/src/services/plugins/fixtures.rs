@@ -1,5 +1,6 @@
 //! Deterministic public evidence for the fixed-client tests. No alternative provider is installed.
 use super::*;
+pub mod market;
 use crate::{
     db::UpdateCheckRow,
     github::CatalogItem,

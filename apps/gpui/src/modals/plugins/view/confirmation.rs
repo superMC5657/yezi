@@ -1,14 +1,147 @@
 use super::management::secondary;
 use super::*;
 use crate::components::{settings_row::SettingsSelect, status_icon};
+use crate::i18n::t_args;
 use crate::theme::FONT_WEIGHT_SEMIBOLD;
-use yezi_core::services::plugins::Field;
+use yezi_core::services::plugins::{Change, Field, ResultType};
+
+fn change_key(change: &Change) -> &'static str {
+    match change {
+        Change::Api => "change_api",
+        Change::Source => "change_source",
+        Change::Commands => "change_commands",
+        Change::Content => "change_content",
+        Change::Network => "change_network",
+        Change::Forwarding => "change_forwarding",
+        Change::Paid => "change_paid",
+        Change::Settings => "change_settings",
+        Change::Purpose => "change_purpose",
+        Change::SelectionRange => "change_selection_range",
+        Change::SelectionFields => "change_selection_fields",
+    }
+}
+
+fn route(l: Locale, c: &Command) -> String {
+    let location = match c.location.as_str() {
+        "app.detail.actions" => "app_detail",
+        "app.changelog.actions" => "changelog",
+        _ => "readme",
+    };
+    let result = match c.result {
+        Some(ResultType::Text) => "result_text",
+        Some(ResultType::Markdown) => "result_markdown",
+        Some(ResultType::Table) => "result_table",
+        None => "result_legacy",
+    };
+    format!("{} → {}", tr(l, location), tr(l, result))
+}
+
+fn command_info(l: Locale, c: &Command) -> String {
+    let mut output = format!("{} · {}", localized(l, &c.title, &c.title_en), route(l, c));
+    if let Some(Input::Selection { min, max, fields }) = &c.input {
+        let scope = t_args(
+            l,
+            if min == max {
+                "plugins.catalog_fixed"
+            } else {
+                "plugins.catalog_range"
+            },
+            &[("min", &min.to_string()), ("max", &max.to_string())],
+        );
+        let list = std::iter::once(tr(l, "catalog_base"))
+            .chain(fields.iter().map(|f| tr(l, field_label(f))))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        output.push_str(&format!("\n{scope}\n{} · {list}", tr(l, "catalog_summary")));
+    }
+    output
+}
 
 fn field_label(field: &Field) -> &'static str {
     match field {
         Field::License => "license",
         Field::LatestVersion => "latest_version",
         Field::Platforms => "platforms",
+    }
+}
+
+fn description(package: &Package, change: Change, l: Locale) -> String {
+    let m = &package.manifest;
+    let sep = if l == Locale::EnUs { ", " } else { "、" };
+    let value = match change {
+        Change::Source => source(l, package),
+        Change::Api => format!("v{}", m.api),
+        Change::Commands => m
+            .commands
+            .iter()
+            .map(|c| route(l, c))
+            .collect::<Vec<_>>()
+            .join(sep),
+        Change::Content => m
+            .permissions
+            .content
+            .iter()
+            .map(|k| tr(l, kind(*k)))
+            .collect::<Vec<_>>()
+            .join(sep),
+        Change::SelectionRange | Change::SelectionFields => m
+            .commands
+            .iter()
+            .filter_map(|c| {
+                let Some(Input::Selection { min, max, fields }) = &c.input else {
+                    return None;
+                };
+                let text = if change == Change::SelectionRange {
+                    if min == max {
+                        min.to_string()
+                    } else {
+                        format!("{min}–{max}")
+                    }
+                } else if fields.is_empty() {
+                    tr(l, "catalog_base")
+                } else {
+                    fields
+                        .iter()
+                        .map(|f| tr(l, field_label(f)))
+                        .collect::<Vec<_>>()
+                        .join(sep)
+                };
+                Some(if m.commands.len() == 1 {
+                    text
+                } else {
+                    format!("{} · {text}", localized(l, &c.title, &c.title_en))
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(" / "),
+        Change::Network => m
+            .permissions
+            .network
+            .iter()
+            .cloned()
+            .chain(
+                m.permissions
+                    .services
+                    .iter()
+                    .map(|s| format!("{} · {}", s.service, s.host)),
+            )
+            .collect::<Vec<_>>()
+            .join(sep),
+        Change::Forwarding if m.forwarding => tr(l, "forward"),
+        Change::Paid if m.paid => tr(l, "paid"),
+        Change::Forwarding | Change::Paid => String::new(),
+        Change::Purpose => localized(l, &m.purpose, &m.purpose_en).to_owned(),
+        Change::Settings => m
+            .settings
+            .iter()
+            .map(|s| localized(l, &s.title, &s.title_en))
+            .collect::<Vec<_>>()
+            .join(sep),
+    };
+    if value.is_empty() {
+        tr(l, "none")
+    } else {
+        value
     }
 }
 
@@ -37,21 +170,11 @@ fn package_info(
         tr(l, "commands"),
         m.commands
             .iter()
-            .map(|c| localized(l, &c.title, &c.title_en))
+            .filter(|c| command.is_none_or(|id| c.id == id))
+            .map(|c| command_info(l, c))
             .collect::<Vec<_>>()
-            .join(", "),
+            .join("\n"),
     )];
-    for cmd in &m.commands {
-        if let Some(Input::Selection { fields, .. }) = &cmd.input {
-            if command.is_some_and(|id| id != cmd.id) {
-                continue;
-            }
-            let list = std::iter::once(tr(l, "catalog_base"))
-                .chain(fields.iter().map(|f| tr(l, field_label(f))))
-                .collect::<Vec<_>>();
-            facts.push((tr(l, "catalog_summary"), list.join(" · ")));
-        }
-    }
     if !m.permissions.content.is_empty() {
         facts.push((
             tr(l, "access"),
@@ -165,6 +288,12 @@ fn package_info(
         group
     };
     v_flex()
+        .when(
+            m.commands
+                .iter()
+                .any(|c| matches!(c.input, Some(Input::Selection { .. }))),
+            |v| v.debug_selector(|| "plugin-selection-scope".into()),
+        )
         .w_full()
         .min_w_0()
         .gap_3()
@@ -338,25 +467,100 @@ impl PluginDialog {
     }
 
     pub(super) fn preview(&self, p: &Preview, l: Locale, cx: &Context<Self>) -> gpui::Div {
+        let theme = YeziTheme::global(cx);
         let mut body = v_flex().gap_3();
         if let Some(current) = &p.current {
-            body = body
-                .child(tr(l, "current"))
-                .child(info(
-                    "current",
-                    l,
-                    &current.package,
-                    Some(&current.settings),
-                    cx,
-                ))
-                .child(tr(l, "selected"));
+            let before = &current.package;
+            let after = &p.package;
+            let m = &after.manifest;
+            let heading = h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                        .text_size(theme.typography.lg)
+                        .child(localized(l, &m.name, &m.name_en).to_owned()),
+                )
+                .child(secondary(
+                    theme,
+                    format!("v{} → v{}", before.manifest.version, m.version),
+                ));
+            let mut summary = v_flex().gap_2().child(heading);
+            if !p.changes.is_empty() {
+                summary = summary.debug_selector(|| "plugin-changes".into()).child(
+                    div()
+                        .font_weight(FONT_WEIGHT_SEMIBOLD)
+                        .child(tr(l, "permission_change")),
+                );
+                for field in &p.changes {
+                    let old = description(before, *field, l);
+                    let new = description(after, *field, l);
+                    summary = summary.child(
+                        h_flex()
+                            .items_start()
+                            .gap_3()
+                            .child(
+                                secondary(theme, tr(l, change_key(field)))
+                                    .w(theme.space(if l == Locale::EnUs { 142. } else { 91. }))
+                                    .flex_shrink_0(),
+                            )
+                            .child(div().flex_1().min_w_0().child(format!("{old} → {new}"))),
+                    );
+                }
+            }
+            body = body.child(summary.child(secondary(theme, tr(l, "grant_again"))));
         }
-        body.child(info("preview", l, &p.package, Some(&p.settings), cx))
-            .child(trust(l, YeziTheme::global(cx)))
+        let warn_first = p.current.is_some() || p.package.source == Source::Market;
+        body = body
+            .when(warn_first, |v| v.child(trust(l, theme)))
+            .when(p.current.is_some(), |v| v.child(tr(l, "selected")))
+            .child(info("preview", l, &p.package, Some(&p.settings), cx))
+            .when(
+                p.current.is_none() && p.package.source == Source::Market,
+                |v| v.child(secondary(theme, tr(l, "market_no_grant"))),
+            )
+            .when(!warn_first, |v| v.child(trust(l, theme)));
+        if let Some(current) = &p.current {
+            body = body.child(tr(l, "current")).child(info(
+                "current",
+                l,
+                &current.package,
+                Some(&current.settings),
+                cx,
+            ));
+        }
+        body
     }
 
-    pub(super) fn preview_footer(&self, p: &Preview, l: Locale, cx: &Context<Self>) -> gpui::Div {
+    pub(super) fn preview_footer(
+        &self,
+        p: &Preview,
+        s: &Snapshot,
+        l: Locale,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let mut row = h_flex().w_full().gap_2().flex_wrap();
+        if p.package.source == Source::Market
+            && !self
+                .request
+                .as_ref()
+                .is_some_and(|r| s.market.reviews.contains(r))
+        {
+            return row
+                .debug_selector(|| "market-review-expired".into())
+                .child(
+                    secondary(YeziTheme::global(cx), tr(l, "expired"))
+                        .min_w_0()
+                        .flex_1(),
+                )
+                .child(
+                    action(cx, "cancel-preview", tr(l, "back"), |this, cx| {
+                        this.reset(cx)
+                    })
+                    .in_dialog(),
+                );
+        }
         let token = p.token.clone();
         if p.current.is_none() {
             row = row

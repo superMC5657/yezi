@@ -1,5 +1,6 @@
 use super::*;
 mod bundles;
+mod market;
 mod permissions;
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[tokio::test(flavor = "multi_thread")]
@@ -76,6 +77,18 @@ fn catalog_selection_requires_exactly_the_declared_capabilities() {
         m.capabilities().into_iter().collect::<Vec<_>>(),
         ["catalog.selection", "result.table"]
     );
+}
+
+#[test]
+fn unsupported_public_interfaces_are_distinct_from_malformed_packages() {
+    let mut row: Value = serde_json::from_str(SELECTION_V2).unwrap();
+    row["commands"][0]["input"] = json!({"kind":"library.personal"});
+    assert_eq!(
+        Manifest::parse(&encode(&row)),
+        Err(Error::UnsupportedCapability)
+    );
+    row["commands"][0]["input"] = json!({"kind":false});
+    assert_eq!(Manifest::parse(&encode(&row)), Err(Error::InvalidPackage));
 }
 
 #[test]

@@ -53,7 +53,7 @@ fn unpack(data: Vec<u8>, b: &Build) -> Result<Vec<u8>> {
 }
 impl Runtime {
     pub fn new(dir: PathBuf, policy: Arc<Policy>, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let target = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let target = host_target();
         let build = policy.targets.get(&target).cloned();
         let mut info = RuntimeInfo {
             target,

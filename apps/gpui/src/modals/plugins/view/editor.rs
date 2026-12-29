@@ -275,6 +275,7 @@ impl PluginDialog {
         &self,
         p: &Installed,
         e: &Editor,
+        market: &yezi_core::services::plugins::MarketInfo,
         l: Locale,
         cx: &Context<Self>,
     ) -> gpui::Div {
@@ -287,7 +288,7 @@ impl PluginDialog {
             .ghost()
             .disabled(self.busy),
         );
-        if p.previous.is_some() {
+        if p.previous.is_some() && !market.rollback.contains_key(&e.id) {
             let id = e.id.clone();
             buttons = buttons.child(
                 action(cx, "rollback", tr(l, "rollback"), move |this, _| {
@@ -326,7 +327,11 @@ impl PluginDialog {
                 })
                 .primary()
                 .in_dialog()
-                .disabled(self.busy || !e.valid(p, cx)),
+                .disabled(
+                    self.busy
+                        || !e.valid(p, cx)
+                        || market.installed.get(&e.id).is_some_and(|r| r.blocked),
+                ),
             );
         }
         buttons

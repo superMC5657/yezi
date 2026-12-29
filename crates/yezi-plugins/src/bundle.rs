@@ -13,23 +13,23 @@ struct Index {
     packages: Vec<Record>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Record {
-    id: String,
-    publisher: String,
-    official: bool,
-    version: String,
-    api: u32,
-    requires: Vec<String>,
-    manifest: Value,
-    bytes: usize,
-    sha256: String,
-    path: String,
-    history: Vec<String>,
-    summary: String,
-    summary_en: Option<String>,
-    icon: OfferIcon,
+pub(crate) struct Record {
+    pub id: String,
+    pub publisher: String,
+    pub official: bool,
+    pub version: String,
+    pub api: u32,
+    pub requires: Vec<String>,
+    pub manifest: Value,
+    pub bytes: usize,
+    pub sha256: String,
+    pub path: String,
+    pub history: Vec<String>,
+    pub summary: String,
+    pub summary_en: Option<String>,
+    pub icon: OfferIcon,
 }
 
 struct Resource {
@@ -101,6 +101,10 @@ impl Bundles {
             .iter()
             .find(|r| r.offer.package.manifest.id == id)
             .ok_or(Error::Bundle)
+    }
+
+    pub fn official(&self, id: &str) -> Option<&Package> {
+        self.resource(id).ok().map(|r| &r.offer.package)
     }
 
     pub fn error(&self) -> bool {

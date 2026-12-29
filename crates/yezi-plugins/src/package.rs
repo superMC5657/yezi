@@ -105,6 +105,11 @@ pub(crate) fn newer(candidate: &str, installed: &str) -> bool {
     matches!((parse(candidate),parse(installed)),(Ok(a),Ok(b)) if a.cmp_precedence(&b).is_gt())
 }
 
+pub(crate) fn same_release(a: &str, b: &str) -> bool {
+    // Both inputs are validated SemVer. Build metadata does not create a new release.
+    a.split('+').next() == b.split('+').next()
+}
+
 pub fn reserved(id: &str, api: u32) -> bool {
     // Existing v1 clients only reserved yezi.*. The pinned index protects exact official IDs.
     id.starts_with("yezi.") || (api >= 2 && id.starts_with("dev.yezi."))
@@ -146,7 +151,7 @@ pub fn inspect(bytes: &[u8], source: Source, p: &Policy) -> Result<Package> {
         return Err(Error::InvalidPackage);
     }
     let manifest = Manifest::parse(&read_limit(zip.by_name("plugin.json")?, p.manifest_bytes)?)?;
-    if reserved(&manifest.id, manifest.api) && source != Source::Bundled {
+    if reserved(&manifest.id, manifest.api) && !matches!(source, Source::Bundled | Source::Market) {
         return Err(Error::Identity);
     }
     Ok(Package {
@@ -240,6 +245,23 @@ pub fn path(root: &Path, pkg: &Package) -> PathBuf {
         &pkg.manifest.publisher,
     ))))
 }
+pub fn purge_paths(root: &Path, package: &Package) -> Vec<PathBuf> {
+    let mut paths = vec![path(root, package)];
+    // Only the two official origins can alternate while retaining rollback bytes.
+    if reserved(&package.manifest.id, API)
+        && matches!(package.source, Source::Market | Source::Bundled)
+    {
+        let mut alternate = package.clone();
+        alternate.source = if package.source == Source::Bundled {
+            Source::Market
+        } else {
+            Source::Bundled
+        };
+        paths.push(path(root, &alternate));
+    }
+    paths
+}
+
 pub fn version(root: &Path, pkg: &Package) -> PathBuf {
     path(root, pkg).join(format!("{}.zip", digest(pkg.digest.as_bytes())))
 }

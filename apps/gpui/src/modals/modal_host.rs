@@ -625,6 +625,7 @@ impl ModalHost {
         };
         match &top.view {
             ModalViewInstance::ToolOptions(e) => e.read(cx).busy,
+            ModalViewInstance::Plugins(e) => e.read(cx).committing_install(),
             ModalViewInstance::AppImport(e) => e.read(cx).is_importing(),
             ModalViewInstance::DraftEditor(e) => e.read(cx).is_writing(),
             ModalViewInstance::IssueLink(e) => e.read(cx).is_writing(),

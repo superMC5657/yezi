@@ -2175,6 +2175,26 @@ mod shared_data_tests {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
+    #[ignore = "Requires a signed loopback release after client freeze"]
+    fn fixed_market_packages() {
+        use yezi_core::{config::ReleaseChannel, services::plugins::fixtures::market::Lab};
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let lab = Lab::open(dir.path(), runtime.handle().clone(), ReleaseChannel::Stable);
+        with_ipc(&lab.core, |invoke| {
+            let send = |payload: Value| invoke("plugin_action", json!({"payload":payload}));
+            let call = |payload: Value| {
+                let action = payload["action"].clone();
+                send(payload).unwrap_or_else(|error| panic!("{action} failed ({error})"))
+            };
+            assert!(send(json!({"action":"download","id":lab.id,"request":"unknown","digest":"x","url":"invalid"})).is_err());
+            lab.exercise(call);
+        });
+        assert!(runtime.block_on(lab.core.shutdown()));
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
     #[ignore = "Requires the two SDK archives emitted after the clients are frozen"]
     fn fixed_catalog_packages() {
         use yezi_core::services::plugins::fixtures;
