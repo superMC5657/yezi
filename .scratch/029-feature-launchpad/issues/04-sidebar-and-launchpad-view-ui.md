@@ -1,4 +1,4 @@
-# Issue 04: 开源广场双区视图（Spotlight + 新品流）、一键 Star、作者画像联动与筛选计数对齐
+# Issue 04 · 广场作品网格、Star、作者画像与筛选计数
 
 Status: done
 Blocked by: 03
@@ -7,18 +7,15 @@ Blocked by: 03
 
 实现客户端「开源广场（`LaunchpadView`）」完整界面与交互闭环：
 
-1. **页面结构与商业化展示**：
-   - 右上角常驻「提交我的开源作品」下拉菜单（GitHub Issue 预填表单 / 官网投稿指南）与手动刷新按钮；
-   - 顶部「置顶推荐（Spotlight）」区（2~4 坑位自适应双列/多列富卡，0 条有效置顶时自动隐藏），每张卡片携带 Linear 去彩单色 `.status-tag`（`置顶推荐` / `Spotlight`）、作者自荐语（`Maker Note`）、支持平台、版本号与一键安装；
-   - 下方「最新上架（Recent Launches）」流，支持 `推荐 / 最新上架 / 讨论热度` 三档 `<SegmentedControl>` 排序切换。
+1. **页头与作品网格**
+   - 页头显示标题和总数，右侧放页内搜索、刷新和「提交作品」菜单。空间不足时操作区可换行。搜索地标以页面名称标识，仅包含搜索输入框和清除按钮。
+   - 工具栏左侧切换推荐、最新上架和讨论热度，右侧选择分类。置顶作品带单色 `.status-tag`，在共享宽卡片网格中排在普通作品之前。
 2. **社交脉冲与既有能力复用**：
    - 作者头像（`<CachedAvatar>`）与 `@login` 句柄点击直接呼起 `<DeveloperProfileModal>`（非 GitHub 托管源降级为 `openUrl` 打开作者主页）；
    - GitHub 源卡片一键 Star / Unstar（复用 `tauriApi.starApp` / `unstarApp`，未登录温和提示并可跳转 `#settings-account`），非 GitHub 源隐藏 Star 写按钮降级为源站跳转；
    - 透出相对上架时间、近期发版、本周涨星脉冲（`本周 +N`）、`+1` 顶帖按钮与评论数按钮；未收录条目支持「移入待收录（`onMoveInApp`）」衔接转正链路。
-3. **全局平台筛选与数量规范 100% 合规（`docs/count-display.md`）**：
-   - 严格响应侧栏 `selectedPlatforms` 多选过滤，筛空时展示带重置入口的 `<FilterEmptyState>`；
-   - 通过 `handleLaunchpadPlatformCounts` 向侧栏上报广场全量条目（`spotlight ∪ items`）的平台分布，离开视图恢复全库分布；
-   - 标题数量统一使用 `<CountBadge>`，零括号计数、零私有计数类名。
+3. **平台分布与[数量规范](../../../docs/guides/count-display.md)**
+   - 搜索和分类匹配的所有作品计入侧栏平台分布。设备选择仅裁剪可见作品，离开广场时恢复全库分布。
 
 ## Scope
 
@@ -64,21 +61,18 @@ Blocked by: 03
 
 ### 3. 数量显示与空态分流（`LaunchpadView.tsx`）
 
-- Spotlight 区块：`visibleSpotlight.length > 0` 时渲染标题 `置顶推荐` + `<CountBadge value={visibleSpotlight.length} />`；
-- 新品流区块：标题 `最新上架` + `{!loading && !error && <CountBadge value={visibleRecent.length} />}`，右侧放置三档 `<SegmentedControl>`（分段项纯文本，不重复挂数字）；
-- 空态优先级：
-  1. 网络失败且无缓存（`error && allEntries.length === 0`）→ 错误卡片 + 「重试」按钮；
-  2. 原始列表非空但被 `selectedPlatforms` 全部筛除 → `<FilterEmptyState onReset={onResetPlatformFilter} />`；
-  3. 原始列表为空 → 空广场引导卡片 + 「提交我的开源作品」主按钮。
+- 页头的 `PageHeader.count` 取 `visibleSpotlight.length + visibleRecent.length`。清单就绪时保留零值，首次加载、刷新和失败时传入 `null`。网格与排序分段均不显示数量角标。
+- 清单有作品时，即使筛选无结果也保留搜索、排序和分类控件。加载失败时可重试，设备全不选时优先重置设备。存在页内条件时可以清除筛选，原始空清单提供投稿入口。
 - 收到 `is_stale === true` 时，在页顶展示单行轻量离线缓存提示条并提供「刷新」按钮，不阻断浏览。
 
 ## Acceptance Criteria
 
 - [x] 组件单测（`LaunchpadView.test.tsx`）覆盖：
-  - Spotlight 置顶卡正确渲染 `.status-tag`「置顶推荐」与作者自荐语，且不重复出现在下方「最新上架」网格；
-  - 切换 `推荐 / 最新上架 / 讨论热度` 排序正确重排卡片；
+  - 置顶卡显示单色标识与自荐语。普通作品上架更晚或讨论更多时，切换排序只重排普通作品，置顶卡始终在同一网格最前且只出现一次。
+  - 搜索地标与输入框可分别定位。清除关键词后总数恢复，刷新挂起和失败时隐藏角标。
   - 点击作者头像触发 `onOpenDeveloper(login)`；
   - GitHub 源卡片点击 Star 调用 `tauriApi.starApp` / `unstarApp` 并更新星数；Codeberg 源卡片不渲染 GitHub Star 写按钮，点击外链走 `tauriApi.openUrl`；
-  - 切换 `selectedPlatforms` 筛空全部条目时渲染 `FilterEmptyState`，侧栏平台分布上报全量未裁剪计数；
+  - 设备筛空时显示 `FilterEmptyState`，侧栏平台分布保留搜索和分类匹配的全集。
   - 中英文切换（`zh-CN` ↔ `en-US`）无残留硬编码中文，英文优先展示 `maker_note_en`。
+- [x] [窄窗口布局检查](../../../scripts/test-narrow-tauri-launchpad.py)覆盖中英文标题、角标、搜索框和操作按钮，验证缩放和侧栏变宽时控件互不遮挡。
 - [x] `countDisplay.test.ts`、`noDirectInvoke.test.ts`、`components.i18n.scan.test.ts`、`buttons.parity.test.tsx` 全部通过。

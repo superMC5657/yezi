@@ -2,10 +2,9 @@ import '../styles/components-launchpad.css';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
-import { BookOpen, FilePlus, Pin, Plus, RefreshCw, Rocket, SearchCheck, WifiOff } from 'lucide-react';
+import { BookOpen, FilePlus, Plus, RefreshCw, Rocket, SearchCheck, WifiOff } from 'lucide-react';
 import { useReportPlatformCounts } from '../app/hooks/useReportPlatformCounts';
 import { tauriApi } from '../services/api';
-import { CountBadge } from '../components/CountBadge';
 import { PageHeader } from '../components/PageHeader';
 import { SearchBox } from '../components/SearchBox';
 import { SegmentedControl } from '../components/SegmentedControl';
@@ -322,8 +321,19 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
     <ViewShell viewClass="launchpad-view">
       <PageHeader
         title={t('launchpad.title')}
+        count={settled && feed ? visibleSpotlight.length + visibleRecent.length : null}
         actions={
           <>
+            {allEntries.length > 0 && (
+              <div role="search" aria-label={t('launchpad.title')}>
+                <SearchBox
+                  query={filter.query}
+                  onChange={(query) => patchFilter({ query })}
+                  placeholder={t('launchpad.filter.search')}
+                  clearLabel={t('launchpad.filter.clear_search')}
+                />
+              </div>
+            )}
             <button
               type="button"
               className="btn-fluent btn-ghost btn-compact btn-icon-only"
@@ -355,13 +365,13 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
       )}
 
       {allEntries.length > 0 && (
-        <div className="launchpad-toolbar" role="search">
-          <SearchBox
-            className="launchpad-search"
-            query={filter.query}
-            onChange={(query) => patchFilter({ query })}
-            placeholder={t('launchpad.filter.search')}
-            clearLabel={t('launchpad.filter.clear_search')}
+        <div className="launchpad-toolbar">
+          <SegmentedControl<LaunchpadSortMode>
+            value={sortMode}
+            onChange={setSortMode}
+            options={sortOptions}
+            size="compact"
+            ariaLabel={t('launchpad.sort_aria')}
           />
           <SelectMenu
             value={filter.category}
@@ -407,38 +417,11 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
           {submitButton('empty', 'primary', 'center')}
         </div>
       ) : (
-        <>
-          {visibleSpotlight.length > 0 && (
-            <section className="launchpad-section" aria-labelledby="launchpad-spotlight-title">
-              <h3 className="section-title launchpad-section-title" id="launchpad-spotlight-title">
-                <Pin size={15} strokeWidth={1.5} aria-hidden="true" />
-                <span>{t('launchpad.spotlight_title')}</span>
-                <CountBadge value={visibleSpotlight.length} />
-              </h3>
-              <div className="card-grid card-grid-wide">
-                {visibleSpotlight.map((e) => renderCard(e, 'spotlight'))}
-              </div>
-            </section>
-          )}
-          <section className="launchpad-section" aria-labelledby="launchpad-recent-title">
-            <div className="launchpad-section-head">
-              <h3 className="section-title launchpad-section-title" id="launchpad-recent-title">
-                <span>{t('launchpad.recent_title')}</span>
-                {settled && <CountBadge value={visibleRecent.length} />}
-              </h3>
-              <SegmentedControl<LaunchpadSortMode>
-                value={sortMode}
-                onChange={setSortMode}
-                options={sortOptions}
-                size="compact"
-                ariaLabel={t('launchpad.sort_aria')}
-              />
-            </div>
-            <div className="card-grid card-grid-wide" data-testid="launchpad-recent-grid">
-              {visibleRecent.map((e) => renderCard(e, 'recent'))}
-            </div>
-          </section>
-        </>
+        // 置顶作品固定排在最前，与其余作品共用一个网格，由卡片上的标签区分。
+        <div className="card-grid card-grid-wide" data-testid="launchpad-grid">
+          {visibleSpotlight.map((e) => renderCard(e, 'spotlight'))}
+          {visibleRecent.map((e) => renderCard(e, 'recent'))}
+        </div>
       )}
 
       {discussionEntry && (

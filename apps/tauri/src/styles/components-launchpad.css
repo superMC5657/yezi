@@ -1,5 +1,23 @@
 /* components-launchpad.css · 广场：筛选栏、置顶推荐与新品流卡片、项目讨论弹窗 */
 
+.launchpad-view .page-header {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.launchpad-view .page-header-main {
+  min-width: max-content;
+}
+
+.launchpad-view .page-header-actions {
+  flex-shrink: 1;
+  margin-inline-start: auto;
+}
+
+.launchpad-view [role="search"] {
+  display: flex;
+}
+
 .launchpad-submit {
   position: relative;
   display: inline-flex;
@@ -15,35 +33,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 20px;
-}
-
-.launchpad-search.search-box {
-  flex: 0 1 260px;
-}
-
-.launchpad-section {
-  margin-bottom: 24px;
-}
-
-.launchpad-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.launchpad-section-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 12px;
-}
-
-.launchpad-section-head .launchpad-section-title {
-  margin-bottom: 0;
+  margin-bottom: 16px;
 }
 
 /* 广场卡片为纵向富卡：覆盖 .app-card 的横向行式布局 */

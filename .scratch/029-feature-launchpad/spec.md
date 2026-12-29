@@ -1,7 +1,7 @@
 # Feature Spec: 开源广场（Launchpad）社交化新品导流分页与零后端上架自动化
 
 > 状态：Implemented
-> 关联契约：`CONTEXT.md`（D1 纯粹开源、D2 零服务器成本与解耦清单同步、D3 零信任完整性校验、D4 Linear 去彩单色界面、D5 双池复用、D6 有限并发、D7 有限重试、D10 统一图标获取）、`docs/count-display.md`（数量显示规范）、ADR-0006（多托管源 `ForgeProvider`）、ADR-0009（独立生态清单仓库解耦）、ADR-0010（规范应用标识）、ADR-0018（开源协议门禁）、ADR-0020（OAuth 令牌边界）、ADR-0025（动态系统代理与资产缓存收敛）、ADR-0027（单仓富卡独立缓存表 `repo_card_cache`）。
+> 关联契约：`CONTEXT.md`（D1 纯粹开源、D2 零服务器成本与解耦清单同步、D3 零信任完整性校验、D4 Linear 去彩单色界面、D5 双池复用、D6 有限并发、D7 有限重试、D10 统一图标获取）、`docs/guides/count-display.md`（数量显示规范）、ADR-0006（多托管源 `ForgeProvider`）、ADR-0009（独立生态清单仓库解耦）、ADR-0010（规范应用标识）、ADR-0018（开源协议门禁）、ADR-0020（OAuth 令牌边界）、ADR-0025（动态系统代理与资产缓存收敛）、ADR-0027（单仓富卡独立缓存表 `repo_card_cache`）。
 
 ---
 
@@ -71,46 +71,30 @@ submit_web_url = "https://z-store-web.pages.dev/launchpad/submit"
 ### 3.3 页面结构、排序算法与数量显示规范
 
 ```text
-┌──────────────────────────────────────────────────────────────────────────┐
-│ [Megaphone] 开源广场                                 [+ 提交我的开源作品] │
-│ 发现独立开发者的新锐开源作品，点亮 Star 与参与讨论，助力好工具被看见       │
-├──────────────────────────────────────────────────────────────────────────┤
-│ ★ 置顶推荐  [CountBadge: 3]                           （无有效置顶时隐藏）│
-│ ┌─────────────────────────────────┐ ┌─────────────────────────────────┐  │
-│ │ [Icon] HyperTerm  [置顶推荐]    │ │ [Icon] NoteFlow   [置顶推荐]    │  │
-│ │ @acme (头像可点→开发者主页)     │ │ @linus-dev                      │  │
-│ │ “重写了 WebGPU 渲染管线...”      │ │ “纯本地双向链接笔记...”          │  │
-│ │ [Win][Mac][Linux] v0.4.2 本周+135│ │ [Win][Linux] v1.1.0   2 天前上架 │  │
-│ │ [▲ 64] [💬 18] [☆ 420]   [获取] │ │ [▲ 29] [💬 9]  [★ 180]   [获取] │  │
-│ └─────────────────────────────────┘ └─────────────────────────────────┘  │
-├──────────────────────────────────────────────────────────────────────────┤
-│ 最新上架  [CountBadge: 24]             Segmented: [ 推荐 | 最新上架 | 讨论热度 ] │
-│ ┌──────────────────────────────────────────────────────────────────────┐ │
-│ │ 新品流卡片网格（排除当前仍在有效置顶期内的 Spotlight 条目，同页不重出）│ │
-│ └──────────────────────────────────────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────────────────────────┘
+广场 [3]                         [搜索作品或作者] [刷新] [+ 提交作品]
+[推荐 | 最新上架 | 讨论热度]                              [全部分类 ▾]
+
+[HyperTerm  置顶推荐]             [NoteFlow]
+[ClipNest]
 ```
 
-1. **顶部「置顶推荐（Spotlight）」区**：
-   - 坑位上限硬约束：`SPOTLIGHT_MAX_SLOTS = 4`（常规运营 2~4 个；当有效未过期置顶数为 `0` 时整块隐藏，不留空壳）；
-   - 双重过期守卫：除外部仓库每日定时 Actions 清理外，客户端 Rust 解析层对 `pinned` 数组中 `pin_until <= now_secs` 的条目实时判定为已过期，自动撤出 Spotlight 并归入下方「最新上架」普通流；
-   - 去重原则：仍在有效置顶期内的项目仅在顶部 Spotlight 区展示，不在下方「最新上架」流重复出现（整页同一 `id` 只出现一次）；
-   - 单色透明标注：每张置顶卡片挂载 `.status-tag`（`components-status-tag.css`），文案为 `置顶推荐` / `Spotlight`（严格遵守 D4 去彩单色规范，禁止彩色实心广告标）。
-2. **下方「最新上架（Recent Launches）」流与三档排序**：
+1. **页头、工具栏与作品网格**
+   - 页头保留刷新和投稿入口。清单有作品时，页头提供搜索框，下方工具栏左侧切换排序、右侧选择分类。筛选后即使没有匹配作品，也保留这些控件。
+   - 置顶和普通作品共用一个[宽卡片网格](../../docs/guides/layout.md)。核心按 `(pin_order, id)` 选取最多 4 个有效置顶，其余作品参与普通排序。筛选后普通作品紧接可见置顶，允许同排。每个项目只显示一次，无置顶时从第一格展示普通作品。
+   - 每张置顶卡片带单色 `.status-tag`（置顶推荐 / Spotlight）。数据仓定期清理过期置顶。客户端解析时将 `pin_until <= now_secs` 的作品归入普通排序。
+2. **普通作品的三档排序**
    - 分段控制器 `<SegmentedControl<LaunchpadSortMode>>` 支持三档切换（切换排序不改变匹配集合大小）：
      - `recommended`（**推荐**，默认）：兼顾首发新锐度、社区顶帖/讨论互动与近期涨星脉冲的时间衰减热度分：
        $$\text{score} = \frac{10.0 + 3.0\ln(1 + \text{upvotes}) + 2.5\ln(1 + \text{comments}) + 2.0\ln(1 + \max(0, \Delta\text{stars}_{7d})) + 0.5\ln(1 + \text{stars})}{(1 + \max(0, \text{age\_days}) / 7.0)^{1.2}}$$
        并列时按 `launched_at DESC`、`id ASC` 决胜；
      - `latest`（**最新上架**）：严格按 `launched_at DESC`、`stars DESC`、`id ASC` 排列；
      - `discussions`（**讨论热度**）：按 `(discussion_comments_count * 2 + discussion_upvotes) DESC`、`launched_at DESC`、`id ASC` 排列。
-3. **数量显示与全局设备平台过滤对齐（`docs/count-display.md`）**：
-   - 顶部 Spotlight 与下方 Recent Launches 均严格响应侧栏全局 `selectedPlatforms` 多选过滤（平台未知加载中行沿用 `isPlatformLoading` 守卫，已确认无安装包资产归入虚拟 `other`）；
-   - 「置顶推荐」标题挂 `<CountBadge value={visibleSpotlight.length} />`；「最新上架」标题挂 `<CountBadge value={visibleRecent.length} />`（仅在 `!loading && !error` 时渲染）；三档排序分段标签不重复挂同一数字，满足「一个视图里每个数字只出现一次」；
-   - 当广场原始列表非空但被 `selectedPlatforms` 全部筛空（`visibleSpotlight.length === 0 && visibleRecent.length === 0`）时，渲染带「重置设备筛选」按钮的 `<FilterEmptyState>`。
-4. **右上角常驻「提交我的开源作品」入口**：
-   - 页头右侧常驻次级主操作按钮，点击展开轻量 `<FlyoutMenu>`（键盘可达，`Esc` 关闭）：
-     - **GitHub Issue 快速投稿（推荐）**：调用 `tauriApi.openUrl(submitIssueUrl)` 打开预结构化的 `submit-launchpad.yml` 表单；
-     - **官网投稿与置顶说明**：调用 `tauriApi.openUrl(submitWebUrl)` 跳转官网说明页。
+3. **筛选与[数量显示](../../docs/guides/count-display.md)**
+   - 搜索和分类同时作用于置顶及普通作品。侧栏显示页内匹配作品的平台分布，再由设备勾选决定可见卡片。切换排序不改变分布和总数。
+   - 页头只挂一个 `CountBadge`，值为可见置顶数与可见普通作品数之和。清单加载成功后显示，空清单或筛选无结果时显示 0。首次加载、刷新中或加载失败时隐藏。网格内不设分区标题，排序按钮不挂数字。
+   - 设备全不选时优先提供「重置设备筛选」。有设备选中且页内条件生效时，无结果提示提供「清除筛选」。原始清单为空时提供投稿入口。
+4. **提交作品**
+   - 页头「提交作品」菜单提供应用内投稿向导、GitHub Issue 表单和官网投稿说明。
 
 ### 3.4 社交化交互与 IPC 数据契约
 
@@ -247,7 +231,7 @@ z-store-launchpad/
   [03 前端类型、API、深链与 Demo Mock 对齐]
             │
             ▼
-  [04 侧栏入口、LaunchpadView 双区视图与 Star/画像联动]
+  [04 侧栏入口、LaunchpadView 共享网格与 Star/画像联动]
             │
             ▼
   [05 应用内 Discussion 评论顶帖抽屉与未登录降级闭环]
@@ -272,9 +256,9 @@ z-store-launchpad/
 - **隔离性与稳健性**：
   - 浏览、刷新开源广场或安装广场未收录应用后，`catalog_apps` 与 `custom_apps` 行数及内容零污染；`home` / `latest` / `categories` / `trends` 行为完全不受影响；
   - 模拟 `launchpad.default_source_url` 断网、500 或返回非法 JSON 时，主程序正常启动使用，广场页优先展示 `launchpad_feed_cache` 离线快照（标注 `is_stale`），无快照时展示独立重试态；`If-None-Match` 命中 `304` 时零重复下载解析；
-  - `pin_until` 过期的置顶条目在客户端读取与远端定时任务两侧均被可靠移出 Spotlight 并归入下方普通新品流，且同屏绝不重复渲染同一应用。
+  - 置顶到期后作品参与普通排序，同一项目在网格中只出现一次。
 - **社交闭环与界面规范**：
-  - 顶部 Spotlight（限 2~4 坑位，无置顶时隐藏）卡片携带去彩单色 `.status-tag`（`置顶推荐` / `Spotlight`）、作者自荐语、支持平台、版本号与一键安装；下方新品流支持 `推荐 / 最新上架 / 讨论热度` 切换；右上角常驻投稿入口可用；
+  - 置顶卡片带单色标识，紧邻普通卡片。即使普通作品上架更晚或讨论更热，三档排序都将置顶作品保留在最前。页头显示筛选后的总数，刷新时隐藏角标，投稿入口保持可用。
   - GitHub 源卡片支持一键 Star / 取消 Star（复用 OAuth `star_app` / `unstar_app`），非 GitHub 源优雅降级为跳源仓；点击作者或评论者头像直接呼起 `DeveloperProfileModal`；
   - 应用内 `LaunchpadDiscussionDrawer` 支持查看 Markdown 讨论（经 `sanitizeHtml` 净化）、发表评论/回复、投 `+1` 顶帖（`addUpvote` 主路径 + `THUMBS_UP` Reaction 兜底），未登录用户可免报错浏览降级内容并获清晰登录引导；
   - 深链 `zstore://view/launchpad` 与 `zstore://launchpad/{owner}/{repo}` 准确唤醒并定位。

@@ -13,7 +13,7 @@ interface ManageFilterBarProps<T extends string = string> {
   activeTab?: T;
   onTabChange?: (id: T) => void;
   tabsAriaLabel?: string;
-  search?: Omit<SearchBoxProps, 'className'>;
+  search?: SearchBoxProps;
   rightExtra?: React.ReactNode;
 }
 

@@ -66,6 +66,18 @@
 
 ### 05 · 作品发现与导航
 
+#### 广场主页专项验收
+
+以下结果单独记录，不累加到上方第一阶段统计。
+
+- [Tauri 视图测试](../../apps/tauri/src/views/LaunchpadView.test.tsx)与 [GPUI 视图测试](../../apps/gpui/src/views/launchpad/mod.rs)核对同一网格中的置顶顺序、筛选后总数、刷新期间保留卡片并隐藏角标、空清单与失败状态。普通作品分别在上架时间和讨论热度上领先，切换排序后仍排在置顶作品之后。GPUI 另测跨行重排、分组边界和末行空位，Tauri 另测搜索地标与清除操作。
+- Windows 本地执行 `cargo test --locked -p yezi-gpui launchpad`，58 项通过。Tauri 类型检查通过，Vitest 全量 193 个文件中 2,481 项通过、1 项跳过。
+- [Chromium 布局检查](../../scripts/test-narrow-tauri-launchpad.py)在本地 Demo 的 1120 × 720 窗口运行。中文和英文各测 4 组，覆盖 100% 和 150% 缩放、220 和 280 的侧栏宽度、14 和 16 号字体。8 组均通过，标题、角标、搜索框、刷新和投稿按钮无重叠。该检查使用浏览器，未启动原生 WebView。
+
+安装 Python Playwright 后，在仓库根目录运行 `python scripts/test-narrow-tauri-launchpad.py`。使用本机 Chrome 时可附加 `--chromium "C:\Program Files\Google\Chrome\Application\chrome.exe"`。
+
+#### 筛选与导航
+
 - [共享筛选样例](../../tests/fixtures/launchpad-filter.json)覆盖默认、空白、分类、大小写与多词匹配。两端测试核对置顶和最新上架使用相同条件，平台统计先于设备勾选，清空设备选择时可先恢复设备。
 - [Tauri 深链测试](../../apps/tauri/src/app/hooks/useDeepLink.test.tsx)与 [GPUI 广场测试](../../apps/gpui/src/views/launchpad/mod.rs)核对卡片、深链、清单失败和连续定位。已绑定的项目进入讨论，缺失目标或没有绑定时进入应用详情。离页后不重放旧定位。
 - GPUI 在等待清单时分别打开详情、开发者、合集、深链安装确认及后台安装队列的校验确认。清单成功和失败均不会将旧项目压到新弹窗上。未知视图保留待消费定位。检查普通切页、返回和连续定位只消费当前目标，弹窗修订由 [NavigationStore](../../apps/gpui/src/stores/navigation.rs) 统一维护。

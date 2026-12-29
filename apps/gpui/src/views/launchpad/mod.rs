@@ -27,9 +27,8 @@ use crate::assets::YeziIcon;
 use crate::components::controls::fill_menu_trigger;
 use crate::components::settings_row::{SettingsField, SettingsSelect};
 use crate::components::{
-    layout, localized_category_label, ActionButton, CardGrid, CountBadge, EmptyState,
-    FilterEmptyState, FlyoutMenu, FlyoutMenuItem, PageHeader, SegmentedControl, SegmentedOption,
-    StatusBanner,
+    layout, localized_category_label, ActionButton, EmptyState, FilterEmptyState, FlyoutMenu,
+    FlyoutMenuItem, PageHeader, SegmentedControl, SegmentedOption, StatusBanner,
 };
 use crate::i18n::{t, t_args, Locale};
 use crate::modals::LaunchpadDiscussionModal;
@@ -37,7 +36,7 @@ use crate::stores::app_store::AppStore;
 use crate::stores::navigation::{OpenModal, ViewFocus, ViewType};
 use crate::stores::platform_filter::{PlatformCounts, PlatformId};
 use crate::stores::AppEvent;
-use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
+use crate::theme::{NoticeTone, YeziTheme};
 use crate::views::view_shell::ViewShell;
 use crate::views::viewport::Viewport;
 
@@ -65,6 +64,22 @@ struct FeedProjection {
     recent: Vec<LaunchpadEntry>,
     unfiltered: usize,
     revision: u64,
+}
+
+impl FeedProjection {
+    fn visible_len(&self) -> usize {
+        self.spotlight.len() + self.recent.len()
+    }
+
+    /// 按网格顺序返回作品及其卡片分组，末行空位返回 None。
+    fn visible(&self, index: usize) -> Option<(&LaunchpadEntry, &'static str)> {
+        if let Some(entry) = self.spotlight.get(index) {
+            return Some((entry, "spotlight"));
+        }
+        self.recent
+            .get(index - self.spotlight.len())
+            .map(|entry| (entry, "recent"))
+    }
 }
 
 struct FeedProjectionKey {
@@ -735,16 +750,46 @@ impl LaunchpadView {
         input
     }
 
-    /// 页内筛选：左侧搜索框，右侧分类。
-    fn render_toolbar(
+    /// 标题行右侧的搜索框，按作品名与作者筛选。
+    fn render_search(
         &mut self,
         locale: Locale,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let input = self.search_input(window, cx);
-        let filter = &self.state.filter;
-        let searching = !filter.query.is_empty();
+        let searching = !self.state.filter.query.is_empty();
+        div()
+            .debug_selector(|| "launchpad-search".into())
+            .w(YeziTheme::global(cx).space(220.0))
+            .child(
+                SettingsField::new(&input, t(locale, "launchpad.filter.search"))
+                    .icon(YeziIcon::Search)
+                    .full_width()
+                    .when(searching, |field| {
+                        field.action(
+                            ActionButton::icon_only(
+                                "launchpad-search-clear",
+                                YeziIcon::X,
+                                t(locale, "launchpad.filter.clear_search"),
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.edit_filter(|filter| filter.query.clear(), cx);
+                                    this.clear_search = true;
+                                    if let Some(input) = &this.search_input {
+                                        window.focus(&input.focus_handle(cx), cx);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    }),
+            )
+    }
+
+    /// 标题下方的工具栏：左侧排序，右侧分类。
+    fn render_toolbar(&self, locale: Locale, cx: &mut Context<Self>) -> impl IntoElement {
         let mut categories = vec![(
             "",
             t(locale, "launchpad.filter.all_categories").into(),
@@ -757,59 +802,45 @@ impl LaunchpadView {
         let active = LaunchpadCategoryKey::ALL
             .iter()
             .map(|category| category.as_key())
-            .find(|key| *key == filter.category)
+            .find(|key| *key == self.state.filter.category)
             .unwrap_or_default();
-        let theme = YeziTheme::global(cx);
+        let sort_options: Vec<SegmentedOption<LaunchpadSortMode>> = SORT_MODES
+            .iter()
+            .map(|m| SegmentedOption::new(*m, t(locale, sort_label_key(*m))))
+            .collect();
         div()
             .debug_selector(|| "launchpad-toolbar".into())
             .w_full()
-            .mb(px(20.0))
+            .mb(px(16.0))
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(8.0))
             .child(
-                div().w(theme.space(260.0)).max_w_full().child(
-                    SettingsField::new(&input, t(locale, "launchpad.filter.search"))
-                        .icon(YeziIcon::Search)
-                        .full_width()
-                        .when(searching, |field| {
-                            field.action(
-                                ActionButton::icon_only(
-                                    "launchpad-search-clear",
-                                    YeziIcon::X,
-                                    t(locale, "launchpad.filter.clear_search"),
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.edit_filter(|filter| filter.query.clear(), cx);
-                                        this.clear_search = true;
-                                        if let Some(input) = &this.search_input {
-                                            window.focus(&input.focus_handle(cx), cx);
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        }),
-                ),
+                SegmentedControl::new(
+                    "launchpad-sort-tabs",
+                    self.state.sort_mode,
+                    sort_options,
+                    cx.listener(|this, mode: &LaunchpadSortMode, _, cx| {
+                        if this.state.sort_mode != *mode {
+                            this.state.sort_mode = *mode;
+                            this.refresh_projection(cx);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .size(crate::components::SegmentedSize::Compact),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(SettingsSelect::new(
-                        "launchpad-category-filter",
-                        t(locale, "launchpad.filter.category"),
-                        active,
-                        categories,
-                        cx.listener(|this, key: &&'static str, _, cx| {
-                            this.edit_filter(|filter| filter.category = (*key).to_owned(), cx);
-                        }),
-                    )),
-            )
+            .child(SettingsSelect::new(
+                "launchpad-category-filter",
+                t(locale, "launchpad.filter.category"),
+                active,
+                categories,
+                cx.listener(|this, key: &&'static str, _, cx| {
+                    this.edit_filter(|filter| filter.category = (*key).to_owned(), cx);
+                }),
+            ))
     }
 
     fn sync_active_feed(&mut self, cx: &mut Context<Self>) {
@@ -952,39 +983,25 @@ impl Render for LaunchpadView {
             preview_disabled: false,
         };
 
-        let counts_ready = !self.state.loading && self.state.error.is_none();
+        let counts_ready = self.state.feed.is_some()
+            && !self.state.loading
+            && !self.state.refreshing
+            && self.state.error.is_none();
         let platform_empty = self.app_store.read(cx).platform_filter.is_empty();
 
-        let sort_options: Vec<SegmentedOption<LaunchpadSortMode>> = SORT_MODES
-            .iter()
-            .map(|m| SegmentedOption::new(*m, t(locale, sort_label_key(*m))))
-            .collect();
-        let sort_tabs = SegmentedControl::new(
-            "launchpad-sort-tabs",
-            self.state.sort_mode,
-            sort_options,
-            cx.listener(|this, mode: &LaunchpadSortMode, _, cx| {
-                if this.state.sort_mode != *mode {
-                    this.state.sort_mode = *mode;
-                    this.refresh_projection(cx);
-                    cx.notify();
-                }
-            }),
-        )
-        .size(crate::components::SegmentedSize::Compact);
-
         let page_filtered = self.state.filter.is_active();
-        let toolbar = (total_unfiltered > 0)
-            .then(|| self.render_toolbar(locale, window, cx).into_any_element());
+        let has_entries = total_unfiltered > 0;
+        let search = has_entries.then(|| self.render_search(locale, window, cx).into_any_element());
+        let toolbar = has_entries.then(|| self.render_toolbar(locale, cx).into_any_element());
 
         let theme = YeziTheme::global(cx);
-        let palette = &theme.palette;
         let refresh_loading =
             self.state.loading || self.state.refreshing || self.state.has_pending_stars();
         let header_actions = div()
             .flex()
             .items_center()
             .gap(px(6.0))
+            .children(search)
             .child(
                 ActionButton::icon_only(
                     "launchpad-refresh-btn",
@@ -997,7 +1014,9 @@ impl Render for LaunchpadView {
                 })),
             )
             .child(submit_menu);
-        let header = PageHeader::new(t(locale, "launchpad.title")).actions(header_actions);
+        let header = PageHeader::new(t(locale, "launchpad.title"))
+            .count(counts_ready.then_some(projection.visible_len()))
+            .actions(header_actions);
 
         let is_stale = self
             .state
@@ -1073,179 +1092,74 @@ impl Render for LaunchpadView {
                 .action(empty_submit_menu)
                 .into_any_element()
         } else {
-            let store_ref = &self.app_store;
-            let spotlight_cards: Vec<AnyElement> = spotlight
-                .iter()
-                .map(|entry| {
-                    let focused = self
-                        .highlighted_id
-                        .as_deref()
-                        .is_some_and(|h| h == normalize_id(&entry.summary.core.id));
-                    let card = render_launchpad_card(
-                        LaunchpadCardProps {
-                            entry,
-                            section: "spotlight",
-                            focused,
-                            star_busy: self.star_busy(&entry.summary.core.id, cx),
-                            upvote_busy: self.upvote_busy(&entry.summary.core.id),
-                            now_ms,
-                            locale,
-                        },
-                        store_ref,
-                        &handlers,
-                        cx,
-                    );
-                    with_focus_anchor(card, focused, &self.focus_anchor_top)
-                })
-                .collect();
-
-            let text_primary = palette.text_primary;
-            let section_title_size = theme.typography.base;
+            // 置顶作品固定排在最前，与其余作品共用一个网格，由卡片上的标签区分。
             let row_pitch = theme.space(180.0);
             let gap = theme.space(layout().card_gap);
             let scale = theme.ui_scale.factor();
-            let spotlight_count = spotlight_cards.len();
-            let recent_count = recent_items.len();
-            let spotlight_grid = (!spotlight_cards.is_empty()).then(|| {
-                CardGrid::new("launchpad-spotlight-grid", spotlight_cards, CardSize::Wide)
-            });
-            let recent_grid = (recent_count != 0).then(|| {
-                let highlighted = self.highlighted_id.clone();
-                let in_spotlight = highlighted.as_ref().is_some_and(|key| {
-                    spotlight
-                        .iter()
-                        .any(|e| normalize_id(&e.summary.core.id) == *key)
-                });
-                let target = highlighted
-                    .as_ref()
-                    .filter(|_| !in_spotlight)
-                    .and_then(|key| {
-                        recent_items
-                            .iter()
-                            .position(|e| normalize_id(&e.summary.core.id) == *key)
+            let count = projection.visible_len();
+            let highlighted = self.highlighted_id.clone();
+            let target = highlighted
+                .as_ref()
+                .and_then(|key| {
+                    (0..count).find(|index| {
+                        projection
+                            .visible(*index)
+                            .is_some_and(|(e, _)| normalize_id(&e.summary.core.id) == *key)
                     })
-                    .map(|index| (index, self.focus_anchor_top.clone()));
-                let view = cx.weak_entity();
-                let items = projection.clone();
-                let key_items = projection.clone();
-                let anchor = self.focus_anchor_top.clone();
-                Viewport::new(
-                    "launchpad-recent-grid",
-                    recent_count,
-                    row_pitch,
-                    move |start, columns, _, cx| {
-                        let Some(view) = view.upgrade() else {
-                            return div().into_any_element();
-                        };
-                        let view = view.read(cx);
-                        let mut row = div().w_full().flex().items_stretch().gap(gap);
-                        for i in start..start + columns {
-                            let mut cell = div().flex_1().min_w_0();
-                            if let Some(entry) = items.recent.get(i) {
-                                let key = normalize_id(&entry.summary.core.id);
-                                let focused = highlighted.as_ref() == Some(&key);
-                                let card = render_launchpad_card(
-                                    LaunchpadCardProps {
-                                        entry,
-                                        section: "recent",
-                                        focused,
-                                        star_busy: view.star_busy(&entry.summary.core.id, cx),
-                                        upvote_busy: view.upvote_busy(&entry.summary.core.id),
-                                        now_ms,
-                                        locale,
-                                    },
-                                    &view.app_store,
-                                    &handlers,
-                                    cx,
-                                );
-                                cell = cell.child(with_focus_anchor(
-                                    card,
-                                    focused && !in_spotlight,
-                                    &anchor,
-                                ));
-                            }
-                            row = row.child(cell);
-                        }
-                        row.when(start + columns < recent_count, |row| row.pb(gap))
-                            .into_any_element()
-                    },
-                )
-                .grid(CardSize::Wide, scale)
-                .keyed(move |idx| normalize_id(&key_items.recent[idx].summary.core.id))
-                .revision(projection.revision)
-                .target_top(target)
-                .variable_height()
-            });
-
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(24.0))
-                .when_some(spotlight_grid, |this, grid| {
-                    this.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        Icon::new(YeziIcon::Pin)
-                                            .size(px(15.0))
-                                            .text_color(text_primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(section_title_size)
-                                            .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                            .text_color(text_primary)
-                                            .child(t(locale, "launchpad.spotlight_title")),
-                                    )
-                                    .child(CountBadge::new(spotlight_count)),
-                            )
-                            .child(grid),
-                    )
                 })
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
-                                .flex_wrap()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .text_size(section_title_size)
-                                                .font_weight(FONT_WEIGHT_SEMIBOLD)
-                                                .text_color(text_primary)
-                                                .child(t(locale, "launchpad.recent_title")),
-                                        )
-                                        .when(counts_ready, |this| {
-                                            this.child(CountBadge::new(recent_count))
-                                        }),
-                                )
-                                .child(sort_tabs),
-                        )
-                        .when_some(recent_grid, |this, grid| this.child(grid)),
-                )
-                .into_any_element()
+                .map(|index| (index, self.focus_anchor_top.clone()));
+            let view = cx.weak_entity();
+            let items = projection.clone();
+            let key_items = projection.clone();
+            let anchor = self.focus_anchor_top.clone();
+            Viewport::new(
+                "launchpad-grid",
+                count,
+                row_pitch,
+                move |start, columns, _, cx| {
+                    let Some(view) = view.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    let view = view.read(cx);
+                    let mut row = div().w_full().flex().items_stretch().gap(gap);
+                    for i in start..start + columns {
+                        let mut cell = div().flex_1().min_w_0();
+                        if let Some((entry, section)) = items.visible(i) {
+                            let id = &entry.summary.core.id;
+                            let focused = highlighted.as_ref() == Some(&normalize_id(id));
+                            let card = render_launchpad_card(
+                                LaunchpadCardProps {
+                                    entry,
+                                    section,
+                                    focused,
+                                    star_busy: view.star_busy(id, cx),
+                                    upvote_busy: view.upvote_busy(id),
+                                    now_ms,
+                                    locale,
+                                },
+                                &view.app_store,
+                                &handlers,
+                                cx,
+                            );
+                            cell = cell.child(with_focus_anchor(card, focused, &anchor));
+                        }
+                        row = row.child(cell);
+                    }
+                    row.when(start + columns < count, |row| row.pb(gap))
+                        .into_any_element()
+                },
+            )
+            .grid(CardSize::Wide, scale)
+            .keyed(move |idx| {
+                key_items
+                    .visible(idx)
+                    .map(|(entry, _)| normalize_id(&entry.summary.core.id))
+                    .unwrap_or_default()
+            })
+            .revision(projection.revision)
+            .target_top(target)
+            .variable_height()
+            .into_any_element()
         };
 
         div()
@@ -2368,6 +2282,94 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn title_count_tracks_refresh_completion_and_failure(cx: &mut gpui::TestAppContext) {
+        let (_store, view, mut vcx) = open_view(cx);
+        view.update(&mut vcx, |v, cx| {
+            v.set_test_feed(
+                make_feed(vec![make_entry("acme/old", false, &["windows"])]),
+                cx,
+            );
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("badge-1").is_some());
+
+        let gen = view.update(&mut vcx, |v, _| v.state.begin_load(true));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("lp-card-recent-acme/old").is_some());
+        assert!(vcx.debug_bounds("badge-1").is_none());
+        view.update(&mut vcx, |v, cx| {
+            assert!(v.state.apply_feed_response(gen, make_feed(vec![])));
+            v.refresh_projection(cx);
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("badge-0").is_some());
+
+        let gen = view.update(&mut vcx, |v, _| v.state.begin_load(true));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("badge-0").is_none());
+        view.update(&mut vcx, |v, cx| v.feed_failed(gen, "offline".into(), cx));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("launchpad-empty-retry").is_some());
+        assert!(vcx.debug_bounds("badge-0").is_none());
+    }
+
+    #[test]
+    fn grid_sections_follow_the_visible_spotlight_boundary() {
+        let mut grid = FeedProjection::default();
+        assert!(grid.visible(0).is_none());
+        grid.recent.push(make_entry("a/item", false, &["windows"]));
+        assert_eq!(grid.visible(0).unwrap().1, "recent");
+        grid.spotlight.push(make_entry("z/one", true, &["windows"]));
+        grid.spotlight.push(make_entry("z/two", true, &["windows"]));
+        let cards = (0..grid.visible_len())
+            .map(|index| {
+                let (entry, section) = grid.visible(index).unwrap();
+                (entry.summary.core.id.as_str(), section)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            cards,
+            [
+                ("z/one", "spotlight"),
+                ("z/two", "spotlight"),
+                ("a/item", "recent")
+            ]
+        );
+        assert!(grid.visible(grid.visible_len()).is_none());
+    }
+
+    #[gpui::test]
+    fn sorting_moves_only_recent_cards_across_grid_rows(cx: &mut gpui::TestAppContext) {
+        let (_store, view, mut vcx) = open_view(cx);
+        let mut latest = make_entry("a/latest", false, &["windows"]);
+        latest.launched_at = "2026-04-10T00:00:00Z".into();
+        let mut active = make_entry("b/active", false, &["windows"]);
+        active.discussion_comments_count = Some(100);
+        let mut feed = make_feed(vec![latest, active]);
+        feed.spotlight
+            .push(make_entry("z/pinned", true, &["windows"]));
+        view.update(&mut vcx, |v, cx| v.set_test_feed(feed, cx));
+        let latest = "lp-card-recent-a/latest";
+        let active = "lp-card-recent-b/active";
+        for (mode, second, third) in [
+            (LaunchpadSortMode::Latest, latest, active),
+            (LaunchpadSortMode::Discussions, active, latest),
+        ] {
+            view.update(&mut vcx, |v, cx| {
+                v.state.sort_mode = mode;
+                v.refresh_projection(cx);
+            });
+            draw(&mut vcx);
+            let first = vcx.debug_bounds("lp-card-spotlight-z/pinned").unwrap();
+            let next = vcx.debug_bounds(second).unwrap();
+            let last = vcx.debug_bounds(third).unwrap();
+            assert_eq!(first.top(), next.top());
+            assert!(first.right() < next.left());
+            assert!(first.bottom() < last.top());
+        }
+    }
+
+    #[gpui::test]
     fn empty_manifest_still_resets_empty_device_scope(cx: &mut gpui::TestAppContext) {
         let (store, view, mut vcx) = open_view(cx);
         view.update(&mut vcx, |v, cx| {
@@ -2420,8 +2422,16 @@ pub(crate) mod tests {
             });
         };
         check(&vcx, "all", 1, 2);
-        assert!(vcx.debug_bounds("badge-1").is_some());
-        assert!(vcx.debug_bounds("badge-2").is_some());
+        assert!(vcx.debug_bounds("badge-3").is_some());
+        // 两行控件：搜索在标题行，排序与分类在其下；置顶卡片与普通卡片同排相邻。
+        let search = vcx.debug_bounds("launchpad-search").unwrap();
+        let toolbar = vcx.debug_bounds("launchpad-toolbar").unwrap();
+        let pinned = vcx.debug_bounds("lp-card-spotlight-acme/clip").unwrap();
+        let next = vcx.debug_bounds("lp-card-recent-acme/notes").unwrap();
+        assert!(search.bottom() <= toolbar.top());
+        assert!(toolbar.bottom() <= pinned.top());
+        assert_eq!(pinned.top(), next.top());
+        assert!(pinned.right() < next.left());
         view.update(&mut vcx, |v, cx| {
             v.edit_filter(|f| f.query = "acme".into(), cx)
         });
@@ -2434,13 +2444,8 @@ pub(crate) mod tests {
         });
         draw(&mut vcx);
         check(&vcx, "acme", 1, 0);
-        assert!(vcx.debug_bounds("badge-0").is_some());
+        assert!(vcx.debug_bounds("badge-1").is_some());
         assert!(vcx.debug_bounds("lp-card-recent-acme/notes").is_none());
-        view.update(&mut vcx, |v, cx| {
-            v.state.sort_mode = LaunchpadSortMode::Discussions;
-            v.refresh_projection(cx);
-        });
-        check(&vcx, "acme", 1, 0);
         let filter = LaunchpadFilter {
             query: "acme".into(),
             category: "system".into(),

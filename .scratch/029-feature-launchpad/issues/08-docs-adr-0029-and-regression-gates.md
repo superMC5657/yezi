@@ -13,7 +13,7 @@ Blocked by: 04, 05
   - `docs/adr/0029-launchpad-social-discovery-and-isolated-manifest.md`（新增）
   - `CONTEXT.md`
   - `AGENTS.md`
-  - `docs/count-display.md`
+  - `docs/guides/count-display.md`
 - Do not modify:
   - 已定稿的历史 ADR（仅在新 ADR 中交叉引用说明受控扩展边界）
 
@@ -34,8 +34,8 @@ Blocked by: 04, 05
   - 在 D1、D2、D4、D10 及双维目录筛选段落补充 `launchpad` 视图的隔离契约、平台分布上报与 `IconFetchCtx::Launchpad` 世代说明。
 - `AGENTS.md`：
   - 在 `## Ecosystem Repositories` 下补充 **Launchpad (`superMC5657/z-store-launchpad`)**（配置源 `[launchpad].default_source_url`，详见 ADR-0029）。
-- `docs/count-display.md`：
-  - 在「一个视图里每个数字只出现一次」章节补充开源广场条目：「置顶推荐」与「最新上架」各自标题挂当前设备筛选下的 `<CountBadge>`，三档排序分段切换顺序而不重复挂数字；「置顶推荐」卡片标记归入 `.status-tag` 文字型状态标签。
+- [数量显示规范](../../../docs/guides/count-display.md)
+  - 广场页头只显示筛选后可见作品的合计，刷新时隐藏。置顶卡与普通卡共用一个网格，置顶用 `.status-tag` 标识，三档排序只改变普通作品的顺序。
 
 ### 3. 全量质量门禁执行清单
 
@@ -48,5 +48,5 @@ Blocked by: 04, 05
 
 ## Acceptance Criteria
 
-- [x] `ADR-0029`、`CONTEXT.md`、`AGENTS.md`、`docs/count-display.md` 术语一致，遵循「只描述当前系统行为、不写变更流水账」的文档规范。
+- [x] `ADR-0029`、`CONTEXT.md`、`AGENTS.md`、`docs/guides/count-display.md` 术语一致，遵循「只描述当前系统行为、不写变更流水账」的文档规范。
 - [x] 上述 5 条全量构建与测试命令 100% 绿灯通过。

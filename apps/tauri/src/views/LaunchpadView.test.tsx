@@ -114,10 +114,12 @@ function renderView(overrides: Partial<React.ComponentProps<typeof LaunchpadView
   return { ...r, props };
 }
 
-function recentOrder(): string[] {
-  const grid = screen.getByTestId('launchpad-recent-grid');
+function gridOrder(): string[] {
+  const grid = screen.getByTestId('launchpad-grid');
   return Array.from(grid.querySelectorAll('[data-launchpad-id]')).map((el) => el.getAttribute('data-launchpad-id')!);
 }
+
+const titleBadge = () => document.querySelector('.page-title .count-badge')?.textContent;
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -127,17 +129,37 @@ beforeEach(async () => {
 afterEach(() => cleanup());
 
 describe('LaunchpadView', () => {
-  it('置顶卡带「置顶推荐」标签与自荐语，且不在最新上架里重复', async () => {
+  it('置顶卡带「置顶推荐」标签与自荐语，排在同一网格最前且不重复', async () => {
     const pinned = entry('acme/hyper', { is_pinned: true, pin_tier: 'sponsor' });
-    api.getLaunchpadFeed.mockResolvedValue(feed([pinned], [entry('b/two'), entry('c/three')]));
+    const latest = entry('b/two', { launched_at: '2027-01-14T00:00:00Z' });
+    const active = entry('c/three', { discussion_comments_count: 100 });
+    api.getLaunchpadFeed.mockResolvedValue(feed([pinned], [latest, active]));
     renderView();
     const card = await screen.findByTestId('launchpad-card-acme/hyper');
     expect(within(card).getByText('置顶推荐').className).toBe('status-tag');
     expect(within(card).getByText('hyper 中文自荐')).toBeTruthy();
     expect(screen.getAllByTestId('launchpad-card-acme/hyper')).toHaveLength(1);
-    expect(recentOrder()).not.toContain('acme/hyper');
-    const badges = Array.from(document.querySelectorAll('.launchpad-section-title .count-badge')).map((b) => b.textContent);
-    expect(badges).toEqual(['1', '2']);
+    expect(gridOrder()[0]).toBe('acme/hyper');
+    fireEvent.click(screen.getByRole('tab', { name: '最新上架' }));
+    expect(gridOrder()).toEqual(['acme/hyper', 'b/two', 'c/three']);
+    fireEvent.click(screen.getByRole('tab', { name: '讨论热度' }));
+    expect(gridOrder()).toEqual(['acme/hyper', 'c/three', 'b/two']);
+    expect(titleBadge()).toBe('3');
+    expect(document.querySelectorAll('.launchpad-view .section-title')).toHaveLength(0);
+  });
+
+  it('页头的搜索地标仅包含广场搜索控件', async () => {
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('acme/hyper')]));
+    renderView();
+    const input = await screen.findByRole('textbox', { name: '搜索作品或作者' });
+    const search = screen.getByRole('search', { name: '广场' });
+    expect(search.closest('.page-header')).toBeTruthy();
+    expect(search.contains(input)).toBe(true);
+    expect(within(search).queryByRole('button', { name: '刷新' })).toBeNull();
+    fireEvent.change(input, { target: { value: 'missing' } });
+    expect(titleBadge()).toBe('0');
+    fireEvent.click(within(search).getByRole('button'));
+    expect(titleBadge()).toBe('1');
   });
 
   it('三档排序重排新品流且不改变集合大小', async () => {
@@ -148,10 +170,10 @@ describe('LaunchpadView', () => {
     renderView();
     await screen.findByTestId('launchpad-card-a/fresh');
     fireEvent.click(screen.getByRole('tab', { name: '最新上架' }));
-    expect(recentOrder()).toEqual(['c/starry', 'a/fresh', 'b/talked']);
+    expect(gridOrder()).toEqual(['c/starry', 'a/fresh', 'b/talked']);
     fireEvent.click(screen.getByRole('tab', { name: '讨论热度' }));
-    expect(recentOrder()[0]).toBe('b/talked');
-    expect(recentOrder()).toHaveLength(3);
+    expect(gridOrder()[0]).toBe('b/talked');
+    expect(gridOrder()).toHaveLength(3);
   });
 
   it('点击作者头像呼起开发者画像（非 GitHub 源走外链）', async () => {
@@ -281,6 +303,22 @@ describe('LaunchpadView', () => {
     fireEvent.click(await screen.findByRole('button', { name: '重试' }));
     expect(await screen.findByTestId('launchpad-card-acme/hyper')).toBeTruthy();
     expect(api.getLaunchpadFeed).toHaveBeenLastCalledWith(true);
+  });
+
+  it('刷新期间保留旧卡片并隐藏数量，失败后不显示旧数量或零值', async () => {
+    let fail!: (error: Error) => void;
+    api.getLaunchpadFeed
+      .mockResolvedValueOnce(feed([], [entry('acme/hyper')]))
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    renderView();
+    await screen.findByTestId('launchpad-card-acme/hyper');
+    expect(titleBadge()).toBe('1');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect(screen.getByTestId('launchpad-card-acme/hyper')).toBeTruthy();
+    expect(titleBadge()).toBeUndefined();
+    await act(async () => fail(new Error('offline')));
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+    expect(titleBadge()).toBeUndefined();
   });
 
   it('离线快照展示提示条但不阻断浏览', async () => {
@@ -619,13 +657,15 @@ describe('LaunchpadView', () => {
       () => new Promise<LaunchpadFeedResponse>((resolve) => { resolveInitial = resolve; }),
     );
     renderView();
-    expect(screen.queryByRole('tablist', { name: '最新上架排序' })).toBeNull();
+    expect(screen.queryByRole('group', { name: '新品排序方式' })).toBeNull();
+    expect(titleBadge()).toBeUndefined();
     expect(screen.queryByText('广场还没有上架作品')).toBeNull();
 
     await act(async () => {
       resolveInitial(feed([], []));
     });
     expect(await screen.findByText('广场还没有上架作品')).toBeTruthy();
+    expect(titleBadge()).toBe('0');
 
     let resolveRefresh!: (v: LaunchpadFeedResponse) => void;
     api.getLaunchpadFeed.mockImplementationOnce(
@@ -633,13 +673,15 @@ describe('LaunchpadView', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
     expect(screen.getByText('广场还没有上架作品')).toBeTruthy();
-    expect(screen.queryByRole('tablist', { name: '最新上架排序' })).toBeNull();
+    expect(titleBadge()).toBeUndefined();
+    expect(screen.queryByRole('group', { name: '新品排序方式' })).toBeNull();
 
     await act(async () => {
       resolveRefresh(feed([], []));
     });
+    expect(titleBadge()).toBe('0');
     expect(screen.getByText('广场还没有上架作品')).toBeTruthy();
-    expect(screen.queryByRole('tablist', { name: '最新上架排序' })).toBeNull();
+    expect(screen.queryByRole('group', { name: '新品排序方式' })).toBeNull();
   });
 
   it('局部脉冲缺失讨论计数时不冲零卡片原有顶帖数与评论数', async () => {
@@ -910,21 +952,22 @@ describe('LaunchpadView 筛选与讨论', () => {
     const onDisplayPlatformCounts = vi.fn();
     const { props, rerender, unmount } = renderView({ onDisplayPlatformCounts });
     const counts = () => onDisplayPlatformCounts.mock.calls.at(-1)?.[0];
-    const badges = () => Array.from(document.querySelectorAll('.launchpad-section-title .count-badge')).map((b) => b.textContent);
     const search = await screen.findByLabelText('搜索作品或作者');
     expect(counts()).toEqual(filterSample.distribution.all);
-    expect(badges()).toEqual(['1', '2']);
+    expect(titleBadge()).toBe('3');
     fireEvent.change(search, { target: { value: 'acme' } });
     expect(counts()).toEqual(filterSample.distribution.acme);
     expect(cards()).toEqual(['acme/clip', 'acme/notes']);
-    expect(badges()).toEqual(['1', '1']);
+    expect(titleBadge()).toBe('2');
     rerender(<LaunchpadView {...props} selectedPlatforms={new Set<PlatformId>(['linux'])} />);
     fireEvent.click(screen.getByRole('tab', { name: '讨论热度' }));
     expect(counts()).toEqual(filterSample.distribution.acme);
     expect(cards()).toEqual(['acme/clip']);
-    expect(badges()).toEqual(['1', '0']);
+    expect(titleBadge()).toBe('1');
     fireEvent.change(search, { target: { value: 'missing' } });
     expect(Object.values(counts())).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(titleBadge()).toBe('0');
+    expect(screen.getByRole('group', { name: '新品排序方式' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
     expect(counts()).toEqual(filterSample.distribution.all);
     expect(cards()).toEqual(['acme/clip']);

@@ -692,9 +692,7 @@
       "submit_github": "前往 GitHub 提交投稿",
       "cancel": "取消"
     },
-    "spotlight_title": "置顶推荐",
     "spotlight_tag": "置顶推荐",
-    "recent_title": "最新上架",
     "sort": {
       "recommended": "推荐",
       "latest": "最新上架",

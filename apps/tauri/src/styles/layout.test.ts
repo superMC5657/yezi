@@ -136,7 +136,7 @@ describe('page card grids', () => {
   it.each([
     ['FeaturedView.tsx', 'compact', 2],
     ['CategoriesView.tsx', 'wide', 1],
-    ['LaunchpadView.tsx', 'wide', 2],
+    ['LaunchpadView.tsx', 'wide', 1],
   ])('%s uses the shared %s grid', (view, size, grids) => {
     const source = fs.readFileSync(path.join(here, '../views', view), 'utf8');
     expect(source.match(/className="card-grid [^"]*"/g)).toHaveLength(grids);

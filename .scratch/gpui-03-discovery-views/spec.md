@@ -3,7 +3,7 @@
 > 状态：Implemented（5 个 Issue 核心视图、Store、单测与 GPUI headless 测试已落地；部分在线翻页测试、趋势页/广场页交互与边界细节待后续复审收口）
 > 隶属路线图：[`.scratch/gpui-migration/map.md`](../gpui-migration/map.md)
 > 前置依赖：Group 2（[`.scratch/gpui-02-design-system-and-shell/spec.md`](../gpui-02-design-system-and-shell/spec.md)）
-> 关联契约：`CONTEXT.md`（双维目录筛选、精选货架与本地亲和度画像、最新入库、趋势榜、广场、开源平替元数据、单仓富卡派生缓存、搜索列表缓存）、`docs/count-display.md`、`docs/notifications.md`、ADR-0011/0014/0015/0021/0023/0024/0026/0027/0029/0030/0031。
+> 关联契约：`CONTEXT.md`（双维目录筛选、精选货架与本地亲和度画像、最新入库、趋势榜、广场、开源平替元数据、单仓富卡派生缓存、搜索列表缓存）、`docs/guides/count-display.md`、`docs/notifications.md`、ADR-0011/0014/0015/0021/0023/0024/0026/0027/0029/0030/0031。
 > React 对照源：`git show gpui-baseline:<path>`；`main` 上的后续前端修改按 `parity-ledger.md` 同步（见路线图 §3）。
 
 ---
@@ -17,16 +17,16 @@
 3. **最新入库（`LatestView`，`latest`）**：7d / 30d / 90d 时间窗切换 + 后端 `allowedIds` 预过滤分页 + `matched_ids` 侧栏平台分布上报 + 精准标题 `<CountBadge>` + 时间窗空态 / 平台筛空分流。
 4. **分类浏览（`CategoriesView`，`categories`）**：10 大功能分类大厅（各分类可用数与预览图标）+ 单分类子页（首帧稳定显示精确总数角标、上报该分类平台分布、`allowedIds` 预过滤分页）。
 5. **趋势榜（`TrendsView`，`trends`）**：6 大榜单（`daily / weekly / monthly / new / rising / healthy`）持久化记忆 + 语言/分类筛选 + `get_trend_board` SWR 缓存与降级横幅 + `enrich_trend_repos` 批量富卡与 `IconFetch` 趋势通道世代门控。
-6. **广场（`LaunchpadView`，`launchpad`）**：置顶推荐（`Spotlight`，恒带单色 `.status-tag`）+ 最新上架流 + 三档排序（`recommended / latest / discussions`）+ 作者自荐语引用块 + 乐观 Star/顶帖（未登录引导账号设置）+ 讨论脉冲同步 + 深链聚焦高亮，与 `catalog_apps` 物理隔离。
+6. **[广场](issues/05-launchpad-view-and-social-feed.md)**（`LaunchpadView`）：页头展示筛选后的总数和搜索框，工具栏提供排序与分类。置顶作品带单色标识，与普通作品共用宽卡片网格。三档排序只重排普通作品。卡片支持作者自荐语、Star、顶帖、讨论脉冲同步和深链高亮，数据与 `catalog_apps` 物理隔离。
 
 ---
 
 ## 2. 跨视图统一约束
 
 - **全站设备平台筛选闭环**：全部 6 个视图严格响应 `PlatformFilterStore.selected_platforms`；因平台筛空（底层数据集非空）一律展示带「重置设备筛选」按钮的 `FilterEmptyState`；
-- **侧栏平台分布动态上报**：离开视图自动重置为 `None`（回落全库分布）；进入最新入库（当前时间窗）、分类子页（当前分类）、趋势榜（当前榜单）、广场（置顶 ∪ 新品流）、搜索态（本地 ∪ 在线去重）分别上报本作用域的 6 平台计数；
+- **侧栏平台分布动态上报**　离开视图自动重置为 `None`，回落全库分布。最新入库按当前时间窗、分类子页按当前分类、趋势榜按当前榜单、广场按搜索与分类匹配的全部作品、搜索页按本地与在线去重后的结果分别上报六个平台的计数。
 - **零 WebView 直连与统一图标通道**：全部列表卡片均走 `AppIcon` / `CachedAvatar` 本地路径渲染，流式补图经 `IconStore` 四路 `IconLane` 世代门控（切换榜单/搜索词/标签页立即作废旧批次）；
-- **数量显示零违例**：严格执行 `docs/count-display.md`，分页列表标题角标取后端精确 `total`（绝不取当前已加载切片长度）；
+- **数量显示零违例**：严格执行 `docs/guides/count-display.md`，分页列表标题角标取后端精确 `total`（绝不取当前已加载切片长度）；
 - **弹窗解耦**：本组只派发 `OpenModal::*` 指令（Group 2 Issue 06），弹窗实现在 Group 5；本组验收以指令派发为准，端到端联调在 Group 6 Issue 04 回归中完成。
 
 ---
