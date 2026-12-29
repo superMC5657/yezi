@@ -2,7 +2,7 @@ import { webcrypto } from 'node:crypto';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
-import { createPluginDemo, checkDemoReference } from '../../demo/handlers/runtime';
+import { createPluginDemo, checkDemoReference, demoOffers } from '../../demo/handlers/runtime';
 import * as client from '../../services/api/client';
 import * as api from '../../services/api/plugins';
 import { ChangelogDrawer } from '../../views/InstalledView/ChangelogDrawer';
@@ -555,4 +555,126 @@ it('keeps identity and editable controls visible while secondary package details
   await click('插件详情');
   expect(screen.getByText(/SHA-256/)).toBeTruthy();
   expect(actions.some(a => ['run','options'].includes(a.action))).toBe(false);
+});
+
+it('discovers both official packages offline, guides first configuration and keeps one row per ID', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  render(<><PluginsRow /><PluginCommands {...source} /></>);
+  await click('管理');
+  expect((await screen.findByRole('tab', { name: '发现' })).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getAllByText('官方')).toHaveLength(2);
+  expect(screen.getAllByText(/Magpie/i).length).toBeGreaterThan(0);
+  expect(snapshot().runtime.state).toBe('missing');
+  expect(actions.every(a => a.action === 'snapshot')).toBe(true);
+  await click('安装 · 基础翻译');
+  const disclosure = await screen.findByLabelText('数据访问');
+  expect(disclosure.textContent).toContain('127.0.0.1');
+  expect(disclosure.textContent).toContain('更新日志');
+  expect(disclosure.textContent).not.toContain('SHA-256');
+  expect(screen.getByLabelText('插件详情').textContent).toContain('SHA-256');
+  expect((await screen.findByRole<HTMLInputElement>('checkbox')).checked).toBe(false);
+  fireEvent.click(screen.getByRole('checkbox'));
+  await click('信任并安装');
+  const select = await screen.findByRole<HTMLSelectElement>('combobox', { name: '模型或路由组' });
+  expect(select.value).toBe('');
+  expect(button('保存').disabled).toBe(true);
+  expect(snapshot().runtime.state).toBe('missing');
+  expect(actions.some(a => ['authorize', 'run', 'options'].includes(a.action))).toBe(false);
+  await click('读取选项');
+  await screen.findByRole('option', { name: 'Demo · demo/B' });
+  fireEvent.change(select, { target: { value: 'demo/B' } });
+  await click('保存');
+  const library = await screen.findByRole('tab', { name: /已安装/ });
+  expect(library.querySelector('.count-badge')?.textContent).toBe('1');
+  expect(library.getAttribute('aria-selected')).toBe('true');
+  fireEvent.click(screen.getByRole('tab', { name: '发现' }));
+  expect(screen.getAllByText('基础翻译')).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: '安装 · 基础翻译' })).toBeNull();
+  await click('安装 · 要点提炼');
+  await click('信任并安装');
+  const toggle = await screen.findByRole('switch', { name: '要点提炼', checked: false });
+  fireEvent.click(toggle);
+  expect((await screen.findByRole<HTMLSelectElement>('combobox', { name: '模型或路由组' })).value).toBe('');
+  await click('卸载');
+  await click('确认');
+  fireEvent.click(await screen.findByRole('tab', { name: '发现' }));
+  expect(await screen.findByRole('button', { name: '安装 · 要点提炼' })).toBeTruthy();
+  expect(snapshot().plugins[demoOffers[0].package.manifest.id].settings.model).toBe('demo/B');
+});
+
+it('localizes the package purpose and enum labels while keeping stable setting values', async () => {
+  await i18n.changeLanguage('en-US');
+  demo = createPluginDemo(undefined, demoOffers);
+  render(<PluginsRow />);
+  await click('Manage');
+  await click('Install · Translate');
+  expect(await screen.findByText(/Translate the selected text via local Magpie/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('checkbox'));
+  await click(i18n.t('plugins.trust'));
+  const target = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Target language' });
+  expect(target.selectedOptions[0].textContent).toBe('Follow app language');
+  expect(target.value).toBe('auto');
+  fireEvent.change(target, { target: { value: 'zh-CN' } });
+  expect(target.selectedOptions[0].textContent).toBe('Simplified Chinese');
+  await click('Load options');
+  await screen.findByRole('option', { name: 'Demo · demo/B' });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Model or route group' }), { target: { value: 'demo/B' } });
+  await click('Save');
+  expect(actions.find(a => a.action === 'configure')).toMatchObject({ settings: { target: 'zh-CN', model: 'demo/B' } });
+});
+
+it('keeps the library height stable and waits for the committed installation before guiding setup', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  let other: api.Snapshot | undefined;
+  dispatch = a => {
+    if (a.action === 'install') {
+      demo.dispatch({ action: 'repair', request: 'other-change' });
+      other = snapshot();
+    }
+    if (a.action === 'snapshot' && other) return other;
+    return demo.dispatch(a);
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  await click('安装 · 基础翻译');
+  fireEvent.click(await screen.findByRole('checkbox'));
+  await click('信任并安装');
+  await screen.findByText(i18n.t('plugins.empty'));
+  expect(screen.queryByRole('combobox')).toBeNull();
+  other = undefined;
+  await act(async () => publish());
+  expect(await screen.findByRole('combobox', { name: '模型或路由组' })).toBeTruthy();
+  await click('返回');
+  expect(screen.getByRole('dialog').classList.contains('modal-fill-height')).toBe(true);
+  fireEvent.click(screen.getByRole('tab', { name: '发现' }));
+  expect(screen.getByRole('dialog').classList.contains('modal-fill-height')).toBe(true);
+});
+
+it('directs a damaged bundled resource to client repair, never Bun repair', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  dispatch = a => {
+    if (a.action === 'bundled') throw 'bundle';
+    return demo.dispatch(a);
+  };
+  render(<PluginsRow />);
+  await click('管理');
+  await click('安装 · 基础翻译');
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain(i18n.t('plugins.bundle_error'));
+  expect(alert.textContent).not.toContain('Bun');
+});
+
+it('shows an invalid command input without claiming the package is broken', async () => {
+  seed();
+  dispatch = a => {
+    if (a.action === 'run') throw 'invalid_input';
+    return demo.dispatch(a);
+  };
+  render(<PluginCommands {...source} />);
+  await click(command);
+  await click('允许并运行');
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain(i18n.t('plugins.invalid_input'));
+  expect(alert.textContent).not.toContain(i18n.t('plugins.invalid'));
+  expect(button('重试')).toBeTruthy();
 });

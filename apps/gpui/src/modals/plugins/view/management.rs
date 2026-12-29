@@ -84,6 +84,7 @@ fn pause_message(l: Locale, reason: &str) -> String {
         "Execution" => "pause_execution",
         "Load" => "pause_load",
         "Integrity" => "pause_integrity",
+        "Bundle" => "bundle_error",
         "InvalidPackage" => "pause_invalid_package",
         _ => return format!("{} · {reason}", tr(l, "paused")),
     };
@@ -330,21 +331,40 @@ impl PluginDialog {
             this.choose(false, cx)
         })
         .icon(YeziIcon::Plus);
-        let mut body = v_flex().w_full().gap_2();
+        let mut body = v_flex().w_full().gap_3();
+        let has_offers = !s.discovery.is_empty();
+        if has_offers {
+            body = body.child(self.shelves(s, l, cx));
+            if !self.library {
+                return body.children(s.discovery.iter().map(|o| self.offer_card(o, l, cx)));
+            }
+        }
         if empty {
-            body = body
-                .items_center()
-                .child(glyph(YeziIcon::Puzzle, true, theme))
-                .child(
-                    div()
-                        .mt_2()
-                        .text_size(theme.typography.lg)
-                        .font_weight(FONT_WEIGHT_SEMIBOLD)
-                        .child(tr(l, "empty")),
-                )
-                .child(secondary(theme, tr(l, "empty_hint")).text_center())
-                .child(div().mt_3().child(install.primary().in_dialog()));
-        } else {
+            let button = if has_offers {
+                action(cx, "discover", tr(l, "discover"), |this, _| {
+                    this.library = false
+                })
+            } else {
+                install
+            };
+            return body.child(
+                v_flex()
+                    .items_center()
+                    .w_full()
+                    .gap_2()
+                    .child(glyph(YeziIcon::Puzzle, true, theme))
+                    .child(
+                        div()
+                            .mt_2()
+                            .text_size(theme.typography.lg)
+                            .font_weight(FONT_WEIGHT_SEMIBOLD)
+                            .child(tr(l, "empty")),
+                    )
+                    .child(secondary(theme, tr(l, "empty_hint")).text_center())
+                    .child(div().mt_3().child(button.primary().in_dialog())),
+            );
+        }
+        if !has_offers {
             body = body.child(
                 h_flex()
                     .justify_between()
@@ -356,20 +376,6 @@ impl PluginDialog {
                             .child(tr(l, "installed")),
                     )
                     .child(install),
-            );
-        }
-        for name in &s.bundled {
-            let n = name.clone();
-            body = body.child(
-                h_flex().child(
-                    action(
-                        cx,
-                        SharedString::from(format!("bundled-{name}")),
-                        format!("{} · {name}", tr(l, "bundled")),
-                        move |this, cx| this.submit(Action::Bundled { name: n.clone() }, cx),
-                    )
-                    .ghost(),
-                ),
             );
         }
         for (id, p) in &s.plugins {
@@ -384,7 +390,11 @@ impl PluginDialog {
                 .pt_3()
                 .pb_1()
                 .gap_3()
-                .child(glyph(YeziIcon::Package, false, theme))
+                .child(glyph(
+                    discovery::installed_icon(s, id, &p.package),
+                    false,
+                    theme,
+                ))
                 .child(
                     v_flex()
                         .flex_1()
@@ -392,8 +402,11 @@ impl PluginDialog {
                         .gap_1()
                         .child(div().truncate().child(name.to_owned()))
                         .child(secondary(theme, meta).text_size(theme.typography.sm))
-                        .when(!p.needs_configuration.is_empty(), |col| {
-                            col.child(secondary(theme, tr(l, "configuration_required")))
+                        .when(p.enabled && !p.needs_configuration.is_empty(), |col| {
+                            col.child(
+                                secondary(theme, tr(l, "needs_setup"))
+                                    .text_color(theme.palette.status_warning),
+                            )
                         })
                         .when_some(p.paused.as_deref(), |column, reason| {
                             column.child(
@@ -422,6 +435,11 @@ impl PluginDialog {
                     ),
                 );
                 continue;
+            }
+            if let Some(item) = discovery::for_package(s, id, &p.package)
+                .filter(|o| o.action == yezi_core::services::plugins::OfferAction::Update)
+            {
+                row = row.child(discovery::preview_button(item, l, cx));
             }
             if p.paused.is_some() {
                 row = row.child(
@@ -491,7 +509,10 @@ mod tests {
                 let text = runtime_message(locale, error);
                 assert!(text.ends_with(code) && !text.contains("plugins."));
             }
+            assert_eq!(error_key(Error::Bundle), "bundle_error");
+            assert_eq!(error_key(Error::InvalidInput), "invalid_input");
             for reason in [
+                "Bundle",
                 "Timeout",
                 "Execution",
                 "Load",

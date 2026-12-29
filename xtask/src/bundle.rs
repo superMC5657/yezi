@@ -1,3 +1,6 @@
+#[path = "../../packaging/plugin_files.rs"]
+pub(crate) mod plugin_files;
+
 use crate::icons::icon_dir;
 use crate::latest_json::ChannelArg;
 use crate::sign::{decode_secret_key, sign_file_with_key};
@@ -127,6 +130,7 @@ fn bundle_windows(
         );
     }
     verify_binary_channel(&binary_path, identity.channel)?;
+    verify_plugin_pin(root, &binary_path)?;
 
     let makensis = find_makensis()?;
     let nsis_dir = root
@@ -145,6 +149,7 @@ fn bundle_windows(
     let nsi_script = win_pkg_dir.join("installer.nsi");
     let icon_ico = icon_dir(root, identity.channel).join("icon.ico");
     let license_path = root.join("LICENSE");
+    let plugin_include = nsis_plugin_files(root, &nsis_dir)?;
 
     let binary_size_kb = std::fs::metadata(&binary_path)?.len().div_ceil(1024).max(1);
     let version_with_build = numeric_version_with_build(version);
@@ -160,6 +165,11 @@ fn bundle_windows(
     cmd.arg(format!("-DHOMEPAGE={}", identity.homepage));
     cmd.arg("-DINSTALLMODE=currentUser");
     cmd.arg(format!("-DLICENSE={}", license_path.display()));
+    cmd.arg(format!("-DPLUGIN_INCLUDE={}", plugin_include.display()));
+    cmd.arg(format!(
+        "-DPLUGIN_STAGING={}",
+        nsis_dir.join("plugins").display()
+    ));
     cmd.arg(format!("-DINSTALLERICON={}", icon_ico.display()));
     cmd.arg(format!("-DUNINSTALLERICON={}", icon_ico.display()));
     cmd.arg(format!(
@@ -243,6 +253,7 @@ fn bundle_macos(
             bail!("macOS release binary not found: {}", binary_path.display());
         }
         verify_binary_channel(&binary_path, channel)?;
+        verify_plugin_pin(root, &binary_path)?;
 
         let bundle_base = root
             .join("target")
@@ -346,6 +357,34 @@ const LICENSE_FILES: [(&str, &[u8]); 3] = [
     ),
 ];
 
+fn write_plugins(root: &Path, dir: &Path) -> Result<()> {
+    let files = plugin_files::read(root)?;
+    std::fs::create_dir_all(dir)?;
+    for (name, data) in files {
+        std::fs::write(dir.join(name), data)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn nsis_plugin_files(root: &Path, out: &Path) -> Result<PathBuf> {
+    let files = plugin_files::read(root)?;
+    let mut include = String::from("!macro InstallPlugins\n  SetOutPath \"$INSTDIR\\plugins\"\n");
+    let staging = out.join("plugins");
+    std::fs::create_dir_all(&staging)?;
+    for (file, bytes) in &files {
+        std::fs::write(staging.join(file), bytes)?;
+        include.push_str(&format!("  File \"${{PLUGIN_STAGING}}\\{file}\"\n"));
+    }
+    include.push_str("  SetOutPath \"$INSTDIR\"\n!macroend\n!macro RemovePlugins\n");
+    for file in files.keys() {
+        include.push_str(&format!("  Delete \"$INSTDIR\\plugins\\{file}\"\n"));
+    }
+    include.push_str("  RMDir \"$INSTDIR\\plugins\"\n!macroend\n");
+    let path = out.join("plugins.nsh");
+    std::fs::write(&path, include)?;
+    Ok(path)
+}
+
 fn write_licenses(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     for (name, data) in LICENSE_FILES {
@@ -369,6 +408,7 @@ pub fn write_macos_app_bundle(
     let resources_dir = contents.join("Resources");
     std::fs::create_dir_all(&macos_bin_dir)?;
     write_licenses(&resources_dir)?;
+    write_plugins(&repo_root()?, &resources_dir.join("plugins"))?;
 
     let dst_bin = macos_bin_dir.join(MAIN_BINARY_NAME);
     std::fs::copy(binary_path, &dst_bin)
@@ -492,6 +532,7 @@ fn bundle_linux(
         bail!("Linux release binary not found: {}", binary_path.display());
     }
     verify_binary_channel(&binary_path, channel)?;
+    verify_plugin_pin(root, &binary_path)?;
 
     let want_kinds = parse_bundle_kinds(args.bundles.as_deref(), &["deb", "appimage"]);
     let want_deb = want_kinds.iter().any(|k| k == "deb");
@@ -606,6 +647,7 @@ pub fn assemble_linux_appdir(
             .join("usr/share/doc")
             .join(channel.deb_package_name()),
     )?;
+    write_plugins(root, &appdir.join("usr/lib").join(bin_name).join("plugins"))?;
     let bin_dest = usr_bin.join(bin_name);
     std::fs::copy(binary_path, &bin_dest)?;
     set_executable(&bin_dest)?;
@@ -675,6 +717,11 @@ pub fn build_linux_deb(
         .iter()
         .map(|(_, bytes)| bytes.len() as u64)
         .sum::<u64>();
+    let plugins = plugin_files::read(root)?;
+    total_bytes += plugins
+        .values()
+        .map(|bytes| bytes.len() as u64)
+        .sum::<u64>();
     let installed_kb = total_bytes.div_ceil(1024).max(1);
 
     let deb_version = version.replace('-', "~");
@@ -709,6 +756,14 @@ pub fn build_linux_deb(
                 &mut tar,
                 &format!("usr/share/doc/{deb_pkg_name}/{name}"),
                 data,
+                0o644,
+            )?;
+        }
+        for (name, bytes) in plugins {
+            append_tar_bytes(
+                &mut tar,
+                &format!("usr/lib/{}/plugins/{name}", channel.installed_binary_name()),
+                &bytes,
                 0o644,
             )?;
         }
@@ -830,6 +885,21 @@ fn parse_bundle_kinds(raw: Option<&str>, defaults: &[&str]) -> Vec<String> {
             .collect(),
         None => defaults.iter().map(|s| (*s).to_string()).collect(),
     }
+}
+
+/// A prebuilt client can be from the right channel but pinned to a different distribution.
+pub(crate) fn verify_plugin_pin(root: &Path, binary: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let files = plugin_files::read(root)?;
+    let pin = format!("{:x}", Sha256::digest(&files["index.json"]));
+    let bytes = std::fs::read(binary)?;
+    if !bytes.windows(pin.len()).any(|part| part == pin.as_bytes()) {
+        bail!(
+            "rebuild {} with the current bundled plugin index",
+            binary.display()
+        );
+    }
+    Ok(())
 }
 
 /// Prefix of the compile-time channel marker that `apps/gpui/src/main.rs` embeds via

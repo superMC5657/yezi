@@ -1576,6 +1576,7 @@ fn plugin_limits_and_pinned_binary_ignore_external_overrides() {
     let (merged, _) = load_external_config(
         r#"
         [plugins]
+        bundled_index_sha256 = "different"
         frame_bytes = 1
         table_columns = 1
         table_title_bytes = 1
@@ -1591,5 +1592,8 @@ fn plugin_limits_and_pinned_binary_ignore_external_overrides() {
     for key in ["table_columns", "table_title_bytes", "table_cell_bytes"] {
         assert!(merged.plugins[key].as_integer().is_some_and(|v| v > 1));
     }
+    let pin = merged.plugins["bundled_index_sha256"].as_str().unwrap();
+    assert_eq!(pin.len(), 64);
+    assert!(pin.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(merged.plugins, embedded.plugins);
 }

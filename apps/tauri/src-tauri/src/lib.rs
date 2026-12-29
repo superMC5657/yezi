@@ -47,6 +47,13 @@ pub fn run() {
 
             let mut opts = BootstrapOptions::new(tauri::async_runtime::handle().inner().clone())
                 .with_channel(TAURI_CHANNEL);
+            if !cfg!(debug_assertions) {
+                opts.plugin_resources = app
+                    .path()
+                    .resource_dir()
+                    .ok()
+                    .map(|root| root.join("plugins"));
+            }
             // 外部插件接管全局日志与 WebView 转发。
             opts.init_logger = false;
             #[cfg(mobile)]

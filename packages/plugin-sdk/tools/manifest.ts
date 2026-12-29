@@ -7,11 +7,12 @@ export interface Manifest {
   version: string
   api: 1 | 2
   name: string
+  purpose_en?: string
   entry: "index.js"
   permissions: { content?: ("readme" | "changelog")[], network: (string | { kind: "loopback", service: string, host: "127.0.0.1" })[] }
   requires?: string[]
   commands: (Named & { location: string, input?: {kind: string, fields?: string[], min?: number, max?: number}, result?: "markdown" | "text" | "table" })[]
-  settings: (Named & { kind: "text" | "enum" | "dynamic" | "boolean", required?: boolean, default?: string | boolean, options?: string[] })[]
+  settings: (Named & { kind: "text" | "enum" | "dynamic" | "boolean", required?: boolean, default?: string | boolean, options?: string[], option_labels?: Record<string,{title:string,title_en?:string}> })[]
 }
 
 function check(condition: unknown, field: string): asserts condition {
@@ -77,10 +78,10 @@ function validateV1(m: Row, permissions: Row, commands: Row[]) {
 
 function validateV2(m: Row, permissions: Row, commands: Row[], settings: Row[]) {
   check(!("content" in permissions), "API v2 uses command input")
-  fields(m, ["api", "id", "entry", "name", "name_en", "version", "publisher", "purpose", "paid",
+  fields(m, ["api", "id", "entry", "name", "name_en", "version", "publisher", "purpose", "purpose_en", "paid",
     "forwarding", "commands", "requires", "permissions", "settings"], "manifest")
   check(distinct(m.requires), "requires")
-  check(label(m.purpose) && (m.publisher === undefined || label(m.publisher))
+  check((m.purpose_en === undefined || label(m.purpose_en)) && label(m.purpose) && (m.publisher === undefined || label(m.publisher))
     && typeof m.forwarding === "boolean" && typeof m.paid === "boolean", "risk declarations")
   fields(permissions, ["network"], "permissions")
   const { network } = permissions
@@ -138,8 +139,16 @@ export function parseManifest(text: string): Manifest {
   if (m.api === 1) validateV1(m, m.permissions, m.commands)
   else validateV2(m, m.permissions, m.commands, m.settings)
   for (const s of m.settings) {
-    fields(s, ["id", "title", "title_en", "kind", "default", "options", ...(m.api === 2 ? ["required"] : [])], "setting")
+    fields(s, ["id", "title", "title_en", "kind", "default", "options", ...(m.api === 2 ? ["required", "option_labels"] : [])], "setting")
     check(s.required === undefined || typeof s.required === "boolean", "required")
+    if (s.option_labels !== undefined) {
+      check(s.kind === "enum" && record(s.option_labels) && Array.isArray(s.options), "option labels")
+      for (const [key, data] of Object.entries(s.option_labels)) {
+        check(s.options.includes(key) && record(data) && label(data.title) &&
+          (data.title_en === undefined || label(data.title_en)), "option label")
+        fields(data, ["title", "title_en"], "option label")
+      }
+    }
     if (m.api === 2 && s.kind === "boolean") {
       check((s.default === undefined || typeof s.default === "boolean") &&
         (s.options === undefined || (Array.isArray(s.options) && !s.options.length)), "boolean setting")

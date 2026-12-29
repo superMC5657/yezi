@@ -1,4 +1,5 @@
 //! Desktop plugin service. Only the content provider can supply text.
+mod bundle;
 mod contract;
 mod host;
 mod package;

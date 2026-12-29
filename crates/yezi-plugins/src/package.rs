@@ -100,6 +100,22 @@ pub fn archive(bytes: &[u8], max: usize) -> Result<ZipArchive<Cursor<&[u8]>>> {
     }
     Ok(archive)
 }
+pub(crate) fn newer(candidate: &str, installed: &str) -> bool {
+    let parse = semver::Version::parse;
+    matches!((parse(candidate),parse(installed)),(Ok(a),Ok(b)) if a.cmp_precedence(&b).is_gt())
+}
+
+pub fn reserved(id: &str, api: u32) -> bool {
+    // Existing v1 clients only reserved yezi.*. The pinned index protects exact official IDs.
+    id.starts_with("yezi.") || (api >= 2 && id.starts_with("dev.yezi."))
+}
+
+pub fn raw_manifest(bytes: &[u8], p: &Policy) -> Result<Value> {
+    let mut zip = archive(bytes, p.entries)?;
+    let raw = read_limit(zip.by_name("plugin.json")?, p.manifest_bytes)?;
+    serde_json::from_slice(&raw).map_err(|_| Error::InvalidPackage)
+}
+
 pub fn inspect(bytes: &[u8], source: Source, p: &Policy) -> Result<Package> {
     if bytes.len() > p.zip_bytes {
         return Err(Error::Limit);
@@ -133,7 +149,7 @@ pub fn inspect(bytes: &[u8], source: Source, p: &Policy) -> Result<Package> {
         &read_limit(zip.by_name("plugin.json")?, p.manifest_bytes)?,
         p.support,
     )?;
-    if manifest.id.starts_with("yezi.") && source != Source::Bundled {
+    if reserved(&manifest.id, manifest.api) && source != Source::Bundled {
         return Err(Error::Identity);
     }
     Ok(Package {

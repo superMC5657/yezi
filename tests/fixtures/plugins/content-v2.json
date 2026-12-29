@@ -6,18 +6,20 @@
   "api": 2,
   "entry": "index.js",
   "publisher": "Example",
-  "purpose": "Format the approved text",
+  "purpose": "格式化已授权的正文",
+  "purpose_en": "Format the approved text",
   "forwarding": true,
   "paid": true,
   "requires": ["content.readme", "content.changelog", "result.text", "result.markdown", "settings.dynamic", "network.loopback"],
   "permissions": { "network": [{ "kind": "loopback", "service": "sample", "host": "127.0.0.1" }] },
   "commands": [
-    { "id": "echo", "title": "原文", "location": "app.readme.actions", "input": { "kind": "content.readme" }, "result": "text" },
+    { "id": "echo", "title": "原文", "title_en": "Original", "location": "app.readme.actions", "input": { "kind": "content.readme" }, "result": "text" },
     { "id": "changes", "title": "日志", "location": "app.changelog.actions", "input": { "kind": "content.changelog" }, "result": "markdown" }
   ],
   "settings": [
     { "id": "route", "kind": "dynamic", "title": "路由", "required": true },
-    { "id": "format", "kind": "enum", "title": "格式", "options": ["plain", "short"], "default": "plain" },
+    { "id": "format", "kind": "enum", "title": "格式", "title_en": "Format", "options": ["plain", "short"], "default": "plain",
+      "option_labels": { "plain": { "title": "纯文本", "title_en": "Plain" } } },
     { "id": "compact", "kind": "boolean", "title": "紧凑", "default": false }
   ]
 }

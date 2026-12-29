@@ -26,6 +26,8 @@ pub struct BootstrapOptions {
     pub data_dir: Option<PathBuf>,
     /// 显式覆写缓存目录（缺省为 `<data_dir>/cache`；移动端可注入独立系统缓存沙盒目录）。
     pub cache_dir: Option<PathBuf>,
+    /// Directory containing the client-pinned offline plugin index and ZIPs.
+    pub plugin_resources: Option<PathBuf>,
     /// 显式覆写日志目录（缺省为 `<data_dir>/logs`）。
     pub log_dir: Option<PathBuf>,
     /// 显式覆写运行通道（[`ReleaseChannel::Stable`] 或 [`ReleaseChannel::Preview`]；缺省沿用内置 `config/yezi.toml` 的 `[app].channel`）。
@@ -49,6 +51,7 @@ impl BootstrapOptions {
         Self {
             data_dir: None,
             cache_dir: None,
+            plugin_resources: None,
             log_dir: None,
             channel: None,
             tokio,
@@ -489,7 +492,11 @@ impl CoreRuntime {
             signals: signals.clone(),
         });
 
-        let plugins = crate::services::plugins::PluginFacade::new(&state, opts.tokio.clone());
+        let plugins = crate::services::plugins::PluginFacade::new(
+            &state,
+            opts.tokio.clone(),
+            opts.plugin_resources.clone(),
+        );
 
         if let Err(error) = crate::installer::startup::reconcile(state.as_ref()) {
             log::warn!("未完成的安装或恢复记录需要人工核对：{error}");

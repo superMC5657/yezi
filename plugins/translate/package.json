@@ -1,0 +1,7 @@
+{
+  "name": "yezi-translate",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "dependencies": { "@lezer/markdown": "1.8.3" }
+}

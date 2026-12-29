@@ -1,0 +1,193 @@
+{
+  "format": 1,
+  "packages": [
+    {
+      "id": "dev.yezi.translate",
+      "version": "1.0.0",
+      "api": 2,
+      "requires": [
+        "content.readme",
+        "content.changelog",
+        "result.markdown",
+        "settings.dynamic",
+        "network.loopback"
+      ],
+      "publisher": "YeZi",
+      "official": true,
+      "icon": "languages",
+      "summary": "在简体中文和英语之间翻译 README 与更新日志，保留代码和链接。",
+      "summary_en": "Translate READMEs and release notes between Chinese and English, keeping code and links intact.",
+      "history": [],
+      "path": "translate.zip",
+      "bytes": 32807,
+      "sha256": "be9aa61626dfb352fcb2e2f6179a2d1c6e82897719c77361542048d5a64f6835",
+      "manifest": {
+        "id": "dev.yezi.translate",
+        "name": "基础翻译",
+        "name_en": "Translate",
+        "version": "1.0.0",
+        "api": 2,
+        "entry": "index.js",
+        "publisher": "YeZi",
+        "purpose": "通过本机 Magpie 翻译当前正文，保留代码和链接。",
+        "purpose_en": "Translate the selected text via local Magpie, preserving code and links.",
+        "forwarding": true,
+        "paid": true,
+        "requires": [
+          "content.readme",
+          "content.changelog",
+          "result.markdown",
+          "settings.dynamic",
+          "network.loopback"
+        ],
+        "permissions": {
+          "network": [
+            {
+              "kind": "loopback",
+              "service": "magpie",
+              "host": "127.0.0.1"
+            }
+          ]
+        },
+        "commands": [
+          {
+            "id": "translate-readme",
+            "title": "翻译 README",
+            "location": "app.readme.actions",
+            "input": {
+              "kind": "content.readme"
+            },
+            "result": "markdown",
+            "title_en": "Translate README"
+          },
+          {
+            "id": "translate-changelog",
+            "title": "翻译更新日志",
+            "location": "app.changelog.actions",
+            "input": {
+              "kind": "content.changelog"
+            },
+            "result": "markdown",
+            "title_en": "Translate release notes"
+          }
+        ],
+        "settings": [
+          {
+            "id": "model",
+            "kind": "dynamic",
+            "title": "模型或路由组",
+            "required": true,
+            "title_en": "Model or route group"
+          },
+          {
+            "id": "target",
+            "kind": "enum",
+            "title": "目标语言",
+            "options": [
+              "auto",
+              "zh-CN",
+              "en-US"
+            ],
+            "default": "auto",
+            "title_en": "Target language",
+            "option_labels": {
+              "auto": {
+                "title": "跟随界面",
+                "title_en": "Follow app language"
+              },
+              "zh-CN": {
+                "title": "简体中文",
+                "title_en": "Simplified Chinese"
+              },
+              "en-US": {
+                "title": "英语",
+                "title_en": "English"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev.yezi.digest",
+      "version": "1.0.0",
+      "api": 2,
+      "requires": [
+        "content.readme",
+        "content.changelog",
+        "result.text",
+        "settings.dynamic",
+        "network.loopback"
+      ],
+      "publisher": "YeZi",
+      "official": true,
+      "icon": "list",
+      "summary": "快速了解应用用途、使用限制和升级前需要做的事。",
+      "summary_en": "See what an app does, its limitations and what to do before an upgrade.",
+      "history": [],
+      "path": "digest.zip",
+      "bytes": 7816,
+      "sha256": "350bd7a64b3e9da298cb092bd2359bff8bcc1478c956e5d1dac590fa7a20ce33",
+      "manifest": {
+        "id": "dev.yezi.digest",
+        "name": "要点提炼",
+        "name_en": "Key points",
+        "version": "1.0.0",
+        "api": 2,
+        "entry": "index.js",
+        "publisher": "YeZi",
+        "purpose": "通过本机 Magpie 提炼用途、限制和升级注意事项。",
+        "purpose_en": "Summarize the purpose, limits and upgrade steps via local Magpie.",
+        "forwarding": true,
+        "paid": true,
+        "requires": [
+          "content.readme",
+          "content.changelog",
+          "result.text",
+          "settings.dynamic",
+          "network.loopback"
+        ],
+        "permissions": {
+          "network": [
+            {
+              "kind": "loopback",
+              "service": "magpie",
+              "host": "127.0.0.1"
+            }
+          ]
+        },
+        "commands": [
+          {
+            "id": "digest-readme",
+            "title": "提炼 README",
+            "location": "app.readme.actions",
+            "input": {
+              "kind": "content.readme"
+            },
+            "result": "text",
+            "title_en": "Summarize README"
+          },
+          {
+            "id": "digest-changelog",
+            "title": "提炼更新日志",
+            "location": "app.changelog.actions",
+            "input": {
+              "kind": "content.changelog"
+            },
+            "result": "text",
+            "title_en": "Summarize release notes"
+          }
+        ],
+        "settings": [
+          {
+            "id": "model",
+            "kind": "dynamic",
+            "title": "模型或路由组",
+            "required": true,
+            "title_en": "Model or route group"
+          }
+        ]
+      }
+    }
+  ]
+}

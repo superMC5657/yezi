@@ -475,9 +475,19 @@ async fn unavailable_retains_v1_fault_semantics_and_is_retryable_in_v2() {
     provision(dir.path());
     let s = service(dir.path());
     let path = dir.path().join("errors.zip");
-    let legacy = r#"export default {commands:{echo(){throw {code:"unavailable"}}}}"#;
+    let legacy = r#"let requests = 0; export default {commands:{echo(){throw {code:requests++?"unavailable":"invalid_input"}}}}"#;
     fs::write(&path, package(VALID, legacy, None)).unwrap();
     let id = install(&s, &path, true).await;
+    let p = prompt(&s, &id, "old-input").await;
+    assert!(matches!(
+        s.dispatch(Action::Run {
+            permit: p.permit,
+            access: Access::Once
+        })
+        .await,
+        Err(Error::InvalidSetting)
+    ));
+    assert!(s.snapshot().plugins[&id].paused.is_none());
     let p = prompt(&s, &id, "old").await;
     assert!(matches!(
         s.dispatch(Action::Run {
@@ -488,7 +498,7 @@ async fn unavailable_retains_v1_fault_semantics_and_is_retryable_in_v2() {
         Err(Error::Execution)
     ));
     assert!(s.snapshot().plugins[&id].paused.is_some());
-    let v2 = r#"export default {commands:{echo(){throw {code:"unavailable"}},changes(){}},
+    let v2 = r#"export default {commands:{echo({settings}){throw {code:settings.route==="input"?"invalid_input":"unavailable"}},changes(){}},
         options:{route(){return []}},preflight(){return "ready"}}"#;
     fs::write(&path, package(CONTENT_V2, v2, None)).unwrap();
     let id = install(&s, &path, true).await;
@@ -502,6 +512,17 @@ async fn unavailable_retains_v1_fault_semantics_and_is_retryable_in_v2() {
         .await,
         Err(Error::ServiceUnavailable)
     ));
+    assert!(s.snapshot().plugins[&id].paused.is_none());
+    configure(&s, &id, "input").await;
+    let p = prompt(&s, &id, "input").await;
+    let error = s
+        .dispatch(Action::Run {
+            permit: p.permit,
+            access: Access::Once,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(serde_json::to_value(error).unwrap(), "invalid_input");
     assert!(s.snapshot().plugins[&id].paused.is_none());
     s.shutdown().await;
 }

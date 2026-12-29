@@ -22,6 +22,12 @@ path = "src/main.rs"
 core-client-update = []
 
 [build-dependencies]
+anyhow = "1"
+zip.workspace = true
+flate2.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+toml.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]

@@ -39,6 +39,8 @@ ${UnStrLoc}
 !ifndef VERSION
   !define VERSION "0.2.4"
 !endif
+!include "${PLUGIN_INCLUDE}"
+
 !ifndef VERSIONWITHBUILD
   !define VERSIONWITHBUILD "0.2.4.0"
 !endif
@@ -457,6 +459,7 @@ Section Install
   File "/oname=LICENSE" "${PACKAGING_WIN_DIR}\..\..\LICENSE"
   File "/oname=NOTICE" "${PACKAGING_WIN_DIR}\..\..\NOTICE"
   File "/oname=LICENSE-APACHE" "${PACKAGING_WIN_DIR}\..\..\apps\gpui\vendor\gpui_platform_windows\LICENSE-APACHE"
+  !insertmacro InstallPlugins
   File "/oname=${MAINBINARYNAME}.exe" "${MAINBINARYSRCPATH}"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -554,6 +557,7 @@ Section Uninstall
   !insertmacro YeZiUninstallProtocol
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"
+  !insertmacro RemovePlugins
   Delete "$INSTDIR\LICENSE-APACHE"
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
 

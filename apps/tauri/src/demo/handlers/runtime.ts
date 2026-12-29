@@ -1,5 +1,6 @@
 import { PROJECT_CONFIG } from '../../config/projectConfig';
-import type { Action, Package, Preview, Prompt, Snapshot } from '../../services/api/plugins';
+import type { Action, Offer, Package, Preview, Prompt, Snapshot } from '../../services/api/plugins';
+import bundled from '../../../../../assets/plugins/index.json';
 import { emitDemoEvent } from '../demoState';
 
 export function checkDemoReference(ref: Record<string, unknown>) {
@@ -11,8 +12,23 @@ export function checkDemoReference(ref: Record<string, unknown>) {
     (ref.kind === 'readme' && (ref.releaseId || ref.tag))) throw 'missing_evidence';
 }
 
+// Static descriptions only. The Demo never loads the ZIPs or resolves the named services.
+export const demoOffers: Offer[] = bundled.packages.map(item => {
+  const m = item.manifest;
+  const manifest: Package['manifest'] = {
+    ...m, api: 2,
+    commands: m.commands as Package['manifest']['commands'],
+    permissions: { content: ['readme', 'changelog'], network: [], services: m.permissions.network },
+    settings: m.settings.map(s => ({ ...s, default: 'default' in s ? s.default : '', options: 'options' in s ? s.options : [] })) as Package['manifest']['settings'],
+  };
+  return {
+    action: 'install', icon: item.icon as Offer['icon'], summary: item.summary, summary_en: item.summary_en,
+    package: { source: 'bundled', digest: item.sha256, manifest, capabilities: m.requires },
+  };
+});
+
 // In-memory fixtures only. No access to local packages, Bun or application text.
-export function createPluginDemo(fixture?: Package) {
+export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
   const id = fixture?.manifest.id ?? 'example.preview';
   const sample: Package = fixture ?? {
     source: 'local', digest: 'demo',
@@ -31,46 +47,59 @@ export function createPluginDemo(fixture?: Package) {
   const next = () => String(++serial);
   const runtimeBuild = PROJECT_CONFIG.plugins.targets['windows-x86_64'];
   const state: Snapshot = {
-    storage_error: false, revision: 0, plugins: {}, bundled: [], diagnostics: [], development: false,
+    storage_error: false, revision: 0, plugins: {}, bundle_error: false, discovery: structuredClone(discovery), diagnostics: [], development: false,
     runtime: { state: 'missing', version: runtimeBuild.version, target: 'Demo', bytes: runtimeBuild.bytes, downloaded: 0, disk: 0 },
   };
   const permits = new Map<string, Extract<Action, { action: 'authorize' }>>();
   let preview: Preview | null = null;
-  const defaults = () => Object.fromEntries(sample.manifest.settings.filter(s =>
+  const defaults = (pkg: Package) => Object.fromEntries(pkg.manifest.settings.filter(s =>
     s.kind !== 'dynamic' || s.default).map(s => [s.id, s.default]));
-  let retained = defaults();
-  const missing = (settings: Record<string, string>) =>
-    sample.manifest.settings.filter(s => s.required && !settings[s.id]?.trim()).map(s => s.id);
+  const retained = new Map<string, Record<string, string>>();
+  const missing = (pkg: Package, settings: Record<string, string>) =>
+    pkg.manifest.settings.filter(s => s.required && !settings[s.id]?.trim()).map(s => s.id);
   function ready() {
     state.runtime.state = 'ready';
     state.runtime.disk = runtimeBuild.size;
     return changed();
   }
   function changed() {
+    for (const offer of state.discovery) {
+      const item = state.plugins[offer.package.manifest.id];
+      offer.action = item ? 'installed' : 'install';
+    }
     emitDemoEvent('yezi://plugins-changed', ++state.revision);
     return null;
   }
-  function choose() {
-    const current = state.plugins[id];
-    const pkg = structuredClone(sample);
-    if (current) pkg.manifest.version = '1.0.' + next();
-    preview = { token: next(), id, package: pkg, current, settings: { ...(current?.settings ?? retained) } };
+  function previewPackage(pkg: Package) {
+    const key = pkg.manifest.id;
+    const current = state.plugins[key];
+    if (current && pkg.source === 'local') pkg.manifest.version = '1.0.' + next();
+    preview = { token: next(), id: key, package: pkg, current,
+      settings: { ...(current?.settings ?? retained.get(key) ?? defaults(pkg)) } };
     return structuredClone(preview);
   }
+  const choose = () => previewPackage(structuredClone(sample));
   function dispatch(a: Action) {
+    const id = 'id' in a ? a.id : a.action === 'install' ? preview?.id ?? ''
+      : a.action === 'run' ? permits.get(a.permit)?.id ?? '' : '';
     const p = state.plugins[id];
-    if ('id' in a && (a.id !== id || !p)) throw 'identity';
+    if ('id' in a && !p) throw 'identity';
     switch (a.action) {
+      case 'bundled': {
+        const offer = state.discovery.find(o => o.package.manifest.id === a.name);
+        if (!offer || offer.action !== 'install') throw 'identity';
+        return previewPackage(structuredClone(offer.package));
+      }
       case 'snapshot': return structuredClone(state);
       case 'install':
         if (!preview || preview.token !== a.token) throw 'expired';
         state.plugins[id] = { generation: next(), grants: [], enabled: p?.enabled ?? a.enable,
-          previous: p?.package, settings: preview.settings, needs_configuration: missing(preview.settings), package: preview.package };
+          previous: p?.package, settings: preview.settings, needs_configuration: missing(preview.package, preview.settings), package: preview.package };
         preview = null;
         break;
       case 'enable': p.enabled = a.enabled; break;
       case 'remove':
-        retained = a.purge ? defaults() : p.settings;
+        if (a.purge) retained.delete(id); else retained.set(id, p.settings);
         delete state.plugins[id];
         preview = null;
         break;
@@ -81,16 +110,16 @@ export function createPluginDemo(fixture?: Package) {
         break;
       case 'revoke': break;
       case 'configure':
-        if (sample.manifest.api === 1 && !['Text', 'Markdown'].includes(a.settings.format)) throw 'invalid_setting';
+        if (p.package.manifest.api === 1 && !['Text', 'Markdown'].includes(a.settings.format)) throw 'invalid_setting';
         p.settings = { ...a.settings };
-        p.needs_configuration = missing(p.settings);
+        p.needs_configuration = missing(p.package, p.settings);
         break;
       case 'clean': state.runtime.state = 'missing'; state.runtime.disk = 0; return changed();
       case 'repair': return ready();
       case 'options':
-        if (!p.enabled || !sample.manifest.settings.some(s => s.id === a.key && s.kind === 'dynamic')) throw 'disabled';
+        if (!p.enabled || !p.package.manifest.settings.some(s => s.id === a.key && s.kind === 'dynamic')) throw 'disabled';
         ready();
-        return sample.manifest.api === 2 ? [{ value: 'demo/A', label: 'Demo' }, { value: 'demo/B', label: 'Demo' }]
+        return p.package.manifest.api === 2 ? [{ value: 'demo/A', label: 'Demo' }, { value: 'demo/B', label: 'Demo' }]
           : ['Text', 'Markdown'];
       case 'authorize': {
         checkDemoReference({ ...a.reference });
@@ -109,22 +138,28 @@ export function createPluginDemo(fixture?: Package) {
         permits.delete(a.permit);
         if (a.access !== 'once') p.grants.push({ command: req.command, kind: req.reference.kind, account: 'Demo', duration: a.access });
         ready();
-        return { type: 'text', content: 'Demo · ' + req.reference.appId };
+        const type = p.package.manifest.commands.find(c => c.id === req.command)?.result ?? 'text';
+        return { type, content: 'Demo · ' + req.reference.appId };
       }
       case 'cancel':
         for (const [token, req] of permits) if (req.request === a.request) permits.delete(token);
         return null;
       default: throw 'unsupported';
     }
-    permits.clear();
-    if (p) { p.grants = []; p.generation = next(); }
-    return changed();
+    for (const [token, req] of permits) if (req.id === id) permits.delete(token);
+    if (p && state.plugins[id] === p) { p.grants = []; p.generation = next(); }
+    changed();
+    const installed = state.plugins[id];
+    if ((a.action === 'install' || a.action === 'enable') && installed?.enabled && installed.needs_configuration?.length) {
+      return { id, generation: installed.generation, revision: state.revision };
+    }
+    return null;
   }
   function logout() {
     permits.clear();
-    if (state.plugins[id]) dispatch({ action: 'revoke', id });
+    for (const id of Object.keys(state.plugins)) dispatch({ action: 'revoke', id });
   }
   return { choose, dispatch, logout };
 }
 
-export const demoPlugins = createPluginDemo();
+export const demoPlugins = createPluginDemo(undefined, demoOffers);

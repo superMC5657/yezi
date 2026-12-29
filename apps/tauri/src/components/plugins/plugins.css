@@ -39,7 +39,43 @@
 .plugin-body label { display: flex; align-items: center; gap: 8px; }
 .plugin-result { white-space: pre-wrap; user-select: text; }
 
-.plugin-manager { flex: 1; }
+.plugin-manager { flex: 1; gap: 16px; }
+.plugin-shelf-heading, .plugin-offer-main, .plugin-offer-title, .plugin-official, .plugin-offer-note {
+  display: flex;
+  align-items: center;
+}
+.plugin-shelf-heading { justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.plugin-discovery { display: flex; flex-direction: column; gap: 12px; }
+.plugin-offer {
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-fill-control);
+}
+.plugin-offer-main { gap: 14px; }
+.plugin-offer-main .plugin-glyph { align-self: flex-start; background: var(--bg-card); }
+.plugin-offer-info { min-width: 0; flex: 1; }
+.plugin-offer-title { gap: 8px; flex-wrap: wrap; color: var(--text-primary); }
+.plugin-offer-title strong {
+  font-size: var(--font-lg);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -.01em;
+}
+.plugin-official, .plugin-version { font-size: var(--font-sm); color: var(--text-secondary); }
+.plugin-official { gap: 3px; font-weight: var(--font-weight-medium); }
+.plugin-offer-info p { margin: 4px 0 0; font-size: var(--font-base); color: var(--text-secondary); line-height: 1.6; }
+.plugin-offer-action { flex-shrink: 0; }
+.plugin-offer-action.btn-secondary { background: var(--bg-card); color: var(--text-primary); border-color: transparent; }
+.plugin-offer-action.btn-secondary:hover { background: var(--bg-card-hover); border-color: var(--border-highlight); }
+.plugin-offer-note {
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--font-sm);
+}
+.plugin-offer-note svg { flex: none; }
+
 .plugin-empty {
   margin-block: auto;
   display: flex;
@@ -173,7 +209,20 @@
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 7px 18px;
 }
-.plugin-package-label { margin-bottom: 8px; }
+.plugin-purpose {
+  margin: 0 0 8px;
+  color: var(--text-primary);
+  line-height: 1.6;
+  user-select: text;
+}
+.plugin-facts.plugin-metadata {
+  margin-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 12px;
+  font-size: var(--font-sm);
+  gap: 5px 18px;
+}
+.plugin-facts.plugin-metadata dd { color: var(--text-secondary); }
 .plugin-package-label strong { font-size: var(--font-lg); color: var(--text-primary); }
 .plugin-facts dt { color: var(--text-secondary); }
 .plugin-facts dd { margin: 0; color: var(--text-primary); user-select: text; }

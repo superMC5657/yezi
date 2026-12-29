@@ -1,6 +1,6 @@
 # 02　共用 Magpie 客户端与模型设置
 
-Status: needs-triage
+Status: resolved
 
 [056 规格](../spec.md) · 前置 [01](01-inputs.md)
 
@@ -22,3 +22,7 @@ Status: needs-triage
 - 覆盖 401、429、5xx、超时、取消和服务报告上下文超限。禁止回显凭据或触发叶子账号登出。同一 Bun 下两插件并行，取消互不影响。
 
 ## Comments
+
+[官方接入说明](https://github.com/yetone/magpie/blob/main/docs/integrating.md)核对了端口、hello、模型目录、分组 ID 和应用标识。共享 TypeScript 客户端使用单条 IPv4 回环连接，不解析上游凭据，检查通过后按同一取消信号交付一次。Bun 全套 18 项、307 条断言通过，含固定代理、路由替换、重复 ID、分块响应、401/429、取消与限额。两插件真实 Worker 并行留在 06 复测。
+
+复验补充同名路由换端口。只把核验端口号保存在 SDK 私有偏好，选项、检查和发送前检测到端口变化就要求重读。停服仍可重试。保留旧值用于编辑，不带入有效设置。两款插件合计 37 项、522 条断言通过。

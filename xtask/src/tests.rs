@@ -223,6 +223,17 @@ fn macos_and_linux_bundles_share_deeplinks_with_separate_channel_identities() {
     .expect("assemble .app");
     assert!(app_dir.join("Contents/MacOS/yezi-gpui").is_file());
     assert!(app_dir.join("Contents/Resources/icon.icns").is_file());
+    let plugins: Vec<_> = std::fs::read_dir(root.join("assets/plugins"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(plugins.len(), 3);
+    for f in &plugins {
+        assert_eq!(
+            std::fs::read(app_dir.join("Contents/Resources/plugins").join(f)).unwrap(),
+            std::fs::read(root.join("assets/plugins").join(f)).unwrap()
+        );
+    }
     assert!(app_dir.join("Contents/Info.plist").is_file());
 
     let tar_gz = tmp.path().join("YeZi_0.2.4_aarch64.app.tar.gz");
@@ -245,6 +256,12 @@ fn macos_and_linux_bundles_share_deeplinks_with_separate_channel_identities() {
         .iter()
         .any(|p| p == "YeZi.app/Contents/MacOS/yezi-gpui"));
     assert!(paths.iter().any(|p| p == "YeZi.app/Contents/Info.plist"));
+    for f in &plugins {
+        assert!(paths.contains(&format!(
+            "YeZi.app/Contents/Resources/plugins/{}",
+            f.to_string_lossy()
+        )));
+    }
 
     // Linux desktop + AppDir + .deb
     let desktop_tpl =
@@ -277,6 +294,12 @@ fn macos_and_linux_bundles_share_deeplinks_with_separate_channel_identities() {
         std::fs::read(root.join("assets/brand/icons/preview/128x128@2x.png")).unwrap()
     );
     assert!(preview_appdir.join("usr/bin/yezi-gpui-preview").is_file());
+    for f in &plugins {
+        assert!(preview_appdir
+            .join("usr/lib/yezi-gpui-preview/plugins")
+            .join(f)
+            .is_file());
+    }
     assert!(!preview_appdir.join("usr/bin/yezi-gpui").exists());
     let preview_apprun =
         std::fs::read_to_string(preview_appdir.join("AppRun")).expect("read preview AppRun");
@@ -311,6 +334,12 @@ fn macos_and_linux_bundles_share_deeplinks_with_separate_channel_identities() {
     let preview_deb = std::fs::read(&preview_deb_path).expect("read preview deb");
     assert!(preview_deb.starts_with(b"!<arch>\n"));
     let preview_data = deb_data_paths(&preview_deb);
+    for f in &plugins {
+        assert!(preview_data.contains(&format!(
+            "usr/lib/yezi-gpui-preview/plugins/{}",
+            f.to_string_lossy()
+        )));
+    }
     assert!(preview_data
         .iter()
         .any(|p| p == "usr/libexec/yezi-deb-guard-preview"));
@@ -754,4 +783,66 @@ fn read_png_dimensions(path: &Path) -> (u32, u32) {
     let w = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]);
     let h = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]);
     (w, h)
+}
+
+#[test]
+fn installer_lists_only_verified_plugin_resources_and_rejects_tampering() {
+    let root = repo_root().unwrap();
+    let dir = TempDir::new().unwrap();
+    let gen = crate::bundle::nsis_plugin_files(&root, dir.path()).unwrap();
+    let include = std::fs::read_to_string(gen).unwrap();
+    let files = crate::bundle::plugin_files::read(&root).unwrap();
+    assert_eq!(files.len(), 3);
+    for (name, expected) in &files {
+        assert!(include.contains(&format!("File \"${{PLUGIN_STAGING}}\\{name}\"")));
+        assert!(include.contains(&format!("Delete \"$INSTDIR\\plugins\\{name}\"")));
+        assert_eq!(
+            &std::fs::read(dir.path().join("plugins").join(name)).unwrap(),
+            expected
+        );
+    }
+    assert!(!include.contains('*'));
+    let alt = dir.path().join("workspace");
+    let plugins = alt.join("assets/plugins");
+    std::fs::create_dir_all(alt.join("config")).unwrap();
+    std::fs::copy(root.join("config/yezi.toml"), alt.join("config/yezi.toml")).unwrap();
+    std::fs::create_dir_all(&plugins).unwrap();
+    for (name, content) in &files {
+        std::fs::write(plugins.join(name), content).unwrap();
+    }
+    assert!(crate::bundle::plugin_files::read(&alt).is_ok());
+    for (name, content) in &files {
+        std::fs::remove_file(plugins.join(name)).unwrap();
+        assert!(crate::bundle::plugin_files::read(&alt).is_err());
+        std::fs::write(plugins.join(name), b"modified").unwrap();
+        assert!(crate::bundle::plugin_files::read(&alt).is_err());
+        std::fs::write(plugins.join(name), content).unwrap();
+    }
+    // An internally consistent index must also describe the manifest inside the package.
+    use sha2::{Digest, Sha256};
+    let mut bad: serde_json::Value = serde_json::from_slice(&files["index.json"]).unwrap();
+    bad["packages"][0]["manifest"]["purpose"] = serde_json::json!("different text");
+    let bytes = serde_json::to_vec(&bad).unwrap();
+    let mut cfg: toml::Value =
+        toml::from_str(&std::fs::read_to_string(root.join("config/yezi.toml")).unwrap()).unwrap();
+    cfg["plugins"]["bundled_index_sha256"] =
+        toml::Value::String(format!("{:x}", Sha256::digest(&bytes)));
+    std::fs::write(plugins.join("index.json"), bytes).unwrap();
+    std::fs::write(alt.join("config/yezi.toml"), toml::to_string(&cfg).unwrap()).unwrap();
+    assert!(crate::bundle::plugin_files::read(&alt).is_err());
+}
+
+#[test]
+fn repackaging_an_older_binary_with_new_plugins_requires_a_rebuild() {
+    use crate::bundle::verify_plugin_pin;
+    let dir = TempDir::new().unwrap();
+    let root = repo_root().unwrap();
+    let binary = dir.path().join("dummy");
+    std::fs::write(&binary, b"stale binary").unwrap();
+    assert!(verify_plugin_pin(&root, &binary).is_err());
+    let cfg: toml::Value =
+        toml::from_str(&std::fs::read_to_string(root.join("config/yezi.toml")).unwrap()).unwrap();
+    let pin = cfg["plugins"]["bundled_index_sha256"].as_str().unwrap();
+    std::fs::write(&binary, format!("binary...{pin}...")).unwrap();
+    verify_plugin_pin(&root, &binary).unwrap();
 }

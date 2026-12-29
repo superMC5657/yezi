@@ -112,14 +112,21 @@ impl Manifest {
         Ok(manifest)
     }
 
-    fn parse_v1(raw: Value) -> Result<Self> {
+    fn parse_v1(mut raw: Value) -> Result<Self> {
+        // v1 ignores unknown package metadata, including later display-only fields.
+        if let Some(fields) = raw.as_object_mut() {
+            fields.remove("purpose_en");
+        }
         only(&raw["permissions"], &["content", "network"])?;
         if raw["commands"].as_array().is_some_and(|rows| {
             rows.iter()
                 .any(|c| c.get("input").is_some() || c.get("result").is_some())
         }) || raw["settings"].as_array().is_some_and(|rows| {
-            rows.iter()
-                .any(|s| s.get("required").is_some() || s["kind"] == "boolean")
+            rows.iter().any(|s| {
+                s.get("required").is_some()
+                    || s.get("option_labels").is_some()
+                    || s["kind"] == "boolean"
+            })
         }) {
             return Err(Error::UnsupportedCapability);
         }
@@ -145,6 +152,7 @@ impl Manifest {
                 "version",
                 "publisher",
                 "purpose",
+                "purpose_en",
                 "paid",
                 "forwarding",
                 "commands",
@@ -157,6 +165,7 @@ impl Manifest {
         if !raw["forwarding"].is_boolean()
             || !raw["paid"].is_boolean()
             || !raw["purpose"].as_str().is_some_and(label)
+            || raw["purpose_en"].as_str().is_some_and(|s| !label(s))
             || raw["publisher"].as_str().is_some_and(|s| !label(s))
         {
             return Err(Error::InvalidPackage);
@@ -184,9 +193,32 @@ impl Manifest {
             only(
                 s,
                 &[
-                    "id", "title", "title_en", "kind", "default", "options", "required",
+                    "id",
+                    "title",
+                    "title_en",
+                    "kind",
+                    "default",
+                    "options",
+                    "required",
+                    "option_labels",
                 ],
             )?;
+            if let Some(labels) = s.get("option_labels") {
+                if s["kind"] != "enum" {
+                    return Err(Error::InvalidSetting);
+                }
+                for (key, row) in labels.as_object().ok_or(Error::InvalidSetting)? {
+                    only(row, &["title", "title_en"])?;
+                    if !s["options"]
+                        .as_array()
+                        .is_some_and(|opts| opts.iter().any(|v| v == key))
+                        || !row["title"].as_str().is_some_and(label)
+                        || row["title_en"].as_str().is_some_and(|s| !label(s))
+                    {
+                        return Err(Error::InvalidSetting);
+                    }
+                }
+            }
             if s["kind"] == "boolean" {
                 let v = match s.get("default") {
                     None => false,

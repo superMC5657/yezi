@@ -27,6 +27,7 @@ interface CatalogRaw {
   aliases?: string[];
   alternatives?: string[];
   default_version?: string;
+  release_repo?: string;
   license?: string;
   stars?: number;
   forks?: number;
@@ -181,8 +182,13 @@ export function buildDemoUpdates(installed: InstalledApp[], rules: readonly Upda
     const summary = summaries.find((s) => s.id.toLowerCase() === item.app_id.toLowerCase());
     if (!summary) continue;
     if (!shouldIncludeUpdate(item.version, summary.latest_version, ruleById.get(summary.id.toLowerCase()))) continue;
+    const repo = catalogEntries.find(c => c.id === summary.id)?.release_repo ?? summary.id;
     out.push({
       app_id: item.app_id,
+      release_target: {
+        app_id: item.app_id, repo, tag: summary.latest_version,
+        id: ['demo', repo, summary.latest_version].join(':'),
+      },
       app_name: summary.name,
       current_version: item.version,
       latest_version: summary.latest_version,

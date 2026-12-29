@@ -157,7 +157,7 @@ fn validate_request(s: &str) -> Result<()> {
 }
 pub(crate) struct Inner {
     root: PathBuf,
-    bundled: PathBuf,
+    bundled: crate::bundle::Bundles,
     p: Arc<Policy>,
     provider: Arc<dyn Provider>,
     notify: Arc<dyn Fn() + Send + Sync>,
@@ -218,6 +218,20 @@ impl Plugins {
         registry.retain(|id, item| {
             item.package.source != Source::Development && id == &pkg::identity(&item.package)
         });
+        let bundled = crate::bundle::Bundles::open(bundled_dir, &p);
+        for item in registry.values_mut() {
+            if let Err(error) = bundled.verify_installed(&item.package, &p) {
+                item.paused = Some(
+                    if error == Error::Bundle {
+                        "Bundle"
+                    } else {
+                        "Integrity"
+                    }
+                    .into(),
+                );
+                item.grants.clear();
+            }
+        }
         let state = State {
             registry_unreadable,
             revocation_pending,
@@ -226,7 +240,7 @@ impl Plugins {
         };
         let service = Self(Arc::new(Inner {
             root,
-            bundled: bundled_dir,
+            bundled,
             p,
             provider,
             notify,
@@ -326,30 +340,8 @@ impl Plugins {
         let _maintenance = self.0.maintenance.write().await;
         let _ = self.0.runtime.close(false).await;
     }
-    fn bundled(&self) -> Vec<String> {
-        let path = &self.0.bundled;
-        if !path.is_absolute() || !pkg::regular(path).is_ok_and(|m| m.is_dir()) {
-            return vec![];
-        }
-        let mut names: Vec<_> = fs::read_dir(path)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let path = e.path();
-                let name = path.file_stem()?.to_str()?;
-                (path.extension()? == "zip"
-                    && name.split('.').all(key)
-                    && pkg::regular(&path).is_ok_and(|m| m.is_file()))
-                .then(|| name.to_owned())
-            })
-            .collect();
-        names.sort();
-        names
-    }
     pub fn snapshot(&self) -> Snapshot {
         let revision = self.revision();
-        let bundled = self.bundled();
         let runtime = self.0.runtime.snapshot();
         let mut s = self.lock();
         s.diagnostics
@@ -357,7 +349,8 @@ impl Plugins {
         Snapshot {
             storage_error: s.revocation_pending || s.registry_unreadable,
             revision,
-            bundled,
+            bundle_error: self.0.bundled.error(),
+            discovery: self.0.bundled.discovery(&s.registry),
             runtime,
             plugins: s.registry.clone(),
             diagnostics: s.diagnostics.clone(),
@@ -379,7 +372,11 @@ impl Plugins {
     fn preview(&self, path: PathBuf, source: Source) -> Result<Reply> {
         let p = &self.0.p;
         let created = pkg::regular(&path)?.created().ok();
-        let package = pkg::inspect(&pkg::bytes(&path, &source, p)?, source, p)?;
+        let package = pkg::inspect(&pkg::bytes(&path, &source, p)?, source.clone(), p)?;
+        self.0.bundled.verify_install(&package, p)?;
+        if source == Source::Bundled && path != self.0.bundled.path(&package.manifest.id)? {
+            return Err(Error::Identity);
+        }
         let id = pkg::identity(&package);
         let mut s = self.lock();
         let current = s.registry.get(&id).cloned();
@@ -390,14 +387,10 @@ impl Plugins {
             if !pkg::same(&old.package, &package) {
                 return Err(Error::Identity);
             }
-            if package.source != Source::Development {
-                let old = semver::Version::parse(&old.package.manifest.version)
-                    .map_err(|_| Error::Integrity)?;
-                let new = semver::Version::parse(&package.manifest.version)
-                    .map_err(|_| Error::InvalidPackage)?;
-                if new <= old {
-                    return Err(Error::Identity);
-                }
+            if package.source != Source::Development
+                && !pkg::newer(&package.manifest.version, &old.package.manifest.version)
+            {
+                return Err(Error::Identity);
             }
         }
         s.previews.retain(|_, v| v.expires > Instant::now());
@@ -431,6 +424,10 @@ impl Plugins {
         let p = &self.0.p;
         let mut purge = false;
         let configuring = matches!(&action, Action::Configure { .. });
+        let activating = matches!(
+            &action,
+            Action::Install { .. } | Action::Enable { enabled: true, .. }
+        );
         let (id, next) = match action {
             Action::Install { token, enable } => {
                 let pending = self.lock().previews.remove(&token).ok_or(Error::Expired)?;
@@ -448,6 +445,7 @@ impl Plugins {
                 if old.as_ref().map(|o| &o.generation) != current.as_ref().map(|o| &o.generation) {
                     return Err(Error::Stale);
                 }
+                self.0.bundled.verify_install(&package, p)?;
                 if pkg::regular(&pending.path)?.created().ok() != pending.created {
                     return Err(Error::Identity);
                 }
@@ -502,6 +500,9 @@ impl Plugins {
                 let remove = matches!(other, Action::Remove { .. });
                 match other {
                     Action::Enable { enabled, .. } => {
+                        if enabled {
+                            self.0.bundled.verify_installed(&item.package, p)?;
+                        }
                         item.enabled = enabled;
                         item.paused = None;
                     }
@@ -510,6 +511,7 @@ impl Plugins {
                         if !pkg::same(&item.package, &previous) {
                             return Err(Error::Identity);
                         }
+                        self.0.bundled.verify_installed(&previous, p)?;
                         pkg::load(root, &previous, p)?;
                         item.settings = previous.manifest.migrate(&item.settings);
                         item.needs_configuration.clear();
@@ -616,6 +618,15 @@ impl Plugins {
                 }
             }
         }
+        if let Some(item) =
+            next.filter(|item| activating && item.enabled && !item.needs_configuration.is_empty())
+        {
+            return Ok(Reply::Setup(Setup {
+                id,
+                generation: item.generation,
+                revision: self.revision(),
+            }));
+        }
         Ok(Reply::Done)
     }
     async fn invoke(&self, call: Invocation<'_>) -> Result<Reply> {
@@ -682,6 +693,8 @@ impl Plugins {
         }
         let result = if cancel.is_cancelled() {
             Err(Error::Cancelled)
+        } else if item.package.manifest.api == 1 && matches!(&result, Err(Error::InvalidInput)) {
+            Err(Error::InvalidSetting)
         } else {
             result
         };
@@ -692,6 +705,7 @@ impl Plugins {
             | Error::Timeout
             | Error::Execution
             | Error::Integrity
+            | Error::Bundle
             | Error::InvalidPackage),
         ) = &result
         {
@@ -794,9 +808,10 @@ impl Plugins {
             return Err(Error::Stale);
         };
         for key in invalid {
-            if !options {
-                if let Some(list) = s.choices.get_mut(id) {
-                    list.remove(&key);
+            if matches!(&result, Err(Error::ConfigurationRequired)) {
+                // A failed preflight invalidates the selected value, not every other known route.
+                if let Some(options) = s.choices.get_mut(id) {
+                    options.remove(&key);
                 }
             }
             if !active.needs_configuration.contains(&key) {
@@ -839,6 +854,7 @@ impl Plugins {
         if epoch != self.0.runtime.epoch() {
             return Err(Error::Host);
         }
+        self.0.bundled.verify_installed(&item.package, p)?;
         let script = pkg::load(&self.0.root, &item.package, p)?;
         let data = pkg::storage(&self.0.root, &item.package, p)?;
         let m = &item.package.manifest;
@@ -886,6 +902,7 @@ impl Plugins {
                 }
             }
             let verified = self.validate(permit).and_then(|verified| {
+                self.0.bundled.verify_installed(&item.package, p)?;
                 if m.requires_preflight() {
                     self.remember(permit)?;
                 }
@@ -979,12 +996,10 @@ impl Plugins {
         match action {
             Action::Snapshot => Ok(Reply::Snapshot(Box::new(self.snapshot()))),
             Action::Preview { path } => self.preview(path, Source::Local),
-            Action::Bundled { name } => {
-                if !self.bundled().contains(&name) {
-                    return Err(Error::Identity);
-                }
-                self.preview(self.0.bundled.join(format!("{name}.zip")), Source::Bundled)
-            }
+            Action::Bundled { name } => self.preview(
+                self.0.bundled.checked_path(&name, &self.0.p)?,
+                Source::Bundled,
+            ),
             #[cfg(debug_assertions)]
             Action::Develop { path } => self.preview(path, Source::Development),
             Action::Authorize {

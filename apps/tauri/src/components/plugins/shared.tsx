@@ -76,10 +76,10 @@ export function useRequest() {
 export function PluginError({ error }: { error: string }) {
   const { t } = useTranslation();
   const specific: Record<string, string> = {
-    busy: t('plugins.queue_busy'),
+    bundle: t('plugins.bundle_error'), busy: t('plugins.queue_busy'),
     unsupported_api: t('plugins.missing_api'), unsupported_capability: t('plugins.missing_capability'),
     configuration_required: t('plugins.configuration_required'), service_unavailable: t('plugins.service_unavailable'),
-    invalid_output: t('plugins.invalid_output'), rate_limited: t('plugins.rate_limited'), gateway_auth: t('plugins.gateway_auth'),
+    invalid_input: t('plugins.invalid_input'), invalid_output: t('plugins.invalid_output'), rate_limited: t('plugins.rate_limited'), gateway_auth: t('plugins.gateway_auth'),
     gateway_timeout: t('plugins.gateway_timeout'), limit: t('plugins.limit'),
   };
   const help = Object.prototype.hasOwnProperty.call(specific, error) ? specific[error] : ['stale', 'expired', 'cancelled'].includes(error) ? t('plugins.expired')
@@ -95,6 +95,11 @@ export function title(item: Named, locale: string) {
 }
 export function name(pkg: Package, locale: string) {
   return locale.startsWith('en') && pkg.manifest.name_en || pkg.manifest.name;
+}
+
+export function fixedLabel(field: Package['manifest']['settings'][number], value: string, locale: string) {
+  const option = field.option_labels && Object.prototype.hasOwnProperty.call(field.option_labels, value) && field.option_labels[value];
+  return option && ((locale.startsWith('en') && option.title_en) || option.title) || value;
 }
 
 export function serviceNames(pkg: Package) {
@@ -126,22 +131,26 @@ export function Disclosure({ pkg, settings, technical = false }: {
   const m = pkg.manifest;
   const capabilities = pkg.capabilities ?? m.requires;
   const none = t('plugins.none');
+  const purpose = (i18n.language.startsWith('en') && m.purpose_en) || m.purpose || none;
   return <div className="plugin-disclosure">
     {!technical && <div className="plugin-package-label">
       <strong>{name(pkg, i18n.language)}</strong>
       <span className="status-tag">{t(`plugins.${pkg.source}`)}</span>
       <span>v{m.version}</span>
     </div>}
-    <dl className="plugin-facts">
-      <dt>{t('plugins.publisher')}</dt><dd>{m.publisher || none}</dd>
-      <dt>{t('plugins.purpose')}</dt><dd>{m.purpose || none}</dd>
+    {!technical && <p className="plugin-purpose" aria-label={t('plugins.purpose')}>{purpose}</p>}
+    <dl className="plugin-facts" aria-label={t('plugins.permission_summary')}>
+      {technical && <><dt>{t('plugins.purpose')}</dt><dd>{purpose}</dd></>}
       <dt>{t('plugins.commands')}</dt><dd>{m.commands.map(c => title(c, i18n.language)).join(', ')}</dd>
       {m.permissions.content.length > 0 && <><dt>{t('plugins.access')}</dt>
         <dd>{m.permissions.content.map(k => t(`plugins.${k}`)).join(', ')}</dd></>}
       {!technical && <><dt>{t('plugins.network')}</dt><dd>{serviceNames(pkg) || m.paid || m.forwarding
         ? <ServiceRisk pkg={pkg} /> : none}</dd></>}
       {settings && m.settings.length > 0 && <><dt>{t('plugins.settings')}</dt>
-        <dd>{m.settings.map(s => <div key={s.id}>{title(s, i18n.language)} · {(settings[s.id] ?? s.default) || t('plugins.choose')}</div>)}</dd></>}
+        <dd>{m.settings.map(s => <div key={s.id}>{title(s, i18n.language)} · {fixedLabel(s, settings[s.id] ?? s.default, i18n.language) || t('plugins.choose')}</div>)}</dd></>}
+    </dl>
+    <dl className="plugin-facts plugin-metadata" aria-label={t('plugins.plugin_details')}>
+      <dt>{t('plugins.publisher')}</dt><dd>{m.publisher || none}</dd>
       <dt>{t('plugins.plugin_id')}</dt><dd>{m.id} · API v{m.api}</dd>
       {capabilities.length > 0 && <><dt>{t('plugins.capabilities')}</dt><dd>{capabilities.join(', ')}</dd></>}
       <dt>SHA-256</dt><dd className="plugin-digest">{pkg.digest}</dd>
@@ -153,6 +162,7 @@ export const mib = (size: number) => (size / 1048576).toFixed(1) + ' MiB';
 
 export function Paused({ reason }: { reason: string }) {
   const { t } = useTranslation();
+  if (reason === 'Bundle') return <span className="plugin-paused">{t('plugins.bundle_error')}</span>;
   const key = reason === 'InvalidPackage' ? 'invalid_package' : reason.toLowerCase();
   return <span className="plugin-paused">{t('plugins.paused')} · {t(`plugins.pause_${key}`, { defaultValue: reason })}</span>;
 }

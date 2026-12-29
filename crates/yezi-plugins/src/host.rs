@@ -36,7 +36,7 @@ fn response(line: &str) -> Result<(u64, Result<Value>)> {
             Some(e) => Err(match e["code"].as_i64() {
                 Some(-32001) => Error::Load,
                 Some(-32002) => Error::Execution,
-                Some(-32003) => Error::InvalidSetting,
+                Some(-32003) => Error::InvalidInput,
                 Some(-32004) => Error::ServiceUnavailable,
                 Some(-32005) => Error::Cancelled,
                 Some(-32006) => Error::Storage,

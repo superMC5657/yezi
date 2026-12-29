@@ -12,18 +12,15 @@ pub(super) fn info(
 ) -> gpui::Div {
     let theme = YeziTheme::global(cx);
     let m = &pkg.manifest;
-    let mut facts = vec![
-        (tr(l, "publisher"), m.publisher.clone()),
-        (tr(l, "purpose"), m.purpose.clone()),
-        (
-            tr(l, "commands"),
-            m.commands
-                .iter()
-                .map(|c| localized(l, &c.title, &c.title_en))
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
-    ];
+    let purpose = localized(l, &m.purpose, &m.purpose_en);
+    let mut facts = vec![(
+        tr(l, "commands"),
+        m.commands
+            .iter()
+            .map(|c| localized(l, &c.title, &c.title_en))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )];
     if !m.permissions.content.is_empty() {
         facts.push((
             tr(l, "access"),
@@ -64,7 +61,7 @@ pub(super) fn info(
                     let display = if value.is_empty() {
                         tr(l, "choose")
                     } else {
-                        value.clone()
+                        option_label(l, s, value).unwrap_or(value).to_owned()
                     };
                     format!("{} · {display}", localized(l, &s.title, &s.title_en))
                 })
@@ -72,55 +69,97 @@ pub(super) fn info(
                 .join("\n"),
         ));
     }
-    facts.push((tr(l, "plugin_id"), format!("{} · API v{}", m.id, m.api)));
-    facts.push((
-        tr(l, "capabilities"),
-        m.capabilities().into_iter().collect::<Vec<_>>().join(", "),
-    ));
-    facts.push(("SHA-256".into(), pkg.digest.clone()));
+    let mut metadata = vec![
+        (tr(l, "publisher"), m.publisher.clone()),
+        (tr(l, "plugin_id"), format!("{} · API v{}", m.id, m.api)),
+    ];
+    let capabilities = m.capabilities().into_iter().collect::<Vec<_>>().join(", ");
+    if !capabilities.is_empty() {
+        metadata.push((tr(l, "capabilities"), capabilities));
+    }
+    metadata.push(("SHA-256".into(), pkg.digest.clone()));
     let title = h_flex()
         .gap_2()
         .flex_wrap()
         .child(
             div()
                 .font_weight(FONT_WEIGHT_SEMIBOLD)
+                .text_size(theme.typography.lg)
                 .child(localized(l, &m.name, &m.name_en).to_owned()),
         )
         .child(secondary(
             theme,
             format!("{} · v{}", source(l, pkg), m.version),
         ));
-    let mut body = v_flex()
+    let after = facts.len() + 1;
+    let group = |rows: Vec<(String, String)>, offset: usize, technical: bool| {
+        let size = if technical {
+            theme.typography.sm
+        } else {
+            theme.typography.base
+        };
+        let mut group = v_flex().w_full().min_w_0().gap_1().text_size(size);
+        if technical {
+            group = group
+                .border_t_1()
+                .border_color(theme.palette.border_subtle)
+                .pt_3()
+                .text_color(theme.palette.text_secondary);
+        }
+        for (i, (key, value)) in rows.into_iter().enumerate() {
+            let value = if value.is_empty() {
+                tr(l, "none")
+            } else {
+                value
+            };
+            group = group.child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_start()
+                    .child(
+                        secondary(theme, key)
+                            .text_size(size)
+                            .w(theme.space(if l == Locale::EnUs { 104. } else { 68. }))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(selectable_text((id, i + offset), value)),
+                    ),
+            );
+        }
+        group
+    };
+    v_flex()
         .w_full()
         .min_w_0()
-        .gap_1()
+        .gap_3()
         .px(theme.space(16.))
         .py(theme.space(12.))
         .rounded(theme.radii.lg)
         .bg(theme.palette.bg_fill_control)
-        .child(title.mb_1());
-    for (i, (key, value)) in facts.into_iter().enumerate() {
-        let value = if value.is_empty() {
-            tr(l, "none")
-        } else {
-            value
-        };
-        body = body.child(
-            h_flex()
-                .w_full()
-                .gap_2()
-                .items_start()
-                .text_size(theme.typography.base)
-                .child(secondary(theme, key).w(theme.space(104.)).flex_shrink_0())
+        .child(
+            v_flex()
+                .gap_1()
+                .child(title)
                 .child(
                     div()
-                        .min_w_0()
-                        .flex_1()
-                        .child(selectable_text((id, i), value)),
+                        .text_size(theme.typography.base)
+                        .child(selectable_text(
+                            (id, 0usize),
+                            if purpose.is_empty() {
+                                tr(l, "none")
+                            } else {
+                                purpose.to_owned()
+                            },
+                        )),
                 ),
-        );
-    }
-    body
+        )
+        .child(group(facts, 1, false).debug_selector(|| "plugin-access-facts".into()))
+        .child(group(metadata, after, true).debug_selector(|| "plugin-metadata".into()))
 }
 
 fn trust(l: Locale, theme: &YeziTheme) -> gpui::Div {
@@ -143,7 +182,16 @@ fn trust(l: Locale, theme: &YeziTheme) -> gpui::Div {
 
 impl PluginDialog {
     pub(super) fn permission_context(&self, p: &Prompt, l: Locale) -> String {
-        let mut parts = vec![p.account.clone(), p.repo.clone(), p.command.clone()];
+        let command = p
+            .plugin
+            .package
+            .manifest
+            .commands
+            .iter()
+            .find(|c| c.id == p.command)
+            .map(|c| localized(l, &c.title, &c.title_en))
+            .unwrap_or(&p.command);
+        let mut parts = vec![p.account.clone(), p.repo.clone(), command.to_owned()];
         if let Some(r) = &self.source {
             parts.extend([
                 tr(l, kind(r.kind)),

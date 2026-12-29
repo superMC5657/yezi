@@ -21,7 +21,7 @@ use std::{
 };
 use yezi_core::services::plugins::{
     Access, Action, Error, Installed, Kind, Package, Preview, Prompt, Reference, Reply, Result,
-    RuntimeState, SettingKind, Settings, Snapshot, Source,
+    RuntimeState, SettingKind, Settings, Setup, Snapshot, Source,
 };
 
 fn request_id() -> String {
@@ -87,6 +87,8 @@ pub struct PluginDialog {
     busy: bool,
     runtime_expanded: bool,
     expanded_details: bool,
+    library: bool,
+    guide_setup: Option<Setup>,
     maintenance_error: Option<Error>,
     enable_on_install: bool,
     access: Access,
@@ -157,6 +159,8 @@ impl PluginDialog {
             busy: false,
             runtime_expanded: false,
             expanded_details: false,
+            library: false,
+            guide_setup: None,
             maintenance_error: None,
             enable_on_install: false,
             access: Access::Once,
@@ -226,6 +230,7 @@ impl PluginDialog {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.cancel(cx);
         self.page = Page::List;
+        self.guide_setup = None;
         self.maintenance_error = None;
         self.copied = Default::default();
         self.access = Access::Once;
@@ -264,6 +269,7 @@ impl PluginDialog {
         self.maintenance_error = None;
         let maintenance = matches!(action, Action::Repair { .. } | Action::Clean);
         let service = global.core.plugins.clone();
+        let installing = matches!(&action, Action::Install { .. });
         let mut option = None;
         match &action {
             Action::Options { request, key, .. } => {
@@ -294,6 +300,9 @@ impl PluginDialog {
                 if maintenance {
                     this.finish_maintenance(res);
                 } else {
+                    if installing && res.is_ok() && this.source.is_none() {
+                        this.library = true;
+                    }
                     this.receive(res, option);
                 }
                 cx.notify();
@@ -337,6 +346,13 @@ impl PluginDialog {
                     self.page = Page::Output(output);
                 } else {
                     self.error = Some(Error::Protocol)
+                }
+            }
+            Ok(Reply::Setup(commit)) => {
+                self.page = Page::List;
+                if self.source.is_none() {
+                    self.library = true;
+                    self.guide_setup = Some(commit);
                 }
             }
             Ok(Reply::Done) => self.page = Page::List,

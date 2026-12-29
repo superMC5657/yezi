@@ -5,11 +5,14 @@ use crate::{
     runtime::CoreRuntime,
     AppState,
 };
-use std::sync::{Arc, Weak};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Weak},
+};
 pub use yezi_plugins::{
-    Access, Action, Command, Diagnostic, Error, Grant, Installed, Kind, Manifest, Package,
-    Permissions, Preview, Prompt, Reference, Reply, Result, RuntimeInfo, RuntimeState, Setting,
-    SettingKind, Settings, Snapshot, Source,
+    Access, Action, Command, Diagnostic, Error, Grant, Installed, Kind, Manifest, Offer,
+    OfferAction, OfferIcon, Package, Permissions, Preview, Prompt, Reference, Reply, Result,
+    RuntimeInfo, RuntimeState, Setting, SettingKind, Settings, Setup, Snapshot, Source,
 };
 use yezi_plugins::{Events, Evidence, Plugins, Policy, Provider};
 
@@ -45,11 +48,31 @@ pub struct PluginFacade {
     runtime: tokio::runtime::Handle,
 }
 
+fn default_plugin_resources() -> PathBuf {
+    if cfg!(debug_assertions) {
+        return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/plugins");
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return PathBuf::new();
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+        return contents.join("Resources/plugins");
+    }
+    #[cfg(target_os = "linux")]
+    if let (Some(prefix), Some(name)) = (exe.parent().and_then(|p| p.parent()), exe.file_name()) {
+        return prefix.join("lib").join(name).join("plugins");
+    }
+    exe.with_file_name("plugins")
+}
+
 impl PluginFacade {
-    pub(crate) fn new(state: &Arc<AppState>, runtime: tokio::runtime::Handle) -> Self {
-        let bundled = std::env::current_exe()
-            .map(|exe| exe.with_file_name("plugins"))
-            .unwrap_or_default();
+    pub(crate) fn new(
+        state: &Arc<AppState>,
+        runtime: tokio::runtime::Handle,
+        resources: Option<PathBuf>,
+    ) -> Self {
+        let bundled = resources.unwrap_or_else(default_plugin_resources);
         let service = Arc::new(Plugins::new(
             state.data_dir.clone(),
             state.channel.as_str(),

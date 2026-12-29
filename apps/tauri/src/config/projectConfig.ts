@@ -13,6 +13,7 @@ export interface RuntimeConfigPayload {
 export interface ProjectConfigSnapshot {
   compileLocks: string[];
   plugins: {
+    bundledIndexSha256: string;
     limits: Readonly<Record<string, number>>;
     targets: Readonly<Record<string, { version: string; bytes: number; size: number; url: string; entry: string; sha256: string; binary: string }>>;
   };
@@ -50,7 +51,7 @@ export interface ProjectConfigSnapshot {
 }
 
 const FALLBACK_CONFIG: ProjectConfigSnapshot = {
-  plugins: { limits: {}, targets: {} },
+  plugins: { bundledIndexSha256: '', limits: {}, targets: {} },
   compileLocks: ['app', 'plugins', 'updater', 'layout', 'license_gate', 'launchpad', 'trends', 'site'],
   limits: {
     onlineSearchPageSize: 20,
@@ -152,8 +153,10 @@ export function parseLicenseGate(toml: string): { enabled: boolean; allowed: str
 }
 
 function pluginConfig(sections: ReturnType<typeof parseTomlSections>): ProjectConfigSnapshot['plugins'] {
-  const limits = Object.fromEntries(Object.keys(sections.plugins ?? {}).map(key =>
-    [key, intField(sections.plugins, key, 0)]));
+  const bundledIndexSha256 = strField(sections.plugins, 'bundled_index_sha256', '');
+  const limits = Object.fromEntries(Object.keys(sections.plugins ?? {})
+    .filter(key => key !== 'bundled_index_sha256')
+    .map(key => [key, intField(sections.plugins, key, 0)]));
   const targets = Object.fromEntries(Object.entries(sections)
     .filter(([name]) => name.startsWith('plugins.'))
     .map(([name, section]) => [name.slice('plugins.'.length), {
@@ -165,7 +168,7 @@ function pluginConfig(sections: ReturnType<typeof parseTomlSections>): ProjectCo
       sha256: strField(section, 'sha256', ''),
       binary: strField(section, 'binary', ''),
     }]));
-  return { limits, targets };
+  return { bundledIndexSha256, limits, targets };
 }
 
 /** 解析 `config/yezi.toml` 原文为前端只读配置快照（缺段回退基线默认）。 */

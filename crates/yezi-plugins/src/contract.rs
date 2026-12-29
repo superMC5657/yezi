@@ -15,6 +15,7 @@ pub enum Error {
     UnsupportedCapability,
     Identity,
     InvalidSetting,
+    InvalidInput,
     ConfigurationRequired,
     ServiceUnavailable,
     InvalidOutput,
@@ -32,6 +33,7 @@ pub enum Error {
     Unsupported,
     Download,
     Integrity,
+    Bundle,
     Host,
     Timeout,
     Protocol,
@@ -55,6 +57,7 @@ impl From<zip::result::ZipError> for Error {
 pub struct Policy {
     #[serde(skip)]
     pub(crate) support: Capabilities,
+    pub(crate) bundled_index_sha256: String,
     pub zip_bytes: usize,
     pub unpacked_bytes: usize,
     pub entries: usize,
@@ -113,6 +116,8 @@ pub struct Manifest {
     pub publisher: String,
     #[serde(default)]
     pub purpose: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose_en: Option<String>,
     #[serde(default)]
     pub forwarding: bool,
     #[serde(default)]
@@ -168,6 +173,14 @@ pub enum SettingKind {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct OptionLabel {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_en: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Setting {
     pub id: String,
     pub title: String,
@@ -178,6 +191,8 @@ pub struct Setting {
     pub required: bool,
     #[serde(default)]
     pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub option_labels: Map<String, OptionLabel>,
     #[serde(default)]
     pub default: String,
 }
@@ -404,6 +419,14 @@ impl Installed {
     }
     pub(crate) fn context(&self, locale: &str) -> Value {
         let mut settings = json!(self.settings);
+        if self.package.manifest.api == 2 {
+            // Keep the old choice in the editor, but expose only effective settings to callbacks.
+            for key in &self.needs_configuration {
+                if let Some(values) = settings.as_object_mut() {
+                    values.remove(key);
+                }
+            }
+        }
         for field in &self.package.manifest.settings {
             if field.kind == SettingKind::Boolean {
                 settings[&field.id] =
@@ -536,10 +559,37 @@ pub struct Diagnostic {
     pub at: i64,
     pub error: Option<Error>,
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferIcon {
+    Languages,
+    List,
+    Package,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferAction {
+    Install,
+    Update,
+    Installed,
+    Conflict,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Offer {
+    pub package: Package,
+    pub action: OfferAction,
+    pub summary: String,
+    pub summary_en: Option<String>,
+    pub icon: OfferIcon,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
     pub storage_error: bool,
-    pub bundled: Vec<String>,
+    pub bundle_error: bool,
+    pub discovery: Vec<Offer>,
     pub revision: u64,
     pub plugins: Map<String, Installed>,
     pub runtime: RuntimeInfo,
@@ -615,9 +665,18 @@ pub enum Action {
     },
     Clean,
 }
+/// Display the configured instance only after the matching registry commit is visible.
+#[derive(Debug, Serialize)]
+pub struct Setup {
+    pub id: String,
+    pub generation: String,
+    pub revision: u64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Reply {
+    Setup(Setup),
     Snapshot(Box<Snapshot>),
     Preview(Box<Preview>),
     Prompt(Box<Prompt>),

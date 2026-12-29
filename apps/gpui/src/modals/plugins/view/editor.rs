@@ -105,7 +105,12 @@ impl PluginDialog {
                     value.clone(),
                     values
                         .iter()
-                        .map(|v| (v.value.clone(), v.display().into(), None))
+                        .map(|v| {
+                            let label = option_label(l, s, &v.value)
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| v.display());
+                            (v.value.clone(), label.into(), None)
+                        })
                         .collect(),
                     cx.listener(move |this, next: &String, _, cx| {
                         if let Page::Editor(edit) = &mut this.page {

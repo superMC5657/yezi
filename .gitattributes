@@ -1,1 +1,4 @@
 .github/scripts/*.sh text eol=lf
+plugins/** text eol=lf
+assets/plugins/*.zip binary
+assets/plugins/index.json text eol=lf

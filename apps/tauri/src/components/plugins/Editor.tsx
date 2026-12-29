@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import type { Action, Choice, Installed } from '../../services/api/plugins';
 import { SettingsIconButton, SettingsRow } from '../SettingsRow';
 import { ToggleSwitch } from '../ToggleSwitch';
-import { Disclosure, ServiceRisk, serviceNames, title } from './shared';
+import { Disclosure, fixedLabel, ServiceRisk, serviceNames, title } from './shared';
 
 const ghost = 'btn-fluent btn-ghost btn-compact';
 type Settings = Installed['settings'];
@@ -40,7 +40,7 @@ function FieldRow({ field, selected, settings, set, loaded, busy, canRun, load }
             onChange={e => update(e.target.value)}>
             {!matched && <option value={value} disabled>{value || t('plugins.choose')}</option>}
             {values.map(v => <option key={v.value} value={v.value}>
-              {v.label === v.value ? v.label : v.label + ' · ' + v.value}</option>)}
+              {!dynamic ? fixedLabel(field, v.value, i18n.language) : v.label === v.value ? v.label : v.label + ' · ' + v.value}</option>)}
           </select>
           <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
         </span>}

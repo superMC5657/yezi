@@ -22,7 +22,9 @@
 
 `permissions.network` 为空或声明一个 `{kind:"loopback", service:"sample", host:"127.0.0.1"}`，后者要求 `network.loopback`。填写 `purpose`、`forwarding` 和 `paid`，明确说明回环服务是否可能继续转发或收费。地址限制只描述约定，运行的代码有当前用户的文件和网络权限。只安装信任的代码。
 
-1. `text`、`enum` 和 `boolean` 设置可设默认值。`dynamic` 不允许默认值，声明 `settings.dynamic`，并在 `options` 中实现同名函数。用户主动读取时返回 `{value,label}[]`，名称可重复，值必须唯一。空列表表示暂无可用选项。未选的动态设置缺席，开关在回调中是布尔值。
+用途可同时提供 `purpose_en`。固定枚举可在 `option_labels` 中为已有值附加名称，例如 `{"auto":{"title":"跟随界面","title_en":"Follow app language"}}`。缺少名称时显示原值。回调、保存和授权都使用原始值。动态选项保留实际 ID。
+
+1. `text`、`enum` 和 `boolean` 设置可设默认值。`dynamic` 不允许默认值，声明 `settings.dynamic`，并在 `options` 中实现同名函数。用户主动读取时返回 `{value,label}[]`，名称可重复，值必须唯一。空列表表示暂无可用选项。未选或已经失效的动态设置缺席，开关在回调中是布尔值。
 2. 必填项设置 `required:true`。缺少必填值时，叶子引导用户进入设置。含必填动态项的插件必须提供 `preflight({command, settings, signal})`，按实际稳定值核实可用性。返回 `ready`、`configuration_required` 或 `service_unavailable`。检查只发生在用户同意执行之后，选项和检查都拿不到正文。
 3. 叶子复核会话、授权和证据后才交付 `input`，含 `kind`、`text` 和 `source: {repo, language}`。检查和命令共用一个 `AbortSignal` 和超时预算。若服务或设置已变，在发送前停止，请用户重试。不得静默替换设置、重试请求或转发未经授权的数据。
 4. 返回与声明一致的 `{type,content}`。两端保留 Markdown 源结构，以不可执行的文本展示并支持复制。错误用 [PluginError](../../packages/plugin-sdk/src/v2.ts) 的稳定类别，避免包含输入、设置与服务响应。永远不要把正文、凭据、选择或结果写入日志和偏好。
@@ -67,7 +69,7 @@ export default definePlugin({
 })
 ```
 
-- 插件 ID 包含至少两个点分段，如 `example.echo`。段名、局部命令 ID 和设置键以小写字母起头，后续可用小写字母、数字、下划线和连字符。每段最多 64 字节，插件 ID 最多 128 字节。`constructor`、`prototype` 和官方前缀 `yezi.` 保留。
+- 插件 ID 包含至少两个点分段，如 `example.echo`。段名、局部命令 ID 和设置键以小写字母起头，后续可用小写字母、数字、下划线和连字符。每段最多 64 字节，插件 ID 最多 128 字节。`constructor`、`prototype` 和官方前缀 `yezi.` 保留。v2 还保留 `dev.yezi.`，v1 本地包不能使用官方索引中的 ID。
 - `commands` 中的函数名必须与清单中的局部命令 ID 集合一致。位置 `app.readme.actions` 对应权限 `readme`，`app.changelog.actions` 对应 `changelog`。标题使用 `title` 和可选的 `title_en`。
 - `permissions.network` 列出外部服务 HTTPS 地址。如会发送数据，填写 `purpose`，并用 `forwarding`、`paid` 如实标明转发和可能收费。网络声明供用户审阅。插件能以当前用户身份读写文件和联网，Worker 无法提供系统权限或同进程数据隔离。只构建和信任经过审查的代码。
 - `settings` 的 `kind` 可选 `text`、`enum` 和 `dynamic`。固定枚举的 `default` 必须在 `options` 中。每个动态枚举对应一个同名的 `options` 函数，主动读取时直接返回字符串数组或其 Promise。
@@ -89,3 +91,27 @@ ZIP 文件顺序固定为 `plugin.json`、`index.js`、`README.md`、`LICENSE`�
 清单的 `api` 为 SDK 主版本，独立于包的 `version` 和内部通信版本。同一主版本只新增可选字段。废弃项应在类型声明与指南中标注替代方式并保留到下一主版本。v1 尚无废弃项，`requires` 只支持省略或空数组。只支持 v1 的旧客户端会拒绝 v2。升级到 v2 时更新清单、命令输入、选项和检查函数并提升包版本。旧授权不会迁移。
 
 SDK 本身的测试和双包故障样例复现步骤见 [SDK README](../../packages/plugin-sdk/README.md)。
+
+## 随附包开发与发行校验
+
+[基础翻译](../../plugins/translate/)和[要点提炼](../../plugins/digest/)都使用公开 v2 回调。两款插件互不依赖。各自只把[共用网关实现](../../plugins/shared/)内联进自己的入口。它们按 [Magpie 集成说明](https://github.com/yetone/magpie/blob/main/docs/integrating.md) 读取本机端口，使用 [Bun TCP](https://bun.com/docs/runtime/networking/tcp) 在同一条连接上核对服务与模型，最多提交一次推理。插件私有偏好只记住核验过的端口号，便于检测服务配置变化并要求重新选择和授权。翻译用 [Lezer Markdown](https://github.com/lezer-parser/markdown) 保护文档结构。正文上限为 UTF-8 的 48 KiB，超限时不自动截断或分块。模型回答仍需对照原文核实。
+
+使用 Bun 1.5.0。在仓库根目录执行以下命令，依赖准备完成后，测试使用临时目录和 IPv4 回环模拟服务。
+
+```sh
+bun install --cwd packages/plugin-sdk --frozen-lockfile --ignore-scripts
+bun install --cwd plugins/translate --frozen-lockfile --ignore-scripts
+bun --no-install --no-env-file packages/plugin-sdk/node_modules/typescript/bin/tsc --noEmit -p plugins/tsconfig.json
+bun --no-install --no-env-file test ./plugins
+bun --no-install --no-env-file plugins/build.ts translate
+bun --no-install --no-env-file plugins/build.ts digest
+bun --no-install --no-env-file plugins/release.ts check
+```
+
+单独构建的 ZIP 在各自的 `dist/` 目录。发行使用版本库内的 [assets/plugins](../../assets/plugins/)，常规客户端构建无需安装插件的构建依赖。变更代码或清单时提高该包版本，复核许可和外发范围，将仍可信的旧包 SHA-256 放入 [listings.json](../../plugins/listings.json) 对应的 `history`。运行 `bun plugins/release.ts write` 同步 ZIP、索引和编译锁。审阅后用 `check` 验证每个字节。缺失、改动或夹带额外文件都会阻止发行。
+
+Windows x64 可用 PowerShell 7.3+ 和 7-Zip 复核两份 NSIS 产物。准备已核验的 Bun 可执行文件与含 `a.zip`、`b.zip` 的 v1 夹具目录。下列脚本只解包，不执行安装器，不使用真实网关。解出的资源先与版本库逐个比对，再由相同版本的 Tauri 测试桥、GPUI 测试窗口与 Core 从隔离数据目录加载。
+
+```powershell
+pwsh -NoProfile -File scripts/test-windows-text-plugins.ps1 -BunExe $bun -V1Packages $legacy -TauriInstaller $stable -GpuiInstaller $preview
+```

@@ -1,0 +1,86 @@
+{
+  "id": "dev.yezi.translate",
+  "name": "基础翻译",
+  "name_en": "Translate",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.js",
+  "publisher": "YeZi",
+  "purpose": "通过本机 Magpie 翻译当前正文，保留代码和链接。",
+  "purpose_en": "Translate the selected text via local Magpie, preserving code and links.",
+  "forwarding": true,
+  "paid": true,
+  "requires": [
+    "content.readme",
+    "content.changelog",
+    "result.markdown",
+    "settings.dynamic",
+    "network.loopback"
+  ],
+  "permissions": {
+    "network": [
+      {
+        "kind": "loopback",
+        "service": "magpie",
+        "host": "127.0.0.1"
+      }
+    ]
+  },
+  "commands": [
+    {
+      "id": "translate-readme",
+      "title": "翻译 README",
+      "location": "app.readme.actions",
+      "input": {
+        "kind": "content.readme"
+      },
+      "result": "markdown",
+      "title_en": "Translate README"
+    },
+    {
+      "id": "translate-changelog",
+      "title": "翻译更新日志",
+      "location": "app.changelog.actions",
+      "input": {
+        "kind": "content.changelog"
+      },
+      "result": "markdown",
+      "title_en": "Translate release notes"
+    }
+  ],
+  "settings": [
+    {
+      "id": "model",
+      "kind": "dynamic",
+      "title": "模型或路由组",
+      "required": true,
+      "title_en": "Model or route group"
+    },
+    {
+      "id": "target",
+      "kind": "enum",
+      "title": "目标语言",
+      "options": [
+        "auto",
+        "zh-CN",
+        "en-US"
+      ],
+      "default": "auto",
+      "title_en": "Target language",
+      "option_labels": {
+        "auto": {
+          "title": "跟随界面",
+          "title_en": "Follow app language"
+        },
+        "zh-CN": {
+          "title": "简体中文",
+          "title_en": "Simplified Chinese"
+        },
+        "en-US": {
+          "title": "英语",
+          "title_en": "English"
+        }
+      }
+    }
+  ]
+}

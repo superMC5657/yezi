@@ -76,7 +76,8 @@ function Run({ id, command, reference, runtime, paused, close }: {
   if (editing) return <Manager initialId={id} close={close} />;
   const heading = output ? t('plugins.result') : t('plugins.access');
   const ready = !output && !error && !busy && !paused && prompt;
-  const context = ready && [ready.account, ready.repo, command, t(`plugins.${reference.kind}`), reference.language, reference.tag]
+  const selected = ready && ready.plugin.package.manifest.commands.find(c => c.id === command);
+  const context = ready && [ready.account, ready.repo, selected ? title(selected, i18n.language) : command, t(`plugins.${reference.kind}`), reference.language, reference.tag]
     .filter(Boolean).join('  ·  ');
   return <ModalShell layer="top" size="md" onClose={close} ariaLabel={heading}>
     <ModalHeader title={heading} onClose={close} closeLabel={t('plugins.close')}

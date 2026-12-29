@@ -6,7 +6,7 @@
 | [053 · 广场第一阶段 · 作品发现与讨论体验优化](./053-launchpad-creation/spec.md) | 已实施 · [本地验收与未执行项](./053-launchpad-creation/acceptance.md) |
 | [054 · 广场第二阶段 · 实时交流](./054-launchpad-chat/spec.md) | 服务方案、预算和试点规模待评审，须先通过[第一阶段验收](./053-launchpad-creation/issues/05-discovery.md) |
 | [055 · 独立插件子系统与共享 Bun 宿主](./055-plugin-runtime/spec.md) | 已实施 · [Windows x64 双端基线](./055-plugin-runtime/acceptance.md) |
-| [056 · 官方插件、离线发现与 Magpie](./056-text-plugins/spec.md) | 依赖 060-05 · 两款官方包直接使用公开 SDK v2 |
+| [056 · 官方插件、离线发现与 Magpie](./056-text-plugins/spec.md) | [Windows x64 验收通过](./056-text-plugins/acceptance.md) · 两款随附插件直接使用 SDK v2 |
 | [057 · 第三方插件市场与独立发布](./057-plugin-market/spec.md) | 依赖 056-06、060-06 与 060-07 · 仅验收本机签名测试源 |
 | [058 · Release 构建资产匹配](./058-release-asset-matching/spec.md) | 已实施 · [真实样本与回放验收](./058-release-asset-matching/acceptance.md) |
 | [060 · 叶子插件开放 API](./060-plugin-api/spec.md) | [阶段验收](./060-plugin-api/acceptance.md) · 正文 API → 056 → 公开目录 → 执行边界评估 |

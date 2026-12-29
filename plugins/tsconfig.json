@@ -1,0 +1,13 @@
+{
+  "extends": "../packages/plugin-sdk/tsconfig.json",
+  "compilerOptions": {
+    "resolveJsonModule": true,
+    "typeRoots": ["../packages/plugin-sdk/node_modules/@types"],
+    "paths": {
+      "@yezi/plugin-sdk/v2": ["../packages/plugin-sdk/src/v2.ts"],
+      "@yezi/plugin-sdk/v2/testing": ["../packages/plugin-sdk/src/testing-v2.ts"]
+    }
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["**/dist", "**/node_modules"]
+}

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import index from '../../../../assets/plugins/index.json?raw';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   PROJECT_CONFIG,
@@ -18,6 +20,11 @@ afterEach(() => {
 });
 
 describe('projectConfig (SSOT from config/yezi.toml)', () => {
+  it('keeps the bundled index digest separate from numeric plugin limits', () => {
+    expect(PROJECT_CONFIG.plugins.bundledIndexSha256).toBe(createHash('sha256').update(index).digest('hex'));
+    expect(PROJECT_CONFIG.plugins.limits).not.toHaveProperty('bundled_index_sha256');
+  });
+
   it('reads the locked plugin limits and pinned target from TOML', () => {
     const { limits, targets } = PROJECT_CONFIG.plugins;
     expect(limits.frame_bytes).toBeGreaterThan(limits.input_bytes);
@@ -28,7 +35,7 @@ describe('projectConfig (SSOT from config/yezi.toml)', () => {
     expect(windows.binary).toMatch(/^[a-f0-9]{64}$/);
     expect(windows.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(windows.size).toBeGreaterThan(windows.bytes);
-    expect(parseProjectConfig('[plugins]\nqueue=9').plugins).toEqual({ limits: { queue: 9 }, targets: {} });
+    expect(parseProjectConfig('[plugins]\nqueue=9').plugins).toEqual({ bundledIndexSha256: '', limits: { queue: 9 }, targets: {} });
   });
 
   it('parses valid structural config from embedded config/yezi.toml without hardcoding literals', () => {

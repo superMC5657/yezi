@@ -1,9 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ChevronDown, ChevronUp, CodeXml, Cpu, FolderOpen, Package, Plus, Puzzle, Settings2 } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, CodeXml, Cpu, FolderOpen, Plus, Puzzle, Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { choosePlugin, pluginAction, type Action, type Choice, type Preview, type Snapshot } from '../../services/api/plugins';
+import { choosePlugin, pluginAction, type Action, type Choice, type Package, type Preview, type Setup, type Snapshot } from '../../services/api/plugins';
 import { ModalHeader } from '../ModalHeader';
 import { ModalShell } from '../ModalShell';
+import { CountLabel } from '../CountBadge';
+import { SegmentedControl } from '../SegmentedControl';
+import { Discovery, PluginGlyph } from './Discovery';
 import { Editor } from './Editor';
 import { SettingsIconButton, SettingsRow } from '../SettingsRow';
 import { ToggleSwitch } from '../ToggleSwitch';
@@ -29,6 +32,14 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
   const { snapshot, refresh, failed } = useSnapshot();
   const job = useRequest();
   const [page, set] = useState<Page>(initialId ? { id: initialId } : undefined);
+  const [showInstalled, setShowInstalled] = useState(false);
+  const [pendingSetup, setPendingSetup] = useState<Setup>();
+  useLayoutEffect(() => {
+    if (!pendingSetup || !snapshot || snapshot.revision < pendingSetup.revision) return;
+    const p = snapshot.plugins[pendingSetup.id];
+    if (p?.generation === pendingSetup.generation && p.enabled && p.needs_configuration?.length) set({ id: pendingSetup.id });
+    setPendingSetup(undefined);
+  }, [pendingSetup, snapshot]);
   const [expanded, expand] = useState(false);
   const [enable, setEnable] = useState(false);
   const [options, setOptions] = useState<{ generation: string; items: Record<string, Choice[]> }>();
@@ -37,13 +48,21 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
   const selected = snapshot?.plugins[id];
   function back() {
     job.cancel();
+    setPendingSetup(undefined);
     if (initialId) { close(); return; }
     setOptions(undefined);
     setEnable(false);
     set(undefined);
   }
   function submit(action: Action) {
-    job.perform(() => pluginAction(action), () => { back(); void refresh(); }, { cancellable: false, runtime: action.action === 'clean' });
+    job.perform(() => pluginAction<Setup | null>(action), result => {
+      back();
+      if (!initialId && (action.action === 'install' || (action.action === 'enable' && action.enabled))) {
+        setShowInstalled(true);
+        if (result) setPendingSetup(result);
+      }
+      void refresh();
+    }, { cancellable: false, runtime: action.action === 'clean' });
   }
   function pick(development: boolean) {
     job.perform(() => choosePlugin(development), p => { if (p) set({ preview: p }); }, { cancellable: false });
@@ -63,9 +82,22 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
   const heading = t(tools ? (snapshot?.development ? 'plugins.tools' : 'plugins.diagnostics') : preview ? 'plugins.install_title' : id ? 'plugins.editor_title' : 'plugins.manager');
   const entries = Object.entries(snapshot?.plugins ?? {});
   const empty = entries.length === 0;
-  const install = <button disabled={job.busy} className={empty ? 'btn-fluent btn-primary' : btn} onClick={() => pick(false)}>
+  const offers = snapshot?.discovery ?? [];
+  function offerFor(key: string, pkg: Package) {
+    return offers.find(o => o.package.manifest.id === key && o.package.source === pkg.source);
+  }
+  const browsing = !showInstalled && offers.length > 0;
+  function bundled(name: string) {
+    job.perform(() => pluginAction<Preview>({ action: 'bundled', name }), p => set({ preview: p }), { cancellable: false });
+  }
+  function edit(id: string) {
+    back();
+    set({ id });
+  }
+  const install = <button disabled={job.busy} className={!offers.length && empty ? 'btn-fluent btn-primary' : btn} onClick={() => pick(false)}>
     <Plus aria-hidden />{t('plugins.preview')}</button>;
   const feedback = <>
+      {snapshot?.bundle_error && !page && <span role="alert">{t('plugins.bundle_error')}</span>}
       {snapshot?.storage_error && <span role="alert">{t('plugins.storage_error')}</span>}
       {failed && <button className={btn} onClick={refresh}>{t('plugins.retry')}</button>}
       {selected && runtime && runtime.state !== 'ready' && <Runtime runtime={runtime} />}
@@ -77,9 +109,9 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
   </>;
   const pkg = selected?.package;
   const display = pkg && name(pkg, i18n.language);
-  return <ModalShell layer="top" size="md" fillHeight={!id && (!preview || !!preview.current)} onClose={onClose} ariaLabel={heading}>
+  return <ModalShell layer="top" size="md" fillHeight={!page || !!preview?.current} onClose={onClose} ariaLabel={heading}>
     <ModalHeader title={display ? <span className="plugin-heading-name" title={display}>{display}</span> : heading}
-      icon={pkg && <span className="plugin-glyph plugin-hero"><Puzzle size={24} strokeWidth={1.5} aria-hidden /></span>}
+      icon={pkg && <PluginGlyph hero icon={offerFor(id, pkg)?.icon} />}
       subtitle={pkg && [pkg.manifest.publisher, 'v' + pkg.manifest.version, t(`plugins.${pkg.source}`)].filter(Boolean).join('  ·  ')}
       closeLabel={t('plugins.close')} onClose={close} closeDisabled={committing}
       actions={page ? <button className={ghost} disabled={committing} onClick={back}><ArrowLeft aria-hidden />{t('plugins.back')}</button>
@@ -92,26 +124,33 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
       : <div className="modal-body plugin-body plugin-manager" aria-busy={job.busy}>
       {feedback}
       {snapshot && !page && <>
-        <div className={empty ? 'plugin-empty' : 'plugin-list-heading'}>
-          {empty ? <>
-            <span className="plugin-glyph"><Puzzle size={28} strokeWidth={1.5} aria-hidden /></span>
-            <h4>{t('plugins.empty')}</h4>
-            <span>{t('plugins.empty_hint')}</span>
-          </> : <strong>{t('plugins.installed')}</strong>}
+        {!!offers.length && <div className="plugin-shelf-heading">
+          <SegmentedControl size="compact" ariaLabel={t('plugins.title')} value={showInstalled ? 'installed' : 'discover'}
+            onChange={v => { setPendingSetup(undefined); setShowInstalled(v === 'installed'); }} options={[
+              { value: 'discover', label: t('plugins.discover') },
+              { value: 'installed', label: <CountLabel label={t('plugins.installed')} count={entries.length} active={showInstalled} /> },
+            ]} />
           {install}
-          {snapshot.bundled.map(item => <button className={ghost} key={item} disabled={job.busy}
-            onClick={() => job.perform(() => pluginAction<Preview>({ action: 'bundled', name: item }), p => set({ preview: p }), { cancellable: false })}>
-            {t('plugins.bundled')} · {item}</button>)}
-        </div>
+        </div>}
+        {browsing ? <Discovery offers={offers} busy={job.busy} preview={bundled} manage={edit} /> : <>
+        {empty ? <div className="plugin-empty">
+          <span className="plugin-glyph"><Puzzle size={28} strokeWidth={1.5} aria-hidden /></span>
+          <h4>{t('plugins.empty')}</h4>
+          <span>{t('plugins.empty_hint')}</span>
+          {offers.length ? <button className="btn-fluent btn-primary" onClick={() => setShowInstalled(false)}>{t('plugins.discover')}</button> : install}
+        </div> : !offers.length && <div className="plugin-list-heading"><strong>{t('plugins.installed')}</strong>{install}</div>}
         {!empty && <div>{entries.map(([key, p]) => {
           const label = name(p.package, i18n.language);
+          const offer = offerFor(key, p.package);
           return <div className="plugin-row" key={key}>
-            <span className="plugin-glyph"><Package size={19} strokeWidth={1.5} aria-hidden /></span>
+            <PluginGlyph icon={offer?.icon} />
             <div className="plugin-identity"><div title={label}>{label}</div>
               <small>{p.package.manifest.version} · {t(`plugins.${p.package.source}`)}</small>
-              {!!p.needs_configuration?.length && <div className="plugin-note">{t('plugins.configuration_required')}</div>}
+              {p.enabled && !!p.needs_configuration?.length && <span className="plugin-paused">{t('plugins.needs_setup')}</span>}
               {p.paused && <Paused reason={p.paused} />}
             </div>
+            {offer?.action === 'update' && <button className={btn} disabled={job.busy}
+              onClick={() => bundled(key)}>{t('plugins.update')} · v{offer.package.manifest.version}</button>}
             {p.purge_pending
               ? <button className={btn} disabled={job.busy} onClick={() => submit({ action: 'remove', id: key, purge: true })}>
                   {t('plugins.retry_purge')}</button>
@@ -122,10 +161,11 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
                   : <ToggleSwitch label={label} checked={p.enabled} disabled={job.busy}
                       onChange={enabled => submit({ action: 'enable', id: key, enabled })} />}
                 <SettingsIconButton disabled={job.busy} label={t('plugins.settings') + ' · ' + label}
-                  onClick={() => { back(); set({ id: key }); }}><Settings2 aria-hidden /></SettingsIconButton>
+                  onClick={() => edit(key)}><Settings2 aria-hidden /></SettingsIconButton>
               </>}
           </div>;
         })}</div>}
+        </>}
       </>}
       {snapshot && tools && <>
         {snapshot.development && <>

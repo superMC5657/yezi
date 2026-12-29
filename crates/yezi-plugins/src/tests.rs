@@ -1,4 +1,5 @@
 use super::*;
+mod bundles;
 mod permissions;
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[tokio::test(flavor = "multi_thread")]
@@ -1095,4 +1096,12 @@ fn display_includes_v1_derived_capabilities_without_changing_stored_scopes() {
         ])
     );
     assert!(p.manifest.requires.is_empty());
+}
+
+#[test]
+fn localized_v2_metadata_cannot_change_saved_values() {
+    let m = Manifest::parse(CONTENT_V2.as_bytes()).unwrap();
+    assert_eq!(m.settings[1].default, "plain");
+    assert!(!m.settings[1].valid("Plain"));
+    assert_eq!(m.settings[1].option_labels["plain"].title, "纯文本");
 }

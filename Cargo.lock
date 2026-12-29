@@ -10784,6 +10784,7 @@ dependencies = [
  "urlencoding",
  "yezi-core",
  "yezi-model",
+ "zip 2.6.1",
 ]
 
 [[package]]
@@ -11073,14 +11074,17 @@ dependencies = [
 name = "yezi-tauri"
 version = "0.4.3"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "cap-fs-ext",
  "cap-std",
+ "flate2",
  "log",
  "rfd",
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-log",
@@ -11088,7 +11092,9 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "toml 0.8.23",
  "yezi-core",
+ "zip 2.6.1",
 ]
 
 [[package]]

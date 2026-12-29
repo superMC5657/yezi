@@ -1,0 +1,14 @@
+{
+  "translate": {
+    "icon": "languages",
+    "summary": "在简体中文和英语之间翻译 README 与更新日志，保留代码和链接。",
+    "summary_en": "Translate READMEs and release notes between Chinese and English, keeping code and links intact.",
+    "history": []
+  },
+  "digest": {
+    "icon": "list",
+    "summary": "快速了解应用用途、使用限制和升级前需要做的事。",
+    "summary_en": "See what an app does, its limitations and what to do before an upgrade.",
+    "history": []
+  }
+}

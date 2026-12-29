@@ -1,3 +1,4 @@
+mod discovery;
 mod editor;
 mod management;
 use super::*;
@@ -15,6 +16,16 @@ fn localized<'a>(locale: Locale, base: &'a str, en: &'a Option<String>) -> &'a s
     } else {
         base
     }
+}
+
+fn option_label<'a>(
+    l: Locale,
+    s: &'a yezi_core::services::plugins::Setting,
+    value: &str,
+) -> Option<&'a str> {
+    s.option_labels
+        .get(value)
+        .map(|o| localized(l, &o.title, &o.title_en))
 }
 
 fn action(
@@ -60,9 +71,11 @@ use confirmation::info;
 
 fn error_key(e: Error) -> &'static str {
     match e {
+        Error::Bundle => "bundle_error",
         Error::Busy => "queue_busy",
         Error::ConfigurationRequired => "configuration_required",
         Error::ServiceUnavailable => "service_unavailable",
+        Error::InvalidInput => "invalid_input",
         Error::InvalidOutput => "invalid_output",
         Error::RateLimited => "rate_limited",
         Error::GatewayAuth => "gateway_auth",
@@ -164,6 +177,22 @@ impl PluginDialog {
 
 impl Render for PluginDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let snapshot = self.store.read(cx).plugins.clone();
+        if let (Some(s), Some(commit)) = (&snapshot, &self.guide_setup) {
+            if s.revision >= commit.revision {
+                let open = matches!(self.page, Page::List)
+                    && s.plugins.get(&commit.id).is_some_and(|p| {
+                        p.generation == commit.generation
+                            && p.enabled
+                            && !p.needs_configuration.is_empty()
+                    });
+                let id = commit.id.clone();
+                self.guide_setup = None;
+                if open {
+                    self.edit(id, window, cx);
+                }
+            }
+        }
         let l = Locale::current(cx);
         let theme = YeziTheme::global(cx);
         let mut body = v_flex()
@@ -171,7 +200,6 @@ impl Render for PluginDialog {
             .gap_3()
             .text_size(theme.typography.md)
             .text_color(theme.palette.text_primary);
-        let snapshot = self.store.read(cx).plugins.clone();
         let home =
             self.source.is_none() && matches!(self.page, Page::List | Page::ConfirmRuntime(_));
         let mut shell = ModalShell::new("plugins")
@@ -221,7 +249,11 @@ impl Render for PluginDialog {
                     .collect::<Vec<_>>()
                     .join(" · ");
                     shell = shell
-                        .icon(management::glyph(YeziIcon::Puzzle, false, theme))
+                        .icon(management::glyph(
+                            discovery::installed_icon(s, &e.id, &p.package),
+                            false,
+                            theme,
+                        ))
                         .subtitle(subtitle)
                         .footer(self.editor_footer(p, e, l, cx));
                 }
@@ -238,7 +270,13 @@ impl Render for PluginDialog {
                         .disabled(self.busy),
                     );
                 }
-                if s.plugins.is_empty() && !self.busy {
+                if s.bundle_error {
+                    body = body.child(
+                        management::secondary(theme, tr(l, "bundle_error"))
+                            .text_color(theme.palette.status_warning),
+                    );
+                }
+                if s.discovery.is_empty() && s.plugins.is_empty() && !self.busy {
                     body = body.flex_grow(1.).flex_shrink_0().justify_center();
                 }
             } else if (self.source.is_none() || matches!(self.page, Page::Editor(_))) && !self.busy

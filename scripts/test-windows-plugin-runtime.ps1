@@ -13,13 +13,7 @@ $env:YEZI_TEST_PACKAGES = Join-Path $work packages
 $null = New-Item -ItemType Directory -Path $work
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 
-function Get-PluginTestBinary([string]$Package, [string]$Target) {
-    $artifacts = cargo test -p $Package $Target --no-run --message-format=json-render-diagnostics
-    $binary = @($artifacts | ForEach-Object { ConvertFrom-Json -InputObject $_ } |
-        Where-Object { $_.executable -and $_.profile.test } | ForEach-Object { $_.executable })
-    if ($binary.Count -ne 1) { throw "Expected one test binary for $Package" }
-    return $binary[0]
-}
+. (Join-Path $PSScriptRoot 'plugin-test-binary.ps1')
 
 $pin = bun -e "console.log(JSON.stringify(Bun.TOML.parse(await Bun.file('config/yezi.toml').text()).plugins['windows-x86_64']))" | ConvertFrom-Json
 if ((Get-FileHash $env:YEZI_TEST_BUN_EXE).Hash -ne $pin.binary -or

@@ -1,4 +1,5 @@
-import { createPluginDemo } from './handlers/runtime';
+import { createPluginDemo, demoOffers } from './handlers/runtime';
+import { handleGetCachedUpdates } from './handlers/installer';
 import { expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -17,6 +18,8 @@ it('runs the plugin demo exclusively in memory and signals only snapshot revisio
   try {
     const initial = await snapshot();
     expect(initial.runtime.state).toBe('missing');
+    expect(initial.discovery).toHaveLength(2);
+    expect(initial.discovery.every(o => o.package.manifest.api === 2 && o.action === 'install')).toBe(true);
     expect(initial.development).toBe(false);
     expect(await invoke('plugin_preview', { development: true })).toBe(null);
     const { id, token } = await choose();
@@ -81,4 +84,24 @@ it('models required v2 options without selecting a route or sending any text', (
   expect(auth).toThrow('configuration_required');
   demo.dispatch({ action: 'configure', id, settings: { route: 'demo/A' } });
   expect(auth()).toMatchObject({ granted: false });
+});
+
+it('offers both changelog commands on a cached Demo update without weakening release checks', () => {
+  const row = handleGetCachedUpdates()[0];
+  expect(row.changelog).toBeTruthy();
+  const reference = { appId: row.app_id, kind: 'changelog', language: '', digest: 'c'.repeat(64),
+    releaseId: row.release_target?.id, tag: row.release_target?.tag } as const;
+  const demo = createPluginDemo(undefined, demoOffers);
+  for (const { package: pkg } of demoOffers) {
+    const id = pkg.manifest.id;
+    const command = pkg.manifest.commands.find(c => c.location === 'app.changelog.actions')!.id;
+    const offer = demo.dispatch({ action: 'bundled', name: id }) as Preview;
+    demo.dispatch({ action: 'install', token: offer.token, enable: true });
+    demo.dispatch({ action: 'configure', id, settings: { ...offer.settings, model: 'demo/A' } });
+    const prepare = { action: 'authorize', id, command, reference, request: id, locale: 'zh-CN' } as const;
+    expect(() => demo.dispatch({ ...prepare, reference: { ...reference, releaseId: undefined } })).toThrow('missing_evidence');
+    const { permit } = demo.dispatch(prepare) as Prompt;
+    expect(demo.dispatch({ action: 'run', permit, access: 'once' })).toMatchObject({ content: 'Demo · ' + row.app_id });
+  }
+  expect(reference.tag).toBe(row.latest_version);
 });

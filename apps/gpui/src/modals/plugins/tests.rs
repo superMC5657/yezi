@@ -24,7 +24,8 @@ fn snapshot() -> Arc<Snapshot> {
         storage_error: false,
         revision: 1,
         development: true,
-        bundled: vec![],
+        bundle_error: false,
+        discovery: vec![],
         plugins: [("sample.one".into(), example())].into(),
         runtime: RuntimeInfo {
             state: RuntimeState::Missing,
@@ -197,6 +198,9 @@ fn plugin_manager_places_actions_and_runtime_in_separate_regions(cx: &mut TestAp
     assert!(vcx.debug_bounds("revoke").is_none());
     click(&mut vcx, "plugin-details");
     assert!(vcx.debug_bounds("plugin-technical").is_some());
+    let access = vcx.debug_bounds("plugin-access-facts").unwrap();
+    let metadata = vcx.debug_bounds("plugin-metadata").unwrap();
+    assert!(access.bottom() <= metadata.top());
     click(&mut vcx, "plugin-details");
     assert!(vcx.debug_bounds("plugin-technical").is_none());
 }
@@ -392,6 +396,7 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
     let mut opts =
         BootstrapOptions::new(runtime.handle().clone()).with_channel(ReleaseChannel::Preview);
     opts.data_dir = Some(dir.path().to_owned());
+    opts.plugin_resources = std::env::var_os("YEZI_TEST_OFFICIAL").map(Into::into);
     opts.background_tasks = false;
     opts.register_protocol = false;
     opts.init_logger = false;
@@ -590,12 +595,202 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
         println!("GPUI v2 {id} · 2 commands, shared pid={pid:?}");
         submit(cx, Action::Remove { id, purge: true });
     }
+    if std::env::var_os("YEZI_TEST_OFFICIAL").is_some() {
+        exercise_distribution(cx, &core, &dialog, submit, pid.unwrap(), &entries);
+    }
     for (id, _) in entries {
         submit(cx, Action::Remove { id, purge: true });
     }
     assert!(core.plugins.snapshot().plugins.is_empty());
     assert!(runtime.block_on(core.shutdown()));
     assert!(core.plugins.snapshot().runtime.pid.is_none());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn exercise_distribution(
+    cx: &mut TestAppContext,
+    core: &yezi_core::runtime::CoreRuntime,
+    dialog: &gpui::Entity<PluginDialog>,
+    submit: impl Fn(&mut TestAppContext, Action),
+    pid: u32,
+    legacy: &[(String, String)],
+) {
+    let references = yezi_core::services::plugins::fixtures::seed(core);
+    let before = core.plugins.snapshot();
+    let legacy_echo = |cx: &mut TestAppContext, pos: usize, granted: bool| {
+        submit(
+            cx,
+            Action::Authorize {
+                id: legacy[pos].0.clone(),
+                command: "echo".into(),
+                reference: references[0].clone(),
+                request: request_id(),
+                locale: "en-US".into(),
+            },
+        );
+        let permit = cx.read(|cx| {
+            let Page::Permission(p) = &dialog.read(cx).page else {
+                panic!("no legacy prompt")
+            };
+            assert_eq!(p.granted, granted);
+            p.permit.clone()
+        });
+        let action = Action::Run {
+            permit,
+            access: Access::Session,
+        };
+        if pos == 1 {
+            cx.update(|cx| dialog.update(cx, |d, cx| d.submit(action, cx)));
+            crate::test_support::wait_until(cx, |cx| !dialog.read(cx).busy);
+            cx.read(|cx| assert_eq!(dialog.read(cx).error, Some(Error::Execution)));
+        } else {
+            submit(cx, action);
+            cx.read(|cx| {
+                let Page::Output(out) = &dialog.read(cx).page else {
+                    panic!("no v1 output")
+                };
+                assert!(out.copy_text(Locale::EnUs).contains("Sample README"));
+            });
+        }
+    };
+    assert_eq!(before.discovery.len(), 2);
+    for (index, offer) in before.discovery.iter().enumerate() {
+        let id = offer.package.manifest.id.clone();
+        submit(cx, Action::Bundled { name: id.clone() });
+        let token = cx.read(|cx| {
+            let Page::Preview(p) = &dialog.read(cx).page else {
+                panic!("expected preview")
+            };
+            assert_eq!(p.package.digest, offer.package.digest);
+            p.token.clone()
+        });
+        submit(
+            cx,
+            Action::Install {
+                token,
+                enable: true,
+            },
+        );
+        cx.update(|cx| {
+            dialog.update(cx, |d, _| {
+                d.page = Page::Editor(Editor {
+                    id: id.clone(),
+                    settings: core.plugins.snapshot().plugins[&id].settings.clone(),
+                    fields: Default::default(),
+                    options: Default::default(),
+                });
+            })
+        });
+        submit(
+            cx,
+            Action::Options {
+                id: id.clone(),
+                key: "model".into(),
+                locale: "zh-CN".into(),
+                request: request_id(),
+            },
+        );
+        let route = cx.read(|cx| {
+            let Page::Editor(e) = &dialog.read(cx).page else {
+                panic!("missing editor")
+            };
+            assert!(!e.settings.contains_key("model"));
+            e.options["model"][index].value.clone()
+        });
+        assert_eq!(route, ["org/one/A", "team.group"][index]);
+        submit(
+            cx,
+            Action::Configure {
+                id,
+                settings: [("model".into(), route)].into(),
+            },
+        );
+    }
+    legacy_echo(cx, 0, false);
+    submit(
+        cx,
+        Action::Configure {
+            id: legacy[1].0.clone(),
+            settings: [("mode".into(), "fail".into())].into(),
+        },
+    );
+    legacy_echo(cx, 1, false);
+    let configured = core.plugins.snapshot();
+    assert_eq!(
+        configured.plugins[&legacy[1].0].paused.as_deref(),
+        Some("Execution")
+    );
+    assert_eq!(configured.plugins.len(), 4);
+    let mut commands = 0;
+    for (index, offer) in before.discovery.iter().enumerate() {
+        let id = offer.package.manifest.id.clone();
+        for (pos, reference) in references.iter().enumerate() {
+            let command = offer
+                .package
+                .manifest
+                .commands
+                .iter()
+                .find(|c| c.location == reference.kind.location())
+                .unwrap()
+                .id
+                .clone();
+            let authorize = |request: String| Action::Authorize {
+                id: id.clone(),
+                command: command.clone(),
+                reference: reference.clone(),
+                request,
+                locale: ["en-US", "zh-CN"][pos].into(),
+            };
+            submit(cx, authorize(request_id()));
+            let permit = cx.read(|cx| {
+                let Page::Permission(p) = &dialog.read(cx).page else {
+                    panic!("missing prompt")
+                };
+                assert!(!p.granted);
+                assert_eq!(
+                    p.plugin.settings["model"],
+                    ["org/one/A", "team.group"][index]
+                );
+                p.permit.clone()
+            });
+            submit(
+                cx,
+                Action::Run {
+                    permit,
+                    access: [Access::Session, Access::Always][pos],
+                },
+            );
+            cx.read(|cx| {
+                let Page::Output(o) = &dialog.read(cx).page else {
+                    panic!("missing result")
+                };
+                assert!(o
+                    .copy_text(Locale::EnUs)
+                    .contains(["Sample", "Windows 7"][pos]));
+            });
+            let request = request_id();
+            submit(cx, authorize(request.clone()));
+            cx.read(|cx| assert!(matches!(&dialog.read(cx).page,Page::Permission(p) if p.granted)));
+            submit(cx, Action::Cancel { request });
+            commands += 1;
+        }
+        submit(cx, Action::Revoke { id: id.clone() });
+        let s = core.plugins.snapshot();
+        assert!(s.plugins[&id].grants.is_empty());
+        assert_eq!(s.runtime.pid, Some(pid));
+        submit(cx, Action::Remove { id, purge: true });
+    }
+    assert_eq!(commands, 4);
+    let snapshot = core.plugins.snapshot();
+    for (id, _) in legacy {
+        assert_eq!(
+            serde_json::to_value(&snapshot.plugins[id]).unwrap(),
+            serde_json::to_value(&configured.plugins[id]).unwrap()
+        );
+    }
+    legacy_echo(cx, 0, true);
+    assert_eq!(snapshot.discovery.len(), 2);
+    println!("GPUI distribution: {commands} commands, PID {pid}");
 }
 
 #[gpui::test]
@@ -740,4 +935,101 @@ fn plugin_back_restores_the_second_command_and_falls_back_when_removed(cx: &mut 
     });
     draw(&mut vcx);
     vcx.update(|window, cx| assert!(dialog.read(cx).focus.is_focused(window)));
+}
+
+#[gpui::test]
+fn discovery_and_installed_are_one_merged_entry_and_do_not_start_runtime(cx: &mut TestAppContext) {
+    use yezi_core::services::plugins::{Offer, OfferAction, OfferIcon};
+    let ((store, host), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            let mut snap = snapshot();
+            let data = Arc::make_mut(&mut snap);
+            let mut p = example();
+            p.package.source = Source::Bundled;
+            data.discovery.push(Offer {
+                package: p.package.clone(),
+                icon: OfferIcon::Languages,
+                summary: "本地说明".into(),
+                summary_en: Some("Summary".into()),
+                action: OfferAction::Install,
+            });
+            data.plugins.clear();
+            store.update(cx, |s, cx| {
+                s.plugins = Some(snap);
+                cx.notify();
+            });
+            let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+            ((store, host.clone()), Root::new(host, window, cx))
+        });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(size(px(900.), px(720.)));
+    store.update(&mut vcx, |s, cx| s.open_modal(OpenModal::Plugins(None), cx));
+    draw(&mut vcx);
+    let dialog = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+        ModalViewInstance::Plugins(d) => d.clone(),
+        _ => panic!(),
+    });
+    let click = |vcx: &mut VisualTestContext, key: &'static str| {
+        let point = vcx.debug_bounds(key).unwrap().center();
+        vcx.simulate_click(point, gpui::Modifiers::none());
+        draw(vcx);
+    };
+    assert!(vcx.debug_bounds("bundled-sample.one").is_some());
+    assert!(vcx.debug_bounds("plugin-official").is_some());
+    assert!(vcx.debug_bounds("plugin-settings").is_none());
+    let discovery = vcx.debug_bounds("modal-shell").unwrap();
+    click(&mut vcx, "segment-item-1");
+    assert_eq!(
+        discovery.size,
+        vcx.debug_bounds("modal-shell").unwrap().size
+    );
+    assert!(vcx.debug_bounds("bundled-sample.one").is_none());
+    assert!(vcx.debug_bounds("choose").is_some());
+    dialog.update(&mut vcx, |d, cx| {
+        d.receive(
+            Ok(Reply::Setup(Setup {
+                id: "sample.one".into(),
+                generation: "first".into(),
+                revision: 3,
+            })),
+            None,
+        );
+        cx.notify();
+    });
+    store.update(&mut vcx, |s, cx| {
+        let data = Arc::make_mut(s.plugins.as_mut().unwrap());
+        data.revision += 1;
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("load-route").is_none());
+    store.update(&mut vcx, |s, cx| {
+        let data = Arc::make_mut(s.plugins.as_mut().unwrap());
+        let mut p = example();
+        p.package.source = Source::Bundled;
+        p.needs_configuration = vec!["route".into()];
+        data.plugins.insert(p.package.manifest.id.clone(), p);
+        data.discovery[0].action = OfferAction::Installed;
+        data.revision += 1;
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("load-route").is_some());
+    click(&mut vcx, "back");
+    assert!(vcx.debug_bounds("plugin-settings").is_some());
+    assert!(vcx.debug_bounds("bundled-sample.one").is_none());
+    click(&mut vcx, "segment-item-0");
+    assert!(vcx.debug_bounds("offer-settings-sample.one").is_some());
+    assert!(vcx.debug_bounds("bundled-sample.one").is_none());
+    assert!(store.read_with(&vcx, |s, _| s
+        .plugins
+        .as_ref()
+        .unwrap()
+        .runtime
+        .pid
+        .is_none()));
 }

@@ -70,3 +70,7 @@ test.each(JSON.parse(fixture("invalid-combinations")) as [string, string, unknow
     expect(() => parseManifest(JSON.stringify(row))).toThrow()
   },
 )
+
+test("localized v2 display labels are optional and cannot introduce new setting values", () => {
+  expect(parseManifest(fixture("content-v2")).settings[1].options).toEqual(["plain", "short"])
+})
