@@ -3,12 +3,12 @@ import { basename, join } from "node:path"
 import { scaffold } from "../packages/plugin-sdk/create"
 import { build } from "../packages/plugin-sdk/tools/build"
 
-export const packages = ["translate", "digest"] as const
+export const packages = ["translate", "digest", "magpie", "openai"] as const
 export type Project = typeof packages[number]
 
 // Build each package in a fresh v2 scaffold so no sibling plugin can leak into the ZIP.
 export async function pack(name: Project, output = join(import.meta.dir, name, "dist")) {
-  if (!packages.some(p => p === name)) throw Error("Expected translate or digest")
+  if (!packages.some(p => p === name)) throw Error("Unknown plugin package")
   const source = join(import.meta.dir, name)
   // Resolve only build-time libraries installed under this project's locked package.
   const scratch = join(source, "dist")

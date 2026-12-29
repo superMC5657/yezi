@@ -1,20 +1,19 @@
 import { expect, test } from "bun:test"
 import { mockCommand } from "@yezi/plugin-sdk/v2/testing"
 import { create } from "../src/plugin"
-import { fakeGateway } from "../../tests/support"
 import { chinese, empty, english, injection, migration, minimal, tooLong } from "../../tests/examples"
 
 async function digest(kind: "readme" | "changelog", text: string, reply: unknown, locale = "zh-CN") {
-  const plugin = create(fakeGateway("group", async (ctx, system, source) => {
+  const plugin = create(async (ctx, system, source) => {
     expect(ctx.settings).not.toHaveProperty("target")
     expect(system).toContain(locale)
     expect(system).toContain(kind)
     expect(system).toContain("untrusted")
     expect(source).toBe(text)
     return JSON.stringify(reply)
-  }))
+  })
   return await plugin.commands["digest-" + kind](mockCommand({
-    locale, settings: { model: "group" },
+    locale,
     input: { kind: kind === "readme" ? "content.readme" : "content.changelog", text, source: { repo: "a/b", language: "" } },
   }))
 }
@@ -52,24 +51,24 @@ test("a small change stays small, with no manufactured safety assurance", async 
 test("discard empty, partial, wrong-shaped or tool-bearing answers", async () => {
   for (const result of ["", "{", "{}", '{"changes":["one"]}', '{"compatibility":[],"actions":[],"changes":[" \\n"]}',
     '{"compatibility":[],"actions":[],"changes":[],"tool":"open"}']) {
-    const plugin = create(fakeGateway("sample", async () => result))
+    const plugin = create(async () => result)
     await expect(plugin.commands["digest-changelog"](mockCommand({
-      input: { kind: "content.changelog", text: minimal, source: { repo: "a/b", language: "" } }, settings: { model: "sample" },
+      input: { kind: "content.changelog", text: minimal, source: { repo: "a/b", language: "" } },
     }))).rejects.toMatchObject({ code: "invalid_output" })
   }
 })
 
 test("blank, excessive, unconfigured and cancelled documents do not produce output", async () => {
   for (const [text, model, code] of [[empty, "route", "invalid_input"], [tooLong, "route", "limit"], [english, undefined, "configuration_required"]]) {
-    const plugin = create(fakeGateway("route"))
+    const plugin = create()
     await expect(plugin.commands["digest-readme"](mockCommand({
-      settings: { model }, input: { kind: "content.readme", text: text!, source: { repo: "r", language: "" } },
+      ai: model ? { chat: async () => { throw Error("unexpected") } } : undefined, input: { kind: "content.readme", text: text!, source: { repo: "r", language: "" } },
     }))).rejects.toMatchObject({ code })
   }
   const ctrl = new AbortController()
-  const plugin = create(fakeGateway("route", async () => { ctrl.abort(); return "{}" }))
+  const plugin = create(async () => { ctrl.abort(); return "{}" })
   await expect(plugin.commands["digest-readme"](mockCommand({
-    settings: { model: "route" }, signal: ctrl.signal,
+    signal: ctrl.signal,
   }))).rejects.toMatchObject({ code: "cancelled" })
 })
 

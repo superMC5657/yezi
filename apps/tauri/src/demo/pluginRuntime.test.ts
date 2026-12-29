@@ -18,7 +18,7 @@ it('runs the plugin demo exclusively in memory and signals only snapshot revisio
   try {
     const initial = await snapshot();
     expect(initial.runtime.state).toBe('missing');
-    expect(initial.discovery).toHaveLength(2);
+    expect(initial.discovery).toHaveLength(4);
     expect(initial.discovery.every(o => o.package.manifest.api === 2 && o.action === 'install')).toBe(true);
     expect(initial.development).toBe(false);
     expect(await invoke('plugin_preview', { development: true })).toBe(null);
@@ -86,21 +86,52 @@ it('models required v2 options without selecting a route or sending any text', (
   expect(auth()).toMatchObject({ granted: false });
 });
 
+it('keeps default-provider consent across unrelated changes and drops it on a switch', () => {
+  const demo = createPluginDemo(undefined, demoOffers);
+  const install = (name: string) => {
+    const { token } = demo.dispatch({ action: 'bundled', name }) as Preview;
+    demo.dispatch({ action: 'install', token, enable: true });
+  };
+  const id = 'dev.yezi.translate';
+  const first = 'dev.yezi.magpie';
+  const second = 'dev.yezi.openai';
+  install(id);
+  install(first);
+  demo.dispatch({ action: 'configure', id: first, settings: { model: 'a', 'ai.default': 'true' } });
+  const prepare = () => demo.dispatch({ action: 'authorize', id, request: 'req', command: 'translate-readme',
+    locale: 'en', reference: { appId: 'demo/project', digest: 'a'.repeat(64), kind: 'readme', language: '' } }) as Prompt;
+  const { permit } = prepare();
+  install(second);
+  demo.dispatch({ action: 'run', permit, access: 'always' });
+  demo.dispatch({ action: 'enable', id: second, enabled: false });
+  expect(prepare().granted).toBe(true);
+  demo.dispatch({ action: 'enable', id: second, enabled: true });
+  const generation = (demo.dispatch({ action: 'snapshot' }) as Snapshot).plugins[second].generation;
+  demo.dispatch({ action: 'configure_endpoint', id: second, generation,
+    settings: { endpoint: 'http://127.0.0.1/v1', model: 'b', 'ai.default': 'true' } });
+  expect(prepare()).toMatchObject({ granted: false, chat_provider: { settings: { model: 'b' } } });
+});
+
 it('offers both changelog commands on a cached Demo update without weakening release checks', () => {
   const row = handleGetCachedUpdates()[0];
   expect(row.changelog).toBeTruthy();
   const reference = { appId: row.app_id, kind: 'changelog', language: '', digest: 'c'.repeat(64),
     releaseId: row.release_target?.id, tag: row.release_target?.tag } as const;
   const demo = createPluginDemo(undefined, demoOffers);
-  for (const { package: pkg } of demoOffers) {
+  const provider = demoOffers.find(o => o.package.manifest.provides?.includes('ai.chat'))!.package.manifest.id;
+  const preview = demo.dispatch({ action: 'bundled', name: provider }) as Preview;
+  demo.dispatch({ action: 'install', token: preview.token, enable: true });
+  demo.dispatch({ action: 'configure', id: provider, settings: { model: 'demo/A' } });
+  for (const { package: pkg } of demoOffers.filter(o => o.package.manifest.requires.includes('ai.chat'))) {
     const id = pkg.manifest.id;
     const command = pkg.manifest.commands.find(c => c.location === 'app.changelog.actions')!.id;
     const offer = demo.dispatch({ action: 'bundled', name: id }) as Preview;
     demo.dispatch({ action: 'install', token: offer.token, enable: true });
-    demo.dispatch({ action: 'configure', id, settings: { ...offer.settings, model: 'demo/A' } });
+    expect(offer.settings).not.toHaveProperty('model');
     const prepare = { action: 'authorize', id, command, reference, request: id, locale: 'zh-CN' } as const;
     expect(() => demo.dispatch({ ...prepare, reference: { ...reference, releaseId: undefined } })).toThrow('missing_evidence');
-    const { permit } = demo.dispatch(prepare) as Prompt;
+    const { permit, chat_provider } = demo.dispatch(prepare) as Prompt;
+    expect(chat_provider?.settings.model).toBe('demo/A');
     expect(demo.dispatch({ action: 'run', permit, access: 'once' })).toMatchObject({ content: 'Demo · ' + row.app_id });
   }
   expect(reference.tag).toBe(row.latest_version);
@@ -138,5 +169,5 @@ it('simulates a local comparison or license report without granting repeat acces
     demo.dispatch({ action: 'cancel', request: sample });
     expect(inspect).toThrow('expired');
   }
-  expect(lookup().discovery).toHaveLength(2);
+  expect(lookup().discovery).toHaveLength(4);
 });

@@ -112,8 +112,9 @@ impl Manifest {
         }) {
             return Err(Error::UnsupportedCapability);
         }
+        let raw_provides = raw.get("provides").is_some();
         let m: Self = serde_json::from_value(raw).map_err(|_| Error::InvalidPackage)?;
-        if !m.requires.is_empty() {
+        if !m.requires.is_empty() || raw_provides {
             return Err(Error::UnsupportedCapability);
         }
         Ok(m)
@@ -139,6 +140,7 @@ impl Manifest {
                 "forwarding",
                 "commands",
                 "requires",
+                "provides",
                 "permissions",
                 "settings",
             ],
@@ -152,8 +154,30 @@ impl Manifest {
         {
             return Err(Error::InvalidPackage);
         }
-        let services: Vec<Loopback> = serde_json::from_value(raw["permissions"]["network"].take())
-            .map_err(|_| Error::InvalidPackage)?;
+        let network = raw["permissions"]["network"].take();
+        let mut endpoint = None;
+        let mut models_path = None;
+        let services: Vec<Loopback> = if network[0]["kind"] == "endpoint" {
+            only(&network[0], &["kind", "path", "models_path"])?;
+            let path = network[0]["path"].as_str().ok_or(Error::InvalidPackage)?;
+            if network.as_array().is_none_or(|a| a.len() != 1)
+                || path.len() > 128
+                || !path.split('/').all(key)
+            {
+                return Err(Error::UnsupportedCapability);
+            }
+            if let Some(models) = network[0].get("models_path") {
+                let models = models.as_str().ok_or(Error::InvalidPackage)?;
+                if models == path || models.len() > 128 || !models.split('/').all(key) {
+                    return Err(Error::UnsupportedCapability);
+                }
+                models_path = Some(models.to_owned());
+            }
+            endpoint = Some(path.to_owned());
+            vec![]
+        } else {
+            serde_json::from_value(network).map_err(|_| Error::InvalidPackage)?
+        };
         if services.len() > 1
             || services
                 .iter()
@@ -161,7 +185,7 @@ impl Manifest {
         {
             return Err(Error::UnsupportedCapability);
         }
-        raw["permissions"] = json!({"network":[], "services":services, "content":[]});
+        raw["permissions"] = json!({"network":[], "services":services, "content":[], "endpoint":endpoint, "models_path":models_path});
         for c in raw["commands"].as_array().ok_or(Error::InvalidPackage)? {
             only(
                 c,
@@ -238,6 +262,33 @@ impl Manifest {
                 selection = true;
             }
         }
+        if m.permissions.models_path.is_some()
+            && !m
+                .settings
+                .iter()
+                .any(|s| s.id == "model" && s.kind == SettingKind::Text)
+        {
+            return Err(Error::UnsupportedCapability);
+        }
+        if m.permissions.endpoint.is_some()
+            && (!m.provides_chat()
+                || !m
+                    .settings
+                    .iter()
+                    .any(|s| s.id == "endpoint" && s.kind == SettingKind::Text && s.required))
+        {
+            return Err(Error::UnsupportedCapability);
+        }
+        if (!m.provides.is_empty() && !m.provides_chat())
+            || (m.uses_chat()
+                && (selection
+                    || m.provides_chat()
+                    || !m.permissions.services.is_empty()
+                    || m.forwarding
+                    || m.paid))
+        {
+            return Err(Error::UnsupportedCapability);
+        }
         if selection
             && (!m.permissions.content.is_empty()
                 || !m.permissions.services.is_empty()
@@ -252,9 +303,19 @@ impl Manifest {
         Ok(m)
     }
 
+    pub fn provides_chat(&self) -> bool {
+        self.api == 2 && self.provides == ["ai.chat"]
+    }
+    pub fn uses_chat(&self) -> bool {
+        self.api == 2 && self.requires.iter().any(|r| r == "ai.chat")
+    }
+
     /// Derived from actual usage, including v1 packages with no requires array.
     pub fn capabilities(&self) -> BTreeSet<&'static str> {
         let mut used = BTreeSet::new();
+        if self.uses_chat() {
+            used.insert("ai.chat");
+        }
         for kind in &self.permissions.content {
             used.insert(match kind {
                 Kind::Readme => "content.readme",
@@ -281,6 +342,12 @@ impl Manifest {
         if self.settings.iter().any(|s| s.kind == SettingKind::Dynamic) {
             used.insert("settings.dynamic");
         }
+        if self.permissions.models_path.is_some() {
+            used.insert("network.models");
+        }
+        if self.permissions.endpoint.is_some() {
+            used.insert("network.endpoint");
+        }
         if !self.permissions.services.is_empty() {
             used.insert("network.loopback");
         }
@@ -298,6 +365,7 @@ pub enum Change {
     Source,
     Api,
     Commands,
+    Chat,
     Content,
     SelectionRange,
     SelectionFields,
@@ -345,6 +413,10 @@ impl Package {
             (Change::Api, a.api != b.api),
             (Change::Commands, a.command_routes() != b.command_routes()),
             (
+                Change::Chat,
+                a.provides != b.provides || a.uses_chat() != b.uses_chat(),
+            ),
+            (
                 Change::Content,
                 a.permissions.content != b.permissions.content,
             ),
@@ -352,7 +424,9 @@ impl Package {
             (Change::SelectionFields, fields(a) != fields(b)),
             (
                 Change::Network,
-                a.permissions.services != b.permissions.services
+                a.permissions.models_path != b.permissions.models_path
+                    || a.permissions.endpoint != b.permissions.endpoint
+                    || a.permissions.services != b.permissions.services
                     || a.permissions.network != b.permissions.network,
             ),
             (Change::Forwarding, a.forwarding != b.forwarding),

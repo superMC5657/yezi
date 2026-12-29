@@ -84,6 +84,10 @@ export function PluginError({ error, market = false }: { error: string; market?:
   const specific: Record<string, string> = {
     bundle: t('plugins.bundle_error'), busy: t('plugins.queue_busy'),
     unsupported_api: t('plugins.missing_api'), unsupported_capability: t('plugins.missing_capability'),
+    models_unavailable: t('plugins.models_unavailable'),
+    invalid_endpoint: t('plugins.invalid_endpoint'), replace_key: t('plugins.replace_key'),
+    invalid_key: t('plugins.invalid_key'), storage: t('plugins.provider_storage'),
+    provider_required: t('plugins.provider_required'),
     configuration_required: t('plugins.configuration_required'), service_unavailable: t('plugins.service_unavailable'),
     invalid_input: t('plugins.invalid_input'), invalid_output: t('plugins.invalid_output'), rate_limited: t('plugins.rate_limited'), gateway_auth: t('plugins.gateway_auth'),
     gateway_timeout: t('plugins.gateway_timeout'), limit: t('plugins.limit'),
@@ -109,14 +113,18 @@ export function fixedLabel(field: Package['manifest']['settings'][number], value
 }
 
 export function serviceNames(pkg: Package) {
-  const { network, services = [] } = pkg.manifest.permissions;
-  return [...network, ...services.map(s => s.service + ' · ' + s.host)].join(', ');
+  const { network, services = [], endpoint, models_path } = pkg.manifest.permissions;
+  const names = [...network, ...services.map(s => s.service + ' · ' + s.host)];
+  if (endpoint) names.push('POST /' + endpoint);
+  if (models_path) names.push('GET /' + models_path);
+  return names.join(', ');
 }
 
 export function ServiceRisk({ pkg }: { pkg: Package }) {
   const { t } = useTranslation();
   const m = pkg.manifest;
   return <div className="plugin-service">
+    {m.permissions.endpoint && <span>{t('plugins.endpoint_hint')}</span>}
     {serviceNames(pkg) && <span>{serviceNames(pkg)}</span>}
     {m.forwarding && <span>{t('plugins.forward')}</span>}
     {m.paid && <span>{t('plugins.paid')}</span>}
@@ -153,7 +161,7 @@ export function Disclosure({ pkg, command, settings, technical = false }: {
     {!technical && <p className="plugin-purpose" aria-label={t('plugins.purpose')}>{purpose}</p>}
     <dl className="plugin-facts" aria-label={t('plugins.permission_summary')}>
       {technical && <><dt>{t('plugins.purpose')}</dt><dd>{purpose}</dd></>}
-      <dt>{t('plugins.commands')}</dt><dd>{commands.map(c => {
+      {m.provides?.includes('ai.chat') ? <><dt>{t('plugins.chat_provider')}</dt><dd>ai.chat</dd></> : <><dt>{t('plugins.commands')}</dt><dd>{commands.map(c => {
         const { page, result } = commandLabels(c);
         const selected = c.input?.kind === 'catalog.selection' ? c.input : null;
         return <div key={c.id} className="plugin-command-info">
@@ -163,11 +171,11 @@ export function Disclosure({ pkg, command, settings, technical = false }: {
             <span>{t('plugins.catalog_summary')} · {[t('plugins.catalog_base'), ...selected.fields.map(field => t(`plugins.${fieldKey(field)}`))].join(' · ')}</span>
           </>}
         </div>;
-      })}</dd>
+      })}</dd></>}
       {m.permissions.content.length > 0 && <><dt>{t('plugins.access')}</dt>
         <dd>{m.permissions.content.map(k => t(`plugins.${k}`)).join(', ')}</dd></>}
-      {!technical && <><dt>{t('plugins.network')}</dt><dd>{serviceNames(pkg) || m.paid || m.forwarding
-        ? <ServiceRisk pkg={pkg} /> : none}</dd></>}
+      {!technical && <><dt>{t('plugins.network')}</dt><dd>{m.permissions.endpoint || serviceNames(pkg) || m.paid || m.forwarding
+        ? <ServiceRisk pkg={pkg} /> : m.requires.includes('ai.chat') ? t('plugins.chat_transfer') : none}</dd></>}
       {settings && m.settings.length > 0 && <><dt>{t('plugins.settings')}</dt>
         <dd>{m.settings.map(s => <div key={s.id}>{title(s, i18n.language)} · {fixedLabel(s, settings[s.id] ?? s.default, i18n.language) || t('plugins.choose')}</div>)}</dd></>}
     </dl>

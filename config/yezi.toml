@@ -201,7 +201,7 @@ endpoints_preview = [
 ]
 
 [plugins]
-bundled_index_sha256 = "be6165deb746fd58db2158e93bb3504f04ee4b17a0145003373c937dd0a13e4a"
+bundled_index_sha256 = "a6854deb5bd8dc168f630e7a58a8eff31965998cb7894c7d24defc4df626cca2"
 zip_bytes = 4194304
 unpacked_bytes = 8388608
 manifest_bytes = 65536

@@ -1,9 +1,41 @@
 import { expect, test } from "bun:test"
 import { mockCommand, mockOptions, mockPreflight } from "@yezi/plugin-sdk/v2/testing"
-import { magpie } from "../shared/client"
+import { magpie } from "../magpie/src/client"
+import plugin from "../magpie/src"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { loopback } from "./loopback"
 
 const app = "magpie-yezi-translate"
+
+test("the provider keeps each official application's Magpie route across preflight and chat", async () => {
+  using server = loopback()
+  const root = mkdtempSync(join(tmpdir(), "yezi-magpie-"))
+  const saved = Bun.env.XDG_CONFIG_HOME
+  try {
+    await Bun.write(join(root, "magpie", "settings.json"), JSON.stringify({ port: server.port }), { createPath: true })
+    Bun.env.XDG_CONFIG_HOME = root
+    await plugin.options!.model(mockOptions())
+    expect(server.requests.map(r => r.authorization)).toEqual(["Bearer magpie-yezi", "Bearer magpie-yezi"])
+    for (const [consumer, expected] of [
+      ["dev.yezi.translate", "magpie-yezi-translate"], ["dev.yezi.digest", "magpie-yezi-digest"],
+      ["example.other", "magpie-yezi"],
+    ]) {
+      const ctx = { ...mockOptions({ settings: { model: "team.group" } }), consumer }
+      expect(await plugin.preflight!({ ...ctx, command: "ai.chat" })).toBe("ready")
+      expect(await plugin.provides!["ai.chat"]({ ...ctx, request: { system: "test", input: "sample" } })).toBe("done")
+      const calls = server.requests.slice(-3)
+      expect(calls.map(r => r.path)).toEqual(["/api/hello", "/v1/models", "/v1/chat/completions"])
+      expect(calls.every(r => r.authorization === "Bearer " + expected)).toBe(true)
+    }
+  } finally {
+    if (saved === undefined) delete Bun.env.XDG_CONFIG_HOME
+    else Bun.env.XDG_CONFIG_HOME = saved
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 const configured = (model = "team.group", controller = new AbortController()) => {
   const preflight = mockPreflight("translate-readme", { signal: controller.signal, settings: { model } })
   return { preflight, command: mockCommand({ signal: controller.signal, settings: { model } }) }
@@ -161,12 +193,12 @@ test("empty, oversized and changed-model requests stop before the first POST", a
   using server = loopback()
   const api = magpie(app, { port: async () => server.port })
   for (const [text, payload, model, code] of [
-    ["", "source", "team.group", "invalid_input"], ["文".repeat(17000), "short", "team.group", "limit"],
+    ["", "source", "team.group", "invalid_input"], ["文".repeat(45000), "short", "team.group", "limit"],
     ["short", "x".repeat(128 * 1024), "team.group", "limit"], ["short", "source", "other", "configuration_required"],
   ]) {
     const ctx = configured()
     expect(await api.preflight(ctx.preflight)).toBe("ready")
-    await expect(api.complete({ ...ctx.command, settings: { model }, input: { ...ctx.command.input, text } }, "i", payload))
+    await expect(api.complete({ ...ctx.command, settings: { model } }, text, payload))
       .rejects.toMatchObject({ code })
   }
   expect(server.requests.every(r => r.method === "GET")).toBe(true)

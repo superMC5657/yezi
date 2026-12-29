@@ -4,7 +4,7 @@
 
 ## 开发指南
 
-- [TypeScript 插件开发](guides/plugin-sdk.md) 介绍本地模板、授权上下文、调试、测试、可重复打包和随附插件发行校验。
+- [TypeScript 插件开发](guides/plugin-sdk.md) 介绍本地模板、AI 对话提供方、OpenAI 兼容服务设置、授权上下文、调试、测试、可重复打包和随附插件发行校验。
 - [插件市场本机审核](guides/plugin-market.md) 说明签名演练、发布者与 ID 归属、密钥轮换和撤销。
 - [Release 构建资产匹配与样本回放](guides/release-asset-matching.md) 说明文件名解析、同版证据、六种宿主的推荐和离线样本更新。
 - [插件信任与宿主生命周期](adr/0042-plugin-trust.md) 说明本地代码、正文授权和故障回收的边界。

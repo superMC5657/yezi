@@ -93,6 +93,7 @@ impl Ledger {
             if original.permissions != m.permissions
                 || original.forwarding != m.forwarding
                 || original.paid != m.paid
+                || original.provides != m.provides
                 || original.capabilities() != capabilities
                 || original.commands != m.commands
                 || original.settings != m.settings
@@ -109,7 +110,8 @@ impl Ledger {
             {
                 return Err(Error::Identity);
             }
-            if m.forwarding
+            if !m.provides.is_empty()
+                || m.forwarding
                 || m.paid
                 || !m.permissions.services.is_empty()
                 || !m.permissions.network.is_empty()

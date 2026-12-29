@@ -1,6 +1,5 @@
 import { definePlugin, PluginError, type CommandContext } from "@yezi/plugin-sdk/v2"
-import type { Gateway } from "../../shared/client"
-import { checkInput, localeTarget, output, structured } from "../../shared/command"
+import { chat, checkInput, localeTarget, output, structured } from "../../shared/command"
 
 const groups = {
   readme: ["capabilities", "requirements"],
@@ -76,17 +75,15 @@ function format(result: unknown, kind: Kind, source: string, english: boolean) {
   return sections.join("\n\n") || (english ? "The source does not provide enough information." : "原文提供的信息不足。")
 }
 
-export function create(client: Gateway) {
+export function create(complete = chat) {
   const digest = (kind: Kind) => async (ctx: CommandContext) => {
     checkInput(ctx, kind === "readme" ? "content.readme" : "content.changelog")
     const language = localeTarget(ctx.locale)
-    const raw = await client.complete(ctx, instructions(kind, language), ctx.input.text)
+    const raw = await complete(ctx, instructions(kind, language), ctx.input.text)
     const content = format(structured(raw, ctx.signal), kind, ctx.input.text, language === "en-US")
     return { type: "text" as const, content: output(content) }
   }
   return definePlugin({
-    options: { model: client.model },
-    preflight: client.preflight,
     commands: { "digest-readme": digest("readme"), "digest-changelog": digest("changelog") },
   })
 }

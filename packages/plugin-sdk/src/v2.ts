@@ -34,8 +34,25 @@ export interface OptionsContext {
   readonly storage: PluginStorage
   diagnostic(code: Diagnostic): void
 }
-export interface PreflightContext extends OptionsContext { readonly command: string }
-export interface CommandContext<I extends Input = ContentInput> extends OptionsContext { readonly input: I }
+export interface PreflightContext extends OptionsContext {
+  readonly command: string
+  /** Host-bound caller ID for loopback chat providers only. */
+  readonly consumer?: string
+}
+export type ChatRequest = Readonly<{ system: string, input: string }>
+export interface ChatClient { chat(request: ChatRequest): Promise<string> }
+export interface ChatContext extends OptionsContext {
+  /** Same loopback caller as the approved preflight. */
+  readonly consumer?: string
+  readonly request: ChatRequest
+  /** Single POST to the user-configured address. The host attaches the credential. */
+  readonly http?: { postJson(body: Record<string, unknown>): Promise<unknown> }
+}
+export interface CommandContext<I extends Input = ContentInput> extends OptionsContext {
+  readonly input: I
+  /** Available to content commands declaring ai.chat. One request per invocation. */
+  readonly ai?: ChatClient
+}
 export type TableResult = {
   type: "table"
   columns: { key: string, title: string }[]
@@ -47,6 +64,7 @@ export type PluginResult<I extends Input = Input> =
 
 type Awaitable<T> = T | Promise<T>
 export interface Plugin<I extends Input = ContentInput> {
+  provides?: { "ai.chat": (context: ChatContext) => Awaitable<string> }
   commands: Record<string, (context: CommandContext<I>) => Awaitable<PluginResult<I>>>
   options?: Record<string, (context: OptionsContext) => Awaitable<Option[]>>
   preflight?: (context: PreflightContext) => Awaitable<Preflight>

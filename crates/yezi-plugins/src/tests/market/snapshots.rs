@@ -105,7 +105,7 @@ async fn refresh_is_explicit_anonymous_and_never_installs_or_starts_a_runtime() 
     market.publish(echo());
     let s = server.open(&market, "stable");
     assert_eq!(s.snapshot().market.state, MarketState::Idle);
-    assert_eq!(s.snapshot().discovery.len(), 2);
+    assert_eq!(s.snapshot().discovery.len(), 4);
     server
         .refresh(&s, None, "200 OK", "ETag: \"s1\"\r\n", &market.signed())
         .await
@@ -113,7 +113,7 @@ async fn refresh_is_explicit_anonymous_and_never_installs_or_starts_a_runtime() 
     let snapshot = s.snapshot();
     assert_eq!(snapshot.market.state, MarketState::Verified);
     assert_eq!(snapshot.market.sequence, Some(1));
-    assert_eq!(snapshot.discovery.len(), 3);
+    assert_eq!(snapshot.discovery.len(), 5);
     assert!(snapshot.plugins.is_empty() && snapshot.runtime.pid.is_none());
     assert_eq!(snapshot.runtime.state, RuntimeState::Missing);
     let Reply::Snapshot(found) = s
@@ -131,7 +131,7 @@ async fn refresh_is_explicit_anonymous_and_never_installs_or_starts_a_runtime() 
     drop(s);
     let s = server.open(&market, "stable");
     assert_eq!(s.snapshot().market.state, MarketState::Cached);
-    assert_eq!(s.snapshot().discovery.len(), 3);
+    assert_eq!(s.snapshot().discovery.len(), 5);
     server
         .refresh(
             &s,
@@ -164,7 +164,7 @@ async fn invalid_responses_and_unconditional_304_never_promote_or_extend_a_snaps
         .await
         .is_err());
     assert_eq!(s.snapshot().market.state, MarketState::Offline);
-    assert_eq!(s.snapshot().discovery.len(), 2);
+    assert_eq!(s.snapshot().discovery.len(), 4);
     server
         .refresh(&s, None, "200 OK", "ETag: \"s1\"\r\n", &market.signed())
         .await
@@ -199,7 +199,7 @@ async fn invalid_responses_and_unconditional_304_never_promote_or_extend_a_snaps
         assert_eq!(snapshot.market.verified_at, good.verified_at);
         assert_eq!(snapshot.market.sequence, good.sequence);
         assert_eq!(snapshot.market.state, MarketState::Offline);
-        assert_eq!(snapshot.discovery.len(), 3);
+        assert_eq!(snapshot.discovery.len(), 5);
         assert_eq!(
             snapshot.discovery.last().unwrap().action,
             OfferAction::Conflict
@@ -320,17 +320,17 @@ async fn same_digest_prefers_bundled_and_offline_falls_back_without_downgrading(
     let id = "dev.yezi.translate";
     sync(&server, &s, &market).await;
     assert_eq!(offer(&s, id).package.source, Source::Bundled);
-    assert_eq!(s.snapshot().discovery.len(), 2);
+    assert_eq!(s.snapshot().discovery.len(), 4);
     market.doc["sequence"] = json!(2);
-    publish_official(&mut market, "1.1.0");
+    publish_official(&mut market, "1.2.0");
     sync(&server, &s, &market).await;
     assert_eq!(offer(&s, id).package.source, Source::Market);
-    assert_eq!(s.snapshot().discovery.len(), 2);
+    assert_eq!(s.snapshot().discovery.len(), 4);
     assert!(s.snapshot().market.publications[id].official);
     assert!(server.refresh(&s, None, "503 Down", "", &[]).await.is_err());
     assert_eq!(offer(&s, id).package.source, Source::Bundled);
     assert_eq!(offer(&s, id).action, OfferAction::Install);
-    assert_eq!(server.open(&market, "stable").snapshot().discovery.len(), 2);
+    assert_eq!(server.open(&market, "stable").snapshot().discovery.len(), 4);
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -349,7 +349,7 @@ async fn highest_compatible_eligible_version_respects_channel_even_when_newer_ve
     for (channel, version) in [("stable", "1.0.0"), ("preview", "1.1.0-beta.1")] {
         let s = server.open(&market, channel);
         sync(&server, &s, &market).await;
-        assert_eq!(s.snapshot().discovery.len(), 3);
+        assert_eq!(s.snapshot().discovery.len(), 5);
         let notice = json!(s.snapshot().market)["notices"]["example.compare"].clone();
         assert_eq!(notice["target"], "windows-x86_64");
         assert_eq!(notice["app"], ">=0.4.2, <1.0.0");
@@ -436,7 +436,7 @@ async fn unconfigured_clients_stay_offline_and_an_invalid_official_identity_cann
     );
     assert_eq!(plain.snapshot().market.state, MarketState::Unconfigured);
     assert!(plain.snapshot().market.error.is_none());
-    assert_eq!(plain.snapshot().discovery.len(), 2);
+    assert_eq!(plain.snapshot().discovery.len(), 4);
     let server = Server::start(&mut market).await;
     official_source(&mut market);
     let item = &mut market.doc["packages"][0];
@@ -481,7 +481,7 @@ async fn blocked_offers_explain_api_platform_review_and_client_limitations_separ
     market.doc["packages"][3]["app"] = json!(">=9999.0.0");
     let s = server.open(&market, "stable");
     sync(&server, &s, &market).await;
-    assert_eq!(s.snapshot().discovery.len(), 2);
+    assert_eq!(s.snapshot().discovery.len(), 4);
     for (i, reason) in reasons.into_iter().enumerate() {
         assert_eq!(
             s.snapshot().market.notices[&format!("example.case{i}")].reason,
@@ -595,14 +595,14 @@ async fn a_revoked_bundled_offer_cannot_hide_a_compatible_release_for_a_new_inst
     publish_official(&mut market, "0.9.0");
     let id = "dev.yezi.translate";
     let s = server.open(&market, "stable");
-    market.doc["revocations"] = json!([{"scope":"version","id":id,"version":"1.0.0"}]);
+    market.doc["revocations"] = json!([{"scope":"version","id":id,"version":"1.1.0"}]);
     sync(&server, &s, &market).await;
     let item = offer(&s, id);
     assert_eq!(item.package.manifest.version, "0.9.0");
     assert_eq!(item.package.source, Source::Market);
     assert_eq!(item.action, OfferAction::Install);
     assert_eq!(s.snapshot().market.notices[id].reason, Error::Revoked);
-    assert_eq!(s.snapshot().discovery.len(), 2);
+    assert_eq!(s.snapshot().discovery.len(), 4);
 }
 
 #[tokio::test]

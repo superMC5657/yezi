@@ -1,0 +1,47 @@
+{
+  "id": "dev.yezi.openai",
+  "name": "OpenAI 兼容服务",
+  "name_en": "OpenAI Compatible",
+  "version": "1.1.1",
+  "api": 2,
+  "entry": "index.js",
+  "publisher": "YeZi",
+  "purpose": "按需读取可用模型。运行对话时将提示词和待处理文本发送到指定服务，可能转发或收费。",
+  "purpose_en": "List available models on request. Chat sends instructions and text to the configured service, which may forward requests or charge for usage.",
+  "forwarding": true,
+  "paid": true,
+  "requires": [
+    "network.endpoint",
+    "network.models"
+  ],
+  "provides": [
+    "ai.chat"
+  ],
+  "permissions": {
+    "network": [
+      {
+        "kind": "endpoint",
+        "path": "chat/completions",
+        "models_path": "models"
+      }
+    ]
+  },
+  "commands": [],
+  "settings": [
+    {
+      "id": "endpoint",
+      "kind": "text",
+      "title": "API 地址",
+      "title_en": "API URL",
+      "default": "https://api.openai.com/v1",
+      "required": true
+    },
+    {
+      "id": "model",
+      "kind": "text",
+      "title": "模型 ID",
+      "title_en": "Model ID",
+      "required": true
+    }
+  ]
+}

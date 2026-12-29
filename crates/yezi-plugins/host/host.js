@@ -38,7 +38,7 @@ function host() {
       if (slot.closing)
         fail();
       slot.closing = frame;
-      if (slot.pending && method === "cancel") {
+      if ((slot.pending || slot.awaitingResume) && method === "cancel") {
         slot.worker.postMessage({ method: "cancel" });
         slot.timer = setTimeout(() => slot.worker.terminate(), Number(grace));
       } else
@@ -50,7 +50,9 @@ function host() {
         fail();
       if (method === "load")
         return finish(id, true);
-      if (method !== "command" && method !== "options" && method !== "preflight")
+      if (!!slot.awaitingResume !== (method === "resume"))
+        fail();
+      if (!["command", "options", "preflight", "chat", "resume"].includes(method))
         fail();
       slot.pending = frame;
       slot.worker.postMessage(frame);
@@ -83,6 +85,7 @@ function host() {
       }
       if (!next.pending || data?.id !== next.pending.id)
         return;
+      next.awaitingResume = !!(data.result?.chat || data.result?.post);
       next.pending = undefined;
       finish(data.id, data.result, data.error);
     };
@@ -109,21 +112,43 @@ function worker() {
   let plugin;
   let api = 1;
   let abort;
+  let resume;
   const matches = (table, expected) => table != null && typeof table === "object" && !Array.isArray(table) && Object.keys(table).length === expected.length && expected.every((k) => Object.hasOwn(table, k) && typeof table[k] === "function");
   self.onmessage = async ({ data: { id, method, params } }) => {
+    if (method === "resume") {
+      const waiting = resume;
+      resume = undefined;
+      if (!waiting)
+        return postMessage({ id, error: -32002 });
+      return waiting(id, params.answer);
+    }
     if (method === "cancel") {
       abort?.abort();
       return;
     }
     let retain = false;
     try {
+      let relay = function(packet) {
+        if (used)
+          throw { code: "invalid_input" };
+        used = true;
+        if (Buffer.byteLength(JSON.stringify(packet)) > params.output_bytes)
+          throw { code: "limit" };
+        return new Promise((resolve) => {
+          resume = (next, answer) => {
+            id = next;
+            resolve(answer);
+          };
+          postMessage({ id, result: packet });
+        });
+      };
       if (method === "load") {
         const url = URL.createObjectURL(new Blob([params.script], { type: "text/javascript" }));
         try {
           const entry = await import(url);
           plugin = entry.default;
           api = params.api ?? 1;
-          if (api === 2 && (Object.keys(entry).length !== 1 || Object.keys(plugin).some((k) => !["commands", "options", "preflight"].includes(k)) || (params.preflight ? typeof plugin.preflight !== "function" : Object.hasOwn(plugin, "preflight"))))
+          if (api === 2 && (Object.keys(entry).length !== 1 || Object.keys(plugin).some((k) => !["commands", "options", "preflight", "provides"].includes(k)) || !matches(plugin.provides ?? {}, params.provides ?? []) || (params.preflight ? typeof plugin.preflight !== "function" : Object.hasOwn(plugin, "preflight"))))
             throw Error();
         } finally {
           URL.revokeObjectURL(url);
@@ -133,7 +158,7 @@ function worker() {
         postMessage({ id, result: true });
         return;
       }
-      if (method !== "command" || !abort)
+      if (method !== "command" && method !== "chat" || !abort)
         abort = new AbortController;
       const data = new Map(Object.entries(params.data));
       const storage = {
@@ -159,7 +184,18 @@ function worker() {
           noted = categories.indexOf(code) + 1;
         }
       };
-      const fn = method === "preflight" ? plugin.preflight : (method === "command" ? plugin.commands : plugin.options)[params.name];
+      let used = false;
+      if (method === "chat" && params.endpoint) {
+        ctx.http = { postJson: (post) => relay({ post }) };
+      }
+      if (method === "command" && params.chat) {
+        ctx.ai = { chat(request) {
+          if (!request || typeof request.system !== "string" || typeof request.input !== "string")
+            throw { code: "invalid_input" };
+          return relay({ chat: { system: request.system, input: request.input } });
+        } };
+      }
+      const fn = method === "chat" ? plugin.provides["ai.chat"] : method === "preflight" ? plugin.preflight : (method === "command" ? plugin.commands : plugin.options)[params.name];
       const value = await fn(ctx);
       if (Buffer.byteLength(JSON.stringify(value)) > params.output_bytes)
         throw { code: "limit" };

@@ -12,6 +12,24 @@ fn tr(locale: Locale, key: &str) -> String {
     t(locale, &format!("plugins.{key}")).to_owned()
 }
 
+fn network_access(pkg: &Package) -> Vec<String> {
+    let permissions = &pkg.manifest.permissions;
+    let mut names = permissions.network.clone();
+    names.extend(
+        permissions
+            .services
+            .iter()
+            .map(|s| format!("{} · {}", s.service, s.host)),
+    );
+    if let Some(path) = &permissions.endpoint {
+        names.push(format!("POST /{path}"));
+    }
+    if let Some(path) = &permissions.models_path {
+        names.push(format!("GET /{path}"));
+    }
+    names
+}
+
 fn localized<'a>(locale: Locale, base: &'a str, en: &'a Option<String>) -> &'a str {
     if locale == Locale::EnUs {
         en.as_deref().unwrap_or(base)
@@ -82,6 +100,12 @@ fn error_key(e: Error) -> &'static str {
         | Error::History
         | Error::Incompatible => market::reason(e),
         Error::Busy => "queue_busy",
+        Error::Storage => "provider_storage",
+        Error::ModelsUnavailable => "models_unavailable",
+        Error::InvalidEndpoint => "invalid_endpoint",
+        Error::InvalidKey => "invalid_key",
+        Error::ReplaceKey => "replace_key",
+        Error::ProviderRequired => "provider_required",
         Error::ConfigurationRequired => "configuration_required",
         Error::ServiceUnavailable => "service_unavailable",
         Error::InvalidInput => "invalid_input",
@@ -389,6 +413,13 @@ impl Render for PluginDialog {
                             )
                         )),
                 );
+            }
+            if self.error == Some(Error::ProviderRequired) && !self.manager() && !self.busy {
+                body = body.child(action(cx, "chat-setup", tr(l, "manage"), |this, cx| {
+                    this.store.update(cx, |store, cx| {
+                        store.open_modal(OpenModal::Plugins(None), cx)
+                    });
+                }));
             }
             if home && !s.market.downloads.is_empty() {
                 body = body.child(self.transfers(s, l, cx));

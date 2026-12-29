@@ -37,7 +37,7 @@ cargo run --locked -p yezi-plugins --features test-isolated-config --example rev
 
 带有效强 ETag 的缓存可在有效期内接受匹配原请求条件和原序号的 304。服务端没有返回 ETag 时仍可原样返回 200。客户端仅允许当前请求复验字节完全相同且未到期的签名文件，不延长签名时效。内容发生变化必须增加序号。低序号、同序不同内容、过期或迟到且条件已经失效的响应都不能替换当前记录。
 
-Windows x64 使用 PowerShell 7.3 或更新版本、已固定的 Bun 程序和本机工具缓存。从[官方包验收](../../.scratch/056-text-plugins/acceptance.md)保留含原始索引和两份 ZIP 的目录，从[公开应用选择验收](../../.scratch/060-plugin-api/acceptance-catalog.md)保留含三份原始 ZIP 的目录。传入对应路径后运行[本机市场脚本](../../scripts/test-windows-plugin-market.ps1)。
+Windows x64 使用 PowerShell 7.3 或更新版本、已固定的 Bun 程序和本机工具缓存。从[双端发行验收](plugin-sdk.md#随附包开发与发行校验)保留同一构建的 `plugins` 目录，其中应包含 `index.json`、`translate.zip`、`digest.zip`、`magpie.zip` 和 `openai.zip`，从[公开应用选择验收](../../.scratch/060-plugin-api/acceptance-catalog.md)保留含三份原始 ZIP 的目录。传入对应路径后运行[本机市场脚本](../../scripts/test-windows-plugin-market.ps1)。
 
 ```powershell
 pwsh -NoProfile -File scripts/test-windows-plugin-market.ps1 -BunExe $bunExe -Bundled $officialDirectory -CatalogSamples $sampleDirectory

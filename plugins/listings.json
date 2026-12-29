@@ -3,12 +3,33 @@
     "icon": "languages",
     "summary": "在简体中文和英语之间翻译 README 与更新日志，保留代码和链接。",
     "summary_en": "Translate READMEs and release notes between Chinese and English, keeping code and links intact.",
-    "history": []
+    "history": [
+      "be9aa61626dfb352fcb2e2f6179a2d1c6e82897719c77361542048d5a64f6835"
+    ]
   },
   "digest": {
     "icon": "list",
     "summary": "快速了解应用用途、使用限制和升级前需要做的事。",
     "summary_en": "See what an app does, its limitations and what to do before an upgrade.",
-    "history": []
+    "history": [
+      "350bd7a64b3e9da298cb092bd2359bff8bcc1478c956e5d1dac590fa7a20ce33"
+    ]
+  },
+  "magpie": {
+    "icon": "package",
+    "summary": "连接本机 Magpie，为翻译和要点提炼等插件提供 AI 对话。",
+    "summary_en": "Connect local Magpie to provide AI chat for translation, summaries and other plugins.",
+    "history": [
+      "c733e861ae914e452d41b0e6c50dd2cc2771a6e19ef8719523aeff48007e94fe"
+    ]
+  },
+  "openai": {
+    "icon": "package",
+    "summary": "使用自己的 API 地址、密钥和模型，为翻译与要点提炼提供 AI 对话。",
+    "summary_en": "Use your own API URL, key and model for translation and summaries.",
+    "history": [
+      "bd8269df723b4d7ab76afcd66735eb01444facbd05edcae5941b41c8b2a471da",
+      "96c0a8e60ed03685967fe9d726ffee607d0c1456f9364dbec8e949d0a9096177"
+    ]
   }
 }

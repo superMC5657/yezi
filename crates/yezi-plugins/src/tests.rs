@@ -1,5 +1,6 @@
 use super::*;
 mod bundles;
+mod chat;
 mod market;
 mod permissions;
 #[cfg(all(windows, target_arch = "x86_64"))]

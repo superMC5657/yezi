@@ -6,6 +6,7 @@ type Frame = { jsonrpc: "2.0"; id: number; method: string; params: any }
 type Slot = {
   worker: Worker
   pending?: Frame
+  awaitingResume?: boolean
   ready: boolean
   closing?: Frame
   timer?: ReturnType<typeof setTimeout>
@@ -40,7 +41,7 @@ function host() {
       if (!slot) return finish(id, true)
       if (slot.closing) fail()
       slot.closing = frame
-      if (slot.pending && method === "cancel") {
+      if ((slot.pending || slot.awaitingResume) && method === "cancel") {
         slot.worker.postMessage({method: "cancel"})
         slot.timer = setTimeout(() => slot.worker.terminate(), Number(grace))
       } else slot.worker.terminate()
@@ -49,7 +50,8 @@ function host() {
     if (slot) {
       if (slot.closing || slot.pending || !slot.ready) fail()
       if (method === "load") return finish(id, true)
-      if (method !== "command" && method !== "options" && method !== "preflight") fail()
+      if (!!slot.awaitingResume !== (method === "resume")) fail()
+      if (!["command", "options", "preflight", "chat", "resume"].includes(method)) fail()
       slot.pending = frame
       slot.worker.postMessage(frame)
       return
@@ -73,6 +75,8 @@ function host() {
         return
       }
       if (!next.pending || data?.id !== next.pending.id) return
+      // A relay completes the RPC while its callback is still waiting in the Worker.
+      next.awaitingResume = !!(data.result?.chat || data.result?.post)
       next.pending = undefined
       finish(data.id, data.result, data.error)
     }
@@ -97,11 +101,18 @@ function worker() {
   let plugin: any
   let api = 1
   let abort: AbortController | undefined
+  let resume: ((id: number, answer: unknown) => void) | undefined
   const matches = (table: object, expected: string[]) =>
     (table != null && typeof table === "object" && !Array.isArray(table)) &&
     Object.keys(table).length === expected.length &&
     expected.every(k => Object.hasOwn(table,k) && typeof table[k] === "function")
   self.onmessage = async ({data: {id, method, params}}) => {
+    if (method === "resume") {
+      const waiting = resume
+      resume = undefined
+      if (!waiting) return postMessage({ id, error: -32002 })
+      return waiting(id, params.answer)
+    }
     if (method === "cancel") { abort?.abort(); return }
     let retain = false
     try {
@@ -112,7 +123,8 @@ function worker() {
           plugin = entry.default
           api = params.api ?? 1
           if (api === 2 && (Object.keys(entry).length !== 1
-              || Object.keys(plugin).some(k => !["commands", "options", "preflight"].includes(k))
+              || Object.keys(plugin).some(k => !["commands", "options", "preflight", "provides"].includes(k))
+              || !matches(plugin.provides ?? {}, params.provides ?? [])
               || (params.preflight ? typeof plugin.preflight !== "function" : Object.hasOwn(plugin, "preflight")))) throw Error()
         } finally { URL.revokeObjectURL(url) }
         if (!matches(plugin.commands, params.commands) || !matches(plugin.options ?? {}, params.options)) throw Error()
@@ -120,7 +132,7 @@ function worker() {
         return
       }
       // The approved command continues the same cancellation scope as its input-free check.
-      if (method !== "command" || !abort) abort = new AbortController()
+      if ((method !== "command" && method !== "chat") || !abort) abort = new AbortController()
       const data = new Map(Object.entries(params.data))
       const storage = {
         get: (key: string) => structuredClone(data.get(key)),
@@ -136,7 +148,28 @@ function worker() {
       let noted = 0
       const ctx = {...params.context, storage, signal: abort.signal,
         diagnostic(code: string) { noted = categories.indexOf(code) + 1 }}
-      const fn = method === "preflight" ? plugin.preflight :
+      let used = false
+      function relay<T>(packet: object): Promise<T> {
+        if (used) throw { code: "invalid_input" }
+        used = true
+        if (Buffer.byteLength(JSON.stringify(packet)) > params.output_bytes) throw { code: "limit" }
+        return new Promise<T>(resolve => {
+          resume = (next, answer) => { id = next; resolve(answer as T) }
+          postMessage({ id, result: packet })
+        })
+      }
+      if (method === "chat" && params.endpoint) {
+        ctx.http = { postJson: (post: object) => relay({ post }) }
+      }
+      if (method === "command" && params.chat) {
+        // Yield to Rust for a fresh permit check before crossing the Worker boundary.
+        ctx.ai = { chat(request: {system: string, input: string}) {
+          if (!request || typeof request.system !== "string" || typeof request.input !== "string")
+            throw { code: "invalid_input" }
+          return relay<string>({ chat: { system: request.system, input: request.input } })
+        } }
+      }
+      const fn = method === "chat" ? plugin.provides["ai.chat"] : method === "preflight" ? plugin.preflight :
         (method === "command" ? plugin.commands : plugin.options)[params.name]
       const value = await fn(ctx)
       if (Buffer.byteLength(JSON.stringify(value)) > params.output_bytes) throw {code: "limit"}

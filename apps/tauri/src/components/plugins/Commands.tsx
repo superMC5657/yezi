@@ -73,7 +73,7 @@ function Run({ id, command, reference, runtime, paused, close }: {
     action: 'authorize', id, command, reference, locale: i18n.language, request,
   }), set, { retain: true });
   useEffect(() => { prepare(); }, []);
-  if (editing) return <Manager initialId={id} close={close} />;
+  if (editing) return <Manager initialId={error === 'provider_required' ? undefined : id} close={close} />;
   const heading = output ? t('plugins.result') : t('plugins.access');
   const ready = !output && !error && !busy && !paused && prompt;
   const selected = ready && ready.plugin.package.manifest.commands.find(c => c.id === command);
@@ -92,18 +92,19 @@ function Run({ id, command, reference, runtime, paused, close }: {
             {t('plugins.resume')}
           </button>
         </> : error ? <>{error !== runtimeFailure(runtime) && <PluginError error={error} />}
-          {error === 'configuration_required' && <button className={btn} onClick={() => edit(true)}>{t('plugins.configure')}</button>}
+          {(error === 'configuration_required' || error === 'provider_required') && <button className={btn} onClick={() => edit(true)}>{t('plugins.configure')}</button>}
           <button className={btn} onClick={() => { set(undefined); allow('once'); prepare(); }}>{t('plugins.retry')}</button>
         </> : busy ? <span role="status">{t('plugins.busy')} · {t('plugins.cancel_note')}</span>
           : prompt && <>
             <Disclosure pkg={prompt.plugin.package} settings={prompt.plugin.settings} />
+            {prompt.chat_provider && <Disclosure pkg={prompt.chat_provider.package} settings={prompt.chat_provider.settings} />}
             <TrustNotice />
-            <span className="plugin-note">{t(prompt.plugin.package.source === 'development' ? 'plugins.once' : 'plugins.scope')}</span>
+            <span className="plugin-note">{t(prompt.plugin.package.source === 'development' || prompt.chat_provider?.package.source === 'development' ? 'plugins.once' : 'plugins.scope')}</span>
           </>}
       </>}
     </div>
     <div className="modal-footer plugin-confirm-footer">
-      {ready && !ready.granted && ready.plugin.package.source !== 'development' &&
+      {ready && !ready.granted && ready.plugin.package.source !== 'development' && ready.chat_provider?.package.source !== 'development' &&
         <span className="modal-footer-start plugin-select">
           <select aria-label={t('plugins.access')} value={access} onChange={e => allow(e.target.value as Access)}>
             <option value="once">{t('plugins.once')}</option><option value="session">{t('plugins.session')}</option>

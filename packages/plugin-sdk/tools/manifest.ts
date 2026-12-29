@@ -9,8 +9,9 @@ export interface Manifest {
   name: string
   purpose_en?: string
   entry: "index.js"
-  permissions: { content?: ("readme" | "changelog")[], network: (string | { kind: "loopback", service: string, host: "127.0.0.1" })[] }
+  permissions: { content?: ("readme" | "changelog")[], network: (string | { kind: "endpoint", path: string, models_path?: string } | { kind: "loopback", service: string, host: "127.0.0.1" })[] }
   requires?: string[]
+  provides?: ["ai.chat"]
   commands: (Named & { location: string, input?: {kind: string, fields?: string[], min?: number, max?: number}, result?: "markdown" | "text" | "table" })[]
   settings: (Named & { kind: "text" | "enum" | "dynamic" | "boolean", required?: boolean, default?: string | boolean, options?: string[], option_labels?: Record<string,{title:string,title_en?:string}> })[]
 }
@@ -66,6 +67,7 @@ function fields(row: Row, allowed: string[], name: string) {
 }
 
 function validateV1(m: Row, permissions: Row, commands: Row[]) {
+  check(!("provides" in m), "provides")
   check(m.requires === undefined || (Array.isArray(m.requires) && !m.requires.length), "unsupported requirement")
   fields(permissions, ["network", "content"], "permissions")
   const { network, content } = permissions
@@ -79,7 +81,7 @@ function validateV1(m: Row, permissions: Row, commands: Row[]) {
 function validateV2(m: Row, permissions: Row, commands: Row[], settings: Row[]) {
   check(!("content" in permissions), "API v2 uses command input")
   fields(m, ["api", "id", "entry", "name", "name_en", "version", "publisher", "purpose", "purpose_en", "paid",
-    "forwarding", "commands", "requires", "permissions", "settings"], "manifest")
+    "forwarding", "commands", "requires", "provides", "permissions", "settings"], "manifest")
   check(distinct(m.requires), "requires")
   check((m.purpose_en === undefined || label(m.purpose_en)) && label(m.purpose) && (m.publisher === undefined || label(m.publisher))
     && typeof m.forwarding === "boolean" && typeof m.paid === "boolean", "risk declarations")
@@ -87,7 +89,27 @@ function validateV2(m: Row, permissions: Row, commands: Row[], settings: Row[]) 
   const { network } = permissions
   check(Array.isArray(network) && network.length <= 1, "network")
   const used = new Set<string>()
+  const provides = m.provides === undefined ? [] : m.provides
+  check(distinct(provides) && provides.every(c => c === "ai.chat"), "provides")
+  check((provides.length === 1) === (commands.length === 0), "provider commands")
+  if (m.requires.includes("ai.chat")) {
+    check(!provides.length && !network.length && !m.forwarding && !m.paid
+      && commands.every(c => record(c.input) && c.input.kind !== "catalog.selection"), "ai.chat scope")
+    used.add("ai.chat")
+  }
   for (const s of network) {
+    if (record(s) && s.kind === "endpoint") {
+      fields(s, ["kind", "path", "models_path"], "endpoint")
+      check(provides.length && typeof s.path === "string" && s.path.length <= 128 && s.path.split("/").every(key)
+        && settings.some(f => f.id === "endpoint" && f.kind === "text" && f.required), "endpoint")
+      if (s.models_path !== undefined) {
+        check(typeof s.models_path === "string" && s.models_path.length <= 128 && s.models_path.split("/").every(key)
+          && s.models_path !== s.path && settings.some(f => f.id === "model" && f.kind === "text"), "models_path")
+        used.add("network.models")
+      }
+      used.add("network.endpoint")
+      continue
+    }
     check(record(s) && s.kind === "loopback" && key(s.service) && s.host === "127.0.0.1", "service")
     fields(s, ["kind", "service", "host"], "service")
     used.add("network.loopback")
@@ -134,7 +156,7 @@ export function parseManifest(text: string): Manifest {
 
   check(record(m.permissions), "permissions")
   named(m.commands, "commands")
-  check(m.commands.length, "commands")
+  check(m.commands.length || m.api === 2, "commands")
   named(m.settings, "settings")
   if (m.api === 1) validateV1(m, m.permissions, m.commands)
   else validateV2(m, m.permissions, m.commands, m.settings)

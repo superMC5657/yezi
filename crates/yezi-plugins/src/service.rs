@@ -30,7 +30,9 @@ struct Pending {
     expires: Instant,
     created: Option<std::time::SystemTime>,
 }
+mod chat;
 mod distribution;
+mod endpoint;
 mod output;
 mod permission;
 use permission::{Permit, Target};
@@ -56,6 +58,7 @@ struct State {
     choices: Map<String, Map<String, std::collections::HashSet<String>>>,
     permits: HashMap<String, Permit>,
     results: HashMap<String, permission::Mapping>,
+    routes: HashMap<String, String>,
     jobs: HashMap<String, (String, CancellationToken, u64)>,
     gates: HashMap<String, Arc<Gate<()>>>,
     changing: Option<String>,
@@ -80,6 +83,16 @@ impl State {
     }
 
     fn check_choices(&self, id: &str, current: &Installed, settings: &Settings) -> Result<()> {
+        if current.package.manifest.uses_chat() {
+            if let Some(selected) = settings.get("ai.provider").filter(|id| !id.is_empty()) {
+                if !self
+                    .active(selected)
+                    .is_ok_and(|i| i.package.manifest.provides_chat())
+                {
+                    return Err(Error::ProviderRequired);
+                }
+            }
+        }
         if current.package.manifest.api != 2 {
             return Ok(());
         }
@@ -112,10 +125,13 @@ impl State {
         self.gates.entry(id.into()).or_default().clone()
     }
     fn active(&self, id: &str) -> Result<&Installed> {
+        self.active_in(&self.registry, id)
+    }
+    fn active_in<'a>(&self, registry: &'a Registry, id: &str) -> Result<&'a Installed> {
         if self.closed || self.changing.as_deref() == Some(id) {
             return Err(Error::Stale);
         }
-        let plugin = self.registry.get(id).ok_or(Error::Disabled)?;
+        let plugin = registry.get(id).ok_or(Error::Disabled)?;
         self.market.executable(&plugin.package)?;
         if plugin.paused.is_some() {
             return Err(Error::Paused);
@@ -125,15 +141,29 @@ impl State {
         }
         Ok(plugin)
     }
+    fn revoke_dependents(&mut self, id: &str) {
+        for item in self.registry.values_mut() {
+            item.grants.retain(|g| g.provider.as_deref() != Some(id));
+        }
+    }
     fn cancel(&mut self, id: Option<&str>) {
+        self.cancel_except(id, None)
+    }
+    fn cancel_except(&mut self, id: Option<&str>, except: Option<&str>) {
+        if let Some(id) = id {
+            self.revoke_dependents(id);
+        }
         self.choices
             .retain(|plugin, _| id.is_some_and(|id| id != plugin));
         self.permits
-            .retain(|_, p| id.is_some_and(|i| i != p.binding.id));
+            .retain(|_, p| id.is_some_and(|i| !p.binding.involves(i)));
         self.results
             .retain(|_, r| id.is_some_and(|i| i != r.binding.id));
-        for (key, c, _) in self.jobs.values() {
-            if id.is_none_or(|id| id == key) {
+        for (request, (key, c, _)) in &self.jobs {
+            if Some(request.as_str()) != except
+                && id
+                    .is_none_or(|id| id == key || self.routes.get(request).is_some_and(|p| p == id))
+            {
                 c.cancel()
             }
         }
@@ -294,7 +324,14 @@ impl Plugins {
         for plugin in durable.values_mut() {
             plugin.grants.clear()
         }
-        atomic(&self.0.root.join("registry.json"), &encode(&durable))
+        // Only the on-disk registry includes DPAPI ciphertext. Public Installed DTOs omit it.
+        let mut disk = json!(durable);
+        for (id, item) in &durable {
+            if let Some(ciphertext) = &item.protected_key {
+                disk[id]["protected_key"] = json!(ciphertext);
+            }
+        }
+        atomic(&self.0.root.join("registry.json"), &encode(&disk))
     }
     fn save_grants(&self, records: &Registry) -> Result<()> {
         let grants: SavedGrants = records
@@ -388,7 +425,7 @@ impl Plugins {
             bundle_error: self.0.bundled.error(),
             discovery,
             runtime,
-            plugins: s.registry.clone(),
+            plugins: s.with_provider_choices(),
             diagnostics: s.diagnostics.clone(),
             development: cfg!(debug_assertions),
         }
@@ -403,7 +440,11 @@ impl Plugins {
                 Err(_) => return Err(Error::Io),
             }
         };
-        Ok(package.manifest.migrate(&saved))
+        let mut effective = package.manifest.migrate(&saved);
+        if old.is_none() {
+            effective.remove("ai.default");
+        }
+        Ok(effective)
     }
     async fn change(&self, action: Action) -> Result<Reply> {
         let _serial = self.0.changes.lock().await;
@@ -416,7 +457,10 @@ impl Plugins {
         let mut sequence = None;
         let mut deadline = None;
         let mut purge = false;
-        let configuring = matches!(&action, Action::Configure { .. });
+        let configuring = matches!(
+            &action,
+            Action::Configure { .. } | Action::ConfigureEndpoint { .. }
+        );
         let activating = matches!(
             &action,
             Action::Install { .. } | Action::Enable { enabled: true, .. }
@@ -469,6 +513,10 @@ impl Plugins {
                 (
                     id,
                     Some(Installed {
+                        provider_choice: None,
+                        provider_missing: false,
+                        protected_key: None,
+                        has_api_key: false,
                         generation: nonce(),
                         package,
                         previous,
@@ -486,6 +534,7 @@ impl Plugins {
                     Action::Enable { id, .. }
                     | Action::Rollback { id }
                     | Action::Remove { id, .. }
+                    | Action::ConfigureEndpoint { id, .. }
                     | Action::Configure { id, .. }
                     | Action::Revoke { id } => id.clone(),
                     _ => return Err(Error::Protocol),
@@ -520,17 +569,27 @@ impl Plugins {
                             .installed(&previous, &self.0.bundled, p)?;
                         item.paused = None;
                         pkg::load(root, &previous, p)?;
+                        item.protected_key = None;
                         item.settings = previous.manifest.migrate(&item.settings);
                         item.needs_configuration.clear();
                         item.previous = Some(std::mem::replace(&mut item.package, previous));
                     }
+                    Action::ConfigureEndpoint {
+                        generation,
+                        settings,
+                        api_key,
+                        ..
+                    } => {
+                        if generation != item.generation {
+                            return Err(Error::Stale);
+                        }
+                        endpoint::configure(&mut item, settings, api_key)?;
+                    }
                     Action::Configure { settings, .. } => {
-                        let effective = item.package.manifest.migrate(&settings);
-                        if settings.iter().any(|(k, v)| effective.get(k) != Some(v)) {
+                        if item.package.manifest.permissions.endpoint.is_some() {
                             return Err(Error::InvalidSetting);
                         }
-                        item.settings = effective;
-                        item.needs_configuration.clear();
+                        item.apply_settings(settings)?;
                     }
                     Action::Remove { purge: clear, .. } => {
                         purge = clear;
@@ -613,6 +672,7 @@ impl Plugins {
                 item.paused = None;
                 item.grants.clear();
                 item.settings.clear();
+                item.protected_key = None;
                 let dirs = pkg::purge_paths(root, &item.package);
                 self.persist(&records)?;
                 s.registry = records;
@@ -628,11 +688,22 @@ impl Plugins {
             }
             let mut records = s.registry.clone();
             if let Some(next) = &next {
+                if next.package.manifest.provides_chat()
+                    && next.settings.get("ai.default").is_some_and(|v| v == "true")
+                {
+                    for record in records
+                        .values_mut()
+                        .filter(|i| i.package.manifest.provides_chat())
+                    {
+                        record.settings.remove("ai.default");
+                    }
+                }
                 records.insert(id.clone(), next.clone());
             } else {
                 records.remove(&id);
             }
             self.persist(&records)?;
+            s.reconcile_automatic_routes(&mut records);
             let _ = self.save_grants(&records);
             if next.is_none() {
                 s.verified_dev.remove(&id);
@@ -743,32 +814,7 @@ impl Plugins {
             | Error::InvalidPackage),
         ) = &result
         {
-            let fallback = s.fallback(id, &item);
-            if let Some(active) = s
-                .registry
-                .get_mut(id)
-                .filter(|v| v.generation == item.generation)
-            {
-                let restore = active.package.source == Source::Development
-                    && matches!(e, Error::Load | Error::Integrity | Error::InvalidPackage)
-                    && active.previous.is_some();
-                if let Some(previous) = fallback.filter(|_| restore) {
-                    active.generation = nonce();
-                    active.settings = previous.settings;
-                    active.package = previous.package;
-                    active.needs_configuration = previous.needs_configuration;
-                    if active.needs_configuration.is_empty() {
-                        active.check_settings();
-                    }
-                    active.previous = None;
-                } else {
-                    active.paused = Some(format!("{e:?}"));
-                }
-                active.grants.clear();
-                s.cancel(Some(id));
-                let _ = self.persist(&s.registry);
-                let _ = self.save_grants(&s.registry);
-            }
+            self.record_fault(&mut s, &item, request, *e);
         }
         if cfg!(debug_assertions) {
             s.record(
@@ -786,6 +832,45 @@ impl Plugins {
         drop(s);
         self.notify();
         result
+    }
+    fn record_loaded(&self, item: &Installed, cancel: &CancellationToken) -> Result<()> {
+        if item.package.source == Source::Development {
+            let id = pkg::identity(&item.package);
+            let mut state = self.lock();
+            if cancel.is_cancelled() || state.active(&id)?.generation != item.generation {
+                return Err(Error::Cancelled);
+            }
+            state.verified_dev.insert(id, item.into());
+        }
+        Ok(())
+    }
+    fn record_fault(&self, s: &mut State, item: &Installed, request: &str, e: Error) {
+        let id = pkg::identity(&item.package);
+        let fallback = s.fallback(&id, item);
+        if let Some(active) = s
+            .registry
+            .get_mut(&id)
+            .filter(|v| v.generation == item.generation)
+        {
+            let restore = active.package.source == Source::Development
+                && matches!(e, Error::Load | Error::Integrity | Error::InvalidPackage)
+                && active.previous.is_some();
+            if let Some(previous) = fallback.filter(|_| restore) {
+                active.generation = nonce();
+                active.settings = previous.settings;
+                active.package = previous.package;
+                active.needs_configuration = previous.needs_configuration;
+                if active.needs_configuration.is_empty() {
+                    active.check_settings();
+                }
+                active.previous = None;
+            } else {
+                active.paused = Some(format!("{e:?}"));
+            }
+            active.grants.clear();
+            s.cancel_except(Some(&id), Some(request));
+            self.revoke_saved(s);
+        }
     }
     fn record_configuration(
         &self,
@@ -853,10 +938,11 @@ impl Plugins {
             }
         }
         active.grants.clear();
-        s.permits.retain(|_, p| p.binding.id != id);
+        s.revoke_dependents(id);
+        s.permits.retain(|_, p| !p.binding.involves(id));
         s.results.retain(|_, r| r.binding.id != id);
         for (req, (plugin, stop, _)) in &s.jobs {
-            if plugin == id && req != request {
+            if (plugin == id || s.routes.get(req).is_some_and(|p| p == id)) && req != request {
                 stop.cancel()
             }
         }
@@ -908,16 +994,10 @@ impl Plugins {
             .collect::<Vec<_>>();
         let load = json!({
             "generation": item.generation, "script": script,
-            "commands": commands, "options": options, "api":m.api, "preflight":m.requires_preflight(),
+            "provides": m.provides, "commands": commands, "options": options, "api":m.api, "preflight":m.requires_preflight(),
         });
         host.call("load", load, cancel).await?;
-        if item.package.source == Source::Development {
-            let mut state = self.lock();
-            if cancel.is_cancelled() || state.active(id)?.generation != item.generation {
-                return Err(Error::Cancelled);
-            }
-            state.verified_dev.insert(id.clone(), item.into());
-        }
+        self.record_loaded(item, cancel)?;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(p.timeout_ms);
         let mut params = json!({
             "generation": item.generation, "name": name, "context": item.context(locale), "data": data,
@@ -942,7 +1022,7 @@ impl Plugins {
                 self.lock()
                     .market
                     .installed(&item.package, &self.0.bundled, p)?;
-                if m.requires_preflight() {
+                if m.requires_preflight() && !m.uses_chat() {
                     self.remember(permit)?;
                 }
                 Ok(verified)
@@ -950,11 +1030,25 @@ impl Plugins {
             if verified.is_err() && m.requires_preflight() {
                 host.release(&item.generation, true).await;
             }
-            verified?.attach(&mut params["context"], m.api);
+            let verified = verified?;
+            if !m.uses_chat() {
+                verified.attach(&mut params["context"], m.api);
+            }
         }
-        let mut reply = host
-            .call_until(phase, params.clone(), cancel, deadline)
-            .await?;
+        let mut reply = if let Some(permit) = permit.filter(|_| m.uses_chat()) {
+            chat::Call {
+                plugins: self,
+                host: &host,
+                permit,
+                cancel,
+                deadline,
+            }
+            .run(&mut params)
+            .await?
+        } else {
+            host.call_until(phase, params.clone(), cancel, deadline)
+                .await?
+        };
         let verified = permit.map(|permit| self.validate(permit)).transpose()?;
         let mut value = reply["value"].take();
         if encode(&value).len() > p.output_bytes {
@@ -1108,6 +1202,16 @@ impl Plugins {
                 locale,
             ),
             Action::Run { permit, access } => self.run(permit, access).await,
+            Action::ProbeModels {
+                id,
+                generation,
+                request,
+                endpoint,
+                api_key,
+            } => {
+                self.probe_models(id, generation, request, endpoint, api_key)
+                    .await
+            }
             Action::Options {
                 id,
                 key,

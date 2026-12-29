@@ -11,17 +11,16 @@ for (const [key, result] of [["translate", "markdown"], ["digest", "text"]] as c
     try {
       const manifest = parseManifest(readFileSync(join(import.meta.dir, "..", key, "plugin.json"), "utf8"))
       expect(manifest.api).toBe(2)
+      expect(JSON.stringify(manifest)).not.toMatch(/magpie/i)
       expect(manifest.id).toBe("dev.yezi." + key)
       expect(manifest.requires?.sort()).toEqual([
-        "content.changelog", "content.readme", "network.loopback", "result." + result, "settings.dynamic",
+        "ai.chat", "content.changelog", "content.readme", "result." + result,
       ])
-      expect(manifest.permissions.network).toEqual([{ kind: "loopback", service: "magpie", host: "127.0.0.1" }])
+      expect(manifest.permissions.network).toEqual([])
       expect(manifest.commands.map(c => [c.id, c.input?.kind, c.location, c.result])).toEqual(
         ["readme", "changelog"].map(k => [key + "-" + k, "content." + k, "app." + k + ".actions", result]))
-      expect(manifest.settings.map(s => s.id)).toEqual(key === "translate" ? ["model", "target"] : ["model"])
-      expect(manifest.settings[0]).toMatchObject({ kind: "dynamic", required: true })
-      expect(manifest.settings[0]).not.toHaveProperty("default")
-      if (key === "translate") expect(manifest.settings[1]).toMatchObject({ default: "auto", options: ["auto", "zh-CN", "en-US"] })
+      expect(manifest.settings.map(s => s.id)).toEqual(key === "translate" ? ["target"] : [])
+      if (key === "translate") expect(manifest.settings[0]).toMatchObject({ default: "auto", options: ["auto", "zh-CN", "en-US"] })
       const first = readFileSync(await pack(key, folder))
       expect(readFileSync(await pack(key, folder))).toEqual(first)
     } finally {
@@ -30,10 +29,20 @@ for (const [key, result] of [["translate", "markdown"], ["digest", "text"]] as c
   }, 20000)
 }
 
-test("the two shipping archives and pinned index exactly match the reviewed sources", async () => {
+test("the four shipping archives and pinned index exactly match the reviewed sources", async () => {
   const { release } = await import("../release")
   const index = await release("check")
-  expect(index.packages.map(p => p.id)).toEqual(["dev.yezi.translate", "dev.yezi.digest"])
+  expect(index.packages.map(p => p.id)).toEqual(["dev.yezi.translate", "dev.yezi.digest", "dev.yezi.magpie", "dev.yezi.openai"])
+  const direct = index.packages[3].manifest
+  expect(direct.provides).toEqual(["ai.chat"])
+  expect(direct.requires).toEqual(["network.endpoint", "network.models"])
+  expect(direct.settings.map(field => field.id)).toEqual(["endpoint", "model"])
+  expect(direct.permissions.network).toEqual([{ kind: "endpoint", path: "chat/completions", models_path: "models" }])
+  const provider = index.packages[2].manifest
+  expect(provider.provides).toEqual(["ai.chat"])
+  expect(provider.commands).toEqual([])
+  expect(provider.permissions.network).toEqual([{ kind: "loopback", service: "magpie", host: "127.0.0.1" }])
+  expect(provider.settings).toMatchObject([{ id: "model", kind: "dynamic", required: true }])
   for (const p of index.packages) {
     expect(p.official).toBe(true)
     expect(p.api).toBe(2)

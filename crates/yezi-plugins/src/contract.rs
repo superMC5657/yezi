@@ -18,6 +18,11 @@ pub enum Error {
     InvalidInput,
     ConfigurationRequired,
     ServiceUnavailable,
+    ProviderRequired,
+    InvalidEndpoint,
+    ModelsUnavailable,
+    InvalidKey,
+    ReplaceKey,
     InvalidOutput,
     RateLimited,
     GatewayAuth,
@@ -133,6 +138,8 @@ pub struct Manifest {
     pub settings: Vec<Setting>,
     #[serde(default)]
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -141,6 +148,10 @@ pub struct Permissions {
     pub network: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<Loopback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_path: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Copy)]
 #[serde(rename_all = "lowercase")]
@@ -283,7 +294,7 @@ impl Manifest {
             || m.name_en.as_deref().is_some_and(|s| !label(s))
             || m.entry != "index.js"
             || semver::Version::parse(&m.version).is_err()
-            || m.commands.is_empty()
+            || (m.commands.is_empty() != m.provides_chat())
             || !unique(m.commands.iter().map(|c| c.id.as_str()))
             || !unique(m.settings.iter().map(|c| c.id.as_str()))
             || !unique(m.permissions.network.iter().map(String::as_str))
@@ -336,7 +347,8 @@ impl Manifest {
             .any(|s| s.required && s.kind == SettingKind::Dynamic)
     }
     pub(crate) fn migrate(&self, old: &Settings) -> Settings {
-        self.settings
+        let mut values: Settings = self
+            .settings
             .iter()
             .filter_map(|s| {
                 let value = old.get(&s.id).filter(|v| s.valid(v)).unwrap_or(&s.default);
@@ -345,7 +357,24 @@ impl Manifest {
                 }
                 Some((s.id.clone(), value.clone()))
             })
-            .collect()
+            .collect();
+        if self.provides_chat() {
+            if let Some(value) = old
+                .get("ai.default")
+                .filter(|v| matches!(v.as_str(), "true" | "false"))
+            {
+                values.insert("ai.default".into(), value.clone());
+            }
+        }
+        if self.uses_chat() {
+            if let Some(id) = old
+                .get("ai.provider")
+                .filter(|id| id.is_empty() || valid_id(id.strip_prefix("dev:").unwrap_or(id)))
+            {
+                values.insert("ai.provider".into(), id.clone());
+            }
+        }
+        values
     }
 }
 
@@ -399,6 +428,15 @@ impl Serialize for Package {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Installed {
+    /// Host-managed routing control, populated only for the settings editor.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub provider_choice: Option<Setting>,
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_missing: bool,
+    #[serde(default, skip_serializing)]
+    pub(crate) protected_key: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub has_api_key: bool,
     pub package: Package,
     pub previous: Option<Package>,
     pub enabled: bool,
@@ -414,6 +452,15 @@ pub struct Installed {
     pub purge_pending: bool,
 }
 impl Installed {
+    pub(crate) fn apply_settings(&mut self, settings: Settings) -> Result<()> {
+        let effective = self.package.manifest.migrate(&settings);
+        if settings.iter().any(|(k, v)| effective.get(k) != Some(v)) {
+            return Err(Error::InvalidSetting);
+        }
+        self.settings = effective;
+        self.needs_configuration.clear();
+        Ok(())
+    }
     pub(crate) fn check_settings(&mut self) {
         self.needs_configuration = self
             .package
@@ -432,6 +479,10 @@ impl Installed {
     }
     pub(crate) fn context(&self, locale: &str) -> Value {
         let mut settings = json!(self.settings);
+        if let Some(values) = settings.as_object_mut() {
+            values.remove("ai.provider");
+            values.remove("ai.default");
+        }
         if self.package.manifest.api == 2 {
             // Keep the old choice in the editor, but expose only effective settings to callbacks.
             for key in &self.needs_configuration {
@@ -455,6 +506,8 @@ impl Installed {
 pub type ErrorText = String;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Grant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub account: String,
     pub command: String,
     pub kind: Kind,
@@ -546,6 +599,7 @@ pub struct Preview {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Prompt {
+    pub chat_provider: Option<Installed>,
     pub selection: Vec<SelectionRow>,
     pub permit: String,
     pub granted: bool,
@@ -699,6 +753,21 @@ pub struct Snapshot {
     pub diagnostics: Vec<Diagnostic>,
     pub development: bool,
 }
+/// Write-only IPC value. Never include the contents in diagnostics or replies.
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub struct ApiKey(pub(crate) String);
+impl From<String> for ApiKey {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -736,6 +805,21 @@ pub enum Action {
     Remove {
         id: String,
         purge: bool,
+    },
+    ProbeModels {
+        id: String,
+        generation: String,
+        request: String,
+        endpoint: String,
+        #[serde(rename = "apiKey", default, skip_serializing)]
+        api_key: Option<ApiKey>,
+    },
+    ConfigureEndpoint {
+        id: String,
+        generation: String,
+        settings: Settings,
+        #[serde(rename = "apiKey", default, skip_serializing)]
+        api_key: Option<ApiKey>,
     },
     Configure {
         id: String,

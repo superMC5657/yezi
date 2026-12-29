@@ -16,8 +16,9 @@ const plugin = entry.default
 const dynamic = manifest.settings.filter(s => s.kind === "dynamic").map(s => s.id)
 const needsCheck = manifest.api === 2 && manifest.settings.some(s => s.kind === "dynamic" && s.required)
 if (!plugin || Object.keys(entry).length !== 1
-    || (manifest.api === 2 && (Object.keys(plugin).some(k => !["commands", "options", "preflight"].includes(k))
+    || (manifest.api === 2 && (Object.keys(plugin).some(k => !["commands", "options", "preflight", "provides"].includes(k))
       || (needsCheck ? typeof plugin.preflight !== "function" : Object.hasOwn(plugin, "preflight"))))
+    || !matches(plugin.provides ?? {}, manifest.provides ?? [])
     || !matches(plugin.commands, manifest.commands.map(c => c.id))
     || !matches(plugin.options ?? {}, dynamic)) process.exit(1)
 // Explicit success code distinguishes a premature process.exit(0).

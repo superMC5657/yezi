@@ -67,6 +67,7 @@ export function PluginLibrary({ snapshot, shelf, query, search, navigate, busy, 
             <div className="plugin-identity"><div title={label}>{label}</div>
               <small>{p.package.manifest.publisher && p.package.manifest.publisher + " · "}v{p.package.manifest.version} · {t(`plugins.${p.package.source}`)}</small>
               {p.enabled && !!p.needs_configuration?.length && <span className="plugin-paused">{t('plugins.needs_setup')}</span>}
+              {p.enabled && p.provider_missing && <span className="plugin-paused">{t('plugins.provider_missing')}</span>}
               {reason && <MarketReason reason={reason} />}
               {p.paused && !blocked && <Paused reason={p.paused} />}
             </div>

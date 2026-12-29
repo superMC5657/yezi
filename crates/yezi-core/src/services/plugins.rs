@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Weak},
 };
 pub use yezi_plugins::{
-    Access, Action, CatalogEntry, CatalogPage, CatalogResult, Change, Command, Diagnostic,
+    Access, Action, ApiKey, CatalogEntry, CatalogPage, CatalogResult, Change, Command, Diagnostic,
     DownloadProgress, Error, Field, Grant, Input, Installed, Kind, Manifest, MarketInfo,
     MarketNotice, MarketRestriction, MarketState, Offer, OfferAction, OfferIcon, Package,
     Permissions, Preview, Prompt, PublicApp, Publication, Reference, Reply, Result, ResultType,

@@ -16,10 +16,14 @@ export function checkDemoReference(ref: Record<string, unknown>) {
 // Static descriptions only. The Demo never loads the ZIPs or resolves the named services.
 export const demoOffers: Offer[] = bundled.packages.map(item => {
   const m = item.manifest;
+  const network = m.permissions.network[0];
   const manifest: Package['manifest'] = {
     ...m, api: 2,
     commands: m.commands as Package['manifest']['commands'],
-    permissions: { content: ['readme', 'changelog'], network: [], services: m.permissions.network },
+    permissions: { content: m.commands.length ? ['readme', 'changelog'] : [], network: [],
+      endpoint: network && 'path' in network ? network.path : undefined,
+      models_path: network && 'models_path' in network ? network.models_path : undefined,
+      services: network && 'service' in network ? [network] : [] },
     settings: m.settings.map(s => ({ ...s, default: 'default' in s ? s.default : '', options: 'options' in s ? s.options : [] })) as Package['manifest']['settings'],
   };
   return {
@@ -66,7 +70,29 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
     state.runtime.disk = runtimeBuild.size;
     return changed();
   }
+  const providers = () => Object.values(state.plugins).filter(item =>
+    item.enabled && item.package.manifest.provides?.includes('ai.chat'));
+  function providerFor(item: Snapshot['plugins'][string]) {
+    const selected = item.settings['ai.provider'] || Object.values(state.plugins)
+      .find(i => i.settings['ai.default'] === 'true')?.package.manifest.id;
+    const candidates = providers().filter(i => !selected || i.package.manifest.id === selected);
+    return candidates.length === 1 && !candidates[0].needs_configuration?.length ? candidates[0] : undefined;
+  }
   function changed() {
+    for (const item of Object.values(state.plugins)) {
+      if (item.package.manifest.provides?.includes('ai.chat')) {
+        item.provider_choice = { id: 'ai.default', title: '设为默认 AI 对话提供方', title_en: 'Use as default AI chat provider',
+          kind: 'boolean', options: [], default: 'false' };
+      }
+      if (!item.package.manifest.requires.includes('ai.chat')) continue;
+      item.provider_missing = !providerFor(item);
+      item.provider_choice = {
+        id: 'ai.provider', title: 'AI 对话提供方', title_en: 'AI chat provider', kind: 'enum', default: '',
+        options: ['', ...providers().map(i => i.package.manifest.id)],
+        option_labels: { '': { title: '跟随默认提供方', title_en: 'Use default provider' },
+          ...Object.fromEntries(providers().map(i => [i.package.manifest.id, { title: i.package.manifest.name }])) },
+      };
+    }
     for (const offer of state.discovery) {
       const item = state.plugins[offer.package.manifest.id];
       offer.action = item ? 'installed' : 'install';
@@ -80,6 +106,7 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
     if (current && pkg.source === 'local') pkg.manifest.version = '1.0.' + next();
     preview = { token: next(), id: key, package: pkg, current,
       settings: { ...(current?.settings ?? retained.get(key) ?? defaults(pkg)) } };
+    if (!current) delete preview.settings['ai.default'];
     return structuredClone(preview);
   }
   const choose = (file?: string) => previewPackage(file && file !== 'sample' ? catalogSample(file) : structuredClone(sample));
@@ -88,6 +115,10 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
       : a.action === 'run' ? permits.get(a.permit)?.id ?? '' : '';
     if (a.action === 'download' || a.action === 'refresh_market') throw 'denied';
     const p = state.plugins[id];
+    const providerChange = (a.action === 'install' ? preview?.package : p?.package)?.manifest.provides?.includes('ai.chat');
+    const routes = new Map(providerChange ? Object.entries(state.plugins)
+      .filter(([, item]) => item.package.manifest.requires.includes('ai.chat'))
+      .map(([key, item]) => [key, providerFor(item)?.generation] as const) : []);
     if ('id' in a && !p) throw 'identity';
     switch (a.action) {
       case 'bundled': {
@@ -101,7 +132,7 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
         const words = a.query.trim().toLowerCase().split(/\s+/);
         const match = (pkg: Package, ...extra: (string | undefined | null)[]) => {
           const m = pkg.manifest;
-          const text = [m.id, m.publisher, m.name, m.name_en, m.purpose, m.purpose_en, ...(pkg.capabilities ?? m.requires), ...extra].join(' ').toLowerCase();
+          const text = [m.id, m.publisher, m.name, m.name_en, m.purpose, m.purpose_en, ...(pkg.capabilities ?? m.requires), ...(m.provides ?? []), ...extra].join(' ').toLowerCase();
           return words.every(word => text.includes(word));
         };
         result.discovery = result.discovery.filter(o => match(o.package, o.summary, o.summary_en));
@@ -127,8 +158,22 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
         p.previous = null;
         break;
       case 'revoke': break;
+      case 'probe_models':
+        if (!p.enabled || !p.package.manifest.permissions.models_path) throw 'disabled';
+        if (a.generation !== p.generation) throw 'stale';
+        if (p.has_api_key && a.apiKey === undefined && p.settings.endpoint !== a.endpoint) throw 'replace_key';
+        return ['demo/chat', 'demo/fast'].map(value => ({ value, label: value }));
+      case 'configure_endpoint':
       case 'configure':
+        if (a.action === 'configure_endpoint') {
+          if (p.generation !== a.generation) throw 'stale';
+          if (p.has_api_key && a.apiKey === undefined && a.settings.endpoint !== p.settings.endpoint) throw 'replace_key';
+          if (a.apiKey !== undefined) p.has_api_key = !!a.apiKey;
+        }
         if (p.package.manifest.api === 1 && !['Text', 'Markdown'].includes(a.settings.format)) throw 'invalid_setting';
+        if (p.package.manifest.provides?.includes('ai.chat') && a.settings['ai.default'] === 'true') {
+          for (const item of Object.values(state.plugins)) delete item.settings['ai.default'];
+        }
         p.settings = { ...a.settings };
         p.needs_configuration = missing(p.package, p.settings);
         break;
@@ -149,9 +194,12 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
         if (p.needs_configuration?.length) throw 'configuration_required';
         if (!p.package.manifest.commands.some(c =>
           c.id === a.command && c.location === 'app.' + a.reference.kind + '.actions')) throw 'denied';
+        const chat = p.package.manifest.requires.includes('ai.chat');
+        const provider = chat ? providerFor(p) : undefined;
+        if (chat && !provider) throw 'provider_required';
         const permit = next();
         permits.set(permit, structuredClone(a));
-        return { permit, granted: p.grants.some(g => g.command === a.command), account: 'Demo',
+        return { permit, chat_provider: structuredClone(provider), granted: p.grants.some(g => g.command === a.command), account: 'Demo',
           plugin: structuredClone(p), command: a.command, repo: a.reference.appId } satisfies Prompt;
       }
       case 'run': {
@@ -176,6 +224,12 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
     catalog.cancel(id);
     for (const [token, req] of permits) if (req.id === id) permits.delete(token);
     if (p && state.plugins[id] === p) { p.grants = []; p.generation = next(); }
+    for (const [key, previous] of routes) {
+      const consumer = state.plugins[key];
+      if (!consumer || providerFor(consumer)?.generation === previous) continue;
+      consumer.grants = [];
+      for (const [token, req] of permits) if (req.id === key) permits.delete(token);
+    }
     changed();
     const installed = state.plugins[id];
     if ((a.action === 'install' || a.action === 'enable') && installed?.enabled && installed.needs_configuration?.length) {

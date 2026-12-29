@@ -75,3 +75,47 @@ test.each(JSON.parse(fixture("invalid-combinations")) as [string, string, unknow
 test("localized v2 display labels are optional and cannot introduce new setting values", () => {
   expect(parseManifest(fixture("content-v2")).settings[1].options).toEqual(["plain", "short"])
 })
+
+test("chat providers and consumers have disjoint roles and data scopes", () => {
+  const m = JSON.parse(fixture("content-v2"))
+  const provider = { ...m, commands: [], settings: [], provides: ["ai.chat"], requires: ["network.loopback"] }
+  const parse = (row: object) => parseManifest(JSON.stringify(row))
+  expect(parse(provider).provides).toEqual(["ai.chat"])
+  for (const provides of [[], null, ["ai.chat", "ai.chat"], ["unknown"]]) {
+    expect(() => parse({ ...provider, provides })).toThrow()
+  }
+  expect(() => parse({ ...provider, commands: m.commands })).toThrow()
+  expect(() => parse({ ...provider, requires: ["ai.chat", "network.loopback"] })).toThrow()
+  expect(() => parse({ ...m, requires: [...m.requires, "ai.chat"] })).toThrow()
+  const selection = JSON.parse(fixture("selection-v2"))
+  expect(() => parse({ ...selection, requires: [...selection.requires, "ai.chat"] })).toThrow()
+})
+
+test("a configured endpoint requires a provider, a relative path and a required URL field", () => {
+  const m = { ...JSON.parse(fixture("content-v2")), commands: [], provides: ["ai.chat"],
+    requires: ["network.endpoint"], settings: [{ id: "endpoint", kind: "text", title: "URL", required: true }] }
+  const parse = (path: string, extra = {}) => parseManifest(JSON.stringify({
+    ...m, permissions: { network: [{ kind: "endpoint", path }] }, ...extra,
+  }))
+  expect(parse("chat/completions").requires).toEqual(["network.endpoint"])
+  for (const path of ["", "/chat", "../route", "https://example.org", "foo?key=x"]) expect(() => parse(path)).toThrow()
+  expect(() => parse("chat", { settings: [] })).toThrow()
+  expect(() => parse("chat", { requires: [] })).toThrow()
+  expect(() => parse("chat", { provides: [] })).toThrow()
+})
+
+test("model discovery requires a distinct relative path, capability and editable model", () => {
+  const endpoint = { id: "endpoint", kind: "text", title: "URL", required: true }
+  const parse = (models_path: string, extra = {}) => parseManifest(JSON.stringify({
+    ...JSON.parse(fixture("content-v2")), commands: [], provides: ["ai.chat"],
+    requires: ["network.endpoint", "network.models"],
+    settings: [endpoint, { id: "model", kind: "text", title: "Model", required: true }],
+    permissions: { network: [{ kind: "endpoint", path: "chat/completions", models_path }] }, ...extra,
+  }))
+  expect(parse("models").requires).toContain("network.models")
+  for (const path of ["", "/models", "../models", "chat/completions", "https://example.org"]) {
+    expect(() => parse(path)).toThrow()
+  }
+  expect(() => parse("models", { settings: [endpoint] })).toThrow()
+  expect(() => parse("models", { requires: ["network.endpoint"] })).toThrow()
+})

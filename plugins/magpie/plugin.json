@@ -1,0 +1,39 @@
+{
+  "id": "dev.yezi.magpie",
+  "name": "Magpie",
+  "name_en": "Magpie",
+  "version": "1.0.1",
+  "api": 2,
+  "entry": "index.js",
+  "publisher": "YeZi",
+  "purpose": "通过本机 Magpie 为功能插件提供 AI 对话，可能转发到外部服务并产生费用。",
+  "purpose_en": "Provide AI chat through local Magpie, which may forward requests to a paid service.",
+  "forwarding": true,
+  "paid": true,
+  "requires": [
+    "settings.dynamic",
+    "network.loopback"
+  ],
+  "permissions": {
+    "network": [
+      {
+        "kind": "loopback",
+        "service": "magpie",
+        "host": "127.0.0.1"
+      }
+    ]
+  },
+  "commands": [],
+  "settings": [
+    {
+      "id": "model",
+      "kind": "dynamic",
+      "title": "模型或路由组",
+      "required": true,
+      "title_en": "Model or route group"
+    }
+  ],
+  "provides": [
+    "ai.chat"
+  ]
+}

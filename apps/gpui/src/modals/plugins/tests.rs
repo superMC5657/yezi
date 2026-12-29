@@ -250,6 +250,7 @@ fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut Test
         d.verified = true;
         d.receive(
             Ok(Reply::Prompt(Box::new(Prompt {
+                chat_provider: None,
                 selection: vec![],
                 permit: "test".into(),
                 granted: false,
@@ -271,6 +272,32 @@ fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut Test
             && run.bottom() < vcx.debug_bounds("modal-shell").unwrap().bottom()
     );
     assert!(vcx.debug_bounds("access-duration").is_some());
+    dialog.update(&mut vcx, |d, cx| {
+        let Page::Permission(prompt) = &mut d.page else {
+            panic!()
+        };
+        let mut provider = example();
+        provider.package.manifest = yezi_core::services::plugins::Manifest::parse(include_bytes!(
+            "../../../../../plugins/magpie/plugin.json"
+        ))
+        .unwrap();
+        provider
+            .settings
+            .insert("model".into(), "example/selected".into());
+        provider.package.source = Source::Development;
+        prompt.chat_provider = Some(provider);
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("plugin-chat-provider").is_some());
+    assert!(vcx.debug_bounds("access-duration").is_none());
+    dialog.update(&mut vcx, |d, cx| {
+        let Page::Permission(prompt) = &mut d.page else {
+            panic!()
+        };
+        prompt.chat_provider = None;
+        cx.notify();
+    });
     for access in [Access::Once, Access::Session, Access::Always] {
         dialog.update(&mut vcx, |d, cx| {
             d.access = access;
@@ -318,6 +345,8 @@ fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut Test
             id: "sample.one".into(),
             settings: example().settings,
             fields: Default::default(),
+            key_field: None,
+            clear_key: false,
             options: Default::default(),
         });
         d.busy = true;
@@ -357,6 +386,8 @@ fn plugin_options_keep_previous_settings_on_failure(cx: &mut TestAppContext) {
                 id: "sample.one".into(),
                 settings: example().settings,
                 fields: Default::default(),
+                key_field: None,
+                clear_key: false,
                 options: Default::default(),
             });
             d.receive(Err(Error::Execution), Some("route".into()));
@@ -381,6 +412,163 @@ fn plugin_options_keep_previous_settings_on_failure(cx: &mut TestAppContext) {
             );
         });
     });
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[gpui::test]
+fn direct_editor_retries_credentials_and_discards_cancelled_model_lists(cx: &mut TestAppContext) {
+    use crate::test_support::wait_until;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
+
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::app_runtime::build_tokio_runtime().unwrap();
+    let mut opts = BootstrapOptions::new(runtime.handle().clone());
+    opts.data_dir = Some(dir.path().into());
+    opts.background_tasks = false;
+    opts.register_protocol = false;
+    opts.init_logger = false;
+    let core = CoreRuntime::bootstrap(opts).unwrap();
+    let call = |action| runtime.block_on(core.plugins.dispatch(action)).unwrap();
+    let id = "dev.yezi.openai";
+    let Reply::Preview(p) = call(Action::Bundled { name: id.into() }) else {
+        panic!()
+    };
+    call(Action::Install {
+        token: p.token,
+        enable: true,
+    });
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", server.local_addr().unwrap());
+    call(Action::ConfigureEndpoint {
+        id: id.into(),
+        generation: core.plugins.snapshot().plugins[id].generation.clone(),
+        settings: [
+            ("endpoint".into(), url.clone()),
+            ("model".into(), "original".into()),
+        ]
+        .into(),
+        api_key: Some("fixture-original".to_owned().into()),
+    });
+    let (started, waiting) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let fixture = std::thread::spawn(move || {
+        for (key, model) in [
+            ("draft", "old"),
+            ("replacement", "listed"),
+            ("replacement", "saved"),
+        ] {
+            let (mut socket, _) = server.accept().unwrap();
+            let headers = BufReader::new(&socket)
+                .lines()
+                .map(|line| line.unwrap())
+                .take_while(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .to_lowercase();
+            assert!(headers.starts_with("get /v1/models "));
+            assert!(headers.contains(&format!("authorization: bearer fixture-{key}")));
+            if model == "old" {
+                started.send(()).unwrap();
+                resume
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+            }
+            let body = json!({"data":[{"id":model}]}).to_string();
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let (dialog, handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            crate::window::init_components(cx);
+            Locale::init(cx, Locale::EnUs);
+            YeziGlobal::init(cx, core.clone(), runtime.clone());
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.plugins = Some(Arc::new(core.plugins.snapshot()));
+                s.open_modal(OpenModal::Plugins(None), cx);
+            });
+            let dialog = cx.new(|cx| PluginDialog::new(store, None, cx));
+            dialog.update(cx, |d, cx| d.edit(id.into(), window, cx));
+            (dialog.clone(), Root::new(dialog, window, cx))
+        });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(size(px(1100.), px(1100.)));
+    draw(&mut vcx);
+    let (key, model) = dialog.read_with(&vcx, |d, _| {
+        let Page::Editor(e) = &d.page else { panic!() };
+        (e.key_field.clone().unwrap(), e.fields["model"].clone())
+    });
+    let fill = |vcx: &mut VisualTestContext, field: &Entity<InputState>, text: &str| {
+        vcx.update(|window, cx| {
+            field.update(cx, |s, cx| s.replace_all(text.to_owned(), window, cx))
+        });
+        draw(vcx);
+    };
+    let click = |vcx: &mut VisualTestContext, name: &'static str| {
+        let point = vcx
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .center();
+        vcx.simulate_click(point, gpui::Modifiers::none());
+        draw(vcx);
+    };
+    fill(&mut vcx, &key, "fixture-discard");
+    click(&mut vcx, "plugin-clear-key");
+    click(&mut vcx, "plugin-clear-key");
+    assert!(key.read_with(&vcx, |s, _| s.value().is_empty()));
+    fill(&mut vcx, &key, "fixture-draft");
+    click(&mut vcx, "test-models");
+    wait_until(&vcx, |_| waiting.try_recv().is_ok());
+    let epoch = dialog.read_with(&vcx, |d, _| d.epoch);
+    fill(&mut vcx, &key, "fixture-replacement");
+    assert!(dialog.read_with(&vcx, |d, cx| !d.probing && !d.accepts(epoch, cx)));
+    release.send(()).unwrap();
+    fill(&mut vcx, &model, &"m".repeat(1025));
+    click(&mut vcx, "save");
+    wait_until(&vcx, |cx| !dialog.read(cx).busy);
+    assert_eq!(
+        dialog.read_with(&vcx, |d, _| d.error),
+        Some(Error::InvalidSetting)
+    );
+    assert_eq!(
+        key.read_with(&vcx, |s, _| s.value().to_string()),
+        "fixture-replacement"
+    );
+    fill(&mut vcx, &model, "manual");
+    click(&mut vcx, "test-models");
+    wait_until(&vcx, |cx| !dialog.read(cx).probing);
+    draw(&mut vcx);
+    assert_eq!(
+        model.read_with(&vcx, |s, _| s.value().to_string()),
+        "manual"
+    );
+    click(&mut vcx, "provider-models");
+    click(&mut vcx, "flyout-item-0");
+    assert_eq!(
+        model.read_with(&vcx, |s, _| s.value().to_string()),
+        "listed"
+    );
+    click(&mut vcx, "save");
+    wait_until(&vcx, |cx| !dialog.read(cx).busy);
+    let saved = &core.plugins.snapshot().plugins[id];
+    assert_eq!(saved.settings["model"], "listed");
+    call(Action::ProbeModels {
+        id: id.into(),
+        generation: saved.generation.clone(),
+        request: request_id(),
+        endpoint: url,
+        api_key: None,
+    });
+    fixture.join().unwrap();
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -434,8 +622,8 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
     });
     let submit = |cx: &mut TestAppContext, action| {
         cx.update(|cx| dialog.update(cx, |d, cx| d.submit(action, cx)));
-        wait_until(cx, |cx| !dialog.read(cx).busy);
-        cx.read(|cx| assert_eq!(dialog.read(cx).error, None));
+        wait_until(cx, |cx| !dialog.read(cx).busy && !dialog.read(cx).probing);
+        cx.read(|cx| assert_eq!(dialog.read(cx).error.or(dialog.read(cx).probe_error), None));
     };
     let mut entries = vec![];
     for name in ["a.zip", "b.zip"] {
@@ -478,6 +666,8 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
                     id: id.clone(),
                     settings: Default::default(),
                     fields: Default::default(),
+                    key_field: None,
+                    clear_key: false,
                     options: Default::default(),
                 });
             })
@@ -528,6 +718,8 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
                     id: id.clone(),
                     settings: Default::default(),
                     fields: Default::default(),
+                    key_field: None,
+                    clear_key: false,
                     options: Default::default(),
                 })
             })
@@ -655,8 +847,17 @@ fn exercise_distribution(
             });
         }
     };
-    assert_eq!(before.discovery.len(), 2);
-    for (index, offer) in before.discovery.iter().enumerate() {
+    assert_eq!(before.discovery.len(), 4);
+    let direct = std::env::var("YEZI_TEST_CHAT_URL").ok();
+    let offers: Vec<_> = before
+        .discovery
+        .iter()
+        .filter(|o| {
+            let m = &o.package.manifest;
+            !m.provides_chat() || m.permissions.endpoint.is_some() == direct.is_some()
+        })
+        .collect();
+    for offer in &offers {
         let id = offer.package.manifest.id.clone();
         submit(cx, Action::Bundled { name: id.clone() });
         let token = cx.read(|cx| {
@@ -673,16 +874,52 @@ fn exercise_distribution(
                 enable: true,
             },
         );
+        if !offer.package.manifest.provides_chat() {
+            continue;
+        }
         cx.update(|cx| {
             dialog.update(cx, |d, _| {
                 d.page = Page::Editor(Editor {
                     id: id.clone(),
                     settings: core.plugins.snapshot().plugins[&id].settings.clone(),
                     fields: Default::default(),
+                    key_field: None,
+                    clear_key: false,
                     options: Default::default(),
                 });
             })
         });
+        if let Some(url) = &direct {
+            let generation = core.plugins.snapshot().plugins[&id].generation.clone();
+            submit(
+                cx,
+                Action::ProbeModels {
+                    id: id.clone(),
+                    generation: generation.clone(),
+                    request: request_id(),
+                    endpoint: url.clone(),
+                    api_key: Some("fixture-only-key".to_owned().into()),
+                },
+            );
+            let selected = cx.read(|cx| {
+                let Page::Editor(e) = &dialog.read(cx).page else {
+                    panic!("missing editor")
+                };
+                assert_eq!(e.settings, core.plugins.snapshot().plugins[&id].settings);
+                e.options[MODEL_LIST][0].value.clone()
+            });
+            assert_eq!(selected, "test/chat");
+            submit(
+                cx,
+                Action::ConfigureEndpoint {
+                    id,
+                    generation,
+                    settings: [("endpoint".into(), url.clone()), ("model".into(), selected)].into(),
+                    api_key: Some("fixture-only-key".to_owned().into()),
+                },
+            );
+            continue;
+        }
         submit(
             cx,
             Action::Options {
@@ -697,9 +934,9 @@ fn exercise_distribution(
                 panic!("missing editor")
             };
             assert!(!e.settings.contains_key("model"));
-            e.options["model"][index].value.clone()
+            e.options["model"][0].value.clone()
         });
-        assert_eq!(route, ["org/one/A", "team.group"][index]);
+        assert_eq!(route, "org/one/A");
         submit(
             cx,
             Action::Configure {
@@ -722,10 +959,13 @@ fn exercise_distribution(
         configured.plugins[&legacy[1].0].paused.as_deref(),
         Some("Execution")
     );
-    assert_eq!(configured.plugins.len(), 4);
+    assert_eq!(configured.plugins.len(), 5);
     let mut commands = 0;
-    for (index, offer) in before.discovery.iter().enumerate() {
+    for offer in &offers {
         let id = offer.package.manifest.id.clone();
+        if !offer.package.manifest.uses_chat() {
+            continue;
+        }
         for (pos, reference) in references.iter().enumerate() {
             let command = offer
                 .package
@@ -750,8 +990,12 @@ fn exercise_distribution(
                 };
                 assert!(!p.granted);
                 assert_eq!(
-                    p.plugin.settings["model"],
-                    ["org/one/A", "team.group"][index]
+                    p.chat_provider.as_ref().unwrap().settings["model"],
+                    if direct.is_some() {
+                        "test/chat"
+                    } else {
+                        "org/one/A"
+                    }
                 );
                 p.permit.clone()
             });
@@ -783,6 +1027,17 @@ fn exercise_distribution(
         submit(cx, Action::Remove { id, purge: true });
     }
     assert_eq!(commands, 4);
+    let provider = offers
+        .iter()
+        .find(|o| o.package.manifest.provides_chat())
+        .unwrap();
+    submit(
+        cx,
+        Action::Remove {
+            id: provider.package.manifest.id.clone(),
+            purge: true,
+        },
+    );
     let snapshot = core.plugins.snapshot();
     for (id, _) in legacy {
         assert_eq!(
@@ -791,7 +1046,7 @@ fn exercise_distribution(
         );
     }
     legacy_echo(cx, 0, true);
-    assert_eq!(snapshot.discovery.len(), 2);
+    assert_eq!(snapshot.discovery.len(), 4);
     println!("GPUI distribution: {commands} commands, PID {pid}");
 }
 
@@ -808,6 +1063,8 @@ fn plugin_v2_options_keep_ids_independent_from_labels(cx: &mut TestAppContext) {
                 id: "sample.one".into(),
                 settings: Settings::new(),
                 fields: Default::default(),
+                key_field: None,
+                clear_key: false,
                 options: Default::default(),
             });
             d.receive(
@@ -830,6 +1087,18 @@ fn plugin_v2_options_keep_ids_independent_from_labels(cx: &mut TestAppContext) {
             d.cancel_operation(cx);
             assert!(!d.busy && d.generation.is_some() && d.epoch > old);
             assert!(matches!(&d.page, Page::Editor(editor) if editor.options["route"].len()==2));
+            let Page::Editor(editor) = &mut d.page else { panic!() };
+            editor.settings.insert("model".into(), "manual".into());
+            d.receive(Ok(Reply::Output(json!([{"value":"listed","label":"listed"}]))),Some(MODEL_LIST.into()));
+            assert!(matches!(&d.page,Page::Editor(e) if e.options[MODEL_LIST][0].value == "listed" && e.settings["model"] == "manual"));
+            d.probing = true;
+            d.request = Some("probing".into());
+            let epoch = d.epoch;
+            d.invalidate_models(cx);
+            assert!(d.epoch > epoch && !d.busy);
+            d.receive(Err(Error::ModelsUnavailable),Some(MODEL_LIST.into()));
+            assert_eq!(d.probe_error,Some(Error::ModelsUnavailable));
+            assert!(matches!(&d.page,Page::Editor(e) if !e.options.contains_key(MODEL_LIST) && e.settings["model"] == "manual"));
         });
     });
 }
@@ -1190,6 +1459,7 @@ fn catalog_command_locks_current_and_releases_a_cancelled_selection(cx: &mut Tes
             d.request = Some("review".into());
             d.receive(
                 Ok(Reply::Prompt(Box::new(Prompt {
+                    chat_provider: None,
                     permit: "temporary".into(),
                     account: "anonymous".into(),
                     repo: String::new(),

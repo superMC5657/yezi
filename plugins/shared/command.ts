@@ -1,9 +1,14 @@
 import { PluginError, type CommandContext } from "@yezi/plugin-sdk/v2"
-import { maxSourceBytes } from "./client"
+
+const maxSourceBytes = 48 * 1024
+
+export async function chat(ctx: CommandContext, system: string, input: string) {
+  if (!ctx.ai) throw new PluginError("configuration_required")
+  return ctx.ai.chat({ system, input })
+}
 
 export function checkInput(ctx: CommandContext, expected: CommandContext["input"]["kind"]) {
   if (ctx.signal.aborted) throw new PluginError("cancelled")
-  if (typeof ctx.settings.model !== "string" || !ctx.settings.model.trim()) throw new PluginError("configuration_required")
   if (ctx.input.kind !== expected || !ctx.input.text.trim()) throw new PluginError("invalid_input")
   if (Buffer.byteLength(ctx.input.text) > maxSourceBytes) throw new PluginError("limit")
 }

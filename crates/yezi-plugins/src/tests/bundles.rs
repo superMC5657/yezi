@@ -353,6 +353,78 @@ async fn unrelated_legacy_names_remain_local_but_cannot_replace_a_bundled_id() {
 }
 
 #[tokio::test]
+async fn text_1_0_upgrade_discloses_chat_and_keeps_language_without_guessing_a_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("plugins/preview");
+    fs::create_dir_all(&root).unwrap();
+    let legacy: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/plugins/text-1.0.0.json"
+    ))
+    .unwrap();
+    let mut records = Map::new();
+    for item in legacy {
+        let manifest = Manifest::parse(&encode(&item["manifest"])).unwrap();
+        let mut settings = manifest.migrate(&Settings::new());
+        settings.insert("model".into(), "saved/model".into());
+        if let Some(value) = settings.get_mut("target") {
+            *value = "en-US".into();
+        }
+        records.insert(
+            manifest.id.clone(),
+            json!({
+                "package":{"source":"bundled", "manifest":manifest,"digest":item["digest"]},
+                "settings":settings,"enabled":true,"generation":nonce()
+            }),
+        );
+    }
+    fs::write(root.join("registry.json"), encode(&records)).unwrap();
+    let s = Plugins::new(
+        dir.path().into(),
+        "preview",
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/plugins"),
+        Policy::default(),
+        Arc::new(Fake),
+        Arc::new(Fake),
+    );
+    for id in records.keys() {
+        let Reply::Preview(p) = s
+            .dispatch(Action::Bundled { name: id.clone() })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            p.current.as_ref().unwrap().package.manifest.version,
+            "1.0.0"
+        );
+        assert!(p.current.as_ref().unwrap().paused.is_none());
+        assert!(p.changes.contains(&Change::Chat));
+        assert!(!p.changes.contains(&Change::Commands));
+        assert!(!p.settings.contains_key("model"));
+        if id.ends_with("translate") {
+            assert_eq!(p.settings["target"], "en-US");
+        }
+        s.dispatch(Action::Install {
+            token: p.token,
+            enable: true,
+        })
+        .await
+        .unwrap();
+        let snapshot = s.snapshot();
+        let installed = &snapshot.plugins[id];
+        assert!(installed.provider_missing);
+        assert_eq!(installed.settings, p.settings);
+        assert_eq!(
+            installed.previous.as_ref().unwrap().digest,
+            records[id]["package"]["digest"]
+        );
+        assert_eq!(snapshot.plugins.len(), 2);
+    }
+    s.shutdown().await;
+}
+
+#[tokio::test]
 async fn distributed_packages_upgrade_only_on_request_and_rollback_to_the_original_bytes() {
     let source = std::env::var_os("YEZI_TEST_ORIGINALS")
         .map(PathBuf::from)
@@ -371,7 +443,7 @@ async fn distributed_packages_upgrade_only_on_request_and_rollback_to_the_origin
         Arc::new(Fake),
     );
     let mut future: Value = serde_json::from_slice(&original).unwrap();
-    assert_eq!(future["packages"].as_array().unwrap().len(), 2);
+    assert_eq!(future["packages"].as_array().unwrap().len(), 4);
     let mut originals = Vec::new();
     for item in future["packages"].as_array_mut().unwrap() {
         let id = item["id"].as_str().unwrap().to_owned();
@@ -391,9 +463,22 @@ async fn distributed_packages_upgrade_only_on_request_and_rollback_to_the_origin
         })
         .await
         .unwrap();
-        s.dispatch(Action::Configure {
-            id: id.clone(),
-            settings: Map::from([("model".into(), "isolated/route".into())]),
+        let mut settings = s.snapshot().plugins[&id].settings.clone();
+        if preview.package.manifest.provides_chat() {
+            settings.insert("model".into(), "isolated/route".into());
+        }
+        s.dispatch(if preview.package.manifest.permissions.endpoint.is_some() {
+            Action::ConfigureEndpoint {
+                id: id.clone(),
+                generation: s.snapshot().plugins[&id].generation.clone(),
+                settings,
+                api_key: None,
+            }
+        } else {
+            Action::Configure {
+                id: id.clone(),
+                settings,
+            }
         })
         .await
         .unwrap();
@@ -437,7 +522,11 @@ async fn distributed_packages_upgrade_only_on_request_and_rollback_to_the_origin
             .unwrap();
         let current = &s.snapshot().plugins[id];
         assert_eq!(current.package.digest, digest(bytes));
-        assert_eq!(current.settings["model"], "isolated/route");
+        if current.package.manifest.provides_chat() {
+            assert_eq!(current.settings["model"], "isolated/route");
+        } else {
+            assert!(!current.settings.contains_key("model"));
+        }
         assert_eq!(
             &fs::read(package::version(
                 &data.join("plugins/preview"),

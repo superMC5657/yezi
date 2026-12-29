@@ -99,7 +99,12 @@ enum Page {
     Output(Output),
 }
 
+// Separate from dynamic settings. A discovered list never constrains the typed model ID.
+const MODEL_LIST: &str = "ai.models";
+
 struct Editor {
+    key_field: Option<Entity<InputState>>,
+    clear_key: bool,
     id: String,
     settings: Settings,
     fields: BTreeMap<String, Entity<InputState>>,
@@ -120,6 +125,8 @@ pub struct PluginDialog {
     generation: Option<(String, String)>,
     epoch: u64,
     busy: bool,
+    probing: bool,
+    probe_error: Option<Error>,
     runtime_expanded: bool,
     expanded_details: bool,
     shelf: Shelf,
@@ -202,6 +209,8 @@ impl PluginDialog {
             generation: None,
             epoch: 0,
             busy: false,
+            probing: false,
+            probe_error: None,
             runtime_expanded: false,
             expanded_details: false,
             shelf: Shelf::Discover,
@@ -267,6 +276,8 @@ impl PluginDialog {
         self.epoch += 1;
         self.market_job = None;
         self.busy = false;
+        self.probing = false;
+        self.probe_error = None;
         self.generation = None;
         if let (Some(request), Some(g)) = (self.request.take(), YeziGlobal::try_global(cx)) {
             let plugins = g.core.plugins.clone();
@@ -336,6 +347,9 @@ impl PluginDialog {
         if self.busy {
             return;
         }
+        if self.probing {
+            self.cancel_request(cx);
+        }
         self.dismiss_confirmation(cx);
         if let Some(catalog) = self.catalog.as_mut() {
             catalog.refocus = matches!(action, Action::Select { .. } | Action::Run { .. });
@@ -360,6 +374,15 @@ impl PluginDialog {
         match &action {
             // The confirmation consumes the preview. It cannot cancel a committed install.
             Action::Install { .. } => self.request = None,
+            Action::ProbeModels { request, .. } => {
+                self.request = Some(request.clone());
+                self.probing = true;
+                self.probe_error = None;
+                option = Some(MODEL_LIST.into());
+                if let Page::Editor(edit) = &mut self.page {
+                    edit.options.remove(MODEL_LIST);
+                }
+            }
             Action::Options { request, key, .. } => {
                 self.request = Some(request.clone());
                 option = Some(key.clone());
@@ -378,8 +401,11 @@ impl PluginDialog {
         }
         self.epoch += 1;
         let epoch = self.epoch;
-        self.busy = true;
-        self.error = None;
+        self.busy = !self.probing;
+        if self.busy {
+            self.error = None;
+            self.probe_error = None;
+        }
         cx.notify();
         spawn_core(
             cx,
@@ -389,6 +415,7 @@ impl PluginDialog {
                     return;
                 }
                 this.busy = false;
+                this.probing = false;
                 if maintenance {
                     this.finish_maintenance(res);
                 } else {
@@ -409,7 +436,7 @@ impl PluginDialog {
     }
 
     fn accepts(&self, epoch: u64, cx: &App) -> bool {
-        self.busy
+        (self.busy || self.probing)
             && self.epoch == epoch
             && self.store.read(cx).navigation.top_modal() == Some(&self.modal())
     }
@@ -420,6 +447,27 @@ impl PluginDialog {
     }
 
     fn receive(&mut self, res: Result<Reply>, option: Option<String>) {
+        if let Some(key) = option {
+            self.request = None;
+            if let Page::Editor(editor) = &mut self.page {
+                let error = if key == MODEL_LIST {
+                    &mut self.probe_error
+                } else {
+                    &mut self.error
+                };
+                *error = res
+                    .and_then(|reply| {
+                        let Reply::Output(data) = reply else {
+                            return Err(Error::Protocol);
+                        };
+                        let choices = serde_json::from_value(data).map_err(|_| Error::Protocol)?;
+                        editor.options.insert(key, choices);
+                        Ok(())
+                    })
+                    .err();
+            }
+            return;
+        }
         if self.market_job == Some(MarketJob::Refresh) {
             // The market status carries refresh outcomes. Only a refused job has no snapshot.
             self.market_job = None;
@@ -427,9 +475,9 @@ impl PluginDialog {
             return;
         }
         if let Some(catalog) = self.catalog.as_mut() {
-            catalog.refocus = !matches!(res, Ok(Reply::Catalog(_))) && option.is_none();
+            catalog.refocus = !matches!(res, Ok(Reply::Catalog(_)));
         }
-        if self.in_catalog() && option.is_none() && matches!(self.page, Page::Permission(_)) {
+        if self.in_catalog() && matches!(self.page, Page::Permission(_)) {
             if let Ok(Reply::Selection(value)) = res {
                 self.catalog_result(value);
                 return;
@@ -445,15 +493,7 @@ impl PluginDialog {
             }
             Ok(Reply::Prompt(p)) => self.page = Page::Permission(p),
             Ok(Reply::Output(data)) => {
-                if let Some(key) = option {
-                    if let Page::Editor(editor) = &mut self.page {
-                        if let Ok(values) = serde_json::from_value::<Vec<Choice>>(data) {
-                            editor.options.insert(key, values);
-                        } else {
-                            self.error = Some(Error::Protocol)
-                        }
-                    }
-                } else if let Ok(output) = serde_json::from_value(data) {
+                if let Ok(output) = serde_json::from_value(data) {
                     self.page = Page::Output(output);
                 } else {
                     self.error = Some(Error::Protocol)
@@ -515,6 +555,17 @@ impl PluginDialog {
         .detach();
     }
 
+    fn invalidate_models(&mut self, cx: &mut Context<Self>) {
+        if let Page::Editor(edit) = &mut self.page {
+            edit.options.remove(MODEL_LIST);
+            if self.probing {
+                self.cancel_request(cx);
+            }
+            self.probe_error = None;
+            cx.notify();
+        }
+    }
+
     fn edit(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(snapshot) = self.store.read(cx).plugins.clone() else {
             return;
@@ -522,7 +573,7 @@ impl PluginDialog {
         let Some(p) = snapshot.plugins.get(&id) else {
             return;
         };
-        let fields = p
+        let fields: BTreeMap<_, _> = p
             .package
             .manifest
             .settings
@@ -542,9 +593,40 @@ impl PluginDialog {
                 (s.id.clone(), field)
             })
             .collect();
+        self.probe_error = None;
         self.generation = Some((id.clone(), p.generation.clone()));
         self.expanded_details = false;
+        let key_field = p
+            .package
+            .manifest
+            .permissions
+            .endpoint
+            .as_ref()
+            .map(|_| cx.new(|cx| InputState::new(window, cx).masked(true)));
+        if p.package.manifest.permissions.models_path.is_some() {
+            for field in fields.get("endpoint").into_iter().chain(key_field.as_ref()) {
+                cx.subscribe_in(
+                    field,
+                    window,
+                    |this, input, event: &gpui_component::input::InputEvent, _, cx| {
+                        if !matches!(event, gpui_component::input::InputEvent::Change) {
+                            return;
+                        }
+                        if let Page::Editor(edit) = &this.page {
+                            if edit.fields.get("endpoint") == Some(&input)
+                                || edit.key_field.as_ref() == Some(&input)
+                            {
+                                this.invalidate_models(cx);
+                            }
+                        }
+                    },
+                )
+                .detach();
+            }
+        }
         self.page = Page::Editor(Editor {
+            key_field,
+            clear_key: false,
             id,
             settings: p.settings.clone(),
             fields,

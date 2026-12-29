@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { gatewayPort } from "../shared/port"
+import { gatewayPort } from "../magpie/src/port"
 
 test("only the configured port is read from XDG or the user config directory", async () => {
   const dir = mkdtempSync(join(tmpdir(), "叶子 port "))

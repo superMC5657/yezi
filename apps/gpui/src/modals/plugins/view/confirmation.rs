@@ -10,6 +10,7 @@ fn change_key(change: &Change) -> &'static str {
         Change::Api => "change_api",
         Change::Source => "change_source",
         Change::Commands => "change_commands",
+        Change::Chat => "change_chat",
         Change::Content => "change_content",
         Change::Network => "change_network",
         Change::Forwarding => "change_forwarding",
@@ -71,6 +72,9 @@ fn description(package: &Package, change: Change, l: Locale) -> String {
     let value = match change {
         Change::Source => source(l, package),
         Change::Api => format!("v{}", m.api),
+        Change::Chat if m.provides_chat() => tr(l, "chat_provider"),
+        Change::Chat if m.uses_chat() => tr(l, "chat_transfer"),
+        Change::Chat => String::new(),
         Change::Commands => m
             .commands
             .iter()
@@ -114,19 +118,7 @@ fn description(package: &Package, change: Change, l: Locale) -> String {
             })
             .collect::<Vec<_>>()
             .join(" / "),
-        Change::Network => m
-            .permissions
-            .network
-            .iter()
-            .cloned()
-            .chain(
-                m.permissions
-                    .services
-                    .iter()
-                    .map(|s| format!("{} · {}", s.service, s.host)),
-            )
-            .collect::<Vec<_>>()
-            .join(sep),
+        Change::Network => network_access(package).join(sep),
         Change::Forwarding if m.forwarding => tr(l, "forward"),
         Change::Paid if m.paid => tr(l, "paid"),
         Change::Forwarding | Change::Paid => String::new(),
@@ -142,6 +134,31 @@ fn description(package: &Package, change: Change, l: Locale) -> String {
         tr(l, "none")
     } else {
         value
+    }
+}
+
+#[test]
+fn chat_upgrade_summary_identifies_the_data_transfer_and_the_provider() {
+    use yezi_core::services::plugins::Manifest;
+    for (bytes, key) in [
+        (
+            include_bytes!("../../../../../../plugins/translate/plugin.json").as_slice(),
+            "chat_transfer",
+        ),
+        (
+            include_bytes!("../../../../../../plugins/magpie/plugin.json").as_slice(),
+            "chat_provider",
+        ),
+    ] {
+        let package = Package {
+            manifest: Manifest::parse(bytes).unwrap(),
+            source: Source::Bundled,
+            digest: "fixture".into(),
+        };
+        for locale in [Locale::ZhCn, Locale::EnUs] {
+            assert_eq!(description(&package, Change::Chat, locale), tr(locale, key));
+            assert_ne!(tr(locale, key), tr(locale, "none"));
+        }
     }
 }
 
@@ -175,6 +192,9 @@ fn package_info(
             .collect::<Vec<_>>()
             .join("\n"),
     )];
+    if m.provides_chat() {
+        facts = vec![(tr(l, "chat_provider"), "ai.chat".into())];
+    }
     if !m.permissions.content.is_empty() {
         facts.push((
             tr(l, "access"),
@@ -186,23 +206,18 @@ fn package_info(
                 .join(", "),
         ));
     }
-    let mut network = m
-        .permissions
-        .network
-        .iter()
-        .cloned()
-        .chain(
-            m.permissions
-                .services
-                .iter()
-                .map(|s| format!("{} · {}", s.service, s.host)),
-        )
-        .collect::<Vec<_>>();
+    let mut network = network_access(pkg);
+    if m.permissions.endpoint.is_some() {
+        network.push(tr(l, "endpoint_hint"));
+    }
     if m.forwarding {
         network.push(tr(l, "forward"));
     }
     if m.paid {
         network.push(tr(l, "paid"));
+    }
+    if m.uses_chat() {
+        network.push(tr(l, "chat_transfer"));
     }
     facts.push((tr(l, "network"), network.join("  ·  ")));
     if let Some(settings) = settings.filter(|_| !m.settings.is_empty()) {
@@ -288,6 +303,9 @@ fn package_info(
         group
     };
     v_flex()
+        .when(m.provides_chat(), |v| {
+            v.debug_selector(|| "plugin-chat-provider".into())
+        })
         .when(
             m.commands
                 .iter()
@@ -380,12 +398,27 @@ impl PluginDialog {
                 Some(&p.command),
                 cx,
             ))
+            .when_some(p.chat_provider.as_ref(), |body, provider| {
+                body.child(package_info(
+                    "chat-provider",
+                    l,
+                    &provider.package,
+                    Some(&provider.settings),
+                    None,
+                    cx,
+                ))
+            })
             .child(trust(l, theme))
             .child(secondary(
                 theme,
                 tr(
                     l,
-                    if !p.selection.is_empty() || p.plugin.package.source == Source::Development {
+                    if !p.selection.is_empty()
+                        || p.plugin.package.source == Source::Development
+                        || p.chat_provider
+                            .as_ref()
+                            .is_some_and(|i| i.package.source == Source::Development)
+                    {
                         "once"
                     } else {
                         "scope"
@@ -427,7 +460,13 @@ impl PluginDialog {
                     .in_dialog(),
                 );
         }
-        if !p.granted && p.plugin.package.source != Source::Development {
+        if !p.granted
+            && p.plugin.package.source != Source::Development
+            && !p
+                .chat_provider
+                .as_ref()
+                .is_some_and(|i| i.package.source == Source::Development)
+        {
             let choices = [Access::Once, Access::Session, Access::Always]
                 .into_iter()
                 .map(|a| (a, tr(l, duration(a)).into(), None))

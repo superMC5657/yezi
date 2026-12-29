@@ -3,51 +3,45 @@
   "packages": [
     {
       "id": "dev.yezi.translate",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "api": 2,
       "requires": [
         "content.readme",
         "content.changelog",
         "result.markdown",
-        "settings.dynamic",
-        "network.loopback"
+        "ai.chat"
       ],
       "publisher": "YeZi",
       "official": true,
       "icon": "languages",
       "summary": "在简体中文和英语之间翻译 README 与更新日志，保留代码和链接。",
       "summary_en": "Translate READMEs and release notes between Chinese and English, keeping code and links intact.",
-      "history": [],
+      "history": [
+        "be9aa61626dfb352fcb2e2f6179a2d1c6e82897719c77361542048d5a64f6835"
+      ],
       "path": "translate.zip",
-      "bytes": 32807,
-      "sha256": "be9aa61626dfb352fcb2e2f6179a2d1c6e82897719c77361542048d5a64f6835",
+      "bytes": 29003,
+      "sha256": "b55b8dd40ac21e699095e3493a8a487a13c916e5208a3ef979d71f0bca13a281",
       "manifest": {
         "id": "dev.yezi.translate",
         "name": "基础翻译",
         "name_en": "Translate",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "api": 2,
         "entry": "index.js",
         "publisher": "YeZi",
-        "purpose": "通过本机 Magpie 翻译当前正文，保留代码和链接。",
-        "purpose_en": "Translate the selected text via local Magpie, preserving code and links.",
-        "forwarding": true,
-        "paid": true,
+        "purpose": "在简体中文和英语之间翻译 README 与更新日志，保留代码和链接。",
+        "purpose_en": "Translate READMEs and release notes between Chinese and English, keeping code and links intact.",
+        "forwarding": false,
+        "paid": false,
         "requires": [
           "content.readme",
           "content.changelog",
           "result.markdown",
-          "settings.dynamic",
-          "network.loopback"
+          "ai.chat"
         ],
         "permissions": {
-          "network": [
-            {
-              "kind": "loopback",
-              "service": "magpie",
-              "host": "127.0.0.1"
-            }
-          ]
+          "network": []
         },
         "commands": [
           {
@@ -72,13 +66,6 @@
           }
         ],
         "settings": [
-          {
-            "id": "model",
-            "kind": "dynamic",
-            "title": "模型或路由组",
-            "required": true,
-            "title_en": "Model or route group"
-          },
           {
             "id": "target",
             "kind": "enum",
@@ -110,51 +97,45 @@
     },
     {
       "id": "dev.yezi.digest",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "api": 2,
       "requires": [
         "content.readme",
         "content.changelog",
         "result.text",
-        "settings.dynamic",
-        "network.loopback"
+        "ai.chat"
       ],
       "publisher": "YeZi",
       "official": true,
       "icon": "list",
       "summary": "快速了解应用用途、使用限制和升级前需要做的事。",
       "summary_en": "See what an app does, its limitations and what to do before an upgrade.",
-      "history": [],
+      "history": [
+        "350bd7a64b3e9da298cb092bd2359bff8bcc1478c956e5d1dac590fa7a20ce33"
+      ],
       "path": "digest.zip",
-      "bytes": 7816,
-      "sha256": "350bd7a64b3e9da298cb092bd2359bff8bcc1478c956e5d1dac590fa7a20ce33",
+      "bytes": 4033,
+      "sha256": "eb645ad5d74a3da15fbc1cbe8dc1dfcd7536d2d3262adf5084a84a9276c26133",
       "manifest": {
         "id": "dev.yezi.digest",
         "name": "要点提炼",
         "name_en": "Key points",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "api": 2,
         "entry": "index.js",
         "publisher": "YeZi",
-        "purpose": "通过本机 Magpie 提炼用途、限制和升级注意事项。",
-        "purpose_en": "Summarize the purpose, limits and upgrade steps via local Magpie.",
-        "forwarding": true,
-        "paid": true,
+        "purpose": "快速了解应用用途、使用限制和升级前需要做的事。",
+        "purpose_en": "See what an app does, its limitations and what to do before an upgrade.",
+        "forwarding": false,
+        "paid": false,
         "requires": [
           "content.readme",
           "content.changelog",
           "result.text",
-          "settings.dynamic",
-          "network.loopback"
+          "ai.chat"
         ],
         "permissions": {
-          "network": [
-            {
-              "kind": "loopback",
-              "service": "magpie",
-              "host": "127.0.0.1"
-            }
-          ]
+          "network": []
         },
         "commands": [
           {
@@ -178,6 +159,54 @@
             "title_en": "Summarize release notes"
           }
         ],
+        "settings": []
+      }
+    },
+    {
+      "id": "dev.yezi.magpie",
+      "version": "1.0.1",
+      "api": 2,
+      "requires": [
+        "settings.dynamic",
+        "network.loopback"
+      ],
+      "publisher": "YeZi",
+      "official": true,
+      "icon": "package",
+      "summary": "连接本机 Magpie，为翻译和要点提炼等插件提供 AI 对话。",
+      "summary_en": "Connect local Magpie to provide AI chat for translation, summaries and other plugins.",
+      "history": [
+        "c733e861ae914e452d41b0e6c50dd2cc2771a6e19ef8719523aeff48007e94fe"
+      ],
+      "path": "magpie.zip",
+      "bytes": 5569,
+      "sha256": "b0be6f1f4fec9a1f6653afa109e60b7adc42ea7b5929a682dd1f0aaee96e88a6",
+      "manifest": {
+        "id": "dev.yezi.magpie",
+        "name": "Magpie",
+        "name_en": "Magpie",
+        "version": "1.0.1",
+        "api": 2,
+        "entry": "index.js",
+        "publisher": "YeZi",
+        "purpose": "通过本机 Magpie 为功能插件提供 AI 对话，可能转发到外部服务并产生费用。",
+        "purpose_en": "Provide AI chat through local Magpie, which may forward requests to a paid service.",
+        "forwarding": true,
+        "paid": true,
+        "requires": [
+          "settings.dynamic",
+          "network.loopback"
+        ],
+        "permissions": {
+          "network": [
+            {
+              "kind": "loopback",
+              "service": "magpie",
+              "host": "127.0.0.1"
+            }
+          ]
+        },
+        "commands": [],
         "settings": [
           {
             "id": "model",
@@ -185,6 +214,77 @@
             "title": "模型或路由组",
             "required": true,
             "title_en": "Model or route group"
+          }
+        ],
+        "provides": [
+          "ai.chat"
+        ]
+      }
+    },
+    {
+      "id": "dev.yezi.openai",
+      "version": "1.1.1",
+      "api": 2,
+      "requires": [
+        "network.endpoint",
+        "network.models"
+      ],
+      "publisher": "YeZi",
+      "official": true,
+      "icon": "package",
+      "summary": "使用自己的 API 地址、密钥和模型，为翻译与要点提炼提供 AI 对话。",
+      "summary_en": "Use your own API URL, key and model for translation and summaries.",
+      "history": [
+        "bd8269df723b4d7ab76afcd66735eb01444facbd05edcae5941b41c8b2a471da",
+        "96c0a8e60ed03685967fe9d726ffee607d0c1456f9364dbec8e949d0a9096177"
+      ],
+      "path": "openai.zip",
+      "bytes": 2749,
+      "sha256": "56aeec892885527cd8e5a9b22b87676c142fab3a22e8826b77bb96a71cf126b7",
+      "manifest": {
+        "id": "dev.yezi.openai",
+        "name": "OpenAI 兼容服务",
+        "name_en": "OpenAI Compatible",
+        "version": "1.1.1",
+        "api": 2,
+        "entry": "index.js",
+        "publisher": "YeZi",
+        "purpose": "按需读取可用模型。运行对话时将提示词和待处理文本发送到指定服务，可能转发或收费。",
+        "purpose_en": "List available models on request. Chat sends instructions and text to the configured service, which may forward requests or charge for usage.",
+        "forwarding": true,
+        "paid": true,
+        "requires": [
+          "network.endpoint",
+          "network.models"
+        ],
+        "provides": [
+          "ai.chat"
+        ],
+        "permissions": {
+          "network": [
+            {
+              "kind": "endpoint",
+              "path": "chat/completions",
+              "models_path": "models"
+            }
+          ]
+        },
+        "commands": [],
+        "settings": [
+          {
+            "id": "endpoint",
+            "kind": "text",
+            "title": "API 地址",
+            "title_en": "API URL",
+            "default": "https://api.openai.com/v1",
+            "required": true
+          },
+          {
+            "id": "model",
+            "kind": "text",
+            "title": "模型 ID",
+            "title_en": "Model ID",
+            "required": true
           }
         ]
       }

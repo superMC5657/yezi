@@ -226,7 +226,7 @@ async fn revoked_local_and_offline_bundled_previews_are_invalidated_by_the_same_
     };
     market.doc["revocations"] = json!([
         {"scope":"digest","sha256":digest(&bytes)},
-        {"scope":"version","id":"dev.yezi.digest","version":"1.0.0"}
+        {"scope":"version","id":"dev.yezi.digest","version":"1.1.0"}
     ]);
     sync(&server, &s, &market).await;
     assert!(matches!(commit(&s, first).await, Err(Error::Expired)));
@@ -455,7 +455,7 @@ async fn only_the_trusted_official_channel_can_cross_bundle_boundaries_and_purge
     let mut market = Market::new();
     let server = Server::start(&mut market).await;
     official_source(&mut market);
-    publish_official(&mut market, "1.1.0");
+    publish_official(&mut market, "1.2.0");
     let id = "dev.yezi.translate";
     let s = server.open(&market, "stable");
     let Reply::Preview(original) = s
@@ -668,7 +668,7 @@ async fn a_failed_official_download_exposes_the_bundled_version_until_refresh() 
     let mut market = Market::new();
     let server = Server::start(&mut market).await;
     official_source(&mut market);
-    publish_official(&mut market, "1.1.0");
+    publish_official(&mut market, "1.2.0");
     let s = server.open(&market, "stable");
     let id = "dev.yezi.translate";
     server
@@ -758,7 +758,7 @@ async fn an_official_delisting_withdraws_exactly_the_matching_bundled_release_bu
     let Reply::Preview(old) = fresh.dispatch(action()).await.unwrap() else {
         panic!()
     };
-    publish_official(&mut market, "1.1.0");
+    publish_official(&mut market, "1.2.0");
     market.doc["packages"][1]["listed"] = json!(false);
     sync(&server, &fresh, &market).await;
     assert_eq!(offer(&fresh, id).package.source, Source::Bundled);

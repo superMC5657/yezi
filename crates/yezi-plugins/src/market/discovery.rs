@@ -13,6 +13,7 @@ fn package_matches(words: &[String], m: &Manifest, summary: &str, english: Optio
             m.name_en.as_deref().unwrap_or_default(),
             &m.id,
             &m.publisher,
+            &m.provides.join(" "),
             summary,
             english.unwrap_or_default(),
             &m.purpose,

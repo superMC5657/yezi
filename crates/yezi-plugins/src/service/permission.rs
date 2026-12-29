@@ -20,7 +20,18 @@ pub(super) struct Mapping {
     expires: Instant,
 }
 
+impl Binding {
+    pub(super) fn involves(&self, id: &str) -> bool {
+        self.id == id
+            || self
+                .chat
+                .as_ref()
+                .is_some_and(|(provider, _)| provider == id)
+    }
+}
+
 pub(super) struct Binding {
+    pub(super) chat: Option<(String, String)>,
     pub(super) id: String,
     pub(super) request: String,
     pub(super) generation: String,
@@ -200,12 +211,13 @@ impl Plugins {
         validate_request(&request)?;
         validate_request(&locale)?;
         let host_epoch = self.0.runtime.epoch();
-        let (epoch, plugin, cancel) = {
+        let (epoch, plugin, chat_provider, cancel) = {
             let mut s = self.lock();
             let plugin = s.active(&id)?.clone();
             if !plugin.needs_configuration.is_empty() {
                 return Err(Error::ConfigurationRequired);
             }
+            let provider = s.resolve_chat(&plugin)?.cloned();
             s.permits.retain(|_, v| v.expires > Instant::now());
             s.results.retain(|_, v| v.expires > Instant::now());
             if s.permits.len() >= self.0.p.queue
@@ -217,6 +229,7 @@ impl Plugins {
             (
                 s.epoch,
                 plugin,
+                provider,
                 s.register(&id, &request, &self.0.p, host_epoch)?,
             )
         };
@@ -224,6 +237,11 @@ impl Plugins {
             self.lock()
                 .market
                 .installed(&plugin.package, &self.0.bundled, &self.0.p)?;
+            if let Some(provider) = &chat_provider {
+                self.lock()
+                    .market
+                    .installed(&provider.package, &self.0.bundled, &self.0.p)?;
+            }
             let cmd = plugin
                 .package
                 .manifest
@@ -243,18 +261,37 @@ impl Plugins {
                 self.0.p.input_bytes,
             )?;
             let grant = match &target {
-                Target::Content(reference) if plugin.package.source != Source::Development => {
+                Target::Content(reference)
+                    if plugin.package.source != Source::Development
+                        && !chat_provider
+                            .as_ref()
+                            .is_some_and(|i| i.package.source == Source::Development) =>
+                {
+                    let mut scope = digest(&encode(&(
+                        plugin.package.identity(),
+                        cmd,
+                        reference.kind,
+                        &verified.account,
+                        &plugin.settings,
+                    )));
+                    if let Some(i) = &chat_provider {
+                        // The default flag only affects selection. A pinned consumer keeps
+                        // the same provider and settings when another provider becomes default.
+                        let mut settings = i.settings.clone();
+                        settings.remove("ai.default");
+                        scope = digest(&encode(&(
+                            scope,
+                            i.package.identity(),
+                            &i.generation,
+                            settings,
+                        )));
+                    }
                     Some(Grant {
+                        provider: chat_provider.as_ref().map(|i| pkg::identity(&i.package)),
                         account: verified.account.clone(),
                         command: command.clone(),
                         kind: reference.kind,
-                        scope: digest(&encode(&(
-                            plugin.package.identity(),
-                            cmd,
-                            reference.kind,
-                            &verified.account,
-                            &plugin.settings,
-                        ))),
+                        scope,
                         duration: Access::Once,
                     })
                 }
@@ -268,7 +305,9 @@ impl Plugins {
             return Err(Error::Cancelled);
         }
         let (e, fields, references, grant) = prepared?;
-        if epoch != s.epoch
+        let chat = chat_provider.as_ref().map(chat::binding);
+        if chat != s.resolve_chat(&plugin)?.map(chat::binding)
+            || epoch != s.epoch
             || plugin.generation != s.active(&id)?.generation
             || host_epoch != self.0.runtime.epoch()
         {
@@ -285,6 +324,7 @@ impl Plugins {
             permit.clone(),
             Permit {
                 binding: Arc::new(Binding {
+                    chat,
                     id,
                     request,
                     command: command.clone(),
@@ -303,6 +343,7 @@ impl Plugins {
             },
         );
         Ok(Reply::Prompt(Box::new(Prompt {
+            chat_provider,
             permit,
             granted,
             repo: e.repo,
@@ -331,7 +372,11 @@ impl Plugins {
             return Err(Error::Stale);
         }
         let s = self.lock();
-        if permit.epoch != s.epoch || s.active(&permit.id)?.generation != permit.generation {
+        let consumer = s.active(&permit.id)?;
+        if permit.epoch != s.epoch
+            || consumer.generation != permit.generation
+            || permit.chat != s.resolve_chat(consumer)?.map(chat::binding)
+        {
             return Err(Error::Stale);
         }
         if expires <= Instant::now() {
@@ -357,6 +402,9 @@ impl Plugins {
                 &self.0.p,
                 p.binding.host_epoch,
             )?;
+            if let Some((id, _)) = &p.binding.chat {
+                s.routes.insert(p.binding.request.clone(), id.clone());
+            }
             (p, stop)
         };
         let run = self.run_registered(&permit);
@@ -373,6 +421,7 @@ impl Plugins {
         };
         let mut state = self.lock();
         state.jobs.remove(&permit.binding.request);
+        state.routes.remove(&permit.binding.request);
         let reply = result?;
         if stop.is_cancelled() {
             return Err(Error::Cancelled);
@@ -475,12 +524,13 @@ impl Plugins {
 
     async fn run_registered(&self, permit: &Permit) -> Result<Reply> {
         self.validate(permit)?;
-        if !self
-            .lock()
-            .active(&permit.binding.id)?
-            .package
-            .manifest
-            .requires_preflight()
+        if permit.binding.chat.is_none()
+            && !self
+                .lock()
+                .active(&permit.binding.id)?
+                .package
+                .manifest
+                .requires_preflight()
         {
             self.remember(permit)?;
         }

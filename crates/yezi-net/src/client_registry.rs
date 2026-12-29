@@ -14,6 +14,7 @@ pub enum PoolKind {
     IconCdn,
     Manifest,
     CatalogManifest,
+    PluginEndpoint,
     TrendDirect,
     Download,
     SelfUpdate,
@@ -133,6 +134,10 @@ fn builder(kind: PoolKind, snap: &ProxySnapshot, extra: &[String]) -> ClientBuil
                 base
             }
         }
+        PoolKind::PluginEndpoint => base
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .referer(false),
         PoolKind::TrendDirect => base.user_agent(BROWSER_UA_VALUE),
         PoolKind::Download => base
             .user_agent(concat!(

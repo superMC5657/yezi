@@ -18,15 +18,18 @@ export interface Package {
   source: Source;
   digest: string;
   manifest: {
-    api: 1 | 2; requires: string[];
+    api: 1 | 2; provides?: string[]; requires: string[];
     id: string; version: string; name: string; name_en?: string | null;
     publisher: string; purpose: string; purpose_en?: string; forwarding: boolean; paid: boolean;
-    permissions: { content: Kind[]; network: string[]; services?: { kind: string; service: string; host: string }[] };
+    permissions: { endpoint?: string; models_path?: string; content: Kind[]; network: string[]; services?: { kind: string; service: string; host: string }[] };
     commands: (Named & { location: string; input?: CommandInput; result?: Output['type'] })[];
     settings: (Named & { kind: 'text' | 'enum' | 'dynamic' | 'boolean'; required?: boolean; options: string[]; option_labels?: Record<string, { title: string; title_en?: string }>; default: string })[];
   };
 }
 export interface Installed {
+  provider_missing?: boolean;
+  has_api_key?: boolean;
+  provider_choice?: Package['manifest']['settings'][number];
   needs_configuration?: string[];
   package: Package; previous?: Package | null; generation: string; settings: Record<string, string>;
   enabled: boolean; purge_pending?: boolean; paused?: string; grants: { account: string; command: string; kind: Kind; duration: Access }[];
@@ -71,7 +74,7 @@ export interface Snapshot {
   diagnostics: { id: string; version: string; phase: string; elapsed_ms: number; error?: string | null }[];
 }
 export interface Setup { id: string; generation: string; revision: number }
-export type Change = 'source' | 'api' | 'commands' | 'content' | 'selection_range' | 'selection_fields'
+export type Change = 'source' | 'api' | 'commands' | 'chat' | 'content' | 'selection_range' | 'selection_fields'
   | 'network' | 'forwarding' | 'paid' | 'purpose' | 'settings';
 export interface Preview { changes?: Change[]; settings: Record<string, string>; package: Package; current?: Installed | null; token: string; id: string }
 export interface CatalogEntry { id: string; name: string }
@@ -82,7 +85,7 @@ export interface CatalogDetail extends CatalogEntry {
 }
 export type CatalogOutput = Output & { receipt: string; valid_ms: number };
 export interface SelectionRow { reference: string; name: string; values: Record<string, string | string[] | null> }
-export interface Prompt { selection?: SelectionRow[]; plugin: Installed; repo: string; command: string; account: string; permit: string; granted: boolean }
+export interface Prompt { chat_provider?: Installed | null; selection?: SelectionRow[]; plugin: Installed; repo: string; command: string; account: string; permit: string; granted: boolean }
 export interface Table {
   type: 'table';
   columns: { key: string; title: string }[];
@@ -98,6 +101,8 @@ export type Action =
   | { action: 'enable'; id: string; enabled: boolean }
   | { action: 'rollback' | 'revoke'; id: string }
   | { action: 'remove'; id: string; purge: boolean }
+  | { action: 'probe_models'; id: string; generation: string; request: string; endpoint: string; apiKey?: string }
+  | { action: 'configure_endpoint'; id: string; generation: string; settings: Record<string, string>; apiKey?: string }
   | { action: 'configure'; id: string; settings: Record<string, string> }
   | { action: 'options'; id: string; key: string; request: string; locale: string }
   | { action: 'authorize'; id: string; command: string; reference: Reference; request: string; locale: string }

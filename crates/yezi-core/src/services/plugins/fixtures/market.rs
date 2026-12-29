@@ -39,7 +39,7 @@ impl Lab {
         let refresh = || json!({"action":"refresh_market"});
         let before = call(snapshot());
         assert_eq!(before["market"]["state"], "idle");
-        assert_eq!(before["discovery"].as_array().unwrap().len(), 2);
+        assert_eq!(before["discovery"].as_array().unwrap().len(), 4);
         for item in before["discovery"].as_array().unwrap() {
             let package = &item["package"];
             assert_eq!(package["source"], "bundled");

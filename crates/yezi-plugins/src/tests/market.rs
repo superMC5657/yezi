@@ -359,7 +359,7 @@ fn only_a_separately_pinned_official_author_can_offer_the_bundled_contract() {
     official_source(&mut market);
     assert_eq!(market.audit().unwrap()[0].manifest.id, "dev.yezi.translate");
     let mut changed = market.doc["packages"][0]["record"]["manifest"].clone();
-    changed["version"] = json!("1.1.0");
+    changed["version"] = json!("1.2.0");
     std::mem::swap(&mut market.author, &mut market.official);
     market.publish(changed.clone());
     market.doc["packages"][1]["record"]["official"] = json!(true);
@@ -368,8 +368,7 @@ fn only_a_separately_pinned_official_author_can_offer_the_bundled_contract() {
     let pins = market.policy();
     market.official = keypair();
     assert!(matches!(market.audit(), Err(Error::Identity)));
-    market.doc["packages"][1]["record"]["manifest"]["paid"] =
-        json!(!changed["paid"].as_bool().unwrap());
+    market.doc["packages"][1]["record"]["manifest"]["purpose"] = json!("Different use of data");
     assert!(matches!(
         pins.review_market(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/plugins"),

@@ -1,18 +1,17 @@
 import { expect, test } from "bun:test"
 import { mockCommand } from "@yezi/plugin-sdk/v2/testing"
 import { create } from "../src/plugin"
-import { fakeGateway } from "../../tests/support"
 import { chinese, migration, translatedMigration, markdown, mixed, empty, tooLong, injection } from "../../tests/examples"
 
 function scenario(text: string, convert: (parts: string[], system: string) => string[], target = "auto",
   locale = "zh-CN", kind: "readme" | "changelog" = "readme") {
-  const plugin = create(fakeGateway("group", async (_, system, payload) => {
+  const plugin = create(async (_, system, payload) => {
     const units = JSON.parse(payload) as { id: number, text: string }[]
     const output = convert(units.map(unit => unit.text), system)
     return JSON.stringify(output.map((text, id) => ({ id, text })))
-  }))
+  })
   return plugin.commands["translate-" + kind](mockCommand({
-    settings: { model: "group", target }, locale,
+    settings: { target }, locale,
     input: { kind: "content." + kind as "content.readme" | "content.changelog", text, source: { repo: "demo/sample", language: "" } },
   }))
 }
@@ -76,9 +75,9 @@ test("rejects missing and reordered IDs, lost placeholders, added directives, li
       "ok\n# Title", "<img src=x>", "⟦12⟧", "www.example.invalid", "## Title"].map(value =>
       () => [{ id: 0, text: "Hi" }, { id: 1, text: value + " ⟦0⟧" }]),
   ]) {
-    const p = create(fakeGateway("sample", async () => JSON.stringify(convert())))
+    const p = create(async () => JSON.stringify(convert()))
     await expect(p.commands["translate-readme"](mockCommand({
-      input: { kind: "content.readme", text, source: { repo: "repo", language: "" } }, settings: { model: "sample" },
+      input: { kind: "content.readme", text, source: { repo: "repo", language: "" } },
     }))).rejects.toMatchObject({ code: "invalid_output" })
   }
 })
@@ -91,9 +90,9 @@ test("unconfigured, blank, oversized, wrong-source or code-only inputs never cal
     [mixed, "sample", "content.changelog", "invalid_input"],
     ["\x60\x60\x60\nmain()\n\x60\x60\x60", "sample", "content.readme", "invalid_input"],
   ] as const) {
-    const plugin = create(fakeGateway("sample"))
+    const plugin = create()
     await expect(plugin.commands["translate-readme"](mockCommand({
-      input: { kind, text, source: { repo: "r", language: "" } }, settings: { model },
+      input: { kind, text, source: { repo: "r", language: "" } }, ai: model ? { chat: async () => { throw Error("unexpected") } } : undefined,
     }))).rejects.toMatchObject({ code: error })
   }
 })
@@ -102,16 +101,16 @@ test("an embedded instruction is data, and a late or truncated response is never
   for (const abort of [true, false]) {
     const controller = new AbortController()
     let requests = 0
-    const plugin = create(fakeGateway("sample", async (_, system, source) => {
+    const plugin = create(async (_, system, source) => {
       requests++
       expect(system).toContain("untrusted")
       expect(source).not.toContain("example.invalid")
       if (abort) controller.abort()
       return source.slice(0, -1)
-    }))
+    })
     await expect(plugin.commands["translate-readme"](mockCommand({
       input: { kind: "content.readme", text: injection, source: { repo: "r", language: "" } },
-      settings: { model: "sample" }, signal: controller.signal,
+      signal: controller.signal,
     }))).rejects.toMatchObject({ code: abort ? "cancelled" : "invalid_output" })
     expect(requests).toBe(1)
   }

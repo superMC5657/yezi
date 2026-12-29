@@ -50,7 +50,7 @@ async fn independent_public_archives() {
         .collect();
     assert!(initial.shutdown().await);
     files.sort();
-    assert_eq!(files.len(), 2);
+    assert_eq!(files.len(), 4);
     for installed in [&files[..1], &files[1..], &files[..]] {
         let dir = tempfile::tempdir().unwrap();
         let core = profile(dir.path(), &bundles);
@@ -60,13 +60,29 @@ async fn independent_public_archives() {
             let snapshot = core.plugins.snapshot();
             let p = &snapshot.plugins[&id];
             assert_eq!(p.package.manifest.api, 2);
-            assert_eq!(p.package.manifest.commands.len(), 2);
+            if p.package.manifest.uses_chat() {
+                assert_eq!(p.package.manifest.commands.len(), 2);
+                assert!(p.needs_configuration.is_empty());
+                ids.push(id);
+                continue;
+            }
+            assert!(p.package.manifest.provides_chat());
             assert_eq!(p.needs_configuration, ["model"]);
-            assert!(!p.settings.contains_key("model"));
+            let mut settings = p.settings.clone();
+            settings.insert("model".into(), format!("group/{i}"));
             core.plugins
-                .dispatch(Action::Configure {
-                    id: id.clone(),
-                    settings: [("model".into(), format!("group/{i}"))].into(),
+                .dispatch(if p.package.manifest.permissions.endpoint.is_some() {
+                    Action::ConfigureEndpoint {
+                        id: id.clone(),
+                        generation: p.generation.clone(),
+                        settings,
+                        api_key: None,
+                    }
+                } else {
+                    Action::Configure {
+                        id: id.clone(),
+                        settings,
+                    }
                 })
                 .await
                 .unwrap();
@@ -84,7 +100,11 @@ async fn independent_public_archives() {
         assert_eq!(s.plugins[&legacy].package.manifest.api, 1);
         assert!(!s.plugins[&legacy].settings.contains_key("model"));
         for (i, id) in ids.iter().enumerate() {
-            assert_eq!(s.plugins[id].settings["model"], format!("group/{i}"));
+            if s.plugins[id].package.manifest.provides_chat() {
+                assert_eq!(s.plugins[id].settings["model"], format!("group/{i}"));
+            } else {
+                assert!(!s.plugins[id].settings.contains_key("model"));
+            }
             assert!(s.plugins[id].grants.is_empty());
         }
         assert!(
@@ -113,7 +133,7 @@ async fn pinned_distribution_is_discoverable_but_never_installed_by_default() {
     let core = profile(dir.path(), &resources());
     let snapshot = core.plugins.snapshot();
     assert!(!snapshot.bundle_error);
-    assert_eq!(snapshot.discovery.len(), 2);
+    assert_eq!(snapshot.discovery.len(), 4);
     assert!(snapshot.plugins.is_empty());
     for item in snapshot.discovery {
         assert_eq!(item.package.source, Source::Bundled);
@@ -128,7 +148,11 @@ async fn pinned_distribution_is_discoverable_but_never_installed_by_default() {
         let s = core.plugins.snapshot();
         assert_eq!(s.plugins[&id].package.digest, item.package.digest);
         assert!(s.runtime.pid.is_none());
-        assert_eq!(s.plugins[&id].needs_configuration, ["model"]);
+        if item.package.manifest.provides_chat() {
+            assert_eq!(s.plugins[&id].needs_configuration, ["model"]);
+        } else {
+            assert!(s.plugins[&id].needs_configuration.is_empty());
+        }
     }
     assert!(core.shutdown().await);
     let core = profile(dir.path(), &resources());
@@ -294,29 +318,37 @@ mod gateway {
         fs::copy(exe, dest.join("bun.exe")).unwrap();
         let [r, release] = fixtures::seed(core);
         let mut ids = Vec::new();
-        for (i, offer) in core.plugins.snapshot().discovery.into_iter().enumerate() {
+        let mut provider = String::new();
+        for offer in core.plugins.snapshot().discovery {
+            if offer.package.manifest.permissions.endpoint.is_some() {
+                continue;
+            }
             let id = install(
                 core,
                 Action::Bundled {
-                    name: offer.package.manifest.id,
+                    name: offer.package.manifest.id.clone(),
                 },
             )
             .await;
-            assert!(matches!(
-                core.plugins
-                    .dispatch(authorize(core, &id, &r, "missing"))
-                    .await,
-                Err(Error::ConfigurationRequired)
-            ));
-            core.plugins
-                .dispatch(Action::Configure {
-                    id: id.clone(),
-                    settings: [("model".into(), ["org/one/A", "team.group"][i].into())].into(),
-                })
-                .await
-                .unwrap();
-            ids.push(id);
+            if offer.package.manifest.provides_chat() {
+                provider = id;
+            } else {
+                assert!(matches!(
+                    core.plugins
+                        .dispatch(authorize(core, &id, &r, "missing"))
+                        .await,
+                    Err(Error::ProviderRequired)
+                ));
+                ids.push(id);
+            }
         }
+        core.plugins
+            .dispatch(Action::Configure {
+                id: provider.clone(),
+                settings: [("model".into(), "org/one/A".into())].into(),
+            })
+            .await
+            .unwrap();
         let first = &ids[0];
         let second = &ids[1];
         reject_invalid_sources(core, first, &r, &release).await;
@@ -333,14 +365,14 @@ mod gateway {
         let mode = |s: &str| fs::write(control.join("mode"), s).unwrap();
         for (state, error) in [
             ("down", Error::ServiceUnavailable),
-            ("removed", Error::ConfigurationRequired),
+            ("removed", Error::ProviderRequired),
         ] {
             mode(state);
             let action = approved(core, first, &r, state).await;
             assert_eq!(core.plugins.dispatch(action).await.unwrap_err(), error);
             let s = core.plugins.snapshot();
             assert!(s.plugins[first].grants.is_empty() && s.plugins[first].paused.is_none());
-            assert_eq!(s.plugins[first].settings["model"], "org/one/A");
+            assert_eq!(s.plugins[&provider].settings["model"], "org/one/A");
         }
 
         mode("restored");
@@ -348,12 +380,12 @@ mod gateway {
             core.plugins
                 .dispatch(authorize(core, first, &r, "still-invalid"))
                 .await,
-            Err(Error::ConfigurationRequired)
+            Err(Error::ProviderRequired)
         ));
         let Reply::Output(choices) = core
             .plugins
             .dispatch(Action::Options {
-                id: first.clone(),
+                id: provider.clone(),
                 key: "model".into(),
                 request: "manual-load".into(),
                 locale: "en-US".into(),
@@ -366,7 +398,7 @@ mod gateway {
         assert_eq!(choices[0]["value"], "org/one/A");
         core.plugins
             .dispatch(Action::Configure {
-                id: first.clone(),
+                id: provider.clone(),
                 settings: [("model".into(), "org/one/A".into())].into(),
             })
             .await
@@ -441,16 +473,16 @@ mod gateway {
                 })
                 .await
                 .unwrap_err(),
-            Error::ConfigurationRequired
+            Error::ProviderRequired
         );
         let s = core.plugins.snapshot();
         assert!(s.plugins[first].grants.is_empty());
-        assert_eq!(s.plugins[first].needs_configuration, ["model"]);
-        let settings = s.plugins[first].settings.clone();
+        assert_eq!(s.plugins[&provider].needs_configuration, ["model"]);
+        let settings = s.plugins[&provider].settings.clone();
         assert_eq!(
             core.plugins
                 .dispatch(Action::Configure {
-                    id: first.clone(),
+                    id: provider.clone(),
                     settings: settings.clone()
                 })
                 .await
@@ -459,7 +491,7 @@ mod gateway {
         );
         core.plugins
             .dispatch(Action::Options {
-                id: first.clone(),
+                id: provider.clone(),
                 key: "model".into(),
                 request: "refresh".into(),
                 locale: "en-US".into(),
@@ -468,7 +500,7 @@ mod gateway {
             .unwrap();
         core.plugins
             .dispatch(Action::Configure {
-                id: first.clone(),
+                id: provider.clone(),
                 settings,
             })
             .await

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import { ReplyReader } from "../shared/response"
+import { ReplyReader } from "../magpie/src/response"
 import { loopback } from "./loopback"
-import { magpie } from "../shared/client"
+import { magpie } from "../magpie/src/client"
 import { mockOptions } from "@yezi/plugin-sdk/v2/testing"
 
 const head = "HTTP/1.1 200 OK\r\n"

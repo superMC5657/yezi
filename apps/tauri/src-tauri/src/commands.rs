@@ -2348,18 +2348,46 @@ mod shared_data_tests {
             )
         };
         let offers = rt.plugins.snapshot().discovery;
-        assert_eq!(offers.len(), 2);
+        assert_eq!(offers.len(), 4);
+        let direct = std::env::var("YEZI_TEST_CHAT_URL").ok();
+        let offers: Vec<_> = offers
+            .into_iter()
+            .filter(|o| {
+                let m = &o.package.manifest;
+                !m.provides_chat() || m.permissions.endpoint.is_some() == direct.is_some()
+            })
+            .collect();
         let mut commands = 0;
-        for (index, offer) in offers.iter().enumerate() {
+        for offer in &offers {
             let id = &offer.package.manifest.id;
             let preview = call(json!({"action":"bundled","name":id}));
             assert_eq!(preview["package"]["digest"], offer.package.digest);
             call(json!({"action":"install","token":preview["token"],"enable":true}));
+            if !offer.package.manifest.provides_chat() {
+                continue;
+            }
+            if let Some(url) = &direct {
+                let snap = call(json!({"action":"snapshot"}));
+                let models = call(
+                    json!({"action":"probe_models","id":id,"generation":snap["plugins"][id]["generation"],
+                    "endpoint":url,"apiKey":"fixture-only-key","request":"probe"}),
+                );
+                assert_eq!(models[0]["value"], "test/chat");
+                assert_eq!(
+                    call(json!({"action":"snapshot"}))["plugins"][id],
+                    snap["plugins"][id]
+                );
+                call(
+                    json!({"action":"configure_endpoint","id":id,"generation":snap["plugins"][id]["generation"],
+                    "settings":{"endpoint":url,"model":models[0]["value"]},"apiKey":"fixture-only-key"}),
+                );
+                continue;
+            }
             let options = call(
                 json!({"action":"options","id":id,"key":"model","locale":"zh-CN","request":"models"}),
             );
-            let model = &options[index]["value"];
-            assert_eq!(model, ["org/one/A", "team.group"][index]);
+            let model = &options[0]["value"];
+            assert_eq!(model, "org/one/A");
             call(json!({"action":"configure","id":id,"settings":{"model":model}}));
         }
         assert!(legacy_echo(0, false).unwrap()["content"]
@@ -2370,9 +2398,12 @@ mod shared_data_tests {
         assert_eq!(legacy_echo(1, false).unwrap_err(), "execution");
         let configured = call(json!({"action":"snapshot"}));
         assert_eq!(configured["plugins"][&legacy[1].0]["paused"], "Execution");
-        assert_eq!(configured["plugins"].as_object().unwrap().len(), 4);
-        for (index, offer) in offers.iter().enumerate() {
+        assert_eq!(configured["plugins"].as_object().unwrap().len(), 5);
+        for offer in &offers {
             let id = &offer.package.manifest.id;
+            if !offer.package.manifest.uses_chat() {
+                continue;
+            }
             for (pos, r) in references.iter().enumerate() {
                 let command = &offer
                     .package
@@ -2392,9 +2423,15 @@ mod shared_data_tests {
                 let prompt = authorize();
                 assert_eq!(prompt["granted"], false);
                 assert_eq!(
-                    prompt["plugin"]["settings"]["model"],
-                    ["org/one/A", "team.group"][index]
+                    prompt["chat_provider"]["settings"]["model"],
+                    if direct.is_some() {
+                        "test/chat"
+                    } else {
+                        "org/one/A"
+                    }
                 );
+                assert!(!prompt.to_string().contains("fixture-only-key"));
+                assert!(!configured.to_string().contains("fixture-only-key"));
                 let reply = call(
                     json!({"action":"run","permit":prompt["permit"],"access":(["session","always"][pos])}),
                 );
@@ -2414,6 +2451,11 @@ mod shared_data_tests {
             call(json!({"action":"remove","id":id,"purge":true}));
         }
         assert_eq!(commands, 4);
+        let provider = offers
+            .iter()
+            .find(|o| o.package.manifest.provides_chat())
+            .unwrap();
+        call(json!({"action":"remove","id":provider.package.manifest.id,"purge":true}));
         let s = call(json!({"action":"snapshot"}));
         for (id, _) in legacy {
             assert_eq!(s["plugins"][id], configured["plugins"][id]);
@@ -2422,7 +2464,7 @@ mod shared_data_tests {
             .as_str()
             .unwrap()
             .contains("Sample README"));
-        assert_eq!(s["discovery"].as_array().unwrap().len(), 2);
+        assert_eq!(s["discovery"].as_array().unwrap().len(), 4);
         println!("Tauri distribution: {commands} commands, PID {pid}");
     }
 

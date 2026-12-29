@@ -8,6 +8,7 @@ import * as api from '../../services/api/plugins';
 import { ChangelogDrawer } from '../../views/InstalledView/ChangelogDrawer';
 import { PluginCommands } from './Commands';
 import { PluginsRow } from './Manager';
+import { InstallReview } from './UpgradeReview';
 
 type Action = api.Action;
 const source = { appId: 'test/repo', language: 'zh-CN', kind: 'readme', text: 'secret-marker' } as const;
@@ -63,7 +64,7 @@ beforeEach(() => {
     const a = args.payload as Action;
     actions.push(a);
     const result = await dispatch(a);
-    if (!['snapshot', 'authorize', 'cancel'].includes(a.action)) publish();
+    if (!['snapshot', 'authorize', 'cancel', 'probe_models'].includes(a.action)) publish();
     return result as never;
   });
 });
@@ -557,19 +558,42 @@ it('keeps identity and editable controls visible while secondary package details
   expect(actions.some(a => ['run','options'].includes(a.action))).toBe(false);
 });
 
-it('discovers both official packages offline, guides first configuration and keeps one row per ID', async () => {
+it('discloses the selected provider and model and rejects a permit after it changes', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  function install(id: string) {
+    const preview = demo.dispatch({ action: 'bundled', name: id }) as api.Preview;
+    demo.dispatch({ action: 'install', token: preview.token, enable: true });
+  }
+  install('dev.yezi.translate');
+  expect(snapshot().plugins['dev.yezi.translate'].provider_missing).toBe(true);
+  install('dev.yezi.magpie');
+  const setModel = (model: string) => demo.dispatch({ action: 'configure', id: 'dev.yezi.magpie', settings: { model } });
+  setModel('demo/A');
+  render(<PluginCommands {...source} />);
+  await click('基础翻译 · 翻译 README');
+  expect(await screen.findByText('Magpie')).toBeTruthy();
+  expect(screen.getByText(/模型或路由组 · demo\/A/)).toBeTruthy();
+  expect(screen.getByText(/127\.0\.0\.1/)).toBeTruthy();
+  expect(actions.some(a => a.action === 'run')).toBe(false);
+  setModel('demo/B');
+  await click('允许并运行');
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(screen.queryByText('Demo · test/repo')).toBeNull();
+});
+
+it('discovers four official packages offline, guides first configuration and keeps one row per ID', async () => {
   demo = createPluginDemo(undefined, demoOffers);
   render(<><PluginsRow /><PluginCommands {...source} /></>);
   await click('管理');
   expect((await screen.findByRole('tab', { name: '发现' })).getAttribute('aria-selected')).toBe('true');
-  expect(screen.getAllByText('官方')).toHaveLength(2);
+  expect(screen.getAllByText('官方')).toHaveLength(4);
   expect(screen.getAllByText(/Magpie/i).length).toBeGreaterThan(0);
   expect(snapshot().runtime.state).toBe('missing');
   expect(actions.every(a => a.action === 'snapshot')).toBe(true);
-  await click('安装 · 基础翻译');
+  await click('安装 · Magpie');
   const disclosure = await screen.findByLabelText('数据访问');
   expect(disclosure.textContent).toContain('127.0.0.1');
-  expect(disclosure.textContent).toContain('更新日志');
+  expect(disclosure.textContent).toContain('ai.chat');
   expect(disclosure.textContent).not.toContain('SHA-256');
   expect(screen.getByLabelText('插件详情').textContent).toContain('SHA-256');
   expect((await screen.findByRole<HTMLInputElement>('checkbox')).checked).toBe(false);
@@ -588,18 +612,19 @@ it('discovers both official packages offline, guides first configuration and kee
   expect(library.querySelector('.count-badge')?.textContent).toBe('1');
   expect(library.getAttribute('aria-selected')).toBe('true');
   fireEvent.click(screen.getByRole('tab', { name: '发现' }));
-  expect(screen.getAllByText('基础翻译')).toHaveLength(1);
-  expect(screen.queryByRole('button', { name: '安装 · 基础翻译' })).toBeNull();
+  expect(screen.getAllByText('Magpie')).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: '安装 · Magpie' })).toBeNull();
   await click('安装 · 要点提炼');
   await click('信任并安装');
   const toggle = await screen.findByRole('switch', { name: '要点提炼', checked: false });
   fireEvent.click(toggle);
-  expect((await screen.findByRole<HTMLSelectElement>('combobox', { name: '模型或路由组' })).value).toBe('');
+  await click('设置 · 要点提炼');
+  expect(await screen.findByRole('combobox', { name: 'AI 对话提供方' })).toBeTruthy();
   await click('卸载');
   await click('确认');
   fireEvent.click(await screen.findByRole('tab', { name: '发现' }));
   expect(await screen.findByRole('button', { name: '安装 · 要点提炼' })).toBeTruthy();
-  expect(snapshot().plugins[demoOffers[0].package.manifest.id].settings.model).toBe('demo/B');
+  expect(snapshot().plugins[demoOffers[2].package.manifest.id].settings.model).toBe('demo/B');
 });
 
 it('localizes the package purpose and enum labels while keeping stable setting values', async () => {
@@ -608,19 +633,18 @@ it('localizes the package purpose and enum labels while keeping stable setting v
   render(<PluginsRow />);
   await click('Manage');
   await click('Install · Translate');
-  expect(await screen.findByText(/Translate the selected text via local Magpie/)).toBeTruthy();
+  expect(await screen.findByText(/Translate READMEs and release notes/)).toBeTruthy();
   fireEvent.click(screen.getByRole('checkbox'));
   await click(i18n.t('plugins.trust'));
+  await click('Settings · Translate');
   const target = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Target language' });
   expect(target.selectedOptions[0].textContent).toBe('Follow app language');
   expect(target.value).toBe('auto');
   fireEvent.change(target, { target: { value: 'zh-CN' } });
   expect(target.selectedOptions[0].textContent).toBe('Simplified Chinese');
-  await click('Load options');
-  await screen.findByRole('option', { name: 'Demo · demo/B' });
-  fireEvent.change(screen.getByRole('combobox', { name: 'Model or route group' }), { target: { value: 'demo/B' } });
+  expect(screen.queryByRole('combobox', { name: 'Model or route group' })).toBeNull();
   await click('Save');
-  expect(actions.find(a => a.action === 'configure')).toMatchObject({ settings: { target: 'zh-CN', model: 'demo/B' } });
+  expect(actions.find(a => a.action === 'configure')).toMatchObject({ settings: { target: 'zh-CN' } });
 });
 
 it('keeps the library height stable and waits for the committed installation before guiding setup', async () => {
@@ -636,7 +660,7 @@ it('keeps the library height stable and waits for the committed installation bef
   };
   render(<PluginsRow />);
   await click('管理');
-  await click('安装 · 基础翻译');
+  await click('安装 · Magpie');
   fireEvent.click(await screen.findByRole('checkbox'));
   await click('信任并安装');
   await screen.findByText(i18n.t('plugins.empty'));
@@ -1005,4 +1029,148 @@ it('withdraws an open rollback when only the previous release is revoked', async
   expect(screen.getByText(/旧版已撤销/)).toBeTruthy();
   expect(button('卸载')).toBeTruthy();
   expect(actions.some(a => a.action === 'rollback')).toBe(false);
+});
+
+async function openDirectSettings() {
+  demo = createPluginDemo(undefined, demoOffers);
+  render(<PluginsRow />);
+  await click('管理');
+  await click('安装 · OpenAI 兼容服务');
+  fireEvent.click(await screen.findByRole('checkbox'));
+  await click('信任并安装');
+  return screen.findByLabelText<HTMLInputElement>('API 密钥');
+}
+
+it.each([false, true])('retains a replacement key on failed save with prior key %s', async saved => {
+  let key = await openDirectSettings();
+  if (saved) {
+    fireEvent.change(key, { target: { value: 'fixture-original' } });
+    fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'first' } });
+    await click('保存');
+    await click('设置 · OpenAI 兼容服务');
+    key = await screen.findByLabelText<HTMLInputElement>('API 密钥');
+  }
+  const model = screen.getByLabelText('模型 ID');
+  fireEvent.change(key, { target: { value: 'fixture-replacement' } });
+  fireEvent.change(model, { target: { value: 'm'.repeat(1025) } });
+  dispatch = a => {
+    if (a.action === 'configure_endpoint' && a.settings.model.length > 1024) throw 'invalid_setting';
+    return demo.dispatch(a);
+  };
+  await click('保存');
+  await screen.findByRole('alert');
+  expect(key.value).toBe('fixture-replacement');
+  fireEvent.change(model, { target: { value: 'corrected' } });
+  await click('测试连接并获取模型');
+  await screen.findByLabelText('可用模型');
+  expect(actions.find(a => a.action === 'probe_models')?.apiKey).toBe('fixture-replacement');
+  await click('保存');
+  await waitFor(() => expect(snapshot().plugins['dev.yezi.openai'].settings.model).toBe('corrected'));
+  expect(actions.filter(a => a.action === 'configure_endpoint').slice(-1)[0]?.apiKey).toBe('fixture-replacement');
+});
+
+it('discards the replacement on clear, keeps the saved key when unchecked and cancels a pending probe on save', async () => {
+  const key = await openDirectSettings();
+  fireEvent.change(key, { target: { value: 'fixture-original' } });
+  fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'first' } });
+  await click('保存');
+  await click('设置 · OpenAI 兼容服务');
+  const input = await screen.findByLabelText<HTMLInputElement>('API 密钥');
+  fireEvent.change(input, { target: { value: 'fixture-replacement' } });
+  const clear = screen.getByRole('switch', { name: '清除已保存的密钥' });
+  fireEvent.click(clear);
+  fireEvent.click(clear);
+  expect(input.value).toBe('');
+  const pending = deferred<api.Choice[]>();
+  dispatch = a => a.action === 'probe_models' ? pending.promise : demo.dispatch(a);
+  await click('测试连接并获取模型');
+  await screen.findByText('正在测试连接…');
+  fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'manual' } });
+  await click('保存');
+  await waitFor(() => expect(snapshot().plugins['dev.yezi.openai'].settings.model).toBe('manual'));
+  expect(actions.filter(a => a.action === 'configure_endpoint').slice(-1)[0]?.apiKey).toBeUndefined();
+  expect(actions).toContainEqual({ action: 'cancel', request: actions.find(a => a.action === 'probe_models')?.request });
+  await act(async () => pending.resolve(['stale']));
+  await click('设置 · OpenAI 兼容服务');
+  expect(await screen.findByLabelText('模型 ID')).toHaveProperty('value', 'manual');
+  expect(screen.queryByLabelText('可用模型')).toBeNull();
+});
+
+it('highlights the new chat dependency separately from command routes', () => {
+  const pkg = demoOffers[0].package;
+  const previous = structuredClone(pkg);
+  previous.manifest.requires = previous.manifest.requires.filter(c => c !== 'ai.chat');
+  previous.manifest.version = '1.0.0';
+  const current = { package: previous, enabled: true, generation: 'v1', settings: {}, grants: [] };
+  render(<InstallReview preview={{ id: pkg.manifest.id, token: 'preview', current,
+    package: pkg, settings: {}, changes: ['chat'] }} />);
+  const row = screen.getByText('AI 对话（ai.chat）').closest('.plugin-change');
+  expect(row?.textContent).toContain(i18n.t('plugins.chat_transfer'));
+});
+
+it('offers models for the draft without overwriting a manual ID or saving credentials', async () => {
+  const key = await openDirectSettings();
+  const model = screen.getByLabelText<HTMLInputElement>('模型 ID');
+  const endpoint = screen.getByLabelText('API 地址');
+  fireEvent.change(endpoint, { target: { value: 'https://example.org/custom/v1' } });
+  fireEvent.change(key, { target: { value: 'draft-key' } });
+  fireEvent.change(model, { target: { value: 'manual' } });
+  expect(actions.some(a => a.action === 'probe_models')).toBe(false);
+  await click('测试连接并获取模型');
+  const list = await screen.findByLabelText('可用模型');
+  expect(actions.find(a => a.action === 'probe_models')).toMatchObject({
+    endpoint: 'https://example.org/custom/v1', apiKey: 'draft-key',
+  });
+  expect(snapshot().plugins['dev.yezi.openai'].has_api_key).toBeFalsy();
+  expect(model.value).toBe('manual');
+  fireEvent.change(list, { target: { value: 'demo/fast' } });
+  expect(model.value).toBe('demo/fast');
+  fireEvent.change(model, { target: { value: 'private/alias' } });
+  expect(list).toHaveProperty('value', '');
+  fireEvent.change(endpoint, { target: { value: 'https://example.org/v2' } });
+  expect(screen.queryByLabelText('可用模型')).toBeNull();
+  await click('保存');
+  await waitFor(() => expect(snapshot().plugins['dev.yezi.openai'].settings.model).toBe('private/alias'));
+});
+
+it('discards delayed model results after key changes and allows manual setup on failure', async () => {
+  const key = await openDirectSettings();
+  const pending = deferred<api.Choice[]>();
+  dispatch = a => a.action === 'probe_models' ? pending.promise : demo.dispatch(a);
+  await click('测试连接并获取模型');
+  await screen.findByText('正在测试连接…');
+  fireEvent.change(key, { target: { value: 'new-key' } });
+  await act(async () => pending.resolve([{ value: 'late', label: 'late' }]));
+  expect(actions.some(a => a.action === 'cancel')).toBe(true);
+  expect(screen.queryByLabelText('可用模型')).toBeNull();
+  dispatch = a => {
+    if (a.action === 'probe_models') throw 'models_unavailable';
+    return demo.dispatch(a);
+  };
+  await click('测试连接并获取模型');
+  await screen.findByText(/服务未提供可用的模型列表/);
+  fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'manual' } });
+  await click('保存');
+  await waitFor(() => expect(snapshot().plugins['dev.yezi.openai'].settings.model).toBe('manual'));
+});
+
+it('configures a direct provider with a write-only key and clears it independently of the model', async () => {
+  const key = await openDirectSettings();
+  expect(key.type).toBe('password');
+  expect(button('保存').disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('API 地址'), { target: { value: 'https://example.org/v1' } });
+  fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'custom/chat' } });
+  fireEvent.change(key, { target: { value: 'fake-key-for-test' } });
+  await click('保存');
+  const action = actions.find(a => a.action === 'configure_endpoint')!;
+  expect(action.apiKey).toBe('fake-key-for-test');
+  expect(action.settings).toEqual({ endpoint: 'https://example.org/v1', model: 'custom/chat' });
+  expect(JSON.stringify(snapshot())).not.toContain('fake-key-for-test');
+  await click('设置 · OpenAI 兼容服务');
+  expect((await screen.findByLabelText<HTMLInputElement>('API 密钥')).value).toBe('');
+  fireEvent.click(screen.getByRole('switch', { name: '清除已保存的密钥' }));
+  await click('保存');
+  await waitFor(() => expect(snapshot().plugins['dev.yezi.openai'].has_api_key).toBe(false));
+  expect(snapshot().plugins['dev.yezi.openai'].settings.model).toBe('custom/chat');
+  expect(actions.some(a => a.action === 'run' || a.action === 'options')).toBe(false);
 });

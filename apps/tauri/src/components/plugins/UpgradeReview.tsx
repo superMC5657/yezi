@@ -14,6 +14,8 @@ export function InstallReview({ preview }: { preview: Preview }) {
     switch (change) {
       case 'source': return t(`plugins.${p.source}`);
       case 'api': return 'v' + m.api;
+      case 'chat': return m.provides?.includes('ai.chat') ? t('plugins.chat_provider')
+        : m.requires.includes('ai.chat') ? t('plugins.chat_transfer') : none;
       case 'commands': return m.commands.map(c => {
         const { page, result } = commandLabels(c);
         return t(page) + ' · ' + t(result);

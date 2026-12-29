@@ -6,6 +6,14 @@ use crate::components::{
 };
 
 impl Editor {
+    fn api_key(&self, cx: &App) -> Option<yezi_core::services::plugins::ApiKey> {
+        if self.clear_key {
+            return Some(String::new().into());
+        }
+        let key = self.key_field.as_ref()?.read(cx).value().to_string();
+        (!key.is_empty()).then(|| key.into())
+    }
+
     fn values(&self, cx: &App) -> Settings {
         let mut settings = self.settings.clone();
         for (key, field) in &self.fields {
@@ -46,7 +54,14 @@ impl PluginDialog {
             body = body.child(secondary(theme, tr(l, "busy")));
         }
         let mut rows = v_flex().w_full();
-        for (i, s) in m.settings.iter().enumerate() {
+        if p.provider_missing {
+            body = body.child(secondary(theme, tr(l, "provider_required")));
+        }
+        let discover = m.permissions.models_path.is_some();
+        for (i, s) in p.provider_choice.iter().chain(&m.settings).enumerate() {
+            if discover && s.id == "model" {
+                continue;
+            }
             let title = localized(l, &s.title, &s.title_en).to_owned();
             let mut row = SettingsRow::new(title.clone());
             if i == 0 {
@@ -71,7 +86,14 @@ impl PluginDialog {
                 )));
             } else if let Some(field) = e.fields.get(&s.id) {
                 row = row
-                    .hint(tr(l, "no_secret"))
+                    .hint(tr(
+                        l,
+                        if s.id == "endpoint" && m.permissions.endpoint.is_some() {
+                            "endpoint_hint"
+                        } else {
+                            "no_secret"
+                        },
+                    ))
                     .control(SettingsField::new(field, title).disabled(self.busy));
             } else {
                 let fixed: Vec<_> = s.options.iter().map(|v| Choice::plain(v)).collect();
@@ -168,7 +190,44 @@ impl PluginDialog {
             }
             rows = rows.child(row);
         }
-        if !m.settings.is_empty() {
+        if let Some(field) = &e.key_field {
+            let title = tr(l, "api_key");
+            rows = rows.child(
+                SettingsRow::new(title.clone())
+                    .hint(tr(
+                        l,
+                        if p.has_api_key {
+                            "key_saved"
+                        } else {
+                            "key_optional"
+                        },
+                    ))
+                    .control(SettingsField::new(field, title).disabled(self.busy || e.clear_key)),
+            );
+            if p.has_api_key {
+                let label = tr(l, "clear_key");
+                rows = rows.child(SettingsRow::new(label.clone()).control(settings_switch(
+                    "plugin-clear-key",
+                    label,
+                    e.clear_key,
+                    self.busy,
+                    theme,
+                    cx.listener(|this, checked: &bool, window, cx| {
+                        if let Page::Editor(edit) = &mut this.page {
+                            edit.clear_key = *checked;
+                            if let Some(key) = &edit.key_field {
+                                key.update(cx, |state, cx| state.set_value("", window, cx));
+                            }
+                        }
+                        this.invalidate_models(cx);
+                    }),
+                )));
+            }
+        }
+        if discover {
+            rows = self.model_rows(rows, p, e, l, cx);
+        }
+        if p.provider_choice.is_some() || !m.settings.is_empty() {
             body = body.child(settings_section(
                 "plugin-preferences",
                 tr(l, "preferences"),
@@ -177,7 +236,9 @@ impl PluginDialog {
                 rows,
             ));
         }
-        let scope = if m.permissions.content.is_empty() {
+        let scope = if m.provides_chat() {
+            tr(l, "chat_provider")
+        } else if m.permissions.content.is_empty() {
             tr(l, "selection")
         } else {
             m.permissions
@@ -212,18 +273,10 @@ impl PluginDialog {
             );
         }
         let mut permissions = v_flex().gap_1().child(access);
-        let mut notices = m
-            .permissions
-            .network
-            .iter()
-            .cloned()
-            .chain(
-                m.permissions
-                    .services
-                    .iter()
-                    .map(|s| format!("{} · {}", s.service, s.host)),
-            )
-            .collect::<Vec<_>>();
+        let mut notices = network_access(&p.package);
+        if m.uses_chat() {
+            notices.push(tr(l, "chat_transfer"));
+        }
         if m.forwarding {
             notices.push(tr(l, "forward"));
         }
@@ -271,6 +324,113 @@ impl PluginDialog {
             })
     }
 
+    fn model_rows(
+        &self,
+        mut rows: gpui::Div,
+        p: &Installed,
+        e: &Editor,
+        l: Locale,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let Some(field) = e.fields.get("model") else {
+            return rows;
+        };
+        let Some(setting) = p.package.manifest.settings.iter().find(|f| f.id == "model") else {
+            return rows;
+        };
+        let theme = YeziTheme::global(cx);
+        let models = e.options.get(MODEL_LIST);
+        let enabled = p.enabled && p.paused.is_none();
+        let can_probe = enabled
+            && !self.busy
+            && e.fields
+                .get("endpoint")
+                .is_some_and(|f| !f.read(cx).value().trim().is_empty());
+        let generation = p.generation.clone();
+        let mut probe = SettingsRow::new(tr(l, "provider_connection")).hint(tr(l, "probe_hint"));
+        let note = if !enabled {
+            Some("probe_enable")
+        } else if self.probing {
+            Some("testing_models")
+        } else {
+            models.map(|list| {
+                if list.is_empty() {
+                    "models_empty"
+                } else {
+                    "models_loaded"
+                }
+            })
+        };
+        if let Some(error) = self.probe_error {
+            probe = probe.status(settings_note(tr(l, error_key(error)), theme));
+        } else if let Some(key) = note {
+            probe = probe.status(settings_note(tr(l, key), theme));
+        }
+        let control = if self.probing {
+            action(cx, "cancel-models", t(l, "common.cancel"), |this, cx| {
+                this.invalidate_models(cx)
+            })
+        } else {
+            action(cx, "test-models", tr(l, "probe_models"), move |this, cx| {
+                if let Page::Editor(edit) = &this.page {
+                    let Some(endpoint) = edit.fields.get("endpoint") else {
+                        return;
+                    };
+                    this.submit(
+                        Action::ProbeModels {
+                            id: edit.id.clone(),
+                            generation: generation.clone(),
+                            request: request_id(),
+                            endpoint: endpoint.read(cx).value().to_string(),
+                            api_key: edit.api_key(cx),
+                        },
+                        cx,
+                    );
+                }
+            })
+            .disabled(!can_probe)
+            .icon(YeziIcon::RefreshCw)
+        };
+        rows = rows.child(probe.control(control));
+        if let Some(list) = models.filter(|list| !list.is_empty()) {
+            let title = tr(l, "available_models");
+            let select = SettingsSelect::new(
+                "provider-models",
+                title.clone(),
+                field.read(cx).value().to_string(),
+                list.iter()
+                    .map(|model| (model.value.clone(), model.display().into(), None))
+                    .collect(),
+                cx.listener(|this, next: &String, window, cx| {
+                    if let Page::Editor(edit) = &this.page {
+                        if !edit
+                            .options
+                            .get(MODEL_LIST)
+                            .is_some_and(|list| list.iter().any(|m| &m.value == next))
+                        {
+                            return;
+                        }
+                        if let Some(field) = edit.fields.get("model") {
+                            field.update(cx, |state, cx| state.set_value(next.clone(), window, cx));
+                        }
+                    }
+                }),
+            )
+            .placeholder(tr(l, "choose"))
+            .disabled(self.busy);
+            rows = rows.child(
+                SettingsRow::new(title)
+                    .control(div().max_w(theme.space(220.)).min_w_0().child(select)),
+            );
+        }
+        let title = localized(l, &setting.title, &setting.title_en).to_owned();
+        rows.child(
+            SettingsRow::new(title.clone())
+                .hint(tr(l, "manual_model"))
+                .control(SettingsField::new(field, title).disabled(self.busy)),
+        )
+    }
+
     pub(super) fn editor_footer(
         &self,
         p: &Installed,
@@ -281,7 +441,8 @@ impl PluginDialog {
     ) -> gpui::Div {
         let id = e.id.clone();
         let mut buttons = h_flex().gap_2().w_full().flex_wrap().child(
-            action(cx, "remove", tr(l, "remove"), move |this, _| {
+            action(cx, "remove", tr(l, "remove"), move |this, cx| {
+                this.invalidate_models(cx);
                 this.page = Page::ConfirmRemove(id.clone())
             })
             .icon(YeziIcon::Trash2)
@@ -291,7 +452,8 @@ impl PluginDialog {
         if p.previous.is_some() && !market.rollback.contains_key(&e.id) {
             let id = e.id.clone();
             buttons = buttons.child(
-                action(cx, "rollback", tr(l, "rollback"), move |this, _| {
+                action(cx, "rollback", tr(l, "rollback"), move |this, cx| {
+                    this.invalidate_models(cx);
                     this.page = Page::ConfirmRollback(id.clone())
                 })
                 .icon(YeziIcon::RotateCcw)
@@ -312,17 +474,25 @@ impl PluginDialog {
                 .in_dialog(),
             );
         }
-        if !p.package.manifest.settings.is_empty() {
+        if p.provider_choice.is_some() || !p.package.manifest.settings.is_empty() {
+            let generation = p.generation.clone();
             buttons = buttons.child(
-                action(cx, "save", t(l, "common.save"), |this, cx| {
+                action(cx, "save", t(l, "common.save"), move |this, cx| {
                     if let Page::Editor(edit) = &this.page {
-                        this.submit(
-                            Action::Configure {
-                                id: edit.id.clone(),
-                                settings: edit.values(cx),
-                            },
-                            cx,
-                        );
+                        let id = edit.id.clone();
+                        let settings = edit.values(cx);
+                        let action = if edit.key_field.is_some() {
+                            let api_key = edit.api_key(cx);
+                            Action::ConfigureEndpoint {
+                                id,
+                                settings,
+                                generation: generation.clone(),
+                                api_key,
+                            }
+                        } else {
+                            Action::Configure { id, settings }
+                        };
+                        this.submit(action, cx);
                     }
                 })
                 .primary()

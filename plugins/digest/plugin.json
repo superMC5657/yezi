@@ -2,29 +2,22 @@
   "id": "dev.yezi.digest",
   "name": "要点提炼",
   "name_en": "Key points",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 2,
   "entry": "index.js",
   "publisher": "YeZi",
-  "purpose": "通过本机 Magpie 提炼用途、限制和升级注意事项。",
-  "purpose_en": "Summarize the purpose, limits and upgrade steps via local Magpie.",
-  "forwarding": true,
-  "paid": true,
+  "purpose": "快速了解应用用途、使用限制和升级前需要做的事。",
+  "purpose_en": "See what an app does, its limitations and what to do before an upgrade.",
+  "forwarding": false,
+  "paid": false,
   "requires": [
     "content.readme",
     "content.changelog",
     "result.text",
-    "settings.dynamic",
-    "network.loopback"
+    "ai.chat"
   ],
   "permissions": {
-    "network": [
-      {
-        "kind": "loopback",
-        "service": "magpie",
-        "host": "127.0.0.1"
-      }
-    ]
+    "network": []
   },
   "commands": [
     {
@@ -48,13 +41,5 @@
       "title_en": "Summarize release notes"
     }
   ],
-  "settings": [
-    {
-      "id": "model",
-      "kind": "dynamic",
-      "title": "模型或路由组",
-      "required": true,
-      "title_en": "Model or route group"
-    }
-  ]
+  "settings": []
 }

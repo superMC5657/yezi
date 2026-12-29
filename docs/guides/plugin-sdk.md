@@ -20,7 +20,7 @@
 | `app.readme.actions` | `content.readme` | `text` 或 `markdown` |
 | `app.changelog.actions` | `content.changelog` | `text` 或 `markdown` |
 
-`permissions.network` 为空或声明一个 `{kind:"loopback", service:"sample", host:"127.0.0.1"}`，后者要求 `network.loopback`。填写 `purpose`、`forwarding` 和 `paid`，明确说明回环服务是否可能继续转发或收费。地址限制只描述约定，运行的代码有当前用户的文件和网络权限。只安装信任的代码。
+`permissions.network` 为空或声明一个 `{kind:"loopback", service:"sample", host:"127.0.0.1"}`，后者要求 `network.loopback`。AI 对话提供方还可选择下文的用户指定地址。填写 `purpose`、`forwarding` 和 `paid`，明确说明回环服务是否可能继续转发或收费。地址限制只描述约定，运行的代码有当前用户的文件和网络权限。只安装信任的代码。
 
 用途可同时提供 `purpose_en`。固定枚举可在 `option_labels` 中为已有值附加名称，例如 `{"auto":{"title":"跟随界面","title_en":"Follow app language"}}`。缺少名称时显示原值。回调、保存和授权都使用原始值。动态选项保留实际 ID。
 
@@ -28,6 +28,43 @@
 2. 必填项设置 `required:true`。缺少必填值时，叶子引导用户进入设置。含必填动态项的插件必须提供 `preflight({command, settings, signal})`，按实际稳定值核实可用性。返回 `ready`、`configuration_required` 或 `service_unavailable`。检查只发生在用户同意执行之后，选项和检查都拿不到正文。
 3. 叶子复核会话、授权和证据后才交付 `input`，含 `kind`、`text` 和 `source: {repo, language}`。检查和命令共用一个 `AbortSignal` 和超时预算。若服务或设置已变，在发送前停止，请用户重试。不得静默替换设置、重试请求或转发未经授权的数据。
 4. 返回与声明一致的 `{type,content}`。两端保留 Markdown 源结构，以不可执行的文本展示并支持复制。错误用 [PluginError](../../packages/plugin-sdk/src/v2.ts) 的稳定类别，避免包含输入、设置与服务响应。永远不要把正文、凭据、选择或结果写入日志和偏好。
+
+## v2 AI 对话
+
+功能插件在正文命令所需的输入和结果之外，在包的 `requires` 中加入 `ai.chat`。网络列表为空，`paid` 和 `forwarding` 为 false。实际网络、转发和费用由提供方声明，授权页同时展示两个包。应用选择命令不能使用该能力。
+
+```ts
+import { definePlugin, PluginError } from "@yezi/plugin-sdk/v2"
+
+export default definePlugin({
+  commands: {
+    async summarize({ input, ai }) {
+      if (!ai) throw new PluginError("configuration_required")
+      const content = await ai.chat({ system: "Summarize the supplied text.", input: input.text })
+      return { type: "text", content }
+    },
+  },
+})
+```
+
+提供方清单声明 `"provides": ["ai.chat"]` 和 `"commands": []`。在 `requires` 中照常声明网络和动态选项等宿主能力。入口导出 `commands: {}` 和 `provides: { "ai.chat": async ctx => ... }`，每次返回非空字符串。完整示例见 [Magpie 入口](../../plugins/magpie/src/index.ts)。
+
+- 启用单个提供方时可以直接使用。启用多个时，在提供方设置里指定默认项，或在功能插件中单独指定。显式指定的提供方不可用时，宿主拒绝执行。路由设置由宿主保管，不传给回调。
+- 每次执行只允许一次对话。必填动态选项的预检获得 `command: "ai.chat"` 和提供方自己的选项上下文。声明回环服务的提供方在预检和对话中还会获得宿主核验的调用方 ID `consumer`，用于本机应用路由。自定义地址提供方不获得该字段。通过后，宿主把正文交给功能插件，再将其构造的 `request.system` 和 `request.input` 交给提供方。宿主不附加原文、仓库信息或功能插件设置。
+- 每次对话使用独立的提供方 Worker，预检与对话共用取消信号。对话中的私有存储修改仅在这次调用内有效。需要持久化的小型偏好应在主动读取选项时保存。超时、取消、服务失效时不会自动重试。
+- 模型和外发披露随提供方变化。使用开发实例时仅允许单次授权。共享 Bun 以当前用户权限运行，能力声明和 Worker 不能提供系统沙箱。
+
+### 直连 OpenAI 兼容服务
+
+1. 在插件管理中安装并启用 [OpenAI 兼容服务](../../plugins/openai/)，再启用基础翻译或要点提炼。单独使用这个提供方无需安装 Magpie。
+2. 填写服务商的 API 基础地址（如 `https://api.openai.com/v1`）和 API 密钥。支持 [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 的非流式文本接口。服务商有自定义前缀时请保留。保存时补全 `/chat/completions`，已填写完整地址时只保留一份后缀。免认证服务可留空密钥。
+3. 点击「测试连接并获取模型」，从下拉列表选择模型，或直接手填模型 ID 后保存。测试只向同一基础地址发起一次 [GET /models](https://developers.openai.com/api/reference/resources/models/methods/list)，保留自定义路径前缀。它不会保存草稿、发送正文或调用对话。返回的模型可能不支持对话，列表为空或服务不支持查询时也可以手填。
+4. 远程地址只接受 HTTPS。`127.0.0.1`、`localhost` 和 `[::1]` 也可以用 HTTP。地址不能带用户名、密码、查询参数或片段。仅修改模型时，密钥留空保留原值。更换地址时请重填或明确清除旧密钥。升级、回退、卸载会清除密钥。
+5. 若启用了多个提供方，可在此勾选默认项，或在翻译、提炼设置中选择。运行前核对完整地址和模型。服务方会收到提示词和待处理文本，可能转发内容或收费。
+
+提供方在权限列表中声明单个 `{kind:"endpoint", path:"chat/completions"}`，在 `requires` 中加入 `network.endpoint`，并提供名为 `endpoint` 的必填 `text` 设置。`path` 由以斜杠分隔的有效设置标识组成。对话时，宿主只向已确认的地址发送一次 POST，附带用户设置的 Bearer 密钥，拒绝重定向。提供方在 `ai.chat` 回调中调用 `ctx.http.postJson(body)`，负责组装请求和解析成功响应。配置和预检不获得此接口。详见 [实现](../../plugins/openai/src/index.ts)。
+
+要支持模型列表，在同一项中声明相对路径 `models_path: "models"`，在 `requires` 中加入 `network.models`，并声明 `model` 文本设置。宿主从响应的 `data[].id` 读取模型 ID，按返回顺序去重。列表只供选择，不限制手填值。编辑地址或密钥会清除列表。
 
 ## v2 应用选择
 
@@ -110,7 +147,11 @@ SDK 本身的测试和双包故障样例复现步骤见 [SDK README](../../packa
 
 ## 随附包开发与发行校验
 
-[基础翻译](../../plugins/translate/)和[要点提炼](../../plugins/digest/)都使用公开 v2 回调。两款插件互不依赖。各自只把[共用网关实现](../../plugins/shared/)内联进自己的入口。它们按 [Magpie 集成说明](https://github.com/yetone/magpie/blob/main/docs/integrating.md) 读取本机端口，使用 [Bun TCP](https://bun.com/docs/runtime/networking/tcp) 在同一条连接上核对服务与模型，最多提交一次推理。插件私有偏好只记住核验过的端口号，便于检测服务配置变化并要求重新选择和授权。翻译用 [Lezer Markdown](https://github.com/lezer-parser/markdown) 保护文档结构。正文上限为 UTF-8 的 48 KiB，超限时不自动截断或分块。模型回答仍需对照原文核实。
+[基础翻译](../../plugins/translate/)和[要点提炼](../../plugins/digest/)通过公开 v2 接口调用 AI 对话。正文上限为 UTF-8 的 48 KiB，超限时不截断或分块。翻译用 [Lezer Markdown](https://github.com/lezer-parser/markdown) 保护文档结构。模型回答仍需对照原文核实。
+
+[Magpie 提供方](../../plugins/magpie/)要求本机 Magpie 服务正在运行。在插件管理中安装并启用提供方，主动读取选项，选择模型或路由组并保存。翻译和提炼可以共用这项设置。升级功能包时请在提供方中重新选择模型。插件不会合并不同功能包保存的模型，也不会自动安装提供方。
+
+提供方按 [Magpie 集成说明](https://github.com/yetone/magpie/blob/main/docs/integrating.md) 读取本机端口，在同一条连接上核对服务与模型，最多提交一次推理。提供方使用 `magpie-yezi` 读取选项，记录核验过的端口。翻译与提炼的预检和推理分别沿用 `magpie-yezi-translate` 与 `magpie-yezi-digest`，其他调用使用 `magpie-yezi`。端口或模型变化后需要重新选择和授权。上游凭据由 Magpie 管理。服务可能将内容转发给外部模型并产生费用。
 
 使用 Bun 1.5.0。在仓库根目录执行以下命令，依赖准备完成后，测试使用临时目录和 IPv4 回环模拟服务。
 
@@ -121,6 +162,8 @@ bun --no-install --no-env-file packages/plugin-sdk/node_modules/typescript/bin/t
 bun --no-install --no-env-file test ./plugins
 bun --no-install --no-env-file plugins/build.ts translate
 bun --no-install --no-env-file plugins/build.ts digest
+bun --no-install --no-env-file plugins/build.ts magpie
+bun --no-install --no-env-file plugins/build.ts openai
 bun --no-install --no-env-file plugins/release.ts check
 ```
 

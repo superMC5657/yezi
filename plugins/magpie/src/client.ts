@@ -1,4 +1,4 @@
-import { PluginError, type CommandContext, type Option, type OptionsContext, type Preflight, type PreflightContext } from "@yezi/plugin-sdk/v2"
+import { PluginError, type Option, type OptionsContext, type Preflight, type PreflightContext } from "@yezi/plugin-sdk/v2"
 
 import { Connection } from "./connection"
 import type { Reply } from "./response"
@@ -7,13 +7,12 @@ import { gatewayPort } from "./port"
 export interface Gateway {
   model(ctx: OptionsContext): Promise<Option[]>
   preflight(ctx: PreflightContext): Promise<Preflight>
-  complete(ctx: CommandContext, system: string, source: string): Promise<string>
+  complete(ctx: OptionsContext, system: string, source: string): Promise<string>
 }
 
 type Limits = { port?: () => Promise<number>, probeMs?: number, chatMs?: number }
 type Ticket = { connection: Connection, model: string, expire: ReturnType<typeof setTimeout> }
 
-export const maxSourceBytes = 48 * 1024
 const maxRequest = 128 * 1024
 const maxResponse = 512 * 1024
 const maxModels = 1024 * 1024
@@ -142,14 +141,13 @@ export function magpie(app: string, config: Limits = {}): Gateway {
       }
     },
 
-    async complete({ settings, signal, input }, system, source) {
+    async complete({ settings, signal }, system, source) {
       const t = take(signal)
       if (!t) throw new PluginError("configuration_required")
       try {
         if (signal.aborted) throw new PluginError("cancelled")
         if (t.model !== settings.model) throw new PluginError("configuration_required")
-        if (!input.text.trim() || !source.trim()) throw new PluginError("invalid_input")
-        if (Buffer.byteLength(input.text) > maxSourceBytes) throw new PluginError("limit")
+        if (!system.trim() || !source.trim()) throw new PluginError("invalid_input")
         const request = JSON.stringify({
           model: t.model, stream: false,
           messages: [{ role: "system", content: system }, { role: "user", content: source }],

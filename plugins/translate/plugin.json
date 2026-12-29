@@ -2,29 +2,22 @@
   "id": "dev.yezi.translate",
   "name": "基础翻译",
   "name_en": "Translate",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 2,
   "entry": "index.js",
   "publisher": "YeZi",
-  "purpose": "通过本机 Magpie 翻译当前正文，保留代码和链接。",
-  "purpose_en": "Translate the selected text via local Magpie, preserving code and links.",
-  "forwarding": true,
-  "paid": true,
+  "purpose": "在简体中文和英语之间翻译 README 与更新日志，保留代码和链接。",
+  "purpose_en": "Translate READMEs and release notes between Chinese and English, keeping code and links intact.",
+  "forwarding": false,
+  "paid": false,
   "requires": [
     "content.readme",
     "content.changelog",
     "result.markdown",
-    "settings.dynamic",
-    "network.loopback"
+    "ai.chat"
   ],
   "permissions": {
-    "network": [
-      {
-        "kind": "loopback",
-        "service": "magpie",
-        "host": "127.0.0.1"
-      }
-    ]
+    "network": []
   },
   "commands": [
     {
@@ -49,13 +42,6 @@
     }
   ],
   "settings": [
-    {
-      "id": "model",
-      "kind": "dynamic",
-      "title": "模型或路由组",
-      "required": true,
-      "title_en": "Model or route group"
-    },
     {
       "id": "target",
       "kind": "enum",

@@ -461,6 +461,12 @@ impl PluginDialog {
                         .gap_1()
                         .child(div().truncate().child(name.to_owned()))
                         .child(secondary(theme, meta).text_size(theme.typography.sm))
+                        .when(p.enabled && p.provider_missing, |col| {
+                            col.child(
+                                secondary(theme, tr(l, "provider_missing"))
+                                    .text_color(theme.palette.status_warning),
+                            )
+                        })
                         .when(p.enabled && !p.needs_configuration.is_empty(), |col| {
                             col.child(
                                 secondary(theme, tr(l, "needs_setup"))
