@@ -9,7 +9,7 @@ authors = ["superMC"]
 [features]
 default = []
 test-isolated-config = []
-test-support = []
+test-support = ["windows-sys/Win32_Security_Authorization"]
 
 [dependencies]
 yezi-model.workspace = true

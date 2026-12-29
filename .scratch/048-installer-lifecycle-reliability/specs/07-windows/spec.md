@@ -26,6 +26,14 @@
 2. 25 对照单文件与含 DLL 的整目录归档，验证配置保留、快捷方式归属、占用失败、同卷备份和重启恢复。外部更新不增授移除权。
 3. 26 使用 16 的结果契约，分别核实 MSI、Setup EXE、MSIX 与 MSIXBundle 的产品身份、安装范围、延迟部署和官方卸载后验。隔离验证各类结果，将真实 UAC、引擎取消和系统重启交给 36。
 
+## Windows 私有测试目录
+
+安装、升级和备份测试通过 [`private_tempdir()`](../../../../crates/yezi-net/src/test_support.rs) 在 `%LOCALAPPDATA%\yezi-tests\` 下为每次调用创建独立的 `.tmp*` 子目录。`LOCALAPPDATA` 必须是绝对路径。缺失、路径无效或创建失败时测试直接失败，禁止回退到用户主目录。
+
+只有新建的空夹具目录设置独立的访问控制列表。所有者拥有完全控制权，子目录和文件继承该权限。父目录和既有文件的权限保持不变，安装器仍执行正式的备份隐私校验。
+
+运行 `cargo test --locked -p yezi-net --lib private_tempdir_is_scoped_to_local_app_data` 核对父目录及正常释放后的清理。再用便携升级和备份恢复用例验证，即使本地应用数据目录向其他用户授予读取权，测试备份也能通过隐私校验。
+
 ## 验收与交接
 
 - **验证方式**　覆盖 `installer::pe_sniff`、`installer::plan`、便携执行和核心安装 E2E。Windows 上编译两个壳并核对目标架构，Linux 的纯逻辑测试只用于前置回归。

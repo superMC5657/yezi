@@ -4,11 +4,11 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Windows 下在用户配置目录创建夹具，继承其 ACL，避免系统临时目录的 8.3 短路径干扰安装校验。
+/// Windows 夹具集中在本地应用数据目录，避免系统临时目录的 8.3 短路径干扰安装校验。
 /// macOS 只解析临时根目录中的符号链接，保留夹具内部用于验证拒绝行为的链接。
 pub fn private_tempdir() -> tempfile::TempDir {
     #[cfg(windows)]
-    let dir = tempfile::tempdir_in(std::env::home_dir().expect("missing Windows user profile"));
+    let dir = windows_tempdir();
     #[cfg(target_os = "macos")]
     let dir = std::env::temp_dir()
         .canonicalize()
@@ -16,6 +16,111 @@ pub fn private_tempdir() -> tempfile::TempDir {
     #[cfg(not(any(windows, target_os = "macos")))]
     let dir = tempfile::tempdir();
     dir.expect("create private test directory")
+}
+
+#[cfg(windows)]
+fn windows_tempdir() -> std::io::Result<tempfile::TempDir> {
+    let root = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .expect("Windows tests require an absolute LOCALAPPDATA path")
+        .join("yezi-tests");
+    std::fs::create_dir_all(&root)?;
+    let dir = tempfile::tempdir_in(root)?;
+    restrict_to_owner(dir.path())?;
+    Ok(dir)
+}
+
+/// LocalAppData 可能向子目录授予其他用户读取权。仅为新建的空夹具设置可继承的
+/// 所有者权限，避免安装备份的隐私校验依赖本机的目录权限配置。
+#[cfg(windows)]
+fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::ptr::null_mut;
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            AddAccessAllowedAceEx,
+            Authorization::{GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT},
+            InitializeAcl, ACL_REVISION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+            PROTECTED_DACL_SECURITY_INFORMATION, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        },
+        Storage::FileSystem::{
+            FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            READ_CONTROL, WRITE_DAC,
+        },
+    };
+
+    let dir = std::fs::File::options()
+        .access_mode(READ_CONTROL | WRITE_DAC)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let handle = dir.as_raw_handle();
+    let mut owner = null_mut();
+    let mut descriptor = null_mut();
+    // SAFETY: 句柄在两次调用期间有效。所有者 SID 由 descriptor 持有，复制进
+    // DWORD 对齐的 ACL 后释放 descriptor。ACL 空间足够容纳一个最大长度 SID。
+    unsafe {
+        let status = GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        );
+        if status != 0 {
+            return Err(std::io::Error::from_raw_os_error(status as i32));
+        }
+        let mut buffer = [0u32; 32];
+        let acl = buffer.as_mut_ptr().cast();
+        let result = (|| {
+            if owner.is_null() {
+                return Err(std::io::Error::other("test directory has no owner"));
+            }
+            if InitializeAcl(acl, std::mem::size_of_val(&buffer) as u32, ACL_REVISION) == 0
+                || AddAccessAllowedAceEx(
+                    acl,
+                    ACL_REVISION,
+                    SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+                    FILE_ALL_ACCESS,
+                    owner,
+                ) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let status = SetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                acl,
+                null_mut(),
+            );
+            if status != 0 {
+                return Err(std::io::Error::from_raw_os_error(status as i32));
+            }
+            Ok(())
+        })();
+        LocalFree(descriptor);
+        result
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn private_tempdir_is_scoped_to_local_app_data() {
+    let root =
+        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("yezi-tests");
+    let dir = private_tempdir();
+    let path = dir.path().to_owned();
+    assert_eq!(path.parent(), Some(root.as_path()));
+    assert!(path.is_dir());
+    drop(dir);
+    assert!(!path.exists());
 }
 
 /// 测试服务的一次回复。

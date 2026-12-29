@@ -38,6 +38,8 @@ Use separate worktrees or terminal-specific `CARGO_TARGET_DIR` values for simult
 
 Both apps consume `yezi-core`. Test the shared crates and tools with `cargo test --locked --workspace --exclude yezi-tauri --exclude yezi-gpui`. For cross-client changes, run `pnpm check`, `pnpm build` and `cargo test --locked --workspace`. Set `DEMO_OUT_DIR` to a dedicated absolute output directory when previewing the Demo outside the website repo. Vite empties that directory during the build.
 
+On Windows, use [`private_tempdir()`](crates/yezi-net/src/test_support.rs) for fixtures that need private backup permissions. It creates an owner-only directory under `%LOCALAPPDATA%\yezi-tests\` and requires an absolute `LOCALAPPDATA` path. Keep the returned guard alive until all file and database handles have closed so it can remove the fixture. Do not create test directories directly in the user's home directory.
+
 ## Pull request checks
 
 The [CI selector](.github/scripts/ci_plan.py) checks both sides of renames. Documentation-only PRs run the selector tests and the result check. Other PRs run one Windows, Linux and macOS matrix. GPUI-only changes skip Web setup. Tauri changes run the frontend checks and build, including the Demo when Web files change. Linux checks formatting, architecture and the applicable packaging contracts.
