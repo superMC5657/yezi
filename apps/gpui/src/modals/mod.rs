@@ -11,6 +11,7 @@ pub mod launchpad_discussion;
 pub mod launchpad_submit;
 pub mod modal_host;
 pub mod modal_shell;
+pub mod plugins;
 pub mod rules_manager;
 pub mod share_badge;
 pub mod tool_options;

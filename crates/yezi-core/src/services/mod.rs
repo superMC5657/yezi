@@ -15,6 +15,7 @@ pub mod installer_uninstall;
 pub mod launchpad;
 pub mod network;
 pub mod oauth;
+pub mod plugins;
 pub mod recommend;
 pub mod scanner;
 pub mod settings;

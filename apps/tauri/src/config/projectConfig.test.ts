@@ -20,6 +20,7 @@ afterEach(() => {
 describe('projectConfig (SSOT from config/yezi.toml)', () => {
   it('parses valid structural config from embedded config/yezi.toml without hardcoding literals', () => {
     expect(Array.isArray(PROJECT_CONFIG.compileLocks)).toBe(true);
+    expect(PROJECT_CONFIG.compileLocks).toContain('plugins');
     expect(PROJECT_CONFIG.limits.onlineSearchPageSize).toBeGreaterThanOrEqual(1);
     expect(PROJECT_CONFIG.limits.recentViewDisplayLimit).toBeGreaterThanOrEqual(1);
     expect(PROJECT_CONFIG.limits.recentViewDisplayLimit).toBeLessThanOrEqual(30);

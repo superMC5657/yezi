@@ -7,6 +7,8 @@ import * as clientModule from './client';
 import * as catalog from './catalog';
 import * as installer from './installer';
 import * as launchpad from './launchpad';
+import * as plugins from './plugins';
+import { webcrypto, createHash } from 'node:crypto';
 import issue from '../../../../../tests/fixtures/launchpad-submission.json';
 import * as settings from './settings';
 import * as social from './social';
@@ -114,6 +116,25 @@ describe('ipc args naming (camelCase)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('passes only camelCase identity and digest for a plugin document', async () => {
+    vi.stubGlobal('crypto', webcrypto);
+    await plugins.choosePlugin(false);
+    const text = '私有标记';
+    const source = { appId: 'owner/repo', releaseId: '204', tag: 'v1', language: '', kind: 'changelog' as const };
+    const reference = await plugins.pluginReference({ ...source }, text);
+    const payload = { action: 'authorize' as const, id: 'test.demo', command: 'echo', reference, request: 'req', locale: 'en-US' };
+    await plugins.pluginAction(payload);
+    expectAllCamel();
+    expect(captured).toEqual([
+      { cmd: 'plugin_preview', args: { development: false } },
+      { cmd: 'plugin_reference', args: { reference: { ...source, digest: createHash('sha256').update(text).digest('hex') } } },
+      { cmd: 'plugin_action', args: { payload } },
+    ]);
+    for (const key of [...Object.keys(payload), ...Object.keys(reference)]) expect(key).toMatch(CAMEL);
+    expect(JSON.stringify(captured)).not.toContain(text);
   });
 
   it('binds cancellation to the active transfer and does not cancel a finished command', async () => {

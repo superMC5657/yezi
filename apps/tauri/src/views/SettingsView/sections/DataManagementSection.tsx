@@ -1,4 +1,6 @@
 import React from 'react';
 import { DataBackupRow } from '../../../components/DataBackupRow';
 
-export const DataManagementSection: React.FC = () => <DataBackupRow />;
+import { PluginsRow } from '../../../components/plugins/Manager';
+
+export const DataManagementSection: React.FC = () => <><DataBackupRow /><PluginsRow /></>;

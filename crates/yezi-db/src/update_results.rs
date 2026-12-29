@@ -115,47 +115,58 @@ impl Database {
             })
     }
 
+    fn cached_update_item(row: &rusqlite::Row<'_>) -> Result<UpdateItem> {
+        let icon_str: String = row.get(5)?;
+        let icon_bg_str: String = row.get(6)?;
+        let tag: String = row.get(3)?;
+        Ok(UpdateItem {
+            release_target: row
+                .get::<_, Option<String>>(7)?
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        7,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?,
+            app_id: row.get(0)?,
+            app_name: row.get(1)?,
+            current_version: row.get(2)?,
+            latest_version: tag,
+            changelog: row.get(4)?,
+            icon: if icon_str.is_empty() {
+                None
+            } else {
+                Some(icon_str)
+            },
+            icon_bg: if icon_bg_str.is_empty() {
+                None
+            } else {
+                Some(icon_bg_str)
+            },
+        })
+    }
+
     pub fn get_cached_updates(&self) -> Result<Vec<UpdateItem>> {
         self.query_vec(
-            r#"
-            SELECT app_id, app_name, installed_version, latest_version,
-                   changelog, icon, icon_bg, release_target_json
-            FROM update_results WHERE has_update = 1 ORDER BY app_id ASC
-            "#,
+            "SELECT app_id, app_name, installed_version, latest_version,
+                    changelog, icon, icon_bg, release_target_json
+             FROM update_results WHERE has_update = 1 ORDER BY app_id ASC",
             [],
-            |row| {
-                let icon_str: String = row.get(5)?;
-                let icon_bg_str: String = row.get(6)?;
-                let tag: String = row.get(3)?;
-                Ok(UpdateItem {
-                    release_target: row
-                        .get::<_, Option<String>>(7)?
-                        .map(|raw| serde_json::from_str(&raw))
-                        .transpose()
-                        .map_err(|e| {
-                            rusqlite::Error::FromSqlConversionFailure(
-                                7,
-                                rusqlite::types::Type::Text,
-                                Box::new(e),
-                            )
-                        })?,
-                    app_id: row.get(0)?,
-                    app_name: row.get(1)?,
-                    current_version: row.get(2)?,
-                    latest_version: tag,
-                    changelog: row.get(4)?,
-                    icon: if icon_str.is_empty() {
-                        None
-                    } else {
-                        Some(icon_str)
-                    },
-                    icon_bg: if icon_bg_str.is_empty() {
-                        None
-                    } else {
-                        Some(icon_bg_str)
-                    },
-                })
-            },
+            Self::cached_update_item,
+        )
+    }
+
+    /// 同一条已提交记录中的展示正文、发布凭据和检查时间。
+    pub fn cached_update_with_time(&self, id: &str) -> Result<Option<(UpdateItem, i64)>> {
+        self.query_row_opt_cached(
+            "SELECT app_id, app_name, installed_version, latest_version,
+                    changelog, icon, icon_bg, release_target_json, checked_at
+             FROM update_results WHERE has_update = 1 AND app_id = ?1",
+            [id],
+            |row| Ok((Self::cached_update_item(row)?, row.get(8)?)),
         )
     }
 

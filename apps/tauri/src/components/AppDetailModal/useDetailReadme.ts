@@ -204,11 +204,8 @@ export function useDetailReadme(opts: {
     }
   }, [variantsLoading, hasZhVariant, hasEnVariant, uiLang, appId, readmeLang]);
 
-  const activeMarkdown = useMemo(() => {
-    const hit = variants.find((v) => v.lang === readmeLang);
-    if (hit && hit.markdown) return hit.markdown;
-    return readmeMarkdown;
-  }, [variants, readmeLang, readmeMarkdown]);
+  const activeVariant = variants.find((v) => v.lang === readmeLang && v.markdown);
+  const activeMarkdown = activeVariant?.markdown || readmeMarkdown;
 
   const { rawBaseUrl, repoBaseUrl } = useMemo(() => {
     const host = forgeHost || 'github.com';
@@ -285,6 +282,7 @@ export function useDetailReadme(opts: {
 
   return {
     activeMarkdown,
+    activeLanguage: activeVariant?.lang ?? '',
     readmeHtmlProps,
     headings,
     pending,

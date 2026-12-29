@@ -6,6 +6,7 @@
 locked = [
   "app",
   "layout",
+  "plugins",
   "license_gate",
   "launchpad",
   "trends",
@@ -198,3 +199,34 @@ endpoints_preview = [
   "https://gh-proxy.com/https://github.com/superMC5657/yezi/releases/download/gpui-preview-latest/latest-preview-cn.json",
   "https://github.com/superMC5657/yezi/releases/download/gpui-preview-latest/latest-preview.json",
 ]
+
+[plugins]
+zip_bytes = 4194304
+unpacked_bytes = 8388608
+manifest_bytes = 65536
+entries = 6
+preview_seconds = 180
+permit_seconds = 120
+storage_bytes = 65536
+value_bytes = 4096
+frame_bytes = 16777216
+input_bytes = 524288
+output_bytes = 524288
+queue = 32
+handshake_ms = 5000
+timeout_ms = 60000
+cancel_ms = 150
+reap_ms = 800
+idle_ms = 120000
+download_seconds = 300
+diagnostics = 50
+retention_seconds = 1800
+
+[plugins.windows-x86_64]
+version = "1.5.0"
+url = "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-windows-x64.zip"
+bytes = 81664439
+sha256 = "a0d14cdac6a3b97cb232fa0786fd371f2634241067e3e6b7f0ed73dcb3054511"
+entry = "bun-windows-x64/bun.exe"
+size = 162563160
+binary = "19c7f6a954e07af88d7bd7dbdbef6fc8f77a361a2dbd0d11d96f45cb45d0734e"

@@ -35,6 +35,8 @@ import {
   handleSaveCustomApp,
   handleWithdrawSubmitted,
 } from './handlers/customApps';
+import { checkDemoReference, demoPlugins } from './handlers/runtime';
+import type { Action } from '../services/api/plugins';
 import { handlePluginCommand } from './handlers/plugins';
 import {
   handleAddLaunchpadComment,
@@ -265,6 +267,12 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
   if (plugin.handled) return plugin.result;
 
   switch (cmd) {
+    case 'plugin_action': return demoPlugins.dispatch(a.payload as Action);
+    case 'plugin_preview': return a.development ? null : demoPlugins.choose();
+    case 'plugin_reference': {
+      checkDemoReference(asRecord(a.reference));
+      return null;
+    }
     // 搜索 / 发现 / 目录
     case 'search_apps':
       return handleSearchApps(a);
@@ -554,6 +562,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
     case 'get_oauth_user':
       return handleGetOAuthUser();
     case 'oauth_logout':
+      demoPlugins.logout();
       return handleOAuthLogout();
     case 'repository_star':
       if (a.desired === true) handleStarApp(a);

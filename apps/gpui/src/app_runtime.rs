@@ -391,6 +391,7 @@ where
 
 fn dispatch_core_event(event: &CoreEvent, covered: bool, cx: &mut App) {
     crate::frame_trace::count(match event {
+        CoreEvent::PluginsChanged(_) => "event.plugins",
         CoreEvent::QuotaUpdated(_) => "event.quota",
         CoreEvent::WatchUpdated(_) => "event.watch",
         CoreEvent::OAuthExpired => "event.oauth",

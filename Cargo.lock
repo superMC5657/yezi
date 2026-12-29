@@ -10850,6 +10850,7 @@ dependencies = [
  "yezi-desktop",
  "yezi-model",
  "yezi-net",
+ "yezi-plugins",
  "yezi-scanner",
  "zip 2.6.1",
 ]
@@ -10981,6 +10982,25 @@ dependencies = [
  "winapi-util",
  "windows-sys 0.59.0",
  "winreg",
+ "yezi-model",
+ "yezi-net",
+ "zip 2.6.1",
+]
+
+[[package]]
+name = "yezi-plugins"
+version = "0.4.3"
+dependencies = [
+ "futures-util",
+ "regex",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "windows-sys 0.59.0",
  "yezi-model",
  "yezi-net",
  "zip 2.6.1",

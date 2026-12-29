@@ -1,4 +1,5 @@
 import React from 'react';
+import { PluginCommands } from '../plugins/Commands';
 import { createPortal } from 'react-dom';
 import { CopyIcon } from '../CopyIcon';
 import { useCopy } from '../useCopy';
@@ -28,7 +29,7 @@ export const ReadmeSection = React.memo(function ReadmeSection({
   // README 文档渲染（见 useDetailReadme，含 zh-CN / en-US 变体局部切换）
   // AppDetail 若已带 readme_variants 则直接复用，不重调 getReadmeVariants；语言切换只切 activeMarkdown
   const {
-    activeMarkdown, readmeHtmlProps, headings, pending,
+    activeMarkdown, activeLanguage, readmeHtmlProps, headings, pending,
     readmeContainerRef,
     handleReadmeClick,
     handleReadmeImageErrorCapture,
@@ -212,6 +213,9 @@ export const ReadmeSection = React.memo(function ReadmeSection({
               </button>
             </div>
           </div>
+          {activeMarkdown && !app.isLoading && !app.isRefreshing && !isVariantsLoading && (
+            <PluginCommands appId={app.id} text={activeMarkdown} kind="readme" language={activeLanguage} />
+          )}
           {contents && headings.length > 1 && (
             <nav className="readme-outline" aria-label={t('readme.contents')}>
               {headings.map(({ id, title, level }, index) => (

@@ -33,6 +33,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub struct AppState {
+    pub(crate) plugin_session: std::sync::OnceLock<std::sync::Weak<yezi_plugins::Plugins>>,
     #[cfg(feature = "test-isolated-config")]
     draft_api: std::sync::OnceLock<String>,
     #[cfg(all(test, target_os = "linux"))]
@@ -82,6 +83,7 @@ impl AppState {
         Self {
             #[cfg(feature = "test-isolated-config")]
             draft_api: Default::default(),
+            plugin_session: Default::default(),
             db: Arc::new(Mutex::new(db)),
             catalog,
             mirror: Mutex::new(MirrorManager::new()),

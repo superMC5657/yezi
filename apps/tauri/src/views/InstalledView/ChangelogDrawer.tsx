@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../../i18n';
+import { PluginCommands } from '../../components/plugins/Commands';
 import { marked } from 'marked';
 import type { UpdateItem } from '../../types';
 import { sanitizeHtml } from '../../utils/sanitize';
@@ -24,6 +25,8 @@ export const ChangelogDrawer: React.FC<ChangelogDrawerProps> = ({ update }) => {
     <div className="manage-changelog-drawer">
       {html ? (
         <div className="manage-changelog-scroll">
+          <PluginCommands appId={update.app_id} text={update.changelog} kind="changelog" language=""
+            releaseId={update.release_target?.id} tag={update.release_target?.tag} />
           <div className="readme-markdown-body" ref={containerRef} dangerouslySetInnerHTML={htmlProps} />
         </div>
       ) : (

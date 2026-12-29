@@ -1,0 +1,17 @@
+# @yezi/plugin-sdk
+
+See the [author guide](../../docs/guides/plugin-sdk.md) for the API and development workflow.
+
+From the repository root, run `bun packages/plugin-sdk/create.ts <empty-directory>` to create an independent project. Tooling requires Bun 1.5.0.
+
+For the offline two-plugin acceptance fixture, run these commands after recording both client hashes.
+
+```sh
+cd packages/plugin-sdk
+bun install --frozen-lockfile --ignore-scripts
+bun run typecheck
+bun test
+bun run acceptance <empty-directory>
+```
+
+The fixture prints its generated IDs and writes `a.zip`, `b.zip`, `upgrade.zip` (a v1.1.0), and `a/dist/dev` for manual reload. Both plugins expose `echo` on README and `changes` on changelogs. Use the dynamic setting `mode` and text setting `delay_ms` to exercise failures. Run only in an isolated test profile.

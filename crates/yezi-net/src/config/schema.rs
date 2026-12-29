@@ -16,6 +16,7 @@ fn default_compile_locks() -> Vec<String> {
     vec![
         "app".to_string(),
         "layout".to_string(),
+        "plugins".to_string(),
         "license_gate".to_string(),
         "launchpad".to_string(),
         "trends".to_string(),
@@ -87,6 +88,8 @@ pub struct ProjectConfig {
     pub app: AppConfig,
     #[serde(default)]
     pub layout: LayoutConfig,
+    #[serde(default)]
+    pub plugins: toml::Table,
     #[serde(default)]
     pub runtime: RuntimeConfig,
     #[serde(default)]
@@ -545,6 +548,7 @@ impl Default for ProjectConfig {
                 compile_locks: CompileLocksConfig::default(),
                 app: AppConfig::default(),
                 layout: LayoutConfig::default(),
+                plugins: toml::Table::new(),
                 runtime: RuntimeConfig::default(),
                 cache: CacheConfig::default(),
                 network: NetworkConfig::default(),

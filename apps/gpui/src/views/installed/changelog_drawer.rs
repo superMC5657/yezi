@@ -15,6 +15,8 @@ pub fn render_changelog_drawer(
     body: super::MarkdownDocument,
     locale: Locale,
     theme: &YeziTheme,
+    store: gpui::Entity<crate::stores::AppStore>,
+    cx: &gpui::App,
 ) -> AnyElement {
     let palette = &theme.palette;
     v_flex()
@@ -31,6 +33,31 @@ pub fn render_changelog_drawer(
         .py(px(12.0))
         .rounded(theme.radii.lg)
         .bg(palette.bg_card)
+        .when(
+            !body.is_empty()
+                && crate::modals::plugins::has_commands(
+                    yezi_core::services::plugins::Kind::Changelog,
+                    cx,
+                ),
+            |this| {
+                let reference = super::changelog_drawer::reference(update);
+                this.child(
+                    crate::components::ActionButton::new(
+                        SharedString::from(format!("changelog-plugins-{}", update.app_id)),
+                        t(locale, "plugins.title"),
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        store.update(cx, |s, cx| {
+                            s.open_modal(
+                                crate::stores::OpenModal::Plugins(Some(reference.clone())),
+                                cx,
+                            )
+                        });
+                    }),
+                )
+            },
+        )
         .when(body.is_empty(), |this| {
             this.child(
                 div()
@@ -60,4 +87,16 @@ pub fn render_changelog_drawer(
             )
         })
         .into_any_element()
+}
+
+fn reference(update: &UpdateItem) -> yezi_core::services::plugins::Reference {
+    let target = update.release_target.as_ref();
+    yezi_core::services::plugins::Reference {
+        app_id: update.app_id.clone(),
+        kind: yezi_core::services::plugins::Kind::Changelog,
+        language: String::new(),
+        digest: yezi_core::sha256_digest_hex(update.changelog.as_bytes()),
+        release_id: target.map(|r| r.id.clone()),
+        tag: target.map(|r| r.tag.clone()),
+    }
 }

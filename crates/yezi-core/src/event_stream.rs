@@ -43,6 +43,7 @@ pub struct CoreEventStream {
     recovery: Option<PendingRecovery>,
     retained: VecDeque<StreamEvent>,
     quota_revision: u64,
+    plugin_revision: u64,
 }
 
 impl CoreEventStream {
@@ -61,6 +62,7 @@ impl CoreEventStream {
             recovery: None,
             retained: VecDeque::new(),
             quota_revision: 0,
+            plugin_revision: 0,
         }
     }
 
@@ -76,9 +78,10 @@ impl CoreEventStream {
         self.retained.len() + self.rx.len() + self.recovery.as_ref().map_or(0, |r| r.backlog.len())
     }
 
-    fn is_covered_quota(&self, event: &CoreEvent) -> bool {
+    fn is_covered_revision(&self, event: &CoreEvent) -> bool {
         matches!(event, CoreEvent::QuotaUpdated(row)
             if row.revision != 0 && row.revision <= self.quota_revision)
+            || matches!(event, CoreEvent::PluginsChanged(revision) if *revision <= self.plugin_revision)
     }
 
     /// Drain only immediately available events; any recovery is performed by next().
@@ -91,7 +94,7 @@ impl CoreEventStream {
         }
         loop {
             match self.rx.try_recv() {
-                Ok(ev) if self.is_covered_quota(&ev) => {}
+                Ok(ev) if self.is_covered_revision(&ev) => {}
                 Ok(ev) => return Some(self.live(ev)),
                 Err(TryRecvError::Lagged(n)) => {
                     self.lag = Some(n);
@@ -116,7 +119,7 @@ impl CoreEventStream {
         } else {
             loop {
                 match self.rx.recv().await {
-                    Ok(ev) if self.is_covered_quota(&ev) => {}
+                    Ok(ev) if self.is_covered_revision(&ev) => {}
                     Ok(ev) => return Some(BridgedEvent::Event(self.live(ev))),
                     Err(RecvError::Closed) => return None,
                     Err(RecvError::Lagged(n)) => break n,
@@ -150,6 +153,7 @@ impl CoreEventStream {
         let recovery = self.recovery.take()?;
         let snapshot = result.ok()?;
         self.quota_revision = self.quota_revision.max(snapshot.quota_revision);
+        self.plugin_revision = self.plugin_revision.max(snapshot.plugin_revision);
         self.retain_backlog(recovery.backlog, &snapshot);
         Some(BridgedEvent::Resync {
             skipped: recovery.skipped,
@@ -184,8 +188,12 @@ impl CoreEventStream {
                     }
                     false
                 }
-                CoreEvent::QuotaUpdated(_) if self.is_covered_quota(&event) => continue,
-                CoreEvent::QuotaUpdated(_) => false,
+                CoreEvent::QuotaUpdated(_) | CoreEvent::PluginsChanged(_)
+                    if self.is_covered_revision(&event) =>
+                {
+                    continue
+                }
+                CoreEvent::QuotaUpdated(_) | CoreEvent::PluginsChanged(_) => false,
                 CoreEvent::OAuthExpired
                 | CoreEvent::AffinityUpdated
                 | CoreEvent::CatalogSynced

@@ -96,6 +96,7 @@ pub enum ModalKind {
     IssueLink,
     InstallLocation,
     ToolOptions,
+    Plugins,
     RulesManager,
     LaunchpadDiscussion,
     LaunchpadSubmit,
@@ -116,6 +117,7 @@ impl ModalKind {
             OpenModal::DraftEditor(_) => Self::DraftEditor,
             OpenModal::DraftRepo => Self::DraftRepo,
             OpenModal::IssueLink { .. } => Self::IssueLink,
+            OpenModal::Plugins(_) => Self::Plugins,
             OpenModal::RulesManager => Self::RulesManager,
             OpenModal::LaunchpadDiscussion { .. } => Self::LaunchpadDiscussion,
             OpenModal::LaunchpadSubmit => Self::LaunchpadSubmit,
@@ -130,7 +132,7 @@ impl ModalKind {
         match self {
             Self::LaunchpadDiscussion => ModalLayer::Sub,
             Self::InstallConfirm | Self::ToolOptions | Self::InstallLocation => ModalLayer::Confirm,
-            Self::AppImport | Self::RulesManager => ModalLayer::Top,
+            Self::AppImport | Self::RulesManager | Self::Plugins => ModalLayer::Top,
             _ => ModalLayer::Base,
         }
     }
@@ -155,6 +157,7 @@ pub enum ModalViewInstance {
     InstallConfirm(Entity<InstallConfirmDialog>),
     LaunchpadDiscussion(Entity<LaunchpadDiscussionModal>),
     LaunchpadSubmit(Entity<LaunchpadSubmitModal>),
+    Plugins(Entity<super::plugins::PluginDialog>),
     RulesManager(Entity<RulesManagerModal>),
     ShareBadge(Entity<ShareBadgeModal>),
 }
@@ -175,6 +178,7 @@ impl ModalViewInstance {
             Self::InstallConfirm(entity) => entity.read(cx).focus_handle(cx),
             Self::LaunchpadDiscussion(entity) => entity.read(cx).focus_handle(cx),
             Self::LaunchpadSubmit(entity) => entity.read(cx).focus_handle(cx),
+            Self::Plugins(entity) => entity.read(cx).focus_handle(cx),
             Self::RulesManager(entity) => entity.read(cx).focus_handle(cx),
             Self::ShareBadge(entity) => entity.read(cx).focus_handle(cx),
         }
@@ -200,6 +204,7 @@ impl ModalViewInstance {
             Self::InstallConfirm(entity) => entity.clone().into_any_element(),
             Self::LaunchpadDiscussion(entity) => entity.clone().into_any_element(),
             Self::LaunchpadSubmit(entity) => entity.clone().into_any_element(),
+            Self::Plugins(entity) => entity.clone().into_any_element(),
             Self::RulesManager(entity) => entity.clone().into_any_element(),
             Self::ShareBadge(entity) => entity.clone().into_any_element(),
         }
@@ -433,6 +438,11 @@ fn build_modal_entry(
             let dev_login = login.clone();
             let entity = cx.new(|cx| DeveloperProfileModal::new(store, dev_login, window, cx));
             ModalViewInstance::DeveloperProfile(entity)
+        }
+        OpenModal::Plugins(reference) => {
+            ModalViewInstance::Plugins(cx.new(|cx| {
+                super::plugins::PluginDialog::new(app_store.clone(), reference.clone(), cx)
+            }))
         }
         OpenModal::RulesManager => {
             let store = app_store.clone();
@@ -865,6 +875,7 @@ mod tests {
             | OpenModal::ToolOptions { .. }
             | OpenModal::InstallConfirm(_) => (480., false),
             OpenModal::DraftEditor(_)
+            | OpenModal::Plugins(_)
             | OpenModal::ShareBadge { .. }
             | OpenModal::CollectionPreview { .. }
             | OpenModal::CollectionShare { .. } => (640., false),
@@ -912,6 +923,7 @@ mod tests {
                 app_id: app(),
                 name: "Tool".into(),
             },
+            OpenModal::Plugins(None),
             OpenModal::RulesManager,
             OpenModal::LaunchpadDiscussion {
                 source: gpui::WeakEntity::new_invalid(),

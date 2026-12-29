@@ -276,6 +276,47 @@ pub fn render_readme_section(
                         .child(en_btn),
                 ),
         )
+        .when(has_content && !is_loading && !variants_loading, |card| {
+            let kind = yezi_core::services::plugins::Kind::Readme;
+            let enabled = crate::modals::plugins::has_commands(kind, cx);
+            card.when(enabled, |card| {
+                card.child(
+                    crate::components::ActionButton::new(
+                        "readme-plugins",
+                        t(locale, "plugins.title"),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let base = this
+                            .detail
+                            .as_ref()
+                            .map_or("", |d| d.readme_markdown.as_str());
+                        let body = pick_active_readme_markdown(
+                            base,
+                            &this.readme_variants,
+                            this.readme_lang,
+                        );
+                        let language = if this.readme_variants.iter().any(|v| {
+                            v.lang == this.readme_lang.as_str() && !v.markdown.trim().is_empty()
+                        }) {
+                            this.readme_lang.as_str()
+                        } else {
+                            ""
+                        };
+                        let reference = yezi_core::services::plugins::Reference {
+                            app_id: this.app_id.clone(),
+                            kind,
+                            language: language.into(),
+                            digest: yezi_core::sha256_digest_hex(body.as_bytes()),
+                            release_id: None,
+                            tag: None,
+                        };
+                        this.app_store.update(cx, |s, cx| {
+                            s.open_modal(crate::stores::OpenModal::Plugins(Some(reference)), cx)
+                        });
+                    })),
+                )
+            })
+        })
         .when(contents, |card| {
             card.child(
                 v_flex()

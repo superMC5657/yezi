@@ -115,6 +115,7 @@ fn private_me_starred_cache_clears_immediately_on_logout_and_oauth_expired(
             downloads: vec![],
             generation,
             cached_updates: None,
+            plugin_revision: 0,
             quota_revision: 0,
             host_quotas: None,
             oauth_user: Some(Some(OAuthUser {

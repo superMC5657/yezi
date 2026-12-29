@@ -143,6 +143,7 @@ pub struct AppStore {
     installed_hydrate_seq: u64,
     search_projection: std::cell::RefCell<Option<std::rc::Rc<queries::SearchProjection>>>,
     allowed_catalog: std::cell::RefCell<Option<queries::AllowedCatalog>>,
+    pub(crate) plugins: Option<Arc<yezi_core::services::plugins::Snapshot>>,
     last_resync_generation: u64,
     pub(crate) updates_revision: u64,
     update_source_revision: u64,
@@ -230,6 +231,7 @@ impl AppStore {
             update_rules_revision: 0,
             inventory_mutations_pending: 0,
             inventory_refresh_deferred: false,
+            plugins: None,
             last_resync_generation: 0,
             downloads_revision: 0,
             installed_platforms: Default::default(),
@@ -268,11 +270,36 @@ impl AppStore {
             store.core_subs.push(ev_sub);
             store.core_subs.push(resync_sub);
             if YeziGlobal::try_global(cx).is_some() {
+                store.refresh_plugins(0, cx);
                 store.load_startup_snapshot(cx);
             }
         });
 
         entity
+    }
+
+    fn refresh_plugins(&self, revision: u64, cx: &mut Context<Self>) {
+        if self
+            .plugins
+            .as_ref()
+            .is_some_and(|p| p.revision >= revision)
+        {
+            return;
+        }
+        if let Some(global) = YeziGlobal::try_global(cx) {
+            let plugins = global.core.plugins.clone();
+            spawn_core(cx, async move { plugins.snapshot() }, |store, next, cx| {
+                if store
+                    .plugins
+                    .as_ref()
+                    .is_none_or(|p| next.revision > p.revision)
+                {
+                    store.plugins = Some(Arc::new(next));
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
     }
 
     pub fn install_global(cx: &mut App, store: Entity<Self>) {

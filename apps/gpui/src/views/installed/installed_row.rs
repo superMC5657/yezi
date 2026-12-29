@@ -384,7 +384,7 @@ pub fn render_installed_row(
                 .child(render_row_actions(
                     &props,
                     &callbacks,
-                    app_store,
+                    app_store.clone(),
                     RowActionFlags {
                         is_frozen,
                         is_hidden,
@@ -395,7 +395,14 @@ pub fn render_installed_row(
                 )),
         )
         .when_some(props.update.zip(props.changelog), |this, (update, body)| {
-            this.child(render_changelog_drawer(update, body.clone(), locale, theme))
+            this.child(render_changelog_drawer(
+                update,
+                body.clone(),
+                locale,
+                theme,
+                app_store,
+                cx,
+            ))
         })
         .into_any_element()
 }

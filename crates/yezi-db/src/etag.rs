@@ -16,6 +16,29 @@ pub struct EtagCacheEntry {
 }
 
 impl Database {
+    /// 检查同一仓库不同大小写的 API 键，避免一个命中掩盖其他键的可见性冲突。
+    pub fn repository_metadata(&self, id: &str) -> Result<Vec<(String, i64)>> {
+        let Some((owner, repo)) = id.split_once('/') else {
+            return Ok(Vec::new());
+        };
+        let endpoint = yezi_model::github_meta::github_repo_endpoint(owner, repo);
+        self.query_vec(
+            "SELECT payload_json,last_checked_at FROM api_etag_cache
+             WHERE repo_id=?1 AND endpoint_url=?2 COLLATE NOCASE",
+            params![id, endpoint],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    pub fn has_private_repository_evidence(&self, id: &str) -> Result<bool> {
+        self.record_exists(
+            "SELECT 1 FROM app_details WHERE app_id=?1 AND is_private<>0
+             UNION ALL SELECT 1 FROM repo_card_cache WHERE id=?1 AND is_private<>0
+             UNION ALL SELECT 1 FROM release_evidence WHERE app_id=?1 AND is_private<>0",
+            [id],
+        )
+    }
+
     pub fn get_etag(&self, endpoint_url: &str) -> Result<Option<String>> {
         self.query_scalar_opt(
             "SELECT etag FROM api_etag_cache WHERE endpoint_url = ?1",

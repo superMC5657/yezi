@@ -37,6 +37,50 @@ use yezi_core::{AppError, AppResult};
 
 type Rt<'a> = State<'a, Arc<CoreRuntime>>;
 
+use yezi_core::services::plugins::{Action, Error as PluginError, Reference, Reply};
+
+#[tauri::command]
+pub async fn plugin_action(rt: Rt<'_>, payload: Action) -> Result<Reply, PluginError> {
+    // Local filesystem paths must come from the native picker.
+    match payload {
+        Action::Preview { .. } => Err(PluginError::Denied),
+        #[cfg(debug_assertions)]
+        Action::Develop { .. } => Err(PluginError::Denied),
+        _ => rt.plugins.dispatch(payload).await,
+    }
+}
+
+#[tauri::command]
+pub async fn plugin_reference(rt: Rt<'_>, reference: Reference) -> Result<(), PluginError> {
+    let core = rt.inner().clone();
+    tokio::task::spawn_blocking(move || core.plugin_reference(reference).map(|_| ()))
+        .await
+        .map_err(|_| PluginError::Io)?
+}
+
+#[tauri::command]
+pub async fn plugin_preview(rt: Rt<'_>, development: bool) -> Result<Reply, PluginError> {
+    let selected = tokio::task::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new();
+        if development {
+            #[cfg(debug_assertions)]
+            return dialog.pick_folder().map(|path| Action::Develop { path });
+            #[cfg(not(debug_assertions))]
+            return None;
+        }
+        dialog
+            .add_filter("ZIP", &["zip"])
+            .pick_file()
+            .map(|path| Action::Preview { path })
+    })
+    .await
+    .map_err(|_| PluginError::Io)?;
+    match selected {
+        Some(payload) => rt.plugins.dispatch(payload).await,
+        None => Ok(Reply::Done),
+    }
+}
+
 /// 在阻塞线程池执行同步闭包（SQLite / 文件 IO / 系统对话框），避免占用异步运行时工作线程。
 async fn blocking<R, F>(f: F) -> AppResult<R>
 where
@@ -1969,6 +2013,8 @@ mod shared_data_tests {
         let app = mock_builder()
             .manage(rt.clone())
             .invoke_handler(tauri::generate_handler![
+                plugin_action,
+                plugin_reference,
                 handle_deep_link,
                 export_backup_to,
                 import_user_data,
@@ -2003,6 +2049,114 @@ mod shared_data_tests {
             )
             .map(|reply| reply.deserialize::<Value>().unwrap())
         });
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "Requires isolated packages and a pinned Bun executable"]
+    fn fixed_plugin_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let rt = core(dir.path(), &runtime);
+        let packages = std::path::PathBuf::from(std::env::var_os("YEZI_TEST_PACKAGES").unwrap());
+        let build = rt.plugins.snapshot().runtime;
+        let dest = dir
+            .path()
+            .join("plugins")
+            .join(rt.channel.as_str())
+            .join("runtime")
+            .join(&build.version);
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::copy(
+            std::env::var_os("YEZI_TEST_BUN_EXE").unwrap(),
+            dest.join("bun.exe"),
+        )
+        .unwrap();
+        let pin = yezi_core::config::ProjectConfig::default().plugins;
+        assert_eq!(
+            yezi_core::sha256_digest_hex(&std::fs::read(dest.join("bun.exe")).unwrap()),
+            pin["windows-x86_64"]["binary"].as_str().unwrap()
+        );
+
+        with_ipc(&rt, |invoke| {
+            let call =
+                |payload: Value| invoke("plugin_action", json!({"payload":payload})).unwrap();
+            let mut entries = vec![];
+            for name in ["a.zip", "b.zip"] {
+                // Simulate the native picker. Untrusted IPC cannot provide a path.
+                let Reply::Preview(p) = runtime
+                    .block_on(rt.plugins.dispatch(Action::Preview {
+                        path: packages.join(name),
+                    }))
+                    .unwrap()
+                else {
+                    panic!("expected preview")
+                };
+                let key = p
+                    .package
+                    .manifest
+                    .settings
+                    .iter()
+                    .find(|s| s.kind == "dynamic")
+                    .unwrap()
+                    .id
+                    .clone();
+                call(json!({"action":"install","token":p.token,"enable":true}));
+                entries.push((p.id, key));
+            }
+            assert!(call(json!({"action":"snapshot"}))["runtime"]["pid"].is_null());
+            let mut pid = None;
+            for (index, (id, key)) in entries.iter().enumerate() {
+                let values = call(
+                    json!({"action":"options","request":format!("ipc-{index}"),"locale":"en-US","id":id,"key":key}),
+                );
+                assert!(!values.as_array().unwrap().is_empty());
+                let next = call(json!({"action":"snapshot"}))["runtime"]["pid"]
+                    .as_u64()
+                    .unwrap();
+                assert_eq!(*pid.get_or_insert(next), next);
+                println!("Tauri {id} · PID {next}");
+            }
+            for (id, _) in entries {
+                call(json!({"action":"remove","id":id,"purge":true}));
+            }
+            assert_eq!(call(json!({"action":"snapshot"}))["plugins"], json!({}));
+        });
+        assert!(runtime.block_on(rt.shutdown()));
+        assert!(rt.plugins.snapshot().runtime.pid.is_none());
+    }
+
+    #[test]
+    fn plugin_ipc_uses_picker_paths_and_verified_references_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let rt = core(dir.path(), &runtime);
+        with_ipc(&rt, |invoke| {
+            let snapshot =
+                invoke("plugin_action", json!({"payload": {"action": "snapshot"}})).unwrap();
+            assert_eq!(snapshot["plugins"], json!({}));
+            assert!(snapshot["runtime"]["pid"].is_null());
+            for action in ["preview", "develop"] {
+                assert!(invoke(
+                    "plugin_action",
+                    json!({"payload": {"action": action, "path": "unselected"}})
+                )
+                .is_err());
+            }
+            let reference =
+                json!({"appId":"fixture/new", "kind":"readme", "language":"", "digest":"00"});
+            assert_eq!(
+                invoke("plugin_reference", json!({"reference":reference})),
+                Err(json!("missing_evidence"))
+            );
+            for key in ["text", "public", "app_id", "processPath"] {
+                let mut forged = reference.clone();
+                forged[key] = json!("forged");
+                let err = invoke("plugin_reference", json!({"reference":forged})).unwrap_err();
+                assert_ne!(err, json!("missing_evidence"));
+            }
+        });
+        assert!(runtime.block_on(rt.shutdown()));
     }
 
     #[test]

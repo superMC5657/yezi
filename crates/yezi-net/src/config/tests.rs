@@ -1569,3 +1569,21 @@ fn catalog_primary_opt_out_is_explicit_and_independent_of_launchpad() {
     let template = render_user_config_template(EMBEDDED_CONFIG, &compiled.compile_locks.locked);
     assert!(template.contains("default_source_url = \"\""));
 }
+
+#[test]
+fn plugin_limits_and_pinned_binary_ignore_external_overrides() {
+    let embedded = ProjectConfig::default();
+    let (merged, _) = load_external_config(
+        r#"
+        [plugins]
+        frame_bytes = 1
+        [plugins.windows-x86_64]
+        url = "https://untrusted.invalid/bun.zip"
+        [plugins.linux-x86_64]
+        version = "0.1"
+        "#,
+        &embedded,
+    )
+    .unwrap();
+    assert_eq!(merged.plugins, embedded.plugins);
+}

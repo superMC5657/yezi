@@ -33,7 +33,7 @@ YeZi 的原生 GPUI 客户端（`gpui` 分支）源自 Tauri 客户端（`main` 
 
 ### 3. 无环分层 Crate 架构（兼顾编译提速与移动端扩展）
 
-工作区按严格无环 DAG 划分为 12 个 Crate：
+工作区按严格无环 DAG 划分为 13 个 Crate：
 
 - **Layer 0 — `yezi-model`**：纯类型与策略快照底座（DTO、`coord`、`deeplink`、`license`、`icon_meta`、`image_sniff`、`runtime_policy`），零 DB/HTTP/Tokio/桌面 OS 依赖，源码零运行时 IO 与环境变量访问，编译期嵌入数据（如 `data/builtin-alternatives.json`）位于 crate 目录内。`runtime_policy` 是唯一的进程级可变状态：仅由 `yezi-net` 在合并内置 `config/yezi.toml` 和外部 `yezi.toml` 后写入标量策略快照，下层只读，使 `yezi-db` / `yezi-recommend` 不必依赖 `yezi-net`。
 - **Layer 1 — `yezi-assets` / `yezi-net` / `yezi-scanner`**：
@@ -41,7 +41,8 @@ YeZi 的原生 GPUI 客户端（`gpui` 分支）源自 Tauri 客户端（`main` 
   - `yezi-net`（全平台）：配置中心（支持进程级通道注入 `set_process_channel`）、目录解析与迁移、滚动脱敏日志 `z_log`、代理与镜像、Forge HTTP 池、`EventHub`/`CoreEvent`、`RuntimeSignals` 与 minisign 验签（Windows 已知文件夹与注册表代理探测经 `cfg(windows)` 条件依赖隔离）。
   - `yezi-scanner`（纯桌面）：本地已装应用、快捷方式与 Node 全局包扫描匹配（零 DB/HTTP/Tokio）。
 - **Layer 2 — `yezi-db`**：全平台 SQLite 持久层、幂等 Schema v11 与结构化 `AppError`/`AppErrorKind`（零 `tokio`/`reqwest`/`yezi-net`/桌面 OS 依赖，不直接触发事件总线）。
-- **Layer 3 — `yezi-recommend` / `yezi-catalog` / `yezi-desktop`**：
+- **Layer 3 — `yezi-recommend` / `yezi-catalog` / `yezi-desktop` / `yezi-plugins`**：
+  - `yezi-plugins`（桌面）只依赖工作区中的 `yezi-model` 与 `yezi-net`，管理包、授权、私有数据与受管 Bun。Core 注入正文提供者与事件接收者，两个壳通过 Core 调用。见 [插件信任边界](0042-plugin-trust.md)。
   - `yezi-recommend`（全平台）：本地亲和度画像、相似度评分与精选货架（零 `reqwest`/`tokio`/桌面 OS 依赖）。
   - `yezi-catalog`（全平台）：目录、详情、图标管道、OAuth、广场、趋势与画像同步（经 `CatalogHost` Trait 解耦，零桌面专属依赖）。
   - `yezi-desktop`（纯桌面）：安装/更新/卸载引擎（经 `InstallerHost` 解耦）、客户端自更新、窗口几何校验与材质判定、Windows 协议注册与按通道隔离的开机自启（集中隔离 `tar`/`xz2`/`winreg`/`windows-sys` 等桌面专属能力）。

@@ -77,6 +77,7 @@ fn workspace_manifest_map(root: &Path) -> BTreeMap<String, PathBuf> {
         "crates/yezi-net/Cargo.toml",
         "crates/yezi-db/Cargo.toml",
         "crates/yezi-desktop/Cargo.toml",
+        "crates/yezi-plugins/Cargo.toml",
         "crates/yezi-recommend/Cargo.toml",
         "crates/yezi-catalog/Cargo.toml",
         "crates/yezi-core/Cargo.toml",
@@ -158,6 +159,7 @@ fn core_crates_never_depend_on_ui_or_shell_crates() {
         "crates/yezi-net/Cargo.toml",
         "crates/yezi-db/Cargo.toml",
         "crates/yezi-desktop/Cargo.toml",
+        "crates/yezi-plugins/Cargo.toml",
         "crates/yezi-recommend/Cargo.toml",
         "crates/yezi-catalog/Cargo.toml",
         "crates/yezi-core/Cargo.toml",
@@ -180,6 +182,7 @@ fn mobile_universal_foundation_crates_have_no_db_http_or_desktop_os_deps() {
         "tar",
         "yezi-scanner",
         "yezi-desktop",
+        "yezi-plugins",
     ];
     let higher_layers = [
         "yezi-net",
@@ -210,6 +213,7 @@ fn mobile_universal_layer_crates_never_depend_on_desktop_only_crates() {
             "yezi-assets",
             "yezi-scanner",
             "yezi-desktop",
+            "yezi-plugins",
             "tar",
             "xz2",
         ],
@@ -225,6 +229,7 @@ fn mobile_universal_layer_crates_never_depend_on_desktop_only_crates() {
             "yezi-net",
             "yezi-scanner",
             "yezi-desktop",
+            "yezi-plugins",
             "windows-sys",
             "winreg",
             "tar",
@@ -242,6 +247,7 @@ fn mobile_universal_layer_crates_never_depend_on_desktop_only_crates() {
             "yezi-net",
             "yezi-scanner",
             "yezi-desktop",
+            "yezi-plugins",
             "windows-sys",
             "winreg",
             "tar",
@@ -253,7 +259,7 @@ fn mobile_universal_layer_crates_never_depend_on_desktop_only_crates() {
     assert_no_forbidden_deps(
         "yezi-catalog",
         &catalog_deps,
-        &["yezi-scanner", "yezi-desktop", "tar", "xz2"],
+        &["yezi-scanner", "yezi-desktop", "yezi-plugins", "tar", "xz2"],
     );
     // `windows-sys` / `winreg` 经 `yezi-net` 的 `cfg(windows)` 条件依赖进入闭包；catalog 自身不得直接声明。
     let catalog_direct_deps = dependency_names(&root.join("crates/yezi-catalog/Cargo.toml"), false);
@@ -408,10 +414,37 @@ fn yezi_model_stays_zero_io_and_zero_env() {
 }
 
 #[test]
+fn plugin_service_stays_outside_application_and_shell_layers() {
+    let root = workspace_root();
+    let direct = dependency_names(&root.join("crates/yezi-plugins/Cargo.toml"), true);
+    assert_no_forbidden_deps(
+        "yezi-plugins",
+        &direct,
+        &[
+            "reqwest",
+            "rusqlite",
+            "yezi-db",
+            "yezi-core",
+            "yezi-desktop",
+        ],
+    );
+    let deps = transitive_workspace_deps(&root, "yezi-plugins");
+    assert!(deps
+        .iter()
+        .filter(|d| d.starts_with("yezi-"))
+        .all(|d| matches!(d.as_str(), "yezi-net" | "yezi-model")));
+    assert_no_forbidden_deps("yezi-plugins", &deps, &["rusqlite", "tauri*", "gpui*"]);
+}
+
+#[test]
 fn desktop_scanner_crate_has_no_db_or_http_deps() {
     let root = workspace_root();
     let deps = transitive_workspace_deps(&root, "yezi-scanner");
-    assert_no_forbidden_deps("yezi-scanner", &deps, &["rusqlite", "reqwest", "tokio"]);
+    assert_no_forbidden_deps(
+        "yezi-scanner",
+        &deps,
+        &["rusqlite", "reqwest", "tokio", "yezi-plugins"],
+    );
 }
 
 #[test]
@@ -424,6 +457,7 @@ fn core_crates_never_branch_on_tauri_or_gpui_features() {
         "crates/yezi-net",
         "crates/yezi-db",
         "crates/yezi-desktop",
+        "crates/yezi-plugins",
         "crates/yezi-recommend",
         "crates/yezi-catalog",
         "crates/yezi-core",
@@ -484,6 +518,7 @@ fn thin_shells_never_depend_directly_on_db_http_or_internal_backend_crates() {
         "yezi-net",
         "yezi-db",
         "yezi-desktop",
+        "yezi-plugins",
         "yezi-recommend",
         "yezi-catalog",
     ];
@@ -646,7 +681,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
     assert_eq!(detail_val["readme_markdown"], "# Tool");
     assert!(detail_val["releases"].is_array());
 
-    // 10 类 CoreEvent 载荷字段契约守卫
+    // CoreEvent 载荷字段契约守卫
     let quota = HostQuotaEvent {
         resource: Default::default(),
         host: "github.com".to_string(),
@@ -713,6 +748,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
 
     // 穷举匹配所有 CoreEvent 变体：新增或删减变体将触发编译期失败，确保双壳桥接同步更新。
     let all_events = [
+        CoreEvent::PluginsChanged(42),
         CoreEvent::QuotaUpdated(quota),
         CoreEvent::WatchUpdated(watch),
         CoreEvent::OAuthExpired,
@@ -727,6 +763,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
     let mut distinct_tags = BTreeSet::new();
     for ev in &all_events {
         let tag = match ev {
+            CoreEvent::PluginsChanged(_) => "plugins_changed",
             CoreEvent::QuotaUpdated(_) => "quota",
             CoreEvent::WatchUpdated(_) => "watch",
             CoreEvent::OAuthExpired => "oauth_expired",
@@ -740,7 +777,7 @@ fn wire_dto_json_contracts_stay_backward_compatible() {
         };
         distinct_tags.insert(tag);
     }
-    assert_eq!(distinct_tags.len(), 10);
+    assert_eq!(distinct_tags.len(), 11);
 }
 
 const SHARED_RESOURCES: &[&str] = &[

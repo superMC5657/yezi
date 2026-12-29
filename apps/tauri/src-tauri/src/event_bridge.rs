@@ -167,6 +167,9 @@ async fn forward<R: tauri::Runtime>(
         icons.flush(handle);
     }
     match event {
+        CoreEvent::PluginsChanged(revision) => {
+            let _ = handle.emit("yezi://plugins-changed", revision);
+        }
         CoreEvent::QuotaUpdated(ev) => {
             let _ = handle.emit("yezi://quota-updated", ev);
         }
@@ -218,6 +221,7 @@ async fn emit_resync_snapshot<R: tauri::Runtime>(
     presenter: &AssetPresenter,
     snap: RuntimeSnapshot,
 ) {
+    let _ = handle.emit("yezi://plugins-changed", snap.plugin_revision);
     let mut cached_updates = snap.cached_updates;
     if let Some(items) = &mut cached_updates {
         let _ = icon_codec::adapt_update_icons(items, presenter).await;
@@ -540,6 +544,26 @@ mod icon_event_tests {
         opts.data_dir = Some(home.join("data"));
         opts.cache_dir = Some(home.join("cache"));
         tauri::async_runtime::block_on(async { CoreRuntime::bootstrap(opts).unwrap() })
+    }
+
+    #[test]
+    fn plugin_events_send_only_revision_and_recover_after_lag() {
+        let home = tempfile::tempdir().unwrap();
+        let core = icon_test_core(home.path());
+        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        let icons = IconForwarder::new(AssetPresenter::for_app(app.handle(), &core), &core);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.listen_any("yezi://plugins-changed", move |event| {
+            tx.send(event.payload().to_owned()).unwrap();
+        });
+        tauri::async_runtime::block_on(async {
+            forward(app.handle(), &icons, CoreEvent::PluginsChanged(3), None).await;
+            let mut snapshot = core.resync_snapshot();
+            snapshot.plugin_revision = 7;
+            emit_resync_snapshot(app.handle(), &icons.presenter, snapshot).await;
+            assert!(core.shutdown().await);
+        });
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["3", "7"]);
     }
 
     async fn assert_update_delivery(

@@ -70,6 +70,7 @@ impl AppStore {
             CoreChanges::default()
         });
         match event {
+            CoreEvent::PluginsChanged(revision) => self.refresh_plugins(*revision, cx),
             CoreEvent::QuotaUpdated(ev) => {
                 if !self.startup_loaded {
                     self.startup_quota_updates.insert(ev.resource.key(&ev.host));
@@ -243,6 +244,7 @@ impl AppStore {
             return;
         }
         self.last_resync_generation = snapshot.generation;
+        self.refresh_plugins(snapshot.plugin_revision, cx);
         let catalog_ref = &self.catalog;
         let library_ref = &self.library;
         self.downloads

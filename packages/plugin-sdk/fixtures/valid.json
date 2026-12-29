@@ -1,0 +1,24 @@
+{
+  "id": "example.echo",
+  "name": "回显",
+  "name_en": "Echo",
+  "version": "1.0.0",
+  "api": 1,
+  "entry": "index.js",
+  "permissions": {
+    "content": [
+      "readme"
+    ],
+    "network": []
+  },
+  "commands": [
+    {
+      "id": "echo",
+      "location": "app.readme.actions",
+      "title": "回显正文",
+      "title_en": "Echo text"
+    }
+  ],
+  "settings": [],
+  "description": "Optional v1 metadata"
+}

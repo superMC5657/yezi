@@ -2579,6 +2579,7 @@ fn recovery_preserves_unknown_values_clears_confirmed_empty_and_rejects_late_sna
                 has_list_scope: true,
                 has_org_scope: true,
             })),
+            plugin_revision: 0,
             quota_revision: 0,
             host_quotas: None,
         };

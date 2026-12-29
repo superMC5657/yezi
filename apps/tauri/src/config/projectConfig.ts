@@ -46,7 +46,7 @@ export interface ProjectConfigSnapshot {
 }
 
 const FALLBACK_CONFIG: ProjectConfigSnapshot = {
-  compileLocks: ['layout', 'license_gate', 'launchpad', 'trends', 'site'],
+  compileLocks: ['app', 'plugins', 'updater', 'layout', 'license_gate', 'launchpad', 'trends', 'site'],
   limits: {
     onlineSearchPageSize: 20,
     recentViewDisplayLimit: 8,

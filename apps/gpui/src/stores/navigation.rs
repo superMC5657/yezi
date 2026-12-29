@@ -171,6 +171,7 @@ pub enum OpenModal {
         app_id: String,
         name: String,
     },
+    Plugins(Option<yezi_core::services::plugins::Reference>),
     RulesManager,
     LaunchpadDiscussion {
         source: gpui::WeakEntity<crate::views::launchpad::LaunchpadView>,

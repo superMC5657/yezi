@@ -35,9 +35,11 @@ pub struct UpdateCheckFinished {
     pub total_found: usize,
 }
 
-/// 核心运行时向 UI 广播的 10 类强类型领域事件。
+/// 核心运行时向 UI 广播的 强类型领域事件。
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
+    /// 只发布插件服务已提交的修订号，正文与结果仅由发起请求接收。
+    PluginsChanged(u64),
     /// 主机配额已接受并立即可见；后台按批持久化。
     QuotaUpdated(HostQuotaEvent),
     /// 关注应用发现新版本提醒。
@@ -81,7 +83,8 @@ impl SignalMarks {
                 self.update_check_finished += 1;
                 self.last_update_check = Some(payload.clone());
             }
-            CoreEvent::QuotaUpdated(_)
+            CoreEvent::PluginsChanged(_)
+            | CoreEvent::QuotaUpdated(_)
             | CoreEvent::WatchUpdated(_)
             | CoreEvent::IconReady(_)
             | CoreEvent::DownloadProgress(_)
@@ -299,8 +302,9 @@ mod tests {
         DownloadProgressPayload, HostQuotaEvent, UpdateItem, WatchUpdatedPayload,
     };
 
-    fn sample_events_all_10() -> Vec<CoreEvent> {
+    fn sample_events() -> Vec<CoreEvent> {
         vec![
+            CoreEvent::PluginsChanged(42),
             CoreEvent::QuotaUpdated(HostQuotaEvent {
                 resource: Default::default(),
                 host: "github.com".to_string(),
@@ -362,6 +366,7 @@ mod tests {
 
     fn event_discriminant_name(ev: &CoreEvent) -> &'static str {
         match ev {
+            CoreEvent::PluginsChanged(_) => "PluginsChanged",
             CoreEvent::QuotaUpdated(_) => "QuotaUpdated",
             CoreEvent::WatchUpdated(_) => "WatchUpdated",
             CoreEvent::OAuthExpired => "OAuthExpired",
@@ -380,7 +385,7 @@ mod tests {
         let hub = EventHub::new(2);
         let mut first = hub.subscribe();
         let mut second = hub.subscribe();
-        let event = sample_events_all_10()
+        let event = sample_events()
             .into_iter()
             .find(|e| matches!(e, CoreEvent::UpdateItemFound(_)))
             .unwrap();
@@ -452,7 +457,7 @@ mod tests {
     #[test]
     fn emit_without_subscribers_silently_drops() {
         let hub = EventHub::default();
-        for ev in sample_events_all_10() {
+        for ev in sample_events() {
             hub.emit(ev);
         }
         let mut rec = EventRecorder::new(&hub);
@@ -460,13 +465,13 @@ mod tests {
     }
 
     #[test]
-    fn event_hub_delivers_all_10_variants_to_multiple_subscribers() {
+    fn event_hub_delivers_all_variants_to_multiple_subscribers() {
         let hub = EventHub::default();
         let mut r1 = EventRecorder::new(&hub);
         let mut r2 = EventRecorder::new(&hub);
 
-        let sent = sample_events_all_10();
-        assert_eq!(sent.len(), 10);
+        let sent = sample_events();
+        assert_eq!(sent.len(), 11);
         for ev in sent {
             hub.emit(ev);
         }
@@ -474,6 +479,7 @@ mod tests {
         let got1: Vec<&'static str> = r1.drain().iter().map(event_discriminant_name).collect();
         let got2: Vec<&'static str> = r2.drain().iter().map(event_discriminant_name).collect();
         let expected = vec![
+            "PluginsChanged",
             "QuotaUpdated",
             "WatchUpdated",
             "OAuthExpired",

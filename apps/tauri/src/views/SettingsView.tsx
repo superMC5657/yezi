@@ -204,6 +204,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   ]);
 
   const showData = matchGroup([
+    t('plugins.title'), 'bun', 'plugin',
     t('settings.data_management'),
     t('settings.user_data'),
     t('settings.logs'),

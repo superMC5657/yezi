@@ -150,6 +150,7 @@ impl QuotaAttempt {
 #[derive(Default)]
 struct OAuthSession {
     generation: u64,
+    revoking: bool,
     fingerprint: Option<String>,
     quota_fingerprint: Option<String>,
 }
@@ -369,6 +370,7 @@ impl RuntimeSignals {
         let mut session = self.oauth_session.lock().unwrap_or_else(|e| e.into_inner());
         let announce = session.generation != 0;
         session.generation += 1;
+        session.revoking = false;
         session.fingerprint = oauth_token.map(fingerprint);
         session.quota_fingerprint = oauth_token.or(fallback).map(fingerprint);
         let mut quotas = self
@@ -417,18 +419,28 @@ impl RuntimeSignals {
             .is_ok_and(|session| session.generation == generation)
     }
 
+    /// Sensitive deliveries must stop as soon as a valid 401 is queued, including
+    /// the interval before the credential writer can acquire the database lock.
+    pub fn active_auth_generation(&self, token: Option<&str>) -> Option<u64> {
+        let session = self.oauth_session.lock().ok()?;
+        (!session.revoking && token.map(fingerprint) == session.fingerprint)
+            .then_some(session.generation)
+    }
+
     fn send_auth_expired(&self, generation: u64) {
         if let Some(ref tx) = self.auth_tx {
-            let _ = tx.send(generation);
+            let mut session = self.oauth_session.lock().unwrap_or_else(|e| e.into_inner());
+            if session.generation == generation {
+                session.revoking = true;
+                let _ = tx.send(generation);
+            }
         }
     }
 
     /// Explicit runtime notification, not a transport's response classifier.
     /// HTTP requests must instead retain an AuthAttempt from before sending.
     pub fn notify_auth_expired(&self) {
-        if let Ok(session) = self.oauth_session.lock() {
-            self.send_auth_expired(session.generation);
-        }
+        self.send_auth_expired(self.auth_generation());
     }
 
     /// Read a persisted baseline once. A missing read never claims a full snapshot.

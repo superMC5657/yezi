@@ -1,0 +1,70 @@
+import { listen } from '@tauri-apps/api/event';
+import { CMD } from '../api';
+import { tauriInvoke } from './client';
+
+export type Access = 'once' | 'session' | 'always';
+export type Kind = 'readme' | 'changelog';
+export type Source = 'development' | 'local' | 'bundled';
+export interface Reference {
+  appId: string; kind: Kind; language: string; digest: string; releaseId?: string; tag?: string;
+}
+export interface Named { title: string; title_en?: string | null; id: string }
+export interface Package {
+  source: Source;
+  digest: string;
+  manifest: {
+    id: string; version: string; name: string; name_en?: string | null;
+    publisher: string; purpose: string; forwarding: boolean; paid: boolean;
+    permissions: { content: Kind[]; network: string[] };
+    commands: (Named & { location: string })[];
+    settings: (Named & { kind: 'text' | 'enum' | 'dynamic'; options: string[]; default: string })[];
+  };
+}
+export interface Installed {
+  package: Package; previous?: Package | null; generation: string; settings: Record<string, string>;
+  enabled: boolean; paused?: string; grants: { account: string; command: string; kind: Kind; duration: Access }[];
+}
+export interface Snapshot {
+  revision: number;
+  development: boolean;
+  bundled: string[];
+  plugins: Record<string, Installed>;
+  runtime: {
+    state: 'missing' | 'ready' | 'unsupported' | 'preparing' | 'failed'; version: string; target: string;
+    disk: number; bytes: number; downloaded: number; error?: string | null;
+  };
+  diagnostics: { id: string; version: string; phase: string; elapsed_ms: number; error?: string | null }[];
+}
+export interface Preview { package: Package; current?: Installed | null; token: string; id: string }
+export interface Prompt { plugin: Installed; repo: string; command: string; account: string; permit: string; granted: boolean }
+export interface Output { type: 'text' | 'markdown'; content: string }
+export type Action =
+  | { action: 'snapshot' | 'clean' }
+  | { action: 'bundled'; name: string }
+  | { action: 'install'; token: string; enable: boolean }
+  | { action: 'enable'; id: string; enabled: boolean }
+  | { action: 'rollback' | 'revoke'; id: string }
+  | { action: 'remove'; id: string; purge: boolean }
+  | { action: 'configure'; id: string; settings: Record<string, string> }
+  | { action: 'options'; id: string; key: string; request: string; locale: string }
+  | { action: 'authorize'; id: string; command: string; reference: Reference; request: string; locale: string }
+  | { action: 'run'; permit: string; access: Access }
+  | { action: 'cancel' | 'repair'; request: string };
+
+export function pluginAction<T = null>(payload: Action) {
+  return tauriInvoke<T>(CMD.pluginAction, { payload });
+}
+export function choosePlugin(development: boolean) {
+  return tauriInvoke<Preview | null>(CMD.pluginPreview, { development });
+}
+export function observePlugins(callback: () => void) {
+  return listen<number>('yezi://plugins-changed', callback);
+}
+export async function pluginReference(source: Omit<Reference, 'digest'>, text: string): Promise<Reference> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  const digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  const { appId, kind, language, releaseId, tag } = source;
+  const reference = { appId, kind, language, digest, ...(kind === 'changelog' ? { releaseId, tag } : {}) };
+  await tauriInvoke(CMD.pluginReference, { reference });
+  return reference;
+}

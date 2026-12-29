@@ -1,0 +1,35 @@
+{
+  "id": "example.echo",
+  "name": "本地回显",
+  "name_en": "Local echo",
+  "version": "1.0.0",
+  "api": 1,
+  "entry": "index.js",
+  "publisher": "Example",
+  "purpose": "仅在本地回显正文",
+  "forwarding": false,
+  "paid": false,
+  "permissions": {
+    "content": [
+      "readme"
+    ],
+    "network": []
+  },
+  "commands": [
+    {
+      "id": "echo",
+      "location": "app.readme.actions",
+      "title": "回显正文",
+      "title_en": "Echo text"
+    }
+  ],
+  "settings": [
+    {
+      "id": "format",
+      "title": "输出格式",
+      "title_en": "Format",
+      "kind": "dynamic",
+      "default": "text"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+// This runs only during an author's build, in a disposable Bun process.
+import { readFileSync } from "node:fs"
+import type { Manifest } from "./manifest"
+
+function matches(map: unknown, names: string[]) {
+  if (!map || typeof map !== "object" || Array.isArray(map)) return false
+  return Object.keys(map).length === names.length
+    && names.every(k => Object.hasOwn(map, k) && typeof Reflect.get(map, k) === "function")
+}
+
+const manifest: Manifest = JSON.parse(readFileSync("plugin.json", "utf8"))
+const url = URL.createObjectURL(new Blob([readFileSync("index.js")], { type: "text/javascript" }))
+const entry = await import(url)
+URL.revokeObjectURL(url)
+const plugin = entry.default
+const dynamic = manifest.settings.filter(s => s.kind === "dynamic").map(s => s.id)
+if (!plugin || Object.keys(entry).length !== 1
+    || !matches(plugin.commands, manifest.commands.map(c => c.id))
+    || !matches(plugin.options ?? {}, dynamic)) process.exit(1)
+// Explicit success code distinguishes a premature process.exit(0).
+process.exit(42)

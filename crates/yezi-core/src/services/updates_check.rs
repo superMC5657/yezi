@@ -832,10 +832,10 @@ mod watch_first_seen_tests {
 mod batch_tests;
 
 #[cfg(test)]
-mod inventory_tests {
+pub(super) mod inventory_tests {
     use super::*;
 
-    pub(super) fn inventory_fixture(
+    pub(in crate::services) fn inventory_fixture(
         dir: &std::path::Path,
         install_path: &std::path::Path,
         method: &str,

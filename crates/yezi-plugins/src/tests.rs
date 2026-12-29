@@ -1,0 +1,743 @@
+use super::*;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the pinned release ZIP in YEZI_TEST_BUN_ZIP"]
+async fn managed_runtime() {
+    let dir = tempfile::Builder::new()
+        .prefix("插件 runtime ")
+        .tempdir()
+        .unwrap();
+    let p = Arc::new(Policy::default());
+    let rt = Arc::new(runtime::Runtime::new(
+        dir.path().to_owned(),
+        p.clone(),
+        Arc::new(|| {}),
+    ));
+    *rt.fixture.lock().unwrap() = Some(Ok(std::env::var_os("YEZI_TEST_BUN_ZIP").unwrap().into()));
+    let a = CancellationToken::new();
+    let b = CancellationToken::new();
+    let (first, second, _) = tokio::join!(rt.acquire(false, &a), rt.acquire(false, &b), async {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        a.cancel()
+    });
+    assert!(matches!(first, Err(Error::Cancelled)));
+    let host = second.unwrap();
+    println!("managed PID {}", host.pid);
+    let hanging = json!({"generation":"during-load","commands":[],"options":[],"script":"await new Promise(()=>{}); export default {}"});
+    let load_stop = CancellationToken::new();
+    let (res, _) = tokio::join!(host.call("load", hanging, &load_stop), async {
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        load_stop.cancel();
+    });
+    assert!(matches!(res, Err(Error::Cancelled)));
+    assert!(host.alive());
+    let bad = json!({"generation":"bad","commands":["echo"],"options":[],"script":"export default {commands:{other:()=>0}}"});
+    assert_eq!(host.call("load", bad, &b).await, Err(Error::Load));
+    assert!(host.alive());
+    let params = json!({"generation":"a","commands":["echo"],"options":[],"script":"export default {commands:{echo:({text})=>({type:'text',content:text})}}"});
+    host.call("load", params, &b).await.unwrap();
+    let output = host
+        .call(
+            "command",
+            json!({"name":"echo","generation":"a","data":{},"context":{"text":"你好"}}),
+            &b,
+        )
+        .await
+        .unwrap();
+    assert_eq!(output["value"]["content"], "你好");
+    let (failed,_)=tokio::join!(host.call("load",json!({"generation":"crash","commands":[],"options":[],"script":"await new Promise(()=>{}); export default {}"}),&b),async{
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        host.kill().await;
+    });
+    assert_eq!(failed, Err(Error::Host));
+    assert!(rt.current().is_none());
+    rt.close(false).await.unwrap();
+    let corrupt = dir.path().join("corrupt.zip");
+    fs::write(&corrupt, b"wrong build").unwrap();
+    *rt.fixture.lock().unwrap() = Some(Ok(corrupt));
+    assert!(matches!(rt.acquire(true, &b).await, Err(Error::Integrity)));
+    *rt.fixture.lock().unwrap() = Some(Err(Error::Download));
+    assert!(matches!(rt.acquire(true, &b).await, Err(Error::Download)));
+    rt.acquire(false, &b).await.unwrap();
+    rt.close(true).await.unwrap();
+    assert!(!dir.path().exists());
+}
+
+const VALID: &str = include_str!("../../../packages/plugin-sdk/fixtures/valid.json");
+const BODY: &str = "Private marker 055 中文";
+struct Fake;
+impl Provider for Fake {
+    fn resolve(&self, _: &Reference) -> Result<Evidence> {
+        Ok(Evidence {
+            text: BODY.into(),
+            repo: "example/public".into(),
+            account: "anonymous".into(),
+            session: "1".into(),
+        })
+    }
+}
+impl Events for Fake {
+    fn changed(&self, _: u64) {}
+}
+fn service(dir: &Path) -> Plugins {
+    Plugins::new(
+        dir.to_owned(),
+        "preview",
+        dir.join("bundled"),
+        Policy::default(),
+        Arc::new(Fake),
+        Arc::new(Fake),
+    )
+}
+fn reference() -> Reference {
+    Reference {
+        app_id: "example/public".into(),
+        language: String::new(),
+        kind: Kind::Readme,
+        digest: digest(BODY.as_bytes()),
+        release_id: None,
+        tag: None,
+    }
+}
+fn package(m: &str, js: &str, extra: Option<&str>) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut w = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, text) in [
+        ("plugin.json", m),
+        ("index.js", js),
+        ("README.md", "doc"),
+        ("LICENSE", "test"),
+    ]
+    .into_iter()
+    .chain(extra.map(|n| (n, "bad")))
+    {
+        w.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(text.as_bytes()).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+fn zip(m: &str) -> Vec<u8> {
+    package(
+        m,
+        "export default {commands:{echo:()=>({type:'text',content:'ok'})}}",
+        None,
+    )
+}
+async fn preview(s: &Plugins, path: &Path) -> Preview {
+    let Reply::Preview(reply) = s
+        .dispatch(Action::Preview {
+            path: path.to_owned(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    *reply
+}
+async fn install(s: &Plugins, path: &Path, enable: bool) -> String {
+    let pre = preview(s, path).await;
+    s.dispatch(Action::Install {
+        token: pre.token,
+        enable,
+    })
+    .await
+    .unwrap();
+    pre.id
+}
+async fn prompt(s: &Plugins, id: &str, request: &str) -> Prompt {
+    let Reply::Prompt(p) = s
+        .dispatch(Action::Authorize {
+            id: id.into(),
+            command: "echo".into(),
+            reference: reference(),
+            request: request.into(),
+            locale: "zh-CN".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    *p
+}
+#[test]
+fn api_version_and_strict_manifest() {
+    Manifest::parse(VALID.as_bytes()).unwrap();
+    assert_eq!(
+        Manifest::parse(include_bytes!(
+            "../../../packages/plugin-sdk/fixtures/invalid.json"
+        )),
+        Err(Error::UnsupportedApi)
+    );
+    for (old, new) in [
+        ("example.echo", "example"),
+        ("index.js", "index.exe"),
+        ("1.0.0", "1.0"),
+        ("app.readme.actions", "app.changelog.actions"),
+        ("app.readme.actions", "unknown"),
+        ("\"api\": 1", "\"api\":1,\"api\":1"),
+        ("\"api\": 1", "\"api\":1,\"requires\":[\"ui\"]"),
+        (
+            "\"settings\": []",
+            r#""settings":[{"id":"key","title":"token","kind":"secret"}]"#,
+        ),
+    ] {
+        assert!(
+            Manifest::parse(VALID.replace(old, new).as_bytes()).is_err(),
+            "{new}"
+        );
+    }
+    let mut m: Value = serde_json::from_str(VALID).unwrap();
+    m["commands"] = json!([m["commands"][0], m["commands"][0]]);
+    assert_eq!(Manifest::parse(&encode(&m)), Err(Error::InvalidPackage));
+}
+#[test]
+fn shared_frames_and_no_free_text() {
+    for (fixture, expected) in [
+        (
+            include_str!("../../../packages/plugin-sdk/fixtures/rpc-valid.json"),
+            true,
+        ),
+        (
+            include_str!("../../../packages/plugin-sdk/fixtures/rpc-invalid.json"),
+            false,
+        ),
+    ] {
+        let v: Value = serde_json::from_str(fixture).unwrap();
+        assert_eq!(
+            v == json!({"jsonrpc":"2.0","method":"hello","id":1,"params":{"ipc":IPC}}),
+            expected
+        );
+    }
+    assert!(serde_json::from_value::<Reference>(
+        json!({"appId":"a/b","kind":"readme","language":"","digest":"x","text":BODY})
+    )
+    .is_err());
+    assert!(serde_json::from_value::<Action>(
+        json!({"action":"run","permit":"x","access":"once","isPublic":true})
+    )
+    .is_err())
+}
+#[test]
+fn archive_identity_paths_size_and_static_entry() {
+    let p = Policy::default();
+    for name in [
+        "../file",
+        "Index.js",
+        "a.dll",
+        "node_modules/a.js",
+        "/root",
+        "a.exe",
+    ] {
+        assert!(package::inspect(&package(VALID, "", Some(name)), Source::Local, &p).is_err())
+    }
+    let mut duplicate = package(VALID, "", Some("Index.js"));
+    for i in 0..duplicate.len() - 8 {
+        if &duplicate[i..i + 8] == b"Index.js" {
+            duplicate[i] = b'i'
+        }
+    }
+    assert!(package::inspect(&duplicate, Source::Local, &p).is_err());
+    let official = zip(&VALID.replace("example.", "yezi."));
+    assert!(matches!(
+        package::inspect(&official, Source::Local, &p),
+        Err(Error::Identity)
+    ));
+    package::inspect(&official, Source::Bundled, &p).unwrap();
+    for js in [
+        "MZ\0",
+        "import x from 'foo';export default x",
+        "export default import('https://x')",
+    ] {
+        let bytes = package(VALID, js, None);
+        let pkg = package::inspect(&bytes, Source::Local, &p).unwrap();
+        assert!(package::script(&bytes, &pkg, &p).is_err());
+    }
+    for p in [
+        Policy {
+            zip_bytes: 16,
+            ..p.clone()
+        },
+        Policy {
+            unpacked_bytes: 8,
+            ..p.clone()
+        },
+        Policy {
+            entries: 2,
+            ..p.clone()
+        },
+    ] {
+        assert!(matches!(
+            package::inspect(&zip(VALID), Source::Local, &p),
+            Err(Error::Limit)
+        ))
+    }
+}
+#[tokio::test]
+async fn transaction_rechecks_bytes_upgrade_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path());
+    let path = dir.path().join("a.zip");
+    fs::write(&path, zip(VALID)).unwrap();
+    let pre = preview(&s, &path).await;
+    fs::write(&path, zip(&VALID.replace("1.0.0", "1.0.1"))).unwrap();
+    let action = || Action::Install {
+        token: pre.token.clone(),
+        enable: true,
+    };
+    assert!(s.dispatch(action()).await.is_err());
+    assert!(matches!(s.dispatch(action()).await, Err(Error::Expired)));
+    let id = install(&s, &path, false).await;
+    assert!(!s.snapshot().plugins[&id].enabled);
+    fs::write(&path, zip(&VALID.replace("1.0.0", "1.1.0"))).unwrap();
+    let (a, b) = tokio::join!(preview(&s, &path), preview(&s, &path));
+    let (one, two) = tokio::join!(
+        s.dispatch(Action::Install {
+            token: a.token,
+            enable: true
+        }),
+        s.dispatch(Action::Install {
+            token: b.token,
+            enable: true
+        })
+    );
+    assert!(one.is_ok() && matches!(two, Err(Error::Stale)));
+    let reopened = service(dir.path());
+    let item = reopened.snapshot().plugins[&id].clone();
+    assert!(!item.enabled);
+    assert_eq!(item.package.manifest.version, "1.1.0");
+    let root = dir.path().join("plugins/preview");
+    fs::write(package::version(&root, &item.package), "corrupt").unwrap();
+    reopened
+        .dispatch(Action::Rollback { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened.snapshot().plugins[&id].package.manifest.version,
+        "1.0.1"
+    );
+    assert!(reopened
+        .dispatch(Action::Rollback { id: id.clone() })
+        .await
+        .is_err());
+    assert!(reopened.snapshot().runtime.pid.is_none());
+    assert!(Plugins::new(
+        dir.path().into(),
+        "stable",
+        PathBuf::new(),
+        Policy::default(),
+        Arc::new(Fake),
+        Arc::new(Fake)
+    )
+    .snapshot()
+    .plugins
+    .is_empty());
+}
+#[tokio::test]
+async fn one_shot_authorization_revocation_and_private_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path());
+    let path = dir.path().join("a.zip");
+    fs::write(&path, zip(VALID)).unwrap();
+    let id = install(&s, &path, true).await;
+    let a = prompt(&s, &id, "req").await;
+    s.dispatch(Action::Cancel {
+        request: "req".into(),
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        s.dispatch(Action::Run {
+            permit: a.permit,
+            access: Access::Once
+        })
+        .await,
+        Err(Error::Expired)
+    ));
+    let a = prompt(&s, &id, "req").await;
+    let run = || Action::Run {
+        permit: a.permit.clone(),
+        access: Access::Always,
+    };
+    assert!(matches!(
+        s.dispatch(run()).await,
+        Err(Error::Download | Error::Unsupported)
+    ));
+    assert!(matches!(s.dispatch(run()).await, Err(Error::Expired)));
+    let other = service(dir.path());
+    assert!(prompt(&other, &id, "allow").await.granted);
+    other.session_changed();
+    assert!(!prompt(&other, &id, "again").await.granted);
+    let pkg = &s.snapshot().plugins[&id].package;
+    let p = Policy::default();
+    let root = dir.path().join("plugins/preview");
+    let data = Map::from([("key".into(), json!(55))]);
+    package::save(&root, pkg, &p, &data).unwrap();
+    let mut other = pkg.clone();
+    other.manifest.id = "example.other".into();
+    assert_eq!(package::storage(&root, &other, &p).unwrap().len(), 0);
+    for (key, value) in [("../bad", "v".into()), ("key", "a".repeat(p.value_bytes))] {
+        assert_eq!(
+            package::save(&root, pkg, &p, &Map::from([(key.into(), json!(value))])),
+            Err(Error::Storage)
+        );
+    }
+    s.dispatch(Action::Remove {
+        id: id.clone(),
+        purge: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(package::storage(&root, pkg, &p).unwrap(), data);
+    install(&s, &path, true).await;
+    assert!(!prompt(&s, &id, "after").await.granted);
+    s.dispatch(Action::Remove { id, purge: true })
+        .await
+        .unwrap();
+    assert!(package::storage(&root, pkg, &p).unwrap().is_empty());
+}
+
+#[cfg(all(windows, target_arch = "x86_64", debug_assertions))]
+mod acceptance {
+    use super::*;
+    use tokio::time::sleep;
+    async fn set(s: &Plugins, id: &str, mode: &str) {
+        s.dispatch(Action::Configure {
+            id: id.into(),
+            settings: Map::from([
+                ("mode".into(), mode.into()),
+                ("delay_ms".into(), "4000".into()),
+            ]),
+        })
+        .await
+        .unwrap();
+    }
+    async fn run(s: &Plugins, id: &str, req: &str, access: Access) -> Result<String> {
+        let p = prompt(s, id, req).await;
+        let Reply::Output(v) = s
+            .dispatch(Action::Run {
+                permit: p.permit,
+                access,
+            })
+            .await?
+        else {
+            panic!()
+        };
+        Ok(v["content"].as_str().unwrap().into())
+    }
+    async fn cancel(s: &Plugins, req: &str) -> Instant {
+        sleep(Duration::from_millis(160)).await;
+        let t = Instant::now();
+        s.dispatch(Action::Cancel {
+            request: req.into(),
+        })
+        .await
+        .unwrap();
+        t
+    }
+    async fn develop(s: &Plugins, path: &Path) -> String {
+        let Reply::Preview(p) = s
+            .dispatch(Action::Develop { path: path.into() })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        s.dispatch(Action::Install {
+            token: p.token,
+            enable: true,
+        })
+        .await
+        .unwrap();
+        p.id
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "set YEZI_TEST_BUN_ZIP and YEZI_TEST_PACKAGES to isolated acceptance fixtures"]
+    async fn unknown_plugins() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases = PathBuf::from(std::env::var_os("YEZI_TEST_PACKAGES").unwrap());
+        let s = service(dir.path());
+        *s.0.runtime.fixture.lock().unwrap() =
+            Some(Ok(std::env::var_os("YEZI_TEST_BUN_ZIP").unwrap().into()));
+        let a = install(&s, &cases.join("a.zip"), false).await;
+        let b = install(&s, &cases.join("b.zip"), true).await;
+        assert!(s.snapshot().runtime.pid.is_none());
+        s.dispatch(Action::Enable {
+            id: a.clone(),
+            enabled: true,
+        })
+        .await
+        .unwrap();
+        assert!(s.snapshot().runtime.pid.is_none());
+        let option = |id: &str| Action::Options {
+            id: id.into(),
+            key: "mode".into(),
+            request: nonce(),
+            locale: "en-US".into(),
+        };
+        let (one, two) = tokio::join!(s.dispatch(option(&a)), s.dispatch(option(&b)));
+        for r in [one, two] {
+            let Reply::Output(v) = r.unwrap() else {
+                panic!()
+            };
+            assert!(v.as_array().unwrap().contains(&json!("sync")))
+        }
+        let pid = s.snapshot().runtime.pid.unwrap();
+        println!("a={a}, b={b}, shared pid={pid}");
+        set(&s, &a, "flood").await;
+        let (one, two) = tokio::join!(
+            run(&s, &a, "a", Access::Session),
+            run(&s, &b, "b", Access::Once)
+        );
+        assert_eq!(one.unwrap(), BODY);
+        assert_eq!(two.unwrap(), BODY);
+        assert!(prompt(&s, &a, "saved").await.granted);
+        assert!(!prompt(&s, &b, "not-saved").await.granted);
+        assert_eq!(s.snapshot().runtime.pid, Some(pid));
+        for mode in ["busy", "hang", "delay"] {
+            set(&s, &a, mode).await;
+            let (r, t, bval) = tokio::join!(
+                run(&s, &a, "cancel", Access::Once),
+                cancel(&s, "cancel"),
+                run(&s, &b, "other", Access::Once)
+            );
+            assert_eq!(r, Err(Error::Cancelled));
+            assert_eq!(bval.unwrap(), BODY);
+            println!("{mode} cancellation {:?}, pid={pid}", t.elapsed());
+            assert_eq!(s.snapshot().runtime.pid, Some(pid));
+        }
+        set(&s, &a, "sync").await;
+        set(&s, &b, "hang").await;
+        let (r, t, bval) = tokio::join!(
+            run(&s, &a, "sync", Access::Once),
+            cancel(&s, "sync"),
+            run(&s, &b, "other", Access::Once)
+        );
+        assert_eq!(r, Err(Error::Cancelled));
+        assert_eq!(bval, Err(Error::Host));
+        assert!(s.snapshot().runtime.pid.is_none());
+        println!("sync global reap {:?}, collateral={bval:?}", t.elapsed());
+        set(&s, &b, "echo").await;
+        assert_eq!(run(&s, &b, "recovery", Access::Once).await.unwrap(), BODY);
+        let next = s.snapshot().runtime.pid.unwrap();
+        println!("manual recovery pid={next}");
+        assert_ne!(next, pid);
+        set(&s, &a, "fail").await;
+        assert_eq!(
+            run(&s, &a, "fail", Access::Once).await,
+            Err(Error::Execution)
+        );
+        assert!(s.snapshot().plugins[&a].paused.is_some());
+        s.dispatch(Action::Enable {
+            id: a.clone(),
+            enabled: true,
+        })
+        .await
+        .unwrap();
+        set(&s, &a, "storage").await;
+        set(&s, &b, "storage").await;
+        let (r1, r2) = tokio::join!(
+            run(&s, &a, "write1", Access::Always),
+            run(&s, &a, "write2", Access::Once)
+        );
+        assert_eq!([r1.unwrap(), r2.unwrap()], ["1", "2"]);
+        assert_eq!(run(&s, &b, "isolated", Access::Session).await.unwrap(), "1");
+        s.shutdown().await;
+        assert!(s.snapshot().runtime.pid.is_none());
+        let s = service(dir.path());
+        assert!(prompt(&s, &a, "saved").await.granted);
+        assert!(!prompt(&s, &b, "transient").await.granted);
+        assert_eq!(run(&s, &a, "restart", Access::Once).await.unwrap(), "3");
+        install(&s, &cases.join("upgrade.zip"), false).await;
+        assert!(!prompt(&s, &a, "new-version").await.granted);
+        assert_eq!(run(&s, &a, "migrated", Access::Once).await.unwrap(), "4");
+        s.dispatch(Action::Rollback { id: a.clone() })
+            .await
+            .unwrap();
+        assert!(!prompt(&s, &a, "old-version").await.granted);
+        let path = cases.join("a/dist/dev");
+        let dev = develop(&s, &path).await;
+        assert_ne!(dev, a);
+        assert_eq!(
+            run(&s, &dev, "deny", Access::Always).await,
+            Err(Error::Denied)
+        );
+        assert_eq!(run(&s, &dev, "dev", Access::Once).await.unwrap(), BODY);
+        let gen = s.snapshot().plugins[&dev].generation.clone();
+        develop(&s, &path).await;
+        assert_ne!(s.snapshot().plugins[&dev].generation, gen);
+        let fail = dir.path().join("bad-dev");
+        fs::create_dir(&fail).unwrap();
+        for file in ["plugin.json", "LICENSE", "README.md"] {
+            fs::copy(path.join(file), fail.join(file)).unwrap();
+        }
+        fs::write(fail.join("index.js"), "export default {commands:{}}").unwrap();
+        develop(&s, &fail).await;
+        assert_eq!(
+            run(&s, &dev, "failed-load", Access::Once).await,
+            Err(Error::Load)
+        );
+        assert_eq!(run(&s, &dev, "previous", Access::Once).await.unwrap(), BODY);
+        set(&s, &dev, "delay").await;
+        let (r, _) = tokio::join!(run(&s, &dev, "stale", Access::Once), async {
+            sleep(Duration::from_millis(100)).await;
+            develop(&s, &path).await
+        });
+        assert_eq!(r, Err(Error::Cancelled));
+        set(&s, &a, "delay").await;
+        let (r, _) = tokio::join!(run(&s, &a, "revoking", Access::Always), async {
+            sleep(Duration::from_millis(100)).await;
+            s.dispatch(Action::Revoke { id: a.clone() }).await.unwrap()
+        });
+        assert_eq!(r, Err(Error::Cancelled));
+        assert!(!prompt(&s, &a, "revoked").await.granted);
+        assert!(!String::from_utf8(encode(&s.snapshot()))
+            .unwrap()
+            .contains(BODY));
+        for id in [a, b, dev] {
+            s.dispatch(Action::Remove { id, purge: true })
+                .await
+                .unwrap();
+        }
+        assert!(s.snapshot().plugins.is_empty());
+        s.shutdown().await;
+        println!("shutdown pid={:?}", s.snapshot().runtime.pid);
+        assert!(s.snapshot().runtime.pid.is_none());
+    }
+}
+
+#[test]
+fn sdk_data_bounds_and_nested_sensitive_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Policy::default();
+    let pkg = package::inspect(&zip(VALID), Source::Local, &p).unwrap();
+    let nested = json!({"list":[{"body":BODY}]});
+    assert!(package::private_value(&nested, &[BODY]));
+    assert!(package::private_value(&json!([{"apiKey":"ignored"}]), &[]));
+    assert_eq!(
+        package::save(
+            dir.path(),
+            &pkg,
+            &p,
+            &Map::from([("token".into(), json!("test"))])
+        ),
+        Err(Error::Storage)
+    );
+    p.storage_bytes = 16;
+    let data = Map::from([("one".into(), json!("a")), ("two".into(), json!("b"))]);
+    assert_eq!(
+        package::save(dir.path(), &pkg, &p, &data),
+        Err(Error::Storage)
+    );
+}
+#[tokio::test]
+async fn registry_commit_failure_keeps_the_last_readable_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path());
+    let path = dir.path().join("probe.zip");
+    fs::write(&path, zip(VALID)).unwrap();
+    let id = install(&s, &path, true).await;
+    let before = s.snapshot().plugins[&id].generation.clone();
+    fs::write(&path, zip(&VALID.replace("1.0.0", "1.0.1"))).unwrap();
+    let next = preview(&s, &path).await;
+    let marker = dir.path().join("plugins/preview/registry.json");
+    let original = marker.with_extension("original");
+    fs::rename(&marker, &original).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert!(matches!(
+        s.dispatch(Action::Install {
+            token: next.token,
+            enable: true
+        })
+        .await,
+        Err(Error::Io)
+    ));
+    assert_eq!(s.snapshot().plugins[&id].generation, before);
+    fs::remove_dir(&marker).unwrap();
+    fs::rename(&original, &marker).unwrap();
+    let restored = service(dir.path());
+    assert_eq!(restored.snapshot().plugins[&id].generation, before);
+    assert_eq!(
+        restored.snapshot().plugins[&id].package.manifest.version,
+        "1.0.0"
+    );
+}
+#[tokio::test]
+async fn preflight_never_needs_bun_and_unverified_targets_stay_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = Policy::default();
+    policy.targets.clear();
+    policy.preview_seconds = 0;
+    let s = Plugins::new(
+        dir.path().into(),
+        "stable",
+        PathBuf::new(),
+        policy,
+        Arc::new(Fake),
+        Arc::new(Fake),
+    );
+    let path = dir.path().join("a.zip");
+    fs::write(&path, zip(VALID)).unwrap();
+    let token = preview(&s, &path).await.token;
+    assert!(matches!(
+        s.dispatch(Action::Install {
+            token,
+            enable: true
+        })
+        .await,
+        Err(Error::Expired)
+    ));
+    assert!(matches!(
+        s.dispatch(Action::Repair { request: nonce() }).await,
+        Err(Error::Unsupported)
+    ));
+    assert_eq!(s.snapshot().runtime.state, "unsupported");
+    assert!(!dir.path().join("plugins").exists());
+}
+#[tokio::test]
+async fn linked_or_changed_development_output_is_not_adopted() {
+    #[cfg(debug_assertions)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let s = service(dir.path());
+        let out = dir.path().join("dev");
+        fs::create_dir(&out).unwrap();
+        for (name, data) in [
+            ("plugin.json", VALID),
+            ("README.md", "doc"),
+            ("LICENSE", "test"),
+            ("index.js", "export default {}"),
+        ] {
+            fs::write(out.join(name), data).unwrap()
+        }
+        let Reply::Preview(pre) = s
+            .dispatch(Action::Develop { path: out.clone() })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        fs::write(out.join("index.js"), "corrupt").unwrap();
+        assert!(matches!(
+            s.dispatch(Action::Install {
+                token: pre.token,
+                enable: true
+            })
+            .await,
+            Err(Error::Integrity)
+        ));
+        assert!(s.snapshot().plugins.is_empty());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&out, dir.path().join("alias")).unwrap();
+            assert!(s
+                .dispatch(Action::Develop {
+                    path: dir.path().join("alias")
+                })
+                .await
+                .is_err());
+        }
+    }
+}

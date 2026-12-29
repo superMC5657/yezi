@@ -77,6 +77,7 @@ pub fn effective_app_config(opts: &BootstrapOptions) -> AppConfig {
 /// 滞后重同步权威快照（订阅者收到 `RecvError::Lagged` 后调用 [`CoreRuntime::resync_snapshot`] 获取）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RuntimeSnapshot {
+    pub plugin_revision: u64,
     pub generation: u64,
     pub downloads: Vec<models::DownloadTask>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,6 +205,7 @@ fn migrate_startup_dirs(opts: &BootstrapOptions, app: &AppConfig) -> (RuntimePat
 
 /// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与强类型发布通道。
 pub struct CoreRuntime {
+    pub plugins: crate::services::plugins::PluginFacade,
     window_writes: crate::services::window_writes::WindowWrites,
     client_update_tasks: Arc<crate::services::client_update::ClientUpdateTasks>,
     pub(crate) tokio: tokio::runtime::Handle,
@@ -285,7 +287,11 @@ impl CoreRuntime {
         let tasks = self.signals.tasks();
         tasks.begin_shutdown();
         self.window_writes.close();
-        tokio::time::timeout(maximum, tasks.drain()).await.is_ok()
+        tokio::time::timeout(maximum, async {
+            tokio::join!(tasks.drain(), self.plugins.shutdown());
+        })
+        .await
+        .is_ok()
     }
 
     /// Short cache/network exit budget. A durable operation that exceeded
@@ -448,6 +454,7 @@ impl CoreRuntime {
 
         let db_arc = Arc::new(Mutex::new(db));
         let state = Arc::new(AppState {
+            plugin_session: Default::default(),
             #[cfg(feature = "test-isolated-config")]
             draft_api: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
@@ -481,6 +488,8 @@ impl CoreRuntime {
             events: Arc::clone(&events),
             signals: signals.clone(),
         });
+
+        let plugins = crate::services::plugins::PluginFacade::new(&state, opts.tokio.clone());
 
         if let Err(error) = crate::installer::startup::reconcile(state.as_ref()) {
             log::warn!("未完成的安装或恢复记录需要人工核对：{error}");
@@ -565,6 +574,7 @@ impl CoreRuntime {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .reset();
+                            state.plugin_session_changed();
                             auth_hub.emit(CoreEvent::OAuthExpired);
                         }
                     })
@@ -642,6 +652,7 @@ impl CoreRuntime {
         }
 
         Ok(Arc::new(Self {
+            plugins,
             window_writes: Default::default(),
             client_update_tasks: Arc::default(),
             tokio: opts.tokio.clone(),
@@ -696,6 +707,7 @@ impl CoreRuntime {
 
     pub(crate) fn read_snapshot(&self, generation: u64) -> RuntimeSnapshot {
         let mut snapshot = RuntimeSnapshot {
+            plugin_revision: self.plugins.revision(),
             generation,
             downloads: self.state.downloads.snapshot(),
             cached_updates: None,

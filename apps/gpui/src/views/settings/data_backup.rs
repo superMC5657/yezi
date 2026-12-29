@@ -31,7 +31,7 @@ pub fn matches_data_backup_search(query: &str, locale: Locale) -> bool {
         t(locale, "settings.import_user_data"),
         t(locale, "settings.log_dir_label"),
         t(locale, "zlog.export"),
-        "backup export import json log bundle token app list",
+        "backup export import json log bundle token app list plugin plugins bun 插件",
         "数据 管理 备份 导出 导入 日志 应用列表",
     )
     .to_lowercase();
@@ -414,6 +414,15 @@ impl Render for DataBackupSection {
                         .on_click(cx.listener(|this, _, _, cx| this.export_logs(cx))),
                     ),
             )
+            .child(SettingsRow::new(t(locale, "plugins.title")).control(
+                ActionButton::new("manage-plugins", t(locale, "plugins.manage")).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.app_store.update(cx, |s, cx| {
+                            s.open_modal(crate::stores::OpenModal::Plugins(None), cx)
+                        });
+                    }),
+                ),
+            ))
             .when_some(self.notice.read(cx).feedback().cloned(), |this, entry| {
                 this.child(settings_notice(entry.tone, entry.text))
             });

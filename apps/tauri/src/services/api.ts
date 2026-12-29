@@ -3,6 +3,7 @@ import { PROJECT_CONFIG } from '../config/projectConfig';
 import * as catalogApi from './api/catalog';
 import * as installerApi from './api/installer';
 import * as launchpadApi from './api/launchpad';
+import * as pluginsApi from './api/plugins';
 import * as settingsApi from './api/settings';
 import * as socialApi from './api/social';
 import { isTauri, tauriInvoke } from './api/client';
@@ -61,6 +62,9 @@ export interface AppIconCycleResult {
 
 /** 全部 Tauri 命令名的唯一来源。 */
 export const CMD = {
+  pluginAction: 'plugin_action',
+  pluginReference: 'plugin_reference',
+  pluginPreview: 'plugin_preview',
   search: 'search_apps',
   searchOnline: 'search_apps_online',
   enrichTrendRepos: 'enrich_trend_repos',
@@ -232,6 +236,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
 export const ONLINE_SEARCH_PER_PAGE = PROJECT_CONFIG.limits.onlineSearchPageSize;
 
 export const tauriApi = {
+  pluginAction: pluginsApi.pluginAction,
+  pluginReference: pluginsApi.pluginReference,
+  choosePlugin: pluginsApi.choosePlugin,
+  observePlugins: pluginsApi.observePlugins,
   // Catalog / Discovery / Details
   searchApps: catalogApi.searchApps,
   getAffinityProfileSummary: catalogApi.getAffinityProfileSummary,
