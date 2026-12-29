@@ -6,7 +6,7 @@ use crate::github::{
 
 const OTHER: &str = "sample/other";
 
-fn publish(rt: &CoreRuntime, rows: Vec<CatalogItem>) {
+pub(super) fn publish(rt: &CoreRuntime, rows: Vec<CatalogItem>) {
     let db = rt.state.db().unwrap();
     let url = crate::config::ProjectConfig::default()
         .catalog

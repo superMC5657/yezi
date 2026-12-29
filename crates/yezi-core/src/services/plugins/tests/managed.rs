@@ -1,4 +1,6 @@
 //! Run explicitly with YEZI_TEST_BUN_EXE set to the pinned release executable.
+#[cfg(feature = "test-isolated-config")]
+mod snapshots;
 use super::*;
 use std::{fs, io::Write, path::Path, time::Duration};
 use tokio::time::{sleep, timeout};

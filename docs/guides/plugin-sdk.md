@@ -131,3 +131,13 @@ Windows x64 可用 PowerShell 7.3+ 和 7-Zip 复核两份 NSIS 产物。准备�
 ```powershell
 pwsh -NoProfile -File scripts/test-windows-text-plugins.ps1 -BunExe $bun -V1Packages $legacy -TauriInstaller $stable -GpuiInstaller $preview
 ```
+
+## 执行权限实验
+
+安装本地插件前应将其作为当前用户权限的代码检查。Worker、包签名、权限声明与静态校验都不能阻止插件自行读写文件或联网。收到的公开应用选择是单次快照。SDK 没有原始事件订阅、个人清单或业务写操作。详情见[信任决策](../adr/0042-plugin-trust.md)。
+
+在 Windows x64 可用下列命令复验[共享进程、独立容器与无导入模块](../../crates/yezi-plugins/tests/execution_modes.rs)的区别。传入固定版本的受管 Bun。脚本只对隔离样本运行，会创建并删除随机命名的临时 AppContainer 配置，测试子进程使用临时工作目录和本机模拟服务。这两种实验模式不是插件可用的执行目标。
+
+```powershell
+pwsh -NoProfile -File scripts/test-windows-plugin-modes.ps1 -BunExe $bun
+```

@@ -818,3 +818,106 @@ async fn changing_only_the_publication_date_invalidates_the_preview() {
     ));
     assert!(s.snapshot().runtime.pid.is_none());
 }
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the pinned YEZI_TEST_BUN_EXE"]
+async fn reviewed_content_examples_need_no_service_and_still_require_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    provision(dir.path());
+    let s = service(dir.path());
+    let mut v1: Value = serde_json::from_str(VALID).unwrap();
+    v1["publisher"] = json!("Fixture");
+    v1["commands"].as_array_mut().unwrap().push(json!({
+        "id":"changes","title":"Changes","location":"app.changelog.actions"
+    }));
+    v1["permissions"]["content"] = json!(["readme", "changelog"]);
+    let mut v2: Value = serde_json::from_str(CONTENT_V2).unwrap();
+    v2["requires"] = json!([
+        "content.readme",
+        "content.changelog",
+        "result.text",
+        "result.markdown"
+    ]);
+    v2["permissions"]["network"] = json!([]);
+    v2["settings"] = json!([]);
+    v2["forwarding"] = json!(false);
+    v2["paid"] = json!(false);
+    let script = r#"
+        function echo(ctx) {
+            if (api === 1 ? ('input' in ctx || !('text' in ctx)) : ('text' in ctx || !('input' in ctx))) throw Error()
+            const body=api === 1 ? ctx.text : ctx.input.text
+            return {type:'text',content:body}
+        }
+        export default {commands:{echo,changes:ctx=>({...echo(ctx),type:'markdown'})}}
+    "#;
+    let mut host = None;
+    for manifest in [v1, v2] {
+        let api = manifest["api"].as_u64().unwrap();
+        let path = dir.path().join(format!("offline-{api}.zip"));
+        let entry = format!("const api={api};{script}");
+        fs::write(&path, package(&manifest.to_string(), &entry, None)).unwrap();
+        let id = install(&s, &path, true).await;
+        let installed = &s.snapshot().plugins[&id].package;
+        let expected = std::collections::BTreeSet::from([
+            "content.readme",
+            "content.changelog",
+            "result.text",
+            "result.markdown",
+        ]);
+        assert_eq!(installed.manifest.capabilities(), expected);
+        if api == 1 {
+            assert!(installed.manifest.requires.is_empty());
+        } else {
+            assert_eq!(
+                installed
+                    .manifest
+                    .requires
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                expected
+            );
+        }
+        println!("FIXTURE content-v{api}.zip {}", installed.digest);
+        for (kind, command, expected) in [
+            (Kind::Readme, "echo", "text"),
+            (Kind::Changelog, "changes", "markdown"),
+        ] {
+            let mut reference = reference();
+            reference.kind = kind;
+            if kind == Kind::Changelog {
+                reference.release_id = Some("42".into());
+                reference.tag = Some("2.0".into());
+            }
+            let Reply::Prompt(p) = s
+                .dispatch(Action::Authorize {
+                    id: id.clone(),
+                    command: command.into(),
+                    locale: "en".into(),
+                    request: nonce(),
+                    reference,
+                })
+                .await
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert!(!p.granted);
+            let run = || Action::Run {
+                permit: p.permit.clone(),
+                access: Access::Once,
+            };
+            let Reply::Output(value) = s.dispatch(run()).await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(value["type"], expected);
+            assert_eq!(value["content"], BODY);
+            assert!(matches!(s.dispatch(run()).await, Err(Error::Expired)));
+            let pid = s.snapshot().runtime.pid.unwrap();
+            assert_eq!(*host.get_or_insert(pid), pid);
+        }
+        assert!(s.snapshot().plugins[&id].grants.is_empty());
+    }
+    s.shutdown().await;
+}

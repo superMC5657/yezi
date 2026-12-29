@@ -1,6 +1,6 @@
 # 060 · 插件开放 API 验收
 
-[第二阶段 · 06 公开目录与兼容回归](acceptance-catalog.md)
+[第二阶段 · 06 公开目录与兼容回归](acceptance-catalog.md) · [第三阶段 · 07 执行评审、08–09 准入及 10 快照研究](execution-review.md)
 
 ## 第一阶段 · 01–05
 
