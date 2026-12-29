@@ -171,6 +171,11 @@ pub enum OpenModal {
         app_id: String,
         name: String,
     },
+    CatalogPlugins(String),
+    CatalogDetail {
+        parent: gpui::WeakEntity<crate::modals::plugins::PluginDialog>,
+        request: String,
+    },
     Plugins(Option<yezi_core::services::plugins::Reference>),
     RulesManager,
     LaunchpadDiscussion {
@@ -306,14 +311,33 @@ impl NavigationStore {
         let Some(ix) = self.modal_stack.iter().rposition(|entry| entry == modal) else {
             return false;
         };
-        self.modal_stack.remove(ix);
-        self.version += 1;
+        let mut index = 0;
+        self.retain_modals(|_| {
+            let keep = index != ix;
+            index += 1;
+            keep
+        });
         true
     }
 
-    pub fn retain_modals(&mut self, keep: impl FnMut(&OpenModal) -> bool) {
+    pub fn retain_modals(&mut self, mut keep: impl FnMut(&OpenModal) -> bool) {
         let count = self.modal_stack.len();
-        self.modal_stack.retain(keep);
+        // A catalog flow is pushed directly above its source. Removing that source
+        // must discard both dependent layers while keeping unrelated overlays.
+        let mut removed_parent = false;
+        self.modal_stack.retain(|modal| {
+            let dependent = matches!(
+                modal,
+                OpenModal::CatalogPlugins(_) | OpenModal::CatalogDetail { .. }
+            );
+            let retain = keep(modal) && !(removed_parent && dependent);
+            removed_parent = !retain
+                && matches!(
+                    modal,
+                    OpenModal::AppDetail { .. } | OpenModal::CatalogPlugins(_)
+                );
+            retain
+        });
         if self.modal_stack.len() != count {
             self.version += 1;
         }
@@ -360,4 +384,32 @@ fn modal_revisions_track_replacements_removals_and_reopening() {
     nav.close_top_modal();
     nav.push_modal(OpenModal::LaunchpadSubmit);
     assert_eq!(nav.version, before + 7);
+}
+
+#[test]
+fn catalog_parent_removal_discards_only_its_dependent_dialogs() {
+    for through_filter in [false, true] {
+        let mut nav = NavigationStore::new();
+        let source = OpenModal::AppDetail {
+            app_id: "a/one".into(),
+            force_refresh: false,
+        };
+        nav.push_modal(OpenModal::LaunchpadSubmit);
+        nav.push_modal(source.clone());
+        nav.push_modal(OpenModal::CatalogPlugins("a/one".into()));
+        nav.push_modal(OpenModal::CatalogDetail {
+            parent: gpui::WeakEntity::new_invalid(),
+            request: "receipt".into(),
+        });
+        nav.push_modal(OpenModal::AppImport);
+        if through_filter {
+            nav.retain_modals(|m| !matches!(m, OpenModal::AppDetail { .. }));
+        } else {
+            assert!(nav.remove_modal(&source));
+        }
+        assert_eq!(
+            nav.modal_stack,
+            vec![OpenModal::LaunchpadSubmit, OpenModal::AppImport]
+        );
+    }
 }

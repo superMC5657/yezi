@@ -1,9 +1,13 @@
 //! User-owned permission prompts and local package management.
+mod catalog;
+mod detail;
+pub use detail::CatalogDetail;
 mod result;
 #[cfg(all(test, debug_assertions))]
 mod tests;
 mod view;
 use result::{Choice, Output};
+use yezi_core::services::plugins::{PublicApp, SelectionRow};
 
 use crate::{
     app_runtime::{spawn_core, YeziGlobal},
@@ -20,8 +24,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 use yezi_core::services::plugins::{
-    Access, Action, Error, Installed, Kind, Package, Preview, Prompt, Reference, Reply, Result,
-    RuntimeState, SettingKind, Settings, Setup, Snapshot, Source,
+    Access, Action, CatalogEntry, CatalogPage, CatalogResult, Command, Error, Input, Installed,
+    Kind, Package, Preview, Prompt, Reference, Reply, Result, RuntimeState, SettingKind, Settings,
+    Setup, Snapshot, Source,
 };
 
 fn request_id() -> String {
@@ -45,6 +50,21 @@ pub(crate) fn has_commands(kind: Kind, cx: &App) -> bool {
     })
 }
 
+pub(crate) fn has_catalog_commands(cx: &App) -> bool {
+    AppStore::try_global(cx).is_some_and(|store| {
+        store.read(cx).plugins.as_ref().is_some_and(|s| {
+            s.plugins.values().any(|p| {
+                p.enabled
+                    && p.package
+                        .manifest
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c.input, Some(Input::Selection { .. })))
+            })
+        })
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Maintenance {
     Clean,
@@ -55,6 +75,7 @@ enum Maintenance {
 enum Page {
     #[default]
     List,
+    Picker,
     ConfirmRuntime(Maintenance),
     Preview(Box<Preview>),
     Editor(Editor),
@@ -79,6 +100,7 @@ pub struct PluginDialog {
     origin: Option<(String, String)>,
     focus_on_return: bool,
     source: Option<Reference>,
+    catalog: Option<catalog::Catalog>,
     verified: bool,
     page: Page,
     request: Option<String>,
@@ -111,12 +133,17 @@ impl PluginDialog {
         cx.on_release(|dialog, cx| dialog.cancel(cx)).detach();
         cx.observe(&store, |this, store, cx| {
             let snapshot = store.read(cx).plugins.clone();
-            if !matches!(
-                store.read(cx).navigation.top_modal(),
-                Some(OpenModal::Plugins(_))
-            ) {
-                this.cancel(cx);
-                this.page = Page::List;
+            let top = store.read(cx).navigation.top_modal().cloned();
+            let child = this.owns_child(top.as_ref(), cx);
+            if !child && (this.child().is_some() || top.as_ref() != Some(&this.modal())) {
+                this.reset(cx);
+            } else if this.in_catalog()
+                && matches!(this.page, Page::List)
+                && !this.busy
+                && !this.verified
+                && this.error.is_none()
+            {
+                this.verify(cx);
             }
             if let (Page::ConfirmRuntime(action), Some(snap)) = (&this.page, &snapshot) {
                 let r = &snap.runtime;
@@ -128,9 +155,11 @@ impl PluginDialog {
                 }
             }
             if let (Some((id, generation)), Some(snap)) = (&this.generation, snapshot) {
-                if !snap.plugins.get(id).is_some_and(|p| {
-                    (this.source.is_none() || p.enabled) && &p.generation == generation
-                }) {
+                if !snap
+                    .plugins
+                    .get(id)
+                    .is_some_and(|p| (this.manager() || p.enabled) && &p.generation == generation)
+                {
                     this.reset(cx);
                 }
             }
@@ -147,6 +176,7 @@ impl PluginDialog {
         let mut dialog = Self {
             store,
             source,
+            catalog: None,
             focus: cx.focus_handle(),
             command_focus: cx.focus_handle().tab_stop(true),
             origin: None,
@@ -172,9 +202,11 @@ impl PluginDialog {
     }
 
     fn verify(&mut self, cx: &mut Context<Self>) {
-        let Some(reference) = self.source.clone() else {
+        let reference = self.source.clone();
+        let current = self.catalog.as_ref().map(|c| c.current.clone());
+        if reference.is_none() && current.is_none() {
             return;
-        };
+        }
         self.verified = false;
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
@@ -187,9 +219,19 @@ impl PluginDialog {
         spawn_core(
             cx,
             async move {
-                tokio::task::spawn_blocking(move || core.plugin_reference(reference))
+                if let Some(current) = current {
+                    core.plugins
+                        .dispatch(Action::CatalogContext { current })
+                        .await
+                        .map(|_| ())
+                } else {
+                    tokio::task::spawn_blocking(move || {
+                        core.plugin_reference(reference.ok_or(Error::MissingEvidence)?)
+                    })
                     .await
                     .map_err(|_| Error::Io)?
+                    .map(|_| ())
+                }
             },
             move |this, result, cx| {
                 if this.epoch != epoch {
@@ -216,11 +258,15 @@ impl PluginDialog {
         }
     }
 
+    fn cancel_request(&mut self, cx: &App) {
+        let generation = self.generation.take();
+        self.cancel(cx);
+        self.generation = generation;
+    }
+
     fn cancel_operation(&mut self, cx: &mut Context<Self>) {
         if matches!(self.page, Page::Editor(_)) {
-            let generation = self.generation.take();
-            self.cancel(cx);
-            self.generation = generation;
+            self.cancel_request(cx);
             cx.notify();
         } else {
             self.reset(cx);
@@ -228,8 +274,13 @@ impl PluginDialog {
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_child(cx);
         self.cancel(cx);
         self.page = Page::List;
+        if let Some(session) = self.catalog.as_mut() {
+            session.picker = None;
+            session.result = None;
+        }
         self.guide_setup = None;
         self.maintenance_error = None;
         self.copied = Default::default();
@@ -240,8 +291,9 @@ impl PluginDialog {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         self.cancel(cx);
+        let modal = self.modal();
         self.store.update(cx, |s, cx| {
-            if matches!(s.navigation.top_modal(), Some(OpenModal::Plugins(_))) {
+            if s.navigation.top_modal() == Some(&modal) {
                 s.close_top_modal(cx);
             }
         });
@@ -263,6 +315,9 @@ impl PluginDialog {
             return;
         }
         self.dismiss_confirmation(cx);
+        if let Some(catalog) = self.catalog.as_mut() {
+            catalog.refocus = matches!(action, Action::Select { .. } | Action::Run { .. });
+        }
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
@@ -281,7 +336,9 @@ impl PluginDialog {
                 self.page = Page::List;
             }
             Action::Repair { request } => self.request = Some(request.clone()),
-            Action::Authorize { request, .. } => self.request = Some(request.clone()),
+            Action::Authorize { request, .. } | Action::Select { request, .. } => {
+                self.request = Some(request.clone())
+            }
             _ => {}
         }
         self.epoch += 1;
@@ -300,10 +357,14 @@ impl PluginDialog {
                 if maintenance {
                     this.finish_maintenance(res);
                 } else {
-                    if installing && res.is_ok() && this.source.is_none() {
+                    if installing && res.is_ok() && this.manager() {
                         this.library = true;
                     }
+                    let command = matches!(this.page, Page::Permission(_)) && this.in_catalog();
                     this.receive(res, option);
+                    if command {
+                        this.arm_result_timer(cx);
+                    }
                 }
                 cx.notify();
             },
@@ -314,8 +375,7 @@ impl PluginDialog {
     fn accepts(&self, epoch: u64, cx: &App) -> bool {
         self.busy
             && self.epoch == epoch
-            && self.store.read(cx).navigation.top_modal()
-                == Some(&OpenModal::Plugins(self.source.clone()))
+            && self.store.read(cx).navigation.top_modal() == Some(&self.modal())
     }
 
     fn finish_maintenance(&mut self, result: Result<Reply>) {
@@ -324,6 +384,15 @@ impl PluginDialog {
     }
 
     fn receive(&mut self, res: Result<Reply>, option: Option<String>) {
+        if let Some(catalog) = self.catalog.as_mut() {
+            catalog.refocus = !matches!(res, Ok(Reply::Catalog(_))) && option.is_none();
+        }
+        if self.in_catalog() && option.is_none() && matches!(self.page, Page::Permission(_)) {
+            if let Ok(Reply::Selection(value)) = res {
+                self.catalog_result(value);
+                return;
+            }
+        }
         if !matches!(res, Ok(Reply::Prompt(_))) {
             self.request = None;
         }
@@ -350,15 +419,26 @@ impl PluginDialog {
             }
             Ok(Reply::Setup(commit)) => {
                 self.page = Page::List;
-                if self.source.is_none() {
+                if self.manager() {
                     self.library = true;
                     self.guide_setup = Some(commit);
                 }
             }
             Ok(Reply::Done) => self.page = Page::List,
+            Ok(Reply::Catalog(page)) => {
+                if let Some(p) = self.picker_mut() {
+                    p.pinned = page.current.clone();
+                    p.page = Some(page);
+                    p.searching = false;
+                }
+            }
+            Ok(Reply::Detail(_) | Reply::Selection(_)) => self.error = Some(Error::Protocol),
             Ok(Reply::Snapshot(_)) => {}
             Err(err) => {
                 self.error = Some(err);
+                if self.in_catalog() && matches!(self.page, Page::Permission(_)) {
+                    self.page = Page::Picker;
+                }
                 if self.source.is_some() && !matches!(self.page, Page::Editor(_)) {
                     self.page = Page::List;
                     self.access = Access::Once;

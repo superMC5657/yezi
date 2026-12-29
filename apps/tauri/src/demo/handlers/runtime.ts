@@ -1,6 +1,7 @@
 import { PROJECT_CONFIG } from '../../config/projectConfig';
 import type { Action, Offer, Package, Preview, Prompt, Snapshot } from '../../services/api/plugins';
 import bundled from '../../../../../assets/plugins/index.json';
+import { catalogSample, createCatalogDemo, sampleFiles } from './pluginCatalog';
 import { emitDemoEvent } from '../demoState';
 
 export function checkDemoReference(ref: Record<string, unknown>) {
@@ -45,8 +46,10 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
   };
   let serial = 0;
   const next = () => String(++serial);
+  const catalog = createCatalogDemo(next);
   const runtimeBuild = PROJECT_CONFIG.plugins.targets['windows-x86_64'];
   const state: Snapshot = {
+    sample_files: import.meta.env.VITE_DEMO ? sampleFiles : undefined,
     storage_error: false, revision: 0, plugins: {}, bundle_error: false, discovery: structuredClone(discovery), diagnostics: [], development: false,
     runtime: { state: 'missing', version: runtimeBuild.version, target: 'Demo', bytes: runtimeBuild.bytes, downloaded: 0, disk: 0 },
   };
@@ -78,7 +81,7 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
       settings: { ...(current?.settings ?? retained.get(key) ?? defaults(pkg)) } };
     return structuredClone(preview);
   }
-  const choose = () => previewPackage(structuredClone(sample));
+  const choose = (file?: string) => previewPackage(file && file !== 'sample' ? catalogSample(file) : structuredClone(sample));
   function dispatch(a: Action) {
     const id = 'id' in a ? a.id : a.action === 'install' ? preview?.id ?? ''
       : a.action === 'run' ? permits.get(a.permit)?.id ?? '' : '';
@@ -121,6 +124,10 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
         ready();
         return p.package.manifest.api === 2 ? [{ value: 'demo/A', label: 'Demo' }, { value: 'demo/B', label: 'Demo' }]
           : ['Text', 'Markdown'];
+      case 'catalog_context': return catalog.verify(a.current);
+      case 'catalog': return catalog.search(a);
+      case 'select': return catalog.prepare(a, p);
+      case 'inspect': return catalog.inspect(a);
       case 'authorize': {
         checkDemoReference({ ...a.reference });
         if (!p.enabled) throw 'disabled';
@@ -134,7 +141,11 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
       }
       case 'run': {
         const req = permits.get(a.permit);
-        if (!req) throw 'expired';
+        if (!req) {
+          const result = catalog.run(a);
+          ready();
+          return result;
+        }
         permits.delete(a.permit);
         if (a.access !== 'once') p.grants.push({ command: req.command, kind: req.reference.kind, account: 'Demo', duration: a.access });
         ready();
@@ -142,10 +153,12 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
         return { type, content: 'Demo · ' + req.reference.appId };
       }
       case 'cancel':
+        catalog.cancel(undefined, a.request);
         for (const [token, req] of permits) if (req.request === a.request) permits.delete(token);
         return null;
       default: throw 'unsupported';
     }
+    catalog.cancel(id);
     for (const [token, req] of permits) if (req.id === id) permits.delete(token);
     if (p && state.plugins[id] === p) { p.grants = []; p.generation = next(); }
     changed();
@@ -157,6 +170,7 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
   }
   function logout() {
     permits.clear();
+    catalog.cancel();
     for (const id of Object.keys(state.plugins)) dispatch({ action: 'revoke', id });
   }
   return { choose, dispatch, logout };

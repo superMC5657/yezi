@@ -39,6 +39,7 @@ export interface Offer {
   summary_en?: string | null;
 }
 export interface Snapshot {
+  sample_files?: Named[];
   storage_error: boolean;
   revision: number;
   development: boolean;
@@ -53,6 +54,13 @@ export interface Snapshot {
 }
 export interface Setup { id: string; generation: string; revision: number }
 export interface Preview { settings: Record<string, string>; package: Package; current?: Installed | null; token: string; id: string }
+export interface CatalogEntry { id: string; name: string }
+export interface CatalogPage { current: CatalogEntry; items: CatalogEntry[]; has_more: boolean }
+export interface CatalogDetail extends CatalogEntry {
+  description: string; description_en?: string | null; release_repo: string;
+  license: string | null; latest_version: string | null; platforms: string[] | null;
+}
+export type CatalogOutput = Output & { receipt: string; valid_ms: number };
 export interface SelectionRow { reference: string; name: string; values: Record<string, string | string[] | null> }
 export interface Prompt { selection?: SelectionRow[]; plugin: Installed; repo: string; command: string; account: string; permit: string; granted: boolean }
 export interface Table {
@@ -71,13 +79,18 @@ export type Action =
   | { action: 'configure'; id: string; settings: Record<string, string> }
   | { action: 'options'; id: string; key: string; request: string; locale: string }
   | { action: 'authorize'; id: string; command: string; reference: Reference; request: string; locale: string }
+  | { action: 'catalog_context'; current: string }
+  | { action: 'catalog'; current: string; query: string; page: number }
+  | { action: 'select'; id: string; command: string; current: string; items: string[]; request: string; locale: string }
+  | { action: 'inspect'; request: string; receipt: string; reference?: string }
   | { action: 'run'; permit: string; access: Access }
   | { action: 'cancel' | 'repair'; request: string };
 
 export function pluginAction<T = null>(payload: Action) {
   return tauriInvoke<T>(CMD.pluginAction, { payload });
 }
-export function choosePlugin(development: boolean) {
+export function choosePlugin(development: boolean, example?: string) {
+  if (example && import.meta.env.VITE_DEMO) return tauriInvoke<Preview | null>(CMD.pluginPreview, { development, example });
   return tauriInvoke<Preview | null>(CMD.pluginPreview, { development });
 }
 export function observePlugins(callback: () => void) {

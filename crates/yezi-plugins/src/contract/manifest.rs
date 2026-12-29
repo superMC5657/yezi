@@ -18,14 +18,6 @@ pub enum ResultType {
     Table,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Capabilities {
-    #[default]
-    Production,
-    #[cfg(test)]
-    SyntheticCatalog,
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Field {
@@ -50,18 +42,12 @@ pub enum Input {
 }
 
 impl Input {
-    fn validate(
-        &self,
-        location: &str,
-        result: ResultType,
-        support: Capabilities,
-    ) -> Result<Option<Kind>> {
+    fn validate(&self, location: &str, result: ResultType) -> Result<Option<Kind>> {
         let kind = match self {
             Self::Readme {} => Kind::Readme,
             Self::Changelog {} => Kind::Changelog,
             Self::Selection { min, max, fields } => {
-                if support == Capabilities::Production
-                    || location != "app.detail.actions"
+                if location != "app.detail.actions"
                     || result == ResultType::Markdown
                     || *min < 2
                     || min > max
@@ -97,15 +83,11 @@ fn only(row: &Value, fields: &[&str]) -> Result<()> {
 
 impl Manifest {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        Self::parse_with(bytes, Capabilities::Production)
-    }
-
-    pub(crate) fn parse_with(bytes: &[u8], support: Capabilities) -> Result<Self> {
         reject_duplicate_keys(bytes)?;
         let raw: Value = serde_json::from_slice(bytes).map_err(|_| Error::InvalidPackage)?;
         let manifest = match raw["api"].as_u64() {
             Some(1) => Self::parse_v1(raw)?,
-            Some(2) => Self::parse_v2(raw, support)?,
+            Some(2) => Self::parse_v2(raw)?,
             _ => return Err(Error::UnsupportedApi),
         };
         manifest.validate_common()?;
@@ -137,7 +119,7 @@ impl Manifest {
         Ok(m)
     }
 
-    fn parse_v2(mut raw: Value, support: Capabilities) -> Result<Self> {
+    fn parse_v2(mut raw: Value) -> Result<Self> {
         if raw["permissions"].get("content").is_some() {
             return Err(Error::UnsupportedApi);
         }
@@ -237,7 +219,7 @@ impl Manifest {
         for c in &m.commands {
             let input = c.input.as_ref().ok_or(Error::UnsupportedCapability)?;
             let result = c.result.ok_or(Error::UnsupportedCapability)?;
-            if let Some(kind) = input.validate(&c.location, result, support)? {
+            if let Some(kind) = input.validate(&c.location, result)? {
                 if !m.permissions.content.contains(&kind) {
                     m.permissions.content.push(kind);
                 }

@@ -4,6 +4,10 @@ export default definePlugin<Selection>({
   commands: {
     compare({ input, signal }) {
       signal.throwIfAborted()
+      if (Object.keys(input).sort().join() !== "items,kind" || input.kind !== "catalog.selection" ||
+        input.items.some(app => Object.keys(app).sort().join() !== "latestVersion,license,name,platforms,ref")) {
+        throw Error("Unexpected fields")
+      }
       return {
         type: "table",
         columns: [

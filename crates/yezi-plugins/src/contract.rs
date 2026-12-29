@@ -55,8 +55,6 @@ impl From<zip::result::ZipError> for Error {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Policy {
-    #[serde(skip)]
-    pub(crate) support: Capabilities,
     pub(crate) bundled_index_sha256: String,
     pub zip_bytes: usize,
     pub unpacked_bytes: usize,
@@ -64,6 +62,7 @@ pub struct Policy {
     pub manifest_bytes: usize,
     pub preview_seconds: u64,
     pub permit_seconds: u64,
+    pub catalog_page_size: usize,
     pub storage_bytes: usize,
     pub value_bytes: usize,
     pub frame_bytes: usize,
@@ -472,7 +471,14 @@ pub struct Evidence {
     pub repo: String,
 }
 /// Only a trusted provider can supply these fields. No application DTO crosses into a Worker.
+#[derive(Debug, Serialize)]
 pub struct PublicApp {
+    pub description: String,
+    pub description_en: Option<String>,
+    #[serde(skip)]
+    pub release_id: Option<String>,
+    #[serde(skip)]
+    pub published_at: Option<i64>,
     pub id: String,
     pub name: String,
     pub release_repo: String,
@@ -491,7 +497,22 @@ pub struct SelectionRow {
     pub name: String,
     pub values: Map<String, Value>,
 }
+/// Host-only picker rows. Neither the catalog IDs nor searches enter a plugin context.
+#[derive(Clone, Debug, Serialize)]
+pub struct CatalogEntry {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Debug, Serialize)]
+pub struct CatalogPage {
+    pub current: CatalogEntry,
+    pub items: Vec<CatalogEntry>,
+    pub has_more: bool,
+}
 pub trait Provider: Send + Sync {
+    fn search(&self, _: &str, _: &str, _: usize, _: usize) -> Result<CatalogPage> {
+        Err(Error::UnsupportedCapability)
+    }
     fn project(&self, _: &[String]) -> Result<SelectionEvidence> {
         Err(Error::UnsupportedCapability)
     }
@@ -645,6 +666,19 @@ pub enum Action {
         request: String,
         locale: String,
     },
+    CatalogContext {
+        current: String,
+    },
+    Catalog {
+        current: String,
+        query: String,
+        page: u32,
+    },
+    Inspect {
+        request: String,
+        receipt: String,
+        reference: Option<String>,
+    },
     Select {
         id: String,
         command: String,
@@ -673,9 +707,21 @@ pub struct Setup {
     pub revision: u64,
 }
 
+/// The host attaches a temporary navigation handle only after validating the output.
+#[derive(Debug, Serialize)]
+pub struct CatalogResult {
+    #[serde(flatten)]
+    pub output: Value,
+    pub receipt: String,
+    pub valid_ms: u64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Reply {
+    Catalog(CatalogPage),
+    Selection(CatalogResult),
+    Detail(Box<PublicApp>),
     Setup(Setup),
     Snapshot(Box<Snapshot>),
     Preview(Box<Preview>),

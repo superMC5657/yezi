@@ -22,6 +22,25 @@ impl ReleaseEvidence {
 
     pub fn from_rest_tracked(raw: &str, tracked: Option<&str>) -> Option<Self> {
         let data: serde_json::Value = serde_json::from_str(raw).ok()?;
+        Self::from_rest_data(&data, tracked)
+    }
+
+    /// Public display values require an explicit, non-draft release response.
+    pub fn from_public_rest(raw: &str, checked: i64) -> Option<Self> {
+        let data: serde_json::Value = serde_json::from_str(raw).ok()?;
+        if data["draft"] != false || data["prerelease"] != false {
+            return None;
+        }
+        let evidence = Self::from_rest_data(&data, None)?;
+        if data.get("published_at").is_some()
+            && !evidence.published_at.is_some_and(|t| t > 0 && t <= checked)
+        {
+            return None;
+        }
+        Some(evidence)
+    }
+
+    fn from_rest_data(data: &serde_json::Value, tracked: Option<&str>) -> Option<Self> {
         if data["draft"] == true || data["prerelease"] == true {
             return None;
         }
@@ -164,6 +183,29 @@ pub fn asset_digests(assets: &serde_json::Value) -> std::collections::BTreeMap<S
 }
 
 impl Database {
+    /// A public display value may be older than a confirmed withdrawal or republication.
+    /// This read never inspects the installed application or its tracked asset.
+    pub fn public_release_conflicts(
+        &self,
+        id: &str,
+        checked_at: i64,
+        candidate: &ReleaseEvidence,
+    ) -> Result<bool> {
+        self.record_exists(
+            "SELECT 1 FROM release_evidence WHERE app_id=?1 AND
+             (is_private<>0 OR (checked_at>=?2 AND (tag IS NOT ?3
+               OR (release_id IS NOT NULL AND release_id<>?4)
+               OR (published_at IS NOT NULL AND published_at IS NOT ?5))))",
+            params![
+                id,
+                checked_at,
+                candidate.tag,
+                candidate.release_id,
+                candidate.published_at
+            ],
+        )
+    }
+
     pub fn private_release_ids(&self) -> Result<Vec<String>> {
         self.query_vec(
             "SELECT app_id FROM release_evidence WHERE is_private=1",

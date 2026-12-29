@@ -77,11 +77,17 @@ export async function copyTextToClipboard(text: string, signal?: AbortSignal): P
     ta.setAttribute('readonly', '');
     ta.style.position = 'fixed';
     ta.style.opacity = '0';
+    // A clipboard denial may arrive after focus has moved to a child dialog.
+    const previous = document.activeElement;
     document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(ta);
-    return ok;
+    try {
+      ta.select();
+      return document.execCommand('copy');
+    } finally {
+      const restore = document.activeElement === ta;
+      ta.remove();
+      if (restore && previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    }
   } catch {
     return false;
   }

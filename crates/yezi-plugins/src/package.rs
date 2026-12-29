@@ -145,10 +145,7 @@ pub fn inspect(bytes: &[u8], source: Source, p: &Policy) -> Result<Package> {
     {
         return Err(Error::InvalidPackage);
     }
-    let manifest = Manifest::parse_with(
-        &read_limit(zip.by_name("plugin.json")?, p.manifest_bytes)?,
-        p.support,
-    )?;
+    let manifest = Manifest::parse(&read_limit(zip.by_name("plugin.json")?, p.manifest_bytes)?)?;
     if reserved(&manifest.id, manifest.api) && source != Source::Bundled {
         return Err(Error::Identity);
     }

@@ -16,6 +16,7 @@ import { AppDetailViewModel, OAuthUser, ReleaseAsset } from '../../types';
 import { tauriApi, type AppIconCycleResult } from '../../services/api';
 import { normalizeId } from '../../services/normalizeId';
 import { formatStars } from '../../services/trends';
+import { CatalogCommands } from '../plugins/Selection';
 import { AppIconFrame } from '../AppIconFrame';
 import { admitIconCycleResult, pickCyclePersistIconUrl } from '../../services/iconStore';
 import { notifyToast } from '../../useToasts';
@@ -353,6 +354,7 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <div className="modal-header modal-header-hero">
       <div className="modal-actions-header">
+        {hasTauriBridge() && <CatalogCommands key={app.id} current={app.id} />}
         {onRefresh && (
           <button
             className={`modal-header-btn ${effectiveRefreshing ? 'btn-refreshing' : ''}`}

@@ -102,10 +102,50 @@ impl Output {
             }
         }
     }
-    pub(super) fn body(&self, l: Locale, cx: &App) -> gpui::Div {
+    pub(super) fn body(
+        &self,
+        l: Locale,
+        receipt: Option<&catalog::Receipt>,
+        cx: &Context<PluginDialog>,
+    ) -> gpui::Div {
+        let detail = |i: usize, name: &str| {
+            let button = ActionButton::new(
+                SharedString::from(format!("catalog-detail-{i}")),
+                t(l, "plugins.catalog_details"),
+            )
+            .accessibility_label(format!("{} · {name}", t(l, "plugins.catalog_details")))
+            .trailing_icon(crate::assets::YeziIcon::ChevronRight)
+            .ghost()
+            .on_click(cx.listener(move |d, _, _, cx| d.inspect(Some(i), cx)));
+            h_flex()
+                .min_w_0()
+                .w_full()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .whitespace_normal()
+                        .font_weight(crate::theme::FONT_WEIGHT_SEMIBOLD)
+                        .child(name.to_owned()),
+                )
+                .child(button)
+        };
         let mut body = v_flex().min_w_0().gap_2();
         match self {
-            Self::Text { content } => body.child(selectable_text("output", content)),
+            Self::Text { content } => {
+                body.child(selectable_text("output", content))
+                    .when_some(receipt, |body, r| {
+                        body.child(
+                            v_flex().w_full().gap_1().children(
+                                r.rows
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, row)| detail(i, &row.name)),
+                            ),
+                        )
+                    })
+            }
             Self::Table { columns, rows } => {
                 let theme = YeziTheme::global(cx);
                 for (i, row) in rows.iter().enumerate() {
@@ -115,11 +155,14 @@ impl Output {
                         .bg(theme.palette.bg_fill_control)
                         .p_3()
                         .rounded(theme.radii.lg)
-                        .child(
+                        .child(if receipt.is_some() {
+                            detail(i, &row.name).into_any_element()
+                        } else {
                             div()
                                 .font_weight(crate::theme::FONT_WEIGHT_SEMIBOLD)
-                                .child(row.name.clone()),
-                        );
+                                .child(row.name.clone())
+                                .into_any_element()
+                        });
                     for col in columns {
                         card = card.child(
                             h_flex()

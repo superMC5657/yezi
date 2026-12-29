@@ -1,11 +1,18 @@
 import { DownloadTaskRow } from '../../views/InstalledView/DownloadTaskRow';
 import i18n from '../../i18n';
 /** 测试 `useInstallState` 的安装/卸载、无校验资产确认门禁与加载错误状态。 */
+import { LocalCatalogDetail } from '../../components/AppDetailModal/CatalogDetail';
 import { ModalShell } from '../../components/ModalShell';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadAssetResult, DownloadProgressPayload, InstalledApp } from '../../types';
 import { DOWNLOAD_CANCELLED_MARKER, UNVERIFIED_ASSET_MARKER } from '../../services/api';
+
+function openOverlay(place: string, app: string) {
+  return place === 'covered' ? render(<ModalShell layer="confirm">Cover</ModalShell>)
+    : place === 'catalog' ? render(<LocalCatalogDetail item={{ id: app, name: 'Tool', description: 'Public',
+      release_repo: app, license: 'MIT', latest_version: null, platforms: null }} back={vi.fn()} />) : null;
+}
 
 const assetFileName = 'backend-selected-x64.zip';
 const token = 'a'.repeat(64);
@@ -170,7 +177,7 @@ describe('useInstallState：安装流', () => {
     ['install', 'authorization', 'toast.authorization_cancelled'],
     ['update', 'installer', 'toast.install_cancelled'],
   ] as const)('%s routes the %s cancellation once at the actual visible details', async (mode, stage, key) => {
-    for (const place of ['inline', 'covered', 'closed', 'other'] as const) {
+    for (const place of ['inline', 'covered', 'closed', 'other', 'catalog'] as const) {
       const { rendered, deps } = renderInstall();
       const app = 'org/tool';
       const detail = render(<ModalShell detailAppId={app}>Tool</ModalShell>);
@@ -182,7 +189,7 @@ describe('useInstallState：安装流', () => {
       act(() => { command = mode === 'download' ? rendered.result.current.handleDownloadAsset(app)
         : mode === 'install' ? rendered.result.current.handleInstallApp(app) : rendered.result.current.handleUpdateApp(app); });
       await waitFor(() => expect(finish).toEqual(expect.any(Function)));
-      const over = place === 'covered' ? render(<ModalShell layer="confirm">Cover</ModalShell>) : null;
+      const over = openOverlay(place, app);
       if (place === 'closed') detail.unmount();
       if (place === 'other') detail.rerender(<ModalShell detailAppId="org/other">Other</ModalShell>);
       await act(async () => { finish(cancelled); await command.catch(() => undefined); });
@@ -240,7 +247,7 @@ describe('useInstallState：安装流', () => {
   });
 
   it.each(['download', 'install', 'update'] as const)('%s non-cancelled results respect current visibility and do not replay', async mode => {
-    for (const succeeds of [true, false]) for (const place of ['inline', 'covered', 'closed', 'other']) {
+    for (const succeeds of [true, false]) for (const place of ['inline', 'covered', 'closed', 'other', 'catalog']) {
       const { rendered, deps } = renderInstall();
       const app = 'org/tool';
       const detail = render(<ModalShell detailAppId={app}>Tool</ModalShell>);
@@ -254,7 +261,7 @@ describe('useInstallState：安装流', () => {
       act(() => { pending = mode === 'download' ? rendered.result.current.handleDownloadAsset(app)
         : mode === 'install' ? rendered.result.current.handleInstallApp(app) : rendered.result.current.handleUpdateApp(app); });
       await waitFor(() => expect(settle).toEqual(expect.any(Function)));
-      const cover = place === 'covered' ? render(<ModalShell layer="confirm">Cover</ModalShell>) : null;
+      const cover = openOverlay(place, app);
       if (place === 'closed') detail.unmount();
       if (place === 'other') detail.rerender(<ModalShell detailAppId="org/other">Other</ModalShell>);
       await act(async () => { settle(); await pending.catch(() => undefined); });

@@ -1,6 +1,7 @@
 mod discovery;
 mod editor;
 mod management;
+mod picker;
 use super::*;
 use crate::assets::YeziIcon;
 use crate::components::settings_row::settings_switch;
@@ -178,6 +179,16 @@ impl PluginDialog {
 impl Render for PluginDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot = self.store.read(cx).plugins.clone();
+        // A submitted button disappears while awaiting a reply. Keep Esc and Tab
+        // inside this dialog on both the pending and completed pages.
+        if self
+            .catalog
+            .as_mut()
+            .is_some_and(|c| std::mem::take(&mut c.refocus))
+            && self.store.read(cx).navigation.top_modal() == Some(&self.modal())
+        {
+            window.focus(&self.focus, cx);
+        }
         if let (Some(s), Some(commit)) = (&snapshot, &self.guide_setup) {
             if s.revision >= commit.revision {
                 let open = matches!(self.page, Page::List)
@@ -200,12 +211,16 @@ impl Render for PluginDialog {
             .gap_3()
             .text_size(theme.typography.md)
             .text_color(theme.palette.text_primary);
-        let home =
-            self.source.is_none() && matches!(self.page, Page::List | Page::ConfirmRuntime(_));
+        let home = self.manager() && matches!(self.page, Page::List | Page::ConfirmRuntime(_));
         let mut shell = ModalShell::new("plugins")
             .size(ModalSize::Md)
             .when(
-                home || matches!(&self.page, Page::Preview(p) if p.current.is_some()),
+                home || (self.in_catalog()
+                    && matches!(
+                        self.page,
+                        Page::Picker | Page::Permission(_) | Page::Output(_)
+                    ))
+                    || matches!(&self.page, Page::Preview(p) if p.current.is_some()),
                 ModalShell::fill_height,
             )
             .focus_handle(self.focus.clone());
@@ -213,23 +228,38 @@ impl Render for PluginDialog {
             l,
             match self.page {
                 Page::Output(_) => "result",
+                Page::Permission(_) if self.in_catalog() => "catalog_consent",
                 Page::Permission(_) => "access",
+                Page::Picker => "catalog_pick",
                 Page::Editor(_) => "editor_title",
                 Page::Tools if snapshot.as_ref().is_some_and(|s| s.development) => "tools",
                 Page::Tools => "diagnostics",
                 Page::Preview(_) => "install_title",
-                _ if self.source.is_none() => "manager",
+                _ if self.manager() => "manager",
                 _ => "title",
             },
         );
         if let Some(ref s) = snapshot {
             if !self.busy {
                 match &self.page {
+                    Page::Output(_) if self.in_catalog() => {
+                        shell = shell.footer(self.catalog_output_footer(l, cx));
+                    }
+                    Page::Picker => {
+                        if let Some(p) = self.picker() {
+                            heading =
+                                localized(l, &p.command.title, &p.command.title_en).to_owned();
+                            shell = shell
+                                .icon(management::glyph(YeziIcon::Puzzle, false, theme))
+                                .subtitle(tr(l, "catalog_local"))
+                                .footer(self.catalog_footer(l, cx));
+                        }
+                    }
                     Page::Permission(p) => {
                         shell = shell
                             .icon(management::glyph(YeziIcon::Shield, false, theme))
                             .subtitle(self.permission_context(p, l))
-                            .footer(self.permission_footer(p, l, cx));
+                            .footer(self.permission_footer(p, s.runtime.state, l, cx));
                     }
                     Page::Preview(p) => shell = shell.footer(self.preview_footer(p, l, cx)),
                     _ => {}
@@ -279,8 +309,7 @@ impl Render for PluginDialog {
                 if s.discovery.is_empty() && s.plugins.is_empty() && !self.busy {
                     body = body.flex_grow(1.).flex_shrink_0().justify_center();
                 }
-            } else if (self.source.is_none() || matches!(self.page, Page::Editor(_))) && !self.busy
-            {
+            } else if (self.manager() || matches!(self.page, Page::Editor(_))) && !self.busy {
                 shell = shell.header_extra(
                     action(cx, "back", tr(l, "back"), |this, cx| this.reset(cx))
                         .ghost()
@@ -290,7 +319,8 @@ impl Render for PluginDialog {
             if s.storage_error {
                 body = body.child(tr(l, "storage_error"));
             }
-            let show_runtime = (self.source.is_some() && !matches!(self.page, Page::Output(_))
+            let show_runtime = (self.in_catalog() && matches!(self.page, Page::Permission(_))
+                || self.source.is_some() && !matches!(self.page, Page::Output(_))
                 || matches!(self.page, Page::Editor(_)))
                 && s.runtime.state != RuntimeState::Ready;
             if show_runtime {
@@ -304,7 +334,26 @@ impl Render for PluginDialog {
                     div()
                         .debug_selector(|| "plugin-operation-error".into())
                         .text_color(theme.palette.status_warning)
-                        .child(format!("{} · {e:?}", tr(l, error_key(e)))),
+                        .child(format!(
+                            "{} · {e:?}",
+                            tr(
+                                l,
+                                if self.in_catalog()
+                                    && matches!(
+                                        e,
+                                        Error::MissingEvidence
+                                            | Error::Denied
+                                            | Error::Identity
+                                            | Error::Stale
+                                            | Error::Expired
+                                    )
+                                {
+                                    "catalog_failed"
+                                } else {
+                                    error_key(e)
+                                }
+                            )
+                        )),
                 );
             }
             if self.busy && !matches!(self.page, Page::Editor(_)) {
@@ -343,10 +392,14 @@ impl Render for PluginDialog {
                                 );
                             }
                             self.commands(s, r, l, cx)
+                        } else if let Some(session) = &self.catalog {
+                            shell = shell.subtitle(session.current.clone());
+                            self.catalog_commands(s, l, window, cx)
                         } else {
                             self.management(s, l, cx)
                         }
                     }
+                    Page::Picker => self.catalog_picker(l, cx),
                     Page::Preview(p) => self.preview(p, l, cx),
                     Page::Permission(p) => self.permission(p, l, cx),
                     Page::Editor(e) => s
@@ -414,32 +467,34 @@ impl Render for PluginDialog {
                                 })
                                 .unwrap_or_else(|| tr(l, "generated")),
                         )
-                        .child(output.body(l, cx))
-                        .child(
-                            Button::new("copy")
-                                .small()
-                                .icon(copy_icon(
-                                    self.copied.is(&()),
-                                    YeziIcon::Copy,
-                                    gpui::px(13.),
-                                    cx,
-                                ))
-                                .label(tr(l, "copy"))
-                                .accessibility_label(tr(
-                                    l,
-                                    if self.copied.is(&()) {
-                                        "copied"
-                                    } else {
-                                        "copy"
-                                    },
-                                ))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Page::Output(text) = &this.page {
-                                        let text = text.copy_text(l);
-                                        CopyMark::copy(this, |d| &mut d.copied, (), text, cx);
-                                    }
-                                })),
-                        ),
+                        .child(output.body(l, self.result(), cx))
+                        .when(!self.in_catalog(), |body| {
+                            body.child(
+                                Button::new("copy")
+                                    .small()
+                                    .icon(copy_icon(
+                                        self.copied.is(&()),
+                                        YeziIcon::Copy,
+                                        gpui::px(13.),
+                                        cx,
+                                    ))
+                                    .label(tr(l, "copy"))
+                                    .accessibility_label(tr(
+                                        l,
+                                        if self.copied.is(&()) {
+                                            "copied"
+                                        } else {
+                                            "copy"
+                                        },
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Page::Output(text) = &this.page {
+                                            let text = text.copy_text(l);
+                                            CopyMark::copy(this, |d| &mut d.copied, (), text, cx);
+                                        }
+                                    })),
+                            )
+                        }),
                 };
                 body = body.child(page);
                 if self.source.is_some()
@@ -457,6 +512,12 @@ impl Render for PluginDialog {
         shell
             .title(heading)
             .body(body)
-            .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
+            .on_close(cx.listener(|this, _, _, cx| {
+                if this.in_catalog() {
+                    this.back_in_catalog(false, cx)
+                } else {
+                    this.close(cx)
+                }
+            }))
     }
 }

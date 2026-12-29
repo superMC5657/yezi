@@ -2,12 +2,32 @@ use super::management::secondary;
 use super::*;
 use crate::components::{settings_row::SettingsSelect, status_icon};
 use crate::theme::FONT_WEIGHT_SEMIBOLD;
+use yezi_core::services::plugins::Field;
+
+fn field_label(field: &Field) -> &'static str {
+    match field {
+        Field::License => "license",
+        Field::LatestVersion => "latest_version",
+        Field::Platforms => "platforms",
+    }
+}
 
 pub(super) fn info(
     id: &'static str,
     l: Locale,
     pkg: &Package,
     settings: Option<&Settings>,
+    cx: &App,
+) -> gpui::Div {
+    package_info(id, l, pkg, settings, None, cx)
+}
+
+fn package_info(
+    id: &'static str,
+    l: Locale,
+    pkg: &Package,
+    settings: Option<&Settings>,
+    command: Option<&str>,
     cx: &App,
 ) -> gpui::Div {
     let theme = YeziTheme::global(cx);
@@ -21,6 +41,17 @@ pub(super) fn info(
             .collect::<Vec<_>>()
             .join(", "),
     )];
+    for cmd in &m.commands {
+        if let Some(Input::Selection { fields, .. }) = &cmd.input {
+            if command.is_some_and(|id| id != cmd.id) {
+                continue;
+            }
+            let list = std::iter::once(tr(l, "catalog_base"))
+                .chain(fields.iter().map(|f| tr(l, field_label(f))))
+                .collect::<Vec<_>>();
+            facts.push((tr(l, "catalog_summary"), list.join(" · ")));
+        }
+    }
     if !m.permissions.content.is_empty() {
         facts.push((
             tr(l, "access"),
@@ -209,11 +240,15 @@ impl PluginDialog {
         let theme = YeziTheme::global(cx);
         v_flex()
             .gap_2()
-            .child(info(
+            .when(!p.selection.is_empty(), |body| {
+                body.child(catalog_review(p, l, theme))
+            })
+            .child(package_info(
                 "permission-details",
                 l,
                 &p.plugin.package,
                 Some(&p.plugin.settings),
+                Some(&p.command),
                 cx,
             ))
             .child(trust(l, theme))
@@ -221,7 +256,7 @@ impl PluginDialog {
                 theme,
                 tr(
                     l,
-                    if p.plugin.package.source == Source::Development {
+                    if !p.selection.is_empty() || p.plugin.package.source == Source::Development {
                         "once"
                     } else {
                         "scope"
@@ -230,8 +265,39 @@ impl PluginDialog {
             ))
     }
 
-    pub(super) fn permission_footer(&self, p: &Prompt, l: Locale, cx: &Context<Self>) -> gpui::Div {
+    pub(super) fn permission_footer(
+        &self,
+        p: &Prompt,
+        runtime: RuntimeState,
+        l: Locale,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let mut row = h_flex().w_full().gap_2().flex_wrap();
+        if !p.selection.is_empty() {
+            let permit = p.permit.clone();
+            return row
+                .child(div().flex_1())
+                .child(
+                    action(cx, "catalog-edit", tr(l, "catalog_edit"), |this, cx| {
+                        this.edit_selection(cx)
+                    })
+                    .in_dialog(),
+                )
+                .child(
+                    action(cx, "run", tr(l, "run"), move |this, cx| {
+                        this.submit(
+                            Action::Run {
+                                permit: permit.clone(),
+                                access: Access::Once,
+                            },
+                            cx,
+                        )
+                    })
+                    .disabled(runtime == RuntimeState::Unsupported)
+                    .primary()
+                    .in_dialog(),
+                );
+        }
         if !p.granted && p.plugin.package.source != Source::Development {
             let choices = [Access::Once, Access::Session, Access::Always]
                 .into_iter()
@@ -340,4 +406,44 @@ impl PluginDialog {
                 .in_dialog(),
             )
     }
+}
+
+fn catalog_review(p: &Prompt, l: Locale, theme: &YeziTheme) -> gpui::Div {
+    let mut list = v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .debug_selector(|| "catalog-review".into());
+    for row in &p.selection {
+        let mut card = v_flex()
+            .gap_1()
+            .p_3()
+            .rounded(theme.radii.lg)
+            .bg(theme.palette.bg_fill_control)
+            .child(
+                div()
+                    .font_weight(FONT_WEIGHT_SEMIBOLD)
+                    .child(row.name.clone()),
+            );
+        for (key, value) in &row.values {
+            let text = match value {
+                serde_json::Value::String(text) => text.clone(),
+                serde_json::Value::Array(values) => values
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => tr(l, "no_data"),
+            };
+            card = card.child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(secondary(theme, tr(l, key)).flex_1().min_w_0())
+                    .child(div().flex_1().min_w_0().child(text)),
+            );
+        }
+        list = list.child(card);
+    }
+    list.child(secondary(theme, tr(l, "catalog_scope")))
 }

@@ -5,8 +5,9 @@ import { parseManifest } from "../tools/manifest"
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, "../../../tests/fixtures/plugins", name + ".json"), "utf8")
 const manifest = JSON.parse(fixture("valid"))
-test("selection packages can be built before deployment support", () => {
+test("selection packages declare separate fields and result types", () => {
   expect(parseManifest(fixture("selection-v2")).requires).toContain("catalog.selection")
+  expect(parseManifest(fixture("licenses-v2")).requires).toEqual(["catalog.selection", "result.text"])
 })
 
 test("v2 declares distinct content results, a boolean and a loopback dependency", () => {

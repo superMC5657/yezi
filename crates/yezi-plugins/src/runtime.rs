@@ -154,6 +154,7 @@ impl Runtime {
                 return Ok(h);
             }
         }
+        let expected_ready = self.snapshot().state == RuntimeState::Ready;
         self.update(|i| {
             i.state = RuntimeState::Preparing;
             i.downloaded = 0;
@@ -169,6 +170,10 @@ impl Runtime {
         .map_err(|_| Error::Io)?;
         if stop.is_cancelled() {
             return Err(Error::Cancelled);
+        }
+        // The confirmation for a ready runtime did not announce a download.
+        if !valid && !repair && expected_ready {
+            return Err(Error::Integrity);
         }
         if repair || !valid {
             let data = self.download(b, stop).await?;

@@ -37,7 +37,7 @@ pub(super) fn validate(
     let cmd = manifest
         .commands
         .iter()
-        .find(|c| c.id == permit.command)
+        .find(|c| c.id == permit.binding.command)
         .ok_or(Error::Denied)?;
     let actual = match value["type"].as_str() {
         Some("table") if cmd.result == Some(ResultType::Table) => {

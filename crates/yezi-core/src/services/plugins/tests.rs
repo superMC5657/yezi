@@ -1,3 +1,4 @@
+mod selection;
 use super::*;
 use crate::event_stream::{BridgedEvent, CoreEventStream};
 use crate::models::{AppDetail, ReadmeVariant};

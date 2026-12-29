@@ -29,7 +29,23 @@
 3. 叶子复核会话、授权和证据后才交付 `input`，含 `kind`、`text` 和 `source: {repo, language}`。检查和命令共用一个 `AbortSignal` 和超时预算。若服务或设置已变，在发送前停止，请用户重试。不得静默替换设置、重试请求或转发未经授权的数据。
 4. 返回与声明一致的 `{type,content}`。两端保留 Markdown 源结构，以不可执行的文本展示并支持复制。错误用 [PluginError](../../packages/plugin-sdk/src/v2.ts) 的稳定类别，避免包含输入、设置与服务响应。永远不要把正文、凭据、选择或结果写入日志和偏好。
 
-[选择样例](../../packages/plugin-sdk/fixtures/selection-v2.ts)可在隔离测试中用 `mockSelection` 验证，生产预检暂不接受 `catalog.selection`。作者可以在测试中调用 [validateResult 和 validateOptions](../../packages/plugin-sdk/tools/results.ts)，以独立模板的 `sdk/limits.json` 核对宿主限额。设备实际执行以 Rust 复核为准。
+## v2 应用选择
+
+从应用详情的「插件」按钮进入。选择命令放在 `app.detail.actions`，声明 `input.kind` 为 `catalog.selection`。范围必须满足 `2 ≤ min ≤ max ≤ 4`，当前应用固定为第一项。目录包不能混入正文命令、网络目标、转发或费用。每次交付都需要用户确认，开发实例和本地安装使用同一套字段约束。
+
+| 样例 | 清单 | 源码 | 交付字段 | 结果 |
+| --- | --- | --- | --- | --- |
+| 对比应用 | [selection-v2.json](../../tests/fixtures/plugins/selection-v2.json) | [selection-v2.ts](../../packages/plugin-sdk/fixtures/selection-v2.ts) | `license`、`latestVersion`、`platforms` | `result.table` |
+| 按许可证分组 | [licenses-v2.json](../../tests/fixtures/plugins/licenses-v2.json) | [licenses-v2.ts](../../packages/plugin-sdk/fixtures/licenses-v2.ts) | `license` | `result.text` |
+
+用 v2 模板分别创建空项目，把清单复制到 `plugin.json`，入口复制到 `src/index.ts`，删除模板自带的回显测试。两份样例使用 `@yezi/plugin-sdk/v2`。在独立目录使用 `bun run build` 打包。使用 [mockSelection](../../packages/plugin-sdk/src/testing-v2.ts) 在内存中构造选中项。
+
+- 每项都有名称 `name` 和本轮临时引用 `ref`。未声明的属性缺席。已声明但没有可信资料的值为 `null`。空平台不能解释为不支持。不能把引用用作仓库标识或保存到偏好。
+- 只消费交给命令的快照。宿主从本机可信精选清单的原始值取得名称、许可证和明确列出的平台。版本要求有效发布仓具有新鲜且无冲突的公开证据。没有版本时不要用安装版本代替。
+- 表格返回 `columns` 和 `rows`。列键与标题分别唯一，单元格键逐个匹配列。每项返回一个所选引用。宿主恢复顺序、显示应用名，提供打开本地详情与复制的入口。详情只读本机资料。用户返回时重新核对该结果，失效时回到选择步骤。
+- 本地搜索与分页只服务于原生选择器。共享 Bun 以当前用户权限运行，数据交付范围不限制插件自行读文件或联网。只运行审阅过的代码。
+
+作者可以在测试中调用 [validateResult 和 validateOptions](../../packages/plugin-sdk/tools/results.ts)，以独立模板的 `sdk/limits.json` 核对宿主限额。设备实际执行以 Rust 复核为准。
 
 ## v1 在空目录创建回显插件
 

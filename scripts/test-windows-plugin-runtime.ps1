@@ -49,6 +49,10 @@ $gpui = Get-PluginTestBinary yezi-gpui '--bin=yezi-gpui'
 $plugins = Get-PluginTestBinary yezi-plugins '--lib'
 $files = @((Join-Path $target debug/yezi.exe), (Join-Path $target debug/yezi-gpui.exe), $tauri, $gpui, $plugins)
 $files += @('crates/yezi-plugins/host/host.js', 'config/yezi.toml', 'packages/plugin-sdk/src/v2.ts', 'packages/plugin-sdk/tools/manifest.ts')
+foreach ($client in $tauri, $gpui) {
+    $catalogTests = & $client --ignored --list fixed_catalog_packages
+    if (-not ($catalogTests -match '::fixed_catalog_packages: test')) { throw "Missing catalog acceptance in $client" }
+}
 $hashes = Get-FileHash -LiteralPath $files
 $hashes | Format-List Path, Hash
 bun packages/plugin-sdk/acceptance.ts $env:YEZI_TEST_PACKAGES

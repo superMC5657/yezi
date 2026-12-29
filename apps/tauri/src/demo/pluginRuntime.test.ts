@@ -105,3 +105,38 @@ it('offers both changelog commands on a cached Demo update without weakening rel
   }
   expect(reference.tag).toBe(row.latest_version);
 });
+
+it('simulates a local comparison or license report without granting repeat access or loading a package', async () => {
+  const { summaries } = await import('./fixtures');
+  const demo = createPluginDemo(undefined, demoOffers);
+  const lookup = () => demo.dispatch({ action: 'snapshot' }) as Snapshot;
+  const current = summaries[0].id;
+  const page = demo.dispatch({ action: 'catalog', current, query: '', page: 0 }) as import('../services/api/plugins').CatalogPage;
+  expect(page.current.id).toBe(current);
+  expect(page.has_more).toBe(true);
+  expect(lookup().runtime.state).toBe('missing');
+  for (const sample of ['compare', 'licenses']) {
+    const p = demo.choose(sample);
+    const { id, token } = p;
+    const command = p.package.manifest.commands[0].id;
+    demo.dispatch({ action: 'install', enable: true, token });
+    const items = [current, page.items[0].id];
+    const prepare = () => demo.dispatch({ action: 'select', current, items, request: sample, command, locale: 'en-US', id }) as Prompt;
+    const preview = prepare();
+    const placeholder = summaries.find(s => s.id !== current && s.license === 'NOASSERTION')!;
+    const check = demo.dispatch({ action: 'select', current, items: [current, placeholder.id], request: 'unknown', command, locale: 'en-US', id }) as Prompt;
+    expect(check.selection![1].values.license).toBeNull();
+    demo.dispatch({ action: 'cancel', request: 'unknown' });
+    expect(Object.keys(preview.selection![0].values).length).toBe(sample === 'compare' ? 3 : 1);
+    expect(() => demo.dispatch({ action: 'run', permit: preview.permit, access: 'always' })).toThrow('denied');
+    const { permit, selection, granted } = prepare();
+    expect(granted).toBe(false);
+    const output = demo.dispatch({ action: 'run', permit, access: 'once' }) as import('../services/api/plugins').CatalogOutput;
+    expect(output.type).toBe(sample === 'compare' ? 'table' : 'text');
+    const inspect = () => demo.dispatch({ action: 'inspect', receipt: output.receipt, reference: selection![1].reference, request: sample });
+    expect(inspect()).toMatchObject({ id: items[1] });
+    demo.dispatch({ action: 'cancel', request: sample });
+    expect(inspect).toThrow('expired');
+  }
+  expect(lookup().discovery).toHaveLength(2);
+});

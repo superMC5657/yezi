@@ -1,0 +1,21 @@
+{
+  "id": "example.licenses",
+  "name": "许可证分组",
+  "version": "1.0.0",
+  "api": 2,
+  "entry": "index.js",
+  "publisher": "Example",
+  "purpose": "Group selected apps by license",
+  "forwarding": false,
+  "paid": false,
+  "requires": ["catalog.selection", "result.text"],
+  "permissions": { "network": [] },
+  "commands": [
+    {
+      "id": "group", "title": "按许可证分组", "title_en": "Group by license", "location": "app.detail.actions",
+      "input": { "kind": "catalog.selection", "min": 2, "max": 4, "fields": ["license"] },
+      "result": "text"
+    }
+  ],
+  "settings": []
+}

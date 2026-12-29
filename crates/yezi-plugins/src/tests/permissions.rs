@@ -45,16 +45,21 @@ async fn missing_required_route_blocks_before_bun_and_failed_checks_never_grant(
 }
 
 #[derive(Default)]
-struct Catalog(std::sync::atomic::AtomicBool);
+struct Catalog(std::sync::atomic::AtomicBool, std::sync::atomic::AtomicI64);
 impl Provider for Catalog {
     fn resolve(&self, _: &Reference) -> Result<Evidence> {
         Err(Error::Denied)
     }
     fn project(&self, ids: &[String]) -> Result<SelectionEvidence> {
         let changed = self.0.load(std::sync::atomic::Ordering::Acquire);
+        let date = self.1.load(std::sync::atomic::Ordering::Acquire);
         let apps = ids
             .iter()
             .map(|id| PublicApp {
+                description: "Public".into(),
+                description_en: None,
+                published_at: (date > 0).then_some(date),
+                release_id: (date > 0).then(|| "42".into()),
                 id: id.clone(),
                 name: id[2..].to_uppercase(),
                 release_repo: if changed {
@@ -63,7 +68,7 @@ impl Provider for Catalog {
                     id.clone()
                 },
                 license: Some("MIT".into()),
-                latest_version: None,
+                latest_version: (date > 0).then(|| "1.0".into()),
                 platforms: None,
             })
             .collect();
@@ -80,10 +85,7 @@ fn selection_service(dir: &Path, catalog: Arc<Catalog>) -> Plugins {
         dir.to_owned(),
         "preview",
         dir.join("bundled"),
-        Policy {
-            support: Capabilities::SyntheticCatalog,
-            ..Default::default()
-        },
+        Policy::default(),
         catalog,
         Arc::new(Fake),
     )
@@ -321,7 +323,7 @@ async fn v2_table_names_and_order_are_owned_by_the_host() {
             .await;
         match mode {
             "ok" | "unsafe" => {
-                let Reply::Output(table) = output.unwrap() else {
+                let Reply::Selection(CatalogResult { output: table, .. }) = output.unwrap() else {
                     panic!()
                 };
                 assert_eq!(table["rows"][0]["name"], "FIRST");
@@ -434,21 +436,21 @@ async fn fixed_api_selection_package() {
     );
     let dir = tempfile::tempdir().unwrap();
     let path = root.join("selection.zip");
-    let production = service(dir.path());
+    let missing_provider = service(&dir.path().join("no-provider"));
+    let key = install(&missing_provider, &path, true).await;
     assert!(matches!(
-        production
-            .dispatch(Action::Preview { path: path.clone() })
-            .await,
+        missing_provider.dispatch(select(&key, "no-provider")).await,
         Err(Error::UnsupportedCapability)
     ));
-    production.shutdown().await;
+    assert!(missing_provider.snapshot().runtime.pid.is_none());
+    missing_provider.shutdown().await;
     provision(dir.path());
     let s = selection_service(dir.path(), Arc::new(Catalog::default()));
     let id = install(&s, &path, true).await;
     let Reply::Prompt(p) = s.dispatch(select(&id, "table")).await.unwrap() else {
         panic!()
     };
-    let Reply::Output(value) = s
+    let Reply::Selection(CatalogResult { output: value, .. }) = s
         .dispatch(Action::Run {
             permit: p.permit,
             access: Access::Once,
@@ -696,4 +698,123 @@ async fn fixed_api_endpoint_changes_during_preflight_never_send_content() {
     assert!(installed.grants.is_empty() && installed.paused.is_none());
     assert!(!root.join("delivery").exists());
     s.shutdown().await;
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the pinned YEZI_TEST_BUN_EXE"]
+async fn result_references_are_bound_to_one_request_selection_and_public_source() {
+    let dir = tempfile::tempdir().unwrap();
+    provision(dir.path());
+    let source = Arc::new(Catalog::default());
+    let s = selection_service(dir.path(), source.clone());
+    let path = dir.path().join("selection.zip");
+    fs::write(
+        &path,
+        package(
+            SELECTION_V2,
+            r#"export default {commands:{
+        compare({input}) {return {type:"table",columns:[{key:"x",title:"X"}],
+            rows:input.items.map(row=>({ref:row.ref,cells:{x:null}})).reverse()}}
+    }}"#,
+            None,
+        ),
+    )
+    .unwrap();
+    let id = install(&s, &path, true).await;
+    let run = |request: &'static str| async {
+        let Reply::Prompt(p) = s.dispatch(select(&id, request)).await.unwrap() else {
+            panic!()
+        };
+        let Reply::Selection(value) = s
+            .dispatch(Action::Run {
+                permit: p.permit.clone(),
+                access: Access::Once,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(value.valid_ms > 0);
+        assert_eq!(json!(value)["receipt"], value.receipt);
+        let token = value.receipt;
+        assert_ne!(p.permit, token);
+        (token, p)
+    };
+    let (receipt, p) = run("first").await;
+    let (second, q) = run("second").await;
+    let inspect = |request: &str, receipt: &str, row: Option<&SelectionRow>| Action::Inspect {
+        request: request.into(),
+        receipt: receipt.into(),
+        reference: row.map(|r| r.reference.clone()),
+    };
+    let back = || inspect("first", &receipt, None);
+    let detail = || inspect("first", &receipt, Some(&p.selection[1]));
+    for action in [
+        inspect("first", &p.permit, Some(&p.selection[1])),
+        inspect("second", &receipt, Some(&p.selection[1])),
+        inspect("first", &receipt, Some(&q.selection[0])),
+        inspect("second", &second, Some(&p.selection[0])),
+    ] {
+        assert!(s.dispatch(action).await.is_err());
+    }
+    let Reply::Detail(target) = s.dispatch(detail()).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(target.id, "b/second");
+    assert_eq!(target.name, "SECOND");
+    assert!(s.dispatch(back()).await.is_ok());
+    for _ in 0..2 {
+        s.dispatch(Action::Cancel {
+            request: "first".into(),
+        })
+        .await
+        .unwrap();
+    }
+    assert!(s.dispatch(detail()).await.is_err());
+    assert!(s.dispatch(back()).await.is_err());
+    let another = || inspect("second", &second, None);
+    assert!(s.dispatch(another()).await.is_ok());
+    source.0.store(true, std::sync::atomic::Ordering::Release);
+    assert!(s.dispatch(another()).await.is_err());
+    source.0.store(false, std::sync::atomic::Ordering::Release);
+    assert!(
+        s.dispatch(another()).await.is_err(),
+        "stale mappings must not resurrect"
+    );
+    let (third, _) = run("third").await;
+    s.dispatch(Action::Revoke { id: id.clone() }).await.unwrap();
+    assert!(s.dispatch(inspect("third", &third, None)).await.is_err());
+    s.shutdown().await;
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod lifecycle;
+
+#[tokio::test]
+async fn changing_only_the_publication_date_invalidates_the_preview() {
+    use std::sync::atomic::Ordering::Release;
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Arc::new(Catalog::default());
+    let s = selection_service(dir.path(), catalog.clone());
+    let path = dir.path().join("compare.zip");
+    fs::write(&path, zip(SELECTION_V2)).unwrap();
+    let id = install(&s, &path, true).await;
+    catalog.1.store(100, Release);
+    let Reply::Prompt(p) = s.dispatch(select(&id, "current")).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(p.selection[0].values["latest_version"], "1.0");
+    assert!(!serde_json::to_string(&p).unwrap().contains("published_at"));
+    catalog.1.store(101, Release);
+    assert!(matches!(
+        s.dispatch(Action::Run {
+            permit: p.permit,
+            access: Access::Once
+        })
+        .await,
+        Err(Error::Stale)
+    ));
+    assert!(s.snapshot().runtime.pid.is_none());
 }

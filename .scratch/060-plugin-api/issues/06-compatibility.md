@@ -1,6 +1,6 @@
 # 06　第二阶段接入公开业务数据并回归官方包
 
-Status: needs-triage
+Status: resolved
 
 [060 规格](../spec.md) · [接口契约](../contract.md) · 前置 [05](05-examples.md)、[056-06](../../056-text-plugins/issues/06-release.md)
 
@@ -17,3 +17,5 @@ Status: needs-triage
 - 核对两份官方 ZIP 摘要未变化，重跑离线发现、设置、四条命令、授权、升级和回退。不得用重新生成的等价包替代原包。通过后进入 07。
 
 ## Comments
+
+056 在 e260cb47 归档的原件是本单输入。Windows x64 隔离复验 A01–A11 已通过，双端共用真实目录包，原始官方 ZIP 按字节复验。两个独立审查均已完成，确认的问题均有修复和复验记录。见[能力差异、固定程序与验收记录](../acceptance-catalog.md)。交给 07 的范围为公开目录、v1 与 v2 正文和已有服务声明。个人数据、业务写入和后台事件未获准。

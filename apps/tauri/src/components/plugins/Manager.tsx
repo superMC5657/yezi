@@ -10,7 +10,7 @@ import { Discovery, PluginGlyph } from './Discovery';
 import { Editor } from './Editor';
 import { SettingsIconButton, SettingsRow } from '../SettingsRow';
 import { ToggleSwitch } from '../ToggleSwitch';
-import { Disclosure, mib, name, Paused, PluginError, Runtime, runtimeFailure, TrustNotice, useRequest, useSnapshot } from './shared';
+import { Disclosure, mib, name, title, Paused, PluginError, Runtime, runtimeFailure, TrustNotice, useRequest, useSnapshot } from './shared';
 
 const btn = 'btn-fluent btn-secondary btn-compact';
 const ghost = 'btn-fluent btn-ghost btn-compact';
@@ -25,7 +25,7 @@ export function PluginsRow() {
   </SettingsRow>;
 }
 
-type Page = { preview: Preview } | { id: string } | { tools: true } | undefined;
+type Page = { samples: true } | { preview: Preview } | { id: string } | { tools: true } | undefined;
 
 export function Manager({ close, initialId }: { close: () => void; initialId?: string }) {
   const { t, i18n } = useTranslation();
@@ -64,8 +64,12 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
       void refresh();
     }, { cancellable: false, runtime: action.action === 'clean' });
   }
-  function pick(development: boolean) {
-    job.perform(() => choosePlugin(development), p => { if (p) set({ preview: p }); }, { cancellable: false });
+  function pick(development: boolean, example?: string) {
+    if (!development && !example && snapshot?.sample_files?.length) {
+      set({ samples: true });
+      return;
+    }
+    job.perform(() => choosePlugin(development, example), p => { if (p) set({ preview: p }); }, { cancellable: false });
   }
   function loadOptions(key: string) {
     if (!selected) return;
@@ -123,6 +127,10 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
           canRun={selected.enabled && !selected.paused && runtime?.state !== 'unsupported'} />
       : <div className="modal-body plugin-body plugin-manager" aria-busy={job.busy}>
       {feedback}
+      {page && 'samples' in page && <><strong>{t('plugins.preview')} · Demo</strong>
+        {snapshot?.sample_files?.map(example => <button type="button" className={btn} disabled={job.busy}
+          key={example.id} onClick={() => pick(false, example.id)}>
+          {title(example, i18n.language)} · {example.id}.zip</button>)}</>}
       {snapshot && !page && <>
         {!!offers.length && <div className="plugin-shelf-heading">
           <SegmentedControl size="compact" ariaLabel={t('plugins.title')} value={showInstalled ? 'installed' : 'discover'}

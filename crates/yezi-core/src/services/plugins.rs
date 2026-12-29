@@ -10,9 +10,10 @@ use std::{
     sync::{Arc, Weak},
 };
 pub use yezi_plugins::{
-    Access, Action, Command, Diagnostic, Error, Grant, Installed, Kind, Manifest, Offer,
-    OfferAction, OfferIcon, Package, Permissions, Preview, Prompt, Reference, Reply, Result,
-    RuntimeInfo, RuntimeState, Setting, SettingKind, Settings, Setup, Snapshot, Source,
+    Access, Action, CatalogEntry, CatalogPage, CatalogResult, Command, Diagnostic, Error, Field,
+    Grant, Input, Installed, Kind, Manifest, Offer, OfferAction, OfferIcon, Package, Permissions,
+    Preview, Prompt, PublicApp, Reference, Reply, Result, ResultType, RuntimeInfo, RuntimeState,
+    SelectionRow, Setting, SettingKind, Settings, Setup, Snapshot, Source,
 };
 use yezi_plugins::{Events, Evidence, Plugins, Policy, Provider};
 
@@ -20,6 +21,8 @@ use yezi_plugins::{Events, Evidence, Plugins, Policy, Provider};
 pub mod fixtures;
 #[cfg(test)]
 mod tests;
+
+mod selection;
 
 struct Content(Weak<AppState>);
 struct Revisions(Weak<EventHub>);
@@ -33,6 +36,26 @@ impl Events for Revisions {
 }
 
 impl Provider for Content {
+    fn project(&self, ids: &[String]) -> Result<yezi_plugins::SelectionEvidence> {
+        selection::project(self.0.upgrade().ok_or(Error::Cancelled)?.as_ref(), ids)
+    }
+
+    fn search(
+        &self,
+        current: &str,
+        query: &str,
+        start: usize,
+        limit: usize,
+    ) -> Result<CatalogPage> {
+        selection::search(
+            self.0.upgrade().ok_or(Error::Cancelled)?.as_ref(),
+            current,
+            query,
+            start,
+            limit,
+        )
+    }
+
     fn resolve(&self, reference: &Reference) -> Result<Evidence> {
         resolve(
             self.0.upgrade().ok_or(Error::Cancelled)?.as_ref(),
@@ -348,6 +371,14 @@ fn changelog(
 }
 
 fn verify_public(db: &Database, repo: &str, freshness: &Freshness) -> Result<()> {
+    if !visibility(db, repo, freshness)? {
+        return Err(Error::MissingEvidence);
+    }
+    Ok(())
+}
+
+/// Missing fresh metadata is distinct from evidence contradicting a public source.
+fn visibility(db: &Database, repo: &str, freshness: &Freshness) -> Result<bool> {
     if db
         .has_private_repository_evidence(repo)
         .map_err(|_| Error::Io)?
@@ -376,9 +407,5 @@ fn verify_public(db: &Database, repo: &str, freshness: &Freshness) -> Result<()>
             verified = true
         }
     }
-    if !verified {
-        return Err(Error::MissingEvidence);
-    }
-
-    Ok(())
+    Ok(verified)
 }

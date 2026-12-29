@@ -6,7 +6,6 @@ use tokio::time::{sleep, timeout};
 const PLUGIN: &str = "fixture.core";
 
 fn archive(path: &Path, marker: &Path) {
-    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
     let script = r#"
         export default { commands: {
             echo: ({text})=>({type:"text",content:text}),
@@ -28,9 +27,14 @@ fn archive(path: &Path, marker: &Path) {
         "settings":[]
     })
     .to_string();
+    write_package(path, &manifest, &script);
+}
+
+fn write_package(path: &Path, manifest: &str, script: &str) {
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
     for (name, body) in [
-        ("plugin.json", manifest.as_str()),
-        ("index.js", script.as_str()),
+        ("plugin.json", manifest),
+        ("index.js", script),
         ("README.md", "Local fixture"),
         ("LICENSE", "MIT"),
     ] {
@@ -206,4 +210,123 @@ async fn core_delivery_and_401_while_worker_running() {
     assert!(!serialized.contains(ORIGINAL) && !serialized.contains("synthetic"));
     assert!(rt.shutdown().await);
     assert!(rt.plugins.snapshot().runtime.pid.is_none());
+}
+
+#[cfg(feature = "test-isolated-config")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires isolated YEZI_TEST_BUN_EXE fixture from the pinned release"]
+async fn catalog_requests_references_and_results_stay_out_of_durable_surfaces() {
+    const SEARCH: &str = "local-search-marker-184";
+    const REQUEST: &str = "command-request-marker-219";
+    const OUTPUT: &str = "synthetic-output-marker-353";
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, _, _) = inventory_fixture(dir.path(), dir.path(), "portable_zip");
+    fixtures::seed_catalog(&rt, "build/one");
+    fixtures::provision_runtime(&rt);
+    let path = dir.path().join("group.zip");
+    write_package(
+        &path,
+        include_str!("../../../../../../tests/fixtures/plugins/licenses-v2.json"),
+        &format!(
+            r#"export default {{commands:{{group:()=>({{type:'text',content:'{OUTPUT}'}})}}}}"#
+        ),
+    );
+    let mut events = rt.events.subscribe();
+    let Reply::Preview(pre) = rt.plugins.dispatch(Action::Preview { path }).await.unwrap() else {
+        panic!()
+    };
+    rt.plugins
+        .dispatch(Action::Install {
+            token: pre.token,
+            enable: true,
+        })
+        .await
+        .unwrap();
+    let current = "sample/one".to_owned();
+    let history = || {
+        let db = rt.state.db().unwrap();
+        (
+            db.get_search_history().unwrap(),
+            db.get_recently_viewed_entries(50).unwrap(),
+        )
+    };
+    let previous = history();
+    rt.plugins
+        .dispatch(Action::Catalog {
+            current: current.clone(),
+            query: SEARCH.into(),
+            page: 0,
+        })
+        .await
+        .unwrap();
+    let Reply::Prompt(prompt) = rt
+        .plugins
+        .dispatch(Action::Select {
+            id: pre.id,
+            command: "group".into(),
+            items: vec![current.clone(), "sample/two".into()],
+            current,
+            locale: "en".into(),
+            request: REQUEST.into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let Reply::Selection(result) = rt
+        .plugins
+        .dispatch(Action::Run {
+            permit: prompt.permit.clone(),
+            access: Access::Once,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result.output["content"], OUTPUT);
+    rt.plugins
+        .dispatch(Action::Inspect {
+            request: REQUEST.into(),
+            receipt: result.receipt.clone(),
+            reference: Some(prompt.selection[1].reference.clone()),
+        })
+        .await
+        .unwrap();
+    rt.plugins
+        .dispatch(Action::Cancel {
+            request: REQUEST.into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(history(), previous);
+    let (backup, cache) = {
+        let db = rt.state.db().unwrap();
+        (
+            crate::userdata::build_backup(&db, vec![]).unwrap().json,
+            db.latest_release_payloads("build/one").unwrap(),
+        )
+    };
+    let snapshot = rt.plugins.snapshot();
+    assert!(!snapshot.diagnostics.is_empty());
+    let mut revisions = 0;
+    while let Ok(e) = events.try_recv() {
+        assert!(matches!(e, CoreEvent::PluginsChanged(_)));
+        revisions += 1;
+    }
+    assert!(revisions > 0);
+    let surfaces = serde_json::to_string(&(snapshot, backup, cache)).unwrap();
+    for marker in [
+        SEARCH,
+        REQUEST,
+        OUTPUT,
+        &prompt.permit,
+        &prompt.selection[0].reference,
+        &prompt.selection[1].reference,
+        &result.receipt,
+    ] {
+        assert!(!surfaces.contains(marker));
+    }
+    assert!(rt.shutdown().await);
 }

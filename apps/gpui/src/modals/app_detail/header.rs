@@ -295,6 +295,9 @@ pub fn render_detail_header(
     let app_id_for_fav = snap.id.clone();
     let app_id_for_watch = snap.id.clone();
     let app_id_for_share = snap.id.clone();
+    let catalog_entry = crate::modals::plugins::has_catalog_commands(cx);
+    let catalog_id = snap.id.clone();
+    let catalog_store = snap.app_store.clone();
     let summary_for_move = snap.summary.clone();
     let store_fav = snap.app_store.clone();
     let store_watch = snap.app_store.clone();
@@ -540,6 +543,17 @@ pub fn render_detail_header(
                                         ),
                                     )
                                 })
+                                .when(catalog_entry, |row|row.child(
+                                    modal_icon_button(
+                                        "detail-action-plugins", t(locale,"plugins.title"), YeziIcon::Puzzle,
+                                        palette.text_secondary,false,theme
+                                    )
+                                    .debug_selector(|| "detail-action-plugins".into())
+                                    .on_click(move|_,_,cx|{
+                                        catalog_store.update(cx,|s,cx|s.open_modal(
+                                            OpenModal::CatalogPlugins(catalog_id.clone()),cx));
+                                    })
+                                ))
                                 .child(
                                     modal_icon_button(
                                         "detail-action-share-badge",

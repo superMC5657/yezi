@@ -2174,6 +2174,138 @@ mod shared_data_tests {
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "Requires the two SDK archives emitted after the clients are frozen"]
+    fn fixed_catalog_packages() {
+        use yezi_core::services::plugins::fixtures;
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let rt = core(dir.path(), &runtime);
+        let root = std::path::PathBuf::from(std::env::var_os("YEZI_TEST_V2").unwrap());
+        fixtures::seed_catalog(&rt, "build/one");
+        with_ipc(&rt, |invoke| {
+            let send = |payload: Value| invoke("plugin_action", json!({"payload":payload}));
+            let call = |p| send(p).unwrap();
+            let mut packages = vec![];
+            for (file, cmd) in [("selection.zip", "compare"), ("licenses.zip", "group")] {
+                let Reply::Preview(p) = runtime
+                    .block_on(rt.plugins.dispatch(Action::Preview {
+                        path: root.join(file),
+                    }))
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                call(json!({"action":"install","token":p.token,"enable":true}));
+                packages.push((p.id, cmd));
+            }
+            let search = |query: &str| {
+                call(json!({"action":"catalog","current":"sample/one","query":query,"page":0}))
+            };
+            let page = search("");
+            assert_eq!(page["current"], json!({"id":"sample/one","name":"甲"}));
+            assert_eq!(
+                page["items"],
+                json!([{"id":"sample/two","name":"乙"},{"id":"sample/three","name":"丙"}])
+            );
+            assert_eq!(search("PRIVATE")["items"], json!([]));
+            let prepare = |i: usize, request: &str, items: Value| {
+                json!({"action":"select","id":packages[i].0,"command":packages[i].1,
+                "request":request,"locale":"zh-CN","current":"sample/one","items":items})
+            };
+            let pair = json!(["sample/one", "sample/two"]);
+            for invalid in [
+                "sample/private",
+                "sample/draft",
+                "sample/launchpad",
+                "sample/one",
+                "Sample/Two",
+            ] {
+                assert!(send(prepare(0, "reject", json!(["sample/one", invalid]))).is_err());
+            }
+            let p = call(prepare(0, "cancel", pair.clone()));
+            call(json!({"action":"cancel","request":"cancel"}));
+            let run = |p: &Value| json!({"action":"run","permit":p["permit"],"access":"once"});
+            assert!(send(run(&p)).is_err());
+            let p = call(prepare(0, "release", pair.clone()));
+            fixtures::seed_catalog(&rt, "build/moved");
+            assert!(send(run(&p)).is_err());
+            assert!(rt.plugins.snapshot().runtime.pid.is_none());
+            fixtures::seed_catalog(&rt, "build/one");
+            fixtures::provision_runtime(&rt);
+            let mut pid = None;
+            let mut previous = Value::Null;
+            for (i, request, items) in [
+                (0, "compare", pair.clone()),
+                (1, "group", pair),
+                (
+                    1,
+                    "group-unknown",
+                    json!(["sample/one", "sample/two", "sample/three"]),
+                ),
+            ] {
+                let p = call(prepare(i, request, items));
+                assert_eq!(p["granted"], false);
+                let rows = &p["selection"];
+                assert_eq!(rows[0]["name"], "甲");
+                assert_ne!(rows[0]["reference"], previous);
+                previous = rows[0]["reference"].clone();
+                if i == 0 {
+                    assert_eq!(
+                        rows[0]["values"],
+                        json!({"license":"MIT","platforms":["Windows","Linux"],"latest_version":"2.1"})
+                    );
+                    assert_eq!(
+                        rows[1]["values"],
+                        json!({"license":"MPL-2.0","platforms":null,"latest_version":null})
+                    );
+                } else {
+                    assert_eq!(rows[0]["values"], json!({"license":"MIT"}));
+                    assert_eq!(rows[1]["values"], json!({"license":"MPL-2.0"}));
+                }
+                let value = call(run(&p));
+                assert!(send(run(&p)).is_err());
+                if i == 0 {
+                    assert_eq!(value["rows"][0]["name"], "甲");
+                    assert_eq!(
+                        value["rows"][0]["cells"],
+                        json!({"license":"MIT","version":"2.1","platforms":"Windows, Linux"})
+                    );
+                    assert_eq!(value["rows"][1]["name"], "乙");
+                    assert_eq!(
+                        value["rows"][1]["cells"],
+                        json!({"license":"MPL-2.0","version":null,"platforms":null})
+                    );
+                } else {
+                    let mut text = "MIT 1 款\n甲\n\nMPL-2.0 1 款\n乙".to_string();
+                    if request == "group-unknown" {
+                        text.push_str("\n\n未提供许可证 1 款\n丙");
+                    }
+                    assert_eq!(value["content"], text);
+                }
+                let inspect = |reference: &str| json!({"action":"inspect","request":request,"receipt":value["receipt"],"reference":reference});
+                assert!(send(inspect("invented")).is_err());
+                let detail = inspect(rows[1]["reference"].as_str().unwrap());
+                assert_eq!(call(detail.clone())["id"], "sample/two");
+                call(json!({"action":"inspect","request":request,"receipt":value["receipt"]}));
+                call(json!({"action":"cancel","request":request}));
+                assert!(send(detail).is_err());
+                let current = rt.plugins.snapshot().runtime.pid.unwrap();
+                assert_eq!(*pid.get_or_insert(current), current);
+                println!(
+                    "Tauri catalog {} {request} shared PID {current}",
+                    packages[i].0
+                );
+            }
+            for (id, _) in packages {
+                call(json!({"action":"remove","id":id,"purge":true}));
+            }
+            assert!(rt.plugins.snapshot().plugins.is_empty());
+        });
+        assert!(runtime.block_on(rt.shutdown()));
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
     fn exercise_distribution(
         rt: &CoreRuntime,
         invoke: &InvokeFixture<'_>,

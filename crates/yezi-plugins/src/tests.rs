@@ -70,12 +70,8 @@ const CONTENT_V2: &str = include_str!("../../../tests/fixtures/plugins/content-v
 const SELECTION_V2: &str = include_str!("../../../tests/fixtures/plugins/selection-v2.json");
 
 #[test]
-fn only_the_test_provider_supports_catalog_selection() {
-    assert_eq!(
-        Manifest::parse(SELECTION_V2.as_bytes()),
-        Err(Error::UnsupportedCapability)
-    );
-    let m = Manifest::parse_with(SELECTION_V2.as_bytes(), Capabilities::SyntheticCatalog).unwrap();
+fn catalog_selection_requires_exactly_the_declared_capabilities() {
+    let m = Manifest::parse(SELECTION_V2.as_bytes()).unwrap();
     assert_eq!(
         m.capabilities().into_iter().collect::<Vec<_>>(),
         ["catalog.selection", "result.table"]
@@ -1047,10 +1043,7 @@ fn author_and_host_reject_the_same_incompatible_combinations() {
         } else {
             *row.pointer_mut(&path).unwrap() = change;
         }
-        assert!(
-            Manifest::parse_with(&encode(&row), Capabilities::SyntheticCatalog).is_err(),
-            "{name} {path}"
-        );
+        assert!(Manifest::parse(&encode(&row)).is_err(), "{name} {path}");
     }
 }
 
@@ -1104,4 +1097,31 @@ fn localized_v2_metadata_cannot_change_saved_values() {
     assert_eq!(m.settings[1].default, "plain");
     assert!(!m.settings[1].valid("Plain"));
     assert_eq!(m.settings[1].option_labels["plain"].title, "纯文本");
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test]
+async fn a_previously_ready_runtime_must_report_corruption_before_downloading() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = Arc::new(Policy::default());
+    let exe = dir
+        .path()
+        .join(&policy.targets["windows-x86_64"].version)
+        .join("bun.exe");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"changed").unwrap();
+    fs::write(exe.with_extension("verified"), b"").unwrap();
+    let runtime = Arc::new(runtime::Runtime::new(
+        dir.path().to_owned(),
+        policy,
+        Arc::new(|| {}),
+    ));
+    assert_eq!(runtime.snapshot().state, RuntimeState::Ready);
+    // Downloads return Error::Download in this fixture.
+    assert!(matches!(
+        runtime.acquire(false, &CancellationToken::new()).await,
+        Err(Error::Integrity)
+    ));
+    assert_eq!(runtime.snapshot().state, RuntimeState::Failed);
+    assert!(runtime.snapshot().pid.is_none());
 }

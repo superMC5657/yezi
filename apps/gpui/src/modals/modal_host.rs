@@ -117,7 +117,9 @@ impl ModalKind {
             OpenModal::DraftEditor(_) => Self::DraftEditor,
             OpenModal::DraftRepo => Self::DraftRepo,
             OpenModal::IssueLink { .. } => Self::IssueLink,
-            OpenModal::Plugins(_) => Self::Plugins,
+            OpenModal::Plugins(_)
+            | OpenModal::CatalogPlugins(_)
+            | OpenModal::CatalogDetail { .. } => Self::Plugins,
             OpenModal::RulesManager => Self::RulesManager,
             OpenModal::LaunchpadDiscussion { .. } => Self::LaunchpadDiscussion,
             OpenModal::LaunchpadSubmit => Self::LaunchpadSubmit,
@@ -158,6 +160,7 @@ pub enum ModalViewInstance {
     LaunchpadDiscussion(Entity<LaunchpadDiscussionModal>),
     LaunchpadSubmit(Entity<LaunchpadSubmitModal>),
     Plugins(Entity<super::plugins::PluginDialog>),
+    CatalogDetail(Entity<super::plugins::CatalogDetail>),
     RulesManager(Entity<RulesManagerModal>),
     ShareBadge(Entity<ShareBadgeModal>),
 }
@@ -178,6 +181,7 @@ impl ModalViewInstance {
             Self::InstallConfirm(entity) => entity.read(cx).focus_handle(cx),
             Self::LaunchpadDiscussion(entity) => entity.read(cx).focus_handle(cx),
             Self::LaunchpadSubmit(entity) => entity.read(cx).focus_handle(cx),
+            Self::CatalogDetail(entity) => entity.read(cx).focus_handle(cx),
             Self::Plugins(entity) => entity.read(cx).focus_handle(cx),
             Self::RulesManager(entity) => entity.read(cx).focus_handle(cx),
             Self::ShareBadge(entity) => entity.read(cx).focus_handle(cx),
@@ -204,6 +208,7 @@ impl ModalViewInstance {
             Self::InstallConfirm(entity) => entity.clone().into_any_element(),
             Self::LaunchpadDiscussion(entity) => entity.clone().into_any_element(),
             Self::LaunchpadSubmit(entity) => entity.clone().into_any_element(),
+            Self::CatalogDetail(entity) => entity.clone().into_any_element(),
             Self::Plugins(entity) => entity.clone().into_any_element(),
             Self::RulesManager(entity) => entity.clone().into_any_element(),
             Self::ShareBadge(entity) => entity.clone().into_any_element(),
@@ -439,6 +444,19 @@ fn build_modal_entry(
             let entity = cx.new(|cx| DeveloperProfileModal::new(store, dev_login, window, cx));
             ModalViewInstance::DeveloperProfile(entity)
         }
+        OpenModal::CatalogDetail { parent, request } => {
+            ModalViewInstance::CatalogDetail(cx.new(|cx| {
+                super::plugins::CatalogDetail::new(
+                    parent.clone(),
+                    request.clone(),
+                    app_store.clone(),
+                    cx,
+                )
+            }))
+        }
+        OpenModal::CatalogPlugins(current) => ModalViewInstance::Plugins(cx.new(|cx| {
+            super::plugins::PluginDialog::catalog(app_store.clone(), current.clone(), cx)
+        })),
         OpenModal::Plugins(reference) => {
             ModalViewInstance::Plugins(cx.new(|cx| {
                 super::plugins::PluginDialog::new(app_store.clone(), reference.clone(), cx)
@@ -615,7 +633,7 @@ impl ModalHost {
         }
     }
 
-    fn dismiss_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn dismiss_top(&mut self, escape: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_top_dynamically_blocked(cx) {
             return;
         }
@@ -625,6 +643,12 @@ impl ModalHost {
             }
         }
         match self.stack.top().map(|e| &e.view) {
+            Some(ModalViewInstance::CatalogDetail(detail)) => {
+                detail.update(cx, |detail, cx| detail.back(cx));
+            }
+            Some(ModalViewInstance::Plugins(dialog)) if dialog.read(cx).in_catalog() => {
+                dialog.update(cx, |dialog, cx| dialog.back_in_catalog(escape, cx));
+            }
             // Esc 和遮罩与「取消」一致，避免遗留等待校验的下载任务。
             Some(ModalViewInstance::InstallConfirm(dialog)) => {
                 dialog.update(cx, |dialog, cx| dialog.trigger_cancel(window, cx));
@@ -652,7 +676,7 @@ impl ModalHost {
 
     fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.stack.can_close_top_on_escape() {
-            self.dismiss_top(window, cx);
+            self.dismiss_top(true, window, cx);
         }
     }
 
@@ -660,7 +684,7 @@ impl ModalHost {
         let pressed_backdrop =
             std::mem::take(&mut self.backdrop_press_origin) == BackdropPressOrigin::Backdrop;
         if pressed_backdrop && self.stack.can_close_top_on_backdrop() {
-            self.dismiss_top(window, cx);
+            self.dismiss_top(false, window, cx);
         }
     }
 }
@@ -875,7 +899,9 @@ mod tests {
             | OpenModal::ToolOptions { .. }
             | OpenModal::InstallConfirm(_) => (480., false),
             OpenModal::Plugins(_) => (640., true),
-            OpenModal::DraftEditor(_)
+            OpenModal::CatalogDetail { .. }
+            | OpenModal::CatalogPlugins(_)
+            | OpenModal::DraftEditor(_)
             | OpenModal::ShareBadge { .. }
             | OpenModal::CollectionPreview { .. }
             | OpenModal::CollectionShare { .. } => (640., false),
@@ -924,6 +950,11 @@ mod tests {
                 name: "Tool".into(),
             },
             OpenModal::Plugins(None),
+            OpenModal::CatalogPlugins(app()),
+            OpenModal::CatalogDetail {
+                parent: gpui::WeakEntity::new_invalid(),
+                request: "fixture".into(),
+            },
             OpenModal::RulesManager,
             OpenModal::LaunchpadDiscussion {
                 source: gpui::WeakEntity::new_invalid(),

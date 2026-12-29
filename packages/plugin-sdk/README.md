@@ -4,6 +4,8 @@ See the [author guide](../../docs/guides/plugin-sdk.md) for the API and developm
 
 From the repository root, run `bun packages/plugin-sdk/create.ts <empty-directory>` to create an independent project. Append `--api=2` for the v2 template with structured options, required settings, preflight and typed inputs. Tooling requires Bun 1.5.0.
 
+The [comparison](fixtures/selection-v2.ts) and [license grouping](fixtures/licenses-v2.ts) examples read only the fields declared by their commands. The [fixed-client test](../../scripts/test-windows-plugin-runtime.ps1) creates independent archives with random IDs after building the two Windows clients. The examples are test inputs and are never bundled with the app.
+
 For the offline two-plugin acceptance fixture, run these commands after recording both client hashes.
 
 ```sh

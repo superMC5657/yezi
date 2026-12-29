@@ -268,7 +268,7 @@ async function demoInvoke(cmd: string, args?: unknown): Promise<unknown> {
 
   switch (cmd) {
     case 'plugin_action': return demoPlugins.dispatch(a.payload as Action);
-    case 'plugin_preview': return a.development ? null : demoPlugins.choose();
+    case 'plugin_preview': return a.development ? null : demoPlugins.choose(typeof a.example === 'string' ? a.example : undefined);
     case 'plugin_reference': {
       checkDemoReference(asRecord(a.reference));
       return null;

@@ -1033,3 +1033,440 @@ fn discovery_and_installed_are_one_merged_entry_and_do_not_start_runtime(cx: &mu
         .pid
         .is_none()));
 }
+
+#[gpui::test]
+fn catalog_command_locks_current_and_releases_a_cancelled_selection(cx: &mut TestAppContext) {
+    let ((store, host), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::ZhCn);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            let mut snap = snapshot();
+            let data = Arc::make_mut(&mut snap);
+            data.plugins.clear();
+            let mut item = example();
+            item.package.manifest = yezi_core::services::plugins::Manifest::parse(include_bytes!(
+                "../../../../../tests/fixtures/plugins/selection-v2.json"
+            ))
+            .unwrap();
+            data.plugins.insert(item.package.manifest.id.clone(), item);
+            store.update(cx, |s, cx| {
+                s.plugins = Some(snap);
+                cx.notify();
+            });
+            let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+            ((store, host.clone()), Root::new(host, window, cx))
+        });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(size(px(850.), px(620.)));
+    store.update(&mut vcx, |s, cx| {
+        s.open_modal(OpenModal::CatalogPlugins("a/one".into()), cx)
+    });
+    draw(&mut vcx);
+    let dialog = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+        ModalViewInstance::Plugins(dialog) => dialog.clone(),
+        _ => panic!(),
+    });
+    let click = |vcx: &mut VisualTestContext, selector: &'static str| {
+        let point = vcx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"))
+            .center();
+        vcx.simulate_click(point, gpui::Modifiers::none());
+        draw(vcx);
+    };
+    dialog.update(&mut vcx, |d, cx| {
+        d.verified = true;
+        cx.notify()
+    });
+    draw(&mut vcx);
+    store.update(&mut vcx, |s, cx| {
+        let plugin = Arc::make_mut(s.plugins.as_mut().unwrap())
+            .plugins
+            .get_mut("example.compare")
+            .unwrap();
+        plugin.package.manifest.commands[0].title_en = Some("W".repeat(200));
+        cx.notify();
+    });
+    for (language, preference, scale) in [
+        (
+            Locale::EnUs,
+            crate::theme::ThemePreference::Dark,
+            crate::theme::UiScale::Scale125,
+        ),
+        (
+            Locale::ZhCn,
+            crate::theme::ThemePreference::Light,
+            crate::theme::UiScale::Scale100,
+        ),
+    ] {
+        vcx.update(|window, cx| {
+            Locale::set(cx, language);
+            crate::theme::set_theme_preference(preference, Some(window), cx);
+            crate::theme::set_ui_scale(scale, Some(window), cx);
+        });
+        draw(&mut vcx);
+        let pick = vcx.debug_bounds("command-example.compare-compare").unwrap();
+        let modal = vcx.debug_bounds("modal-shell").unwrap();
+        let text = vcx.debug_bounds("catalog-command-title").unwrap();
+        assert!(
+            text.right() <= pick.left() && pick.right() <= modal.right(),
+            "{text:?} {pick:?} {modal:?}"
+        );
+        if language == Locale::EnUs {
+            assert!(text.size.height > pick.size.height, "long titles must wrap");
+        }
+    }
+    click(&mut vcx, "command-example.compare-compare");
+    assert!(vcx.debug_bounds("catalog-preview").is_some());
+    dialog.update(&mut vcx, |d, cx| {
+        let p = d.picker_mut().unwrap();
+        p.searching = false;
+        p.index = 1;
+        d.error = Some(Error::Io);
+        cx.notify();
+    });
+    draw(&mut vcx);
+    click(&mut vcx, "catalog-retry");
+    assert_eq!(dialog.read_with(&vcx, |d, _| d.picker().unwrap().index), 1);
+    let entry = |id: &str, name: &str| yezi_core::services::plugins::CatalogEntry {
+        id: id.into(),
+        name: name.into(),
+    };
+    dialog.update(&mut vcx, |d, cx| {
+        d.receive(
+            Ok(Reply::Catalog(yezi_core::services::plugins::CatalogPage {
+                current: entry("a/one", "甲"),
+                items: vec![entry("a/two", "乙"), entry("a/three", "丙")],
+                has_more: true,
+            })),
+            None,
+        );
+        cx.notify();
+    });
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("badge-1").is_some());
+    assert!(vcx.debug_bounds("catalog-pinned").is_some());
+    assert!(vcx.debug_bounds("catalog-remove-a/one").is_none());
+    click(&mut vcx, "catalog-toggle-a/two");
+    assert!(vcx.debug_bounds("badge-2").is_some());
+    assert!(
+        vcx.debug_bounds("catalog-preview").unwrap().bottom()
+            <= vcx.debug_bounds("modal-shell").unwrap().bottom()
+    );
+    let plugin = store.read_with(&vcx, |s, _| {
+        s.plugins.as_ref().unwrap().plugins["example.compare"].clone()
+    });
+    let permission = |vcx: &mut VisualTestContext| {
+        dialog.update(vcx, |d, cx| {
+            d.request = Some("review".into());
+            d.receive(
+                Ok(Reply::Prompt(Box::new(Prompt {
+                    permit: "temporary".into(),
+                    account: "anonymous".into(),
+                    repo: String::new(),
+                    granted: false,
+                    command: "compare".into(),
+                    plugin: plugin.clone(),
+                    selection: ["甲", "乙"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, name)| yezi_core::services::plugins::SelectionRow {
+                            name: name.into(),
+                            reference: format!("r{i}"),
+                            values: [
+                                ("license".into(), json!("MIT")),
+                                ("platforms".into(), json!(null)),
+                            ]
+                            .into(),
+                        })
+                        .collect(),
+                }))),
+                None,
+            );
+            cx.notify();
+        })
+    };
+    permission(&mut vcx);
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("catalog-review").is_some());
+    assert!(vcx.debug_bounds("access-duration").is_none());
+    assert!(vcx.debug_bounds("run").is_some());
+    let output = |vcx: &mut VisualTestContext| {
+        dialog.update(vcx, |d, cx| {
+            let table = json!({
+                "type":"table","columns":[{"key":"v","title":"Version"}],
+                "rows":[
+                    {"name":"甲","ref":"r0","cells":{"v":"2.1"}},
+                    {"name":"乙","ref":"r1","cells":{"v":null}},
+                ],
+            });
+            d.receive(
+                Ok(Reply::Selection(CatalogResult {
+                    receipt: "only-this-view".into(),
+                    valid_ms: 120000,
+                    output: table,
+                })),
+                None,
+            );
+            d.arm_result_timer(cx);
+            cx.notify();
+        });
+    };
+    output(&mut vcx);
+    draw(&mut vcx);
+    assert!(dialog.read_with(&vcx, |d, _| d.request.as_deref() == Some("review")));
+    assert!(vcx.debug_bounds("catalog-detail-1").is_some());
+    assert!(vcx.debug_bounds("catalog-copy").is_some());
+    click(&mut vcx, "catalog-edit");
+    assert!(vcx.debug_bounds("badge-2").is_some());
+    assert!(dialog.read_with(&vcx, |d, _| d.request.is_none()));
+    click(&mut vcx, "catalog-remove-a/two");
+    assert!(vcx.debug_bounds("badge-1").is_some());
+    click(&mut vcx, "catalog-cancel");
+    assert!(vcx
+        .debug_bounds("command-example.compare-compare")
+        .is_some());
+    vcx.update(|window, cx| assert!(dialog.read(cx).command_focus.is_focused(window)));
+    crate::components::app_card::press_card_key(&mut vcx, "enter");
+    draw(&mut vcx);
+    assert!(vcx.debug_bounds("catalog-preview").is_some());
+    permission(&mut vcx);
+    output(&mut vcx);
+    assert!(dialog.read_with(&vcx, |d, _| d.result().is_some()));
+    store.update(&mut vcx, |s, cx| s.open_modal(OpenModal::Plugins(None), cx));
+    draw(&mut vcx);
+    dialog.read_with(&vcx, |d, _| {
+        assert!(matches!(d.page, Page::List));
+        assert!(d.picker().is_none());
+        assert!(d.result().is_none());
+        assert!(d.request.is_none());
+    });
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[gpui::test]
+#[ignore = "Requires the two SDK archives emitted after the clients are frozen"]
+fn fixed_catalog_packages(cx: &mut TestAppContext) {
+    use crate::test_support::wait_until;
+    use yezi_core::{
+        config::ReleaseChannel,
+        runtime::{BootstrapOptions, CoreRuntime},
+        services::plugins::fixtures,
+    };
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::app_runtime::build_tokio_runtime().unwrap();
+    let mut opts =
+        BootstrapOptions::new(runtime.handle().clone()).with_channel(ReleaseChannel::Preview);
+    opts.data_dir = Some(dir.path().to_owned());
+    opts.background_tasks = false;
+    opts.register_protocol = false;
+    opts.init_logger = false;
+    let core = CoreRuntime::bootstrap(opts).unwrap();
+    fixtures::seed_catalog(&core, "build/one");
+    let root = std::path::PathBuf::from(std::env::var_os("YEZI_TEST_V2").unwrap());
+    let call = |action| runtime.block_on(core.plugins.dispatch(action)).unwrap();
+    let mut packages = vec![];
+    for (file, cmd) in [("selection.zip", "compare"), ("licenses.zip", "group")] {
+        let Reply::Preview(p) = call(Action::Preview {
+            path: root.join(file),
+        }) else {
+            panic!()
+        };
+        call(Action::Install {
+            token: p.token,
+            enable: true,
+        });
+        packages.push((p.id, cmd));
+    }
+    let ((store, host), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            crate::window::init_components(cx);
+            Locale::init(cx, Locale::ZhCn);
+            YeziGlobal::init(cx, core.clone(), runtime.clone());
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.plugins = Some(Arc::new(core.plugins.snapshot()));
+                cx.notify();
+            });
+            let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+            ((store, host.clone()), Root::new(host, window, cx))
+        });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(size(px(940.), px(740.)));
+    store.update(&mut vcx, |s, cx| {
+        s.open_modal(OpenModal::CatalogPlugins("sample/one".into()), cx)
+    });
+    draw(&mut vcx);
+    let dialog = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
+        ModalViewInstance::Plugins(dialog) => dialog.clone(),
+        _ => panic!(),
+    });
+    let click = |vcx: &mut VisualTestContext, key: &'static str| {
+        let point = vcx
+            .debug_bounds(key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .center();
+        vcx.simulate_click(point, gpui::Modifiers::none());
+        draw(vcx);
+    };
+    let wait = |vcx: &mut VisualTestContext| {
+        wait_until(vcx, |cx| {
+            let d = dialog.read(cx);
+            !d.busy && d.picker().is_none_or(|p| !p.searching)
+        });
+        draw(vcx);
+        assert_eq!(dialog.read_with(vcx, |d, _| d.error), None);
+    };
+    let keys = |vcx: &mut VisualTestContext, sequence: &[&'static str]| {
+        for key in sequence {
+            crate::components::app_card::press_card_key(vcx, key);
+            draw(vcx);
+        }
+    };
+    wait(&mut vcx);
+    let mut pid = None;
+    for (index, (id, cmd)) in packages.iter().enumerate() {
+        if index == 0 {
+            // The local comparison command sorts after the license example.
+            keys(&mut vcx, &["shift-tab", "enter"]);
+        } else {
+            click(&mut vcx, format!("command-{id}-{cmd}").leak());
+        }
+        wait(&mut vcx);
+        assert!(vcx.debug_bounds("catalog-toggle-sample/private").is_none());
+        assert!(vcx.debug_bounds("catalog-toggle-sample/draft").is_none());
+        if index == 0 {
+            keys(&mut vcx, &["tab", "tab", "tab", "enter"]);
+            assert!(
+                dialog.read_with(&vcx, |d, _| d.picker().is_some_and(|p| p
+                    .selected
+                    .first()
+                    .is_some_and(|row| row.id == "sample/two"))),
+                "tab to first public result"
+            );
+            keys(&mut vcx, &["tab", "tab", "tab", "enter"]);
+        } else {
+            click(&mut vcx, "catalog-toggle-sample/two");
+            click(&mut vcx, "catalog-preview");
+        }
+        wait(&mut vcx);
+        if index == 0 {
+            let permit = dialog.read_with(&vcx, |d, _| {
+                let Page::Permission(p) = &d.page else {
+                    panic!("missing prompt")
+                };
+                p.permit.clone()
+            });
+            keys(&mut vcx, &["escape"]);
+            wait(&mut vcx);
+            assert!(dialog.read_with(&vcx, |d, _| matches!(d.page, Page::Picker)));
+            assert!(core.plugins.snapshot().runtime.pid.is_none());
+            fixtures::provision_runtime(&core);
+            keys(&mut vcx, &["shift-tab", "enter"]);
+            wait(&mut vcx);
+            assert!(dialog.read_with(
+                &vcx,
+                |d, _| matches!(&d.page,Page::Permission(p) if p.permit!=permit)
+            ));
+        }
+        dialog.read_with(&vcx, |d, _| {
+            let Page::Permission(p) = &d.page else {
+                panic!("missing prompt")
+            };
+            assert!(!p.granted);
+            assert_eq!(p.selection.len(), 2);
+            assert_eq!(p.selection[0].name, "甲");
+            assert_eq!(p.selection[1].name, "乙");
+            assert_eq!(p.selection[0].values.len(), if index == 0 { 3 } else { 1 });
+        });
+        assert!(vcx.debug_bounds("access-duration").is_none());
+        if index == 0 {
+            keys(&mut vcx, &["shift-tab", "enter"]);
+        } else {
+            store.update(&mut vcx, |s, cx| {
+                Arc::make_mut(s.plugins.as_mut().unwrap()).runtime.state =
+                    RuntimeState::Unsupported;
+                cx.notify();
+            });
+            draw(&mut vcx);
+            click(&mut vcx, "run");
+            assert!(dialog.read_with(&vcx, |d, _| !d.busy
+                && matches!(d.page, Page::Permission(_))));
+            store.update(&mut vcx, |s, cx| {
+                s.plugins = Some(Arc::new(core.plugins.snapshot()));
+                cx.notify();
+            });
+            draw(&mut vcx);
+            click(&mut vcx, "run");
+        }
+        wait(&mut vcx);
+        dialog.read_with(&vcx, |d, _| {
+            let Page::Output(output) = &d.page else {
+                panic!("missing result")
+            };
+            let copy = output.copy_text(Locale::ZhCn);
+            if index == 0 {
+                assert!(
+                    copy.contains("甲\tMIT\t2.1\tWindows, Linux\n乙\tMPL-2.0\t暂无数据\t暂无数据"),
+                    "{copy}"
+                );
+            } else {
+                assert_eq!(copy, "MIT 1 款\n甲\n\nMPL-2.0 1 款\n乙");
+            }
+        });
+        let last_focus = if index == 0 {
+            keys(&mut vcx, &["tab", "tab", "tab"]);
+            let focused = vcx.update(|window, cx| window.focused(cx));
+            keys(&mut vcx, &["enter"]);
+            focused
+        } else {
+            click(&mut vcx, "catalog-detail-1");
+            None
+        };
+        wait_until(&vcx, |cx| dialog.read(cx).child().is_some());
+        draw(&mut vcx);
+        assert_eq!(
+            dialog.read_with(&vcx, |d, _| d.child().unwrap().id.clone()),
+            "sample/two"
+        );
+        assert!(vcx.debug_bounds("catalog-return").is_some());
+        if index == 1 {
+            fixtures::seed_catalog(&core, "build/moved");
+        }
+        if index == 0 {
+            keys(&mut vcx, &["escape"]);
+        } else {
+            click(&mut vcx, "catalog-return");
+        }
+        wait_until(&vcx, |cx| dialog.read(cx).child().is_none());
+        draw(&mut vcx);
+        if index == 0 {
+            assert!(vcx.debug_bounds("catalog-copy").is_some());
+            assert!(last_focus.is_some());
+            assert!(
+                vcx.update(|w, cx| w.focused(cx) == last_focus),
+                "focus should return to the selected row"
+            );
+            keys(&mut vcx, &["escape"]);
+            assert!(vcx
+                .debug_bounds(format!("command-{id}-{cmd}").leak())
+                .is_some());
+        } else {
+            assert!(vcx.debug_bounds("catalog-copy").is_none());
+            assert_eq!(dialog.read_with(&vcx, |d, _| d.error), Some(Error::Stale));
+            click(&mut vcx, "catalog-cancel");
+        }
+        let current = core.plugins.snapshot().runtime.pid.unwrap();
+        assert_eq!(*pid.get_or_insert(current), current);
+        println!("GPUI catalog {id} {cmd} shared PID {current}");
+    }
+    for (id, _) in packages {
+        call(Action::Remove { id, purge: true });
+    }
+    assert!(core.plugins.snapshot().plugins.is_empty());
+    assert!(runtime.block_on(core.shutdown()));
+}

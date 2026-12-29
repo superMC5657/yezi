@@ -62,8 +62,9 @@ async function main([root, tauri, gpui, plugins]: string[]) {
   })
   try {
     writeFileSync(endpoint, String(server.port))
-    for (const name of ["content", "selection"]) await archive(root, name, server.port!)
+    for (const name of ["content", "selection", "licenses"]) await archive(root, name, server.port!)
     for (const cmd of [[tauri, "fixed_plugin_packages", "--ignored"], [gpui, "fixed_plugin_packages", "--ignored"],
+      [tauri, "fixed_catalog_packages", "--ignored"], [gpui, "fixed_catalog_packages", "--ignored"],
       [plugins, "--include-ignored", "--test-threads=1"]]) {
       rotate = cmd[0] === plugins
       if (rotate) rmSync(join(root, "delivery"), { force: true })

@@ -162,6 +162,23 @@ fn seed_snapshot() -> rusqlite::Result<StoredCatalogSnapshot> {
 }
 
 impl CatalogService {
+    /// Only active rows from the original trusted manifest. The merged catalog may
+    /// contain local edits and detail backfills that have no public provenance.
+    pub fn public_catalog_originals(&self, db: &Database) -> rusqlite::Result<Vec<CatalogItem>> {
+        db.in_read_scope(|| {
+            let url = official_url();
+            let Some(mut snapshot) = cached_snapshot(db, url)?.filter(|s| s.trusted) else {
+                return Ok(Vec::new());
+            };
+            // Reconciliation assigns the first occurrence of a canonical ID.
+            let mut owners = db.catalog_app_sources()?;
+            snapshot
+                .items
+                .retain(|item| owners.remove(&item.id).flatten().as_deref() == Some(url));
+            Ok(snapshot.items)
+        })
+    }
+
     pub fn cached_manifest_etag(
         &self,
         db: &Database,

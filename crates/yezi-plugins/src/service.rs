@@ -50,6 +50,7 @@ struct State {
     previews: HashMap<String, Pending>,
     choices: Map<String, Map<String, std::collections::HashSet<String>>>,
     permits: HashMap<String, Permit>,
+    results: HashMap<String, permission::Mapping>,
     jobs: HashMap<String, (String, CancellationToken, u64)>,
     gates: HashMap<String, Arc<Gate<()>>>,
     changing: Option<String>,
@@ -121,7 +122,10 @@ impl State {
     fn cancel(&mut self, id: Option<&str>) {
         self.choices
             .retain(|plugin, _| id.is_some_and(|id| id != plugin));
-        self.permits.retain(|_, p| id.is_some_and(|i| i != p.id));
+        self.permits
+            .retain(|_, p| id.is_some_and(|i| i != p.binding.id));
+        self.results
+            .retain(|_, r| id.is_some_and(|i| i != r.binding.id));
         for (key, c, _) in self.jobs.values() {
             if id.is_none_or(|id| id == key) {
                 c.cancel()
@@ -638,10 +642,10 @@ impl Plugins {
                 key,
             } => (id, request, locale, key, None),
             Invocation::Command(p) => (
-                p.id.as_str(),
-                p.request.as_str(),
+                p.binding.id.as_str(),
+                p.binding.request.as_str(),
                 p.locale.as_str(),
-                p.command.as_str(),
+                p.binding.command.as_str(),
                 Some(p),
             ),
         };
@@ -651,7 +655,7 @@ impl Plugins {
             let mut s = self.lock();
             let item = s.active(id)?.clone();
             if let Some(p) = permit {
-                if p.generation != item.generation {
+                if p.binding.generation != item.generation {
                     return Err(Error::Stale);
                 }
             } else if !item
@@ -819,7 +823,8 @@ impl Plugins {
             }
         }
         active.grants.clear();
-        s.permits.retain(|_, p| p.id != id);
+        s.permits.retain(|_, p| p.binding.id != id);
+        s.results.retain(|_, r| r.binding.id != id);
         for (req, (plugin, stop, _)) in &s.jobs {
             if plugin == id && req != request {
                 stop.cancel()
@@ -989,6 +994,23 @@ impl Plugins {
         }
         Ok(Reply::Output(value))
     }
+    async fn catalog_page(
+        &self,
+        current: String,
+        query: String,
+        page: u32,
+        limit: usize,
+    ) -> Result<CatalogPage> {
+        if query.len() > self.0.p.value_bytes || current.len() > self.0.p.value_bytes {
+            return Err(Error::Limit);
+        }
+        let provider = self.0.provider.clone();
+        let start = (page as usize).checked_mul(limit).ok_or(Error::Limit)?;
+        tokio::task::spawn_blocking(move || provider.search(&current, &query, start, limit))
+            .await
+            .map_err(|_| Error::Host)?
+    }
+
     pub async fn dispatch(&self, action: Action) -> Result<Reply> {
         if self.lock().closed {
             return Err(Error::Cancelled);
@@ -1009,6 +1031,23 @@ impl Plugins {
                 request,
                 locale,
             } => self.authorize(id, command, Target::Content(reference), request, locale),
+            Action::CatalogContext { current } => {
+                self.catalog_page(current, String::new(), 0, 0).await?;
+                Ok(Reply::Done)
+            }
+            Action::Catalog {
+                current,
+                query,
+                page,
+            } => self
+                .catalog_page(current, query, page, self.0.p.catalog_page_size)
+                .await
+                .map(Reply::Catalog),
+            Action::Inspect {
+                request,
+                receipt,
+                reference,
+            } => self.inspect(&request, &receipt, reference.as_deref()),
             Action::Select {
                 id,
                 command,
@@ -1040,7 +1079,8 @@ impl Plugins {
             }
             Action::Cancel { request } => {
                 let mut s = self.lock();
-                s.permits.retain(|_, p| p.request != request);
+                s.permits.retain(|_, p| p.binding.request != request);
+                s.results.retain(|_, r| r.binding.request != request);
                 if let Some((_, cancel, _)) = s.jobs.get(&request) {
                     cancel.cancel()
                 }

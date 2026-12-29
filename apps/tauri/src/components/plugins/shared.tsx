@@ -1,3 +1,4 @@
+import { fieldKey } from '../../lib/pluginFields';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -124,12 +125,14 @@ export function TrustNotice() {
   </div>;
 }
 
-export function Disclosure({ pkg, settings, technical = false }: {
-  pkg: Package; settings?: Record<string, string>; technical?: boolean;
+export function Disclosure({ pkg, command, settings, technical = false }: {
+  pkg: Package; command?: string; settings?: Record<string, string>; technical?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const m = pkg.manifest;
   const capabilities = pkg.capabilities ?? m.requires;
+  const fields = new Set(m.commands.filter(c => !command || c.id === command).flatMap(c => c.input?.kind === 'catalog.selection'
+    ? [t('plugins.catalog_base'), ...c.input.fields.map(field => t(`plugins.${fieldKey(field)}`))] : []));
   const none = t('plugins.none');
   const purpose = (i18n.language.startsWith('en') && m.purpose_en) || m.purpose || none;
   return <div className="plugin-disclosure">
@@ -144,6 +147,7 @@ export function Disclosure({ pkg, settings, technical = false }: {
       <dt>{t('plugins.commands')}</dt><dd>{m.commands.map(c => title(c, i18n.language)).join(', ')}</dd>
       {m.permissions.content.length > 0 && <><dt>{t('plugins.access')}</dt>
         <dd>{m.permissions.content.map(k => t(`plugins.${k}`)).join(', ')}</dd></>}
+      {fields.size > 0 && <><dt>{t('plugins.catalog_summary')}</dt><dd>{[...fields].join(' · ')}</dd></>}
       {!technical && <><dt>{t('plugins.network')}</dt><dd>{serviceNames(pkg) || m.paid || m.forwarding
         ? <ServiceRisk pkg={pkg} /> : none}</dd></>}
       {settings && m.settings.length > 0 && <><dt>{t('plugins.settings')}</dt>

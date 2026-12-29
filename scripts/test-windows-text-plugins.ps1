@@ -52,9 +52,16 @@ if (!bytes.includes(host) || !bytes.includes(pin)) throw Error("Client host or c
 $tauri = Get-PluginTestBinary yezi-tauri '--lib'
 $gpui = Get-PluginTestBinary yezi-gpui '--bin=yezi-gpui'
 $core = Get-PluginTestBinary yezi-core '--test=plugin_distribution'
-$hashes = Get-FileHash -LiteralPath ($files + @($tauri, $gpui, $core))
+$registry = Get-PluginTestBinary yezi-plugins '--lib'
+$hashes = Get-FileHash -LiteralPath ($files + @($tauri, $gpui, $core, $registry))
 $hashes | Format-List Path, Hash
 & $env:YEZI_TEST_BUN_EXE --no-install --no-env-file plugins/acceptance.ts $tauri $gpui $core (Join-Path $work stable/plugins) (Join-Path $work preview/plugins)
+$test = 'tests::bundles::distributed_packages_upgrade_only_on_request_and_rollback_to_the_original_bytes'
+if (-not ((& $registry --list --exact $test) -match ': test$')) { throw "Missing distribution upgrade test" }
+foreach ($channel in 'stable', 'preview') {
+    $env:YEZI_TEST_ORIGINALS = Join-Path $work "$channel/plugins"
+    & $registry --exact $test
+}
 foreach ($initial in $hashes) {
     if ((Get-FileHash -LiteralPath $initial.Path).Hash -ne $initial.Hash) {
         throw "File changed during acceptance: $($initial.Path)"

@@ -7,20 +7,38 @@ pub(super) enum Target {
 }
 
 pub(super) struct Permit {
+    pub(super) binding: Arc<Binding>,
+    pub(super) locale: String,
+    expires: Instant,
+    grant: Option<Grant>,
+    granted: bool,
+}
+
+/// A result can reuse the evidence, but never the authority to run the command.
+pub(super) struct Mapping {
+    pub(super) binding: Arc<Binding>,
+    expires: Instant,
+}
+
+pub(super) struct Binding {
     pub(super) id: String,
     pub(super) request: String,
     pub(super) generation: String,
-    pub(super) expires: Instant,
     pub(super) command: String,
     pub(super) references: Vec<String>,
     target: Target,
     fields: Vec<Field>,
     proof: String,
-    pub(super) locale: String,
-    grant: Option<Grant>,
     epoch: u64,
     host_epoch: u64,
-    granted: bool,
+}
+
+#[derive(serde::Serialize)]
+struct Origin {
+    app: String,
+    repo: String,
+    release_id: Option<String>,
+    published_at: Option<i64>,
 }
 
 pub(super) struct Verified {
@@ -29,7 +47,8 @@ pub(super) struct Verified {
     repo: String,
     input: Value,
     pub(super) selection: Vec<SelectionRow>,
-    origins: Vec<String>,
+    details: Vec<PublicApp>,
+    origins: Vec<Origin>,
 }
 
 impl Verified {
@@ -104,6 +123,7 @@ impl Target {
                     account: e.account,
                     session: e.session,
                     selection: vec![],
+                    details: vec![],
                     origins: vec![],
                 }
             }
@@ -115,11 +135,17 @@ impl Target {
                 let mut selection = Vec::new();
                 let mut public = Vec::new();
                 let mut origins = Vec::new();
-                for ((id, app), reference) in items.iter().zip(evidence.apps).zip(refs) {
+                for ((id, app), reference) in items.iter().zip(&evidence.apps).zip(refs) {
                     if app.id != *id || app.name.trim().is_empty() || app.release_repo.is_empty() {
                         return Err(Error::MissingEvidence);
                     }
-                    origins.push(app.release_repo);
+                    let version = fields.contains(&Field::LatestVersion);
+                    origins.push(Origin {
+                        app: app.id.clone(),
+                        repo: app.release_repo.clone(),
+                        release_id: app.release_id.clone().filter(|_| version),
+                        published_at: app.published_at.filter(|_| version),
+                    });
                     let mut row = json!({"ref": reference, "name":app.name});
                     let mut values = Map::new();
                     for f in fields {
@@ -136,7 +162,7 @@ impl Target {
                     public.push(row);
                     selection.push(SelectionRow {
                         reference: reference.clone(),
-                        name: app.name,
+                        name: app.name.clone(),
                         values,
                     });
                 }
@@ -151,6 +177,7 @@ impl Target {
                     input,
                     selection,
                     origins,
+                    details: evidence.apps,
                 }
             }
         };
@@ -180,7 +207,10 @@ impl Plugins {
                 return Err(Error::ConfigurationRequired);
             }
             s.permits.retain(|_, v| v.expires > Instant::now());
-            if s.permits.len() >= self.0.p.queue || s.permits.values().any(|p| p.request == request)
+            s.results.retain(|_, v| v.expires > Instant::now());
+            if s.permits.len() >= self.0.p.queue
+                || s.permits.values().any(|p| p.binding.request == request)
+                || s.results.values().any(|r| r.binding.request == request)
             {
                 return Err(Error::Busy);
             }
@@ -254,18 +284,20 @@ impl Plugins {
         s.permits.insert(
             permit.clone(),
             Permit {
-                id,
-                request,
+                binding: Arc::new(Binding {
+                    id,
+                    request,
+                    command: command.clone(),
+                    generation: plugin.generation.clone(),
+                    proof: e.proof(),
+                    target,
+                    fields,
+                    references,
+                    epoch,
+                    host_epoch,
+                }),
                 locale,
-                command: command.clone(),
-                generation: plugin.generation.clone(),
-                proof: e.proof(),
-                target,
-                fields,
-                references,
                 grant,
-                epoch,
-                host_epoch,
                 granted,
                 expires: Instant::now() + Duration::from_secs(self.0.p.permit_seconds),
             },
@@ -282,6 +314,10 @@ impl Plugins {
     }
 
     pub(super) fn validate(&self, permit: &Permit) -> Result<Verified> {
+        self.verify(&permit.binding, permit.expires)
+    }
+
+    fn verify(&self, permit: &Binding, expires: Instant) -> Result<Verified> {
         if permit.host_epoch != self.0.runtime.epoch() {
             return Err(Error::Host);
         }
@@ -298,7 +334,7 @@ impl Plugins {
         if permit.epoch != s.epoch || s.active(&permit.id)?.generation != permit.generation {
             return Err(Error::Stale);
         }
-        if permit.expires <= Instant::now() {
+        if expires <= Instant::now() {
             return Err(Error::Expired);
         }
         Ok(e)
@@ -315,7 +351,12 @@ impl Plugins {
             if access != Access::Once {
                 p.grant.as_mut().ok_or(Error::Denied)?.duration = access;
             }
-            let stop = s.register(&p.id, &p.request, &self.0.p, p.host_epoch)?;
+            let stop = s.register(
+                &p.binding.id,
+                &p.binding.request,
+                &self.0.p,
+                p.binding.host_epoch,
+            )?;
             (p, stop)
         };
         let run = self.run_registered(&permit);
@@ -330,15 +371,113 @@ impl Plugins {
             }
             result=&mut run=>result,
         };
-        self.lock().jobs.remove(&permit.request);
-        result
+        let mut state = self.lock();
+        state.jobs.remove(&permit.binding.request);
+        let reply = result?;
+        if stop.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if matches!(permit.binding.target, Target::Selection { .. }) {
+            let Reply::Output(value) = reply else {
+                return Err(Error::Protocol);
+            };
+            return self
+                .attach_mapping(&mut state, &permit.binding, value)
+                .map(Reply::Selection);
+        }
+        Ok(reply)
+    }
+
+    fn attach_mapping(
+        &self,
+        state: &mut State,
+        binding: &Arc<Binding>,
+        output: Value,
+    ) -> Result<CatalogResult> {
+        if binding.epoch != state.epoch
+            || self.0.runtime.epoch() != binding.host_epoch
+            || state.active(&binding.id)?.generation != binding.generation
+        {
+            return Err(Error::Stale);
+        }
+        let now = Instant::now();
+        state.results.retain(|_, r| r.expires > now);
+        if state.results.len() >= self.0.p.queue {
+            return Err(Error::Busy);
+        }
+        let lifetime = Duration::from_secs(self.0.p.permit_seconds);
+        let expires = now + lifetime;
+        let receipt = nonce();
+        let result = CatalogResult {
+            output,
+            receipt: receipt.clone(),
+            valid_ms: self.0.p.permit_seconds.saturating_mul(1000),
+        };
+        state.results.insert(
+            receipt.clone(),
+            Mapping {
+                binding: binding.clone(),
+                expires,
+            },
+        );
+        let owner = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(expires.into()).await;
+            if let Some(inner) = owner.upgrade() {
+                Plugins(inner).lock().results.remove(&receipt);
+            }
+        });
+        Ok(result)
+    }
+
+    /// Only the owning view may re-open a host-provided row. A failed proof
+    /// retires the whole mapping even if the old state later becomes valid again.
+    pub(super) fn inspect(
+        &self,
+        request: &str,
+        receipt: &str,
+        reference: Option<&str>,
+    ) -> Result<Reply> {
+        let (binding, expires, index) = {
+            let state = self.lock();
+            let result = state.results.get(receipt).ok_or(Error::Expired)?;
+            if result.binding.request != request {
+                return Err(Error::Denied);
+            }
+            let index = reference
+                .map(|r| {
+                    result
+                        .binding
+                        .references
+                        .iter()
+                        .position(|v| v == r)
+                        .ok_or(Error::Denied)
+                })
+                .transpose()?;
+            (result.binding.clone(), result.expires, index)
+        };
+        let checked = self.verify(&binding, expires);
+        let mut state = self.lock();
+        if !state.results.contains_key(receipt) {
+            return Err(Error::Expired);
+        }
+        let mut verified = checked.inspect_err(|_| {
+            state.results.remove(receipt);
+        })?;
+        match index {
+            None => Ok(Reply::Done),
+            Some(i) if i < verified.details.len() => {
+                Ok(Reply::Detail(Box::new(verified.details.swap_remove(i))))
+            }
+            _ => Err(Error::Denied),
+        }
     }
 
     async fn run_registered(&self, permit: &Permit) -> Result<Reply> {
         self.validate(permit)?;
         if !self
             .lock()
-            .active(&permit.id)?
+            .active(&permit.binding.id)?
             .package
             .manifest
             .requires_preflight()
@@ -357,18 +496,20 @@ impl Plugins {
             return Ok(());
         };
         let mut s = self.lock();
-        let item = s.active(&permit.id)?;
+        let item = s.active(&permit.binding.id)?;
         if s.jobs
-            .get(&permit.request)
+            .get(&permit.binding.request)
             .is_none_or(|(_, token, _)| token.is_cancelled())
         {
             return Err(Error::Cancelled);
         }
-        if item.generation != permit.generation || item.package.source == Source::Development {
+        if item.generation != permit.binding.generation
+            || item.package.source == Source::Development
+        {
             return Err(Error::Denied);
         }
         let mut records = s.registry.clone();
-        let item = records.get_mut(&permit.id).ok_or(Error::Stale)?;
+        let item = records.get_mut(&permit.binding.id).ok_or(Error::Stale)?;
         if !item.grants.iter().any(|g| g.scope == grant.scope) {
             item.grants.push(grant.clone());
         }

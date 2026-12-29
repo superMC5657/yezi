@@ -1578,6 +1578,7 @@ fn plugin_limits_and_pinned_binary_ignore_external_overrides() {
         [plugins]
         bundled_index_sha256 = "different"
         frame_bytes = 1
+        catalog_page_size = 1
         table_columns = 1
         table_title_bytes = 1
         table_cell_bytes = 1
@@ -1589,7 +1590,12 @@ fn plugin_limits_and_pinned_binary_ignore_external_overrides() {
         &embedded,
     )
     .unwrap();
-    for key in ["table_columns", "table_title_bytes", "table_cell_bytes"] {
+    for key in [
+        "catalog_page_size",
+        "table_columns",
+        "table_title_bytes",
+        "table_cell_bytes",
+    ] {
         assert!(merged.plugins[key].as_integer().is_some_and(|v| v > 1));
     }
     let pin = merged.plugins["bundled_index_sha256"].as_str().unwrap();

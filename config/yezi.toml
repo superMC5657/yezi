@@ -208,6 +208,7 @@ manifest_bytes = 65536
 entries = 6
 preview_seconds = 180
 permit_seconds = 120
+catalog_page_size = 12
 storage_bytes = 65536
 value_bytes = 4096
 frame_bytes = 16777216

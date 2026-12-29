@@ -351,3 +351,102 @@ async fn unrelated_legacy_names_remain_local_but_cannot_replace_a_bundled_id() {
     ));
     assert!(s.snapshot().plugins[&key].paused.is_none());
 }
+
+#[tokio::test]
+async fn distributed_packages_upgrade_only_on_request_and_rollback_to_the_original_bytes() {
+    let source = std::env::var_os("YEZI_TEST_ORIGINALS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/plugins"));
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let original = fs::read(source.join("index.json")).unwrap();
+    let policy = Policy::default();
+    assert_eq!(digest(&original), policy.bundled_index_sha256);
+    let s = Plugins::new(
+        data.clone(),
+        "preview",
+        source.clone(),
+        policy,
+        Arc::new(Fake),
+        Arc::new(Fake),
+    );
+    let mut future: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(future["packages"].as_array().unwrap().len(), 2);
+    let mut originals = Vec::new();
+    for item in future["packages"].as_array_mut().unwrap() {
+        let id = item["id"].as_str().unwrap().to_owned();
+        let filename = item["path"].as_str().unwrap().to_owned();
+        let bytes = fs::read(source.join(&filename)).unwrap();
+        let Reply::Preview(preview) = s
+            .dispatch(Action::Bundled { name: id.clone() })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(preview.package.digest, digest(&bytes));
+        s.dispatch(Action::Install {
+            token: preview.token,
+            enable: true,
+        })
+        .await
+        .unwrap();
+        s.dispatch(Action::Configure {
+            id: id.clone(),
+            settings: Map::from([("model".into(), "isolated/route".into())]),
+        })
+        .await
+        .unwrap();
+        // Only a separate, inert future version is constructed. The previous version
+        // is the exact installed archive, independently pinned by the current client.
+        item["version"] = json!("10.0.0");
+        item["manifest"]["version"] = item["version"].clone();
+        item["history"] = json!([digest(&bytes)]);
+        let new_zip = zip(&item["manifest"].to_string());
+        fs::write(dir.path().join(filename), &new_zip).unwrap();
+        item["sha256"] = json!(digest(&new_zip));
+        item["bytes"] = json!(new_zip.len());
+        originals.push((id, bytes, digest(&new_zip)));
+    }
+    s.shutdown().await;
+    let s = start(dir.path(), &future);
+    assert!(s
+        .snapshot()
+        .discovery
+        .iter()
+        .all(|o| o.action == OfferAction::Update));
+    for (id, bytes, new_digest) in &originals {
+        assert_eq!(s.snapshot().plugins[id].package.digest, digest(bytes));
+        let Reply::Preview(preview) = s
+            .dispatch(Action::Bundled { name: id.clone() })
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(s.snapshot().plugins[id].package.digest, digest(bytes));
+        s.dispatch(Action::Install {
+            token: preview.token,
+            enable: true,
+        })
+        .await
+        .unwrap();
+        assert_eq!(&s.snapshot().plugins[id].package.digest, new_digest);
+        s.dispatch(Action::Rollback { id: id.clone() })
+            .await
+            .unwrap();
+        let current = &s.snapshot().plugins[id];
+        assert_eq!(current.package.digest, digest(bytes));
+        assert_eq!(current.settings["model"], "isolated/route");
+        assert_eq!(
+            &fs::read(package::version(
+                &data.join("plugins/preview"),
+                &current.package
+            ))
+            .unwrap(),
+            bytes
+        );
+    }
+    assert!(s.snapshot().runtime.pid.is_none());
+    s.shutdown().await;
+}

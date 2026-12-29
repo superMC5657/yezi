@@ -1465,3 +1465,36 @@ item: yezi_model::models::UpdateItem {
         Some("v3")
     );
 }
+
+#[test]
+fn public_catalog_originals_ignore_extras_local_writes_and_inactive_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path().join("public.db")).unwrap();
+    let svc = CatalogService::new_empty();
+    let official = sources::official_url();
+    reconcile(
+        &svc,
+        &db,
+        Some(official),
+        &[A],
+        &[
+            snapshot(official, "Original", &["O/X", "o/x"]),
+            snapshot(A, "Third Party", &["o/other"]),
+        ],
+    );
+    let mut overlay = item("o/x");
+    overlay.name = "PRIVATE-LOCAL".into();
+    overlay.license = "MPL-2.0".into();
+    db.with_immediate_transaction(|| db.upsert_catalog_item_in_tx(&overlay, official))
+        .unwrap();
+    let rows = svc.public_catalog_originals(&db).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "o/x");
+    assert_eq!(rows[0].name, "Original");
+    assert_eq!(rows[0].license, "MIT");
+    db.with_immediate_transaction(|| db.upsert_catalog_item_in_tx(&overlay, A))
+        .unwrap();
+    assert!(svc.public_catalog_originals(&db).unwrap().is_empty());
+    reconcile(&svc, &db, None, &[A], &[]);
+    assert!(svc.public_catalog_originals(&db).unwrap().is_empty());
+}
