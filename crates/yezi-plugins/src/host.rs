@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::AtomicU64;
 use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
@@ -108,11 +109,16 @@ impl Host {
         Err(error)
     }
     #[cfg(not(windows))]
-    pub async fn start(_: &Path, _: Arc<Policy>, _: &Build) -> Result<Self> {
+    pub async fn start(_: &Path, _: Arc<Policy>, _: &Build, _: Arc<AtomicU64>) -> Result<Self> {
         Err(Error::Unsupported)
     }
     #[cfg(windows)]
-    pub async fn start(exe: &Path, p: Arc<Policy>, build: &Build) -> Result<Self> {
+    pub async fn start(
+        exe: &Path,
+        p: Arc<Policy>,
+        build: &Build,
+        failures: Arc<AtomicU64>,
+    ) -> Result<Self> {
         use futures_util::{SinkExt, StreamExt};
         use std::{os::windows::io::AsRawHandle, process::Stdio};
         use tokio::net::windows::named_pipe::ServerOptions;
@@ -196,6 +202,7 @@ impl Host {
             let mut framed = Framed::new(server, LinesCodec::new_with_max_length(p.frame_bytes));
             let mut seq = 0u64;
             let mut waiting = HashMap::new();
+            let mut idle = false;
             loop {
                 tokio::select! {
                 biased;
@@ -216,8 +223,12 @@ impl Host {
                 waiting.insert(seq,send);
                 if !matches!(timeout(ms(p.reap_ms),framed.send(line)).await,Ok(Ok(()))){break}
                 }
-                _=tokio::time::sleep(ms(p.idle_ms)),if waiting.is_empty()=>break
+                _=tokio::time::sleep(ms(p.idle_ms)),if waiting.is_empty()=>{idle=true;break}
                 }
+            }
+            if !idle {
+                // Fence queued calls before waking any RPC waiter.
+                failures.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             }
             stop.cancel();
             let _ = child.start_kill();

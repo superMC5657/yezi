@@ -874,8 +874,8 @@ mod tests {
             | OpenModal::InstallLocation { .. }
             | OpenModal::ToolOptions { .. }
             | OpenModal::InstallConfirm(_) => (480., false),
+            OpenModal::Plugins(_) => (640., true),
             OpenModal::DraftEditor(_)
-            | OpenModal::Plugins(_)
             | OpenModal::ShareBadge { .. }
             | OpenModal::CollectionPreview { .. }
             | OpenModal::CollectionShare { .. } => (640., false),

@@ -63,7 +63,7 @@ async fn managed_runtime() {
     assert!(!dir.path().exists());
 }
 
-const VALID: &str = include_str!("../../../packages/plugin-sdk/fixtures/valid.json");
+const VALID: &str = include_str!("../../../tests/fixtures/plugins/valid.json");
 const BODY: &str = "Private marker 055 中文";
 struct Fake;
 impl Provider for Fake {
@@ -167,7 +167,7 @@ fn api_version_and_strict_manifest() {
     Manifest::parse(VALID.as_bytes()).unwrap();
     assert_eq!(
         Manifest::parse(include_bytes!(
-            "../../../packages/plugin-sdk/fixtures/invalid.json"
+            "../../../tests/fixtures/plugins/invalid.json"
         )),
         Err(Error::UnsupportedApi)
     );
@@ -195,13 +195,29 @@ fn api_version_and_strict_manifest() {
 }
 #[test]
 fn shared_frames_and_no_free_text() {
+    for state in [
+        RuntimeState::Unsupported,
+        RuntimeState::Preparing,
+        RuntimeState::Missing,
+        RuntimeState::Ready,
+        RuntimeState::Failed,
+    ] {
+        assert_eq!(json!(state), state.as_str());
+    }
+    for (kind, key) in [
+        (SettingKind::Dynamic, "dynamic"),
+        (SettingKind::Enum, "enum"),
+        (SettingKind::Text, "text"),
+    ] {
+        assert_eq!(json!(kind), key);
+    }
     for (fixture, expected) in [
         (
-            include_str!("../../../packages/plugin-sdk/fixtures/rpc-valid.json"),
+            include_str!("../../../tests/fixtures/plugins/rpc-valid.json"),
             true,
         ),
         (
-            include_str!("../../../packages/plugin-sdk/fixtures/rpc-invalid.json"),
+            include_str!("../../../tests/fixtures/plugins/rpc-invalid.json"),
             false,
         ),
     ] {
@@ -250,11 +266,21 @@ fn archive_identity_paths_size_and_static_entry() {
         "MZ\0",
         "import x from 'foo';export default x",
         "export default import('https://x')",
+        "export default require /* inline */ ('pkg')",
+        "export { default } from 'pkg'",
+        "export default `value ${import('pkg')}`",
     ] {
         let bytes = package(VALID, js, None);
         let pkg = package::inspect(&bytes, Source::Local, &p).unwrap();
         assert!(package::script(&bytes, &pkg, &p).is_err());
     }
+    let literal = package(
+        VALID,
+        r#"/* import('pkg') */ const message="import(name)"; export {message as default}"#,
+        None,
+    );
+    let pkg = package::inspect(&literal, Source::Local, &p).unwrap();
+    package::script(&literal, &pkg, &p).unwrap();
     for p in [
         Policy {
             zip_bytes: 16,
@@ -335,6 +361,64 @@ async fn transaction_rechecks_bytes_upgrade_and_restart() {
     .plugins
     .is_empty());
 }
+#[cfg(windows)]
+fn deny_delete(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(path)
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn session_revocation_survives_locked_registry_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path());
+    let path = dir.path().join("a.zip");
+    fs::write(&path, zip(VALID)).unwrap();
+    let id = install(&s, &path, true).await;
+    let p = prompt(&s, &id, "save").await;
+    let _ = s
+        .dispatch(Action::Run {
+            permit: p.permit,
+            access: Access::Always,
+        })
+        .await;
+    assert!(prompt(&s, &id, "before").await.granted);
+    let root = dir.path().join("plugins/preview");
+    let lock = deny_delete(&root.join("registry.json"));
+    s.session_changed();
+    drop(lock);
+    assert!(!s.snapshot().storage_error);
+    let s = service(dir.path());
+    assert!(!prompt(&s, &id, "single-lock").await.granted);
+    let p = prompt(&s, &id, "save-again").await;
+    let _ = s
+        .dispatch(Action::Run {
+            permit: p.permit,
+            access: Access::Always,
+        })
+        .await;
+    assert!(prompt(&s, &id, "before-both").await.granted);
+    let lock = deny_delete(&root.join("registry.json"));
+    let grants = deny_delete(&root.join("grants.json"));
+    s.session_changed();
+    assert!(s.snapshot().plugins[&id].grants.is_empty());
+    assert!(s.snapshot().storage_error);
+    drop(lock);
+    assert!(root.join("revocation.pending").exists());
+    let fresh = service(dir.path());
+    assert!(!prompt(&fresh, &id, "restart").await.granted);
+    assert!(fresh.snapshot().plugins[&id].enabled);
+    assert!(!fresh.snapshot().storage_error);
+    drop(grants);
+    fresh.shutdown().await;
+    assert!(!root.join("revocation.pending").exists());
+    assert!(!prompt(&service(dir.path()), &id, "again").await.granted);
+}
+
 #[tokio::test]
 async fn one_shot_authorization_revocation_and_private_store() {
     let dir = tempfile::tempdir().unwrap();
@@ -458,7 +542,17 @@ mod acceptance {
     async fn unknown_plugins() {
         let dir = tempfile::tempdir().unwrap();
         let cases = PathBuf::from(std::env::var_os("YEZI_TEST_PACKAGES").unwrap());
-        let s = service(dir.path());
+        let s = Plugins::new(
+            dir.path().into(),
+            "preview",
+            dir.path().join("bundled"),
+            Policy {
+                diagnostics: 2,
+                ..Policy::default()
+            },
+            Arc::new(Fake),
+            Arc::new(Fake),
+        );
         *s.0.runtime.fixture.lock().unwrap() =
             Some(Ok(std::env::var_os("YEZI_TEST_BUN_ZIP").unwrap().into()));
         let a = install(&s, &cases.join("a.zip"), false).await;
@@ -486,6 +580,19 @@ mod acceptance {
         }
         let pid = s.snapshot().runtime.pid.unwrap();
         println!("a={a}, b={b}, shared pid={pid}");
+        set(&s, &a, "literal").await;
+        assert_eq!(
+            run(&s, &a, "literal", Access::Once).await.unwrap(),
+            "import(name)"
+        );
+        assert_eq!(
+            s.snapshot()
+                .diagnostics
+                .iter()
+                .map(|d| d.phase.as_str())
+                .collect::<Vec<_>>(),
+            ["command", "completed"]
+        );
         set(&s, &a, "flood").await;
         let (one, two) = tokio::join!(
             run(&s, &a, "a", Access::Session),
@@ -509,14 +616,16 @@ mod acceptance {
             assert_eq!(s.snapshot().runtime.pid, Some(pid));
         }
         set(&s, &a, "sync").await;
-        set(&s, &b, "hang").await;
-        let (r, t, bval) = tokio::join!(
+        set(&s, &b, "delay").await;
+        let (r, t, bval, queued) = tokio::join!(biased;
             run(&s, &a, "sync", Access::Once),
             cancel(&s, "sync"),
-            run(&s, &b, "other", Access::Once)
+            run(&s, &b, "other", Access::Once),
+            run(&s, &b, "queued", Access::Once)
         );
         assert_eq!(r, Err(Error::Cancelled));
         assert_eq!(bval, Err(Error::Host));
+        assert_eq!(queued, Err(Error::Host));
         assert!(s.snapshot().runtime.pid.is_none());
         println!("sync global reap {:?}, collateral={bval:?}", t.elapsed());
         set(&s, &b, "echo").await;
@@ -550,6 +659,10 @@ mod acceptance {
         assert!(prompt(&s, &a, "saved").await.granted);
         assert!(!prompt(&s, &b, "transient").await.granted);
         assert_eq!(run(&s, &a, "restart", Access::Once).await.unwrap(), "3");
+        assert_eq!(
+            preview(&s, &cases.join("upgrade.zip")).await.settings["mode"],
+            "storage"
+        );
         install(&s, &cases.join("upgrade.zip"), false).await;
         assert!(!prompt(&s, &a, "new-version").await.granted);
         assert_eq!(run(&s, &a, "migrated", Access::Once).await.unwrap(), "4");
@@ -568,18 +681,30 @@ mod acceptance {
         let gen = s.snapshot().plugins[&dev].generation.clone();
         develop(&s, &path).await;
         assert_ne!(s.snapshot().plugins[&dev].generation, gen);
+        set(&s, &dev, "echo").await;
         let fail = dir.path().join("bad-dev");
         fs::create_dir(&fail).unwrap();
         for file in ["plugin.json", "LICENSE", "README.md"] {
             fs::copy(path.join(file), fail.join(file)).unwrap();
         }
         fs::write(fail.join("index.js"), "export default {commands:{}}").unwrap();
+        let manifest = fail.join("plugin.json");
+        let mut bad: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        bad["settings"] = json!([]);
+        fs::write(&manifest, encode(&bad)).unwrap();
+        develop(&s, &fail).await;
+        fs::write(
+            fail.join("index.js"),
+            "export default {commands:{},options:{}}",
+        )
+        .unwrap();
         develop(&s, &fail).await;
         assert_eq!(
             run(&s, &dev, "failed-load", Access::Once).await,
             Err(Error::Load)
         );
         assert_eq!(run(&s, &dev, "previous", Access::Once).await.unwrap(), BODY);
+        assert_eq!(s.snapshot().plugins[&dev].settings["delay_ms"], "4000");
         set(&s, &dev, "delay").await;
         let (r, _) = tokio::join!(run(&s, &dev, "stale", Access::Once), async {
             sleep(Duration::from_millis(100)).await;
@@ -693,7 +818,7 @@ async fn preflight_never_needs_bun_and_unverified_targets_stay_offline() {
         s.dispatch(Action::Repair { request: nonce() }).await,
         Err(Error::Unsupported)
     ));
-    assert_eq!(s.snapshot().runtime.state, "unsupported");
+    assert_eq!(s.snapshot().runtime.state, RuntimeState::Unsupported);
     assert!(!dir.path().join("plugins").exists());
 }
 #[tokio::test]
@@ -740,4 +865,140 @@ async fn linked_or_changed_development_output_is_not_adopted() {
                 .is_err());
         }
     }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn locked_private_data_keeps_purge_retryable_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path());
+    let path = dir.path().join("probe.zip");
+    fs::write(&path, zip(VALID)).unwrap();
+    let id = install(&s, &path, true).await;
+    let root = dir.path().join("plugins/preview");
+    let pkg = &s.snapshot().plugins[&id].package;
+    package::save(
+        &root,
+        pkg,
+        &Policy::default(),
+        &Map::from([("runs".into(), json!(1))]),
+    )
+    .unwrap();
+    let lock = deny_delete(&package::path(&root, pkg).join("data.json"));
+    let purge = || Action::Remove {
+        id: id.clone(),
+        purge: true,
+    };
+    assert!(matches!(s.dispatch(purge()).await, Err(Error::Io)));
+    drop(lock);
+    let fresh = service(dir.path());
+    assert!(fresh.snapshot().plugins[&id].purge_pending);
+    assert!(!fresh.snapshot().plugins[&id].enabled);
+    assert!(matches!(
+        fresh
+            .dispatch(Action::Enable {
+                id: id.clone(),
+                enabled: true
+            })
+            .await,
+        Err(Error::Storage)
+    ));
+    assert!(matches!(
+        fresh.dispatch(Action::Preview { path: path.clone() }).await,
+        Err(Error::Storage)
+    ));
+    fresh.dispatch(purge()).await.unwrap();
+    install(&fresh, &path, true).await;
+    assert!(package::storage(&root, pkg, &Policy::default())
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn unreadable_registry_cannot_be_replaced_by_a_partial_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("plugins/preview");
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("registry.json");
+    fs::write(&file, b"truncated").unwrap();
+    let path = dir.path().join("probe.zip");
+    fs::write(&path, zip(VALID)).unwrap();
+    let s = service(dir.path());
+    assert!(s.snapshot().storage_error);
+    let token = preview(&s, &path).await.token;
+    assert!(matches!(
+        s.dispatch(Action::Install {
+            token,
+            enable: true
+        })
+        .await,
+        Err(Error::Io)
+    ));
+    s.session_changed();
+    assert_eq!(fs::read(file).unwrap(), b"truncated");
+}
+
+#[tokio::test]
+async fn retained_settings_are_previewed_and_rechecked() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(dir.path());
+    let path = dir.path().join("probe.zip");
+    let m = VALID.replace(
+        r#""settings": []"#,
+        r#""settings":[{"id":"route","kind":"text","title":"Route","default":"A"}]"#,
+    );
+    fs::write(&path, zip(&m)).unwrap();
+    let id = install(&s, &path, true).await;
+    s.dispatch(Action::Configure {
+        id: id.clone(),
+        settings: Map::from([("route".into(), "B".into())]),
+    })
+    .await
+    .unwrap();
+    s.dispatch(Action::Remove { id, purge: false })
+        .await
+        .unwrap();
+    let p = preview(&s, &path).await;
+    assert_eq!(p.settings["route"], "B");
+    let folder = package::path(&dir.path().join("plugins/preview"), &p.package);
+    fs::write(folder.join("settings.json"), br#"{"route":"C"}"#).unwrap();
+    assert!(matches!(
+        s.dispatch(Action::Install {
+            token: p.token,
+            enable: true
+        })
+        .await,
+        Err(Error::Stale)
+    ));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn long_windows_paths_support_install_upgrade_and_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("路径 测试".repeat(24));
+    let s = service(&home);
+    let path = dir.path().join("plugin.zip");
+    fs::write(&path, zip(VALID)).unwrap();
+    let id = install(&s, &path, true).await;
+    let root = home.join("plugins/preview");
+    assert!(
+        package::version(&root, &s.snapshot().plugins[&id].package)
+            .to_string_lossy()
+            .encode_utf16()
+            .count()
+            > 260
+    );
+    fs::write(&path, zip(&VALID.replace("1.0.0", "1.1.0"))).unwrap();
+    install(&s, &path, true).await;
+    s.dispatch(Action::Rollback { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(
+        service(&home).snapshot().plugins[&id]
+            .package
+            .manifest
+            .version,
+        "1.0.0"
+    );
 }

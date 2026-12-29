@@ -1,8 +1,11 @@
 import { definePlugin, PluginError, type CommandContext, type PluginResult } from "@yezi/plugin-sdk"
 
-async function run({ signal, settings, storage, text }: CommandContext): Promise<PluginResult> {
+async function run({ signal, settings, storage, text, diagnostic }: CommandContext): Promise<PluginResult> {
   const delay = Math.min(10_000, Math.max(0, Number(settings.delay_ms) || 2000))
   switch (settings.mode) {
+    case "literal":
+      diagnostic("completed")
+      return { type: "text", content: "import(name)" }
     case "delay":
       await Bun.sleep(delay)
       signal.throwIfAborted()
@@ -39,6 +42,6 @@ async function run({ signal, settings, storage, text }: CommandContext): Promise
 export default definePlugin({
   commands: { echo: run, changes: run },
   options: {
-    mode: () => ["echo", "delay", "busy", "sync", "hang", "flood", "fail", "storage"],
+    mode: () => ["echo", "literal", "delay", "busy", "sync", "hang", "flood", "fail", "storage"],
   },
 })

@@ -16,7 +16,8 @@ futures-util = { workspace = true, features = ["sink"] }
 zip.workspace = true
 semver.workspace = true
 uuid = { version = "1", features = ["v4"] }
-regex.workspace = true
+tree-sitter = "0.25"
+tree-sitter-javascript = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

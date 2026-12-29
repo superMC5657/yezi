@@ -226,3 +226,56 @@ it('keeps newer snapshots when a prior reply arrives late', async () => {
   await act(async () => old.resolve(empty));
   expect(button(command)).toBeTruthy();
 });
+
+it('shows migrated settings and offers a purge retry only after the initial operation finishes', async () => {
+  seed();
+  demo.dispatch({ action: 'configure', id, settings: { format: 'Markdown' } });
+  render(<PluginsRow />);
+  await click('管理');
+  await click('选择本地 ZIP');
+  await screen.findByText('所选版本');
+  expect(screen.getAllByText(/格式 · Markdown/)).toHaveLength(2);
+  expect(document.querySelector('.modal-fill-height')).toBeTruthy();
+  await click('返回');
+  await click('设置');
+  await click('卸载');
+  fireEvent.click(screen.getByRole('checkbox'));
+  const pending = deferred<void>();
+  let retry = false;
+  dispatch = async action => {
+    if (action.action === 'remove' && !retry) {
+      await pending.promise;
+      retry = true;
+      publish();
+      throw 'io';
+    }
+    if (action.action === 'snapshot' && retry) {
+      const current = snapshot();
+      if (current.plugins[id]) current.plugins[id].purge_pending = true;
+      return current;
+    }
+    return demo.dispatch(action);
+  };
+  await click('确认');
+  await screen.findByRole('status');
+  expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+  expect(button('返回').disabled).toBe(true);
+  await act(async () => pending.resolve());
+  await screen.findByRole('alert');
+  await click('重试清除插件数据');
+  await screen.findByText('未安装插件');
+  expect(actions.filter(a => a.action === 'remove')).toHaveLength(2);
+});
+
+it('keeps the copy label while announcing success', async () => {
+  seed();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+  render(<PluginCommands {...source} />);
+  await click(command);
+  await click('允许并运行');
+  await click('复制');
+  const done = await screen.findByRole('button', { name: '已复制' });
+  expect(done.textContent).toBe('复制');
+  expect(writeText).toHaveBeenCalledWith('Demo · test/repo');
+});

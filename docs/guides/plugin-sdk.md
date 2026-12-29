@@ -23,7 +23,7 @@ bun run build
 
 ## 清单与命令
 
-参考[最小清单](../../packages/plugin-sdk/fixtures/valid.json)、[模板清单](../../packages/plugin-sdk/template/plugin.json)和[模板入口](../../packages/plugin-sdk/template/src/index.ts)。入口使用默认导出。
+参考[最小清单](../../tests/fixtures/plugins/valid.json)、[模板清单](../../packages/plugin-sdk/template/plugin.json)和[模板入口](../../packages/plugin-sdk/template/src/index.ts)。入口使用默认导出。
 
 ```ts
 import { definePlugin, PluginError } from "@yezi/plugin-sdk"
@@ -53,7 +53,7 @@ export default definePlugin({
 
 ## 发布与兼容
 
-构建工具将 SDK 和可内联的纯脚本依赖打包为单个 ESM 文件。新增依赖时锁定精确版本，更新并提交项目的 `bun.lock`。API v1 允许运行时使用宿主已有的 Web 全局对象，允许导入的内建模块列表为空。工具检查残余导入、动态加载、原生模块与额外构建产物，并在作者机器的单独 Bun 进程中加载构建结果以核对导出。模块顶层代码会执行，静态检查无法证明代码安全或识别所有运行时生成的代码。客户端预览只读取静态包信息。
+构建工具将 SDK 和可内联的纯脚本依赖打包为单个 ESM 文件。新增依赖时锁定精确版本，更新并提交项目的 `bun.lock`。API v1 允许运行时使用宿主已有的 Web 全局对象，允许导入的内建模块列表为空。工具检查残余导入、动态加载、原生模块与额外构建产物，并在作者机器的单独 Bun 进程中加载构建结果以核对导出。模块顶层代码会执行，静态检查无法证明代码安全或识别所有运行时生成的代码。客户端预览只读取静态包信息，安装时解析 JavaScript 语法检查运行时导入。字符串和注释中的导入示例不影响安装。
 
 ZIP 文件顺序固定为 `plugin.json`、`index.js`、`README.md`、`LICENSE`，时间固定为 1980 年 1 月 1 日。同一输入及工具链可重复生成相同摘要。更改包内容须提升 SemVer 版本，并保持同一来源、插件 ID 和发布者。升级前再次核对权限与设置。
 

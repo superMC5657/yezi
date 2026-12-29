@@ -19,6 +19,8 @@
     "rollback": "Roll back",
     "remove": "Uninstall",
     "purge": "Also delete settings and private data",
+    "storage_error": "Could not read the plugin registry or save a revocation. Check folder permissions and open files, then restart.",
+    "retry_purge": "Retry deleting plugin data",
     "remove_note": "Uninstalling clears trust and text permissions.",
     "revoke": "Revoke access",
     "settings": "Settings",

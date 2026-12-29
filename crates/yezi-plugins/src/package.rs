@@ -148,17 +148,57 @@ pub fn script(bytes: &[u8], pkg: &Package, p: &Policy) -> Result<String> {
     let mut zip = archive(bytes, p.entries)?;
     let data = read_limit(zip.by_name("index.js")?, p.unpacked_bytes)?;
     let js = String::from_utf8(data).map_err(|_| Error::InvalidPackage)?;
-    static EXTERNAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?m)(?:^|[;\n])\s*(?:import\s*["'{*]|(?:import|export)\s+[^;\n]*?\sfrom\s*["'])|\b(?:import|require)\s*\("#).expect("static ESM import pattern")
-    });
-    if js.contains('\0')
-        || !js.contains("export")
-        || !js.contains("default")
-        || EXTERNAL.is_match(&js)
-    {
+    validate_module(&js)?;
+    Ok(js)
+}
+
+// Inspect syntax only. String literals, comments and regexes may contain import examples.
+fn validate_module(js: &str) -> Result<()> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_javascript::LANGUAGE.into())
+        .map_err(|_| Error::InvalidPackage)?;
+    let tree = parser.parse(js, None).ok_or(Error::InvalidPackage)?;
+    if tree.root_node().has_error() || js.contains('\0') {
         return Err(Error::InvalidPackage);
     }
-    Ok(js)
+    let mut cursor = tree.walk();
+    let mut default_export = false;
+    loop {
+        let node = cursor.node();
+        match node.kind() {
+            "import_statement" | "import" => return Err(Error::InvalidPackage),
+            "export_statement" if node.child_by_field_name("source").is_some() => {
+                return Err(Error::InvalidPackage)
+            }
+            "default"
+                if node
+                    .parent()
+                    .is_some_and(|p| p.kind() == "export_statement") =>
+            {
+                default_export = true
+            }
+            "export_specifier" => {
+                default_export |= node
+                    .child_by_field_name("alias")
+                    .is_some_and(|a| &js[a.byte_range()] == "default");
+            }
+            "identifier" | "property_identifier"
+                if matches!(&js[node.byte_range()], "require" | "__require" | "dlopen") =>
+            {
+                return Err(Error::InvalidPackage)
+            }
+            _ => {}
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return default_export.then_some(()).ok_or(Error::InvalidPackage);
+            }
+        }
+    }
 }
 pub fn identity(pkg: &Package) -> String {
     if pkg.source == Source::Development {

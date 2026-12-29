@@ -29,7 +29,7 @@ export function createPluginDemo() {
   let serial = 0;
   const next = () => String(++serial);
   const state: Snapshot = {
-    revision: 0, plugins: {}, bundled: [], diagnostics: [], development: false,
+    storage_error: false, revision: 0, plugins: {}, bundled: [], diagnostics: [], development: false,
     runtime: { state: 'missing', version: 'Demo', target: 'Web', bytes: 0, downloaded: 0, disk: 0 },
   };
   const permits = new Map<string, Extract<Action, { action: 'authorize' }>>();
@@ -48,7 +48,7 @@ export function createPluginDemo() {
     const current = state.plugins[id];
     const pkg = structuredClone(sample);
     if (current) pkg.manifest.version = '1.0.' + next();
-    preview = { token: next(), id, package: pkg, current };
+    preview = { token: next(), id, package: pkg, current, settings: { ...(current?.settings ?? retained) } };
     return structuredClone(preview);
   }
   function dispatch(a: Action) {
@@ -59,7 +59,7 @@ export function createPluginDemo() {
       case 'install':
         if (!preview || preview.token !== a.token) throw 'expired';
         state.plugins[id] = { generation: next(), grants: [], enabled: p?.enabled ?? a.enable,
-          previous: p?.package, settings: p?.settings ?? retained, package: preview.package };
+          previous: p?.package, settings: preview.settings, package: preview.package };
         preview = null;
         break;
       case 'enable': p.enabled = a.enabled; break;

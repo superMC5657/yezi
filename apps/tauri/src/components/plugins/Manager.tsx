@@ -37,10 +37,10 @@ function Manager({ close }: { close: () => void }) {
     set(undefined);
   }
   function submit(action: Action) {
-    job.perform(() => pluginAction(action), () => { back(); void refresh(); });
+    job.perform(() => pluginAction(action), () => { back(); void refresh(); }, { cancellable: false });
   }
   function pick(development: boolean) {
-    job.perform(() => choosePlugin(development), p => { if (p) set({ preview: p }); });
+    job.perform(() => choosePlugin(development), p => { if (p) set({ preview: p }); }, { cancellable: false });
   }
   function loadOptions(key: string) {
     if (!selected) return;
@@ -51,29 +51,34 @@ function Manager({ close }: { close: () => void }) {
       })));
   }
   const runtime = snapshot?.runtime;
-  const onClose = page ? back : close;
-  return <ModalShell layer="top" size="md" onClose={onClose} ariaLabel={t('plugins.title')}>
-    <ModalHeader title={t('plugins.title')} closeLabel={t('plugins.close')} onClose={close}
-      actions={page && <button className={btn} onClick={back}>{t('plugins.back')}</button>} />
+  const committing = job.busy && !job.canCancel;
+  const onClose = committing ? () => {} : page ? back : close;
+  return <ModalShell layer="top" size="md" fillHeight onClose={onClose} ariaLabel={t('plugins.title')}>
+    <ModalHeader title={t('plugins.title')} closeLabel={t('plugins.close')} onClose={close} closeDisabled={committing}
+      actions={page && <button className={btn} disabled={committing} onClick={back}>{t('plugins.back')}</button>} />
     <div className="modal-body plugin-body" aria-busy={job.busy}>
+      {snapshot?.storage_error && <span role="alert">{t('plugins.storage_error')}</span>}
       {failed && <button className={btn} onClick={refresh}>{t('plugins.retry')}</button>}
       {runtime && <Runtime runtime={runtime} />}
       {job.error && <PluginError error={job.error} />}
       {job.busy && <div className="plugin-actions">
         <span role="status">{t('plugins.busy')}</span>
-        <button className={btn} onClick={job.cancel}>{t('common.cancel')}</button>
+        {job.canCancel && <button className={btn} onClick={job.cancel}>{t('common.cancel')}</button>}
       </div>}
       {snapshot && !page && <>
         <div className="plugin-actions">
           <button disabled={job.busy} className={primary} onClick={() => pick(false)}>{t('plugins.preview')}</button>
           {snapshot.development && <button disabled={job.busy} className={btn} onClick={() => pick(true)}>{t('plugins.develop')}</button>}
           {snapshot.bundled.map(item => <button className={btn} key={item} disabled={job.busy}
-            onClick={() => job.perform(() => pluginAction<Preview>({ action: 'bundled', name: item }), p => set({ preview: p }))}>
+            onClick={() => job.perform(() => pluginAction<Preview>({ action: 'bundled', name: item }), p => set({ preview: p }), { cancellable: false })}>
             {t('plugins.bundled')} · {item}</button>)}
         </div>
         {Object.keys(snapshot.plugins).length === 0 && <span>{t('plugins.empty')}</span>}
         {Object.entries(snapshot.plugins).map(([key, p]) =>
-          <SettingsRow key={key} title={name(p.package, i18n.language)}
+          p.purge_pending ? <SettingsRow key={key} title={name(p.package, i18n.language)}>
+            <button className={btn} disabled={job.busy} onClick={() => submit({ action: 'remove', id: key, purge: true })}>
+              {t('plugins.retry_purge')}</button>
+          </SettingsRow> : <SettingsRow key={key} title={name(p.package, i18n.language)}
             status={<span>{t(`plugins.${p.package.source}`)} · {p.package.manifest.version} {p.paused}</span>}>
             <button className={btn} disabled={job.busy} onClick={() => submit({ action: 'enable', id: key, enabled: !p.enabled || !!p.paused })}>
               {p.paused ? t('plugins.resume') : p.enabled ? t('plugins.disable') : t('plugins.enable')}</button>
@@ -96,7 +101,7 @@ function Manager({ close }: { close: () => void }) {
         {preview.current && <><strong>{t('plugins.current')}</strong>
           <Disclosure pkg={preview.current.package} settings={preview.current.settings} /></>}
         <strong>{t('plugins.selected')}</strong>
-        <Disclosure pkg={preview.package} />
+        <Disclosure pkg={preview.package} settings={preview.settings} />
         <span>{t('plugins.trust_note')}</span>
         {!preview.current && <label><input type="checkbox" checked={enable}
           onChange={e => setEnable(e.target.checked)} />{t('plugins.enable_install')}</label>}
@@ -104,7 +109,9 @@ function Manager({ close }: { close: () => void }) {
           onClick={() => submit({ action: 'install', token: preview.token, enable })}>
           {preview.current ? t('plugins.trust_update') : t('plugins.trust')}</button>
       </>}
-      {selected && <Editor key={selected.generation} {...{ id, selected, submit, loadOptions }} busy={job.busy}
+      {selected?.purge_pending && !job.busy && <button className={btn}
+        onClick={() => submit({ action: 'remove', id, purge: true })}>{t('plugins.retry_purge')}</button>}
+      {selected && !selected.purge_pending && <Editor key={selected.generation} {...{ id, selected, submit, loadOptions }} busy={job.busy}
         options={options?.generation === selected.generation ? options.items : {}}
         canRun={selected.enabled && !selected.paused && runtime?.state !== 'unsupported'} />}
     </div>
@@ -150,7 +157,7 @@ function Editor({ id, selected, options, submit, loadOptions, busy, canRun }: {
         : selected.previous && <Disclosure pkg={selected.previous} />}
       <div className="plugin-actions">
         <button className={btn} disabled={busy} onClick={() => submit(confirm === 'remove' ? { action: 'remove', id, purge } : { action: 'rollback', id })}>{t('plugins.confirm')}</button>
-        <button className={btn} onClick={() => show(undefined)}>{t('common.cancel')}</button>
+        {!busy && <button className={btn} onClick={() => show(undefined)}>{t('common.cancel')}</button>}
       </div>
     </>}
   </>;

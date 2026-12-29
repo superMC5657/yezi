@@ -12,6 +12,10 @@ export interface RuntimeConfigPayload {
 
 export interface ProjectConfigSnapshot {
   compileLocks: string[];
+  plugins: {
+    limits: Readonly<Record<string, number>>;
+    targets: Readonly<Record<string, { version: string; bytes: number; size: number; url: string; entry: string; sha256: string; binary: string }>>;
+  };
   limits: {
     onlineSearchPageSize: number;
     recentViewDisplayLimit: number;
@@ -46,6 +50,7 @@ export interface ProjectConfigSnapshot {
 }
 
 const FALLBACK_CONFIG: ProjectConfigSnapshot = {
+  plugins: { limits: {}, targets: {} },
   compileLocks: ['app', 'plugins', 'updater', 'layout', 'license_gate', 'launchpad', 'trends', 'site'],
   limits: {
     onlineSearchPageSize: 20,
@@ -146,6 +151,23 @@ export function parseLicenseGate(toml: string): { enabled: boolean; allowed: str
   return parseLicenseGateSection(parseTomlSections(toml)['license_gate']);
 }
 
+function pluginConfig(sections: ReturnType<typeof parseTomlSections>): ProjectConfigSnapshot['plugins'] {
+  const limits = Object.fromEntries(Object.keys(sections.plugins ?? {}).map(key =>
+    [key, intField(sections.plugins, key, 0)]));
+  const targets = Object.fromEntries(Object.entries(sections)
+    .filter(([name]) => name.startsWith('plugins.'))
+    .map(([name, section]) => [name.slice('plugins.'.length), {
+      version: strField(section, 'version', ''),
+      bytes: intField(section, 'bytes', 0),
+      size: intField(section, 'size', 0),
+      url: strField(section, 'url', ''),
+      entry: strField(section, 'entry', ''),
+      sha256: strField(section, 'sha256', ''),
+      binary: strField(section, 'binary', ''),
+    }]));
+  return { limits, targets };
+}
+
 /** 解析 `config/yezi.toml` 原文为前端只读配置快照（缺段回退基线默认）。 */
 export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
   const sections = parseTomlSections(toml);
@@ -160,6 +182,7 @@ export function parseProjectConfig(toml: string): ProjectConfigSnapshot {
   );
 
   return {
+    plugins: pluginConfig(sections),
     compileLocks: strArrayField(sections['compile_locks'], 'locked', FALLBACK_CONFIG.compileLocks),
     limits: {
       onlineSearchPageSize,

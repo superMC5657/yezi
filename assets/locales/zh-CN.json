@@ -19,6 +19,8 @@
     "rollback": "回退",
     "remove": "卸载",
     "purge": "同时删除设置和私有数据",
+    "storage_error": "无法读取插件登记或保存授权撤销。请检查数据目录权限和文件占用，解除占用后重启。",
+    "retry_purge": "重试清除插件数据",
     "remove_note": "卸载会清除信任和正文授权。",
     "revoke": "撤销授权",
     "settings": "设置",

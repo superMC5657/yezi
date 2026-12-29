@@ -5,6 +5,8 @@ use tokio::sync::{Mutex as Gate, RwLock};
 use yezi_model::now_secs;
 
 type Registry = Map<String, Installed>;
+// Generation changes invalidate old grants even when removing the grant file fails.
+type SavedGrants = Map<String, Vec<Grant>>;
 struct Pending {
     preview: Preview,
     path: PathBuf,
@@ -27,16 +29,33 @@ struct Permit {
 #[derive(Default)]
 struct State {
     registry: Registry,
+    verified_dev: Map<String, (Package, Settings)>,
     previews: HashMap<String, Pending>,
     permits: HashMap<String, Permit>,
-    jobs: HashMap<String, (String, CancellationToken)>,
+    jobs: HashMap<String, (String, CancellationToken, u64)>,
     gates: HashMap<String, Arc<Gate<()>>>,
     changing: Option<String>,
     epoch: u64,
     closed: bool,
+    registry_unreadable: bool,
+    revocation_pending: bool,
     diagnostics: Vec<Diagnostic>,
 }
 impl State {
+    fn record(&mut self, policy: &Policy, diagnostic: Diagnostic) {
+        self.diagnostics.insert(0, diagnostic);
+        self.diagnostics.truncate(policy.diagnostics);
+    }
+    fn fallback(&self, id: &str, old: &Installed) -> Option<(Package, Settings)> {
+        let (package, settings) = self.verified_dev.get(id)?;
+        let effective = if package.digest == old.package.digest {
+            &old.settings
+        } else {
+            settings
+        };
+        Some((package.clone(), effective.clone()))
+    }
+
     fn gate(&mut self, id: &str) -> Arc<Gate<()>> {
         self.gates.entry(id.into()).or_default().clone()
     }
@@ -55,20 +74,26 @@ impl State {
     }
     fn cancel(&mut self, id: Option<&str>) {
         self.permits.retain(|_, p| id.is_some_and(|i| i != p.id));
-        for (key, c) in self.jobs.values() {
+        for (key, c, _) in self.jobs.values() {
             if id.is_none_or(|id| id == key) {
                 c.cancel()
             }
         }
     }
-    fn register(&mut self, id: &str, request: &str, p: &Policy) -> Result<CancellationToken> {
+    fn register(
+        &mut self,
+        id: &str,
+        request: &str,
+        p: &Policy,
+        epoch: u64,
+    ) -> Result<CancellationToken> {
         validate_request(request)?;
         if self.closed || self.jobs.len() >= p.queue || self.jobs.contains_key(request) {
             return Err(Error::Busy);
         }
         let cancel = CancellationToken::new();
         self.jobs
-            .insert(request.into(), (id.into(), cancel.clone()));
+            .insert(request.into(), (id.into(), cancel.clone(), epoch));
         Ok(cancel)
     }
 }
@@ -121,18 +146,37 @@ impl Plugins {
             p.clone(),
             notify.clone(),
         ));
-        let mut registry: Registry = fs::read(root.join("registry.json"))
-            .ok()
-            .and_then(|v| serde_json::from_slice(&v).ok())
+        let read_registry = match fs::read(root.join("registry.json")) {
+            Ok(bytes) => serde_json::from_slice::<Registry>(&bytes).map_err(|_| Error::Integrity),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Registry::new()),
+            Err(_) => Err(Error::Io),
+        };
+        let registry_unreadable = read_registry.is_err();
+        let mut registry = read_registry.unwrap_or_default();
+        let pending = root.join("revocation.pending");
+        let revocation_pending = pending.try_exists().unwrap_or(true);
+        let mut saved: SavedGrants = (!revocation_pending)
+            .then(|| fs::read(root.join("grants.json")).ok())
+            .flatten()
+            .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        for item in registry.values_mut() {
+            if revocation_pending {
+                item.generation = nonce();
+            }
+            item.grants = saved.remove(&item.generation).unwrap_or_default();
+            item.grants.retain(|g| g.duration == Access::Always);
+        }
         registry.retain(|id, item| {
             item.package.source != Source::Development && id == &pkg::identity(&item.package)
         });
         let state = State {
+            registry_unreadable,
+            revocation_pending,
             registry,
             ..Default::default()
         };
-        Self(Arc::new(Inner {
+        let service = Self(Arc::new(Inner {
             root,
             bundled: bundled_dir,
             p,
@@ -143,7 +187,11 @@ impl Plugins {
             changes: Gate::new(()),
             maintenance: RwLock::new(()),
             runtime,
-        }))
+        }));
+        if revocation_pending {
+            service.revoke_saved(&mut service.lock());
+        }
+        service
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.state.lock().unwrap()
@@ -155,9 +203,31 @@ impl Plugins {
         let mut durable = records.clone();
         durable.retain(|_, p| p.package.source != Source::Development);
         for plugin in durable.values_mut() {
-            plugin.grants.retain(|g| g.duration == Access::Always)
+            plugin.grants.clear()
         }
         atomic(&self.0.root.join("registry.json"), &encode(&durable))
+    }
+    fn save_grants(&self, records: &Registry) -> Result<()> {
+        let grants: SavedGrants = records
+            .values()
+            .filter_map(|item| {
+                let saved: Vec<_> = item
+                    .grants
+                    .iter()
+                    .filter(|g| g.duration == Access::Always)
+                    .cloned()
+                    .collect();
+                (!saved.is_empty()).then(|| (item.generation.clone(), saved))
+            })
+            .collect();
+        let path = self.0.root.join("grants.json");
+        if grants.is_empty() {
+            return match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::Io),
+                _ => Ok(()),
+            };
+        }
+        atomic(&path, &encode(&grants))
     }
     pub fn revision(&self) -> u64 {
         self.0.revision.load(Ordering::Acquire)
@@ -169,28 +239,35 @@ impl Plugins {
         if let Some(host) = self.0.runtime.current() {
             host.invalidate();
         }
-        if s.registry.is_empty() {
+        if !s.registry_unreadable && s.registry.is_empty() && !s.revocation_pending {
             return;
         }
-        let mut changed = false;
         for item in s.registry.values_mut() {
-            changed |= !item.grants.is_empty();
             item.grants.clear();
             item.generation = nonce();
         }
-        if changed && self.persist(&s.registry).is_err() {
-            // A failed revocation must not silently restore persistent grants.
-            let _ = fs::rename(
-                self.0.root.join("registry.json"),
-                self.0.root.join("registry.revoked"),
-            );
-        }
+        self.revoke_saved(&mut s);
         drop(s);
         self.notify()
+    }
+    fn revoke_saved(&self, s: &mut State) {
+        // The registry and the grant store must both match to restore consent.
+        let pending = self.0.root.join("revocation.pending");
+        let cleared = self.save_grants(&s.registry).is_ok();
+        let rotated = !s.registry_unreadable && self.persist(&s.registry).is_ok();
+        s.revocation_pending = !cleared && !rotated;
+        if s.revocation_pending {
+            let _ = atomic(&pending, b"revoked");
+        } else {
+            let _ = fs::remove_file(pending);
+        }
     }
     pub async fn shutdown(&self) {
         {
             let mut s = self.lock();
+            if s.revocation_pending {
+                self.revoke_saved(&mut s);
+            }
             s.closed = true;
             s.cancel(None);
             s.previews.clear();
@@ -230,6 +307,7 @@ impl Plugins {
         s.diagnostics
             .retain(|d| now_secs() - d.at <= self.0.p.retention_seconds as i64);
         Snapshot {
+            storage_error: s.revocation_pending || s.registry_unreadable,
             revision,
             bundled,
             runtime,
@@ -237,6 +315,18 @@ impl Plugins {
             diagnostics: s.diagnostics.clone(),
             development: cfg!(debug_assertions),
         }
+    }
+    fn effective_settings(&self, package: &Package, old: Option<&Installed>) -> Result<Settings> {
+        let saved = if let Some(item) = old {
+            item.settings.clone()
+        } else {
+            match fs::read(pkg::path(&self.0.root, package).join("settings.json")) {
+                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Storage)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::new(),
+                Err(_) => return Err(Error::Io),
+            }
+        };
+        Ok(package.manifest.migrate(&saved))
     }
     fn preview(&self, path: PathBuf, source: Source) -> Result<Reply> {
         let p = &self.0.p;
@@ -246,6 +336,9 @@ impl Plugins {
         let mut s = self.lock();
         let current = s.registry.get(&id).cloned();
         if let Some(old) = &current {
+            if old.purge_pending {
+                return Err(Error::Storage);
+            }
             if !pkg::same(&old.package, &package) {
                 return Err(Error::Identity);
             }
@@ -264,6 +357,7 @@ impl Plugins {
             return Err(Error::Busy);
         }
         let preview = Preview {
+            settings: self.effective_settings(&package, current.as_ref())?,
             id,
             token: nonce(),
             package,
@@ -282,6 +376,9 @@ impl Plugins {
     }
     async fn change(&self, action: Action) -> Result<Reply> {
         let _serial = self.0.changes.lock().await;
+        if self.lock().registry_unreadable {
+            return Err(Error::Io);
+        }
         let root = &self.0.root;
         let p = &self.0.p;
         let mut purge = false;
@@ -295,6 +392,7 @@ impl Plugins {
                     id,
                     package,
                     current,
+                    settings,
                     ..
                 } = pending.preview;
                 let old = self.lock().registry.get(&id).cloned();
@@ -306,16 +404,17 @@ impl Plugins {
                 }
                 let bytes = pkg::bytes(&pending.path, &package.source, p)?;
                 pkg::script(&bytes, &package, p)?;
-                let saved = old
-                    .as_ref()
-                    .map(|o| o.settings.clone())
-                    .or_else(|| {
-                        fs::read(pkg::path(root, &package).join("settings.json"))
-                            .ok()
-                            .and_then(|v| serde_json::from_slice(&v).ok())
-                    })
-                    .unwrap_or_default();
-                let settings = package.manifest.migrate(&saved);
+                if self.effective_settings(&package, old.as_ref())? != settings {
+                    return Err(Error::Stale);
+                }
+                let previous = if package.source == Source::Development {
+                    let s = self.lock();
+                    old.as_ref()
+                        .and_then(|o| s.fallback(&id, o))
+                        .map(|(pkg, _)| pkg)
+                } else {
+                    old.as_ref().map(|o| o.package.clone())
+                };
                 let enabled = old.as_ref().map_or(enable, |o| o.enabled);
                 atomic(&pkg::version(root, &package), &bytes)?;
                 (
@@ -323,7 +422,8 @@ impl Plugins {
                     Some(Installed {
                         generation: nonce(),
                         package,
-                        previous: old.map(|o| o.package),
+                        previous,
+                        purge_pending: false,
                         enabled,
                         settings,
                         grants: vec![],
@@ -346,6 +446,9 @@ impl Plugins {
                     .get(&id)
                     .cloned()
                     .ok_or(Error::Disabled)?;
+                if item.purge_pending && !matches!(other, Action::Remove { purge: true, .. }) {
+                    return Err(Error::Storage);
+                }
                 let remove = matches!(other, Action::Remove { .. });
                 match other {
                     Action::Enable { enabled, .. } => {
@@ -401,6 +504,27 @@ impl Plugins {
             if s.closed {
                 return Err(Error::Cancelled);
             }
+            if purge {
+                // Keep a disabled retry record until all files are gone, including across restarts.
+                let mut records = s.registry.clone();
+                let item = records.get_mut(&id).ok_or(Error::Disabled)?;
+                item.purge_pending = true;
+                item.enabled = false;
+                item.generation = nonce();
+                item.paused = None;
+                item.grants.clear();
+                item.settings.clear();
+                let dir = pkg::path(root, &item.package);
+                self.persist(&records)?;
+                s.registry = records;
+                s.verified_dev.remove(&id);
+                drop(s);
+                self.notify();
+                if dir.try_exists()? {
+                    fs::remove_dir_all(dir)?;
+                }
+                s = self.lock();
+            }
             let mut records = s.registry.clone();
             if let Some(next) = &next {
                 records.insert(id.clone(), next.clone());
@@ -408,23 +532,22 @@ impl Plugins {
                 records.remove(&id);
             }
             self.persist(&records)?;
+            let _ = self.save_grants(&records);
+            if next.is_none() {
+                s.verified_dev.remove(&id);
+            } else if let Some(fallback) = old.as_ref().and_then(|item| s.fallback(&id, item)) {
+                s.verified_dev.insert(id.clone(), fallback);
+            }
             s.registry = records;
         }
         self.notify();
-        if let Some(old) = old {
-            if purge {
-                let dir = pkg::path(root, &old.package);
-                if dir.try_exists()? {
-                    fs::remove_dir_all(dir)?
-                }
-            } else {
-                for v in [Some(old.package), old.previous].into_iter().flatten() {
-                    if !next.as_ref().is_some_and(|i| {
-                        i.package.digest == v.digest
-                            || i.previous.as_ref().is_some_and(|o| o.digest == v.digest)
-                    }) {
-                        let _ = fs::remove_file(pkg::version(root, &v));
-                    }
+        if let Some(old) = old.filter(|_| !purge) {
+            for v in [Some(old.package), old.previous].into_iter().flatten() {
+                if !next.as_ref().is_some_and(|i| {
+                    i.package.digest == v.digest
+                        || i.previous.as_ref().is_some_and(|o| o.digest == v.digest)
+                }) {
+                    let _ = fs::remove_file(pkg::version(root, &v));
                 }
             }
         }
@@ -536,7 +659,12 @@ impl Plugins {
             if permit.expires <= Instant::now() {
                 return Err(Error::Expired);
             }
-            state.register(&permit.id, &permit.request, &self.0.p)?;
+            state.register(
+                &permit.id,
+                &permit.request,
+                &self.0.p,
+                self.0.runtime.epoch(),
+            )?;
             permit
         };
         let request = permit.request.clone();
@@ -551,7 +679,7 @@ impl Plugins {
             let item = s.active(&permit.id)?;
             if s.jobs
                 .get(&permit.request)
-                .is_none_or(|(_, token)| token.is_cancelled())
+                .is_none_or(|(_, token, _)| token.is_cancelled())
             {
                 return Err(Error::Cancelled);
             }
@@ -564,7 +692,13 @@ impl Plugins {
             if !item.grants.iter().any(|g| g.scope == permit.grant.scope) {
                 item.grants.push(permit.grant.clone());
             }
-            self.persist(&records)?;
+            if access == Access::Always {
+                if s.revocation_pending {
+                    return Err(Error::Io);
+                }
+                self.persist(&records)?;
+                self.save_grants(&records)?;
+            }
             s.registry = records;
             drop(s);
             self.notify();
@@ -589,7 +723,7 @@ impl Plugins {
     ) -> Result<Reply> {
         validate_request(locale)?;
         let started = Instant::now();
-        let (gate, item, cancel) = {
+        let (gate, item, cancel, epoch) = {
             let mut s = self.lock();
             let item = s.active(id)?.clone();
             if let Some(p) = permit {
@@ -601,16 +735,15 @@ impl Plugins {
                 .manifest
                 .settings
                 .iter()
-                .any(|v| v.kind == "dynamic" && v.id == name)
+                .any(|v| v.kind == SettingKind::Dynamic && v.id == name)
             {
                 return Err(Error::InvalidSetting);
             }
-            let cancel = if permit.is_some() {
-                s.jobs.get(request).ok_or(Error::Cancelled)?.1.clone()
-            } else {
-                s.register(id, request, &self.0.p)?
-            };
-            (s.gate(id), item, cancel)
+            if permit.is_none() {
+                s.register(id, request, &self.0.p, self.0.runtime.epoch())?;
+            }
+            let (_, cancel, epoch) = s.jobs.get(request).cloned().ok_or(Error::Cancelled)?;
+            (s.gate(id), item, cancel, epoch)
         };
         let (_read, _gate) = tokio::select! {
             biased;
@@ -626,7 +759,9 @@ impl Plugins {
         } else {
             "options"
         };
-        let result = self.execute(&item, locale, name, permit, &cancel).await;
+        let result = self
+            .execute(&item, locale, name, permit, &cancel, epoch)
+            .await;
 
         let mut s = self.lock();
         if permit.is_none() {
@@ -645,6 +780,7 @@ impl Plugins {
             | Error::InvalidPackage),
         ) = &result
         {
+            let fallback = s.fallback(id, &item);
             if let Some(active) = s
                 .registry
                 .get_mut(id)
@@ -653,26 +789,23 @@ impl Plugins {
                 let restore = active.package.source == Source::Development
                     && matches!(e, Error::Load | Error::Integrity | Error::InvalidPackage)
                     && active.previous.is_some();
-                if restore {
-                    if let Some(previous) = active.previous.take() {
-                        active.generation = nonce();
-                        active.settings = previous.manifest.migrate(&active.settings);
-                        active.package = previous;
-                    }
+                if let Some((previous, settings)) = fallback.filter(|_| restore) {
+                    active.generation = nonce();
+                    active.settings = settings;
+                    active.package = previous;
+                    active.previous = None;
                 } else {
                     active.paused = Some(format!("{e:?}"));
                 }
                 active.grants.clear();
                 s.cancel(Some(id));
                 let _ = self.persist(&s.registry);
+                let _ = self.save_grants(&s.registry);
             }
         }
         if cfg!(debug_assertions) {
-            if s.diagnostics.len() >= p.diagnostics {
-                s.diagnostics.pop();
-            }
-            s.diagnostics.insert(
-                0,
+            s.record(
+                p,
                 Diagnostic {
                     id: id.into(),
                     version: item.package.manifest.version,
@@ -694,6 +827,7 @@ impl Plugins {
         name: &str,
         permit: Option<&Permit>,
         cancel: &CancellationToken,
+        epoch: u64,
     ) -> Result<Reply> {
         let phase = if permit.is_some() {
             "command"
@@ -709,10 +843,13 @@ impl Plugins {
         if let Some(permit) = permit {
             self.validate(permit)?;
         }
+        if epoch != self.0.runtime.epoch() {
+            return Err(Error::Host);
+        }
         let script = pkg::load(&self.0.root, &item.package, p)?;
         let data = pkg::storage(&self.0.root, &item.package, p)?;
         let m = &item.package.manifest;
-        let host = self.0.runtime.acquire(false, cancel).await?;
+        let host = self.0.runtime.acquire_at(false, cancel, epoch).await?;
         if let Some(permit) = permit {
             self.validate(permit)?;
         }
@@ -720,7 +857,7 @@ impl Plugins {
         let options = m
             .settings
             .iter()
-            .filter(|s| s.kind == "dynamic")
+            .filter(|s| s.kind == SettingKind::Dynamic)
             .map(|s| &s.id)
             .collect::<Vec<_>>();
         let load = json!({
@@ -728,6 +865,15 @@ impl Plugins {
             "commands": commands, "options": options,
         });
         host.call("load", load, cancel).await?;
+        if item.package.source == Source::Development {
+            let mut state = self.lock();
+            if cancel.is_cancelled() || state.active(id)?.generation != item.generation {
+                return Err(Error::Cancelled);
+            }
+            state
+                .verified_dev
+                .insert(id.clone(), (item.package.clone(), item.settings.clone()));
+        }
         let mut context = json!({"settings":item.settings,"locale":locale});
         if let Some(permit) = permit {
             if permit.expires <= Instant::now() {
@@ -796,11 +942,8 @@ impl Plugins {
                 _ => None,
             })
         {
-            if state.diagnostics.len() >= p.diagnostics {
-                state.diagnostics.pop();
-            }
-            state.diagnostics.insert(
-                0,
+            state.record(
+                p,
                 Diagnostic {
                     id: id.clone(),
                     version: m.version.clone(),
@@ -845,14 +988,16 @@ impl Plugins {
             Action::Cancel { request } => {
                 let mut s = self.lock();
                 s.permits.retain(|_, p| p.request != request);
-                if let Some((_, cancel)) = s.jobs.get(&request) {
+                if let Some((_, cancel, _)) = s.jobs.get(&request) {
                     cancel.cancel()
                 }
                 Ok(Reply::Done)
             }
             Action::Repair { request } => {
                 let _guard = self.0.maintenance.try_write().map_err(|_| Error::Busy)?;
-                let cancel = self.lock().register("", &request, &self.0.p)?;
+                let cancel =
+                    self.lock()
+                        .register("", &request, &self.0.p, self.0.runtime.epoch())?;
                 let result = self.0.runtime.acquire(true, &cancel).await;
                 self.lock().jobs.remove(&request);
                 result.map(|_| Reply::Done)

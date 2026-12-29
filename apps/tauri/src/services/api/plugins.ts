@@ -22,9 +22,10 @@ export interface Package {
 }
 export interface Installed {
   package: Package; previous?: Package | null; generation: string; settings: Record<string, string>;
-  enabled: boolean; paused?: string; grants: { account: string; command: string; kind: Kind; duration: Access }[];
+  enabled: boolean; purge_pending?: boolean; paused?: string; grants: { account: string; command: string; kind: Kind; duration: Access }[];
 }
 export interface Snapshot {
+  storage_error: boolean;
   revision: number;
   development: boolean;
   bundled: string[];
@@ -35,7 +36,7 @@ export interface Snapshot {
   };
   diagnostics: { id: string; version: string; phase: string; elapsed_ms: number; error?: string | null }[];
 }
-export interface Preview { package: Package; current?: Installed | null; token: string; id: string }
+export interface Preview { settings: Record<string, string>; package: Package; current?: Installed | null; token: string; id: string }
 export interface Prompt { plugin: Installed; repo: string; command: string; account: string; permit: string; granted: boolean }
 export interface Output { type: 'text' | 'markdown'; content: string }
 export type Action =

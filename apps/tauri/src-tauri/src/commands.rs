@@ -2097,7 +2097,7 @@ mod shared_data_tests {
                     .manifest
                     .settings
                     .iter()
-                    .find(|s| s.kind == "dynamic")
+                    .find(|s| s.kind == yezi_core::services::plugins::SettingKind::Dynamic)
                     .unwrap()
                     .id
                     .clone();

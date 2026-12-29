@@ -27,6 +27,13 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let dir = path.parent().ok_or(Error::Io)?;
     fs::create_dir_all(dir)?;
+    // tempfile uses Win32 rename directly and needs an extended-length destination.
+    #[cfg(windows)]
+    let absolute = fs::canonicalize(dir)?;
+    #[cfg(windows)]
+    let dir = absolute.as_path();
+    #[cfg(windows)]
+    let path = dir.join(path.file_name().ok_or(Error::Io)?);
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;

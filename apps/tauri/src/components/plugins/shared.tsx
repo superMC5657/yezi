@@ -29,24 +29,27 @@ export function useSnapshot() {
 // A new request gets a fresh owner even when the plugin and command are unchanged.
 export function useRequest() {
   const owner = useRef('');
+  const cancellable = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const cancel = useCallback(() => {
     const request = owner.current;
     owner.current = '';
-    if (request) void pluginAction({ action: 'cancel', request }).catch(() => {});
+    if (request && cancellable.current) void pluginAction({ action: 'cancel', request }).catch(() => {});
     setBusy(false);
     setError('');
   }, []);
   useEffect(() => {
-    window.addEventListener('yezi:oauth-changed', cancel);
-    return () => { window.removeEventListener('yezi:oauth-changed', cancel); cancel(); };
+    const changed = () => { if (cancellable.current) cancel(); };
+    window.addEventListener('yezi:oauth-changed', changed);
+    return () => { window.removeEventListener('yezi:oauth-changed', changed); cancel(); };
   }, [cancel]);
 
   function perform<T>(job: (request: string) => Promise<T>, done: (result: T) => void,
-    options: { request?: string; retain?: boolean } = {}) {
+    options: { request?: string; retain?: boolean; cancellable?: boolean } = {}) {
     if (busy || options.request === '') return;
     const request = options.request ?? crypto.randomUUID();
+    cancellable.current = options.cancellable ?? true;
     owner.current = request;
     setBusy(true);
     setError('');
@@ -61,7 +64,7 @@ export function useRequest() {
       }
     });
   }
-  return { busy, error, cancel, perform, owner };
+  return { busy, error, cancel, perform, owner, canCancel: busy && cancellable.current };
 }
 
 export function PluginError({ error }: { error: string }) {

@@ -18,6 +18,18 @@ afterEach(() => {
 });
 
 describe('projectConfig (SSOT from config/yezi.toml)', () => {
+  it('reads the locked plugin limits and pinned target from TOML', () => {
+    const { limits, targets } = PROJECT_CONFIG.plugins;
+    expect(limits.frame_bytes).toBeGreaterThan(limits.input_bytes);
+    expect(limits.storage_bytes).toBeGreaterThan(limits.value_bytes);
+    const windows = targets['windows-x86_64'];
+    expect(windows.url).toContain(windows.version);
+    expect(windows.binary).toMatch(/^[a-f0-9]{64}$/);
+    expect(windows.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(windows.size).toBeGreaterThan(windows.bytes);
+    expect(parseProjectConfig('[plugins]\nqueue=9').plugins).toEqual({ limits: { queue: 9 }, targets: {} });
+  });
+
   it('parses valid structural config from embedded config/yezi.toml without hardcoding literals', () => {
     expect(Array.isArray(PROJECT_CONFIG.compileLocks)).toBe(true);
     expect(PROJECT_CONFIG.compileLocks).toContain('plugins');

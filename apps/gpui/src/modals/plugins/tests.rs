@@ -21,12 +21,13 @@ fn example() -> Installed {
 
 fn snapshot() -> Arc<Snapshot> {
     Arc::new(Snapshot {
+        storage_error: false,
         revision: 1,
         development: true,
         bundled: vec![],
         plugins: [("sample.one".into(), example())].into(),
         runtime: RuntimeInfo {
-            state: "missing".into(),
+            state: RuntimeState::Missing,
             ..Default::default()
         },
         diagnostics: vec![],
@@ -100,6 +101,9 @@ fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut Test
         dialog.update(&mut vcx, |d, cx| {
             d.access = access;
             d.busy = true;
+            assert!(!d.can_cancel());
+            d.request = Some(request_id());
+            assert!(d.can_cancel());
             let ticket = d.epoch;
             assert!(d.accepts(ticket, cx));
             d.reset(cx);
@@ -132,6 +136,34 @@ fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut Test
     dialog.read_with(&vcx, |d, cx| {
         assert!(matches!(d.page, Page::List));
         assert!(!has_commands(Kind::Readme, cx));
+    });
+    dialog.update(&mut vcx, |d, cx| {
+        d.source = None;
+        d.generation = Some(("sample.one".into(), "revoked".into()));
+        d.page = Page::Editor(Editor {
+            id: "sample.one".into(),
+            settings: example().settings,
+            fields: Default::default(),
+            options: Default::default(),
+        });
+        d.busy = true;
+        d.request = Some(request_id());
+        cx.notify();
+    });
+    store.update(&mut vcx, |s, cx| {
+        Arc::make_mut(s.plugins.as_mut().unwrap())
+            .plugins
+            .get_mut("sample.one")
+            .unwrap()
+            .generation = "restored".into();
+        cx.notify();
+    });
+    draw(&mut vcx);
+    dialog.read_with(&vcx, |d, _| {
+        assert!(matches!(d.page, Page::List));
+        assert!(!d.busy && d.request.is_none());
+        assert!(!example().can_read_options(RuntimeState::Unsupported));
+        assert!(example().can_read_options(RuntimeState::Ready));
     });
     vcx.simulate_keystrokes("escape");
     draw(&mut vcx);
@@ -241,7 +273,7 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
                 .manifest
                 .settings
                 .iter()
-                .find(|s| s.kind == "dynamic")
+                .find(|s| s.kind == SettingKind::Dynamic)
                 .unwrap()
                 .id
                 .clone();

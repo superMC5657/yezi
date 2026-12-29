@@ -1,4 +1,6 @@
 use super::*;
+use crate::assets::YeziIcon;
+use gpui_component::{button::Button, Sizable};
 
 fn tr(locale: Locale, key: &str) -> String {
     t(locale, &format!("plugins.{key}")).to_owned()
@@ -119,14 +121,14 @@ fn runtime(snapshot: &Snapshot, l: Locale) -> String {
         "Bun {} · {} · {}\n{} · {} / {} · {} · {}",
         r.version,
         r.target,
-        tr(l, &r.state),
+        tr(l, r.state.as_str()),
         tr(l, "download"),
         mib(r.downloaded),
         mib(r.bytes),
         tr(l, "disk"),
         mib(r.disk)
     );
-    if r.state != "ready" {
+    if r.state != RuntimeState::Ready {
         text.push_str(&format!("\n{}", tr(l, "runtime")));
     }
     if let Some(e) = r.error {
@@ -178,6 +180,27 @@ impl PluginDialog {
             body = body.child(tr(l, "empty"));
         }
         for (id, p) in &s.plugins {
+            if p.purge_pending {
+                let key = id.clone();
+                body = body.child(
+                    action(
+                        cx,
+                        SharedString::from(format!("retry-purge-{id}")),
+                        format!("{} · {}", id, tr(l, "retry_purge")),
+                        move |this, cx| {
+                            this.submit(
+                                Action::Remove {
+                                    id: key.clone(),
+                                    purge: true,
+                                },
+                                cx,
+                            )
+                        },
+                    )
+                    .danger(),
+                );
+                continue;
+            }
             let enable = !p.enabled || p.paused.is_some();
             let m = &p.package.manifest;
             let key = id.clone();
@@ -240,7 +263,7 @@ impl PluginDialog {
                             cx,
                         )
                     })
-                    .disabled(s.runtime.state == "unsupported"),
+                    .disabled(s.runtime.state == RuntimeState::Unsupported),
                 )
                 .child(
                     action(cx, "clean", tr(l, "clean"), |this, _| {
@@ -310,7 +333,7 @@ impl PluginDialog {
                             );
                         },
                     )
-                    .disabled(s.runtime.state == "unsupported"),
+                    .disabled(s.runtime.state == RuntimeState::Unsupported),
                 );
             }
         }
@@ -381,7 +404,10 @@ impl PluginDialog {
         }
         body = body
             .child(tr(l, "selected"))
-            .child(selectable_text("preview", info(l, &p.package, None)))
+            .child(selectable_text(
+                "preview",
+                info(l, &p.package, Some(&p.settings)),
+            ))
             .child(tr(l, "trust_note"));
         let token = p.token.clone();
         let mut buttons = h_flex().flex_wrap().gap_2().child(
@@ -428,7 +454,14 @@ impl PluginDialog {
         body.child(buttons)
     }
 
-    fn editor(&self, p: &Installed, e: &Editor, l: Locale, cx: &Context<Self>) -> gpui::Div {
+    fn editor(
+        &self,
+        p: &Installed,
+        e: &Editor,
+        runtime: RuntimeState,
+        l: Locale,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let mut body = v_flex().gap_2().child(selectable_text(
             "settings-info",
             info(l, &p.package, Some(&p.settings)),
@@ -464,7 +497,7 @@ impl PluginDialog {
                         button
                     });
                 }
-                if s.kind == "dynamic" {
+                if s.kind == SettingKind::Dynamic {
                     let key = s.id.clone();
                     let id = e.id.clone();
                     row = row.child(
@@ -484,7 +517,7 @@ impl PluginDialog {
                                 );
                             },
                         )
-                        .disabled(!p.enabled || p.paused.is_some()),
+                        .disabled(!p.can_read_options(runtime)),
                     );
                 }
             }
@@ -553,6 +586,9 @@ impl Render for PluginDialog {
             .text_color(theme.palette.text_primary);
         let snapshot = self.store.read(cx).plugins.clone();
         if let Some(s) = snapshot {
+            if s.storage_error {
+                body = body.child(tr(l, "storage_error"));
+            }
             if !matches!(self.page, Page::Output(_)) {
                 body = body.child(runtime(&s, l));
             }
@@ -568,9 +604,11 @@ impl Render for PluginDialog {
                 if self.source.is_some() {
                     body = body.child(tr(l, "cancel_note"));
                 }
-                body = body.child(action(cx, "cancel", t(l, "common.cancel"), |this, cx| {
-                    this.reset(cx)
-                }));
+                if self.can_cancel() {
+                    body = body.child(action(cx, "cancel", t(l, "common.cancel"), |this, cx| {
+                        this.reset(cx)
+                    }));
+                }
             } else {
                 let page = match &self.page {
                     Page::List => {
@@ -585,7 +623,7 @@ impl Render for PluginDialog {
                     Page::Editor(e) => s
                         .plugins
                         .get(&e.id)
-                        .map(|p| self.editor(p, e, l, cx))
+                        .map(|p| self.editor(p, e, s.runtime.state, l, cx))
                         .unwrap_or_else(v_flex),
                     Page::ConfirmClean => v_flex().gap_2().child(tr(l, "clean_note")).child(
                         action(cx, "clean-now", tr(l, "clean"), |this, cx| {
@@ -637,19 +675,31 @@ impl Render for PluginDialog {
                     Page::Output(text) => v_flex()
                         .gap_2()
                         .child(selectable_text("output", text))
-                        .child(action(
-                            cx,
-                            "copy",
-                            tr(l, if self.copied { "copied" } else { "copy" }),
-                            |this, cx| {
-                                if let Page::Output(text) = &this.page {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        text.clone(),
-                                    ));
-                                    this.copied = true;
-                                }
-                            },
-                        )),
+                        .child(
+                            Button::new("copy")
+                                .small()
+                                .icon(copy_icon(
+                                    self.copied.is(&()),
+                                    YeziIcon::Copy,
+                                    gpui::px(13.),
+                                    cx,
+                                ))
+                                .label(tr(l, "copy"))
+                                .accessibility_label(tr(
+                                    l,
+                                    if self.copied.is(&()) {
+                                        "copied"
+                                    } else {
+                                        "copy"
+                                    },
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Page::Output(text) = &this.page {
+                                        let text = text.clone();
+                                        CopyMark::copy(this, |d| &mut d.copied, (), text, cx);
+                                    }
+                                })),
+                        ),
                     Page::Diagnostics => v_flex().gap_2().children(s.diagnostics.iter().map(|d| {
                         format!(
                             "{} · {} · {} · {} ms · {:?}",
@@ -667,6 +717,7 @@ impl Render for PluginDialog {
         }
         ModalShell::new("plugins")
             .size(ModalSize::Md)
+            .fill_height()
             .focus_handle(self.focus.clone())
             .title(tr(
                 l,

@@ -4,6 +4,7 @@ use crate::{
     package::{archive, read},
 };
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 use yezi_net::client_registry::{configured, PoolKind};
 
@@ -17,6 +18,7 @@ pub struct Runtime {
     host: Mutex<Option<Host>>,
     flight: Mutex<Option<std::sync::Weak<watch::Sender<Prepared>>>>,
     operation: AsyncMutex<()>,
+    failures: Arc<AtomicU64>,
     notify: Arc<dyn Fn() + Send + Sync>,
     #[cfg(test)]
     pub fixture: Mutex<Option<std::result::Result<PathBuf, Error>>>,
@@ -55,7 +57,7 @@ impl Runtime {
         let build = policy.targets.get(&target).cloned();
         let mut info = RuntimeInfo {
             target,
-            state: "unsupported".into(),
+            state: RuntimeState::Unsupported,
             ..Default::default()
         };
         if let Some(b) = &build {
@@ -64,11 +66,10 @@ impl Runtime {
             let path = executable(&dir, b);
             info.disk = path.metadata().map_or(0, |m| m.len() as usize);
             info.state = if info.disk > 0 && path.with_extension("verified").is_file() {
-                "ready"
+                RuntimeState::Ready
             } else {
-                "missing"
-            }
-            .into();
+                RuntimeState::Missing
+            };
         }
         Self {
             dir,
@@ -76,12 +77,16 @@ impl Runtime {
             policy,
             notify,
             operation: AsyncMutex::new(()),
+            failures: Arc::default(),
             info: Mutex::new(info),
             host: Mutex::new(None),
             flight: Mutex::new(None),
             #[cfg(test)]
             fixture: Mutex::new(Some(Err(Error::Download))),
         }
+    }
+    pub fn epoch(&self) -> u64 {
+        self.failures.load(Ordering::Acquire)
     }
     pub fn snapshot(&self) -> RuntimeInfo {
         let mut info = self.info.lock().unwrap().clone();
@@ -138,15 +143,19 @@ impl Runtime {
         }
         Ok(out)
     }
-    async fn prepare(&self, repair: bool, stop: &CancellationToken) -> Result<Host> {
+    async fn prepare(&self, repair: bool, stop: &CancellationToken, epoch: u64) -> Result<Host> {
         let b = self.build.as_ref().ok_or(Error::Unsupported)?;
         if !repair {
-            if let Some(h) = self.current() {
+            let host = self.current();
+            if epoch != self.epoch() {
+                return Err(Error::Host);
+            }
+            if let Some(h) = host {
                 return Ok(h);
             }
         }
         self.update(|i| {
-            i.state = "preparing".into();
+            i.state = RuntimeState::Preparing;
             i.downloaded = 0;
             i.error = None;
         });
@@ -181,7 +190,7 @@ impl Runtime {
                 return Err(Error::Cancelled);
             }
             self.close_host().await;
-            let probe = Host::start(&exe, self.policy.clone(), b).await?;
+            let probe = Host::start(&exe, self.policy.clone(), b, Arc::default()).await?;
             probe.shutdown().await;
             if stop.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -193,7 +202,10 @@ impl Runtime {
         if stop.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let host = Host::start(&path, self.policy.clone(), b).await?;
+        if !repair && epoch != self.epoch() {
+            return Err(Error::Host);
+        }
+        let host = Host::start(&path, self.policy.clone(), b, self.failures.clone()).await?;
         if stop.is_cancelled() {
             host.shutdown().await;
             return Err(Error::Cancelled);
@@ -201,14 +213,14 @@ impl Runtime {
         *self.host.lock().unwrap() = Some(host.clone());
         let _ = atomic(&path.with_extension("verified"), b.binary.as_bytes());
         self.update(|i| {
-            i.state = "ready".into();
+            i.state = RuntimeState::Ready;
             i.disk = b.size;
             i.downloaded = b.bytes;
             i.error = None
         });
         Ok(host)
     }
-    fn subscribe(self: &Arc<Self>, repair: bool) -> Flight {
+    fn subscribe(self: &Arc<Self>, repair: bool, epoch: u64) -> Flight {
         let mut slot = self.flight.lock().unwrap();
         if let Some(tx) = slot.as_ref().and_then(std::sync::Weak::upgrade) {
             if tx.receiver_count() > 0 {
@@ -223,7 +235,7 @@ impl Runtime {
         let prepare = async move {
             let _lock = this.operation.lock().await;
             let stop = CancellationToken::new();
-            let work = this.prepare(repair, &stop);
+            let work = this.prepare(repair, &stop, epoch);
             tokio::pin!(work);
             let result = tokio::select! {
             v=&mut work=>v,
@@ -232,11 +244,10 @@ impl Runtime {
             if let Err(e) = result {
                 this.update(|i| {
                     i.state = match e {
-                        Error::Unsupported => "unsupported",
-                        Error::Cancelled if i.disk == 0 => "missing",
-                        _ => "failed",
-                    }
-                    .into();
+                        Error::Unsupported => RuntimeState::Unsupported,
+                        Error::Cancelled if i.disk == 0 => RuntimeState::Missing,
+                        _ => RuntimeState::Failed,
+                    };
                     i.error = Some(e);
                 });
             }
@@ -255,20 +266,36 @@ impl Runtime {
         repair: bool,
         cancel: &CancellationToken,
     ) -> Result<Host> {
+        self.acquire_at(repair, cancel, self.epoch()).await
+    }
+    pub async fn acquire_at(
+        self: &Arc<Self>,
+        repair: bool,
+        cancel: &CancellationToken,
+        epoch: u64,
+    ) -> Result<Host> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         if !repair {
-            if let Some(h) = self.current() {
+            let host = self.current();
+            if epoch != self.epoch() {
+                return Err(Error::Host);
+            }
+            if let Some(h) = host {
                 return Ok(h);
             }
         }
-        let mut rx = self.subscribe(repair);
-        tokio::select! {
+        let mut rx = self.subscribe(repair, epoch);
+        let result = tokio::select! {
         biased;
         _=cancel.cancelled()=>Err(Error::Cancelled),
         result=rx.wait_for(|r|r.is_some())=>result.map_err(|_|Error::Host)?.clone().ok_or(Error::Host)?
+        };
+        if !repair && epoch != self.epoch() {
+            return Err(Error::Host);
         }
+        result
     }
     async fn close_host(&self) {
         let old = self.host.lock().unwrap().take();
@@ -282,7 +309,7 @@ impl Runtime {
         if clean && self.dir.try_exists()? {
             fs::remove_dir_all(&self.dir)?;
             self.update(|i| {
-                i.state = "missing".into();
+                i.state = RuntimeState::Missing;
                 i.disk = 0;
                 i.downloaded = 0;
                 i.error = None

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { pluginAction, pluginReference, type Access, type Output, type Prompt, type Reference } from '../../services/api/plugins';
 import { ModalHeader } from '../ModalHeader';
 import { ModalShell } from '../ModalShell';
+import { CopyIcon } from '../CopyIcon';
 import { useCopy } from '../useCopy';
 import { Disclosure, name, PluginError, Runtime, title, useRequest, useSnapshot } from './shared';
 
@@ -71,13 +72,15 @@ function Run({ id, command, reference, runtime, paused, close }: {
   }), set, { retain: true });
   useEffect(() => { prepare(); }, []);
   const heading = output ? t('plugins.result') : t('plugins.access');
-  return <ModalShell layer="top" size="md" onClose={close} ariaLabel={heading}>
+  return <ModalShell layer="top" size="md" fillHeight onClose={close} ariaLabel={heading}>
     <ModalHeader title={heading} onClose={close} closeLabel={t('plugins.close')} />
     <div className="modal-body plugin-body">
       {output ? <>
         <div className="plugin-result">{output.content}</div>
-        <button className={btn} onClick={() => void copy('result', output.content)}>
-          {copiedKey ? t('plugins.copied') : failedKey ? t('common.copy_failed') : t('plugins.copy')}</button>
+        <button className={btn} aria-label={copiedKey ? t('plugins.copied') : undefined}
+          onClick={() => void copy('result', output.content)}>
+          <CopyIcon copied={!!copiedKey} />{t('plugins.copy')}</button>
+        {failedKey && <span role="alert">{t('common.copy_failed')}</span>}
       </> : <>
         <Runtime runtime={runtime} />
         {paused ? <><PluginError error="paused" />

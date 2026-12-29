@@ -8,8 +8,8 @@ use crate::{
 use std::sync::{Arc, Weak};
 pub use yezi_plugins::{
     Access, Action, Command, Diagnostic, Error, Grant, Installed, Kind, Manifest, Package,
-    Permissions, Preview, Prompt, Reference, Reply, Result, RuntimeInfo, Setting, Settings,
-    Snapshot, Source,
+    Permissions, Preview, Prompt, Reference, Reply, Result, RuntimeInfo, RuntimeState, Setting,
+    SettingKind, Settings, Snapshot, Source,
 };
 use yezi_plugins::{Events, Evidence, Plugins, Policy, Provider};
 
@@ -284,25 +284,23 @@ fn changelog(
         }
     }
     // The release body can change without a new tag or release id.
-    let (owner, name) = repo.split_once('/').ok_or(Error::MissingEvidence)?;
-    let latest = yezi_model::github_meta::github_latest_release_endpoint;
-    let endpoints = [latest(owner, name), latest(&coords.owner, &coords.repo)];
-    for entry in db
-        .get_etag_entries_batch(&endpoints)
-        .map_err(|_| Error::Io)?
-        .values()
-    {
-        if entry.last_checked_at >= checked {
-            let release: serde_json::Value =
-                serde_json::from_str(&entry.payload_json).map_err(|_| Error::MissingEvidence)?;
-            if release["draft"] == true
-                || release["prerelease"] == true
-                || release
-                    .get("body")
-                    .is_some_and(|v| v.as_str() != Some(item.changelog.as_str()))
-            {
-                return Err(Error::Stale);
-            }
+    for (raw, at) in db.latest_release_payloads(&repo).map_err(|_| Error::Io)? {
+        if at < checked {
+            continue;
+        }
+        let release: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|_| Error::MissingEvidence)?;
+        let id = release["node_id"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| release["id"].as_u64().map(|n| n.to_string()));
+        if release["draft"] == true
+            || release["prerelease"] == true
+            || id.as_ref() != Some(&target.id)
+            || release["tag_name"].as_str() != Some(target.tag.as_str())
+            || release["body"].as_str() != Some(item.changelog.as_str())
+        {
+            return Err(Error::Stale);
         }
     }
     if let Some(detail) = db

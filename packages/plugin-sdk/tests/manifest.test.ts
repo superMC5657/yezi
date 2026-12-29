@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseManifest } from "../tools/manifest"
 
-const fixture = (name: string) => readFileSync(join(import.meta.dir, "../fixtures", name + ".json"), "utf8")
+const fixture = (name: string) => readFileSync(join(import.meta.dir, "../../../tests/fixtures/plugins", name + ".json"), "utf8")
 const manifest = JSON.parse(fixture("valid"))
 
 test("Rust and SDK fixtures accept additive metadata and reject an unknown API", () => {

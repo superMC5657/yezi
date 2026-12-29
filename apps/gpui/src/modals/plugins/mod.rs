@@ -5,7 +5,7 @@ mod view;
 
 use crate::{
     app_runtime::{spawn_core, YeziGlobal},
-    components::{selectable_text, ActionButton},
+    components::{copy_icon, selectable_text, ActionButton, CopyMark},
     i18n::{t, Locale},
     modals::{ModalShell, ModalSize},
     stores::{AppEvent, AppStore, OpenModal},
@@ -23,7 +23,7 @@ use std::{
 };
 use yezi_core::services::plugins::{
     Access, Action, Error, Installed, Kind, Package, Preview, Prompt, Reference, Reply, Result,
-    Settings, Snapshot, Source,
+    RuntimeState, SettingKind, Settings, Snapshot, Source,
 };
 
 fn request_id() -> String {
@@ -79,7 +79,7 @@ pub struct PluginDialog {
     epoch: u64,
     busy: bool,
     access: Access,
-    copied: bool,
+    copied: CopyMark<()>,
     error: Option<Error>,
 }
 
@@ -106,11 +106,9 @@ impl PluginDialog {
                 this.page = Page::List;
             }
             if let (Some((id, generation)), Some(snap)) = (&this.generation, snapshot) {
-                if !snap
-                    .plugins
-                    .get(id)
-                    .is_some_and(|p| p.enabled && &p.generation == generation)
-                {
+                if !snap.plugins.get(id).is_some_and(|p| {
+                    (this.source.is_none() || p.enabled) && &p.generation == generation
+                }) {
                     this.reset(cx);
                 }
             }
@@ -135,7 +133,7 @@ impl PluginDialog {
             epoch: 0,
             busy: false,
             access: Access::Once,
-            copied: false,
+            copied: Default::default(),
             error: None,
         };
         dialog.verify(cx);
@@ -190,7 +188,7 @@ impl PluginDialog {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.cancel(cx);
         self.page = Page::List;
-        self.copied = false;
+        self.copied = Default::default();
         self.access = Access::Once;
         self.error = None;
         cx.notify();
@@ -203,6 +201,10 @@ impl PluginDialog {
                 s.close_top_modal(cx);
             }
         });
+    }
+
+    fn can_cancel(&self) -> bool {
+        self.busy && self.request.is_some()
     }
 
     fn submit(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -218,6 +220,10 @@ impl PluginDialog {
             Action::Options { request, key, .. } => {
                 self.request = Some(request.clone());
                 option = Some(key.clone());
+            }
+            Action::Remove { .. } => {
+                self.generation = None;
+                self.page = Page::List;
             }
             Action::Repair { request } => self.request = Some(request.clone()),
             Action::Authorize { request, .. } => self.request = Some(request.clone()),
@@ -320,7 +326,7 @@ impl PluginDialog {
             .manifest
             .settings
             .iter()
-            .filter(|s| s.kind == "text")
+            .filter(|s| s.kind == SettingKind::Text)
             .map(|s| {
                 let field = cx.new(|cx| {
                     let mut state = InputState::new(window, cx);
@@ -334,6 +340,7 @@ impl PluginDialog {
                 (s.id.clone(), field)
             })
             .collect();
+        self.generation = Some((id.clone(), p.generation.clone()));
         self.page = Page::Editor(Editor {
             id,
             settings: p.settings.clone(),

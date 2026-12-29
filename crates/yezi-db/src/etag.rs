@@ -21,11 +21,27 @@ impl Database {
         let Some((owner, repo)) = id.split_once('/') else {
             return Ok(Vec::new());
         };
-        let endpoint = yezi_model::github_meta::github_repo_endpoint(owner, repo);
+        self.repository_payloads(
+            id,
+            yezi_model::github_meta::github_repo_endpoint(owner, repo),
+        )
+    }
+
+    pub fn latest_release_payloads(&self, id: &str) -> Result<Vec<(String, i64)>> {
+        let Some((owner, repo)) = id.split_once('/') else {
+            return Ok(Vec::new());
+        };
+        self.repository_payloads(
+            id,
+            yezi_model::github_meta::github_latest_release_endpoint(owner, repo),
+        )
+    }
+
+    fn repository_payloads(&self, id: &str, endpoint: String) -> Result<Vec<(String, i64)>> {
         self.query_vec(
             "SELECT payload_json,last_checked_at FROM api_etag_cache
              WHERE repo_id=?1 AND endpoint_url=?2 COLLATE NOCASE",
-            params![id, endpoint],
+            params![id.to_ascii_lowercase(), endpoint],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
     }

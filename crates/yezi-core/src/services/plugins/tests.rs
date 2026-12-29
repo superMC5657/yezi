@@ -154,6 +154,45 @@ async fn changelog_requires_committed_matching_release_and_effective_repo() {
         .unwrap();
     assert_eq!(rt.plugin_reference(r.clone()), Err(Error::Stale));
     rt.state.db().unwrap().delete_etag(&endpoint).unwrap();
+    let mixed = yezi_model::github_meta::github_latest_release_endpoint("Acme", "Widget");
+    let at = row.checked_at;
+    {
+        let db = rt.state.db().unwrap();
+        db.confirm_release(
+            ID,
+            &crate::db::release_evidence::ReleaseEvidence {
+                release_id: Some("42".into()),
+                tag: r.tag.clone(),
+                ..Default::default()
+            },
+            at,
+        )
+        .unwrap();
+        db.save_update_check(&row).unwrap();
+    }
+    let original = &row.item.changelog;
+    for (id, tag, body) in [
+        (42, "2.0.0", "edited"),
+        (43, "2.0.0", original.as_str()),
+        (42, "3.0.0", original.as_str()),
+    ] {
+        let raw = json!({"id":id,"tag_name":tag,"body":body}).to_string();
+        rt.state
+            .db()
+            .unwrap()
+            .save_etag(&mixed, "mixed", &raw, at)
+            .unwrap();
+        assert_eq!(rt.plugin_reference(r.clone()), Err(Error::Stale), "{raw}");
+    }
+    let matching = json!({"id":99,"node_id":"42","tag_name":"2.0.0","body":original}).to_string();
+    rt.state
+        .db()
+        .unwrap()
+        .save_etag(&mixed, "matching", &matching, at)
+        .unwrap();
+    assert!(rt.plugin_reference(r.clone()).is_ok());
+    rt.state.db().unwrap().delete_etag(&mixed).unwrap();
+    assert!(rt.plugin_reference(r.clone()).is_ok());
     r.release_id = Some("43".into());
     assert!(rt.plugin_reference(r.clone()).is_err());
     r.release_id = Some("42".into());

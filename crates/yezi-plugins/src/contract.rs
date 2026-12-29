@@ -138,6 +138,14 @@ pub struct Command {
     #[serde(default)]
     pub title_en: Option<String>,
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SettingKind {
+    Text,
+    Enum,
+    Dynamic,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
@@ -145,7 +153,7 @@ pub struct Setting {
     pub title: String,
     #[serde(default)]
     pub title_en: Option<String>,
-    pub kind: String,
+    pub kind: SettingKind,
     #[serde(default)]
     pub options: Vec<String>,
     #[serde(default)]
@@ -170,7 +178,7 @@ impl Setting {
     pub fn valid(&self, v: &str) -> bool {
         v.len() <= 1024
             && !v.chars().any(char::is_control)
-            && (self.kind != "enum" || self.options.iter().any(|o| o == v))
+            && (self.kind != SettingKind::Enum || self.options.iter().any(|o| o == v))
     }
 }
 impl Manifest {
@@ -258,14 +266,13 @@ impl Manifest {
                 || !label(&s.title)
                 || s.title_en.as_deref().is_some_and(|s| !label(s))
                 || !s.valid(&s.default)
-                || match s.kind.as_str() {
-                    "text" | "dynamic" => !s.options.is_empty(),
-                    "enum" => {
+                || match s.kind {
+                    SettingKind::Text | SettingKind::Dynamic => !s.options.is_empty(),
+                    SettingKind::Enum => {
                         s.options.is_empty()
                             || !s.options.iter().all(|o| label(o))
                             || !unique(s.options.iter().map(String::as_str))
                     }
-                    _ => true,
                 }
             {
                 return Err(Error::InvalidSetting);
@@ -313,6 +320,13 @@ pub struct Installed {
     pub grants: Vec<Grant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<ErrorText>,
+    #[serde(default)]
+    pub purge_pending: bool,
+}
+impl Installed {
+    pub fn can_read_options(&self, runtime: RuntimeState) -> bool {
+        self.enabled && self.paused.is_none() && runtime != RuntimeState::Unsupported
+    }
 }
 pub type ErrorText = String;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -358,6 +372,7 @@ pub struct Preview {
     pub id: String,
     pub package: Package,
     pub current: Option<Installed>,
+    pub settings: Settings,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Prompt {
@@ -368,9 +383,30 @@ pub struct Prompt {
     pub plugin: Installed,
     pub command: String,
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeState {
+    #[default]
+    Unsupported,
+    Missing,
+    Preparing,
+    Ready,
+    Failed,
+}
+impl RuntimeState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unsupported => "unsupported",
+            Self::Missing => "missing",
+            Self::Preparing => "preparing",
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+        }
+    }
+}
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct RuntimeInfo {
-    pub state: String,
+    pub state: RuntimeState,
     pub target: String,
     pub version: String,
     pub bytes: usize,
@@ -390,6 +426,7 @@ pub struct Diagnostic {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
+    pub storage_error: bool,
     pub bundled: Vec<String>,
     pub revision: u64,
     pub plugins: Map<String, Installed>,
