@@ -7,6 +7,37 @@ use crate::AppState;
 const LOGIN_DEDUP_WINDOW_MS: u64 = 5000;
 const LOGOUT_DEDUP_WINDOW_MS: u64 = 2000;
 
+/// 同一运行时只允许最近一次设备授权继续轮询。登录或撤销都会改变凭据代际。
+#[derive(Default)]
+pub(crate) struct DeviceLogin {
+    revision: u64,
+    generation: u64,
+    code: String,
+}
+
+impl DeviceLogin {
+    fn begin(state: &AppState) -> u64 {
+        let mut flow = state.device_login.lock().unwrap_or_else(|e| e.into_inner());
+        flow.revision += 1;
+        flow.generation = state.signals.auth_generation();
+        flow.code.clear();
+        flow.revision
+    }
+
+    fn bind(state: &AppState, revision: u64, code: &str) -> crate::AppResult<()> {
+        let mut flow = state.device_login.lock().unwrap_or_else(|e| e.into_inner());
+        if flow.revision != revision || !state.signals.is_auth_generation(flow.generation) {
+            return Err("设备授权已失效，请重新登录".into());
+        }
+        flow.code = code.trim().to_owned();
+        Ok(())
+    }
+
+    fn active(&self, state: &AppState, code: &str) -> bool {
+        self.code == code && state.signals.is_auth_generation(self.generation)
+    }
+}
+
 /// 开始 Device Flow：返回用户验证码与浏览器授权地址（UI 展示二维码/链接并轮询）。
 pub async fn oauth_device_start(
     state: &AppState,
@@ -15,13 +46,16 @@ pub async fn oauth_device_start(
     if client_id.trim().is_empty() || client_id == crate::oauth::OAUTH_CLIENT_ID_PLACEHOLDER {
         return Err("尚未配置 GitHub OAuth Client ID，请在「设置」中填写后重试".into());
     }
-    Ok(crate::oauth::request_device_code(&client_id)
+    let revision = DeviceLogin::begin(state);
+    let result = crate::oauth::request_device_code(&client_id)
         .await
         .inspect_err(|e| {
             let mut ev = crate::z_log::WideEvent::new("oauth", "device start failed");
             ev.field("reason", crate::log_support::short_reason(e));
             ev.warn();
-        })?)
+        })?;
+    DeviceLogin::bind(state, revision, &result.device_code)?;
+    Ok(result)
 }
 
 /// 轮询 Device Flow 授权结果（UI 按返回 `interval` 节流调用）。
@@ -44,18 +78,78 @@ async fn oauth_device_poll_inner(
         return Err("设备验证码不能为空".into());
     }
     let client_id = resolve_oauth_client_id_from_db(state);
-    let outcome = crate::oauth::poll_device_once(&client_id, &code)
-        .await
-        .inspect_err(|e| {
-            let mut ev = crate::z_log::WideEvent::new("oauth", "poll failed");
-            ev.field("reason", crate::log_support::short_reason(e));
-            ev.warn();
-        })?;
+    poll_device_with(
+        state,
+        &code,
+        crate::oauth::poll_device_once(&client_id, &code),
+        async |token: &str| crate::oauth::fetch_oauth_user(token).await.ok(),
+        async |token: String, generation| {
+            crate::probe_and_announce_rate_limit_with(Some(&state.signals), Some(&token)).await;
+            if state.signals.is_auth_generation(generation) {
+                crate::recommend::spawn_github_affinity_sync(
+                    std::sync::Arc::clone(&state.db),
+                    std::sync::Arc::clone(&state.events),
+                    state.signals.clone(),
+                    token,
+                );
+            }
+        },
+    )
+    .await
+}
+
+fn expired_login() -> DevicePollResult {
+    DevicePollResult {
+        retry_after_increment_secs: None,
+        status: "expired".into(),
+        message: None,
+    }
+}
+
+async fn poll_device_with(
+    state: &AppState,
+    code: &str,
+    poll: impl std::future::Future<Output = Result<crate::oauth::DevicePollOutcome, String>>,
+    profile: impl AsyncFnOnce(&str) -> Option<crate::oauth::OAuthUser>,
+    after_login: impl AsyncFnOnce(String, u64),
+) -> crate::AppResult<DevicePollResult> {
+    let revision = {
+        let flow = state.device_login.lock().unwrap_or_else(|e| e.into_inner());
+        if !flow.active(state, code) {
+            return Ok(expired_login());
+        }
+        flow.revision
+    };
+    let attempt = state.social_request(false);
+    let outcome = poll.await.inspect_err(|e| {
+        let mut ev = crate::z_log::WideEvent::new("oauth", "poll failed");
+        ev.field("reason", crate::log_support::short_reason(e));
+        ev.warn();
+    })?;
+    {
+        let flow = state.device_login.lock().unwrap_or_else(|e| e.into_inner());
+        if flow.revision != revision || !flow.active(state, code) {
+            return Ok(expired_login());
+        }
+    }
     match outcome {
         crate::oauth::DevicePollOutcome::Authorized { access_token } => {
             let clean_token = access_token.trim().to_string();
-            let user = crate::oauth::fetch_oauth_user(&clean_token).await.ok();
-            store_oauth_login(state, &clean_token, user.as_ref())?;
+            let user = profile(&clean_token).await;
+            let generation = {
+                // 开始新授权、退出与提交都不能插入最终校验和清理之间。
+                let db = state.db()?;
+                let mut flow = state.device_login.lock().unwrap_or_else(|e| e.into_inner());
+                if flow.revision != revision
+                    || !flow.active(state, code)
+                    || attempt.check(&db).is_err()
+                {
+                    return Ok(expired_login());
+                }
+                flow.code.clear();
+                commit_login(state, &db, &clean_token, user.as_ref())?;
+                state.signals.auth_generation()
+            };
             // 登录成功：只记 GitHub login 用户名，不记 token/device_code/user_code。
             if state
                 .signals
@@ -68,14 +162,10 @@ async fn oauth_device_poll_inner(
                 }
                 ev.info();
             }
-            crate::probe_and_announce_rate_limit_with(Some(&state.signals), Some(&clean_token))
-                .await;
-            crate::recommend::spawn_github_affinity_sync(
-                std::sync::Arc::clone(&state.db),
-                std::sync::Arc::clone(&state.events),
-                state.signals.clone(),
-                clean_token,
-            );
+            after_login(clean_token, generation).await;
+            if !state.signals.is_auth_generation(generation) {
+                return Ok(expired_login());
+            }
             Ok(DevicePollResult {
                 retry_after_increment_secs: None,
                 status: "authorized".to_string(),
@@ -113,22 +203,30 @@ async fn oauth_device_poll_inner(
     }
 }
 
-/// Commit the login and its request generation under the same lock used for
-/// revocation. Publish the generation before exposing the new in-memory token.
+#[cfg(test)]
 pub(crate) fn store_oauth_login(
     state: &AppState,
     clean_token: &str,
     user: Option<&crate::oauth::OAuthUser>,
 ) -> crate::AppResult<()> {
     let db = state.db()?;
+    commit_login(state, &db, clean_token, user)
+}
+
+fn commit_login(
+    state: &AppState,
+    db: &crate::db::Database,
+    clean_token: &str,
+    user: Option<&crate::oauth::OAuthUser>,
+) -> crate::AppResult<()> {
     state
         .social_clock
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .reset();
     let _ = db.clear_launchpad_viewer_upvotes();
-    let previous = crate::oauth::load_oauth_user_snapshot(&db).0;
-    let previous_token = crate::oauth::resolve_github_token(&db, &state.github_token);
+    let previous = crate::oauth::load_oauth_user_snapshot(db).0;
+    let previous_token = crate::oauth::resolve_github_token(db, &state.github_token);
     let switching = match previous.as_ref().zip(user) {
         Some((old, new)) => !old.login.eq_ignore_ascii_case(&new.login),
         None => {
@@ -140,14 +238,14 @@ pub(crate) fn store_oauth_login(
         // A replacement login must not expose the outgoing account's private state.
         Some(crate::oauth::revoke_oauth_session(
             &state.catalog.context,
-            &db,
+            db,
             &state.github_token,
             crate::oauth::RevokeReason::ManualLogout,
         )?)
     } else {
         None
     };
-    if let Err(error) = crate::oauth::save_oauth_session(&db, clean_token, user) {
+    if let Err(error) = crate::oauth::save_oauth_session(db, clean_token, user) {
         if let Some(fallback) = fallback {
             state
                 .signals
@@ -436,4 +534,203 @@ pub async fn unfollow_github_user(
     is_org: bool,
 ) -> crate::AppResult<bool> {
     mutate_github_follow(state, &username, is_org, false).await
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+    use crate::oauth::{DevicePollOutcome, OAuthUser};
+
+    fn user(login: &str) -> OAuthUser {
+        OAuthUser {
+            login: login.into(),
+            avatar_url: String::new(),
+            has_list_scope: true,
+            has_org_scope: true,
+            is_expired: false,
+        }
+    }
+
+    fn start(state: &AppState, code: &str) {
+        DeviceLogin::bind(state, DeviceLogin::begin(state), code).unwrap();
+    }
+
+    async fn authorize(state: &AppState, code: &str, during_profile: impl FnOnce()) -> String {
+        poll_device_with(
+            state,
+            code,
+            async {
+                Ok(DevicePollOutcome::Authorized {
+                    access_token: "fixture-a".into(),
+                })
+            },
+            async |_| {
+                during_profile();
+                Some(user("alice"))
+            },
+            async |_, _| {},
+        )
+        .await
+        .unwrap()
+        .status
+    }
+
+    #[tokio::test]
+    async fn device_code_cannot_cross_logout_or_a_new_authorization() {
+        let state = AppState::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        let pending_start = DeviceLogin::begin(&state);
+        revoke_manual_oauth_session(&state).unwrap();
+        assert!(DeviceLogin::bind(&state, pending_start, "late").is_err());
+        start(&state, "first");
+        let pending = poll_device_with(
+            &state,
+            "first",
+            async {
+                Ok(DevicePollOutcome::Pending {
+                    message: "pending".into(),
+                    retry_after_increment_secs: None,
+                })
+            },
+            async |_| panic!("unexpected profile"),
+            async |_, _| panic!("unexpected login"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending.status, "pending");
+        revoke_manual_oauth_session(&state).unwrap();
+        assert_eq!(
+            authorize(&state, "first", || panic!("old code")).await,
+            "expired"
+        );
+        start(&state, "second");
+        assert_eq!(
+            authorize(&state, "second", || start(&state, "third")).await,
+            "expired"
+        );
+        assert_eq!(
+            authorize(&state, "third", || {
+                revoke_manual_oauth_session(&state).unwrap();
+            })
+            .await,
+            "expired"
+        );
+        assert!(state.social_request(false).token.is_none());
+        assert!(crate::oauth::load_oauth_user_snapshot(&state.db().unwrap())
+            .0
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn logout_during_poll_or_quota_probe_cannot_report_login_success() {
+        let state = AppState::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        for logout_during_poll in [true, false] {
+            start(&state, "old");
+            let receipt = poll_device_with(
+                &state,
+                "old",
+                async {
+                    if logout_during_poll {
+                        revoke_manual_oauth_session(&state).unwrap();
+                    }
+                    Ok(DevicePollOutcome::Authorized {
+                        access_token: "alice".into(),
+                    })
+                },
+                async |_| {
+                    assert!(!logout_during_poll);
+                    Some(user("alice"))
+                },
+                async |_, _| {
+                    revoke_manual_oauth_session(&state).unwrap();
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(receipt.status, "expired");
+            assert!(state.social_request(false).token.is_none());
+        }
+    }
+
+    async fn assert_vote_identity(state: &AppState, expected: &str) {
+        use crate::test_support::{serve_concurrent, Reply};
+        let server = serve_concurrent(|req| async move {
+            if req.contains("addUpvote") {
+                Reply::ok(r#"{"data":{"addUpvote":{"subject":{"id":"D_8","upvoteCount":5,"viewerHasUpvoted":true}}}}"#)
+            } else {
+                Reply::ok(r#"{"data":{"repository":{"discussion":{"id":"D_8","locked":false,"viewerCanUpvote":true}}}}"#)
+            }
+        }).await;
+        let mut service = crate::services::launchpad::discussions(state);
+        service.api_base = &server.base;
+        service.client = reqwest::Client::builder().no_proxy().build().unwrap();
+        service
+            .toggle_upvote("o/r", 8, Some("D_8"), false)
+            .await
+            .unwrap();
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].contains("addUpvote"));
+        for request in requests {
+            assert!(request
+                .to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {expected}")));
+        }
+    }
+
+    #[tokio::test]
+    async fn late_device_login_preserves_viewer_data_and_reauthorization_uses_current_identity() {
+        let state = AppState::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::new_empty(),
+        );
+        start(&state, "alice");
+        let status = authorize(&state, "alice", || {
+            store_oauth_login(&state, "fixture-b", Some(&user("bob"))).unwrap();
+            state
+                .db()
+                .unwrap()
+                .record_launchpad_upvote("o/r", 7, "D_7", 4, true, crate::now_secs())
+                .unwrap();
+        })
+        .await;
+        assert_eq!(status, "expired");
+        assert_eq!(
+            authorize(&state, "alice", || panic!("old code")).await,
+            "expired"
+        );
+        let viewer = state.social_request(false);
+        {
+            let db = state.db().unwrap();
+            viewer.check(&db).unwrap();
+            assert_eq!(viewer.token.as_deref(), Some("fixture-b"));
+            assert_eq!(
+                crate::oauth::load_oauth_user_snapshot(&db).0.unwrap().login,
+                "bob"
+            );
+            assert_eq!(
+                db.get_launchpad_discussion_state("o/r", 7)
+                    .unwrap()
+                    .unwrap()
+                    .viewer_has_upvoted,
+                Some(true)
+            );
+        }
+        assert_vote_identity(&state, "fixture-b").await;
+        for _ in 0..2 {
+            start(&state, "reauthorize");
+            assert_eq!(authorize(&state, "reauthorize", || {}).await, "authorized");
+            assert_eq!(
+                state.social_request(false).token.as_deref(),
+                Some("fixture-a")
+            );
+            assert!(viewer.check(&state.db().unwrap()).is_err());
+            assert_vote_identity(&state, "fixture-a").await;
+        }
+    }
 }

@@ -222,6 +222,7 @@ impl LaunchpadDiscussionModal {
         let theme = YeziTheme::global(cx).clone();
         let palette = &theme.palette;
 
+        let can_reply = can_write && !locked && !self.draft_needs_confirmation;
         let login = comment
             .author
             .as_ref()
@@ -441,7 +442,7 @@ impl LaunchpadDiscussionModal {
                                 self.detail.as_ref().is_some_and(|d| !d.id.is_empty()),
                                 |row| row.child(reactions_strip),
                             )
-                            .when(can_write && !locked, |row| {
+                            .when(can_reply, |row| {
                                 row.child(
                                     h_flex()
                                         .id(SharedString::from(format!(
@@ -470,6 +471,10 @@ impl LaunchpadDiscussionModal {
                                             h.bg(palette.bg_hover).text_color(palette.text_primary)
                                         })
                                         .on_click(cx.listener(move |this, _, window, cx| {
+                                            if this.draft_needs_confirmation || !this.can_write(cx)
+                                            {
+                                                return;
+                                            }
                                             this.reply_to = Some(ReplyTarget {
                                                 thread_id: thread_owned.clone(),
                                                 target_login: reply_login.clone(),
@@ -713,8 +718,7 @@ impl Render for LaunchpadDiscussionModal {
             hero_icon = hero_icon.icon_source(&entry.summary.core.icon);
         }
 
-        let invites = entry
-            .filter(|e| self.same_discussion(e) || (!e.has_discussion() && !self.has_discussion()));
+        let invites = entry.filter(|e| bound && e.has_discussion() && self.same_discussion(e));
         let invite_button = |id: &'static str, label: &'static str, url: &str| {
             let url = url.to_owned();
             ActionButton::new(id, t(locale, label))
@@ -1259,6 +1263,9 @@ impl Render for LaunchpadDiscussionModal {
                             t(locale, "launchpad.discussion_use_draft"),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.can_write(cx) {
+                                return;
+                            }
                             this.draft_needs_confirmation = false;
                             cx.notify();
                         })),

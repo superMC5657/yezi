@@ -4,7 +4,22 @@ import type {
   LaunchpadTier,
   OAuthUser,
 } from '../types';
+import { parseLaunchpadCoord, projectUrl } from '../services/normalizeId';
 import { getLaunchpadDiscussionsRepo } from '../config/projectConfig';
+
+export type LaunchpadTarget = Pick<LaunchpadPreflightResult,
+  'ok' | 'canonical_id' | 'forge' | 'expires_at' | 'owner' | 'repo' | 'forge_host' | 'resolved_icon_url'>;
+
+export function checkedProjectUrl(input: string, target: LaunchpadTarget): string | null {
+  const coord = parseLaunchpadCoord(input);
+  if (target.ok !== true || !Number.isSafeInteger(target.expires_at) || target.expires_at <= Date.now() / 1000 ||
+      !coord || coord.id !== target.canonical_id || coord.forge !== target.forge ||
+      coord.forge_host !== target.forge_host?.toLowerCase() ||
+      coord.owner.toLowerCase() !== target.owner?.toLowerCase() ||
+      coord.repo.toLowerCase() !== target.repo?.toLowerCase()) return null;
+  const url = projectUrl({ ...coord, owner: target.owner, repo: target.repo });
+  return parseLaunchpadCoord(url)?.id === coord.id ? url : null;
+}
 
 export const MAKER_NOTE_MAX_LENGTH = 140;
 

@@ -196,6 +196,8 @@ pub enum OpenModal {
 /// 全局导航、聚焦参数、每视图滚动记忆与弹窗指令栈。
 #[derive(Debug, Clone, Default)]
 pub struct NavigationStore {
+    /// 使依赖当前页面和弹窗的异步回执在导航后失效。
+    pub version: u64,
     pub current_view: ViewType,
     pub view_focus: Option<ViewFocus>,
     pub category_focus: Option<String>,
@@ -211,6 +213,7 @@ impl NavigationStore {
 
     /// 切换至合法视图；离开 `Categories` 自动清除分类聚焦；返回视图是否发生变化。
     pub fn navigate(&mut self, view: ViewType) -> bool {
+        self.version += 1;
         self.consume_launchpad_focus();
         if self.current_view == view {
             return false;
@@ -274,15 +277,55 @@ impl NavigationStore {
     }
 
     pub fn push_modal(&mut self, modal: OpenModal) {
+        if matches!(
+            modal,
+            OpenModal::AppDetail { .. }
+                | OpenModal::InstallConfirm(_)
+                | OpenModal::DeveloperProfile { .. }
+                | OpenModal::CollectionPreview { .. }
+                | OpenModal::LaunchpadDiscussion { .. }
+        ) {
+            self.consume_launchpad_focus();
+        }
+        self.version += 1;
         self.modal_stack.push(modal);
     }
 
+    pub fn replace_or_open_detail(&mut self, app_id: String, force_refresh: bool) {
+        if matches!(self.top_modal(), Some(OpenModal::AppDetail { .. })) {
+            self.modal_stack.pop();
+        }
+        self.push_modal(OpenModal::AppDetail {
+            app_id,
+            force_refresh,
+        });
+    }
+
+    pub fn remove_modal(&mut self, modal: &OpenModal) -> bool {
+        let Some(ix) = self.modal_stack.iter().rposition(|entry| entry == modal) else {
+            return false;
+        };
+        self.modal_stack.remove(ix);
+        self.version += 1;
+        true
+    }
+
+    pub fn retain_modals(&mut self, keep: impl FnMut(&OpenModal) -> bool) {
+        let count = self.modal_stack.len();
+        self.modal_stack.retain(keep);
+        if self.modal_stack.len() != count {
+            self.version += 1;
+        }
+    }
+
     pub fn close_top_modal(&mut self) -> Option<OpenModal> {
-        self.modal_stack.pop()
+        let closed = self.modal_stack.pop()?;
+        self.version += 1;
+        Some(closed)
     }
 
     pub fn close_all_modals(&mut self) {
-        self.modal_stack.clear();
+        self.retain_modals(|_| false);
     }
 
     pub fn top_modal(&self) -> Option<&OpenModal> {
@@ -292,4 +335,28 @@ impl NavigationStore {
     pub fn has_open_modal(&self) -> bool {
         !self.modal_stack.is_empty()
     }
+}
+
+#[test]
+fn modal_revisions_track_replacements_removals_and_reopening() {
+    let mut nav = NavigationStore::new();
+    nav.push_modal(OpenModal::LaunchpadSubmit);
+    nav.replace_or_open_detail("o/a".into(), false);
+    let before = nav.version;
+    nav.open_launchpad_item("o/old");
+    assert!(!nav.navigate_str("unknown"));
+    assert!(nav.launchpad_focus_id.is_some());
+    nav.replace_or_open_detail("o/b".into(), false);
+    assert!(nav.launchpad_focus_id.is_none());
+    assert_eq!(nav.version, before + 2);
+    assert_eq!(nav.modal_stack.len(), 2);
+    assert!(nav.remove_modal(&OpenModal::LaunchpadSubmit));
+    assert_eq!(nav.version, before + 3);
+    nav.retain_modals(|_| true);
+    assert_eq!(nav.version, before + 3);
+    nav.close_all_modals();
+    nav.push_modal(OpenModal::LaunchpadSubmit);
+    nav.close_top_modal();
+    nav.push_modal(OpenModal::LaunchpadSubmit);
+    assert_eq!(nav.version, before + 7);
 }

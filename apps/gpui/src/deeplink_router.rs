@@ -252,9 +252,11 @@ mod tests {
 
         // 6. Collection (only opens CollectionPreview, never triggers install or InstallConfirm)
         cx.update(|cx| {
+            store.update(cx, |s, cx| s.open_launchpad_item("acme/old", cx));
             router.update(cx, |r, cx| {
                 r.dispatch_raw_url("yezi://collection?title=Pack&ids=acme/one,acme/two", cx)
             });
+            assert!(store.read(cx).navigation.launchpad_focus_id.is_none());
             assert_eq!(
                 store.read(cx).navigation.top_modal(),
                 Some(&OpenModal::CollectionPreview {

@@ -247,6 +247,9 @@ impl LaunchpadSubmitForm {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchpadIssueTarget {
+    pub canonical_id: String,
+    pub forge: String,
+    pub expires_at: i64,
     pub ok: bool,
     pub forge_host: String,
     pub owner: String,
@@ -257,6 +260,9 @@ pub struct LaunchpadIssueTarget {
 impl From<&LaunchpadPreflightResult> for LaunchpadIssueTarget {
     fn from(result: &LaunchpadPreflightResult) -> Self {
         Self {
+            canonical_id: result.canonical_id.clone(),
+            forge: result.forge.clone(),
+            expires_at: result.expires_at,
             ok: result.ok,
             forge_host: result.forge_host.clone(),
             owner: result.owner.clone(),
@@ -267,13 +273,32 @@ impl From<&LaunchpadPreflightResult> for LaunchpadIssueTarget {
 }
 
 impl LaunchpadIssueTarget {
-    pub fn repo_url(&self) -> String {
-        let host = if self.forge_host.is_empty() {
-            "github.com"
-        } else {
-            &self.forge_host
-        };
-        format!("https://{host}/{}/{}", self.owner, self.repo)
+    pub fn matches(&self, candidate: &str) -> bool {
+        self.project_url(candidate).is_some()
+    }
+
+    fn project_url(&self, candidate: &str) -> Option<String> {
+        if !self.ok || self.expires_at <= crate::now_secs() {
+            return None;
+        }
+        let (coord, id) = super::preflight::parse_preflight_coord(candidate)?;
+        if id != self.canonical_id
+            || coord.forge.as_str() != self.forge
+            || !coord.host.eq_ignore_ascii_case(&self.forge_host)
+            || coord.owner.to_lowercase() != self.owner.to_lowercase()
+            || coord.repo.to_lowercase() != self.repo.to_lowercase()
+        {
+            return None;
+        }
+        // 预填保留预检时的路径大小写，且 URL 回读必须指向同一托管源和项目。
+        let url = yezi_model::UniversalRepoCoord {
+            owner: self.owner.clone(),
+            repo: self.repo.clone(),
+            ..coord
+        }
+        .project_url();
+        let (_, round_trip) = super::preflight::parse_preflight_coord(&url)?;
+        (round_trip == id).then_some(url)
     }
 }
 
@@ -283,9 +308,9 @@ pub fn build_issue_url(
     form: &LaunchpadSubmitForm,
     target: &LaunchpadIssueTarget,
 ) -> Result<String, &'static str> {
-    if !target.ok || target.owner.trim().is_empty() || target.repo.trim().is_empty() {
-        return Err("preflight_required");
-    }
+    let repo_url = target
+        .project_url(&form.repo_url)
+        .ok_or("preflight_required")?;
     if !form.other_fields_valid() {
         return Err("invalid_submission");
     }
@@ -327,7 +352,7 @@ pub fn build_issue_url(
         }
         pairs
             .append_pair("title", &format!("[Launchpad] {name}"))
-            .append_pair("repo_url", &target.repo_url())
+            .append_pair("repo_url", &repo_url)
             .append_pair("app_name", name)
             .append_pair("category", form.category.issue_option_label())
             .append_pair("maker_note", &sanitize_maker_note(&form.maker_note))
@@ -366,6 +391,85 @@ mod tests {
             "../../../../tests/fixtures/launchpad-submission.json"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn issue_target_rejects_missing_expired_and_conflicting_coordinates() {
+        let mut f = fixture();
+        let rejected = |f: &Fixture| {
+            assert_eq!(
+                build_issue_url(&f.base_issue_url, &f.form, &f.target),
+                Err("preflight_required")
+            )
+        };
+        f.target.expires_at = crate::now_secs();
+        rejected(&f);
+        f = fixture();
+        f.target.forge = "gitea".into();
+        rejected(&f);
+        f = fixture();
+        f.target.canonical_id = "codeberg:acme/stale".into();
+        rejected(&f);
+        f = fixture();
+        f.form.repo_url = "acme/demo".into();
+        f.target.canonical_id = "acme/demo".into();
+        f.target.forge = "github".into();
+        f.target.forge_host.clear();
+        rejected(&f);
+        f.form.repo_url = "gitlab:team/sub/demo".into();
+        f.target.canonical_id = f.form.repo_url.clone();
+        f.target.forge = "gitlab".into();
+        f.target.forge_host = "gitlab.com/team".into();
+        f.target.owner = "sub".into();
+        rejected(&f);
+    }
+
+    #[test]
+    fn issue_project_round_trips_through_the_actual_prefill() {
+        let mut f = fixture();
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/launchpad-projects.json"
+        ))
+        .unwrap();
+        for row in cases {
+            let Some(id) = row["id"].as_str() else {
+                continue;
+            };
+            f.form.repo_url = row["url"].as_str().unwrap().into();
+            let (coord, _) = crate::launchpad::parse_preflight_coord(id).unwrap();
+            f.target.forge = coord.forge.as_str().into();
+            f.target.canonical_id = id.into();
+            f.target.forge_host = coord.host;
+            f.target.owner = coord.owner;
+            f.target.repo = coord.repo;
+            let url = build_issue_url(&f.base_issue_url, &f.form, &f.target).unwrap();
+            let parsed = reqwest::Url::parse(&url).unwrap();
+            let (_, project) = parsed
+                .query_pairs()
+                .find(|(key, _)| key == "repo_url")
+                .unwrap();
+            assert_eq!(
+                crate::launchpad::parse_preflight_coord(&project).unwrap().1,
+                id
+            );
+        }
+    }
+
+    #[test]
+    fn issue_target_must_match_the_candidate_repository() {
+        let mut f = fixture();
+        for candidate in ["acme/demo", "cb:acme/other", "", "not a repo"] {
+            f.form.repo_url = candidate.into();
+            assert_eq!(
+                build_issue_url(&f.base_issue_url, &f.form, &f.target),
+                Err("preflight_required"),
+                "{candidate}"
+            );
+        }
+        for candidate in ["cb:acme/demo", "https://codeberg.org/Acme/DEMO.git"] {
+            f.form.repo_url = candidate.into();
+            assert!(build_issue_url(&f.base_issue_url, &f.form, &f.target).is_ok());
+        }
     }
 
     #[test]

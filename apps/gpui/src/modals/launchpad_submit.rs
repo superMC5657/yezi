@@ -15,6 +15,7 @@ use crate::utils::launchpad_submit::{
 use crate::views::launchpad::launchpad_card::{
     render_launchpad_card, LaunchpadCardHandlers, LaunchpadCardProps,
 };
+use gpui::InteractiveElement as _;
 use gpui::{
     div, prelude::FluentBuilder as _, px, AnyElement, AnyWindowHandle, App, AppContext as _,
     Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
@@ -28,7 +29,10 @@ use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use std::rc::Rc;
 use std::sync::Arc;
 use yezi_core::launchpad::submission::LaunchpadIssueTarget;
-use yezi_core::launchpad::{LaunchpadPreflightResult, PreflightCheckStatus};
+use yezi_core::launchpad::{parse_preflight_coord, LaunchpadPreflightResult, PreflightCheckStatus};
+
+#[cfg(test)]
+type IssueOpener = Box<dyn Fn(&str, &App) -> gpui::Task<bool>>;
 
 pub struct LaunchpadSubmitModal {
     app_store: Entity<AppStore>,
@@ -53,6 +57,10 @@ pub struct LaunchpadSubmitModal {
     preflight: Option<LaunchpadPreflightResult>,
     preflight_stale: bool,
     open_failed: bool,
+    pending_urls: std::collections::HashSet<String>,
+    draft_revision: u64,
+    #[cfg(test)]
+    issue_opener: IssueOpener,
     preflight_error: Option<String>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -105,8 +113,22 @@ impl LaunchpadSubmitModal {
             cx.new(|cx| InputState::new(window, cx).placeholder("https://discord.gg/…"));
         let qq_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://qm.qq.com/q/…"));
-        let sub_discord = Self::subscribe_text(&discord_input, |m, text| m.discord_text = text, cx);
-        let sub_qq = Self::subscribe_text(&qq_input, |m, text| m.qq_text = text, cx);
+        let sub_discord = Self::subscribe_text(
+            &discord_input,
+            |m, text| {
+                m.discord_text = text;
+                m.draft_changed();
+            },
+            cx,
+        );
+        let sub_qq = Self::subscribe_text(
+            &qq_input,
+            |m, text| {
+                m.qq_text = text;
+                m.draft_changed();
+            },
+            cx,
+        );
         let sub_repo = Self::subscribe_text(&repo_input, Self::set_repo_text, cx);
         let sub_icon = Self::subscribe_text(&custom_icon_input, Self::set_icon_text, cx);
         let sub_name = cx.subscribe_in(
@@ -115,6 +137,7 @@ impl LaunchpadSubmitModal {
             |this, st, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.app_name_text = st.read(cx).value().to_string();
+                    this.draft_changed();
                     cx.notify();
                 }
             },
@@ -122,6 +145,7 @@ impl LaunchpadSubmitModal {
         let sub_note = cx.subscribe_in(&note_input, window, |this, st, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.note_text = st.read(cx).value().to_string();
+                this.draft_changed();
                 cx.notify();
             }
         });
@@ -131,6 +155,7 @@ impl LaunchpadSubmitModal {
             |this, st, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.note_en_text = st.read(cx).value().to_string();
+                    this.draft_changed();
                     cx.notify();
                 }
             },
@@ -159,6 +184,10 @@ impl LaunchpadSubmitModal {
             preflight: None,
             preflight_stale: false,
             open_failed: false,
+            pending_urls: Default::default(),
+            draft_revision: 0,
+            #[cfg(test)]
+            issue_opener: Box::new(|_, _| panic!("unexpected browser launch")),
             preflight_error: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![
@@ -187,6 +216,11 @@ impl LaunchpadSubmitModal {
         self.custom_icon_text = text;
     }
 
+    fn draft_changed(&mut self) {
+        self.draft_revision += 1;
+        self.open_failed = false;
+    }
+
     fn invalidate_preflight(&mut self) {
         // Dropping the receipt and advancing the request sequence prevents A → B → A
         // from reviving either an accepted check or an in-flight response.
@@ -195,10 +229,11 @@ impl LaunchpadSubmitModal {
         self.checking = false;
         self.preflight = None;
         self.preflight_error = None;
-        self.open_failed = false;
+        self.draft_changed();
     }
 
     fn begin_preflight(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.draft_changed();
         self.preflight_seq += 1;
         self.checking = true;
         self.preflight = None;
@@ -220,6 +255,9 @@ impl LaunchpadSubmitModal {
         }
         self.checking = false;
         match result {
+            Ok(pf) if (pf.ok || !pf.canonical_id.is_empty()) && !self.current_project(&pf) => {
+                self.preflight_stale = true;
+            }
             Ok(pf) => {
                 let suggested_name = pf.repo_name.clone();
                 self.preflight = Some(pf);
@@ -240,7 +278,7 @@ impl LaunchpadSubmitModal {
 
     pub fn run_preflight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = Locale::current(cx);
-        if self.checking {
+        if self.checking || self.opening_current() {
             return;
         }
         self.open_failed = false;
@@ -301,32 +339,78 @@ impl LaunchpadSubmitModal {
         }
     }
 
+    fn current_project(&self, pf: &LaunchpadPreflightResult) -> bool {
+        if pf.ok {
+            LaunchpadIssueTarget::from(pf).matches(&self.repo_text)
+        } else {
+            parse_preflight_coord(&self.repo_text).is_some_and(|(_, id)| id == pf.canonical_id)
+        }
+    }
+
     fn preflight_passed(&self) -> bool {
-        !self.checking && self.preflight.as_ref().is_some_and(|pf| pf.ok)
+        !self.checking
+            && self
+                .preflight
+                .as_ref()
+                .is_some_and(|pf| pf.ok && self.current_project(pf))
     }
 
-    pub fn can_submit(&self) -> bool {
-        self.preflight_passed() && self.form().is_valid()
-    }
-
-    pub fn submit_to_github(&mut self, cx: &mut Context<Self>) {
-        let Some(preflight) = self.preflight.as_ref().filter(|_| self.can_submit()) else {
-            return;
-        };
-        let issue = yezi_core::services::build_launchpad_issue_url(
+    fn issue_url(&self) -> Option<String> {
+        let preflight = self.preflight.as_ref()?;
+        yezi_core::services::build_launchpad_issue_url(
             None,
             &self.form(),
             &LaunchpadIssueTarget::from(preflight),
-        );
-        let Ok(url) = issue else {
+        )
+        .ok()
+    }
+
+    fn opening_current(&self) -> bool {
+        !self.pending_urls.is_empty()
+            && self
+                .issue_url()
+                .is_some_and(|url| self.pending_urls.contains(&url))
+    }
+
+    pub fn can_submit(&self) -> bool {
+        self.preflight_passed() && self.form().is_valid() && !self.opening_current()
+    }
+
+    pub fn submit_to_github(&mut self, cx: &mut Context<Self>) {
+        if !self.can_submit() {
+            return;
+        }
+        let Some(url) = self.issue_url() else {
             self.open_failed = true;
             cx.notify();
             return;
         };
+        let navigation = &self.app_store.read(cx).navigation;
+        if !matches!(
+            navigation.top_modal(),
+            Some(crate::stores::OpenModal::LaunchpadSubmit)
+        ) {
+            return;
+        }
+        let window_version = navigation.version;
+        let revision = self.draft_revision;
+        self.pending_urls.insert(url.clone());
+        self.open_failed = false;
+        cx.notify();
+        #[cfg(not(test))]
         let open = crate::utils::external::try_open_external_url(&url, cx);
+        #[cfg(test)]
+        let open = (self.issue_opener)(&url, cx);
         cx.spawn(async move |this, cx| {
             let opened = open.await;
             let _ = this.update(cx, |modal, cx| {
+                modal.pending_urls.remove(&url);
+                if modal.draft_revision != revision
+                    || modal.app_store.read(cx).navigation.version != window_version
+                {
+                    cx.notify();
+                    return;
+                }
                 modal.open_failed = !opened;
                 if opened {
                     modal.close(cx);
@@ -338,25 +422,8 @@ impl LaunchpadSubmitModal {
         .detach();
     }
 
-    #[cfg(test)]
-    fn submit_with(&mut self, cx: &mut Context<Self>, open: impl FnOnce(&str, &App) -> bool) {
-        let Some(pf) = self.preflight.as_ref().filter(|_| self.can_submit()) else {
-            return;
-        };
-        let issue = yezi_core::services::build_launchpad_issue_url(
-            None,
-            &self.form(),
-            &LaunchpadIssueTarget::from(pf),
-        );
-        self.open_failed = !issue.is_ok_and(|url| open(&url, cx));
-        if self.open_failed {
-            cx.notify();
-        } else {
-            self.close(cx);
-        }
-    }
-
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_preflight();
         self.app_store.update(cx, |s, cx| {
             s.close_top_modal(cx);
         });
@@ -377,7 +444,8 @@ impl Render for LaunchpadSubmitModal {
         let is_stale = self.preflight_stale;
         let form = self.form();
         let (valid, invites) = form.validation();
-        let can_submit = self.preflight_passed() && valid;
+        let opening = self.opening_current();
+        let can_submit = !opening && self.preflight_passed() && valid;
 
         let weak_entity = cx.weak_entity();
         let active_cat_label = format!(
@@ -397,7 +465,11 @@ impl Render for LaunchpadSubmitModal {
                 let weak = weak_entity.clone();
                 FlyoutMenuItem::action(lbl, move |_, _, cx| {
                     let _ = weak.update(cx, |m, cx| {
+                        if m.category == cat_val {
+                            return;
+                        }
                         m.category = cat_val;
+                        m.draft_changed();
                         cx.notify();
                     });
                 })
@@ -426,7 +498,11 @@ impl Render for LaunchpadSubmitModal {
                 let weak = weak_entity.clone();
                 FlyoutMenuItem::action(t(locale, tier_label_key(*tier)), move |_, _, cx| {
                     let _ = weak.update(cx, |m, cx| {
+                        if m.launch_tier == tier_val {
+                            return;
+                        }
                         m.launch_tier = tier_val;
+                        m.draft_changed();
                         cx.notify();
                     });
                 })
@@ -557,6 +633,7 @@ impl Render for LaunchpadSubmitModal {
                 v_flex()
                     .w_full()
                     .gap(px(4.0))
+                    .debug_selector(|| "lp-category-field".into())
                     .child(field_label("launchpad.wizard.category_label", false))
                     .child(FlyoutMenu::new(category_trigger).items(category_items)),
             )
@@ -602,6 +679,7 @@ impl Render for LaunchpadSubmitModal {
                 v_flex()
                     .w_full()
                     .gap(px(4.0))
+                    .debug_selector(|| "lp-tier-field".into())
                     .child(field_label("launchpad.wizard.launch_tier_label", false))
                     .child(FlyoutMenu::new(tier_trigger).items(tier_items)),
             )
@@ -772,7 +850,7 @@ impl Render for LaunchpadSubmitModal {
                                             "launchpad.wizard.run_preflight"
                                         },
                                     )))
-                                    .disabled(self.checking)
+                                    .disabled(self.checking || opening)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.run_preflight(window, cx);
                                     })),
@@ -947,13 +1025,14 @@ mod tests {
     use crate::modals::init_keybindings;
     use crate::stores::OpenModal;
     use crate::theme;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualContext as _, VisualTestContext};
     use gpui_component::Root;
     use yezi_core::launchpad::{PreflightCheckItem, PreflightCheckKey};
 
     fn passing_result() -> LaunchpadPreflightResult {
         LaunchpadPreflightResult {
             ok: true,
+            expires_at: i64::MAX,
             canonical_id: "acme/demo".into(),
             forge: "github".into(),
             forge_host: "github.com".into(),
@@ -983,7 +1062,6 @@ mod tests {
 
     #[test]
     fn launchpad_submit_coordinates_use_shared_parser() {
-        use yezi_core::launchpad::parse_preflight_coord;
         for (raw, expected) in [
             ("@acme/demo", "https://github.com/acme/demo"),
             ("acme/demo.git", "https://github.com/acme/demo"),
@@ -1000,10 +1078,13 @@ mod tests {
         ] {
             let (coord, _) = parse_preflight_coord(raw).unwrap();
             let mut pf = passing_result();
+            pf.canonical_id = coord.to_app_id().to_lowercase();
+            pf.forge = coord.forge.as_str().into();
+            assert_eq!(coord.project_url(), expected);
             pf.forge_host = coord.host;
             pf.owner = coord.owner;
             pf.repo = coord.repo;
-            assert_eq!(LaunchpadIssueTarget::from(&pf).repo_url(), expected);
+            assert!(LaunchpadIssueTarget::from(&pf).matches(raw));
         }
         for bad in [
             "",
@@ -1017,7 +1098,6 @@ mod tests {
 
     #[test]
     fn launchpad_submit_preflight_maps_to_native_issue_fixture() {
-        use yezi_core::launchpad::parse_preflight_coord;
         use yezi_core::services::build_launchpad_issue_url;
 
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -1028,6 +1108,8 @@ mod tests {
         let ipc: LaunchpadIssueTarget = serde_json::from_value(fixture["target"].clone()).unwrap();
         let (coord, _) = parse_preflight_coord(&form.repo_url).unwrap();
         let mut pf = passing_result();
+        pf.forge = coord.forge.as_str().into();
+        pf.canonical_id = coord.to_app_id().to_lowercase();
         pf.forge_host = coord.host;
         pf.owner = coord.owner;
         pf.repo = coord.repo;
@@ -1040,9 +1122,12 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn launchpad_submit_edits_invalidate_preview_and_failed_open_keeps_form(
+    fn open_submit(
         cx: &mut TestAppContext,
+    ) -> (
+        Entity<AppStore>,
+        Entity<LaunchpadSubmitModal>,
+        VisualTestContext,
     ) {
         let ((store, modal), handle) =
             crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
@@ -1052,12 +1137,336 @@ mod tests {
                 theme::init(cx);
                 let store = AppStore::init(cx);
                 store.update(cx, |s, cx| s.open_modal(OpenModal::LaunchpadSubmit, cx));
-
                 let modal = cx.new(|cx| LaunchpadSubmitModal::new(store.clone(), window, cx));
-
                 ((store, modal.clone()), Root::new(modal, window, cx))
             });
-        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        let vcx = VisualTestContext::from_window(handle.into(), cx);
+        (store, modal, vcx)
+    }
+
+    fn draw(vcx: &mut VisualTestContext) {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn check(
+        modal: &Entity<LaunchpadSubmitModal>,
+        vcx: &mut VisualTestContext,
+        result: LaunchpadPreflightResult,
+    ) {
+        let window = vcx.window_handle();
+        modal.update(vcx, |m, cx| {
+            let seq = m.begin_preflight(cx);
+            m.finish_preflight(seq, Ok(result), window, cx);
+        });
+        draw(vcx);
+    }
+
+    type PendingOpens =
+        std::rc::Rc<std::cell::RefCell<Vec<(String, tokio::sync::oneshot::Sender<bool>)>>>;
+
+    fn delay_browser(
+        modal: &Entity<LaunchpadSubmitModal>,
+        vcx: &mut VisualTestContext,
+    ) -> PendingOpens {
+        let calls = PendingOpens::default();
+        let pending = calls.clone();
+        modal.update(vcx, |m, _| {
+            m.issue_opener = Box::new(move |url, cx| {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                pending.borrow_mut().push((url.to_string(), tx));
+                cx.background_executor()
+                    .spawn(async move { rx.await.unwrap_or(false) })
+            });
+        });
+        calls
+    }
+
+    fn ready_modal(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<AppStore>,
+        Entity<LaunchpadSubmitModal>,
+        VisualTestContext,
+    ) {
+        let (store, modal, mut vcx) = open_submit(cx);
+        modal.update(&mut vcx, |m, _| {
+            m.repo_text = "acme/demo".into();
+            m.app_name_text = "Demo".into();
+            m.note_text = "Great tool".into();
+        });
+        check(&modal, &mut vcx, passing_result());
+        (store, modal, vcx)
+    }
+
+    fn other_result() -> LaunchpadPreflightResult {
+        LaunchpadPreflightResult {
+            canonical_id: "acme/other".into(),
+            repo: "other".into(),
+            repo_name: "Other".into(),
+            ..passing_result()
+        }
+    }
+
+    #[gpui::test]
+    fn submission_rejects_another_project_receipt_or_one_after_cancel(cx: &mut TestAppContext) {
+        let (store, modal, mut vcx) = open_submit(cx);
+        let window = vcx.window_handle();
+        modal.update(&mut vcx, |m, _| m.set_repo_text("acme/demo".into()));
+        check(&modal, &mut vcx, other_result());
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.preflight.is_none() && m.preflight_stale && m.app_name_text.is_empty());
+            m.submit_to_github(cx);
+            let first = m.begin_preflight(cx);
+            m.close(cx);
+            m.finish_preflight(first, Ok(passing_result()), window, cx);
+            assert!(m.preflight.is_none());
+        });
+        assert!(!store.read_with(&vcx, |s, _| s.navigation.has_open_modal()));
+    }
+
+    #[gpui::test]
+    fn submission_validates_expiry_and_project_metadata(cx: &mut TestAppContext) {
+        let (_, modal, mut vcx) = ready_modal(cx);
+        for receipt in [
+            LaunchpadPreflightResult {
+                expires_at: 1,
+                ..passing_result()
+            },
+            LaunchpadPreflightResult {
+                forge_host: String::new(),
+                ..passing_result()
+            },
+            LaunchpadPreflightResult {
+                forge: "gitea".into(),
+                ..passing_result()
+            },
+            LaunchpadPreflightResult {
+                repo: "other".into(),
+                ..passing_result()
+            },
+        ] {
+            check(&modal, &mut vcx, receipt);
+            modal.read_with(&vcx, |m, _| assert!(m.preflight_stale && !m.can_submit()));
+        }
+    }
+
+    #[gpui::test]
+    fn browser_receipts_do_not_touch_a_draft_after_text_edits(cx: &mut TestAppContext) {
+        let (store, modal, mut vcx) = ready_modal(cx);
+        let calls = delay_browser(&modal, &mut vcx);
+        for opened in [true, false] {
+            let suffix = if opened { "A" } else { "B" };
+            let inputs = modal.read_with(&vcx, |m, _| {
+                [
+                    (m.app_name_input.clone(), format!("Tool {suffix}")),
+                    (m.note_en_input.clone(), format!("English {suffix}")),
+                    (
+                        m.discord_input.clone(),
+                        format!("https://discord.gg/{suffix}"),
+                    ),
+                    (m.qq_input.clone(), format!("https://qm.qq.com/q/{suffix}")),
+                    (
+                        m.custom_icon_input.clone(),
+                        format!("https://example.test/{suffix}.png"),
+                    ),
+                    (m.repo_input.clone(), format!("acme/demo{suffix}")),
+                ]
+            });
+            for (input, value) in inputs {
+                let revision = modal.update(&mut vcx, |m, cx| {
+                    m.submit_to_github(cx);
+                    m.draft_revision
+                });
+                let (_, pending) = calls.borrow_mut().remove(0);
+                vcx.update(|window, cx| {
+                    input.update(cx, |st, cx| st.replace_all(value.clone(), window, cx))
+                });
+                pending.send(opened).unwrap();
+                draw(&mut vcx);
+                modal.read_with(&vcx, |m, cx| {
+                    assert!(m.draft_revision > revision && !m.open_failed);
+                    assert_eq!(input.read(cx).value().as_str(), value);
+                });
+                assert_eq!(
+                    store.read_with(&vcx, |s, _| s.navigation.top_modal().cloned()),
+                    Some(OpenModal::LaunchpadSubmit)
+                );
+                if !modal.read_with(&vcx, |m, _| m.can_submit()) {
+                    modal.update(&mut vcx, |m, _| m.set_repo_text("acme/demo".into()));
+                    check(&modal, &mut vcx, passing_result());
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn delayed_browser_receipts_ignore_navigation_and_popped_overlays(cx: &mut TestAppContext) {
+        use crate::stores::ViewType;
+        let (store, modal, mut vcx) = ready_modal(cx);
+        let calls = delay_browser(&modal, &mut vcx);
+        for opened in [true, false] {
+            for action in ["page", "overlay", "reopen"] {
+                modal.update(&mut vcx, |m, cx| m.submit_to_github(cx));
+                store.update(&mut vcx, |s, cx| {
+                    if action == "page" {
+                        s.navigate(ViewType::Settings, cx);
+                        s.navigate(ViewType::Launchpad, cx);
+                    } else if action == "reopen" {
+                        s.close_top_modal(cx);
+                        s.open_modal(OpenModal::LaunchpadSubmit, cx);
+                    } else {
+                        s.open_modal(OpenModal::RulesManager, cx);
+                        s.close_top_modal(cx);
+                    }
+                });
+                calls.borrow_mut().remove(0).1.send(opened).unwrap();
+                draw(&mut vcx);
+                assert_eq!(
+                    store.read_with(&vcx, |s, _| s.navigation.top_modal().cloned()),
+                    Some(OpenModal::LaunchpadSubmit)
+                );
+                modal.read_with(&vcx, |m, _| assert!(!m.open_failed && m.can_submit()));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn menu_reselection_and_reverting_edits_do_not_duplicate_browser_opens(
+        cx: &mut TestAppContext,
+    ) {
+        let (store, modal, mut vcx) = ready_modal(cx);
+        vcx.simulate_resize(gpui::size(px(1300.), px(1100.)));
+        let calls = delay_browser(&modal, &mut vcx);
+        let choose = |vcx: &mut VisualTestContext, field: &'static str, keys: &str| {
+            draw(vcx);
+            let bounds = vcx.debug_bounds(field).unwrap();
+            vcx.simulate_click(
+                gpui::point(bounds.center().x, bounds.bottom() - px(12.)),
+                gpui::Modifiers::none(),
+            );
+            draw(vcx);
+            assert!(vcx.debug_bounds("flyout-menu").is_some(), "{field}");
+            vcx.simulate_keystrokes(keys);
+            draw(vcx);
+        };
+        for field in ["lp-category-field", "lp-tier-field"] {
+            for opened in [true, false] {
+                modal.update(&mut vcx, |m, cx| m.submit_to_github(cx));
+                let original = modal.read_with(&vcx, |m, _| m.draft_revision);
+                choose(&mut vcx, field, "enter");
+                vcx.update(|window, cx| {
+                    modal.update(cx, |m, cx| {
+                        m.run_preflight(window, cx);
+                        m.submit_to_github(cx);
+                        assert_eq!(m.draft_revision, original);
+                        assert!(!m.can_submit());
+                    })
+                });
+                choose(&mut vcx, field, "down enter");
+                modal.read_with(&vcx, |m, _| {
+                    assert!(m.can_submit() && m.draft_revision > original)
+                });
+                choose(&mut vcx, field, "up enter");
+                modal.update(&mut vcx, |m, cx| m.submit_to_github(cx));
+                assert_eq!(calls.borrow().len(), 1);
+                calls.borrow_mut().remove(0).1.send(opened).unwrap();
+                draw(&mut vcx);
+                assert!(store.read_with(&vcx, |s, _| s.navigation.has_open_modal()));
+                modal.read_with(&vcx, |m, _| assert!(!m.open_failed && m.can_submit()));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn delayed_browser_success_cannot_close_an_edited_or_reopened_submission(
+        cx: &mut TestAppContext,
+    ) {
+        let (store, modal, mut vcx) = ready_modal(cx);
+        let calls = delay_browser(&modal, &mut vcx);
+
+        modal.update(&mut vcx, |m, cx| m.submit_to_github(cx));
+        vcx.update(|window, cx| {
+            let input = modal.read(cx).note_input.clone();
+            input.update(cx, |s, cx| s.replace_all("second", window, cx));
+        });
+        modal.read_with(&vcx, |m, _| assert_eq!(m.note_text, "second"));
+        let (url, first) = calls.borrow_mut().remove(0);
+        assert!(url.contains("maker_note=Great+tool"));
+        first.send(true).unwrap();
+        draw(&mut vcx);
+        assert!(store.read_with(&vcx, |s, _| s.navigation.has_open_modal()));
+        modal.update(&mut vcx, |m, cx| {
+            assert_eq!(m.note_text, "second");
+            m.submit_to_github(cx);
+            m.submit_to_github(cx);
+        });
+        assert_eq!(calls.borrow().len(), 1);
+        let (url, pending) = calls.borrow_mut().remove(0);
+        assert!(url.contains("maker_note=second"));
+        store.update(&mut vcx, |s, cx| {
+            s.close_top_modal(cx);
+            s.open_modal(OpenModal::LaunchpadSubmit, cx);
+        });
+        pending.send(true).unwrap();
+        draw(&mut vcx);
+        assert!(store.read_with(&vcx, |s, _| s.navigation.has_open_modal()));
+    }
+
+    #[gpui::test]
+    fn delayed_browser_success_does_not_dismiss_a_new_detail(cx: &mut TestAppContext) {
+        let (store, modal, mut vcx) = ready_modal(cx);
+        let calls = delay_browser(&modal, &mut vcx);
+        modal.update(&mut vcx, |m, cx| m.submit_to_github(cx));
+        store.update(&mut vcx, |s, cx| {
+            s.replace_or_open_app_detail("acme/other".into(), false, cx)
+        });
+        calls.borrow_mut().remove(0).1.send(true).unwrap();
+        draw(&mut vcx);
+        store.read_with(&vcx, |s, _| {
+            assert!(matches!(s.navigation.modal_stack.as_slice(),
+                [OpenModal::LaunchpadSubmit, OpenModal::AppDetail { app_id, .. }] if app_id == "acme/other"));
+        });
+        modal.read_with(&vcx, |m, _| assert!(m.pending_urls.is_empty()));
+    }
+
+    #[gpui::test]
+    fn delayed_browser_failure_is_scoped_to_the_current_attempt(cx: &mut TestAppContext) {
+        let (store, modal, mut vcx) = ready_modal(cx);
+        let calls = delay_browser(&modal, &mut vcx);
+        modal.update(&mut vcx, |m, cx| {
+            m.submit_to_github(cx);
+            m.set_repo_text("acme/other".into());
+        });
+        let (_, old) = calls.borrow_mut().remove(0);
+        check(&modal, &mut vcx, other_result());
+        modal.update(&mut vcx, |m, cx| m.submit_to_github(cx));
+        let (url, attempt) = calls.borrow_mut().remove(0);
+        assert!(url.contains("repo_url=https%3A%2F%2Fgithub.com%2Facme%2Fother"));
+        attempt.send(false).unwrap();
+        draw(&mut vcx);
+        modal.update(&mut vcx, |m, cx| {
+            assert!(m.open_failed);
+            m.submit_to_github(cx);
+        });
+        let (_, retry) = calls.borrow_mut().remove(0);
+        retry.send(true).unwrap();
+        draw(&mut vcx);
+        assert!(!store.read_with(&vcx, |s, _| s.navigation.has_open_modal()));
+        old.send(false).unwrap();
+        draw(&mut vcx);
+        modal.read_with(&vcx, |m, _| assert!(!m.open_failed));
+    }
+
+    #[gpui::test]
+    fn launchpad_submit_edits_invalidate_preview_and_failed_open_keeps_form(
+        cx: &mut TestAppContext,
+    ) {
+        let (store, modal, mut vcx) = open_submit(cx);
+        let calls = delay_browser(&modal, &mut vcx);
         vcx.update(|window, cx| {
             modal.update(cx, |m, cx| {
                 m.discord_input.update(cx, |s, cx| {
@@ -1103,7 +1512,8 @@ mod tests {
         vcx.update(|window, cx| {
             modal.update(cx, |m, cx| {
                 assert!(m.preflight.is_none());
-                m.submit_with(cx, |_, _| panic!("stale preflight must not open an issue"));
+                m.submit_to_github(cx);
+                assert!(calls.borrow().is_empty());
                 m.repo_input
                     .update(cx, |s, cx| s.replace_all(" @acme/demo ", window, cx));
             })
@@ -1112,7 +1522,8 @@ mod tests {
             // Returning to the original coordinate does not revive its accepted preview.
             assert!(m.preflight.is_none());
             assert!(m.preflight_stale);
-            m.submit_with(cx, |_, _| panic!("returning to A requires a new check"));
+            m.submit_to_github(cx);
+            assert!(calls.borrow().is_empty());
 
             let mut fresh = passing_result();
             fresh.resolved_icon_url = "https://fallback.test/logo.png".into();
@@ -1120,21 +1531,26 @@ mod tests {
             let original = std::mem::replace(&mut m.qq_text, "https://qm.qq.com/q/x?bad".into());
             assert!(!m.can_submit());
             m.qq_text = original;
-            m.submit_with(cx, |url, _| {
-                assert!(url.contains("custom_icon_url=https%3A%2F%2Ffallback.test%2Flogo.png"));
-                assert!(url.contains("discord_invite_url=https%3A%2F%2Fdiscord.gg%2FCaSe"));
-                assert!(url.contains("qq_group_url=https%3A%2F%2Fqm.qq.com%2Fq%2FQ_1"));
-                assert!(!url.contains("bad.test"));
-                assert!(url.contains("maker_note=Great+tool"));
-                assert!(url.contains("app_name=Demo+%2B+"));
-                false
-            });
+            m.submit_to_github(cx);
+        });
+        let (url, opened) = calls.borrow_mut().remove(0);
+        assert!(url.contains("custom_icon_url=https%3A%2F%2Ffallback.test%2Flogo.png"));
+        assert!(url.contains("discord_invite_url=https%3A%2F%2Fdiscord.gg%2FCaSe"));
+        assert!(url.contains("qq_group_url=https%3A%2F%2Fqm.qq.com%2Fq%2FQ_1"));
+        assert!(!url.contains("bad.test"));
+        assert!(url.contains("maker_note=Great+tool"));
+        assert!(url.contains("app_name=Demo+%2B+"));
+        opened.send(false).unwrap();
+        draw(&mut vcx);
+        modal.read_with(&vcx, |m, _| {
             assert!(m.open_failed);
             assert!(m.can_submit());
             assert_eq!(m.note_text, "Great  tool");
         });
         assert!(store.read_with(&vcx, |s, _| s.navigation.has_open_modal()));
-        modal.update(&mut vcx, |m, cx| m.submit_with(cx, |_, _| true));
+        modal.update(&mut vcx, |m, cx| m.submit_to_github(cx));
+        calls.borrow_mut().remove(0).1.send(true).unwrap();
+        draw(&mut vcx);
         assert!(!store.read_with(&vcx, |s, _| s.navigation.has_open_modal()));
     }
 

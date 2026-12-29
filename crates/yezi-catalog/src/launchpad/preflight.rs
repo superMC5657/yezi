@@ -35,6 +35,7 @@ pub fn invalid_coord_preflight_result(raw_input: &str) -> LaunchpadPreflightResu
         format!("无法识别仓库地址：{trimmed}（支持 GitHub / Codeberg / Gitea / GitLab 公开仓库）")
     };
     LaunchpadPreflightResult {
+        expires_at: 0,
         ok: false,
         canonical_id: String::new(),
         forge: String::new(),
@@ -374,6 +375,7 @@ pub(super) fn evaluate_with_license(
         });
 
     LaunchpadPreflightResult {
+        expires_at: crate::now_secs() + crate::db::launchpad::LAUNCHPAD_SNAPSHOT_RETENTION_SECS,
         ok,
         canonical_id: canonical_id.to_string(),
         forge: coord.forge.as_str().to_string(),

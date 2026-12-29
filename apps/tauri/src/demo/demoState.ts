@@ -95,9 +95,9 @@ function lsStringArray(key: string): string[] {
 }
 
 interface DemoLaunchpadState {
-  upvotes: Map<number, { count: number; mine: boolean }>;
-  comments: Map<number, LaunchpadDiscussionComment[]>;
-  postReactions: Map<number, LaunchpadReactionGroup[]>;
+  upvotes: Map<string, { count: number; mine: boolean }>;
+  comments: Map<string, LaunchpadDiscussionComment[]>;
+  postReactions: Map<string, LaunchpadReactionGroup[]>;
   commentSeq: number;
 }
 

@@ -88,6 +88,11 @@ pub(crate) fn format_launched_label(launched_at: &str, now_ms: f64, locale: Loca
 }
 
 fn build_source_url(entry: &LaunchpadEntry) -> String {
+    if let Some((coord, _)) = yezi_core::launchpad::parse_preflight_coord(&entry.summary.core.id) {
+        if coord.forge == yezi_core::forge::ForgeType::GitLab {
+            return coord.project_url();
+        }
+    }
     let host = entry
         .summary
         .core
@@ -777,6 +782,18 @@ mod tests {
     use gpui::{Context, Render, TestAppContext, VisualTestContext, Window};
     use gpui_component::Root;
     use std::path::Path;
+
+    #[test]
+    fn gitlab_card_links_preserve_the_private_instance_and_subgroups() {
+        let id = "gitlab:office./team/sub/tool";
+        let entry = crate::views::launchpad::tests::make_entry(id, false, &["linux"]);
+        let url = build_source_url(&entry);
+        assert_eq!(url, "https://office./team/sub/tool");
+        assert_eq!(
+            yezi_core::launchpad::parse_preflight_coord(&url).unwrap().1,
+            id
+        );
+    }
 
     #[test]
     fn description_does_not_repeat_the_maker_quote() {

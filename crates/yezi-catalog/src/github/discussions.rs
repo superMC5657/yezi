@@ -1029,7 +1029,7 @@ pub async fn toggle_upvote(
             (id, can)
         }
     };
-    vote_on_resolved_topic(ctx, &subject, can_upvote, currently_upvoted).await
+    vote_on_resolved_topic(ctx, &subject, can_upvote, currently_upvoted, || Ok(())).await
 }
 
 pub(crate) async fn vote_on_resolved_topic(
@@ -1037,6 +1037,7 @@ pub(crate) async fn vote_on_resolved_topic(
     subject: &str,
     can_upvote: bool,
     currently_upvoted: bool,
+    before_reaction: impl FnOnce() -> Result<(), String>,
 ) -> Result<LaunchpadUpvoteResult, String> {
     if can_upvote {
         match vote_once(ctx, subject, currently_upvoted, LaunchpadVoteMode::Upvote).await {
@@ -1045,6 +1046,8 @@ pub(crate) async fn vote_on_resolved_topic(
             Err(e) => return Err(e.into_message()),
         }
     }
+    // 原生投票等待期间可能已切换账号，回退是一次独立的远端写入。
+    before_reaction()?;
     vote_once(ctx, subject, currently_upvoted, LaunchpadVoteMode::Reaction)
         .await
         .map_err(GqlError::into_message)

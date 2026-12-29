@@ -64,6 +64,82 @@ fn cached_gitlab_subgroups_use_the_declared_host_for_entries_and_pins() {
     }
 }
 
+#[test]
+fn gitlab_named_groups_and_instances_keep_pins_in_direct_and_mirror_feeds() {
+    for group in ["mygitlab", "gitlab_tools"] {
+        let raw = format!("gitlab:{group}/team/tool");
+        let public = RawLaunchpadItem {
+            forge: "gitlab".into(),
+            forge_host: "gitlab.com".into(),
+            owner: format!("{group}/team"),
+            ..item(&raw)
+        };
+        let feed = manifest(vec![public], vec![pin(&raw, FUTURE, 1)]);
+        validate_manifest_strict(&feed).unwrap();
+        let clean = sanitize_manifest(feed);
+        let (spot, _) = partition_spotlight_and_recent(&clean, NOW);
+        assert_eq!(ids(&spot), [raw]);
+        assert_eq!(
+            spot[0].summary.core.forge_host.as_deref(),
+            Some("gitlab.com")
+        );
+    }
+}
+
+#[test]
+fn legacy_single_label_hosts_keep_distinct_nodes_and_pins() {
+    for (host, private, public) in [
+        (
+            "intranet",
+            "gitlab:intranet/team/tool",
+            "gitlab:gitlab.com/intranet/team/tool",
+        ),
+        (
+            "mygitlab",
+            "gitlab:mygitlab./team/tool",
+            "gitlab:mygitlab/team/tool",
+        ),
+        (
+            "office",
+            "gitlab:office./team/tool",
+            "gitlab:office/team/tool",
+        ),
+    ] {
+        let raw = format!("gitlab:{host}/team/tool");
+        let local = RawLaunchpadItem {
+            forge: "gitlab".into(),
+            forge_host: host.into(),
+            owner: "team".into(),
+            discussion_number: 7,
+            ..item(&raw)
+        };
+        let remote = RawLaunchpadItem {
+            forge_host: "gitlab.com".into(),
+            owner: format!("{host}/team"),
+            discussion_number: 8,
+            ..local.clone()
+        };
+        for (project, expected) in [(local.clone(), private), (remote.clone(), public)] {
+            let feed = manifest(vec![project], vec![pin(&raw, FUTURE, 1)]);
+            validate_manifest_strict(&feed).unwrap();
+            let clean = sanitize_manifest(feed);
+            assert_eq!(clean.pinned[0].id, expected);
+            assert_eq!(clean.items[0].id, expected);
+        }
+        let feed = sanitize_manifest(manifest(vec![local, remote], vec![pin(&raw, FUTURE, 1)]));
+        assert_eq!(feed.pinned[0].id, raw);
+        assert_eq!(feed.items.len(), 2);
+        for (item, expected, number) in [(&feed.items[0], private, 7), (&feed.items[1], public, 8)]
+        {
+            assert_eq!(item.id, expected);
+            assert_eq!(item.discussion_number, number);
+            let (coord, id) = parse_preflight_coord(expected).unwrap();
+            assert_eq!(coord.host, item.forge_host);
+            assert_eq!(id, expected);
+        }
+    }
+}
+
 fn ids(entries: &[LaunchpadEntry]) -> Vec<String> {
     entries.iter().map(|e| e.summary.core.id.clone()).collect()
 }

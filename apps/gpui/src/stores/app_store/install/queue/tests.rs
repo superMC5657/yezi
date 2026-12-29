@@ -16,6 +16,13 @@ pub(super) struct Recorder {
 impl Global for Recorder {}
 
 impl AppStore {
+    pub(crate) fn show_fixture_install_gate(&mut self, cx: &mut Context<Self>) {
+        Self::capture_install_attempts(cx);
+        self.install_app_with_options("acme/tool", Some("tool.zip".into()), None, false, cx);
+        let job = Recorder::take(cx, "acme/tool", InstallMode::Install, None);
+        deny(self, job, "fixture", cx);
+    }
+
     pub(crate) fn capture_install_attempts(cx: &mut App) {
         cx.set_global(Recorder::default());
     }

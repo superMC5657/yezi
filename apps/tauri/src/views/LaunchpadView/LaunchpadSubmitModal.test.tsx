@@ -28,6 +28,7 @@ import { LaunchpadSubmitModal } from './LaunchpadSubmitModal';
 
 const PASS_RESULT: LaunchpadPreflightResult = {
   ok: true,
+  expires_at: fixture.target.expiresAt,
   canonical_id: 'acme/hyper-term',
   forge: 'github',
   forge_host: 'github.com',
@@ -253,7 +254,7 @@ describe('LaunchpadSubmitModal', () => {
     );
     render(<LaunchpadSubmitModal onClose={vi.fn()} />);
 
-    fireEvent.change(screen.getByLabelText(/开源仓库地址/), { target: { value: 'acme/hyper' } });
+    fireEvent.change(screen.getByLabelText(/开源仓库地址/), { target: { value: 'acme/hyper-term' } });
     fireEvent.click(screen.getByTestId('launchpad-preflight-run'));
 
     // 预检进行中，用户手动输入自定义应用名
@@ -266,6 +267,7 @@ describe('LaunchpadSubmitModal', () => {
     });
 
     expect(nameInput.value).toBe('My Custom Name');
+    expect(screen.getByTestId('launchpad-preflight-checks')).toBeTruthy();
   });
 });
 
@@ -378,6 +380,29 @@ describe('Launchpad submission lifecycle', () => {
     await act(async () => { fireEvent.click(run); });
     expect(submit.disabled).toBe(false);
     expect(screen.queryByText(/offline/)).toBeNull();
+  });
+
+  it.each([{ expires_at: 1 }, { forge_host: '' }, { forge: 'gitea' }, { owner: 'other' }])(
+    'rejects stale or inconsistent receipt metadata %j', async (patch) => {
+      api.preflightLaunchpadSubmission.mockResolvedValueOnce({ ...PASS_RESULT, ...patch });
+      const { run, submit, name } = wizard();
+      await act(async () => { fireEvent.click(run); });
+      expect(submit.disabled).toBe(true);
+      expect(name.value).toBe('');
+      expect(api.openUrl).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects a mismatched preflight even when the request sequence matches', async () => {
+    api.preflightLaunchpadSubmission.mockResolvedValueOnce({
+      ...PASS_RESULT, canonical_id: 'acme/other', repo: 'other', repo_name: 'Other',
+    });
+    const { run, submit, name } = wizard();
+    await act(async () => { fireEvent.click(run); });
+    expect(name.value).toBe('');
+    expect(submit.disabled).toBe(true);
+    expect(screen.queryByTestId('launchpad-preflight-checks')).toBeNull();
+    expect(api.openUrl).not.toHaveBeenCalled();
   });
 
   it('ignores late A after switching to B and requires a fresh check on return', async () => {

@@ -30,7 +30,7 @@ import {
   selectPlatformCounts,
 } from '../app/selectors';
 import { useMoveInToDraft } from '../app/hooks/useMoveInToDraft';
-import { normalizeId } from '../services/normalizeId';
+import { normalizeId, parseLaunchpadCoord, projectUrl } from '../services/normalizeId';
 import type { LaunchpadEntry, LaunchpadSortMode } from '../types';
 import { LAUNCHPAD_CATEGORIES } from '../utils/launchpadSubmit';
 import {
@@ -205,7 +205,8 @@ export const LaunchpadView: React.FC<LaunchpadViewProps> = (props) => {
   const handleOpenSource = useLatestCallback((entry: LaunchpadEntry) => {
     const app = entry.summary;
     const host = app.forge_host || 'github.com';
-    void tauriApi.openUrl(`https://${host}/${app.owner}/${app.repo}`);
+    const coord = parseLaunchpadCoord(app.id);
+    void tauriApi.openUrl(coord?.forge === 'gitlab' ? projectUrl(coord) : `https://${host}/${app.owner}/${app.repo}`);
   });
 
   const submitIssueUrl = feed?.submit_issue_url;

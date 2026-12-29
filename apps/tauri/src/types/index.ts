@@ -989,6 +989,7 @@ interface PreflightCheckItem {
 }
 
 export interface LaunchpadPreflightResult {
+  expires_at: number;
   ok: boolean;
   canonical_id: string;
   forge: string;

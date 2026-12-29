@@ -609,6 +609,9 @@ describe('ipc args naming (camelCase)', () => {
     await swallow(launchpad.validateLaunchpadInvites(form.discordInviteUrl, form.qqGroupUrl));
     await swallow(launchpad.buildLaunchpadIssueUrl(issue.baseIssueUrl, form, {
       ok: issue.target.ok,
+      canonical_id: issue.target.canonicalId,
+      forge: issue.target.forge,
+      expires_at: issue.target.expiresAt,
       forge_host: issue.target.forgeHost,
       owner: issue.target.owner,
       repo: issue.target.repo,

@@ -458,6 +458,7 @@ impl CoreRuntime {
             catalog,
             mirror: Mutex::new(mirror),
             social_clock: Mutex::default(),
+            device_login: Mutex::default(),
             github_token: Mutex::new(saved_token.clone()),
             sync_lock: tokio::sync::Mutex::new(()),
             shared_scan_roots: Default::default(),

@@ -259,6 +259,38 @@ fn discussion_modal_enforces_anonymous_readonly_and_logged_in_write_gate(cx: &mu
         assert!(m.voting_comments.is_empty() && m.reacting_subjects.is_empty());
         assert!(m.open_reaction_for.is_none() && m.detail.is_none() && m.documents.is_empty());
     });
+    vcx.update(|window, cx| {
+        modal.update(cx, |m, cx| {
+            assert!(m.draft_text.is_empty());
+            fill_pending_image(m, window, cx);
+        });
+        store.update(cx, |s, cx| {
+            s.library.oauth_user.as_mut().unwrap().login = "carol".into();
+            cx.emit(crate::stores::AppEvent::OAuthChanged);
+        });
+    });
+    vcx.run_until_parked();
+    modal.read_with(&vcx, assert_no_pending_image);
+}
+
+fn fill_pending_image(
+    m: &mut LaunchpadDiscussionModal,
+    window: &mut Window,
+    cx: &mut Context<LaunchpadDiscussionModal>,
+) {
+    m.composer_popover = Some(ComposerPopover::Image);
+    m.image_url_input
+        .update(cx, |st, cx| st.set_value("private-url", window, cx));
+    m.image_alt_input
+        .update(cx, |st, cx| st.set_value("private-alt", window, cx));
+    m.insert_image_from_popover(window, cx);
+    assert!(m.image_url_error.is_some());
+}
+
+fn assert_no_pending_image(m: &LaunchpadDiscussionModal, cx: &App) {
+    assert!(m.image_url_input.read(cx).value().is_empty());
+    assert!(m.image_alt_input.read(cx).value().is_empty());
+    assert!(m.image_url_error.is_none() && m.composer_popover.is_none());
 }
 
 #[test]
@@ -469,6 +501,121 @@ fn batched_rebind_rejects_old_details_before_the_view_observer_runs(cx: &mut Tes
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn individual_rebindings_clear_images_and_require_confirmation_before_reply(
+    cx: &mut TestAppContext,
+) {
+    use crate::views::launchpad::tests::{make_entry, make_feed};
+    let ((source, modal), handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+            gpui_component::init(cx);
+            Locale::init(cx, Locale::EnUs);
+            theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, _| {
+                s.library.oauth_user = Some(OAuthUser {
+                    login: "viewer".into(),
+                    avatar_url: String::new(),
+                    has_list_scope: true,
+                    has_org_scope: true,
+                    is_expired: false,
+                })
+            });
+            let source = cx.new(|cx| LaunchpadView::new(store.clone(), cx));
+            let modal = cx.new(|cx| {
+                LaunchpadDiscussionModal::new(
+                    store,
+                    source.downgrade(),
+                    "a/forum".into(),
+                    1,
+                    Some("acme/demo".into()),
+                    window,
+                    cx,
+                )
+            });
+            ((source, modal.clone()), Root::new(modal, window, cx))
+        });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(gpui::size(px(1280.), px(1160.)));
+    let draw = |vcx: &mut VisualTestContext| {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let click = |vcx: &mut VisualTestContext, id: &'static str| {
+        let point = vcx.debug_bounds(id).unwrap().center();
+        vcx.simulate_click(point, gpui::Modifiers::none());
+        draw(vcx);
+    };
+    for (repo, number, draft) in [
+        ("a/forum", 2, ""),
+        ("a/forum", 3, "number draft"),
+        ("b/forum", 3, "repo draft"),
+    ] {
+        vcx.update(|window, cx| {
+            modal.update(cx, |m, cx| {
+                fill_pending_image(m, window, cx);
+                m.composer_input
+                    .update(cx, |input, cx| input.replace_all(draft, window, cx));
+            })
+        });
+        draw(&mut vcx);
+        let mut entry = make_entry("acme/demo", false, &["windows"]);
+        entry.discussion_repo = repo.into();
+        entry.discussion_number = number;
+        source.update(&mut vcx, |v, cx| {
+            v.set_test_feed(make_feed(vec![entry]), cx)
+        });
+        draw(&mut vcx);
+        modal.read_with(&vcx, assert_no_pending_image);
+        modal.update(&mut vcx, |m, cx| {
+            assert_eq!(m.draft_needs_confirmation, !draft.is_empty());
+            assert!(m.reply_to.is_none());
+            let mut detail = sample_discussion(false);
+            detail.number = number;
+            let child = LaunchpadDiscussionComment {
+                id: "R_1".into(),
+                author: detail.author.clone(),
+                ..detail.comments[0].clone()
+            };
+            detail.comments[0].replies.push(child);
+            m.apply_detail(detail, cx);
+        });
+        draw(&mut vcx);
+        if draft.is_empty() {
+            continue;
+        }
+        assert!(vcx.debug_bounds("lp-cmt-reply-C_1").is_none());
+        assert!(vcx.debug_bounds("lp-cmt-reply-R_1").is_none());
+        modal.read_with(&vcx, |m, _| assert!(m.comment_target().is_none()));
+        click(&mut vcx, "lp-disc-use-draft");
+        modal.read_with(&vcx, |m, _| {
+            assert_eq!(m.draft_text, draft);
+            assert!(!m.sending_comment && m.reply_to.is_none());
+        });
+        click(&mut vcx, "lp-cmt-reply-C_1");
+        modal.read_with(&vcx, |m, _| {
+            assert_eq!(
+                m.comment_target().unwrap().reply_to_id.as_deref(),
+                Some("C_1")
+            )
+        });
+        click(&mut vcx, "lp-cmt-reply-R_1");
+        modal.read_with(&vcx, |m, _| {
+            let target = m.comment_target().unwrap();
+            assert_eq!(
+                (
+                    target.repo.as_str(),
+                    target.number,
+                    target.reply_to_id.as_deref()
+                ),
+                (repo, number, Some("C_1"))
+            );
+            assert_eq!(m.draft_text, format!("@maker {draft}"));
+        });
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
     cx: &mut TestAppContext,
 ) {
@@ -550,7 +697,20 @@ fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
     show(entry.clone(), &mut vcx);
     assert!(vcx.debug_bounds("lp-disc-join-qq").is_some());
     assert!(vcx.debug_bounds("lp-disc-join-discord").is_some());
+    vcx.update(|window, cx| {
+        modal.update(cx, |m, cx| {
+            fill_pending_image(m, window, cx);
+            m.composer_popover = None;
+            m.composer_input.update(cx, |st, cx| {
+                st.set_value("draft for old thread", window, cx)
+            });
+        });
+    });
+    show(entry.clone(), &mut vcx);
     let old = modal.update(&mut vcx, |m, cx| {
+        m.composer_popover = Some(ComposerPopover::Image);
+        assert_eq!(m.image_url_input.read(cx).value().as_str(), "private-url");
+        assert_eq!(m.image_alt_input.read(cx).value().as_str(), "private-alt");
         m.app_store.update(cx, |store, _| {
             store.library.oauth_user = Some(OAuthUser {
                 login: "alice".into(),
@@ -581,7 +741,9 @@ fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
     assert!(source.read_with(&vcx, |view, _| view
         .writing_discussion("yezi/discussions", 5, Some("acme/demo"))
         .is_none()));
+    modal.read_with(&vcx, assert_no_pending_image);
     let pending_read = modal.read_with(&vcx, |m, _| {
+        assert!(m.draft_needs_confirmation);
         assert!(m.same_discussion(&rebound));
         assert!(m.detail.is_none() && !m.sending_comment);
         assert_ne!(m.req_seq, old.0);
@@ -602,6 +764,12 @@ fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
         let mut current = sample_discussion(false);
         current.number = 6;
         current.id = "D_6".into();
+        let reply = LaunchpadDiscussionComment {
+            id: "R_1".into(),
+            author: current.author.clone(),
+            ..current.comments[0].clone()
+        };
+        current.comments[0].replies.push(reply);
         m.finish_discussion_read(m.req_seq, m.read_epoch, Ok(current), cx);
         let stale = sample_discussion(false);
         m.finish_discussion_read(pending_read.0, pending_read.1, Ok(stale.clone()), cx);
@@ -618,17 +786,22 @@ fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
     });
     vcx.run_until_parked();
     vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("lp-cmt-reply-C_1").is_none());
+    assert!(vcx.debug_bounds("lp-cmt-reply-R_1").is_none());
     let confirm = vcx.debug_bounds("lp-disc-use-draft").unwrap().center();
     vcx.simulate_click(confirm, Modifiers::none());
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("lp-disc-use-draft").is_none());
-    modal.read_with(&vcx, |m, _| {
+    modal.read_with(&vcx, |m, cx| {
         assert_eq!(m.draft_text, "draft for old thread");
+        assert_eq!(m.composer_input.read(cx).value().as_str(), m.draft_text);
         let target = m.comment_target().unwrap();
         assert_eq!((target.repo.as_str(), target.number), ("other/repo", 6));
         assert_eq!(target.discussion_id.as_deref(), Some("D_6"));
         assert!(target.reply_to_id.is_none());
     });
+    assert!(vcx.debug_bounds("lp-cmt-reply-C_1").is_some());
+    assert!(vcx.debug_bounds("lp-cmt-reply-R_1").is_some());
     rebound.discussion_number = 0;
     rebound.discussion_repo.clear();
     show(rebound, &mut vcx);
@@ -636,6 +809,8 @@ fn community_invites_follow_the_bound_entry_even_when_discussion_is_unavailable(
         assert!(!m.has_discussion() && m.detail.is_none() && !m.can_write(cx));
     });
     assert!(vcx.debug_bounds("lp-disc-use-draft").is_none());
+    assert!(vcx.debug_bounds("lp-disc-join-qq").is_none());
+    assert!(vcx.debug_bounds("lp-disc-join-discord").is_none());
     entry.qq_group_url = None;
     show(entry.clone(), &mut vcx);
     assert!(vcx.debug_bounds("lp-disc-join-qq").is_none());

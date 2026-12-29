@@ -481,6 +481,8 @@ pub struct PreflightCheckItem {
 /// `preflight_launchpad_submission` 响应（全字段 snake_case）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchpadPreflightResult {
+    /// Unix 秒，达到此刻后需重新核验。
+    pub expires_at: i64,
     pub ok: bool,
     pub canonical_id: String,
     pub forge: String,

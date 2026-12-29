@@ -21,7 +21,7 @@ use crate::launchpad::{
 };
 use crate::AppState;
 
-fn discussions(state: &AppState) -> LaunchpadDiscussions<'_> {
+pub(super) fn discussions(state: &AppState) -> LaunchpadDiscussions<'_> {
     LaunchpadDiscussions {
         db: &state.db,
         client: crate::shared_http_client(),

@@ -12,8 +12,9 @@ import type {
   LaunchpadReactionResult,
   LaunchpadUpvoteResult,
 } from '../../types';
-import { canonicalAppId } from '../../services/normalizeId';
+import { canonicalAppId, parseLaunchpadCoord, projectUrl } from '../../services/normalizeId';
 import {
+  checkedProjectUrl,
   validateCustomIconUrl,
   validateMakerNote,
   validateMakerNoteEn,
@@ -22,7 +23,7 @@ import {
 } from '../../utils/launchpadSubmit';
 import type { LaunchpadTier } from '../../types';
 import { PROJECT_CONFIG } from '../../config/projectConfig';
-import { demoStore } from '../demoState';
+import { demoStore, isCatalogedId } from '../demoState';
 import { argNum, argStr, DAY_SECS, nowSecs, warnUnknownArgs, type InvokeArgs } from './common';
 
 const DISCUSSIONS_REPO = PROJECT_CONFIG.launchpad.discussionsRepo;
@@ -43,6 +44,7 @@ interface DemoSeed {
   note: string;
   note_en: string;
   daysAgo: number;
+  discussionRepo?: string;
   number: number;
   comments: number;
   upvotes: number;
@@ -60,7 +62,7 @@ const SPOTLIGHT: DemoSeed[] = [
     id: 'linus-dev/noteflow', name: 'NoteFlow', description: '纯本地双向链接笔记', description_en: 'Local-first bidirectional note taking',
     category: 'office', category_name: '办公协同', license: 'GPL-3.0', version: 'v1.1.0', platforms: ['windows', 'linux'],
     stars: 180, delta: 42, note: '纯本地双向链接笔记，数据永远只在你的磁盘上。', note_en: 'Local-first linked notes — your data never leaves your disk.',
-    daysAgo: 2, number: 102, comments: 9, upvotes: 29,
+    daysAgo: 2, number: 0, comments: 0, upvotes: 0,
   },
   {
     id: 'codeberg:pixel-forge/palette', name: 'Palette', forge: 'codeberg', description: '为像素画师打造的调色板管理器', description_en: 'Palette manager for pixel artists',
@@ -75,7 +77,7 @@ const RECENT: DemoSeed[] = [
     id: 'quietbyte/clipnest', name: 'ClipNest', description: '剪贴板历史与片段管理', description_en: 'Clipboard history and snippets',
     category: 'system', category_name: '系统实用', license: 'Apache-2.0', version: 'v0.9.1', platforms: ['windows', 'macos'],
     stars: 75, delta: 30, note: '支持正则搜索的剪贴板历史，零联网。', note_en: 'Clipboard history with regex search, fully offline.',
-    daysAgo: 1, number: 104, comments: 3, upvotes: 12,
+    daysAgo: 1, discussionRepo: 'quietbyte/clipnest', number: 101, comments: 3, upvotes: 12,
   },
   {
     id: 'meshlab-oss/tunnelkit', name: 'TunnelKit', description: '可视化 WireGuard 隧道管理', description_en: 'Visual WireGuard tunnel manager',
@@ -148,10 +150,10 @@ function toEntry(seed: DemoSeed, pinned: boolean, order: number): LaunchpadEntry
     launched_at: isoDaysAgo(seed.daysAgo),
     latest_release_at: isoDaysAgo(seed.daysAgo),
     stars_7d_delta: seed.delta,
-    discussion_repo: DISCUSSIONS_REPO,
+    discussion_repo: discussionRepo(seed),
     discussion_number: seed.number,
-    discussion_node_id: `D_demo_${seed.number}`,
-    discussion_url: `https://github.com/${DISCUSSIONS_REPO}/discussions/${seed.number}`,
+    discussion_node_id: seed.number ? topicId(seed) : null,
+    discussion_url: seed.number ? discussionUrl(seed) : '',
     discussion_comments_count: seed.comments,
     discussion_upvotes: seed.upvotes,
     is_pinned: pinned,
@@ -180,23 +182,47 @@ export function findLaunchpadSummary(id: string): AppSummary | undefined {
   return recent >= 0 ? toEntry(RECENT[recent], false, recent).summary : undefined;
 }
 
-function seedByNumber(n: number): DemoSeed | undefined {
-  return allSeeds().find((s) => s.number === n);
+function discussionRepo(seed: DemoSeed): string {
+  return seed.number ? seed.discussionRepo ?? DISCUSSIONS_REPO : '';
+}
+
+function discussionUrl(seed: DemoSeed): string {
+  return `https://github.com/${discussionRepo(seed)}/discussions/${seed.number}`;
+}
+
+function threadKey(seed: DemoSeed): string {
+  return `${discussionRepo(seed).toLowerCase()}#${seed.number}`;
+}
+
+function nodeSuffix(seed: DemoSeed): string {
+  return btoa(threadKey(seed)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+function topicId(seed: DemoSeed): string {
+  return `D_demo_${nodeSuffix(seed)}`;
+}
+
+function requireDiscussion(a: InvokeArgs): DemoSeed {
+  const repo = argStr(a, 'discussionRepo').trim().toLowerCase();
+  const number = argNum(a, 'discussionNumber');
+  const seed = allSeeds().find((s) => s.number > 0 && s.number === number && discussionRepo(s).toLowerCase() === repo);
+  if (!seed) throw new Error('讨论不存在');
+  return seed;
 }
 
 function upvotes(seed: DemoSeed): { count: number; mine: boolean } {
-  return live().upvotes.get(seed.number) ?? { count: seed.upvotes, mine: false };
+  return live().upvotes.get(threadKey(seed)) ?? { count: seed.upvotes, mine: false };
 }
 
 function demoComments(seed: DemoSeed): LaunchpadDiscussionComment[] {
-  const existing = live().comments.get(seed.number);
+  const existing = live().comments.get(threadKey(seed));
   if (existing) return existing;
   const coord = seed.id.includes(':') ? seed.id.split(':')[1] : seed.id;
   const owner = coord.split('/')[0];
   const author = (login: string) => ({ login, avatar_url: '', html_url: `https://github.com/${login}` });
   const initial: LaunchpadDiscussionComment[] = [
     {
-      id: `DC_${seed.number}_1`,
+      id: `DC_${nodeSuffix(seed)}_1`,
       body: '试用了一下，**体验很棒**！期待后续更新。',
       created_at: isoDaysAgo(1),
       author_association: 'NONE',
@@ -206,7 +232,7 @@ function demoComments(seed: DemoSeed): LaunchpadDiscussionComment[] {
       reaction_groups: [{ content: 'THUMBS_UP', count: 1, viewer_has_reacted: false }],
       replies: [
         {
-          id: `DC_${seed.number}_2`,
+          id: `DC_${nodeSuffix(seed)}_2`,
           body: '感谢反馈，下个版本会继续打磨～',
           created_at: isoDaysAgo(0),
           author_association: 'OWNER',
@@ -219,7 +245,7 @@ function demoComments(seed: DemoSeed): LaunchpadDiscussionComment[] {
       ],
     },
     {
-      id: `DC_${seed.number}_3`,
+      id: `DC_${nodeSuffix(seed)}_3`,
       body: [
         '几点建议 :rocket:',
         '',
@@ -236,7 +262,7 @@ function demoComments(seed: DemoSeed): LaunchpadDiscussionComment[] {
       replies: [],
     },
   ];
-  live().comments.set(seed.number, initial);
+  live().comments.set(threadKey(seed), initial);
   return initial;
 }
 
@@ -247,12 +273,12 @@ function countCommentsWithReplies(list: LaunchpadDiscussionComment[]): number {
   return list.reduce((sum, c) => sum + 1 + c.replies.length, 0);
 }
 
-function withLiveState(entry: LaunchpadEntry): LaunchpadEntry {
-  const seed = seedByNumber(entry.discussion_number);
-  if (!seed) return entry;
+function withLiveState(seed: DemoSeed, pinned: boolean, order: number): LaunchpadEntry {
+  const entry = toEntry(seed, pinned, order);
   const starred = demoStore().starred.has(entry.summary.id.toLowerCase());
+  if (!seed.number) return { ...entry, viewer_has_starred: starred };
   const votes = upvotes(seed);
-  const existing = live().comments.get(seed.number);
+  const existing = live().comments.get(threadKey(seed));
   const extraComments = existing ? Math.max(0, countCommentsWithReplies(existing) - DEMO_SEED_COMMENTS) : 0;
   return {
     ...entry,
@@ -266,8 +292,8 @@ function withLiveState(entry: LaunchpadEntry): LaunchpadEntry {
 export function handleGetLaunchpadFeed(a: InvokeArgs): LaunchpadFeedResponse {
   warnUnknownArgs(['forceRefresh'], a, 'get_launchpad_feed');
   return {
-    spotlight: SPOTLIGHT.map((s, i) => withLiveState(toEntry(s, true, i))),
-    items: RECENT.map((s, i) => withLiveState(toEntry(s, false, i))),
+    spotlight: SPOTLIGHT.map((s, i) => withLiveState(s, true, i)),
+    items: RECENT.map((s, i) => withLiveState(s, false, i)),
     discussions_repo: DISCUSSIONS_REPO,
     submit_issue_url: PROJECT_CONFIG.launchpad.submitIssueUrl,
     submit_web_url: PROJECT_CONFIG.launchpad.submitWebUrl,
@@ -279,8 +305,8 @@ export function handleGetLaunchpadFeed(a: InvokeArgs): LaunchpadFeedResponse {
 
 export function handleSyncLaunchpadDiscussions(a: InvokeArgs): LaunchpadPulseItem[] {
   warnUnknownArgs(['forceRefresh'], a, 'sync_launchpad_discussions');
-  return allSeeds().map((seed) => {
-    const live = withLiveState(toEntry(seed, false, 0));
+  return allSeeds().filter((seed) => seed.number > 0).map((seed) => {
+    const live = withLiveState(seed, false, 0);
     return {
       id: live.summary.id,
       discussion_repo: live.discussion_repo,
@@ -299,20 +325,15 @@ export function handleSyncLaunchpadDiscussions(a: InvokeArgs): LaunchpadPulseIte
 
 export function handleGetLaunchpadDiscussion(a: InvokeArgs): LaunchpadDiscussionDetail {
   warnUnknownArgs(['discussionRepo', 'discussionNumber', 'cursor', 'forceRefresh'], a, 'get_launchpad_discussion');
-  const number = argNum(a, 'discussionNumber') ?? 0;
-  const seed = seedByNumber(number);
-  const url = `https://github.com/${argStr(a, 'discussionRepo') || DISCUSSIONS_REPO}/discussions/${number}`;
-  if (!seed) {
-    throw new Error('讨论不存在');
-  }
+  const seed = requireDiscussion(a);
   const comments = demoComments(seed);
   const votes = upvotes(seed);
   return {
-    id: `D_demo_${seed.number}`,
-    number,
+    id: topicId(seed),
+    number: seed.number,
     title: `${seed.name} — ${seed.note}`,
     body: `${seed.description}\n\n${seed.note}`,
-    url,
+    url: discussionUrl(seed),
     created_at: isoDaysAgo(seed.daysAgo),
     locked: false,
     closed: false,
@@ -326,7 +347,7 @@ export function handleGetLaunchpadDiscussion(a: InvokeArgs): LaunchpadDiscussion
     comments_total: seed.comments + Math.max(0, countCommentsWithReplies(comments) - DEMO_SEED_COMMENTS),
     has_next_page: false,
     end_cursor: null,
-    reaction_groups: live().postReactions.get(seed.number) ?? [],
+    reaction_groups: live().postReactions.get(threadKey(seed)) ?? [],
     comments,
     is_stale: false,
   };
@@ -334,11 +355,15 @@ export function handleGetLaunchpadDiscussion(a: InvokeArgs): LaunchpadDiscussion
 
 export function handleAddLaunchpadComment(a: InvokeArgs): LaunchpadDiscussionComment {
   warnUnknownArgs(['discussionRepo', 'discussionNumber', 'discussionId', 'body', 'replyToId'], a, 'add_launchpad_comment');
-  const number = argNum(a, 'discussionNumber') ?? 0;
-  const seed = seedByNumber(number);
+  const seed = requireDiscussion(a);
   const body = argStr(a, 'body').trim();
-  if (!seed) throw new Error('讨论不存在');
   if (!body) throw new Error('评论内容不能为空');
+  const discussionId = argStr(a, 'discussionId');
+  if (discussionId && discussionId !== topicId(seed)) throw new Error('无效的讨论 ID');
+  const list = demoComments(seed);
+  const replyTo = argStr(a, 'replyToId');
+  const parent = replyTo ? list.find((c) => c.id === replyTo) : undefined;
+  if (replyTo && !parent) throw new Error('无效的评论 ID');
   const comment: LaunchpadDiscussionComment = {
     id: `DC_demo_new_${++live().commentSeq}`,
     body,
@@ -349,11 +374,8 @@ export function handleAddLaunchpadComment(a: InvokeArgs): LaunchpadDiscussionCom
     viewer_has_upvoted: false,
     replies: [],
   };
-  const list = demoComments(seed);
-  const replyTo = argStr(a, 'replyToId');
-  const parent = replyTo ? list.find((c) => c.id === replyTo) : undefined;
   if (parent) parent.replies = [...parent.replies, comment];
-  else live().comments.set(seed.number, [...list, comment]);
+  else live().comments.set(threadKey(seed), [...list, comment]);
   return {
     ...comment,
     comments_total: seed.comments + Math.max(0, countCommentsWithReplies(demoComments(seed)) - DEMO_SEED_COMMENTS),
@@ -362,18 +384,18 @@ export function handleAddLaunchpadComment(a: InvokeArgs): LaunchpadDiscussionCom
 
 export function handleToggleLaunchpadUpvote(a: InvokeArgs): LaunchpadUpvoteResult {
   warnUnknownArgs(['discussionRepo', 'discussionNumber', 'subjectId', 'currentlyUpvoted'], a, 'toggle_launchpad_upvote');
-  const number = argNum(a, 'discussionNumber') ?? 0;
-  const seed = seedByNumber(number);
-  if (!seed) throw new Error('讨论不存在');
+  const seed = requireDiscussion(a);
+  const subject = argStr(a, 'subjectId');
+  if (subject && subject !== topicId(seed)) throw new Error('无效的讨论 ID');
   const current = upvotes(seed);
   const want = a.currentlyUpvoted !== true;
   const next = {
     count: Math.max(0, current.count + (want === current.mine ? 0 : want ? 1 : -1)),
     mine: want,
   };
-  live().upvotes.set(seed.number, next);
+  live().upvotes.set(threadKey(seed), next);
   return {
-    subject_id: argStr(a, 'subjectId') || `D_demo_${seed.number}`,
+    subject_id: topicId(seed),
     upvote_count: next.count,
     viewer_has_upvoted: next.mine,
     mode: 'upvote',
@@ -382,8 +404,7 @@ export function handleToggleLaunchpadUpvote(a: InvokeArgs): LaunchpadUpvoteResul
 
 export function handleToggleLaunchpadCommentUpvote(a: InvokeArgs): LaunchpadUpvoteResult {
   warnUnknownArgs(['discussionRepo', 'discussionNumber', 'commentId', 'currentlyUpvoted'], a, 'toggle_launchpad_comment_upvote');
-  const seed = seedByNumber(argNum(a, 'discussionNumber') ?? 0);
-  if (!seed) throw new Error('讨论不存在');
+  const seed = requireDiscussion(a);
   const id = argStr(a, 'commentId');
   const target = demoComments(seed).find((c) => c.id === id);
   if (!target) throw new Error('无效的评论 ID');
@@ -436,67 +457,19 @@ export function handleToggleLaunchpadReaction(a: InvokeArgs): LaunchpadReactionR
     a,
     'toggle_launchpad_reaction',
   );
-  const seed = seedByNumber(argNum(a, 'discussionNumber') ?? 0);
-  if (!seed) throw new Error('讨论不存在');
+  const seed = requireDiscussion(a);
   const subjectId = argStr(a, 'subjectId');
   const content = argStr(a, 'content').toUpperCase() as LaunchpadReactionContent;
   const currentlyReacted = a.currentlyReacted === true;
-  if (subjectId === `D_demo_${seed.number}`) {
-    const next = toggleReactionList(live().postReactions.get(seed.number), content, currentlyReacted);
-    live().postReactions.set(seed.number, next);
+  if (subjectId === topicId(seed)) {
+    const next = toggleReactionList(live().postReactions.get(threadKey(seed)), content, currentlyReacted);
+    live().postReactions.set(threadKey(seed), next);
     return { reaction_groups: next, topic_vote: null };
   }
   const target = findCommentDeep(demoComments(seed), subjectId);
   if (!target) throw new Error('无效的讨论或评论 ID');
   target.reaction_groups = toggleReactionList(target.reaction_groups, content, currentlyReacted);
   return { reaction_groups: target.reaction_groups, topic_vote: null };
-}
-
-function parseDemoRepoCoord(raw: string): {
-  forge: 'github' | 'codeberg' | 'gitea' | 'gitlab';
-  host: string;
-  owner: string;
-  repo: string;
-  canonicalId: string;
-} | null {
-  const s = raw.trim().replace(/^@(?![^/]*:)/, '');
-  if (!s) return null;
-  if (/^https?:\/\//i.test(s)) {
-    try {
-      const u = new URL(s);
-      const host = u.hostname.toLowerCase();
-      const parts = u.pathname.replace(/\.git$/i, '').split('/').filter(Boolean);
-      if (parts.length < 2) return null;
-      const [owner, repo] = parts;
-      const forge =
-        host === 'github.com'
-          ? 'github'
-          : host === 'codeberg.org'
-            ? 'codeberg'
-            : host.includes('gitlab')
-              ? 'gitlab'
-              : 'gitea';
-      const canonicalId =
-        forge === 'github'
-          ? `${owner}/${repo}`.toLowerCase()
-          : (forge === 'codeberg' && host === 'codeberg.org') || (forge === 'gitlab' && host === 'gitlab.com')
-            ? `${forge}:${owner}/${repo}`.toLowerCase()
-            : `${forge}:${host}/${owner}/${repo}`.toLowerCase();
-      return { forge, host, owner, repo, canonicalId };
-    } catch {
-      return null;
-    }
-  }
-  const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(s);
-  if (!m) return null;
-  const [, owner, repo] = m;
-  return {
-    forge: 'github',
-    host: 'github.com',
-    owner,
-    repo,
-    canonicalId: `${owner}/${repo}`.toLowerCase(),
-  };
 }
 
 export function handlePreflightLaunchpadSubmission(
@@ -506,10 +479,11 @@ export function handlePreflightLaunchpadSubmission(
   warnUnknownArgs(['repoUrl', 'customIconUrl'], a, 'preflight_launchpad_submission');
   const repoUrl = argStr(a, 'repoUrl');
   const customIconUrl = argStr(a, 'customIconUrl').trim();
-  const parsed = parseDemoRepoCoord(repoUrl);
+  const parsed = parseLaunchpadCoord(repoUrl);
   if (!parsed) {
     return {
       ok: false,
+      expires_at: 0,
       canonical_id: '',
       forge: '',
       forge_host: '',
@@ -540,8 +514,12 @@ export function handlePreflightLaunchpadSubmission(
   }
 
   const lowerRepo = parsed.repo.toLowerCase();
-  const existing = allSeeds().find((s) => s.id.toLowerCase() === parsed.canonicalId);
+  const existing = allSeeds().find((s) => s.id.toLowerCase() === parsed.id);
   const alreadyInLaunchpad = existing !== undefined;
+  const alreadyInCatalog = isCatalogedId(parsed.id);
+  const duplicateDetail = alreadyInLaunchpad
+    ? (alreadyInCatalog ? '已在精选库与广场中，再次提交会更新广场资料' : '已在广场上架，再次提交会更新现有资料')
+    : (alreadyInCatalog ? '已在精选库，仍可补充广场曝光或直接完善目录' : '未在广场或精选目录发现重复条目');
   const sample = /non-osi|proprietary|no-license|busl/.test(lowerRepo) ? 'NOASSERTION'
     : /no-claude|mitnc/.test(lowerRepo) ? 'MITNC-1.0' : 'MIT';
   const raw = existing?.license ?? sample;
@@ -558,14 +536,15 @@ export function handlePreflightLaunchpadSubmission(
 
   return {
     ok,
-    canonical_id: parsed.canonicalId,
+    expires_at: nowSecs() + 14 * DAY_SECS,
+    canonical_id: parsed.id,
     forge: parsed.forge,
-    forge_host: parsed.host,
+    forge_host: parsed.forge_host,
     owner: parsed.owner,
     repo: parsed.repo,
     repo_name: parsed.repo,
     description: `${parsed.repo} — Demo preflight repository summary`,
-    homepage: `https://${parsed.host}/${parsed.owner}/${parsed.repo}`,
+    homepage: projectUrl(parsed),
     license,
     latest_version: noRelease ? '' : 'v0.4.2',
     platforms,
@@ -576,12 +555,10 @@ export function handlePreflightLaunchpadSubmission(
     forks: 14,
     maker_avatar_url: parsed.forge === 'github' ? `https://github.com/${parsed.owner}.png` : '',
     already_in_launchpad: alreadyInLaunchpad,
-    already_in_catalog: false,
+    already_in_catalog: alreadyInCatalog,
     checks: [
-      { key: 'coord', status: 'pass', detail: `仓库可达：${parsed.canonicalId}（${parsed.host}）` },
-      alreadyInLaunchpad
-        ? { key: 'duplicate', status: 'warn', detail: '已在广场上架，重复投稿可能会被忽略' }
-        : { key: 'duplicate', status: 'pass', detail: '未在广场或精选目录发现重复条目' },
+      { key: 'coord', status: 'pass', detail: `仓库可达：${parsed.id}（${parsed.forge_host}）` },
+      { key: 'duplicate', status: alreadyInLaunchpad || alreadyInCatalog ? 'warn' : 'pass', detail: duplicateDetail },
       badLicense
         ? { key: 'license', status: 'fail', detail: '未检测到支持的仓库许可，请核对 LICENSE 文件' }
         : review
@@ -645,12 +622,22 @@ export function handleBuildLaunchpadIssueUrl(a: InvokeArgs): string {
   const form = a.form as LaunchpadSubmitFormInput;
   const target = a.target as {
     ok: boolean;
+    forge: string;
+    canonicalId: string;
+    expiresAt: number;
     forgeHost: string;
     owner: string;
     repo: string;
     resolvedIconUrl: string;
   };
-  if (!target.ok || !target.owner.trim() || !target.repo.trim()) throw new Error('preflight_required');
+  const repoUrl = target && checkedProjectUrl(form.repoUrl, {
+    ok: target.ok, canonical_id: target.canonicalId, expires_at: target.expiresAt,
+    forge: target.forge, forge_host: target.forgeHost, owner: target.owner, repo: target.repo,
+    resolved_icon_url: target.resolvedIconUrl,
+  });
+  if (!repoUrl) {
+    throw new Error('preflight_required');
+  }
   const name = form.appName.trim();
   const note = validateMakerNote(form.makerNote);
   const en = validateMakerNoteEn(form.makerNoteEn);
@@ -669,7 +656,7 @@ export function handleBuildLaunchpadIssueUrl(a: InvokeArgs): string {
   const params = url.searchParams;
   if (!params.has('template')) params.set('template', 'submit-launchpad.yml');
   params.set('title', '[Launchpad] ' + name);
-  params.set('repo_url', 'https://' + (target.forgeHost || 'github.com') + '/' + target.owner + '/' + target.repo);
+  params.set('repo_url', repoUrl);
   params.set('app_name', name);
   params.set('category', category);
   params.set('maker_note', note.sanitized);

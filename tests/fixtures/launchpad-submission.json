@@ -12,6 +12,9 @@
     "customIconUrl": "https://broken.test/icon.png"
   },
   "target": {
+    "canonicalId": "codeberg:acme/demo",
+    "forge": "codeberg",
+    "expiresAt": 4102444800,
     "ok": true,
     "forgeHost": "codeberg.org",
     "owner": "acme",

@@ -21,7 +21,7 @@ vi.mock('../services/api', () => ({
     getOAuthUser: () => getOAuthUserMock(),
     oauthDeviceStart: () => oauthDeviceStartMock(),
     oauthDevicePoll: (...args: unknown[]) => oauthDevicePollMock(...(args as [])),
-    oauthLogout: async () => undefined,
+    oauthLogout: async () => true,
     openUrl: (...args: unknown[]) => openUrlMock(...(args as [])),
   },
 }));
@@ -79,6 +79,54 @@ afterEach(() => {
 });
 
 describe('OAuthAccountCard poll lifecycle', () => {
+  it.each([0, 1])('重新授权后第 %i 次轮询后退出会废弃旧设备码', async (rounds) => {
+    const user = { login: 'alice', avatar_url: '', has_list_scope: true, has_org_scope: true, is_expired: true };
+    const { rerender } = render(<OAuthAccountCard oauthUser={user} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('oauth.reauth_now') }));
+      await vi.advanceTimersByTimeAsync(rounds * 1000);
+    });
+    expect(oauthDevicePollMock).toHaveBeenCalledTimes(rounds);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('oauth.logout') }));
+    });
+    rerender(<OAuthAccountCard oauthUser={null} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(oauthDevicePollMock).toHaveBeenCalledTimes(rounds);
+    expect(screen.queryByText('ABCD-1234')).toBeNull();
+  });
+
+  it.each(['authorized', 'rejected'])('退出后忽略在途重授权的 %s 回执', async (result) => {
+    let finish!: () => void;
+    oauthDevicePollMock.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => result === 'authorized' ? resolve({ status: result }) : reject(new Error('offline'));
+    }));
+    const user = { login: 'alice', avatar_url: '', has_list_scope: true, has_org_scope: true, is_expired: true };
+    const changed = vi.fn();
+    window.addEventListener('yezi:oauth-changed', changed);
+    try {
+      const { rerender } = render(<OAuthAccountCard oauthUser={user} />);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: i18n.t('oauth.reauth_now') }));
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(oauthDevicePollMock).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: i18n.t('oauth.logout') }));
+      });
+      rerender(<OAuthAccountCard oauthUser={null} />);
+      await act(async () => {
+        finish();
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(oauthDevicePollMock).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('ABCD-1234')).toBeNull();
+    } finally {
+      window.removeEventListener('yezi:oauth-changed', changed);
+    }
+  });
+
   it('unmount 后 in-flight poll 返回不再重排下一轮', async () => {
     const { unmount } = render(<OAuthAccountCard />);
     await startSession();

@@ -53,12 +53,16 @@ function hostnameOf(host: string): string | null {
   return name;
 }
 
+function gitlabInstance(hostname: string): boolean {
+  return hostname === 'intranet' || hostname.includes('gitlab');
+}
+
 function forgeFromHost(hostname: string): CanonicalForge {
   for (const forge of ['github', 'codeberg', 'gitlab'] as const) {
     const domain = FORGE_DEFAULT_HOSTS[forge];
     if (hostname === domain || hostname.endsWith('.' + domain)) return forge;
   }
-  return hostname.split('.').includes('gitlab') ? 'gitlab' : 'gitea';
+  return gitlabInstance(hostname) ? 'gitlab' : 'gitea';
 }
 
 function validCoordSegment(s: string): boolean {
@@ -70,7 +74,7 @@ function cleanRepoPart(repo: string): string {
 }
 
 function gitlabHostPrefix(first: string): boolean {
-  return /[.:]/.test(first) || first.toLowerCase() === 'gitlab';
+  return /[.:]/.test(first) || /^(gitlab|intranet)$/i.test(first);
 }
 
 /** canonical id 构造（后端 `UniversalRepoCoord::to_app_id` 镜像，调用方统一小写）。 */
@@ -78,6 +82,7 @@ function toAppId(forge: CanonicalForge, host: string, owner: string, repo: strin
   if (forge === 'github' && host === 'github.com') return `${owner}/${repo}`;
   const ambiguousGroup = forge === 'gitlab' && owner.includes('/') && gitlabHostPrefix(owner.split('/')[0]);
   if (host === FORGE_DEFAULT_HOSTS[forge] && !ambiguousGroup) return `${forge}:${owner}/${repo}`;
+  if (forge === 'gitlab' && !gitlabHostPrefix(host)) return `gitlab:${host}./${owner}/${repo}`;
   return `${forge}:${host}/${owner}/${repo}`;
 }
 
@@ -119,7 +124,7 @@ function parseRepoCoord(input: unknown): ParsedCanonicalCoord | null {
     const host = normalizeUrlHost(parts[0], https);
     const hostname = hostnameOf(host);
     if (!hostname) return null;
-    const forge = forgeFromHost(hostname);
+    const forge = /^[^.:]+\.$/.test(parts[0]) ? 'gitlab' : forgeFromHost(hostname);
     if (forge === 'gitlab') {
       const path = raw.slice(raw.indexOf('/') + 1).split(/[?#]/, 1)[0].split('/-/', 1)[0];
       return gitlabProject(host, path);
@@ -134,7 +139,8 @@ function parseRepoCoord(input: unknown): ParsedCanonicalCoord | null {
   if (forge === 'gitlab') {
     const [first, ...rest] = path.split('/');
     if (rest.length >= 2 && rest[1] && gitlabHostPrefix(first)) {
-      return hostnameOf(first) ? gitlabProject(first.toLowerCase(), rest.join('/')) : null;
+      const host = first.toLowerCase().replace(/^([^.:]+)\.$/, '$1');
+      return hostnameOf(host) ? gitlabProject(host, rest.join('/')) : null;
     }
     return gitlabProject(FORGE_DEFAULT_HOSTS.gitlab, path);
   }
@@ -150,6 +156,19 @@ function parseRepoCoord(input: unknown): ParsedCanonicalCoord | null {
 export function parseCanonicalCoord(input: unknown): ParsedCanonicalCoord | null {
   const coord = parseRepoCoord(input);
   return coord && { ...coord, owner: coord.owner.toLowerCase(), repo: coord.repo.toLowerCase() };
+}
+
+/** 投稿输入框在预检前用相同的坐标语法区分候选仓库。最终身份由核心预检确认。 */
+export function parseLaunchpadCoord(input: string): ParsedCanonicalCoord | null {
+  if (typeof input !== 'string') return null;
+  const text = input.trim();
+  return parseRepoCoord(text.includes(':') ? text : text.replace(/^@+/, '').trim());
+}
+
+export function projectUrl(coord: Pick<ParsedCanonicalCoord, 'forge' | 'forge_host' | 'owner' | 'repo'>): string {
+  const host = coord.forge_host;
+  const marker = coord.forge === 'gitlab' && !/[.:]/.test(host) && !gitlabInstance(host.toLowerCase()) ? '.' : '';
+  return `https://${host}${marker}/${coord.owner}/${coord.repo}`;
 }
 
 /** 识别用户填写的 GitHub 仓库（后端 `parse_github_repo` 对应）：可带 `@`，网址可省略协议。 */

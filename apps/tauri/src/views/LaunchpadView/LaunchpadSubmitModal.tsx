@@ -14,6 +14,7 @@ import { InlineNotice } from '../../components/InlineNotice';
 import { ModalShell } from '../../components/ModalShell';
 import { ModalHeader } from '../../components/ModalHeader';
 import { tauriApi } from '../../services/api';
+import { parseLaunchpadCoord } from '../../services/normalizeId';
 import type { LaunchpadInviteValidation } from '../../services/api/launchpad';
 import { notifyToast } from '../../useToasts';
 import { LaunchpadCard } from './LaunchpadCard';
@@ -21,6 +22,7 @@ import {
   LAUNCHPAD_CATEGORIES,
   MAKER_NOTE_MAX_LENGTH,
   buildPreviewLaunchpadEntry,
+  checkedProjectUrl,
   validateCustomIconUrl,
   validateMakerNote,
   validateMakerNoteEn,
@@ -184,6 +186,7 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
     !checking &&
     !submitting &&
     preflight?.ok === true &&
+    checkedProjectUrl(repoUrl, preflight) !== null &&
     !repoError &&
     !appNameError &&
     noteValidation.ok &&
@@ -223,6 +226,13 @@ export const LaunchpadSubmitModal: React.FC<LaunchpadSubmitModalProps> = ({
         targetIcon || undefined,
       );
       if (reqSeqRef.current !== reqId) return;
+      const stale = res.ok
+        ? !checkedProjectUrl(targetRepo, res)
+        : res.canonical_id && res.canonical_id !== parseLaunchpadCoord(targetRepo)?.id;
+      if (stale) {
+        setStalePreflight(true);
+        return;
+      }
       setPreflight(res);
       if (res.repo_name) {
         setAppName((prev) => (prev.trim() ? prev : res.repo_name));

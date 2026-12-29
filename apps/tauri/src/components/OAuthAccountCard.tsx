@@ -195,6 +195,7 @@ export const OAuthAccountCard: React.FC<OAuthAccountCardProps> = ({ oauthUser })
   };
 
   const handleLogout = async () => {
+    handleCancelSession();
     try {
       if ((await tauriApi.oauthLogout()) !== true) {
         notifyToast(t('oauth.logout_unconfirmed'), 'error');

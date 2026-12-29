@@ -5,6 +5,54 @@
   "pinned": [],
   "items": [
     {
+      "id": "gitlab:mygitlab/team/tool", "owner": "mygitlab/team", "repo": "tool",
+      "forge": "gitlab", "forge_host": "gitlab.com",
+      "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 15,
+      "discussion_url": "https://github.com/superMC5657/yezi-launchpad/discussions/15"
+    },
+    {
+      "id": "gitlab:gitlab_tools/team/tool", "owner": "gitlab_tools/team", "repo": "tool",
+      "forge": "gitlab", "forge_host": "gitlab.com",
+      "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 16,
+      "discussion_url": "https://github.com/superMC5657/yezi-launchpad/discussions/16"
+    },
+    {
+      "id": "gitlab:office./team/sub/tool", "owner": "team/sub", "repo": "tool",
+      "forge": "gitlab", "forge_host": "office",
+      "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 17,
+      "discussion_url": "https://github.com/superMC5657/yezi-launchpad/discussions/17"
+    },
+    {
+      "id": "gitlab:office/team/sub/tool", "owner": "office/team/sub", "repo": "tool",
+      "forge": "gitlab", "forge_host": "gitlab.com",
+      "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 18,
+      "discussion_url": "https://github.com/superMC5657/yezi-launchpad/discussions/18"
+    },
+    {
+      "id": "gitlab:mygitlab./team/tool", "owner": "team", "repo": "tool",
+      "forge": "gitlab", "forge_host": "mygitlab",
+      "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 19,
+      "discussion_url": "https://github.com/superMC5657/yezi-launchpad/discussions/19"
+    },
+    {
+      "id": "gitlab:intranet/team/tool", "owner": "team", "repo": "tool",
+      "forge": "gitlab", "forge_host": "intranet",
+      "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 12,
+      "discussion_url": "https://github.com/superMC5657/yezi-launchpad/discussions/12"
+    },
+    {
+      "id": "gitlab:gitlab.com/intranet/team/tool", "owner": "intranet/team", "repo": "tool",
+      "forge": "gitlab", "forge_host": "gitlab.com",
+      "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 13,
+      "discussion_url": "https://github.com/superMC5657/yezi-launchpad/discussions/13"
+    },
+    {
+      "id": "gitlab:gitlab-ce.example.org/team/sub/tool", "owner": "team/sub", "repo": "tool",
+      "forge": "gitlab", "forge_host": "gitlab-ce.example.org",
+      "discussion_repo": "superMC5657/yezi-launchpad", "discussion_number": 14,
+      "discussion_url": "https://github.com/superMC5657/yezi-launchpad/discussions/14"
+    },
+    {
       "id": "gitlab:gitlab.com/gitlab.example.org/team/tool",
       "name": "HyperTerm",
       "owner": "gitlab.example.org/team",

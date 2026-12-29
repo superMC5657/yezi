@@ -79,6 +79,8 @@ struct FeedProjectionKey {
 pub struct LaunchpadView {
     #[cfg(test)]
     test_vote: Option<tests::CardVoteStub>,
+    #[cfg(test)]
+    opened_links: std::cell::RefCell<Vec<String>>,
     feed_read: TaskSlot,
     pulse_read: TaskSlot,
     // Retain the request policy while an interrupted pulse awaits re-entry.
@@ -151,6 +153,8 @@ impl LaunchpadView {
         Self {
             #[cfg(test)]
             test_vote: None,
+            #[cfg(test)]
+            opened_links: Default::default(),
             feed_read: TaskSlot::default(),
             pulse_read: TaskSlot::default(),
             pending_pulse_force: None,
@@ -524,6 +528,11 @@ impl LaunchpadView {
         } else if yezi_core::services::system::validate_external_http_url(&entry.discussion_url)
             .is_ok()
         {
+            #[cfg(test)]
+            self.opened_links
+                .borrow_mut()
+                .push(entry.discussion_url.clone());
+            #[cfg(not(test))]
             crate::utils::external::open_external_url(&entry.discussion_url, cx);
         }
     }
@@ -2316,13 +2325,19 @@ pub(crate) mod tests {
             draw(&mut vcx);
             for id in ["lp-upvote-recent-acme/tool", "lp-disc-recent-acme/tool"] {
                 let button = vcx.debug_bounds(id).unwrap().center();
-                if !bound && !link {
+                if !bound {
                     vcx.simulate_click(button, gpui::Modifiers::none());
                     draw(&mut vcx);
                     store.read_with(&vcx, |s, _| {
                         assert!(s.navigation.top_modal().is_none(), "{sample}")
                     });
                 }
+            }
+            let opened = view.read_with(&vcx, |v, _| v.opened_links.take());
+            if !bound && link {
+                assert_eq!(opened, [sample["url"].as_str().unwrap(); 2]);
+            } else {
+                assert!(opened.is_empty());
             }
             let target = if bound {
                 "lp-disc-recent-acme/tool"
@@ -2619,6 +2634,109 @@ pub(crate) mod tests {
                 "keep"
             );
             assert!(store.read_with(&vcx, |s, _| s.navigation.launchpad_focus_id.is_none()));
+        }
+    }
+
+    #[gpui::test]
+    fn modal_deep_links_supersede_pending_projects_even_when_feed_fails(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (store, view, mut vcx) = open_view(cx);
+        let router =
+            vcx.update(|_, cx| crate::deeplink_router::DeepLinkRouter::init(cx, store.clone()));
+        for url in [
+            "yezi://app/b/current",
+            "yezi://developer/octocat",
+            "yezi://collection?title=Pack&ids=b/current,b/other",
+            "yezi://install/b/current",
+        ] {
+            for offline in [false, true] {
+                store.update(&mut vcx, |s, _| s.navigation.close_all_modals());
+                let gen = view.update(&mut vcx, |v, _| {
+                    v.state.feed = None;
+                    v.state.begin_load(false)
+                });
+                router.update(&mut vcx, |r, cx| {
+                    r.dispatch_raw_url("yezi://launchpad/a/old", cx)
+                });
+                draw(&mut vcx);
+                store.read_with(&vcx, |s, _| {
+                    assert_eq!(s.navigation.launchpad_focus_id.as_deref(), Some("a/old"));
+                });
+                router.update(&mut vcx, |r, cx| r.dispatch_raw_url(url, cx));
+                let expected = store.read_with(&vcx, |s, _| s.navigation.modal_stack.clone());
+                assert!(!expected.is_empty(), "{url}");
+                view.update(&mut vcx, |v, cx| {
+                    if offline {
+                        v.feed_failed(gen, "offline".into(), cx);
+                    } else {
+                        v.set_test_feed(make_feed(vec![make_entry("a/old", false, &[])]), cx);
+                    }
+                });
+                draw(&mut vcx);
+                store.read_with(&vcx, |s, _| {
+                    assert_eq!(
+                        s.navigation.modal_stack, expected,
+                        "{url} offline={offline}"
+                    );
+                    assert!(s.navigation.launchpad_focus_id.is_none());
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn install_queue_supersedes_focus_but_unknown_view_does_not(cx: &mut gpui::TestAppContext) {
+        let (store, view, mut vcx) = open_view(cx);
+        let router =
+            vcx.update(|_, cx| crate::deeplink_router::DeepLinkRouter::init(cx, store.clone()));
+        for gate in [false, true] {
+            for offline in [false, true] {
+                let gen = view.update(&mut vcx, |v, _| {
+                    v.state.feed = None;
+                    v.state.begin_load(false)
+                });
+                store.update(&mut vcx, |s, cx| s.open_launchpad_item("a/old", cx));
+                draw(&mut vcx);
+                if gate {
+                    store.update(&mut vcx, |s, cx| s.show_fixture_install_gate(cx));
+                } else {
+                    router.update(&mut vcx, |r, cx| {
+                        r.dispatch_raw_url("yezi://view/unknown", cx)
+                    });
+                }
+                assert_eq!(
+                    store.read_with(&vcx, |s, _| s.navigation.launchpad_focus_id.is_some()),
+                    !gate
+                );
+                view.update(&mut vcx, |v, cx| {
+                    if offline {
+                        v.feed_failed(gen, "offline".into(), cx);
+                    } else {
+                        v.set_test_feed(make_feed(vec![make_entry("a/old", false, &[])]), cx);
+                    }
+                });
+                draw(&mut vcx);
+                store.update(&mut vcx, |s, cx| {
+                    assert_eq!(s.navigation.modal_stack.len(), 1);
+                    match s.navigation.top_modal().unwrap() {
+                        OpenModal::InstallConfirm(_) if gate => {}
+                        OpenModal::AppDetail { app_id, .. } if !gate && offline => {
+                            assert_eq!(app_id, "a/old")
+                        }
+                        OpenModal::LaunchpadDiscussion {
+                            app_id: Some(id), ..
+                        } if !gate && !offline => assert_eq!(id, "a/old"),
+                        other => panic!("unexpected {other:?}"),
+                    }
+                    s.close_top_modal(cx);
+                    s.navigate(ViewType::Home, cx);
+                });
+                draw(&mut vcx);
+                store.update(&mut vcx, |s, cx| s.navigate(ViewType::Launchpad, cx));
+                draw(&mut vcx);
+                assert!(store.read_with(&vcx, |s, _| s.navigation.top_modal().is_none()));
+            }
         }
     }
 

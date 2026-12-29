@@ -50,6 +50,12 @@ pub struct LaunchpadDiscussions<'a> {
     pub request: super::social::SocialRequest<'a>,
 }
 
+enum Receipt<'a> {
+    Read,
+    TopicWrite(&'a str),
+    CommentWrite,
+}
+
 impl LaunchpadDiscussions<'_> {
     fn authed(&self, login_hint: &str) -> Result<gd::DiscussionClient<'_>, String> {
         let token = self
@@ -79,17 +85,30 @@ impl LaunchpadDiscussions<'_> {
                 .is_ok_and(|db| self.request.check(&db).is_ok())
     }
 
+    fn check_topic(&self, key: &str, expected: &str) -> Result<(), String> {
+        if self
+            .request
+            .verified_node(key)
+            .is_none_or(|node| node.id != expected)
+        {
+            return Err("讨论已变化，请刷新后重试".into());
+        }
+        Ok(())
+    }
+
     fn publish(
         &self,
         target: &DiscussionTarget,
-        written: bool,
+        receipt: Receipt<'_>,
         update: impl FnOnce(&Database),
     ) -> Result<(), String> {
         let db = self.db.lock().map_err(|e| e.to_string())?;
         self.request.check(&db)?;
         let key = super::social::thread_key(&target.coord(), target.number);
-        if !written && !self.request.current(&key) {
-            return Err("Discussion changed".into());
+        match receipt {
+            Receipt::Read if !self.request.current(&key) => return Err("Discussion changed".into()),
+            Receipt::TopicWrite(id) => self.check_topic(&key, id)?,
+            Receipt::Read | Receipt::CommentWrite => {}
         }
         self.request.publish(key);
         update(&db);
@@ -171,7 +190,7 @@ impl LaunchpadDiscussions<'_> {
                 return Err("讨论编号与请求不符".into());
             }
             if is_first_page {
-                self.publish(target, false, |db| {
+                self.publish(target, Receipt::Read, |db| {
                     self.request.remember_node(
                         super::social::thread_key(&target.coord(), target.number),
                         VerifiedTopic {
@@ -219,7 +238,7 @@ impl LaunchpadDiscussions<'_> {
         )
         .await;
         if !detail.is_stale && !detail.id.is_empty() {
-            self.publish(target, false, |db| {
+            self.publish(target, Receipt::Read, |db| {
                 let resolved = db.merge_launchpad_discussion_state(
                     &LaunchpadDiscussionUpsert {
                         discussion_repo: target.coord(),
@@ -275,7 +294,7 @@ impl LaunchpadDiscussions<'_> {
             || self.current(target),
         )
         .await?;
-        self.publish(target, true, |db| {
+        self.publish(target, Receipt::TopicWrite(&topic.id), |db| {
             comment.comments_total = comment
                 .comments_total
                 .filter(|&n| n >= comment.comments_minimum);
@@ -322,8 +341,14 @@ impl LaunchpadDiscussions<'_> {
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
         let topic = self.resolve_topic(ctx, target, subject_id).await?;
         let result =
-            gd::vote_on_resolved_topic(ctx, &topic.id, topic.can_upvote, currently_upvoted).await?;
-        self.publish(target, true, |db| {
+            gd::vote_on_resolved_topic(ctx, &topic.id, topic.can_upvote, currently_upvoted, || {
+                let db = self.db.lock().map_err(|e| e.to_string())?;
+                self.request.check(&db)?;
+                let key = super::social::thread_key(&target.coord(), target.number);
+                self.check_topic(&key, &topic.id)
+            })
+            .await?;
+        self.publish(target, Receipt::TopicWrite(&topic.id), |db| {
             let _ = db.record_launchpad_upvote(
                 &target.coord(),
                 target.number,
@@ -348,7 +373,7 @@ impl LaunchpadDiscussions<'_> {
         let ctx = self.authed("请先登录 GitHub 账号后再顶帖")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
         let result = gd::toggle_comment_upvote(ctx, comment_id, currently_upvoted).await?;
-        self.publish(target, true, |_| {})?;
+        self.publish(target, Receipt::CommentWrite, |_| {})?;
         self.invalidate(target, AnonCacheScope::Comments);
         Ok(result)
     }
@@ -364,13 +389,16 @@ impl LaunchpadDiscussions<'_> {
     ) -> Result<LaunchpadReactionResult, String> {
         let ctx = self.authed("请先登录 GitHub 账号后再添加表情回应")?;
         let target = &DiscussionTarget::parse(discussion_repo, discussion_number)?;
-        if subject_id.trim().starts_with("D_") {
+        let write = if subject_id.trim().starts_with("D_") {
             gd::validate_discussion_subject_id(subject_id)?;
             gd::validate_reaction_content(content)?;
             self.resolve_topic(ctx, target, Some(subject_id)).await?;
-        }
+            Receipt::TopicWrite(subject_id.trim())
+        } else {
+            Receipt::CommentWrite
+        };
         let receipt = gd::toggle_reaction(ctx, subject_id, content, currently_reacted).await?;
-        self.publish(target, true, |db| {
+        self.publish(target, write, |db| {
             if let Some(vote) = &receipt.topic_vote {
                 let _ = db.record_launchpad_upvote(
                     &target.coord(),

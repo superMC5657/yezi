@@ -1,5 +1,7 @@
+import { parseLaunchpadCoord } from '../services/normalizeId';
 import fixture from '../../../../tests/fixtures/launchpad-submission.json';
-import { handleBuildLaunchpadIssueUrl } from '../demo/handlers/launchpad';
+import projects from '../../../../tests/fixtures/launchpad-projects.json';
+import { handleBuildLaunchpadIssueUrl, handlePreflightLaunchpadSubmission } from '../demo/handlers/launchpad';
 import { describe, expect, it } from 'vitest';
 import {
   buildPreviewLaunchpadEntry,
@@ -12,6 +14,7 @@ import type { LaunchpadPreflightResult } from '../types';
 
 const PASS_PREFLIGHT: LaunchpadPreflightResult = {
   ok: true,
+  expires_at: fixture.target.expiresAt,
   canonical_id: 'acme/hyper-term',
   forge: 'github',
   forge_host: 'github.com',
@@ -35,6 +38,56 @@ const PASS_PREFLIGHT: LaunchpadPreflightResult = {
 };
 
 describe('launchpadSubmit helpers', () => {
+  it.each(projects)('Demo 预检与预填保留同一项目 $url', ({ url, id, host, owner, repo }) => {
+    const result = handlePreflightLaunchpadSubmission({ repoUrl: url });
+    if (!id) {
+      expect(result).toMatchObject({ ok: false, canonical_id: '' });
+      return;
+    }
+    expect(result).toMatchObject({ ok: true, canonical_id: id, forge_host: host });
+    const issue = handleBuildLaunchpadIssueUrl({
+      baseIssueUrl: fixture.baseIssueUrl,
+      form: { ...fixture.form, repoUrl: url },
+      target: {
+        canonicalId: result.canonical_id, forge: result.forge, expiresAt: result.expires_at,
+        ok: result.ok, forgeHost: result.forge_host, owner: result.owner, repo: result.repo,
+        resolvedIconUrl: result.resolved_icon_url,
+      },
+    });
+    const final = new URL(issue).searchParams.get('repo_url')!;
+    expect(parseLaunchpadCoord(final)?.id).toBe(id);
+    expect(final.toLowerCase()).toBe(`https://${host === 'office' ? 'office.' : host}/${owner}/${repo}`);
+  });
+
+  it('rejects expired, incomplete and cross-forge preflight targets', () => {
+    const form = { ...fixture.form, repoUrl: 'acme/demo' };
+    const target = { ...fixture.target, forge: 'github', forgeHost: 'github.com', canonicalId: form.repoUrl };
+    for (const patch of [{ expiresAt: 1 }, { ok: false }, { forgeHost: '' }, { owner: '' }, { repo: '' },
+      { forge: 'gitea' }, { canonicalId: 'acme/other' }, { forge: 'gitea', canonicalId: 'gitea:github.com/acme/demo' }]) {
+      expect(() => handleBuildLaunchpadIssueUrl({
+        baseIssueUrl: fixture.baseIssueUrl, form, target: { ...target, ...patch },
+      })).toThrow('preflight_required');
+    }
+  });
+
+  it('Demo 对已经上架的项目提示更新资料', () => {
+    const result = handlePreflightLaunchpadSubmission({ repoUrl: '@Acme/Hyper-Term' });
+    expect(result.already_in_launchpad).toBe(true);
+    expect(result.checks).toContainEqual({
+      key: 'duplicate', status: 'warn', detail: '已在广场上架，再次提交会更新现有资料',
+    });
+  });
+
+  it('Demo 拒绝与预检不符的仓库并接受等价坐标', () => {
+    const build = (repoUrl: string) => handleBuildLaunchpadIssueUrl({
+      baseIssueUrl: fixture.baseIssueUrl, form: { ...fixture.form, repoUrl }, target: fixture.target,
+    });
+    for (const input of ['acme/demo', 'cb:acme/other', '', 'not a repo']) {
+      expect(() => build(input)).toThrow('preflight_required');
+    }
+    expect(build('https://codeberg.org/Acme/DEMO.git')).toBe(build('cb:acme/demo'));
+  });
+
   it('validates maker_note single-line and 140 Unicode char limit', () => {
     expect(validateMakerNote('')).toMatchObject({ ok: false, error: 'empty' });
     expect(validateMakerNote('   ')).toMatchObject({ ok: false, error: 'empty' });
@@ -94,6 +147,7 @@ describe('launchpadSubmit helpers', () => {
         customIconUrl: 'https://example.com/logo.png',
       },
       target: {
+        canonicalId: 'acme/hyper-term', forge: 'github', expiresAt: fixture.target.expiresAt,
         ok: true, forgeHost: 'github.com', owner: 'acme', repo: 'hyper-term',
         resolvedIconUrl: 'https://example.com/logo.png',
       },

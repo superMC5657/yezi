@@ -201,6 +201,7 @@ const DiscussionPanel: React.FC<LaunchpadDiscussionModalProps & {
   };
 
   const startReply = (threadId: string, target: LaunchpadDiscussionComment, isReply: boolean) => {
+    if (confirmDraft || !canWrite || detail?.locked) return;
     const targetLogin = target.author?.login ?? '';
     setReplyTo((prev) => ({ threadId, targetLogin, seq: (prev?.seq ?? 0) + 1 }));
     if (isReply && targetLogin) {
@@ -364,7 +365,7 @@ const DiscussionPanel: React.FC<LaunchpadDiscussionModalProps & {
               </button>
             )}
             {detail?.id && renderReactions(c.id, c.reaction_groups)}
-            {canWrite && !detail?.locked && (
+            {canWrite && !detail?.locked && !confirmDraft && (
               <button
                 type="button"
                 className="launchpad-comment-reply-btn"
@@ -457,8 +458,8 @@ const DiscussionPanel: React.FC<LaunchpadDiscussionModalProps & {
                 <span>{t('launchpad.open_on_github')}</span>
               </button>
             )}
-            {inviteButton(entry.qq_group_url, t('launchpad.join_qq_group'))}
-            {inviteButton(entry.discord_invite_url, t('launchpad.join_discord'))}
+            {bound && inviteButton(entry.qq_group_url, t('launchpad.join_qq_group'))}
+            {bound && inviteButton(entry.discord_invite_url, t('launchpad.join_discord'))}
           </div>
         </div>
         <div className="launchpad-dm-side">

@@ -1256,6 +1256,186 @@ async fn pulse_proof_avoids_a_second_lookup_but_does_not_survive_session_reset()
 }
 
 #[tokio::test]
+async fn reaction_fallback_checks_the_session_after_native_vote_returns() {
+    use super::social::{SocialClock, SocialRequest};
+    use std::sync::Arc;
+
+    #[derive(Clone, Copy)]
+    enum Change {
+        Session,
+        Token,
+        Node,
+        None,
+    }
+    for (removing, change) in [
+        (false, Change::Session),
+        (false, Change::Token),
+        (true, Change::Session),
+        (true, Change::Token),
+        (false, Change::Node),
+        (true, Change::Node),
+        (false, Change::None),
+        (true, Change::None),
+    ] {
+        let clock = Arc::new(Mutex::new(SocialClock::default()));
+        let tokens = Arc::new(Mutex::new(Some("tok".to_owned())));
+        let session = clock.clone();
+        let auth = tokens.clone();
+        let server = serve(move |req| {
+            if req.contains("discussion(number:") {
+                return Reply::ok(r#"{"data":{"repository":{"discussion":{"id":"D_7","locked":false,"viewerCanUpvote":true}}}}"#);
+            }
+            if req.contains(if removing { "removeUpvote" } else { "addUpvote" }) {
+                match change {
+                    Change::Session => session.lock().unwrap().reset(),
+                    Change::Token => *auth.lock().unwrap() = Some("other".into()),
+                    Change::Node => SocialRequest::begin(&auth, &session, Some("tok".into()), false)
+                        .remember_node(super::social::thread_key("o/r", 7), super::social::VerifiedTopic {
+                            id: "D_other".into(), locked: false, can_upvote: true,
+                        }),
+                    Change::None => {}
+                }
+                return Reply::ok(if removing {
+                    r#"{"errors":[{"type":"UNPROCESSABLE","message":"disabled"}]}"#
+                } else {
+                    r#"{"errors":[{"type":"FORBIDDEN","message":"disabled"}]}"#
+                });
+            }
+            if req.contains("removeReaction") {
+                return Reply::ok(r#"{"data":{"removeReaction":{"subject":{"id":"D_7","reactionGroups":[{"content":"THUMBS_UP","viewerHasReacted":false,"reactors":{"totalCount":3}}]}}}}"#);
+            }
+            if req.contains("addReaction") {
+                return Reply::ok(r#"{"data":{"addReaction":{"subject":{"id":"D_7","reactionGroups":[{"content":"THUMBS_UP","viewerHasReacted":true,"reactors":{"totalCount":4}}]}}}}"#);
+            }
+            Reply::status("400 Bad Request")
+        }).await;
+        let db = mem_db();
+        let service = super::discussion::LaunchpadDiscussions {
+            db: &db,
+            client: client(),
+            api_base: &server.base,
+            request: SocialRequest::begin(&tokens, &clock, Some("tok".into()), false),
+        };
+        let vote = service.toggle_upvote("o/r", 7, Some("D_7"), removing).await;
+        let requests = server.requests();
+        assert!(requests[1].contains(if removing {
+            "removeUpvote"
+        } else {
+            "addUpvote"
+        }));
+        if !matches!(change, Change::None) {
+            let error = vote.unwrap_err();
+            if matches!(change, Change::Node) {
+                assert!(error.contains("讨论已变化"));
+            } else {
+                assert_eq!(error, "GitHub session changed");
+            }
+            assert_eq!(server.hits(), 2, "lookup and native mutation only");
+            assert!(db
+                .lock()
+                .unwrap()
+                .get_launchpad_discussion_state("o/r", 7)
+                .unwrap()
+                .is_none());
+        } else {
+            let receipt = vote.unwrap();
+            assert_eq!(receipt.mode, super::LaunchpadVoteMode::Reaction);
+            assert_eq!(receipt.viewer_has_upvoted, !removing);
+            assert_eq!(server.hits(), 3);
+            assert!(requests[2].contains(if removing {
+                "removeReaction"
+            } else {
+                "addReaction"
+            }));
+        }
+    }
+}
+
+#[tokio::test]
+async fn late_reaction_cannot_publish_over_a_replaced_topic() {
+    use crate::test_support::serve_concurrent;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+    for removing in [false, true] {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let server = serve_concurrent({
+            let (started, release) = (started.clone(),release.clone());
+            move |req| {
+                let (started, release) = (started.clone(),release.clone());
+                async move {
+                    let action = if removing { "removeReaction" } else { "addReaction" };
+                    if req.contains(action) {
+                        started.notify_one();
+                        release.notified().await;
+                        return Reply::ok(serde_json::json!({"data":{(action):{"subject":{
+                            "id":"D_old","reactionGroups":[{"content":"THUMBS_UP",
+                            "viewerHasReacted":!removing,"reactors":{"totalCount":4}}]
+                        }}}}).to_string());
+                    }
+                    if req.contains("mutation") {
+                        return Reply::ok(r#"{"errors":[{"type":"FORBIDDEN","message":"disabled"}]}"#);
+                    }
+                    Reply::ok(r#"{"data":{"repository":{"discussion":{"id":"D_new","number":7,"viewerCanUpvote":true,"upvoteCount":42,"viewerHasUpvoted":true,"comments":{"totalCount":0,"nodes":[]}}}}}"#)
+                }
+            }
+        }).await;
+        let db = mem_db();
+        let clock = Default::default();
+        let tokens = Mutex::new(Some("tok".into()));
+        let open = || super::discussion::LaunchpadDiscussions {
+            db: &db,
+            client: client(),
+            api_base: &server.base,
+            request: super::social::SocialRequest::begin(
+                &tokens,
+                &clock,
+                Some("tok".into()),
+                false,
+            ),
+        };
+        let first = open();
+        first.request.remember_node(
+            "o/r#7".into(),
+            super::social::VerifiedTopic {
+                id: "D_old".into(),
+                locked: false,
+                can_upvote: true,
+            },
+        );
+        let refresh = async {
+            started.notified().await;
+            assert_eq!(open().get("o/r", 7, None, true).await.unwrap().id, "D_new");
+            release.notify_one();
+        };
+        let (vote, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                first.toggle_upvote("o/r", 7, Some("D_old"), removing),
+                refresh
+            )
+        })
+        .await
+        .unwrap();
+        assert!(vote.unwrap_err().contains("讨论已变化"));
+        assert_eq!(server.hits(), 3);
+        let row = db
+            .lock()
+            .unwrap()
+            .get_launchpad_discussion_state("o/r", 7)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                row.node_id.as_str(),
+                row.upvote_count,
+                row.viewer_has_upvoted
+            ),
+            ("D_new", 42, Some(true))
+        );
+    }
+}
+
+#[tokio::test]
 async fn verified_topic_preserves_lock_and_reaction_fallback() {
     let server = serve(|req| {
         if req.contains("discussion(number:") {

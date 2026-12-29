@@ -17,7 +17,11 @@ import {
 import { handleClearFeedFeedback, handleDismissFeatured, handleGetFeaturedPage } from './featured';
 import { handleDemoLifecycle, handleGetInstalledApps, handleInstallApp, handleSetAppHidden } from './installer';
 import { handleSaveSetting } from './settings';
-import { handleToggleLaunchpadUpvote, handleGetLaunchpadFeed } from './launchpad';
+import {
+  handleAddLaunchpadComment, handleGetLaunchpadDiscussion, handleGetLaunchpadFeed, handlePreflightLaunchpadSubmission,
+  handleSyncLaunchpadDiscussions, handleToggleLaunchpadCommentUpvote, handleToggleLaunchpadReaction,
+  handleToggleLaunchpadUpvote,
+} from './launchpad';
 import { handleAddFavorite, handleGetFavoriteEntries, handleGetFavorites, handleToggleFavorite } from './social';
 
 const LOCAL_ID = 'tw93/pake';
@@ -217,6 +221,86 @@ describe('favorites keep uncataloged entries', () => {
   });
 });
 
+describe('Demo 广场投稿重复性', () => {
+  it.each([
+    ['no-such-maker/demo', false, false, '未在广场或精选目录发现重复条目'],
+    ['localsend/localsend', false, true, '已在精选库，仍可补充广场曝光或直接完善目录'],
+    [LAUNCHPAD_ID, true, false, '已在广场上架，再次提交会更新现有资料'],
+    [LAUNCHPAD_ID, true, true, '已在精选库与广场中，再次提交会更新广场资料'],
+  ] as const)('%s 广场 %s 目录 %s', (repoUrl, listed, cataloged, detail) => {
+    if (listed && cataloged) {
+      const local = demoStore().customApps.find((row) => row.id === LOCAL_ID)!;
+      demoStore().customApps.push({ ...local, id: repoUrl, status: 'local_collected' });
+    }
+    const result = handlePreflightLaunchpadSubmission({ repoUrl });
+    expect(result).toMatchObject({ already_in_launchpad: listed, already_in_catalog: cataloged });
+    expect(result.checks).toContainEqual({ key: 'duplicate', status: listed || cataloged ? 'warn' : 'pass', detail });
+  });
+});
+
+describe('Demo 广场讨论绑定', () => {
+  it('NoteFlow 不绑定讨论，拒绝无绑定和未知仓库的读写', () => {
+    const note = handleGetLaunchpadFeed({}).spotlight.find((e) => e.summary.name === 'NoteFlow')!;
+    expect(note).toMatchObject({
+      discussion_repo: '', discussion_number: 0, discussion_node_id: null, discussion_url: '',
+      discussion_upvotes: 0, discussion_comments_count: 0,
+    });
+    expect(handleSyncLaunchpadDiscussions({}).some((item) => item.id === note.summary.id)).toBe(false);
+    for (const target of [
+      { discussionRepo: '', discussionNumber: 0 },
+      { discussionRepo: 'unknown/other', discussionNumber: 101 },
+    ]) {
+      expect(() => handleGetLaunchpadDiscussion(target)).toThrow('讨论不存在');
+      expect(() => handleToggleLaunchpadUpvote(target)).toThrow('讨论不存在');
+      expect(() => handleAddLaunchpadComment({ ...target, body: 'x' })).toThrow('讨论不存在');
+      expect(() => handleToggleLaunchpadReaction(target)).toThrow('讨论不存在');
+    }
+    const { upvotes, comments, postReactions } = demoStore().launchpad;
+    expect([upvotes.size, comments.size, postReactions.size]).toEqual([0, 0, 0]);
+  });
+
+  it('跨仓同号时隔离主帖、评论、回复和表情，仓库大小写不产生新帖', () => {
+    const feed = handleGetLaunchpadFeed({});
+    const a = { discussionRepo: feed.discussions_repo, discussionNumber: 101 };
+    const b = { discussionRepo: 'quietbyte/clipnest', discussionNumber: 101 };
+    const first = handleGetLaunchpadDiscussion(a);
+    const other = structuredClone(handleGetLaunchpadDiscussion(b));
+    const root = first.comments[0].id;
+    expect(first.id).not.toBe(other.id);
+    expect(root).not.toBe(other.comments[0].id);
+    expect(other.url).toBe('https://github.com/quietbyte/clipnest/discussions/101');
+    handleToggleLaunchpadUpvote({ ...a, subjectId: first.id, currentlyUpvoted: false });
+    handleAddLaunchpadComment({ ...a, discussionId: first.id, body: 'new post' });
+    handleAddLaunchpadComment({ ...a, replyToId: root, body: 'reply' });
+    handleToggleLaunchpadCommentUpvote({ ...a, commentId: root });
+    for (const subjectId of [first.id, root]) {
+      handleToggleLaunchpadReaction({ ...a, subjectId, content: 'ROCKET' });
+      expect(() => handleToggleLaunchpadReaction({ ...b, subjectId, content: 'ROCKET' })).toThrow();
+    }
+    expect(() => handleToggleLaunchpadUpvote({ ...b, subjectId: first.id })).toThrow();
+    expect(() => handleAddLaunchpadComment({ ...b, discussionId: first.id, body: 'wrong' })).toThrow();
+    expect(() => handleAddLaunchpadComment({ ...b, replyToId: root, body: 'wrong' })).toThrow();
+    expect(() => handleToggleLaunchpadCommentUpvote({ ...b, commentId: root })).toThrow();
+    const updated = handleGetLaunchpadDiscussion({ ...a, discussionRepo: a.discussionRepo.toUpperCase() });
+    expect(updated.viewer_has_upvoted).toBe(true);
+    expect(updated.comments.at(-1)?.body).toBe('new post');
+    expect(updated.comments[0].replies.at(-1)?.body).toBe('reply');
+    expect(updated.comments[0].viewer_has_upvoted).toBe(true);
+    for (const item of [updated, updated.comments[0]]) {
+      expect(item.reaction_groups).toContainEqual({ content: 'ROCKET', count: 1, viewer_has_reacted: true });
+    }
+    expect(handleGetLaunchpadDiscussion(b)).toEqual({ ...other, created_at: expect.any(String) });
+    const pulse = handleSyncLaunchpadDiscussions({}).filter((row) => row.discussion_number === 101);
+    expect(pulse).toHaveLength(2);
+    for (const detail of [updated, other]) {
+      expect(pulse.find((row) => row.discussion_node_id === detail.id)).toMatchObject({
+        discussion_upvotes: detail.upvote_count, discussion_comments_count: detail.comments_total,
+        viewer_has_upvoted: detail.viewer_has_upvoted,
+      });
+    }
+  });
+});
+
 describe('resetDemoStore isolates every slice', () => {
   it('drops persisted and session state in one call', () => {
     handleToggleFavorite({ appId: TREND_ID });
@@ -224,7 +308,9 @@ describe('resetDemoStore isolates every slice', () => {
     handleDismissFeatured({ target: 'dev', scope: 'category' });
     handleSaveSearchListCache({ cacheKey: 'k', normQuery: 'q', payloadJson: '[]' });
     const lp = handleGetLaunchpadFeed({}).spotlight[0];
-    handleToggleLaunchpadUpvote({ discussionNumber: lp.discussion_number, currentlyUpvoted: false });
+    handleToggleLaunchpadUpvote({
+      discussionRepo: lp.discussion_repo, discussionNumber: lp.discussion_number, currentlyUpvoted: false,
+    });
     demoStore().iconLevel.set('x/y', 3);
 
     resetDemoStore();

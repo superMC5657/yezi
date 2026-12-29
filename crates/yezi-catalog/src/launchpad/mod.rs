@@ -39,21 +39,71 @@ pub(crate) fn parse_rfc3339_secs(raw: &str) -> Option<i64> {
         .map(|t| t.unix_timestamp())
 }
 
+// 数据仓的短键可能同时表示公开子组和内网实例。仅在完整字段可重建原键时采用声明的主机。
+fn manifest_item_id(item: &RawLaunchpadItem) -> Option<String> {
+    if item.forge.eq_ignore_ascii_case("gitlab") && !item.forge_host.is_empty() {
+        let host = item.forge_host.to_ascii_lowercase();
+        let prefix = if host == "gitlab.com" {
+            String::new()
+        } else {
+            format!("{host}/")
+        };
+        if item
+            .id
+            .eq_ignore_ascii_case(&format!("gitlab:{prefix}{}/{}", item.owner, item.repo))
+        {
+            let coord = yezi_model::UniversalRepoCoord {
+                forge: yezi_model::ForgeType::GitLab,
+                host,
+                owner: item.owner.clone(),
+                repo: item.repo.clone(),
+            };
+            return canonical_id(&coord.to_app_id());
+        }
+    }
+    canonical_id(&item.id)
+}
+
+#[derive(Default)]
+struct ManifestIds {
+    canonical: HashSet<String>,
+    aliases: HashMap<String, String>,
+}
+
+impl ManifestIds {
+    fn insert(&mut self, raw: &str, id: &str) -> bool {
+        let inserted = self.canonical.insert(id.to_owned());
+        if !raw.eq_ignore_ascii_case(id) {
+            self.aliases.insert(raw.to_ascii_lowercase(), id.to_owned());
+        }
+        inserted
+    }
+
+    // 同名公开子组和内网实例都存在时，优先采用精确的规范键。
+    fn resolve_pin(&self, raw: &str) -> Option<String> {
+        let key = raw.to_ascii_lowercase();
+        self.canonical
+            .get(&key)
+            .or_else(|| self.aliases.get(&key))
+            .cloned()
+            .or_else(|| canonical_id(raw).filter(|id| self.canonical.contains(id)))
+    }
+}
+
 /// 镜像响应严格校验：每条 `id` 必须是合法规范标识，`pinned` 引用必须存在。
 pub fn validate_manifest_strict(manifest: &RawLaunchpadManifest) -> Result<(), String> {
-    let mut ids = HashSet::new();
+    let mut ids = ManifestIds::default();
     for item in &manifest.items {
-        let Some(id) = canonical_id(&item.id) else {
+        let Some(id) = manifest_item_id(item) else {
             return Err(format!(
                 "清单含非法应用标识: {}",
                 crate::log_support::short_reason(&item.id)
             ));
         };
-        ids.insert(id);
+        ids.insert(&item.id, &id);
     }
     for pin in &manifest.pinned {
-        let ok = canonical_id(&pin.id).is_some_and(|id| ids.contains(&id));
-        if !ok {
+        if ids.resolve_pin(&pin.id).is_none() {
             return Err(format!(
                 "置顶引用不存在的应用: {}",
                 crate::log_support::short_reason(&pin.id)
@@ -63,16 +113,16 @@ pub fn validate_manifest_strict(manifest: &RawLaunchpadManifest) -> Result<(), S
     Ok(())
 }
 
-fn admit_unique_id(seen: &mut HashSet<String>, raw_id: &str) -> Option<String> {
-    let Some(id) = canonical_id(raw_id) else {
+fn admit_unique_id(seen: &mut ManifestIds, item: &RawLaunchpadItem) -> Option<String> {
+    let Some(id) = manifest_item_id(item) else {
         log::debug!(
             target: "launchpad",
             "skip invalid id: {}",
-            crate::log_support::short_reason(raw_id)
+            crate::log_support::short_reason(&item.id)
         );
         return None;
     };
-    if !seen.insert(id.clone()) {
+    if !seen.insert(&item.id, &id) {
         log::debug!(target: "launchpad", "skip duplicate id: {}", id);
         return None;
     }
@@ -81,28 +131,9 @@ fn admit_unique_id(seen: &mut HashSet<String>, raw_id: &str) -> Option<String> {
 
 /// 规整清单：`id` 归一、剥离 `data:` 图标、丢弃非法与重复条目，返回可安全落盘的副本。
 pub fn sanitize_manifest(mut manifest: RawLaunchpadManifest) -> RawLaunchpadManifest {
-    let mut seen = HashSet::new();
-    let mut aliases = HashMap::new();
+    let mut seen = ManifestIds::default();
     manifest.items.retain_mut(|item| {
-        // 旧快照的多级 GitLab.com 路径可能以自建主机名开头。仅在完整坐标
-        // 能证明是同一项目时消歧，不能把讨论绑定套到同名自建项目上。
-        if item.forge.eq_ignore_ascii_case("gitlab")
-            && item.forge_host.eq_ignore_ascii_case("gitlab.com")
-            && item.owner.contains('/')
-            && item
-                .id
-                .eq_ignore_ascii_case(&format!("gitlab:{}/{}", item.owner, item.repo))
-        {
-            let Some(id) = canonical_id(&format!("gitlab:gitlab.com/{}/{}", item.owner, item.repo))
-            else {
-                return false;
-            };
-            if !item.id.eq_ignore_ascii_case(&id) {
-                aliases.insert(item.id.to_ascii_lowercase(), id.clone());
-                item.id = id;
-            }
-        }
-        let Some(id) = admit_unique_id(&mut seen, &item.id) else {
+        let Some(id) = admit_unique_id(&mut seen, item) else {
             return false;
         };
         item.id = id;
@@ -125,8 +156,8 @@ pub fn sanitize_manifest(mut manifest: RawLaunchpadManifest) -> RawLaunchpadMani
         true
     });
     for pin in &mut manifest.pinned {
-        if let Some(id) = aliases.get(&pin.id.to_ascii_lowercase()) {
-            pin.id.clone_from(id);
+        if let Some(id) = seen.resolve_pin(&pin.id) {
+            pin.id = id;
         }
     }
     manifest
@@ -139,11 +170,11 @@ pub fn partition_spotlight_and_recent(
     manifest: &RawLaunchpadManifest,
     now_secs: i64,
 ) -> (Vec<LaunchpadEntry>, Vec<LaunchpadEntry>) {
-    let mut seen = HashSet::new();
+    let mut seen = ManifestIds::default();
     let mut by_id: HashMap<String, &RawLaunchpadItem> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     for item in &manifest.items {
-        let Some(id) = admit_unique_id(&mut seen, &item.id) else {
+        let Some(id) = admit_unique_id(&mut seen, item) else {
             continue;
         };
         by_id.insert(id.clone(), item);
@@ -153,7 +184,7 @@ pub fn partition_spotlight_and_recent(
     let mut active: Vec<(u32, String, &RawLaunchpadPin)> = Vec::new();
     let mut pinned_seen = HashSet::new();
     for pin in &manifest.pinned {
-        let Some(id) = canonical_id(&pin.id) else {
+        let Some(id) = seen.resolve_pin(&pin.id) else {
             continue;
         };
         if !by_id.contains_key(&id) || !pinned_seen.insert(id.clone()) {

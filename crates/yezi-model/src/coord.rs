@@ -49,13 +49,31 @@ pub struct UniversalRepoCoord {
     pub repo: String,
 }
 
-// The single-label host "gitlab" is valid on private networks. A matching
-// top-level group on gitlab.com needs the same disambiguation as a dotted group.
+// 数据仓按主机名中的 gitlab 识别实例。intranet 还兼容已有的内网短标识。
+fn gitlab_instance(hostname: &str) -> bool {
+    hostname == "intranet" || hostname.contains("gitlab")
+}
+
 fn gitlab_host_prefix(first: &str) -> bool {
-    first.contains(['.', ':']) || first.eq_ignore_ascii_case("gitlab")
+    first.contains(['.', ':'])
+        || first.eq_ignore_ascii_case("gitlab")
+        || first.eq_ignore_ascii_case("intranet")
 }
 
 impl UniversalRepoCoord {
+    /// 无法从名字推断平台的单标签 GitLab 使用显式尾点。请求 API 时仍使用原主机。
+    pub fn project_url(&self) -> String {
+        let marker = if self.forge == ForgeType::GitLab
+            && !self.host.contains(['.', ':'])
+            && !gitlab_instance(&self.host.to_ascii_lowercase())
+        {
+            "."
+        } else {
+            ""
+        };
+        format!("https://{}{marker}/{}/{}", self.host, self.owner, self.repo)
+    }
+
     pub fn to_app_id(&self) -> String {
         let ambiguous_group = self.forge == ForgeType::GitLab
             && self
@@ -66,6 +84,9 @@ impl UniversalRepoCoord {
             format!("{}/{}", self.owner, self.repo)
         } else if self.host == self.forge.default_host() && !ambiguous_group {
             format!("{}:{}/{}", self.forge.as_str(), self.owner, self.repo)
+        } else if self.forge == ForgeType::GitLab && !gitlab_host_prefix(&self.host) {
+            // 已知坐标中的任意单标签主机用尾点显式标记，避免与公开子组共用键。
+            format!("gitlab:{}./{}/{}", self.host, self.owner, self.repo)
         } else {
             format!(
                 "{}:{}/{}/{}",
@@ -287,16 +308,15 @@ impl RepositoryUrlParser {
             if let (Some(host), Some(owner), Some(repo)) =
                 (parts.next(), parts.next(), parts.next())
             {
+                let explicit_gitlab = host
+                    .strip_suffix('.')
+                    .is_some_and(|name| !name.contains(['.', ':']));
                 let host = normalize_url_host(host, s.starts_with("https://"));
                 let forge = if ForgeType::GitHub.matches_host(&host) {
                     ForgeType::GitHub
                 } else if ForgeType::Codeberg.matches_host(&host) {
                     ForgeType::Codeberg
-                } else if ForgeType::GitLab.matches_host(&host)
-                    || parse_valid_hostname(&host)?
-                        .split('.')
-                        .any(|segment| segment == "gitlab")
-                {
+                } else if explicit_gitlab || gitlab_instance(&parse_valid_hostname(&host)?) {
                     let (_, path) = rest.split_once('/')?;
                     let path = path.split(['?', '#']).next()?;
                     return gitlab_project(&host, path.split("/-/").next()?);
@@ -324,7 +344,11 @@ impl RepositoryUrlParser {
                     let (first, tail) = rest.split_once('/')?;
                     return if gitlab_host_prefix(first) && tail.trim_end_matches('/').contains('/')
                     {
-                        gitlab_project(first, tail)
+                        let host = first
+                            .strip_suffix('.')
+                            .filter(|h| !h.contains(['.', ':']))
+                            .unwrap_or(first);
+                        gitlab_project(host, tail)
                     } else {
                         gitlab_project(forge.default_host(), rest)
                     };

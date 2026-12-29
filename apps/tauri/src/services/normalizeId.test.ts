@@ -19,6 +19,15 @@ it.each(projects)('投稿项目保留完整主机和子组 $url', ({ url, id, ho
   }
 });
 
+it('显式单标签主机和同名公开子组使用不同的项目键', () => {
+  expect(parseCanonicalCoord('gitlab:office./team/tool')).toMatchObject({
+    id: 'gitlab:office./team/tool', forge_host: 'office', owner: 'team',
+  });
+  expect(parseCanonicalCoord('https://gitlab.com/office/team/tool')).toMatchObject({
+    id: 'gitlab:office/team/tool', forge_host: 'gitlab.com', owner: 'office/team',
+  });
+});
+
 describe('normalizeId（canonical 深度，与后端 canonical_lookup_id 同值）', () => {
   it('裸 owner/repo 与大小写漂移归一', () => {
     expect(normalizeId('RustDesk/RustDesk')).toBe('rustdesk/rustdesk');

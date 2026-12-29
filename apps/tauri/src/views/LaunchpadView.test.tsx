@@ -192,6 +192,16 @@ describe('LaunchpadView', () => {
     expect(api.openUrl).toHaveBeenCalledWith('https://codeberg.org/pix/palette');
   });
 
+  it('自建 GitLab 源链接保留单标签主机标记和完整子组路径', async () => {
+    const id = 'gitlab:office./team/sub/tool';
+    const item = entry(id, { forge: 'gitlab' });
+    Object.assign(item.summary, { forge_host: 'office', owner: 'team/sub', repo: 'tool' });
+    api.getLaunchpadFeed.mockResolvedValue(feed([], [item]));
+    renderView();
+    fireEvent.click(await screen.findByTestId('launchpad-source-' + id));
+    expect(api.openUrl).toHaveBeenCalledWith('https://office./team/sub/tool');
+  });
+
   it('未登录点击 Star 不发写请求并引导账号设置', async () => {
     api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('acme/hyper')]));
     const { props } = renderView({ oauthUser: null });
@@ -301,16 +311,19 @@ describe('LaunchpadView', () => {
   });
 
   it.each(['', 'https://example.com/forum'])('没有绑定讨论时保留顶帖和评论按钮，只转交有效外链 %s', async (url) => {
-    api.getLaunchpadFeed.mockResolvedValue(feed([], [entry('solo/tool', {
-      discussion_repo: '', discussion_number: 0, discussion_url: url, discussion_node_id: null,
-    })]));
+    const { handleGetLaunchpadFeed } = await import('../demo/handlers/launchpad');
+    const note = handleGetLaunchpadFeed({}).spotlight.find((e) => e.summary.name === 'NoteFlow')!;
+    api.getLaunchpadFeed.mockResolvedValue(feed([{ ...note, discussion_url: url }], []));
     const { props } = renderView();
-    fireEvent.click(await screen.findByTestId('launchpad-upvote-solo/tool'));
-    fireEvent.click(screen.getByTestId('launchpad-discussion-solo/tool'));
+    fireEvent.click(await screen.findByTestId('launchpad-upvote-' + note.summary.id));
+    fireEvent.click(screen.getByTestId('launchpad-discussion-' + note.summary.id));
     expect(api.toggleLaunchpadUpvote).not.toHaveBeenCalled();
     expect(api.getLaunchpadDiscussion).not.toHaveBeenCalled();
     expect(api.openUrl.mock.calls).toEqual(url ? [[url], [url]] : []);
     expect(props.onOpenDetail).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('launchpad-card-' + note.summary.id));
+    expect(props.onOpenDetail).toHaveBeenCalledWith(note.summary.id);
+    expect(api.getLaunchpadDiscussion).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -995,9 +1008,48 @@ describe('LaunchpadView 筛选与讨论', () => {
     }]]);
   });
 
+  it.each([['a/forum', 2], ['b/forum', 1]] as const)(
+    '单独改绑到 %s #%i 后确认草稿才能继续回复', async (repo, number) => {
+      const project = (r: string, n: number) => entry('test/change', {
+        discussion_repo: r, discussion_number: n, discussion_url: '',
+      });
+      const detail = (id: string, n: number) => ({
+        id, number: n, title: id, body: id, created_at: '', locked: false, closed: false,
+        upvote_count: 0, viewer_has_upvoted: false, viewer_can_upvote: true, viewer_can_comment: true,
+        auth_required_for_write: false, comments_total: 2, has_next_page: false, comments: [{
+          id: 'DC_root', body: 'root', created_at: '', author: { login: 'alice' },
+          replies: [{ id: 'DC_child', body: 'nested', created_at: '', author: { login: 'bob' }, replies: [] }],
+        }],
+      });
+      api.getLaunchpadFeed.mockResolvedValue(feed([], [project('a/forum', 1)]));
+      api.getLaunchpadDiscussion.mockResolvedValueOnce(detail('D_old', 1)).mockResolvedValueOnce(detail('D_new', number));
+      api.addLaunchpadComment.mockRejectedValueOnce(new Error('offline'));
+      renderView();
+      const open = await screen.findByTestId('launchpad-discussion-test/change');
+      const refresh = screen.getByRole('button', { name: '刷新' });
+      fireEvent.click(open);
+      fireEvent.click(await screen.findByTestId('launchpad-comment-reply-DC_root'));
+      fireEvent.change(screen.getByTestId('launchpad-comment-input'), { target: { value: 'draft' } });
+      api.getLaunchpadFeed.mockResolvedValue(feed([], [project(repo, number)]));
+      await act(async () => { fireEvent.click(refresh); });
+      expect(screen.getByText('nested')).toBeTruthy();
+      for (const id of ['DC_root', 'DC_child']) expect(screen.queryByTestId('launchpad-comment-reply-' + id)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '使用此草稿' }));
+      expect(api.addLaunchpadComment).not.toHaveBeenCalled();
+      expect((screen.getByTestId('launchpad-comment-input') as HTMLTextAreaElement).value).toBe('draft');
+      fireEvent.click(screen.getByTestId('launchpad-comment-reply-DC_root'));
+      fireEvent.click(screen.getByTestId('launchpad-comment-reply-DC_child'));
+      await act(async () => { fireEvent.click(screen.getByTestId('launchpad-comment-send')); });
+      expect(api.addLaunchpadComment).toHaveBeenCalledWith({
+        discussionRepo: repo, discussionNumber: number, discussionId: 'D_new', body: '@bob draft', replyToId: 'DC_root',
+      });
+    },
+  );
+
   it('刷新改绑时丢弃旧读取与评论回执，确认后才把草稿交给新讨论', async () => {
     const project = (repo: string, number: number) => entry('test/change', {
       discussion_repo: repo, discussion_number: number, discussion_url: '',
+      qq_group_url: 'https://qm.qq.com/q/Test_1', discord_invite_url: 'https://discord.gg/Test-2',
     });
     const detail = (id: string, number: number) => ({
       id, number, title: id, body: 'body ' + id, created_at: '', locked: false, closed: false,
@@ -1009,7 +1061,10 @@ describe('LaunchpadView 筛选与讨论', () => {
     api.getLaunchpadFeed.mockResolvedValue(feed([], [project('a/forum', 1)]));
     api.getLaunchpadDiscussion.mockResolvedValueOnce(detail('A1', 1))
       .mockImplementationOnce(() => new Promise((resolve) => { lateRead = resolve; }))
-      .mockResolvedValueOnce(detail('B2', 2))
+      .mockResolvedValueOnce({ ...detail('B2', 2), comments: [{
+        id: 'DC_root', body: 'root message', created_at: '', author: { login: 'alice' },
+        replies: [{ id: 'DC_child', body: 'nested message', created_at: '', author: { login: 'bob' }, replies: [] }],
+      }] })
       .mockResolvedValueOnce({ ...detail('B3', 3), auth_required_for_write: true });
     api.addLaunchpadComment.mockImplementationOnce(() => new Promise((resolve) => { lateWrite = resolve; }))
       .mockRejectedValueOnce(new Error('offline'));
@@ -1034,6 +1089,11 @@ describe('LaunchpadView 筛选与讨论', () => {
       lateWrite({ id: 'late', body: 'stale comment', comments_total: 99 });
     });
     expect(screen.getByText('body B2')).toBeTruthy();
+    expect(screen.getByText('nested message')).toBeTruthy();
+    expect(screen.queryByTestId('launchpad-comment-reply-DC_root')).toBeNull();
+    expect(screen.queryByTestId('launchpad-comment-reply-DC_child')).toBeNull();
+    expect(screen.getByRole('button', { name: '加入 QQ 群' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '加入 Discord' })).toBeTruthy();
     expect(screen.queryByText('stale comment')).toBeNull();
     expect(open.textContent).toBe('2');
     expect(screen.getByText(/讨论已变更/)).toBeTruthy();
@@ -1045,11 +1105,15 @@ describe('LaunchpadView 筛选与讨论', () => {
     expect(api.addLaunchpadComment).toHaveBeenLastCalledWith({
       discussionRepo: 'b/forum', discussionNumber: 2, discussionId: 'B2', body: 'old draft', replyToId: undefined,
     });
+    expect(screen.getByTestId('launchpad-comment-reply-DC_root')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('launchpad-comment-reply-DC_child'));
+    expect((screen.getByTestId('launchpad-comment-input') as HTMLTextAreaElement).value).toBe('@bob old draft');
     await rebind('b/forum', 3);
     expect(screen.getByText(/讨论已变更/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: '使用此草稿' })).toBeNull();
     expect(screen.getByTestId('launchpad-login-bar')).toBeTruthy();
     await rebind('', 0);
+    expect(screen.queryByText(/加入 QQ 群|加入 Discord/)).toBeNull();
     expect(screen.getByText(/讨论已变更/)).toBeTruthy();
     expect(screen.queryByTestId('launchpad-comment-send')).toBeNull();
     expect(api.getLaunchpadDiscussion).toHaveBeenCalledTimes(4);

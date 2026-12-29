@@ -151,7 +151,7 @@ impl LaunchpadDiscussionModal {
             window,
             |this, _, event: &crate::stores::AppEvent, window, cx| {
                 if matches!(event, crate::stores::AppEvent::OAuthChanged) {
-                    this.reset_discussion(cx);
+                    this.reset_discussion(window, cx);
                     this.draft_text.clear();
                     this.draft_needs_confirmation = false;
                     this.composer_input
@@ -163,8 +163,8 @@ impl LaunchpadDiscussionModal {
         );
         let mut subs = vec![sub_input, sub_store, account];
         if let Some(view) = source.upgrade() {
-            subs.push(cx.observe(&view, |this, source, cx| {
-                if this.sync_binding(cx) {
+            subs.push(cx.observe_in(&view, window, |this, source, window, cx| {
+                if this.sync_binding(window, cx) {
                     this.load_discussion(false, cx);
                 } else if this.waiting_for_vote && !this.card_vote_pending(cx) {
                     this.waiting_for_vote = false;
@@ -224,7 +224,7 @@ impl LaunchpadDiscussionModal {
             focus_handle: cx.focus_handle(),
             _subscriptions: subs,
         };
-        modal.sync_binding(cx);
+        modal.sync_binding(window, cx);
         modal.load_discussion(false, cx);
         modal
     }
@@ -294,13 +294,17 @@ impl LaunchpadDiscussionModal {
             alt_raw
         };
         let snippet = format!("![{alt}]({url})\n");
-        self.image_url_error = None;
         self.composer_popover = None;
+        self.clear_image_inputs(window, cx);
+        self.edit_composer(ComposerEdit::Image(&snippet), window, cx);
+    }
+
+    fn clear_image_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.image_url_error = None;
         self.image_url_input
             .update(cx, |st, cx| st.set_value(String::new(), window, cx));
         self.image_alt_input
             .update(cx, |st, cx| st.set_value(String::new(), window, cx));
-        self.edit_composer(ComposerEdit::Image(&snippet), window, cx);
     }
 
     pub fn can_write(&self, cx: &App) -> bool {
@@ -370,7 +374,7 @@ impl LaunchpadDiscussionModal {
         self.sending_comment = false;
     }
 
-    fn reset_discussion(&mut self, cx: &mut Context<Self>) {
+    fn reset_discussion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.req_seq += 1;
         self.read_epoch = self.read_epoch.wrapping_add(1);
         self.discussion_read.cancel();
@@ -389,10 +393,10 @@ impl LaunchpadDiscussionModal {
         self.composer_preview = false;
         self.composer_preview_doc = None;
         self.composer_popover = None;
-        self.image_url_error = None;
+        self.clear_image_inputs(window, cx);
     }
 
-    fn sync_binding(&mut self, cx: &mut Context<Self>) -> bool {
+    fn sync_binding(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (Some(source), Some(id)) = (self.source.upgrade(), self.app_id.as_deref()) else {
             return false;
         };
@@ -403,7 +407,7 @@ impl LaunchpadDiscussionModal {
             return false;
         }
         let repo = repo.to_owned();
-        self.reset_discussion(cx);
+        self.reset_discussion(window, cx);
         self.draft_needs_confirmation = !self.draft_text.trim().is_empty();
         self.discussion_repo = repo;
         self.discussion_number = number;

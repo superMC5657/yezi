@@ -645,7 +645,7 @@ impl AppStore {
 
     pub(super) fn discard_file_updates(&mut self) {
         self.installs.waiting_gates.clear();
-        self.navigation.modal_stack.retain(|modal| {
+        self.navigation.retain_modals(|modal| {
             !matches!(
                 modal,
                 OpenModal::InstallConfirm(InstallConfirmRequest {

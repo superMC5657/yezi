@@ -1,5 +1,5 @@
 import { getLaunchpadSubmitIssueUrl } from '../../config/projectConfig';
-import type { LaunchpadSubmitFormInput } from '../../utils/launchpadSubmit';
+import type { LaunchpadSubmitFormInput, LaunchpadTarget } from '../../utils/launchpadSubmit';
 import type {
   LaunchpadDiscussionComment,
   LaunchpadDiscussionDetail,
@@ -155,13 +155,16 @@ export function validateLaunchpadInvites(discordInviteUrl: string, qqGroupUrl: s
 export async function buildLaunchpadIssueUrl(
   baseIssueUrl: string | undefined,
   form: LaunchpadSubmitFormInput,
-  preflight: Pick<LaunchpadPreflightResult, 'ok' | 'owner' | 'repo' | 'forge_host' | 'resolved_icon_url'>,
+  preflight: LaunchpadTarget,
 ): Promise<string> {
   return tauriInvoke<string>(CMD.buildLaunchpadIssueUrl, {
     baseIssueUrl: baseIssueUrl?.trim() || getLaunchpadSubmitIssueUrl(),
     form: { ...form, makerNoteEn: form.makerNoteEn ?? '', customIconUrl: form.customIconUrl ?? '' },
     target: {
       ok: preflight.ok,
+      canonicalId: preflight.canonical_id,
+      forge: preflight.forge,
+      expiresAt: preflight.expires_at,
       forgeHost: preflight.forge_host,
       owner: preflight.owner,
       repo: preflight.repo,
