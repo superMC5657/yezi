@@ -82,6 +82,7 @@ pub(crate) struct ActionButton {
     accessibility_label: Option<SharedString>,
     icon: Option<YeziIcon>,
     icon_color: Option<gpui::Hsla>,
+    tile: Option<gpui::Hsla>,
     trailing_icon: Option<YeziIcon>,
     copied: bool,
     tone: ButtonTone,
@@ -103,6 +104,7 @@ impl ActionButton {
             accessibility_label: None,
             icon: None,
             icon_color: None,
+            tile: None,
             trailing_icon: None,
             copied: false,
             tone: ButtonTone::Fill,
@@ -198,6 +200,12 @@ impl ActionButton {
     /// 图标自身带状态时使用，例如已点亮的星标。
     pub(crate) fn icon_color(mut self, color: gpui::Hsla) -> Self {
         self.icon_color = Some(color);
+        self
+    }
+
+    /// 图标画成插件的色块。颜色只标识插件，名称仍由文字给出。
+    pub(crate) fn tile(mut self, color: gpui::Hsla) -> Self {
+        self.tile = Some(color);
         self
     }
 
@@ -304,6 +312,8 @@ impl RenderOnce for ActionButton {
         let icon = self.icon.map(|icon| {
             if self.copied {
                 copy_icon(true, icon, px(13.0), cx).into_any_element()
+            } else if let Some(color) = self.tile {
+                icon_tile(icon, color, theme.space(18.0), px(12.0))
             } else {
                 status_icon(icon, px(13.0), self.icon_color)
             }
@@ -360,6 +370,23 @@ impl RenderOnce for ActionButton {
             })
             .reveal_on_focus()
     }
+}
+
+/// 插件图标：白色图形放在标识色的圆角方块上。
+pub(crate) fn icon_tile(
+    icon: YeziIcon,
+    color: gpui::Hsla,
+    side: gpui::Pixels,
+    glyph: gpui::Pixels,
+) -> AnyElement {
+    h_flex()
+        .flex_shrink_0()
+        .justify_center()
+        .size(side)
+        .rounded(side * 0.26)
+        .bg(color)
+        .child(status_icon(icon, glyph, Some(gpui::white())))
+        .into_any_element()
 }
 
 /// 与 [`ActionButton`] 填充外观一致的菜单触发按钮；菜单组件只接受组件库的按钮。

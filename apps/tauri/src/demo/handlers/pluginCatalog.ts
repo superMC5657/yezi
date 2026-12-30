@@ -1,5 +1,5 @@
 import { fieldKey } from '../../lib/pluginFields';
-import type { Action, CatalogDetail, CatalogOutput, CatalogPage, Installed, Named, Package, Prompt, SelectionRow } from '../../services/api/plugins';
+import type { Action, CatalogDetail, CatalogOutput, CatalogPage, Delivery, Installed, Named, Offer, Package, Prompt, SelectionRow } from '../../services/api/plugins';
 import { PROJECT_CONFIG } from '../../config/projectConfig';
 import { formatPlatformLabels } from '../../lib/platformFilter';
 import { summaries } from '../fixtures';
@@ -28,6 +28,13 @@ export function catalogSample(key: string): Package {
   };
 }
 
+/** Third-party entries for the Demo market. They reuse the local samples and are never published. */
+export const marketSamples: Offer[] = sampleFiles.slice(1).map((item, index) => {
+  const pkg = catalogSample(item.id);
+  return { action: 'install', icon: 'package', tone: 5 + index, summary: pkg.manifest.purpose, summary_en: pkg.manifest.purpose_en,
+    package: { ...pkg, source: 'market', digest: String(index + 1).repeat(64) } };
+});
+
 function detail(id: string): CatalogDetail {
   const row = summaries.find(item => item.id === id);
   if (!row) throw 'missing_evidence';
@@ -37,6 +44,21 @@ function detail(id: string): CatalogDetail {
     latest_version: row.latest_version || null,
     license: !license || /^(noassertion|unknown|other|opensource|\.\.\.)$/i.test(license) ? null : license,
     platforms: platforms?.length ? platforms : null };
+}
+
+function host(address: string) {
+  try { return new URL(address).host || address; } catch { return address; }
+}
+export function deliveryOf(plugin: Installed, provider?: Installed): Delivery {
+  const items = [plugin, ...(provider ? [provider] : [])];
+  return {
+    hosts: [...new Set(items.flatMap(({ package: { manifest: { permissions: p } }, settings }) => [
+      ...p.network.map(host), ...(p.services ?? []).map(s => s.host), ...(p.endpoint && settings.endpoint ? [host(settings.endpoint)] : []),
+    ]))],
+    model: provider?.settings.model || null,
+    forwarding: items.some(item => item.package.manifest.forwarding),
+    paid: items.some(item => item.package.manifest.paid),
+  };
 }
 
 type Selection = Extract<Action, { action: 'select' }>;
@@ -80,7 +102,7 @@ export function createCatalogDemo(next: () => string) {
     });
     const permit = next();
     grants.set(permit, { selection, action: structuredClone(action), expires: Date.now() + ttl * 1000, table: cmd.result === 'table' });
-    return structuredClone({ selection, plugin, repo: '', command, account: 'Demo', permit, granted: false });
+    return structuredClone({ delivery: deliveryOf(plugin), selection, plugin, repo: '', command, account: 'Demo', permit, granted: false });
   }
 
   function run({ permit, access }: Extract<Action, { action: 'run' }>): CatalogOutput {

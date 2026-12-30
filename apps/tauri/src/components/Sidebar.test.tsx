@@ -36,7 +36,7 @@ describe('Sidebar layout', () => {
       'trends',
       'launchpad',
     ]);
-    expect(viewIds(screen.getByRole('group', { name: '管理' }))).toEqual(['installed', 'favorites', 'pending']);
+    expect(viewIds(screen.getByRole('group', { name: '管理' }))).toEqual(['installed', 'favorites', 'pending', 'plugins']);
     expect(container.textContent).not.toContain('管理');
   });
 

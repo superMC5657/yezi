@@ -10,6 +10,7 @@
 | [057 · 第三方插件市场与独立发布](./057-plugin-market/spec.md) | 依赖 056-06、060-06 与 060-07 · 仅验收本机签名测试源 |
 | [058 · Release 构建资产匹配](./058-release-asset-matching/spec.md) | 已实施 · [真实样本与回放验收](./058-release-asset-matching/acceptance.md) |
 | [060 · 叶子插件开放 API](./060-plugin-api/spec.md) | [阶段验收](./060-plugin-api/acceptance.md) · 正文 API → 056 → 公开目录 → 执行边界评估 |
+| [061 · 插件页与就地使用](./061-plugin-surface/spec.md) | 已实施，推荐横幅待正式市场上线 · [验收与未执行项](./061-plugin-surface/acceptance.md) · [可点击原型](./061-plugin-surface/prototype.html) |
 
 **部分验收：40/48；原生及条件项见记录，未发布** · [049 共享核心与双壳优化执行计划](./049-core-and-dual-shell-optimization/executor.md) · [分规格](./049-core-and-dual-shell-optimization/specs/) · [验收记录](./049-core-and-dual-shell-optimization/verification.md)
 

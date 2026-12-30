@@ -3,11 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
 import { createPluginDemo, checkDemoReference, demoOffers } from '../../demo/handlers/runtime';
+import { marketSamples } from '../../demo/handlers/pluginCatalog';
 import * as client from '../../services/api/client';
 import * as api from '../../services/api/plugins';
 import { ChangelogDrawer } from '../../views/InstalledView/ChangelogDrawer';
+import { AppActionsContext } from '../../app/AppContext';
 import { PluginCommands } from './Commands';
-import { PluginsRow } from './Manager';
+import { PluginPage } from './PluginPage';
 import { InstallReview } from './UpgradeReview';
 
 type Action = api.Action;
@@ -43,6 +45,13 @@ async function togglePlugin(checked: boolean) {
   const toggle = await screen.findByRole<HTMLButtonElement>('switch', { name: '示例插件', checked });
   await waitFor(() => expect(toggle.disabled).toBe(false));
   fireEvent.click(toggle);
+}
+async function toggle(name: string) {
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('switch', { name }).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('switch', { name }));
+}
+async function openTab(name: string) {
+  fireEvent.click(await screen.findByRole('tab', { name: new RegExp(name) }));
 }
 const snapshot = () => demo.dispatch({ action: 'snapshot' }) as api.Snapshot;
 
@@ -82,18 +91,30 @@ it.each(['once', 'session', 'always'] as const)('requires a click and binds %s t
   await click(command);
   const select = await screen.findByRole<HTMLSelectElement>('combobox');
   expect(select.value).toBe('once');
-  expect(screen.getByRole('dialog').classList.contains('modal-fill-height')).toBe(false);
-  expect(screen.getByRole('button', { name: '允许并运行' }).closest('.modal-footer')).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('group', { name: command }).contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).not.toBe(button('允许并运行'));
+  expect(screen.getByRole('status').textContent).toBe('允许 示例插件 读取这篇 README？');
+  expect(screen.getByText('没有声明外部服务')).toBeTruthy();
+  expect(screen.queryByText(/SHA-256/)).toBeNull();
+  await click('详情');
   expect(screen.getByText(/当前账户下所有已核实公开的仓库/)).toBeTruthy();
+  expect(screen.getByText(/SHA-256/)).toBeTruthy();
+  expect(screen.getByText(/Worker 无法隔离数据/)).toBeTruthy();
+  expect(screen.getByText(/Demo · test\/repo · 示例 · README/)).toBeTruthy();
+  await click('详情');
   expect(actions.some(a => a.action === 'run')).toBe(false);
   const auth = actions.find(a => a.action === 'authorize')!;
   expect(auth.reference).toEqual({ appId: source.appId, language: source.language, kind: source.kind, digest: expect.stringMatching(/^[0-9a-f]{64}$/) });
   expect(JSON.stringify(vi.mocked(client.tauriInvoke).mock.calls)).not.toContain(source.text);
   fireEvent.change(select, { target: { value: access } });
+  expect(!!screen.queryByText(/当前账户下所有已核实公开的仓库/)).toBe(access !== 'once');
   await click('允许并运行');
   expect(await screen.findByText('Demo · test/repo')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toBe('「示例」已完成');
   expect(actions.find(a => a.action === 'run')).toMatchObject({ access });
-  await click('返回');
+  await click('收起');
+  expect(document.activeElement).toBe(button(command));
   await click(command);
   await screen.findByRole('button', { name: access === 'once' ? '允许并运行' : '已授权，按保存的范围运行' });
   expect(actions.filter(a => a.action === 'run')).toHaveLength(1);
@@ -106,16 +127,16 @@ it.each(['once', 'session', 'always'] as const)('requires a click and binds %s t
 });
 
 it('loads dynamic options on demand, updates active commands and preserves grants only until changes', async () => {
-  render(<><PluginsRow /><PluginCommands {...source} /></>);
-  await click('管理');
-  await click('从 ZIP 安装');
+  render(<><PluginPage /><PluginCommands {...source} /></>);
+  await openTab('已安装');
+  await click('从文件安装');
   expect(await screen.findByText(/Worker 无法隔离数据/)).toBeTruthy();
   expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false);
   expect(screen.getByRole('button', { name: '信任并安装' }).closest('.modal-footer')).toBeTruthy();
   expect(actions.every(a => a.action === 'snapshot')).toBe(true);
   await click('信任并安装');
   await togglePlugin(false);
-  expect(await screen.findByText(command)).toBeTruthy();
+  expect(await screen.findByRole('button', { name: command })).toBeTruthy();
   await click('设置 · 示例插件');
   let first = true;
   dispatch = a => {
@@ -131,13 +152,13 @@ it('loads dynamic options on demand, updates active commands and preserves grant
   fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Markdown' } });
   await click('保存');
   await waitFor(() => expect(snapshot().plugins[id].settings.format).toBe('Markdown'));
+  expect(await screen.findByText('已保存')).toBeTruthy();
   await togglePlugin(true);
-  await waitFor(() => expect(screen.queryByText(command)).toBeNull());
-  await click('设置 · 示例插件');
+  await waitFor(() => expect(screen.queryByRole('button', { name: command })).toBeNull());
   await click('卸载');
   fireEvent.click(screen.getByRole('checkbox'));
   await click('确认');
-  expect(await screen.findByText('还没有安装插件')).toBeTruthy();
+  expect(await screen.findByText('还没有安装其他插件')).toBeTruthy();
   expect(actions).toContainEqual({ action: 'remove', id, purge: true });
 });
 
@@ -156,7 +177,7 @@ it('recovers a missing reference on session changes and ignores an earlier respo
   await screen.findByRole('combobox');
   expect(actions.find(a => a.action === 'authorize')?.reference.language).toBe('en-US');
   act(() => { window.dispatchEvent(new Event('yezi:oauth-changed')); });
-  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('group', { name: command })).toBeNull();
 });
 
 it.each(['cancel', 'route', 'revoke', 'unmount'])('does not render a late result after %s', async reason => {
@@ -182,7 +203,7 @@ it.each(['cancel', 'route', 'revoke', 'unmount'])('does not render a late result
 it('authorizes the actual release and treats all plugin output as inert text', async () => {
   seed();
   await i18n.changeLanguage('en-US');
-  const unsafe = '<script>bad()</script><img src="https://invalid.example">[x](javascript:void(0))';
+  const unsafe = '<script>bad()</script>\n\n<img src="https://invalid.example">\n\n[x](javascript:void(0))';
   dispatch = a => a.action === 'run' ? { type: 'markdown', content: unsafe } : demo.dispatch(a);
   const update = { app_id: 'test/repo', app_name: 'demo', changelog: 'Changes here', current_version: '1', latest_version: '2' };
   const view = render(<ChangelogDrawer update={update} />);
@@ -194,9 +215,19 @@ it('authorizes the actual release and treats all plugin output as inert text', a
     command: 'notes', reference: { appId: 'test/repo', kind: 'changelog', releaseId: '22', tag: 'v2' },
   });
   await click('Allow and run');
-  expect(await screen.findByText(unsafe)).toBeTruthy();
-  expect(screen.getByRole('dialog').querySelector('script,img,a')).toBeNull();
-  expect(screen.getByText(update.changelog)).toBeTruthy();
+  expect(await screen.findByText('<script>bad()</script>')).toBeTruthy();
+  const result = screen.getByRole('group', { name: 'Sample plugin · Preview' });
+  expect(result.textContent).toContain('<img src="https://invalid.example">');
+  expect(result.querySelector('script,img,a')).toBeNull();
+  const body = screen.getByText(update.changelog).closest('.readme-markdown-body')!;
+  expect(body.hasAttribute('hidden')).toBe(true);
+  fireEvent.click(screen.getByRole('tab', { name: 'Original' }));
+  expect(body.hasAttribute('hidden')).toBe(false);
+  expect(screen.queryByText('<script>bad()</script>')).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: 'Result' }));
+  expect(body.hasAttribute('hidden')).toBe(true);
+  await click('Collapse');
+  expect(body.hasAttribute('hidden')).toBe(false);
 });
 
 it('shows runtime failures and creates a new permission only on explicit retry', async () => {
@@ -215,7 +246,12 @@ it('shows runtime failures and creates a new permission only on explicit retry',
   const auth = actions.filter(a => a.action === 'authorize');
   expect(auth[0].request).not.toBe(auth[1].request);
   expect(actions.filter(a => a.action === 'run')).toHaveLength(1);
-  fireEvent.keyDown(window, { key: 'Escape' });
+  const outside = vi.fn();
+  window.addEventListener('keydown', outside);
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  window.removeEventListener('keydown', outside);
+  expect(outside).not.toHaveBeenCalled();
+  expect(screen.queryByRole('combobox')).toBeNull();
   expect(document.activeElement).toBe(trigger);
 });
 
@@ -231,7 +267,7 @@ it('keeps newer snapshots when a prior reply arrives late', async () => {
   await waitFor(() => expect(initial).toBe(false));
   seed();
   await act(async () => publish());
-  await screen.findByText(command);
+  await screen.findByRole('button', { name: command });
   await act(async () => old.resolve(empty));
   expect(button(command)).toBeTruthy();
 });
@@ -239,13 +275,13 @@ it('keeps newer snapshots when a prior reply arrives late', async () => {
 it('shows migrated settings and offers a purge retry only after the initial operation finishes', async () => {
   seed();
   demo.dispatch({ action: 'configure', id, settings: { format: 'Markdown' } });
-  render(<PluginsRow />);
-  await click('管理');
-  await click('从 ZIP 安装');
+  render(<PluginPage />);
+  await openTab('已安装');
+  await click('从文件安装');
   await screen.findByText('所选版本');
   expect(screen.getAllByText(/格式 · Markdown/)).toHaveLength(2);
   expect(document.querySelector('.modal-fill-height')).toBeTruthy();
-  await click('返回');
+  await click('取消');
   await click('设置 · 示例插件');
   await click('卸载');
   fireEvent.click(screen.getByRole('checkbox'));
@@ -266,13 +302,12 @@ it('shows migrated settings and offers a purge retry only after the initial oper
     return demo.dispatch(action);
   };
   await click('确认');
-  await screen.findByRole('status');
-  expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
-  expect(button('返回').disabled).toBe(true);
+  await waitFor(() => expect(button('确认').disabled).toBe(true));
+  expect(button('取消').disabled).toBe(true);
   await act(async () => pending.resolve());
   await screen.findByRole('alert');
   await click('重试清除插件数据');
-  await screen.findByText('还没有安装插件');
+  await screen.findByText('还没有安装其他插件');
   expect(actions.filter(a => a.action === 'remove')).toHaveLength(2);
 });
 
@@ -298,11 +333,10 @@ it('keeps ready runtime details collapsed, confirms cleanup, and shows download 
     if (state.runtime.state === 'ready') state.runtime.disk = 162563160;
     return state;
   };
-  render(<PluginsRow />);
-  await click('管理');
-  await screen.findByText('还没有安装插件');
+  render(<PluginPage />);
+  await screen.findByText('插件运行环境');
   expect(screen.queryByText(/Bun/)).toBeNull();
-  expect(screen.queryByText('开发者工具')).toBeNull();
+  expect(screen.queryByRole('button', { name: '开发者工具' })).toBeNull();
   expect(button('插件运行环境 已就绪').getAttribute('aria-expanded')).toBe('false');
   await click('插件运行环境 已就绪');
   expect(screen.getByText(/Bun 1.5.0 · Windows x64 · 已占用 155.0 MiB/)).toBeTruthy();
@@ -337,8 +371,7 @@ it('keeps progress visible without opening details and offers repair after failu
     Object.assign(data.runtime, { state, downloaded: 1048576, bytes: 2097152 });
     return data;
   };
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
   expect((await screen.findByRole<HTMLProgressElement>('progressbar')).position).toBe(0.5);
   expect(screen.queryByText(/Bun/)).toBeNull();
   await click('插件运行环境 正在准备');
@@ -354,8 +387,7 @@ it('keeps progress visible without opening details and offers repair after failu
 it('keeps release diagnostics available without exposing directory loading', async () => {
   const diagnostics = [{ id, version: '1.0.0', phase: 'load', elapsed_ms: 12 }];
   dispatch = a => a.action === 'snapshot' ? { ...snapshot(), diagnostics } : demo.dispatch(a);
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
   await click('插件运行环境 按需下载');
   await click('诊断');
   expect(screen.getByText(/load · 12 ms/)).toBeTruthy();
@@ -364,25 +396,23 @@ it('keeps release diagnostics available without exposing directory loading', asy
 
 it('groups loading and diagnostics behind the debug-only tools button', async () => {
   dispatch = a => a.action === 'snapshot' ? { ...snapshot(), development: true } : demo.dispatch(a);
-  render(<PluginsRow />);
-  await click('管理');
-  await screen.findByText('开发者工具');
+  render(<PluginPage />);
+  await screen.findByRole('button', { name: '开发者工具' });
   expect(screen.queryByText('选择目录')).toBeNull();
   await click('开发者工具');
   expect(screen.getByText('暂无诊断记录')).toBeTruthy();
-  expect(screen.queryByText('插件运行环境')).toBeNull();
   await click('选择目录');
   await screen.findByText('信任并安装');
   expect(client.tauriInvoke).toHaveBeenCalledWith('plugin_preview', { development: true });
   await click('取消');
-  expect(await screen.findByText('从 ZIP 安装')).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('dismisses a pending runtime confirmation on another operation, including a cancelled picker', async () => {
   seed();
   demo.dispatch({ action: 'repair', request: 'fixture' });
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
+  await openTab('已安装');
   await click('插件运行环境 已就绪');
   await click('清理运行环境');
   await togglePlugin(true);
@@ -390,7 +420,7 @@ it('dismisses a pending runtime confirmation on another operation, including a c
   expect(screen.queryByText('确认清理')).toBeNull();
   await click('修复');
   vi.spyOn(api, 'choosePlugin').mockResolvedValueOnce(null);
-  await click('从 ZIP 安装');
+  await click('从文件安装');
   await screen.findByText('修复');
   expect(screen.queryByText('确认修复')).toBeNull();
   expect(actions.some(a => a.action === 'clean' || a.action === 'repair')).toBe(false);
@@ -411,8 +441,7 @@ it.each([
     if (failed) Object.assign(data.runtime, { state: 'failed', error });
     return data;
   };
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
   await click('插件运行环境 已就绪');
   await click('修复');
   await click('确认修复');
@@ -426,8 +455,7 @@ it.each([
   expect(alert.closest('.plugin-runtime')).toBeTruthy();
   expect(alert.textContent).toContain(message);
   expect(alert.textContent).toContain(error);
-  await click('关闭');
-  await click('管理');
+  await openTab('已安装');
   await click('插件运行环境 准备失败');
   expect(screen.getByRole('alert').textContent).toContain(message);
 });
@@ -442,11 +470,11 @@ it.each([
     state.plugins[id].paused = reason;
     return state;
   };
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
+  await openTab('已安装');
   await screen.findByText('已暂停 · ' + expected);
   expect(button('恢复')).toBeTruthy();
-  expect(screen.queryByText('开发者工具')).toBeNull();
+  expect(screen.queryByRole('button', { name: '开发者工具' })).toBeNull();
   expect(screen.queryByRole('switch')).toBeNull();
 });
 
@@ -502,8 +530,68 @@ it('renders trusted names and nulls in a native table with inert values and a co
   await click('复制');
   expect(writeText).toHaveBeenCalledWith('应用\tVersion\n甲\t"<img src=x>\n""\t"\n乙\t暂无数据');
   expect(screen.getByText(/插件生成/)).toBeTruthy();
-  await click('返回');
+  await click('收起');
+  expect(screen.queryByRole('table')).toBeNull();
+});
+
+it('keeps the previous result until a new run succeeds and drops everything when the text changes', async () => {
+  seed();
+  let fail = false;
+  let count = 0;
+  dispatch = a => {
+    if (a.action !== 'run') return demo.dispatch(a);
+    if (fail) throw 'gateway_timeout';
+    return { type: 'markdown', content: '## Run ' + ++count };
+  };
+  const replace = vi.fn();
+  const view = render(<PluginCommands {...source} onReplace={replace} />);
+  await click(command);
+  await click('允许并运行');
+  await screen.findByRole('heading', { name: 'Run 1' });
+  expect(replace).toHaveBeenLastCalledWith(true);
+  await click('重新运行');
+  await screen.findByRole('combobox');
+  expect(screen.getByRole('heading', { name: 'Run 1' })).toBeTruthy();
+  expect(actions.filter(a => a.action === 'run')).toHaveLength(1);
+  await click('取消');
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Run 1' })).toBeTruthy();
+  await click('重新运行');
+  fail = true;
+  await click('允许并运行');
+  expect((await screen.findByRole('alert')).textContent).toContain('服务响应超时');
+  expect(screen.getByRole('heading', { name: 'Run 1' })).toBeTruthy();
+  fail = false;
+  await click('重试');
+  await click('允许并运行');
+  await screen.findByRole('heading', { name: 'Run 2' });
+  view.rerender(<PluginCommands {...source} language="en-US" onReplace={replace} />);
+  expect(screen.queryByRole('heading', { name: 'Run 2' })).toBeNull();
+  expect(replace).toHaveBeenLastCalledWith(false);
+});
+
+it('leads to the plugin page when no plugin offers a command here', async () => {
+  const onOpenPlugins = vi.fn();
+  render(<AppActionsContext.Provider value={{ onOpenPlugins }}><PluginCommands {...source} /></AppActionsContext.Provider>);
+  await click('用插件翻译或提炼要点');
+  expect(onOpenPlugins).toHaveBeenCalledTimes(1);
+  await act(async () => { seed(); publish(); });
+  expect(await screen.findByRole('button', { name: command })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '用插件翻译或提炼要点' })).toBeNull();
+});
+
+it('returns to the text after setting up a missing AI service in a dialog', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  demo.dispatch({ action: 'enable', id: 'dev.yezi.translate', enabled: true });
+  render(<PluginCommands {...source} />);
+  await click('基础翻译 · 翻译 README');
+  expect((await screen.findByRole('alert')).textContent).toContain('provider_required');
+  await click('去接入');
+  expect(await screen.findByRole('dialog', { name: 'AI 服务' })).toBeTruthy();
+  await click('关闭');
   expect(screen.queryByRole('dialog')).toBeNull();
+  expect(button('基础翻译 · 翻译 README')).toBeTruthy();
+  expect(actions.some(a => a.action === 'run')).toBe(false);
 });
 
 it('can clear an unavailable optional dynamic setting after an empty response', async () => {
@@ -513,8 +601,8 @@ it('can clear an unavailable optional dynamic setting after an empty response', 
   p.package.manifest.api = 2;
   p.needs_configuration = ['format'];
   dispatch = a => a.action === 'snapshot' ? state : a.action === 'options' ? [] : null;
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
+  await openTab('已安装');
   await click('设置 · 示例插件');
   await click('读取选项');
   expect(await screen.findByText('暂无可用选项')).toBeTruthy();
@@ -534,8 +622,8 @@ it('shares derived v1 capabilities and reports a busy queue once', async () => {
     if (a.action === 'options') throw 'busy';
     return demo.dispatch(a);
   };
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
+  await openTab('已安装');
   await click('设置 · 示例插件');
   await click('插件详情');
   expect(await screen.findByText(/network.https/)).toBeTruthy();
@@ -545,11 +633,12 @@ it('shares derived v1 capabilities and reports a busy queue once', async () => {
 
 it('keeps identity and editable controls visible while secondary package details are collapsed', async () => {
   seed();
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
+  await openTab('已安装');
   await click('设置 · 示例插件');
   expect(await screen.findByRole('heading', { name: '示例插件' })).toBeTruthy();
-  expect(screen.getByRole('dialog').classList.contains('modal-fill-height')).toBe(false);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('每次运行时询问')).toBeTruthy();
   expect(screen.queryByText(/SHA-256/)).toBeNull();
   expect(screen.queryByRole('button', { name: '撤销授权' })).toBeNull();
   expect(screen.getByRole('combobox', { name: '格式' })).toBeTruthy();
@@ -571,9 +660,12 @@ it('discloses the selected provider and model and rejects a permit after it chan
   setModel('demo/A');
   render(<PluginCommands {...source} />);
   await click('基础翻译 · 翻译 README');
-  expect(await screen.findByText('Magpie')).toBeTruthy();
+  expect((await screen.findAllByText('把这篇 README 发给 Magpie？')).length).toBeGreaterThan(0);
+  expect(screen.getByText('127.0.0.1 · demo/A · 可能转发正文 · 可能产生费用')).toBeTruthy();
+  await click('详情');
+  expect(screen.getByText('Magpie')).toBeTruthy();
   expect(screen.getByText(/模型或路由组 · demo\/A/)).toBeTruthy();
-  expect(screen.getByText(/127\.0\.0\.1/)).toBeTruthy();
+  expect(screen.getAllByText(/127\.0\.0\.1/)).toHaveLength(2);
   expect(actions.some(a => a.action === 'run')).toBe(false);
   setModel('demo/B');
   await click('允许并运行');
@@ -581,61 +673,110 @@ it('discloses the selected provider and model and rejects a permit after it chan
   expect(screen.queryByText('Demo · test/repo')).toBeNull();
 });
 
-it('discovers four official packages offline, guides first configuration and keeps one row per ID', async () => {
+it('turns on built-in plugins with one switch, guides configuration and never installs separately', async () => {
   demo = createPluginDemo(undefined, demoOffers);
-  render(<><PluginsRow /><PluginCommands {...source} /></>);
-  await click('管理');
-  expect((await screen.findByRole('tab', { name: '发现' })).getAttribute('aria-selected')).toBe('true');
-  expect(screen.getAllByText('官方')).toHaveLength(4);
-  expect(screen.getAllByText(/Magpie/i).length).toBeGreaterThan(0);
-  expect(snapshot().runtime.state).toBe('missing');
+  render(<><PluginPage /><PluginCommands {...source} /></>);
+  expect((await screen.findByRole('tab', { name: '内置' })).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getAllByRole('switch').map(row => row.getAttribute('aria-label')))
+    .toEqual(['基础翻译', '要点提炼', 'Magpie', 'OpenAI 兼容服务']);
+  expect(screen.getAllByRole('switch', { checked: false })).toHaveLength(4);
+  expect(screen.queryByRole('button', { name: /安装/ })).toBeNull();
   expect(actions.every(a => a.action === 'snapshot')).toBe(true);
-  await click('安装 · Magpie');
-  const disclosure = await screen.findByLabelText('数据访问');
-  expect(disclosure.textContent).toContain('127.0.0.1');
-  expect(disclosure.textContent).toContain('ai.chat');
-  expect(disclosure.textContent).not.toContain('SHA-256');
-  expect(screen.getByLabelText('插件详情').textContent).toContain('SHA-256');
-  expect((await screen.findByRole<HTMLInputElement>('checkbox')).checked).toBe(false);
-  fireEvent.click(screen.getByRole('checkbox'));
-  await click('信任并安装');
+  await toggle('Magpie');
   const select = await screen.findByRole<HTMLSelectElement>('combobox', { name: '模型或路由组' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(actions.filter(a => a.action !== 'snapshot')).toEqual([{ action: 'enable', id: 'dev.yezi.magpie', enabled: true }]);
   expect(select.value).toBe('');
   expect(button('保存').disabled).toBe(true);
+  expect(screen.getByText('本机的 Magpie 127.0.0.1，再由它转发')).toBeTruthy();
   expect(snapshot().runtime.state).toBe('missing');
-  expect(actions.some(a => ['authorize', 'run', 'options'].includes(a.action))).toBe(false);
   await click('读取选项');
   await screen.findByRole('option', { name: 'Demo · demo/B' });
   fireEvent.change(select, { target: { value: 'demo/B' } });
   await click('保存');
-  const library = await screen.findByRole('tab', { name: /已安装/ });
-  expect(library.querySelector('.count-badge')?.textContent).toBe('1');
-  expect(library.getAttribute('aria-selected')).toBe('true');
-  fireEvent.click(screen.getByRole('tab', { name: '发现' }));
-  expect(screen.getAllByText('Magpie')).toHaveLength(1);
-  expect(screen.queryByRole('button', { name: '安装 · Magpie' })).toBeNull();
-  await click('安装 · 要点提炼');
-  await click('信任并安装');
-  const toggle = await screen.findByRole('switch', { name: '要点提炼', checked: false });
-  fireEvent.click(toggle);
+  expect(await screen.findByText('已保存')).toBeTruthy();
+  await click('插件');
+  await openTab('已安装');
+  expect(screen.getByRole('tab', { name: /已安装/ }).querySelector('.count-badge')?.textContent).toBe('0');
+  expect(await screen.findByText('还没有安装其他插件')).toBeTruthy();
+  await openTab('内置');
+  await toggle('要点提炼');
+  await screen.findByRole('switch', { name: '要点提炼', checked: true });
   await click('设置 · 要点提炼');
   expect(await screen.findByRole('combobox', { name: 'AI 对话提供方' })).toBeTruthy();
-  await click('卸载');
-  await click('确认');
-  fireEvent.click(await screen.findByRole('tab', { name: '发现' }));
-  expect(await screen.findByRole('button', { name: '安装 · 要点提炼' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '卸载' })).toBeNull();
   expect(snapshot().plugins[demoOffers[2].package.manifest.id].settings.model).toBe('demo/B');
+});
+
+it('clears a built-in plugin back to off after a confirmation and forgets its settings', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  const key = 'dev.yezi.openai';
+  demo.dispatch({ action: 'enable', id: key, enabled: true });
+  demo.dispatch({ action: 'configure_endpoint', id: key, generation: snapshot().plugins[key].generation,
+    settings: { endpoint: 'https://example.org/v1', model: 'kept' }, apiKey: 'fixture' });
+  render(<PluginPage />);
+  await click('设置 · OpenAI 兼容服务');
+  await click('清除设置和数据');
+  expect(document.activeElement).toBe(button('取消'));
+  expect(actions.some(a => a.action === 'remove')).toBe(false);
+  await click('确认清除');
+  await screen.findByRole('switch', { name: 'OpenAI 兼容服务', checked: false });
+  expect(actions).toContainEqual({ action: 'remove', id: key, purge: true });
+  expect(screen.getByText('打开开关后可以填写设置。')).toBeTruthy();
+  await toggle('OpenAI 兼容服务');
+  expect(await screen.findByLabelText('模型 ID')).toHaveProperty('value', '');
+  expect(snapshot().plugins[key].has_api_key).toBeFalsy();
+});
+
+it('explains a missing AI service on the row and leads to the one that needs no other software', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  render(<PluginPage />);
+  await toggle('基础翻译');
+  expect(await screen.findByText('需要先接入 AI 服务')).toBeTruthy();
+  await click('去接入');
+  expect(await screen.findByRole('heading', { name: /OpenAI 兼容服务/ })).toBeTruthy();
+  await click('插件');
+  expect(document.activeElement?.getAttribute('data-plugin')).toBe('dev.yezi.openai');
+});
+
+it('restores the switch and explains the failure on that row only', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  const pending = deferred<void>();
+  dispatch = async a => {
+    if (a.action !== 'enable') return demo.dispatch(a);
+    await pending.promise;
+    throw 'bundle';
+  };
+  render(<PluginPage />);
+  await toggle('基础翻译');
+  const switches = screen.getAllByRole<HTMLButtonElement>('switch');
+  expect(switches.every(row => row.disabled)).toBe(true);
+  fireEvent.click(switches[0]);
+  await act(async () => pending.resolve());
+  const alert = await screen.findByRole('alert');
+  expect(alert.closest('.plugin-row')?.textContent).toContain('基础翻译');
+  expect(alert.textContent).toContain(i18n.t('plugins.bundle_error'));
+  expect(alert.textContent).not.toContain('Bun');
+  expect(screen.getByRole('switch', { name: '基础翻译', checked: false })).toHaveProperty('disabled', false);
+  expect(actions.filter(a => a.action === 'enable')).toHaveLength(1);
+});
+
+it('shows a closed market without refresh or errors when none is configured', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  render(<PluginPage />);
+  await openTab('发现');
+  expect(await screen.findByText('插件市场还没有开放')).toBeTruthy();
+  expect(button('从文件安装')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '刷新市场' })).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('localizes the package purpose and enum labels while keeping stable setting values', async () => {
   await i18n.changeLanguage('en-US');
   demo = createPluginDemo(undefined, demoOffers);
-  render(<PluginsRow />);
-  await click('Manage');
-  await click('Install · Translate');
+  render(<PluginPage />);
   expect(await screen.findByText(/Translate READMEs and release notes/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('checkbox'));
-  await click(i18n.t('plugins.trust'));
+  await toggle('Translate');
   await click('Settings · Translate');
   const target = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Target language' });
   expect(target.selectedOptions[0].textContent).toBe('Follow app language');
@@ -647,45 +788,24 @@ it('localizes the package purpose and enum labels while keeping stable setting v
   expect(actions.find(a => a.action === 'configure')).toMatchObject({ settings: { target: 'zh-CN' } });
 });
 
-it('keeps the library height stable and waits for the committed installation before guiding setup', async () => {
+it('waits for the committed registration before guiding setup', async () => {
   demo = createPluginDemo(undefined, demoOffers);
   let other: api.Snapshot | undefined;
   dispatch = a => {
-    if (a.action === 'install') {
+    if (a.action === 'enable') {
       demo.dispatch({ action: 'repair', request: 'other-change' });
       other = snapshot();
     }
     if (a.action === 'snapshot' && other) return other;
     return demo.dispatch(a);
   };
-  render(<PluginsRow />);
-  await click('管理');
-  await click('安装 · Magpie');
-  fireEvent.click(await screen.findByRole('checkbox'));
-  await click('信任并安装');
-  await screen.findByText(i18n.t('plugins.empty'));
+  render(<PluginPage />);
+  await toggle('Magpie');
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('switch', { name: 'Magpie' }).disabled).toBe(false));
   expect(screen.queryByRole('combobox')).toBeNull();
   other = undefined;
   await act(async () => publish());
   expect(await screen.findByRole('combobox', { name: '模型或路由组' })).toBeTruthy();
-  await click('返回');
-  expect(screen.getByRole('dialog').classList.contains('modal-fill-height')).toBe(true);
-  fireEvent.click(screen.getByRole('tab', { name: '发现' }));
-  expect(screen.getByRole('dialog').classList.contains('modal-fill-height')).toBe(true);
-});
-
-it('directs a damaged bundled resource to client repair, never Bun repair', async () => {
-  demo = createPluginDemo(undefined, demoOffers);
-  dispatch = a => {
-    if (a.action === 'bundled') throw 'bundle';
-    return demo.dispatch(a);
-  };
-  render(<PluginsRow />);
-  await click('管理');
-  await click('安装 · 基础翻译');
-  const alert = await screen.findByRole('alert');
-  expect(alert.textContent).toContain(i18n.t('plugins.bundle_error'));
-  expect(alert.textContent).not.toContain('Bun');
 });
 
 it('shows an invalid command input without claiming the package is broken', async () => {
@@ -714,14 +834,16 @@ it('explains the command, changed selection cap and extra fields before upgrade 
   row.commands = selection(4, ['license', 'platforms']);
   const previous = structuredClone(candidate);
   previous.manifest.commands = selection(2, ['license']);
-  dispatch = action => action.action === 'bundled'
+  demo.dispatch({ action: 'enable', id: row.id, enabled: true });
+  const upgradable = snapshot();
+  upgradable.discovery[0].action = 'update';
+  dispatch = action => action.action === 'snapshot' ? upgradable : action.action === 'bundled'
     ? { id: row.id, token: 'review', package: candidate, settings: {},
         current: { package: previous, enabled: true, generation: 'before', grants: [], settings: {} },
         changes: ['selection_range', 'selection_fields'] }
     : demo.dispatch(action);
-  render(<PluginsRow />);
-  await click('管理');
-  await click('安装 · 基础翻译');
+  render(<PluginPage />);
+  await click('更新 · 基础翻译');
   const summary = await screen.findByLabelText('权限变化');
   expect(summary.textContent).toContain('选择数量');
   expect(summary.textContent).toContain('读取字段');
@@ -736,21 +858,35 @@ it('explains the command, changed selection cap and extra fields before upgrade 
   expect(actions.some(a => a.action === 'install')).toBe(false);
 });
 
-it('filters offline offers locally and a late search cannot replace a different selection', async () => {
-  demo = createPluginDemo(undefined, demoOffers);
+it('searches and filters only the discover tab, and a late search cannot replace a newer one', async () => {
+  const samples = marketSamples;
+  demo = createPluginDemo(undefined, [...demoOffers, ...samples]);
+  demo.openMarket({});
   const late = deferred<api.Snapshot>();
-  dispatch = a => a.action === 'discover' && a.query === 'translate' ? late.promise : demo.dispatch(a);
-  render(<PluginsRow />);
-  await click('管理');
-  const search = await screen.findByRole('textbox', { name: '搜索插件或发布者' });
-  expect(screen.queryByRole('button', { name: '刷新市场' })).toBeNull();
-  fireEvent.change(search, { target: { value: 'translate' } });
-  await waitFor(() => expect(actions).toContainEqual({ action: 'discover', query: 'translate' }));
-  fireEvent.change(search, { target: { value: 'YeZi  digest' } });
-  await click('安装 · 要点提炼');
-  await act(async () => late.resolve(snapshot()));
+  dispatch = a => a.action === 'discover' && a.query === 'license' ? late.promise : demo.dispatch(a);
+  render(<PluginPage />);
+  await openTab('发现');
+  expect(await screen.findByText('对比应用')).toBeTruthy();
   expect(screen.queryByText('基础翻译')).toBeNull();
-  expect(screen.getByText('要点提炼')).toBeTruthy();
+  const search = await screen.findByRole('textbox', { name: '搜索插件或发布者' });
+  fireEvent.change(search, { target: { value: 'license' } });
+  await waitFor(() => expect(actions).toContainEqual({ action: 'discover', query: 'license' }));
+  fireEvent.change(search, { target: { value: 'Demo  compare' } });
+  await screen.findByRole('button', { name: '安装 · 对比应用' });
+  await act(async () => late.resolve(snapshot()));
+  expect(screen.queryByText('按许可证分组')).toBeNull();
+  const filter = (name: string) => screen.getByRole('tab', { name: new RegExp('^' + name) });
+  expect(filter('应用对比').querySelector('.count-badge')?.textContent).toBe('1');
+  fireEvent.click(filter('README'));
+  expect(await screen.findByText('没有匹配的插件')).toBeTruthy();
+  fireEvent.click(filter('应用对比'));
+  fireEvent.click(screen.getByRole('button', { name: '对比应用' }));
+  expect(await screen.findByRole('heading', { name: '对比应用' })).toBeTruthy();
+  await click('插件');
+  expect(screen.getByRole('tab', { name: /发现/ }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('textbox')).toHaveProperty('value', 'Demo  compare');
+  expect(filter('应用对比').getAttribute('aria-selected')).toBe('true');
+  expect(document.activeElement).toBe(button('对比应用'));
   expect(actions.some(a => ['download', 'refresh_market', 'run', 'install'].includes(a.action))).toBe(false);
 });
 
@@ -765,6 +901,8 @@ function signedSnapshot(): api.Snapshot {
   const key = old.package.manifest.id;
   data.plugins[key] = { generation: 'before', enabled: true, settings: {}, grants: [], package: old.package };
   data.discovery = [latest, structuredClone(demoOffers[1])];
+  data.shelves = { builtin: [key, demoOffers[1].package.manifest.id], discover: ['example.another'], installed: [] };
+  data.updates = [key];
   data.market = {
     state: 'verified', sequence: 1, refreshing: false, verified_at: 1700000000,
     publications: { [key]: { official: true, notes: 'Release notes', app: '>=0.4.2', target: 'windows-x86_64', bytes: 800 } },
@@ -776,7 +914,7 @@ function signedSnapshot(): api.Snapshot {
   return data;
 }
 
-it('shows signed updates, cancels a download and discards its late preview after opening settings', async () => {
+it('keeps a download running across pages, lets it be cancelled and never opens a late preview', async () => {
   const data = signedSnapshot();
   const key = data.discovery[0].package.manifest.id;
   const late = deferred<api.Preview>();
@@ -797,8 +935,8 @@ it('shows signed updates, cancels a download and discards its late preview after
     if (action.action === 'refresh_market') return;
     throw Error('Unexpected ' + action.action);
   };
-  render(<PluginsRow />);
-  await click('管理');
+  const view = render(<PluginPage />);
+  await openTab('发现');
   expect(await screen.findByText('未知能力')).toBeTruthy();
   expect(screen.getByText(/Example Studio/)).toBeTruthy();
   expect(screen.getByText(/asset\.write/)).toBeTruthy();
@@ -806,22 +944,50 @@ it('shows signed updates, cancels a download and discards its late preview after
   expect(screen.getByText(/2023/)).toBeTruthy();
   await click('刷新市场');
   expect(actions.some(a => a.action === 'refresh_market')).toBe(true);
-  const tab = await screen.findByRole('tab', { name: /可更新/ });
-  expect(tab.querySelector('.count-badge')?.textContent).toBe('1');
-  fireEvent.click(tab);
-  expect(screen.queryByText('要点提炼')).toBeNull();
-  expect(screen.getByText('Release notes')).toBeTruthy();
+  await openTab('内置');
+  expect(screen.getByRole('tab', { name: /内置/ }).querySelector('[aria-label="有更新"]')).toBeTruthy();
+  expect(screen.getByText('v1.1.0 → v1.1.0')).toBeTruthy();
   await click('更新 · 基础翻译');
   const request = actions.find(a => a.action === 'download')!;
   expect(request).toMatchObject({ id: key, digest: 'a'.repeat(64) });
   expect((await screen.findByRole<HTMLProgressElement>('progressbar')).position).toBe(.25);
+  view.unmount();
+  expect(actions.some(a => a.action === 'cancel')).toBe(false);
+  render(<PluginPage />);
+  expect((await screen.findByRole<HTMLProgressElement>('progressbar')).position).toBe(.25);
+  expect(button('更新 · 基础翻译').disabled).toBe(true);
   await click('取消下载');
   expect(actions).toContainEqual({ action: 'cancel', request: request.request });
-  fireEvent.click(screen.getByRole('tab', { name: /已安装/ }));
   await click('设置 · 基础翻译');
   await act(async () => late.resolve({ id: key, token: 'late', package: data.discovery[0].package, settings: {} }));
-  expect(screen.queryByText('信任并安装')).toBeNull();
-  expect(button('卸载')).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(button('清除设置和数据')).toBeTruthy();
+});
+
+it('keeps a finished download ready for a click after the user has moved on', async () => {
+  const data = signedSnapshot();
+  const pkg = data.discovery[0].package;
+  pkg.digest = 'b'.repeat(64);
+  const key = pkg.manifest.id;
+  const arriving = deferred<void>();
+  dispatch = async action => {
+    if (action.action === 'snapshot') return structuredClone(data);
+    if (action.action !== 'download') throw Error(action.action);
+    await arriving.promise;
+    data.market.reviews = [action.request];
+    data.revision++;
+    return { id: key, token: 'waiting', package: pkg, current: data.plugins[key], changes: [], settings: {} };
+  };
+  render(<PluginPage />);
+  await click('更新 · 基础翻译');
+  await openTab('发现');
+  await act(async () => arriving.resolve());
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await openTab('内置');
+  expect(await screen.findByText('已下载，确认后安装')).toBeTruthy();
+  await click('更新 · 基础翻译');
+  expect(await screen.findByRole('button', { name: '信任并替换' })).toBeTruthy();
+  expect(actions.filter(a => a.action === 'download')).toHaveLength(1);
 });
 
 it.each(['expired', 'offline', 'history'] as const)('keeps installed management available during %s', async state => {
@@ -833,14 +999,14 @@ it.each(['expired', 'offline', 'history'] as const)('keeps installed management 
   data.plugins[key].paused = 'Revoked';
   data.market.installed[key] = { reason: 'revoked', blocked: true };
   dispatch = () => data;
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
+  await openTab('发现');
   await screen.findByText(new RegExp(state === 'expired' ? '快照已过期' : state === 'offline' ? '市场暂不可用' : '信任记录损坏'));
-  fireEvent.click(screen.getByRole('tab', { name: /已安装/ }));
+  await openTab('内置');
   expect(screen.getByText(/已撤销/)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: /恢复运行/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: '恢复' })).toBeNull();
   await click('设置 · 基础翻译');
-  expect(button('卸载')).toBeTruthy();
+  expect(button('清除设置和数据')).toBeTruthy();
   expect(actions.every(a => a.action === 'snapshot')).toBe(true);
 });
 
@@ -854,8 +1020,7 @@ it.each([
     if (action.action === 'snapshot') return data;
     throw Error(action.action);
   };
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
   await click('更新 · 基础翻译');
   expect((await screen.findByRole('alert')).textContent).toContain(expected);
   expect(screen.queryByText(/修复 Bun/)).toBeNull();
@@ -873,8 +1038,7 @@ it('withdraws the install action when an open upgrade loses its signed review', 
       return { id: key, token: 'upgrade', package: pkg, current: data.plugins[key], changes: [], settings: {} };
     }
   };
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
   await click('更新 · 基础翻译');
   await waitFor(() => expect(button('信任并替换').disabled).toBe(false));
   const warning = screen.getByText(/以当前用户权限运行/);
@@ -890,45 +1054,48 @@ it('withdraws the install action when an open upgrade loses its signed review', 
   expect(actions.some(a => a.action === 'install')).toBe(false);
 });
 
-it('keeps search counts aligned with the visible list and withholds badges while searching or on error', async () => {
-  const data = signedSnapshot();
+it('counts every installed plugin while searching and withholds filter counts until results arrive', async () => {
+  seed();
+  const data = snapshot();
   const result = deferred<api.Snapshot>();
   dispatch = action => {
     if (action.action === 'snapshot') return data;
     if (action.action === 'discover' && action.query === 'none') return result.promise;
     throw 'invalid_input';
   };
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
+  await openTab('已安装');
   const search = await screen.findByRole('textbox', { name: '搜索插件或发布者' });
-  function counts() {
-    return ['已安装', '可更新'].map(name => screen.getByRole('tab', { name: new RegExp(name) })
-      .querySelector('.count-badge')?.textContent);
-  }
-  expect(counts()).toEqual(['1', '1']);
+  const count = () => screen.getByRole('tab', { name: /已安装/ }).querySelector('.count-badge')?.textContent;
+  expect(count()).toBe('1');
   fireEvent.change(search, { target: { value: 'none' } });
-  expect(counts()).toEqual([undefined, undefined]);
-  await act(async () => result.resolve({ ...data, plugins: {}, discovery: [], market: { ...data.market, notices: {} } }));
+  await screen.findByText('正在处理…');
+  await act(async () => result.resolve({ ...data, plugins: {}, shelves: { builtin: [], discover: [], installed: [] } }));
   await screen.findByText('没有匹配的插件');
-  expect(counts()).toEqual(['0', '0']);
+  expect(count()).toBe('1');
   fireEvent.change(search, { target: { value: 'invalid' } });
   await screen.findByText(/无法读取本地插件列表/);
-  expect(counts()).toEqual([undefined, undefined]);
 });
 
 it('explains a blocked higher release beside the compatible offer without duplicating the plugin', async () => {
   const data = signedSnapshot();
-  const id = data.discovery[0].package.manifest.id;
+  const id = 'example.compare';
+  data.discovery.push({ ...structuredClone(marketSamples[0]), action: 'install' });
+  data.shelves.discover = [id, 'example.another'];
+  data.market.publications[id] = { official: false, notes: 'Initial release', app: '>=0.4.2', target: 'windows-x86_64', bytes: 9 };
   data.market.notices[id] = { ...data.market.notices['example.another'], api: 3, version: '2.5.0',
     requires: ['library.personal'], reason: 'unsupported_api', target: 'linux-x86_64', app: '>=17.0.0' };
   dispatch = () => data;
-  render(<PluginsRow />);
-  await click('管理');
-  const card = await screen.findByRole('article', { name: '基础翻译' });
-  for (const word of ['>=0.4.2', '2.5.0', 'API v3', '>=17.0.0', 'linux-x86_64', 'library.personal']) {
+  render(<PluginPage />);
+  await openTab('发现');
+  const card = await screen.findByRole('article', { name: '对比应用' });
+  for (const word of ['2.5.0', 'API v3', '>=17.0.0', 'linux-x86_64', 'library.personal']) {
     expect(card.textContent).toContain(word);
   }
-  expect(button('更新 · 基础翻译')).toBeTruthy();
+  expect(button('安装 · 对比应用')).toBeTruthy();
+  fireEvent.click(button('对比应用'));
+  expect(await screen.findByText('Initial release')).toBeTruthy();
+  expect(screen.getByText(/>=0\.4\.2/)).toBeTruthy();
 });
 
 it('keeps market replacement explicit through delayed commit, disable, rollback, re-enable and complete removal', async () => {
@@ -968,36 +1135,30 @@ it('keeps market replacement explicit through delayed commit, disable, rollback,
     }
     data.revision++;
   };
-  render(<PluginsRow />);
-  await click('管理');
+  render(<PluginPage />);
   await click('更新 · 基础翻译');
   await screen.findByText('所选版本');
   expect(actions.some(a => a.action === 'install')).toBe(false);
   await click('信任并替换');
-  await waitFor(() => expect(button('返回').disabled).toBe(true));
+  await waitFor(() => expect(button('信任并替换').disabled).toBe(true));
   expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.getByRole('dialog')).toBeTruthy();
   expect(actions.filter(a => a.action === 'install')).toEqual([{ action: 'install', token: 'reviewed', enable: false }]);
   await act(async () => save.resolve());
-  fireEvent.click(await screen.findByRole('switch', { name: '基础翻译', checked: true }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await toggle('基础翻译');
   await screen.findByRole('switch', { name: '基础翻译', checked: false });
   await click('设置 · 基础翻译');
-  await click('回退');
+  await click('回退 · v1.1.0');
   expect(actions.some(a => a.action === 'rollback')).toBe(false);
   await click('确认');
-  const toggle = await screen.findByRole('switch', { name: '基础翻译', checked: false });
-  const search = screen.getByRole('textbox', { name: '搜索插件或发布者' });
-  fireEvent.change(search, { target: { value: 'YeZi' } });
-  await waitFor(() => expect(toggle.isConnected).toBe(false));
-  fireEvent.click(await screen.findByRole('switch', { name: '基础翻译', checked: false }));
+  await waitFor(() => expect(actions.some(a => a.action === 'rollback')).toBe(true));
+  await toggle('基础翻译');
   await screen.findByRole('switch', { name: '基础翻译', checked: true });
-  expect(search).toHaveProperty('value', '');
-  await click('设置 · 基础翻译');
-  await click('卸载');
-  fireEvent.click(screen.getByRole('checkbox'));
-  await click('确认');
-  await screen.findByText('还没有安装插件');
+  await click('清除设置和数据');
+  await click('确认清除');
+  await screen.findByRole('switch', { name: '基础翻译', checked: false });
   expect(actions.filter(a => ['enable', 'rollback', 'remove'].includes(a.action))).toEqual([
     { action: 'enable', id, enabled: false }, { action: 'rollback', id },
     { action: 'enable', id, enabled: true }, { action: 'remove', id, purge: true },
@@ -1014,10 +1175,9 @@ it('withdraws an open rollback when only the previous release is revoked', async
   plugin.package = pkg;
   data.discovery[0].action = 'installed';
   dispatch = () => structuredClone(data);
-  render(<PluginsRow />);
-  await click('管理');
-  await click('管理 · 基础翻译');
-  await click('回退');
+  render(<PluginPage />);
+  await click('设置 · 基础翻译');
+  await click('回退 · v1.1.0');
   expect(button('确认')).toBeTruthy();
   await act(async () => {
     data.market.rollback[id] = 'revoked';
@@ -1025,20 +1185,22 @@ it('withdraws an open rollback when only the previous release is revoked', async
     publish();
   });
   expect(screen.queryByRole('button', { name: '确认' })).toBeNull();
-  expect(screen.queryByRole('button', { name: '回退' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /回退/ })).toBeNull();
   expect(screen.getByText(/旧版已撤销/)).toBeTruthy();
-  expect(button('卸载')).toBeTruthy();
+  expect(button('清除设置和数据')).toBeTruthy();
   expect(actions.some(a => a.action === 'rollback')).toBe(false);
 });
 
 async function openDirectSettings() {
   demo = createPluginDemo(undefined, demoOffers);
-  render(<PluginsRow />);
-  await click('管理');
-  await click('安装 · OpenAI 兼容服务');
-  fireEvent.click(await screen.findByRole('checkbox'));
-  await click('信任并安装');
+  render(<PluginPage />);
+  await toggle('OpenAI 兼容服务');
   return screen.findByLabelText<HTMLInputElement>('API 密钥');
+}
+/** Saving mounts the committed generation with a fresh form. */
+async function saveSettings() {
+  await click('保存');
+  await screen.findByText('已保存');
 }
 
 it.each([false, true])('retains a replacement key on failed save with prior key %s', async saved => {
@@ -1046,8 +1208,7 @@ it.each([false, true])('retains a replacement key on failed save with prior key 
   if (saved) {
     fireEvent.change(key, { target: { value: 'fixture-original' } });
     fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'first' } });
-    await click('保存');
-    await click('设置 · OpenAI 兼容服务');
+    await saveSettings();
     key = await screen.findByLabelText<HTMLInputElement>('API 密钥');
   }
   const model = screen.getByLabelText('模型 ID');
@@ -1073,8 +1234,7 @@ it('discards the replacement on clear, keeps the saved key when unchecked and ca
   const key = await openDirectSettings();
   fireEvent.change(key, { target: { value: 'fixture-original' } });
   fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'first' } });
-  await click('保存');
-  await click('设置 · OpenAI 兼容服务');
+  await saveSettings();
   const input = await screen.findByLabelText<HTMLInputElement>('API 密钥');
   fireEvent.change(input, { target: { value: 'fixture-replacement' } });
   const clear = screen.getByRole('switch', { name: '清除已保存的密钥' });
@@ -1091,7 +1251,6 @@ it('discards the replacement on clear, keeps the saved key when unchecked and ca
   expect(actions.filter(a => a.action === 'configure_endpoint').slice(-1)[0]?.apiKey).toBeUndefined();
   expect(actions).toContainEqual({ action: 'cancel', request: actions.find(a => a.action === 'probe_models')?.request });
   await act(async () => pending.resolve(['stale']));
-  await click('设置 · OpenAI 兼容服务');
   expect(await screen.findByLabelText('模型 ID')).toHaveProperty('value', 'manual');
   expect(screen.queryByLabelText('可用模型')).toBeNull();
 });
@@ -1166,7 +1325,7 @@ it('configures a direct provider with a write-only key and clears it independent
   expect(action.apiKey).toBe('fake-key-for-test');
   expect(action.settings).toEqual({ endpoint: 'https://example.org/v1', model: 'custom/chat' });
   expect(JSON.stringify(snapshot())).not.toContain('fake-key-for-test');
-  await click('设置 · OpenAI 兼容服务');
+  await screen.findByText('已保存');
   expect((await screen.findByLabelText<HTMLInputElement>('API 密钥')).value).toBe('');
   fireEvent.click(screen.getByRole('switch', { name: '清除已保存的密钥' }));
   await click('保存');

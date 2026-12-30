@@ -1,13 +1,10 @@
 use super::management::secondary;
+use super::page::entry;
 use super::*;
 use crate::components::status_icon;
 use crate::utils::time::format_local_datetime;
-use gpui_component::input::{Input as SearchInput, InputEvent};
-use yezi_core::services::plugins::{MarketNotice, MarketState, OfferAction};
-
-pub(super) fn visible(s: &Snapshot) -> bool {
-    !s.discovery.is_empty() || s.market.state != MarketState::Unconfigured
-}
+use gpui_component::input::Input as SearchInput;
+use yezi_core::services::plugins::{MarketNotice, MarketState};
 
 pub(super) fn reason(error: Error) -> &'static str {
     match error {
@@ -46,35 +43,15 @@ pub(super) fn restriction(error: Error, l: Locale, theme: &YeziTheme) -> gpui::D
         })
 }
 
-pub(super) fn updates(s: &Snapshot) -> usize {
-    s.discovery
-        .iter()
-        .filter(|o| o.action == OfferAction::Update)
-        .count()
-}
-
-impl PluginDialog {
-    pub(super) fn init_market_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = Locale::current(cx);
-        let field =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr(locale, "market_search")));
-        cx.subscribe_in(&field, window, |_, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })
-        .detach();
-        self.market_search = Some(field);
-    }
-
+impl PluginPanel {
     pub(super) fn search_bar(&self, theme: &YeziTheme) -> gpui::Div {
         div()
             .debug_selector(|| "market-search".into())
-            .w_full()
+            .w(theme.space(220.))
             .min_w_0()
-            .when_some(self.market_search.as_ref(), |v, input| {
+            .when_some(self.library.as_ref(), |v, library| {
                 v.child(
-                    SearchInput::new(input)
+                    SearchInput::new(&library.search)
                         .prefix(status_icon(
                             YeziIcon::Search,
                             theme.space(15.),
@@ -149,7 +126,7 @@ impl PluginDialog {
             .when(data.state != MarketState::History, |row| {
                 row.child(
                     action(cx, "market-refresh", tr(l, "market_refresh"), |d, cx| {
-                        d.submit(Action::RefreshMarket, cx)
+                        d.refresh_market(cx)
                     })
                     .icon(YeziIcon::RefreshCw)
                     .ghost()
@@ -160,6 +137,12 @@ impl PluginDialog {
 
     pub(super) fn transfers(&self, s: &Snapshot, l: Locale, cx: &Context<Self>) -> gpui::Div {
         let theme = YeziTheme::global(cx);
+        let title = |id: &str| {
+            entry(s, id)
+                .package
+                .map(|p| localized(l, &p.manifest.name, &p.manifest.name_en).to_owned())
+                .unwrap_or_else(|| id.to_owned())
+        };
         v_flex()
             .w_full()
             .gap_2()
@@ -177,7 +160,7 @@ impl PluginDialog {
                             .gap_2()
                             .child(secondary(
                                 theme,
-                                format!("{} · {id}", tr(l, "market_download")),
+                                format!("{} · {}", tr(l, "market_download"), title(id)),
                             ))
                             .child(
                                 div()
@@ -199,17 +182,7 @@ impl PluginDialog {
                         cx,
                         SharedString::from(format!("market-cancel-{request}")),
                         tr(l, "market_cancel"),
-                        move |d, cx| {
-                            if d.request.as_ref() == Some(&request) {
-                                d.cancel_operation(cx);
-                            } else if let Some(global) = YeziGlobal::try_global(cx) {
-                                let service = global.core.plugins.clone();
-                                let request = request.clone();
-                                global.tokio.spawn(async move {
-                                    let _ = service.dispatch(Action::Cancel { request }).await;
-                                });
-                            }
-                        },
+                        move |d, cx| d.cancel_download(request.clone(), cx),
                     ))
             }))
     }
@@ -287,37 +260,4 @@ pub(super) fn requirements(
     .when(!n.requires.is_empty(), |v| {
         v.child(secondary(theme, n.requires.join(" · ")).text_size(theme.typography.sm))
     })
-}
-
-pub(super) fn unavailable(n: &MarketNotice, l: Locale, theme: &YeziTheme) -> gpui::Div {
-    h_flex()
-        .debug_selector(|| "market-blocked".into())
-        .w_full()
-        .items_start()
-        .p(theme.space(16.))
-        .bg(theme.palette.bg_fill_control)
-        .rounded(theme.radii.lg)
-        .gap_3()
-        .child(
-            management::glyph(YeziIcon::Package, false, theme)
-                .size(theme.space(44.))
-                .bg(theme.palette.bg_card),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    div()
-                        .font_weight(crate::theme::FONT_WEIGHT_SEMIBOLD)
-                        .text_size(theme.typography.lg)
-                        .child(format!(
-                            "{} · v{}",
-                            localized(l, &n.name, &n.name_en),
-                            n.version
-                        )),
-                )
-                .child(requirements(n, false, l, theme)),
-        )
 }

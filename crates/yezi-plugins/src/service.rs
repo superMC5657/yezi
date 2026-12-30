@@ -418,17 +418,35 @@ impl Plugins {
             .values()
             .filter_map(|p| p.download.as_ref().map(|d| d.request.clone()))
             .collect();
-        Snapshot {
+        let mut plugins = s.with_provider_choices();
+        for (id, item) in &mut plugins {
+            item.tone = Some(self.0.bundled.tone(id));
+        }
+        let mut snapshot = Snapshot {
+            shelves: self
+                .0
+                .bundled
+                .shelves(&discovery, &market.notices, &s.registry),
+            updates: discovery
+                .iter()
+                .filter(|o| o.action == OfferAction::Update)
+                .map(|o| o.package.manifest.id.clone())
+                .collect(),
             market,
             storage_error: s.revocation_pending || s.registry_unreadable,
             revision,
             bundle_error: self.0.bundled.error(),
             discovery,
             runtime,
-            plugins: s.with_provider_choices(),
+            plugins,
             diagnostics: s.diagnostics.clone(),
             development: cfg!(debug_assertions),
-        }
+            official: vec![],
+            connect: None,
+        };
+        snapshot.official = snapshot.official();
+        snapshot.connect = snapshot.connect();
+        snapshot
     }
     fn effective_settings(&self, package: &Package, old: Option<&Installed>) -> Result<Settings> {
         let saved = if let Some(item) = old {
@@ -453,7 +471,10 @@ impl Plugins {
         }
         let root = &self.0.root;
         let p = &self.0.p;
-        let installing = matches!(&action, Action::Install { .. });
+        // Turning on a bundled plugin for the first time installs its pinned bytes.
+        let first = matches!(&action, Action::Enable { id, enabled: true }
+            if self.0.bundled.claims(id) && !self.lock().registry.contains_key(id));
+        let installing = first || matches!(&action, Action::Install { .. });
         let mut sequence = None;
         let mut deadline = None;
         let mut purge = false;
@@ -512,22 +533,20 @@ impl Plugins {
                 atomic(&pkg::version(root, &package), &bytes)?;
                 (
                     id,
-                    Some(Installed {
-                        provider_choice: None,
-                        provider_missing: false,
-                        protected_key: None,
-                        has_api_key: false,
-                        generation: nonce(),
-                        package,
-                        previous,
-                        purge_pending: false,
-                        enabled,
-                        settings,
-                        grants: vec![],
-                        needs_configuration: vec![],
-                        paused: None,
-                    }),
+                    Some(Installed::new(package, previous, settings, enabled)),
                 )
+            }
+            Action::Enable { id, .. } if first => {
+                let path = self.0.bundled.checked_path(&id, p)?;
+                let bytes = pkg::bytes(&path, &Source::Bundled, p)?;
+                let package = pkg::inspect(&bytes, Source::Bundled, p)?;
+                self.lock()
+                    .market
+                    .verify_new(&package, None, &self.0.bundled, p)?;
+                self.lock().market.verify_bytes(&package, None, &bytes, p)?;
+                let settings = self.effective_settings(&package, None)?;
+                atomic(&pkg::version(root, &package), &bytes)?;
+                (id, Some(Installed::new(package, None, settings, true)))
             }
             other => {
                 let id = match &other {
@@ -645,7 +664,7 @@ impl Plugins {
             }
             if let Some(candidate) = next.as_ref() {
                 if installing {
-                    if deadline.is_none_or(|at| Instant::now() >= at) {
+                    if deadline.is_some_and(|at| Instant::now() >= at) {
                         return Err(Error::Expired);
                     }
                     s.market

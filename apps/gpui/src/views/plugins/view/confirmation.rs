@@ -1,8 +1,9 @@
 use super::management::secondary;
 use super::*;
-use crate::components::{settings_row::SettingsSelect, status_icon};
+use crate::components::status_icon;
 use crate::i18n::t_args;
 use crate::theme::FONT_WEIGHT_SEMIBOLD;
+use crate::views::plugins::library;
 use yezi_core::services::plugins::{Change, Field, ResultType};
 
 fn change_key(change: &Change) -> &'static str {
@@ -23,18 +24,13 @@ fn change_key(change: &Change) -> &'static str {
 }
 
 fn route(l: Locale, c: &Command) -> String {
-    let location = match c.location.as_str() {
-        "app.detail.actions" => "app_detail",
-        "app.changelog.actions" => "changelog",
-        _ => "readme",
-    };
     let result = match c.result {
         Some(ResultType::Text) => "result_text",
         Some(ResultType::Markdown) => "result_markdown",
         Some(ResultType::Table) => "result_table",
         None => "result_legacy",
     };
-    format!("{} → {}", tr(l, location), tr(l, result))
+    format!("{} → {}", tr(l, command_page(c)), tr(l, result))
 }
 
 fn command_info(l: Locale, c: &Command) -> String {
@@ -58,7 +54,7 @@ fn command_info(l: Locale, c: &Command) -> String {
     output
 }
 
-fn field_label(field: &Field) -> &'static str {
+pub(super) fn field_label(field: &Field) -> &'static str {
     match field {
         Field::License => "license",
         Field::LatestVersion => "latest_version",
@@ -358,75 +354,95 @@ fn trust(l: Locale, theme: &YeziTheme) -> gpui::Div {
         )
 }
 
-impl PluginDialog {
-    pub(super) fn permission_context(&self, p: &Prompt, l: Locale) -> String {
-        let command = p
-            .plugin
-            .package
-            .manifest
-            .commands
-            .iter()
-            .find(|c| c.id == p.command)
-            .map(|c| localized(l, &c.title, &c.title_en))
-            .unwrap_or(&p.command);
-        let mut parts = vec![p.account.clone(), p.repo.clone(), command.to_owned()];
-        if let Some(r) = &self.source {
-            parts.extend([
-                tr(l, kind(r.kind)),
-                r.language.clone(),
-                r.tag.clone().unwrap_or_default(),
-            ]);
-        }
-        parts
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ")
+/// One problem with the last action, next to what it was about.
+pub(super) fn problem(error: Error, market: bool, l: Locale, theme: &YeziTheme) -> gpui::Div {
+    let key = if market {
+        market::operation_error(error)
+    } else {
+        error_key(error)
+    };
+    div()
+        .debug_selector(|| "plugin-operation-error".into())
+        .text_size(theme.typography.base)
+        .text_color(theme.palette.status_warning)
+        .child(format!("{} · {error:?}", tr(l, key)))
+}
+
+/// Account, repository and command that a permit is bound to.
+pub(super) fn context_line(p: &Prompt, source: Option<&Reference>, l: Locale) -> String {
+    let command = p
+        .plugin
+        .package
+        .manifest
+        .commands
+        .iter()
+        .find(|c| c.id == p.command)
+        .map(|c| localized(l, &c.title, &c.title_en))
+        .unwrap_or(&p.command);
+    let mut parts = vec![p.account.clone(), p.repo.clone(), command.to_owned()];
+    if let Some(r) = source {
+        parts.extend([
+            tr(l, kind(r.kind)),
+            r.language.clone(),
+            r.tag.clone().unwrap_or_default(),
+        ]);
     }
-    pub(super) fn permission(&self, p: &Prompt, l: Locale, cx: &Context<Self>) -> gpui::Div {
-        let theme = YeziTheme::global(cx);
-        v_flex()
-            .gap_2()
-            .when(!p.selection.is_empty(), |body| {
-                body.child(catalog_review(p, l, theme))
-            })
-            .child(package_info(
-                "permission-details",
+    parts
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A selection is confirmed every time, and so is a plugin still under development.
+pub(super) fn needs_consent_each_time(p: &Prompt) -> bool {
+    let development = |item: &Installed| item.package.source == Source::Development;
+    !p.selection.is_empty()
+        || development(&p.plugin)
+        || p.chat_provider.as_ref().is_some_and(development)
+}
+
+/// Everything the user can check before a run.
+pub(super) fn disclosure(p: &Prompt, l: Locale, cx: &App) -> gpui::Div {
+    let theme = YeziTheme::global(cx);
+    v_flex()
+        .gap_2()
+        .when(!p.selection.is_empty(), |body| {
+            body.child(catalog_review(p, l, theme))
+        })
+        .child(package_info(
+            "permission-details",
+            l,
+            &p.plugin.package,
+            Some(&p.plugin.settings),
+            Some(&p.command),
+            cx,
+        ))
+        .when_some(p.chat_provider.as_ref(), |body, provider| {
+            body.child(package_info(
+                "chat-provider",
                 l,
-                &p.plugin.package,
-                Some(&p.plugin.settings),
-                Some(&p.command),
+                &provider.package,
+                Some(&provider.settings),
+                None,
                 cx,
             ))
-            .when_some(p.chat_provider.as_ref(), |body, provider| {
-                body.child(package_info(
-                    "chat-provider",
-                    l,
-                    &provider.package,
-                    Some(&provider.settings),
-                    None,
-                    cx,
-                ))
-            })
-            .child(trust(l, theme))
-            .child(secondary(
-                theme,
-                tr(
-                    l,
-                    if !p.selection.is_empty()
-                        || p.plugin.package.source == Source::Development
-                        || p.chat_provider
-                            .as_ref()
-                            .is_some_and(|i| i.package.source == Source::Development)
-                    {
-                        "once"
-                    } else {
-                        "scope"
-                    },
-                ),
-            ))
-    }
+        })
+        .child(trust(l, theme))
+        .child(secondary(
+            theme,
+            tr(
+                l,
+                if needs_consent_each_time(p) {
+                    "authorized_once"
+                } else {
+                    "scope"
+                },
+            ),
+        ))
+}
 
+impl PluginPanel {
     pub(super) fn permission_footer(
         &self,
         p: &Prompt,
@@ -434,78 +450,78 @@ impl PluginDialog {
         l: Locale,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        let mut row = h_flex().w_full().gap_2().flex_wrap();
-        if !p.selection.is_empty() {
-            let permit = p.permit.clone();
-            return row
-                .child(div().flex_1())
-                .child(
-                    action(cx, "catalog-edit", tr(l, "catalog_edit"), |this, cx| {
-                        this.edit_selection(cx)
-                    })
-                    .in_dialog(),
-                )
-                .child(
-                    action(cx, "run", tr(l, "run"), move |this, cx| {
-                        this.submit(
-                            Action::Run {
-                                permit: permit.clone(),
-                                access: Access::Once,
-                            },
-                            cx,
-                        )
-                    })
-                    .disabled(runtime == RuntimeState::Unsupported)
-                    .primary()
-                    .in_dialog(),
-                );
-        }
-        if !p.granted
-            && p.plugin.package.source != Source::Development
-            && !p
-                .chat_provider
-                .as_ref()
-                .is_some_and(|i| i.package.source == Source::Development)
-        {
-            let choices = [Access::Once, Access::Session, Access::Always]
-                .into_iter()
-                .map(|a| (a, tr(l, duration(a)).into(), None))
-                .collect();
-            row = row.child(SettingsSelect::new(
-                "access-duration",
-                tr(l, "access"),
-                self.access,
-                choices,
-                cx.listener(|this, access: &Access, _, cx| {
-                    this.access = *access;
-                    cx.notify();
-                }),
-            ));
-        }
         let permit = p.permit.clone();
-        row.child(div().flex_1())
-            .child(action(cx, "back", t(l, "common.cancel"), |this, cx| this.reset(cx)).in_dialog())
+        h_flex()
+            .w_full()
+            .gap_2()
+            .flex_wrap()
+            .child(div().flex_1())
             .child(
-                action(
-                    cx,
-                    "run",
-                    tr(l, if p.granted { "granted" } else { "run" }),
-                    move |this, cx| {
-                        this.submit(
-                            Action::Run {
-                                permit: permit.clone(),
-                                access: this.access,
-                            },
-                            cx,
-                        );
-                    },
-                )
+                action(cx, "catalog-edit", tr(l, "catalog_edit"), |this, cx| {
+                    this.edit_selection(cx)
+                })
+                .in_dialog(),
+            )
+            .child(
+                action(cx, "run", tr(l, "run"), move |this, cx| {
+                    this.submit(
+                        Action::Run {
+                            permit: permit.clone(),
+                            access: Access::Once,
+                        },
+                        cx,
+                    )
+                })
+                .disabled(runtime == RuntimeState::Unsupported)
                 .primary()
                 .in_dialog(),
             )
     }
 
-    pub(super) fn preview(&self, p: &Preview, l: Locale, cx: &Context<Self>) -> gpui::Div {
+    pub(in crate::views::plugins) fn review_dialog(
+        &self,
+        focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Option<ModalShell> {
+        let review = self.library.as_ref()?.review.as_ref()?;
+        let snapshot = self.store.read(cx).plugins.clone()?;
+        let l = Locale::current(cx);
+        let theme = YeziTheme::global(cx);
+        let p = &review.preview;
+        let market = p.package.source == Source::Market;
+        let body = v_flex()
+            .w_full()
+            .gap_3()
+            .text_size(theme.typography.md)
+            .text_color(theme.palette.text_primary)
+            .when_some(self.error, |body, error| {
+                body.child(problem(error, market, l, theme))
+            })
+            .when(review.committing, |body| {
+                body.child(secondary(theme, tr(l, "busy")))
+            })
+            .child(self.preview(p, l, cx));
+        Some(
+            ModalShell::new("plugin-review")
+                .size(ModalSize::Md)
+                .when(p.current.is_some(), ModalShell::fill_height)
+                .focus_handle(focus)
+                .title(tr(
+                    l,
+                    if p.current.is_some() {
+                        "review_update"
+                    } else {
+                        "install_title"
+                    },
+                ))
+                .close_disabled(review.committing)
+                .body(body)
+                .footer(self.preview_footer(review, &snapshot, l, cx))
+                .on_close(cx.listener(|this, _, _, cx| this.dismiss_review(cx))),
+        )
+    }
+
+    fn preview(&self, p: &Preview, l: Locale, cx: &Context<Self>) -> gpui::Div {
         let theme = YeziTheme::global(cx);
         let mut body = v_flex().gap_3();
         if let Some(current) = &p.current {
@@ -572,19 +588,21 @@ impl PluginDialog {
         body
     }
 
-    pub(super) fn preview_footer(
+    fn preview_footer(
         &self,
-        p: &Preview,
+        review: &library::Review,
         s: &Snapshot,
         l: Locale,
         cx: &Context<Self>,
     ) -> gpui::Div {
         let mut row = h_flex().w_full().gap_2().flex_wrap();
-        if p.package.source == Source::Market
-            && !self
+        let p = &review.preview;
+        let committing = review.committing;
+        if !committing
+            && review
                 .request
                 .as_ref()
-                .is_some_and(|r| s.market.reviews.contains(r))
+                .is_some_and(|r| !s.market.reviews.contains(r))
         {
             return row
                 .debug_selector(|| "market-review-expired".into())
@@ -595,7 +613,7 @@ impl PluginDialog {
                 )
                 .child(
                     action(cx, "cancel-preview", tr(l, "back"), |this, cx| {
-                        this.reset(cx)
+                        this.dismiss_review(cx)
                     })
                     .in_dialog(),
                 );
@@ -607,7 +625,7 @@ impl PluginDialog {
                     "plugin-start",
                     tr(l, "enable_install"),
                     self.enable_on_install,
-                    false,
+                    committing,
                     YeziTheme::global(cx),
                     cx.listener(|this, checked: &bool, _, cx| {
                         this.enable_on_install = *checked;
@@ -617,12 +635,14 @@ impl PluginDialog {
                 .child(tr(l, "enable_install"));
         }
         row.child(div().flex_1())
-            .child(
-                action(cx, "cancel-preview", t(l, "common.cancel"), |this, cx| {
-                    this.reset(cx)
-                })
-                .in_dialog(),
-            )
+            .when(!committing, |row| {
+                row.child(
+                    action(cx, "cancel-preview", t(l, "common.cancel"), |this, cx| {
+                        this.dismiss_review(cx)
+                    })
+                    .in_dialog(),
+                )
+            })
             .child(
                 action(
                     cx,
@@ -646,7 +666,8 @@ impl PluginDialog {
                     },
                 )
                 .primary()
-                .in_dialog(),
+                .in_dialog()
+                .disabled(committing),
             )
     }
 }

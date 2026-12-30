@@ -343,6 +343,7 @@ impl Plugins {
             },
         );
         Ok(Reply::Prompt(Box::new(Prompt {
+            delivery: Delivery::new(&plugin, chat_provider.as_ref()),
             chat_provider,
             permit,
             granted,

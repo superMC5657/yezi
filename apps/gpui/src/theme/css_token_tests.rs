@@ -215,6 +215,11 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         let expected = color(value).map_err(|e| format!("{name}.{token}: {e}"))?;
         assert_color(&format!("{name}.{token}"), actual, expected)?;
     }
+    for (tone, actual) in p.plugin_tones.into_iter().enumerate() {
+        let token = format!("--plugin-tone-{tone}");
+        let expected = color(resolve(css, &token)?)?;
+        assert_color(&format!("{name}.{token}"), actual, expected)?;
+    }
     checked.insert("--shadow-rest");
     let mut tints = shadow_colors(resolve(css, "--shadow-rest")?)?;
     if tints.len() != 1 {
@@ -333,7 +338,10 @@ fn palette(name: &str, css: &Tokens, p: YeziPalette) -> Result<()> {
         "--list-row-padding",
     ];
     for token in css.keys() {
-        if !checked.contains(token.as_str()) && !web_only.contains(&token.as_str()) {
+        if !checked.contains(token.as_str())
+            && !web_only.contains(&token.as_str())
+            && !token.starts_with("--plugin-tone-")
+        {
             return Err(format!(
                 "{name}: categorize new CSS token {token} as shared or Web-only"
             ));

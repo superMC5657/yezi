@@ -539,3 +539,312 @@ async fn distributed_packages_upgrade_only_on_request_and_rollback_to_the_origin
     assert!(s.snapshot().runtime.pid.is_none());
     s.shutdown().await;
 }
+
+fn enable(id: &str, enabled: bool) -> Action {
+    Action::Enable {
+        id: id.into(),
+        enabled,
+    }
+}
+fn disk(dir: &Path) -> PathBuf {
+    dir.join("data/plugins/preview/registry.json")
+}
+
+#[tokio::test]
+async fn first_enable_commits_once_and_grants_or_starts_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let s = start(dir, &index(dir, "1.0.0", &[]));
+    let before = s.snapshot();
+    let reply = s.dispatch(enable(ID, true)).await.unwrap();
+    let after = s.snapshot();
+    let item = &after.plugins[ID];
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(
+        serde_json::to_value(&reply).unwrap(),
+        json!({"id":ID,"generation":item.generation,"revision":after.revision})
+    );
+    assert!(item.enabled && item.grants.is_empty() && item.previous.is_none());
+    assert_eq!(item.package.source, Source::Bundled);
+    assert_eq!(after.discovery[0].action, OfferAction::Installed);
+    assert!(after.runtime.pid.is_none());
+    assert_eq!(after.runtime.state, RuntimeState::Missing);
+    let saved: Value = serde_json::from_slice(&fs::read(disk(dir)).unwrap()).unwrap();
+    assert_eq!(saved[ID]["enabled"], true);
+    assert!(saved[ID].get("tone").is_none());
+    for id in ["dev.yezi.unknown", "dev:dev.yezi.sample", "example.other"] {
+        assert!(matches!(
+            s.dispatch(enable(id, true)).await,
+            Err(Error::Disabled)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn turning_off_an_unregistered_bundle_is_not_an_installation() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let s = start(dir, &index(dir, "1.0.0", &[]));
+    assert!(matches!(
+        s.dispatch(enable(ID, false)).await,
+        Err(Error::Disabled)
+    ));
+    assert!(s.snapshot().plugins.is_empty() && !disk(dir).exists());
+}
+
+#[tokio::test]
+async fn concurrent_first_enables_leave_one_complete_registration() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let i = index(dir, "1.0.0", &[]);
+    let s = start(dir, &i);
+    let stale = bundled(&s).await;
+    let (a, b) = tokio::join!(s.dispatch(enable(ID, true)), s.dispatch(enable(ID, true)));
+    assert!(a.is_ok() && b.is_ok());
+    assert!(matches!(
+        s.dispatch(Action::Install {
+            token: stale,
+            enable: true
+        })
+        .await,
+        Err(Error::Stale)
+    ));
+    let generation = s.snapshot().plugins[ID].generation.clone();
+    s.shutdown().await;
+    let s = start(dir, &i);
+    assert_eq!(s.snapshot().plugins.len(), 1);
+    assert_eq!(s.snapshot().plugins[ID].generation, generation);
+    assert!(s.snapshot().plugins[ID].enabled);
+}
+
+#[tokio::test]
+async fn a_failed_first_enable_leaves_the_plugin_unregistered() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let i = index(dir, "1.0.0", &[]);
+
+    // The archive changes after the client verified it at startup.
+    let s = start(dir, &i);
+    let good = fs::read(dir.join(ZIP)).unwrap();
+    fs::write(dir.join(ZIP), b"changed").unwrap();
+    assert!(matches!(
+        s.dispatch(enable(ID, true)).await,
+        Err(Error::Bundle)
+    ));
+    assert!(s.snapshot().plugins.is_empty() && !disk(dir).exists());
+    fs::write(dir.join(ZIP), good).unwrap();
+
+    // The registry cannot be replaced.
+    fs::create_dir_all(disk(dir)).unwrap();
+    assert!(s.dispatch(enable(ID, true)).await.is_err());
+    assert!(s.snapshot().plugins.is_empty());
+    fs::remove_dir(disk(dir)).unwrap();
+
+    // The client is closing.
+    let (reply, ()) = tokio::join!(s.dispatch(enable(ID, true)), s.shutdown());
+    let registered = s.snapshot().plugins.contains_key(ID);
+    assert_eq!(reply.is_ok(), registered);
+    assert!(s.dispatch(enable(ID, true)).await.is_err() || registered);
+    let s = start(dir, &i);
+    assert_eq!(s.snapshot().plugins.contains_key(ID), registered);
+    s.dispatch(enable(ID, true)).await.unwrap();
+    assert!(s.snapshot().plugins[ID].enabled);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn turning_off_keeps_settings_and_key_while_purging_forgets_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        Plugins::new(
+            dir.path().into(),
+            "preview",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/plugins"),
+            Policy::default(),
+            Arc::new(Fake),
+            Arc::new(Fake),
+        )
+    };
+    let id = "dev.yezi.openai";
+    let s = open();
+    assert!(matches!(
+        s.dispatch(enable(id, true)).await.unwrap(),
+        Reply::Setup(_)
+    ));
+    s.dispatch(Action::ConfigureEndpoint {
+        id: id.into(),
+        generation: s.snapshot().plugins[id].generation.clone(),
+        settings: Settings::from([
+            ("endpoint".into(), "https://example.org/v1".into()),
+            ("model".into(), "custom/model".into()),
+        ]),
+        api_key: Some("fixture-key".to_owned().into()),
+    })
+    .await
+    .unwrap();
+    s.dispatch(enable(id, false)).await.unwrap();
+    s.shutdown().await;
+    let s = open();
+    assert!(matches!(
+        s.dispatch(enable(id, true)).await.unwrap(),
+        Reply::Done
+    ));
+    let kept = s.snapshot().plugins[id].clone();
+    assert!(kept.enabled && kept.has_api_key);
+    assert_eq!(kept.settings["model"], "custom/model");
+    s.dispatch(Action::Remove {
+        id: id.into(),
+        purge: true,
+    })
+    .await
+    .unwrap();
+    let cleared = s.snapshot();
+    assert!(!cleared.plugins.contains_key(id));
+    assert!(cleared.shelves.builtin.iter().any(|v| v == id));
+    s.dispatch(enable(id, true)).await.unwrap();
+    let fresh = &s.snapshot().plugins[id];
+    assert!(!fresh.has_api_key);
+    assert!(!fresh.settings.values().any(|v| v.contains("example.org")));
+    assert_ne!(
+        fresh.settings.get("model").map(String::as_str),
+        Some("custom/model")
+    );
+}
+
+#[tokio::test]
+async fn shelves_follow_the_index_and_survive_damaged_archives() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let mut extra = entry(dir, "dev.yezi.extra", "extra.zip", "1.0.0", &[]);
+    extra["icon"] = json!("bird");
+    let first = entry(dir, ID, ZIP, "1.0.0", &[]);
+    let i = json!({"format":1,"packages":[first, extra]});
+    let builtin = [ID, "dev.yezi.extra"];
+    let s = start(dir, &i);
+    assert_eq!(s.snapshot().shelves.builtin, builtin);
+    assert!(s.snapshot().shelves.discover.is_empty());
+    assert_eq!(s.snapshot().official, ["dev.yezi.extra", ID]);
+    let mut raw: Value = serde_json::from_str(VALID).unwrap();
+    raw["id"] = json!("example.local");
+    let path = dir.join("local.zip");
+    fs::write(&path, zip(&raw.to_string())).unwrap();
+    let local = install(&s, &path, true).await;
+    s.dispatch(enable("dev.yezi.extra", true)).await.unwrap();
+    let snap = s.snapshot();
+    assert_eq!(snap.shelves.builtin, builtin);
+    assert_eq!(snap.shelves.installed, std::slice::from_ref(&local));
+    assert!(snap.updates.is_empty());
+    assert!(!snap.official.contains(&local) && snap.connect.is_none());
+    assert_eq!(snap.discovery[0].tone, 0);
+    assert_eq!(snap.discovery[1].tone, 3);
+    assert_eq!(snap.plugins["dev.yezi.extra"].tone, Some(3));
+    assert_eq!(snap.plugins[&local].tone, Some(hashed_tone(&local)));
+
+    let Reply::Snapshot(found) = s
+        .dispatch(Action::Discover {
+            query: "dev.yezi.extra".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(found.shelves.builtin, ["dev.yezi.extra"]);
+    assert!(found.shelves.installed.is_empty());
+    s.shutdown().await;
+
+    fs::write(dir.join("extra.zip"), b"damaged").unwrap();
+    let s = start(dir, &i);
+    let snap = s.snapshot();
+    assert!(snap.bundle_error);
+    assert_eq!(snap.shelves.builtin, builtin);
+    assert_eq!(snap.plugins["dev.yezi.extra"].tone, Some(3));
+    assert_eq!(snap.shelves.installed, std::slice::from_ref(&local));
+    s.shutdown().await;
+
+    fs::write(dir.join("index.json"), b"{}").unwrap();
+    let s = service_with_bundles(dir);
+    let snap = s.snapshot();
+    assert_eq!(snap.shelves.builtin, ["dev.yezi.extra"]);
+    assert_eq!(snap.shelves.installed, [local]);
+}
+fn service_with_bundles(dir: &Path) -> Plugins {
+    Plugins::new(
+        dir.join("data"),
+        "preview",
+        dir.to_owned(),
+        Policy::default(),
+        Arc::new(Fake),
+        Arc::new(Fake),
+    )
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn development_instances_belong_to_installed_and_cannot_copy_a_bundled_id() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let i = index(dir, "1.0.0", &[]);
+    let source = dir.join("source");
+    fs::create_dir_all(&source).unwrap();
+    let mut manifest = i["packages"][0]["manifest"].clone();
+    for (name, text) in [
+        ("plugin.json", manifest.to_string()),
+        ("index.js", "export default {}".into()),
+        ("README.md", "doc".into()),
+        ("LICENSE", "test".into()),
+    ] {
+        fs::write(source.join(name), text).unwrap();
+    }
+    let s = start(dir, &i);
+    let develop = || Action::Develop {
+        path: source.clone(),
+    };
+    assert!(matches!(s.dispatch(develop()).await, Err(Error::Identity)));
+    manifest["id"] = json!("example.dev");
+    fs::write(source.join("plugin.json"), manifest.to_string()).unwrap();
+    let Reply::Preview(p) = s.dispatch(develop()).await.unwrap() else {
+        panic!()
+    };
+    s.dispatch(Action::Install {
+        token: p.token,
+        enable: true,
+    })
+    .await
+    .unwrap();
+    let snap = s.snapshot();
+    assert_eq!(snap.shelves.builtin, [ID]);
+    assert_eq!(snap.shelves.installed, ["dev:example.dev"]);
+    assert!(!snap.plugins.contains_key(ID));
+}
+
+#[test]
+fn a_missing_provider_leads_to_one_already_on_then_to_one_without_other_software() {
+    let offer = |json: &str| Offer {
+        package: Package {
+            manifest: Manifest::parse(json.as_bytes()).unwrap(),
+            source: Source::Bundled,
+            digest: "fixture".into(),
+        },
+        action: OfferAction::Install,
+        icon: OfferIcon::Plug,
+        tone: 2,
+        summary: String::new(),
+        summary_en: None,
+    };
+    let magpie = offer(include_str!("../../../../plugins/magpie/plugin.json"));
+    let direct = offer(include_str!("../../../../plugins/openai/plugin.json"));
+    let ids = [&magpie, &direct].map(|o| o.package.manifest.id.clone());
+    let mut snap = Snapshot {
+        discovery: vec![magpie.clone(), direct],
+        ..Default::default()
+    };
+    assert_eq!(snap.connect(), None);
+    snap.shelves.builtin = ids[..1].to_vec();
+    assert_eq!(snap.connect().as_ref(), Some(&ids[0]));
+    snap.shelves.builtin = ids.to_vec();
+    assert_eq!(snap.connect().as_ref(), Some(&ids[1]));
+    let on = Installed::new(magpie.package, None, Default::default(), true);
+    snap.plugins.insert(ids[0].clone(), on);
+    assert_eq!(snap.connect().as_ref(), Some(&ids[0]));
+}

@@ -38,13 +38,13 @@ impl Picker {
     }
 }
 
-impl PluginDialog {
+impl PluginPanel {
     pub(crate) fn catalog(
         store: Entity<AppStore>,
         current: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut dialog = Self::new(store, None, cx);
+        let mut dialog = Self::build(store, cx);
         dialog.catalog = Some(Catalog {
             current,
             picker: None,
@@ -55,11 +55,12 @@ impl PluginDialog {
         dialog
     }
 
-    pub(super) fn modal(&self) -> OpenModal {
+    /// The dialog this controller draws. The page has none.
+    pub(super) fn modal(&self) -> Option<OpenModal> {
         self.catalog
             .as_ref()
             .map(|c| OpenModal::CatalogPlugins(c.current.clone()))
-            .unwrap_or_else(|| OpenModal::Plugins(self.source.clone()))
+            .or_else(|| self.setup.clone().map(OpenModal::PluginSetup))
     }
 
     pub(crate) fn in_catalog(&self) -> bool {
@@ -67,7 +68,7 @@ impl PluginDialog {
     }
 
     pub(super) fn manager(&self) -> bool {
-        !self.in_catalog() && self.source.is_none()
+        self.library.is_some()
     }
 
     pub(super) fn picker(&self) -> Option<&Picker> {
@@ -163,7 +164,7 @@ impl PluginDialog {
             move |this, result, cx| {
                 if this.epoch != epoch
                     || !matches!(this.page, Page::Picker)
-                    || this.store.read(cx).navigation.top_modal() != Some(&this.modal())
+                    || this.store.read(cx).navigation.top_modal() != this.modal().as_ref()
                 {
                     return;
                 }
@@ -231,7 +232,7 @@ pub(super) struct Receipt {
     _expiry: Option<gpui::Task<()>>,
 }
 
-impl PluginDialog {
+impl PluginPanel {
     pub(super) fn result(&self) -> Option<&Receipt> {
         self.catalog.as_ref()?.result.as_ref()
     }
@@ -363,7 +364,7 @@ impl PluginDialog {
                     return;
                 }
                 let top = d.store.read(cx).navigation.top_modal();
-                if index.is_some() && top != Some(&d.modal())
+                if index.is_some() && top != d.modal().as_ref()
                     || index.is_none() && !d.owns_child(top, cx)
                 {
                     return;

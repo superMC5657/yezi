@@ -37,6 +37,7 @@ import { useUncatalogedJoin } from './app/favoritesUncataloged';
 import { useAppSubscriptions } from './app/hooks/useAppSubscriptions';
 import { useAppSelectors, selectMergedCatalogApps } from './app/selectors';
 import { hasIdAliasMatch, isInstalled as selectIsInstalled, isManaged as selectIsManaged } from './app/selectors';
+import { usePluginUpdates } from './app/hooks/usePluginUpdates';
 import { useWatchState } from './app/hooks/useWatchState';
 import { useViewScrollMemory } from './app/hooks/useViewScrollMemory';
 import { CardTaskProvider } from './app/CardTaskStatus';
@@ -57,6 +58,7 @@ const CategoriesView = lazyNamed(() => import('./views/CategoriesView'), 'Catego
 const InstalledView = lazyNamed(() => import('./views/InstalledView'), 'InstalledView');
 const FavoritesView = lazyNamed(() => import('./views/FavoritesView'), 'FavoritesView');
 const SettingsView = lazyNamed(() => import('./views/SettingsView'), 'SettingsView');
+const PluginsView = lazyNamed(() => import('./views/PluginsView'), 'PluginsView');
 const PendingView = lazyNamed(() => import('./views/PendingView'), 'PendingView');
 const AppDetailModal = lazyNamed(() => import('./components/AppDetailModal'), 'AppDetailModal');
 const DeveloperProfileModal = lazyNamed(() => import('./components/DeveloperProfileModal'), 'DeveloperProfileModal');
@@ -72,6 +74,7 @@ const routePreloads: Partial<Record<ViewType, () => Promise<unknown>>> = {
   installed: InstalledView.preload,
   favorites: FavoritesView.preload,
   pending: PendingView.preload,
+  plugins: PluginsView.preload,
   settings: SettingsView.preload,
 };
 
@@ -98,6 +101,7 @@ interface InstallAppRequest {
 
 export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ startupSnapshot }) => {
   const hostQuotas = useHostQuotas(startupSnapshot);
+  const pluginUpdates = usePluginUpdates();
   const [currentView, setCurrentView] = useState<ViewType>('home');
   const pendingRoute = usePendingRoute(currentView === 'pending');
   const [launchpadFocus, setLaunchpadFocus] = useState<{ appId: string } | null>(null);
@@ -378,6 +382,10 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
     activeDetailIdRef.current = null;
     setSelectedApp(null);
   }, [activeDetailIdRef]);
+  const handleOpenPlugins = useCallback(() => {
+    closeSelectedDetail();
+    navigate('plugins');
+  }, [closeSelectedDetail, navigate]);
   const refreshSelectedDetail = useCallback((id: string) => handleOpenDetail(id, true, false), [handleOpenDetail]);
   const moveDetailIn = useCallback(
     (app: AppDetailViewModel) => void handleDetailMoveIn(app),
@@ -495,6 +503,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
       onResetPlatformFilter: platformFilter.resetPlatformFilter,
       onOpenDeveloper: setSelectedDeveloper,
       onOpenAccount: handleOpenAccountSettings,
+      onOpenPlugins: handleOpenPlugins,
     }),
     [
       handleOpenDetail,
@@ -503,6 +512,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
       handleToggleWatch,
       platformFilter.resetPlatformFilter,
       handleOpenAccountSettings,
+      handleOpenPlugins,
     ],
   );
 
@@ -529,6 +539,7 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
           onResetPlatforms={platformFilter.resetPlatformFilter}
           platformCounts={sidebarPlatformCounts}
           pendingCount={pendingFilteredCount}
+          pluginUpdatesCount={pluginUpdates}
         />
 
         <div className="app-main">
@@ -691,6 +702,8 @@ export const App: React.FC<{ startupSnapshot?: Promise<StartupSnapshot> }> = ({ 
                 onOpenRules={openRules}
               />
             )}
+
+            {currentView === 'plugins' && <PluginsView />}
 
             {currentView === 'settings' && (
               <SettingsView

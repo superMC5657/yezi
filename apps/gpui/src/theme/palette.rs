@@ -183,7 +183,14 @@ pub struct YeziPalette {
     pub badge_pill_dark_right_fg: Hsla,
     pub badge_pill_dark_divider: Hsla,
     pub badge_pill_light_right_bg: Hsla,
+
+    /// 插件图标底色，标识插件本身，两种主题同值；色号由 Core 给出。
+    pub plugin_tones: [Hsla; 8],
 }
+
+const PLUGIN_TONES: [u32; 8] = [
+    0x0093D0, 0x00A166, 0x5F80E0, 0xB47900, 0x956ED2, 0xC65B93, 0xD15C56, 0x00A0A2,
+];
 
 fn hex(rgb_u32: u32) -> Hsla {
     gpui::rgb(rgb_u32).into()
@@ -277,6 +284,8 @@ impl YeziPalette {
             badge_pill_dark_right_fg: hex(0xE4E4E7),
             badge_pill_dark_divider: rgba_bytes(255, 255, 255, 0.14),
             badge_pill_light_right_bg: hex(0xF4F4F5),
+
+            plugin_tones: PLUGIN_TONES.map(hex),
         }
     }
 
@@ -358,6 +367,8 @@ impl YeziPalette {
             badge_pill_dark_right_fg: hex(0xE4E4E7),
             badge_pill_dark_divider: rgba_bytes(255, 255, 255, 0.14),
             badge_pill_light_right_bg: hex(0xF4F4F5),
+
+            plugin_tones: PLUGIN_TONES.map(hex),
         }
     }
 

@@ -1,11 +1,17 @@
 use super::*;
 mod market;
-use crate::modals::{ModalHost, ModalViewInstance};
+mod shelves;
+mod text;
+use crate::{
+    modals::{ModalHost, ModalViewInstance},
+    stores::ViewType,
+    views::ViewShell,
+};
 use gpui::{px, size, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use serde_json::json;
 use std::sync::Arc;
-use yezi_core::services::plugins::RuntimeInfo;
+use yezi_core::services::plugins::{RuntimeInfo, Shelves};
 
 fn example() -> Installed {
     serde_json::from_value(json!({
@@ -22,19 +28,160 @@ fn example() -> Installed {
 
 fn snapshot() -> Arc<Snapshot> {
     Arc::new(Snapshot {
-        market: Default::default(),
-        storage_error: false,
+        shelves: Shelves {
+            installed: vec!["sample.one".into()],
+            ..Default::default()
+        },
         revision: 1,
         development: true,
-        bundle_error: false,
-        discovery: vec![],
         plugins: [("sample.one".into(), example())].into(),
         runtime: RuntimeInfo {
             state: RuntimeState::Missing,
             ..Default::default()
         },
-        diagnostics: vec![],
+        ..Default::default()
     })
+}
+
+/// One enabled plugin with a command for the given kind of text.
+pub(crate) fn with_command(kind: Kind) -> Arc<Snapshot> {
+    let mut snapshot = snapshot();
+    let plugins = &mut Arc::make_mut(&mut snapshot).plugins;
+    plugins
+        .get_mut("sample.one")
+        .unwrap()
+        .package
+        .manifest
+        .commands[0]
+        .location = kind.location().into();
+    snapshot
+}
+
+fn readme() -> Reference {
+    Reference {
+        app_id: "org/repo".into(),
+        language: "".into(),
+        digest: "abc".into(),
+        kind: Kind::Readme,
+        release_id: None,
+        tag: None,
+    }
+}
+
+/// The page as the main window shows it: inside the scrolling content area, below the dialogs.
+struct Stage {
+    shell: Entity<ViewShell>,
+    host: Entity<ModalHost>,
+}
+
+impl Render for Stage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .relative()
+            .child(self.shell.clone())
+            .child(div().absolute().inset_0().child(self.host.clone()))
+    }
+}
+
+struct Staged {
+    store: Entity<AppStore>,
+    panel: Entity<PluginPanel>,
+    host: Entity<ModalHost>,
+    shell: Entity<ViewShell>,
+}
+
+fn page(
+    cx: &mut TestAppContext,
+    locale: Locale,
+    snapshot: Option<Arc<Snapshot>>,
+    prepare: impl FnOnce(&mut App),
+) -> (Staged, VisualTestContext) {
+    let (page, handle) =
+        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, move |window, cx| {
+            crate::window::init_components(cx);
+            Locale::init(cx, locale);
+            prepare(cx);
+            crate::theme::init(cx);
+            let store = AppStore::init(cx);
+            store.update(cx, |s, cx| {
+                s.plugins = snapshot;
+                s.navigate(ViewType::Plugins, cx);
+            });
+            let panel = cx.new(|cx| PluginPanel::page(store.clone(), window, cx));
+            let shell = cx.new(|cx| {
+                let panel = panel.clone();
+                ViewShell::new(
+                    store.clone(),
+                    move |store, _, cx| {
+                        if store.read(cx).current_view() == ViewType::Plugins {
+                            panel.clone().into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }
+                    },
+                    cx,
+                )
+            });
+            ViewShell::install_global(cx, &shell);
+            let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
+            let stage = cx.new(|_| Stage {
+                shell: shell.clone(),
+                host: host.clone(),
+            });
+            let page = Staged {
+                store,
+                panel,
+                host,
+                shell,
+            };
+            (page, Root::new(stage, window, cx))
+        });
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+    vcx.simulate_resize(size(px(1100.), px(1100.)));
+    draw(&mut vcx);
+    (page, vcx)
+}
+
+fn click(vcx: &mut VisualTestContext, key: &str) {
+    let point = vcx
+        .debug_bounds(key.to_owned().leak())
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .center();
+    vcx.simulate_click(point, gpui::Modifiers::none());
+    draw(vcx);
+}
+
+fn edit_snapshot(
+    vcx: &mut VisualTestContext,
+    store: &Entity<AppStore>,
+    change: impl FnOnce(&mut Snapshot),
+) {
+    store.update(vcx, |s, cx| {
+        let data = Arc::make_mut(s.plugins.as_mut().unwrap());
+        change(data);
+        data.revision += 1;
+        cx.notify();
+    });
+    draw(vcx);
+}
+
+fn shelf(vcx: &mut VisualTestContext, panel: &Entity<PluginPanel>, shelf: Shelf) {
+    vcx.update(|window, cx| panel.update(cx, |p, cx| p.show_shelf(shelf, window, cx)));
+    draw(vcx);
+}
+
+fn search(vcx: &mut VisualTestContext, panel: &Entity<PluginPanel>, text: &str) {
+    vcx.update(|window, cx| {
+        let input = panel.read(cx).library.as_ref().unwrap().search.clone();
+        input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+    });
+    draw(vcx);
+}
+
+fn review(panel: &PluginPanel) -> &Preview {
+    let library = panel.library.as_ref().unwrap();
+    &library.review.as_ref().expect("nothing to review").preview
 }
 
 fn draw(vcx: &mut VisualTestContext) {
@@ -46,51 +193,28 @@ fn draw(vcx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn plugin_manager_places_actions_and_runtime_in_separate_regions(cx: &mut TestAppContext) {
+fn plugin_page_places_actions_and_runtime_in_separate_regions(cx: &mut TestAppContext) {
     use crate::components::app_card::press_card_key;
-    let ((store, host), handle) =
-        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            let mut snap = snapshot();
-            let data = Arc::make_mut(&mut snap);
-            data.plugins.clear();
-            data.runtime.state = RuntimeState::Ready;
-            data.runtime.disk = 162563160;
-            data.runtime.version = "1.5.0".into();
-            data.runtime.target = "windows-x86_64".into();
-            store.update(cx, |s, cx| {
-                s.plugins = Some(snap);
-                cx.notify();
-            });
-            let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
-            ((store, host.clone()), Root::new(host, window, cx))
-        });
-    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-    vcx.simulate_resize(size(px(900.), px(800.)));
-    store.update(&mut vcx, |s, cx| s.open_modal(OpenModal::Plugins(None), cx));
-    draw(&mut vcx);
-    let dialog = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
-        ModalViewInstance::Plugins(dialog) => dialog.clone(),
-        _ => panic!("plugin dialog missing"),
-    });
-    let shell = vcx.debug_bounds("modal-shell").unwrap();
+    let mut snap = snapshot();
+    let data = Arc::make_mut(&mut snap);
+    data.plugins.clear();
+    data.shelves = Default::default();
+    data.runtime.state = RuntimeState::Ready;
+    data.runtime.disk = 162563160;
+    data.runtime.version = "1.5.0".into();
+    data.runtime.target = "windows-x86_64".into();
+    let (Staged { store, panel, .. }, mut vcx) = page(cx, Locale::ZhCn, Some(snap), |_| {});
+    let dialog = panel;
+    assert!(vcx.debug_bounds("choose").is_none());
+    click(&mut vcx, "segment-item-2");
     let choose = vcx.debug_bounds("choose").unwrap();
     let footer = vcx.debug_bounds("plugin-runtime-toggle").unwrap();
     assert!(
-        choose.center().y > shell.center().y && choose.center().y < footer.origin.y,
-        "{shell:?} {choose:?} {footer:?}"
+        choose.bottom() < footer.top() && (choose.center().x - footer.center().x).abs() < px(3.),
+        "{choose:?} {footer:?}"
     );
-    assert!((choose.center().x - shell.center().x).abs() < px(3.));
     assert!(vcx.debug_bounds("plugin-runtime-details").is_none());
     assert!(vcx.debug_bounds("development").is_none());
-    let click = |vcx: &mut VisualTestContext, selector: &'static str| {
-        let point = vcx.debug_bounds(selector).unwrap().center();
-        vcx.simulate_click(point, gpui::Modifiers::none());
-        draw(vcx);
-    };
     let runtime = |vcx: &mut VisualTestContext, state| {
         store.update(vcx, |s, cx| {
             let data = Arc::make_mut(s.plugins.as_mut().unwrap());
@@ -190,12 +314,11 @@ fn plugin_manager_places_actions_and_runtime_in_separate_regions(cx: &mut TestAp
     assert!(vcx.debug_bounds("plugin-paused").is_some());
     assert!(vcx.debug_bounds("plugin-switch").is_none());
     assert!(vcx.debug_bounds("resume").is_some());
-    click(&mut vcx, "plugin-settings");
+    click(&mut vcx, "plugin-settings-sample.one");
     let load = vcx.debug_bounds("load-route").unwrap();
     let save = vcx.debug_bounds("save").unwrap();
     let remove = vcx.debug_bounds("remove").unwrap();
-    assert!(load.bottom() < save.top() && remove.center().x < save.center().x);
-    assert!(vcx.debug_bounds("modal-shell").unwrap().size.height < shell.size.height);
+    assert!(load.bottom() < save.top() && save.bottom() < remove.top());
     assert!(vcx.debug_bounds("plugin-technical").is_none());
     assert!(vcx.debug_bounds("revoke").is_none());
     click(&mut vcx, "plugin-details");
@@ -208,7 +331,7 @@ fn plugin_manager_places_actions_and_runtime_in_separate_regions(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut TestAppContext) {
+fn plugin_dialog_discards_late_results_and_follows_the_generation(cx: &mut TestAppContext) {
     let ((store, host), handle) =
         crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
             gpui_component::init(cx);
@@ -222,22 +345,20 @@ fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut Test
             let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
             ((store, host.clone()), Root::new(host, window, cx))
         });
+    let editor = || {
+        Page::Editor(Editor {
+            id: "sample.one".into(),
+            settings: example().settings,
+            fields: Default::default(),
+            key_field: None,
+            clear_key: false,
+            options: Default::default(),
+        })
+    };
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
     vcx.simulate_resize(size(px(900.), px(800.)));
-    vcx.update(|_, cx| {
-        assert!(has_commands(Kind::Readme, cx));
-        assert!(!has_commands(Kind::Changelog, cx));
-    });
-    let reference = Reference {
-        app_id: "org/repo".into(),
-        language: "".into(),
-        digest: "abc".into(),
-        kind: Kind::Readme,
-        release_id: None,
-        tag: None,
-    };
     store.update(&mut vcx, |s, cx| {
-        s.open_modal(OpenModal::Plugins(Some(reference)), cx)
+        s.open_modal(OpenModal::PluginSetup(PluginSetup::Providers), cx)
     });
     draw(&mut vcx);
     let dialog = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
@@ -245,82 +366,21 @@ fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut Test
         _ => panic!("plugin dialog missing"),
     });
     dialog.update(&mut vcx, |d, cx| {
-        assert!(!d.verified);
-        assert_eq!(d.access, Access::Once);
-        d.verified = true;
-        d.receive(
-            Ok(Reply::Prompt(Box::new(Prompt {
-                chat_provider: None,
-                selection: vec![],
-                permit: "test".into(),
-                granted: false,
-                repo: "org/repo".into(),
-                account: "demo".into(),
-                plugin: example(),
-                command: "echo".into(),
-            }))),
-            None,
-        );
-        cx.notify();
-    });
-    draw(&mut vcx);
-    let back = vcx.debug_bounds("back").unwrap();
-    let run = vcx.debug_bounds("run").unwrap();
-    assert_eq!(back.center().y, run.center().y);
-    assert!(
-        back.center().x < run.center().x
-            && run.bottom() < vcx.debug_bounds("modal-shell").unwrap().bottom()
-    );
-    assert!(vcx.debug_bounds("access-duration").is_some());
-    dialog.update(&mut vcx, |d, cx| {
-        let Page::Permission(prompt) = &mut d.page else {
-            panic!()
-        };
-        let mut provider = example();
-        provider.package.manifest = yezi_core::services::plugins::Manifest::parse(include_bytes!(
-            "../../../../../plugins/magpie/plugin.json"
-        ))
-        .unwrap();
-        provider
-            .settings
-            .insert("model".into(), "example/selected".into());
-        provider.package.source = Source::Development;
-        prompt.chat_provider = Some(provider);
-        cx.notify();
-    });
-    draw(&mut vcx);
-    assert!(vcx.debug_bounds("plugin-chat-provider").is_some());
-    assert!(vcx.debug_bounds("access-duration").is_none());
-    dialog.update(&mut vcx, |d, cx| {
-        let Page::Permission(prompt) = &mut d.page else {
-            panic!()
-        };
-        prompt.chat_provider = None;
-        cx.notify();
-    });
-    for access in [Access::Once, Access::Session, Access::Always] {
-        dialog.update(&mut vcx, |d, cx| {
-            d.access = access;
-            d.busy = true;
-            assert!(!d.can_cancel());
-            d.request = Some(request_id());
-            assert!(d.can_cancel());
-            let ticket = d.epoch;
-            assert!(d.accepts(ticket, cx));
-            d.reset(cx);
-            d.busy = true;
-            assert!(!d.accepts(ticket, cx));
-            assert_eq!(d.access, Access::Once);
-            d.busy = false;
-        });
-    }
-    dialog.update(&mut vcx,|d,cx|{
-        d.receive(Err(Error::Download),None);
-        assert_eq!(d.error,Some(Error::Download));
+        d.busy = true;
+        assert!(!d.can_cancel());
+        d.request = Some(request_id());
+        assert!(d.can_cancel());
+        let ticket = d.epoch;
+        assert!(d.accepts(ticket, cx));
         d.reset(cx);
-        d.generation=Some(("sample.one".into(),"first".into()));
-        d.receive(Ok(Reply::Output(json!({"type":"markdown","content":"<script>not active</script> ![image](https://invalid.example/)"}))),None);
-        assert!(matches!(d.page,Page::Output(_)));
+        d.busy = true;
+        assert!(!d.accepts(ticket, cx));
+        d.busy = false;
+        d.receive(Err(Error::Download), None);
+        assert_eq!(d.error, Some(Error::Download));
+        d.reset(cx);
+        d.generation = Some(("sample.one".into(), "first".into()));
+        d.page = editor();
         cx.notify();
     });
     draw(&mut vcx);
@@ -334,21 +394,10 @@ fn plugin_dialog_checks_location_consent_and_discards_late_results(cx: &mut Test
         cx.notify();
     });
     draw(&mut vcx);
-    dialog.read_with(&vcx, |d, cx| {
-        assert!(matches!(d.page, Page::List));
-        assert!(!has_commands(Kind::Readme, cx));
-    });
+    dialog.read_with(&vcx, |d, _| assert!(matches!(d.page, Page::List)));
     dialog.update(&mut vcx, |d, cx| {
-        d.source = None;
         d.generation = Some(("sample.one".into(), "revoked".into()));
-        d.page = Page::Editor(Editor {
-            id: "sample.one".into(),
-            settings: example().settings,
-            fields: Default::default(),
-            key_field: None,
-            clear_key: false,
-            options: Default::default(),
-        });
+        d.page = editor();
         d.busy = true;
         d.request = Some(request_id());
         cx.notify();
@@ -380,7 +429,7 @@ fn plugin_options_keep_previous_settings_on_failure(cx: &mut TestAppContext) {
         Locale::init(cx, Locale::ZhCn);
         crate::theme::init(cx);
         let store = AppStore::init(cx);
-        let dialog = cx.new(|cx| PluginDialog::new(store, None, cx));
+        let dialog = cx.new(|cx| PluginPanel::setup(store, PluginSetup::Providers, cx));
         dialog.update(cx, |d, _| {
             d.page = Page::Editor(Editor {
                 id: "sample.one".into(),
@@ -485,24 +534,12 @@ fn direct_editor_retries_credentials_and_discards_cancelled_model_lists(cx: &mut
             );
         }
     });
-    let (dialog, handle) =
-        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
-            crate::window::init_components(cx);
-            Locale::init(cx, Locale::EnUs);
-            YeziGlobal::init(cx, core.clone(), runtime.clone());
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                s.plugins = Some(Arc::new(core.plugins.snapshot()));
-                s.open_modal(OpenModal::Plugins(None), cx);
-            });
-            let dialog = cx.new(|cx| PluginDialog::new(store, None, cx));
-            dialog.update(cx, |d, cx| d.edit(id.into(), window, cx));
-            (dialog.clone(), Root::new(dialog, window, cx))
-        });
-    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-    vcx.simulate_resize(size(px(1100.), px(1100.)));
-    draw(&mut vcx);
+    let state = Arc::new(core.plugins.snapshot());
+    let (Staged { panel, .. }, mut vcx) = page(cx, Locale::EnUs, Some(state), |cx| {
+        YeziGlobal::init(cx, core.clone(), runtime.clone())
+    });
+    let dialog = panel;
+    click(&mut vcx, "plugin-open-dev.yezi.openai");
     let (key, model) = dialog.read_with(&vcx, |d, _| {
         let Page::Editor(e) = &d.page else { panic!() };
         (e.key_field.clone().unwrap(), e.fields["model"].clone())
@@ -511,14 +548,6 @@ fn direct_editor_retries_credentials_and_discards_cancelled_model_lists(cx: &mut
         vcx.update(|window, cx| {
             field.update(cx, |s, cx| s.replace_all(text.to_owned(), window, cx))
         });
-        draw(vcx);
-    };
-    let click = |vcx: &mut VisualTestContext, name: &'static str| {
-        let point = vcx
-            .debug_bounds(name)
-            .unwrap_or_else(|| panic!("missing {name}"))
-            .center();
-        vcx.simulate_click(point, gpui::Modifiers::none());
         draw(vcx);
     };
     fill(&mut vcx, &key, "fixture-discard");
@@ -611,15 +640,11 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
         pin["windows-x86_64"]["binary"].as_str().unwrap()
     );
 
-    let dialog = cx.update(|cx| {
-        crate::window::init_components(cx);
-        Locale::init(cx, Locale::EnUs);
-        YeziGlobal::init(cx, core.clone(), runtime.clone());
-        crate::theme::init(cx);
-        let store = cx.new(|cx| AppStore::new(cx));
-        store.update(cx, |s, cx| s.open_modal(OpenModal::Plugins(None), cx));
-        cx.new(|cx| PluginDialog::new(store, None, cx))
+    let state = Arc::new(core.plugins.snapshot());
+    let (Staged { panel, .. }, _vcx) = page(cx, Locale::EnUs, Some(state), |cx| {
+        YeziGlobal::init(cx, core.clone(), runtime.clone())
     });
+    let dialog = panel;
     let submit = |cx: &mut TestAppContext, action| {
         cx.update(|cx| dialog.update(cx, |d, cx| d.submit(action, cx)));
         wait_until(cx, |cx| !dialog.read(cx).busy && !dialog.read(cx).probing);
@@ -634,9 +659,7 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
             },
         );
         let (id, key, token) = cx.read(|cx| {
-            let Page::Preview(p) = &dialog.read(cx).page else {
-                panic!("expected preview")
-            };
+            let p = review(dialog.read(cx));
             let key = p
                 .package
                 .manifest
@@ -700,9 +723,7 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
             },
         );
         let (id, token) = cx.read(|cx| {
-            let Page::Preview(p) = &dialog.read(cx).page else {
-                panic!()
-            };
+            let p = review(dialog.read(cx));
             (p.id.clone(), p.token.clone())
         });
         submit(
@@ -804,7 +825,7 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
 fn exercise_distribution(
     cx: &mut TestAppContext,
     core: &yezi_core::runtime::CoreRuntime,
-    dialog: &gpui::Entity<PluginDialog>,
+    dialog: &gpui::Entity<PluginPanel>,
     submit: impl Fn(&mut TestAppContext, Action),
     pid: u32,
     legacy: &[(String, String)],
@@ -861,9 +882,7 @@ fn exercise_distribution(
         let id = offer.package.manifest.id.clone();
         submit(cx, Action::Bundled { name: id.clone() });
         let token = cx.read(|cx| {
-            let Page::Preview(p) = &dialog.read(cx).page else {
-                panic!("expected preview")
-            };
+            let p = review(dialog.read(cx));
             assert_eq!(p.package.digest, offer.package.digest);
             p.token.clone()
         });
@@ -1057,7 +1076,7 @@ fn plugin_v2_options_keep_ids_independent_from_labels(cx: &mut TestAppContext) {
         Locale::init(cx, Locale::ZhCn);
         crate::theme::init(cx);
         let store = AppStore::init(cx);
-        let dialog = cx.new(|cx| PluginDialog::new(store, None, cx));
+        let dialog = cx.new(|cx| PluginPanel::setup(store, PluginSetup::Providers, cx));
         dialog.update(cx, |d, cx| {
             d.page = Page::Editor(Editor {
                 id: "sample.one".into(),
@@ -1110,7 +1129,7 @@ fn plugin_table_keeps_trusted_names_and_localizes_missing_cells(cx: &mut TestApp
         Locale::init(cx, Locale::EnUs);
         crate::theme::init(cx);
         let store = AppStore::init(cx);
-        let dialog = cx.new(|cx| PluginDialog::new(store, None, cx));
+        let dialog = cx.new(|cx| PluginPanel::setup(store, PluginSetup::Providers, cx));
         dialog.update(cx, |d, _| {
             d.receive(
                 Ok(Reply::Output(
@@ -1144,121 +1163,33 @@ fn plugin_table_keeps_trusted_names_and_localizes_missing_cells(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn plugin_back_restores_the_second_command_and_falls_back_when_removed(cx: &mut TestAppContext) {
-    use crate::components::app_card::press_card_key;
-    let ((store, host), handle) =
-        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::EnUs);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            store.update(cx, |s, cx| {
-                let mut snap = snapshot();
-                let mut sample = example();
-                sample.package.manifest.id = "sample.two".into();
-                sample.needs_configuration = vec!["route".into()];
-                Arc::make_mut(&mut snap)
-                    .plugins
-                    .insert("sample.two".into(), sample);
-                s.plugins = Some(snap);
-                cx.notify();
-            });
-            let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
-            ((store, host.clone()), Root::new(host, window, cx))
-        });
-    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-    let r = Reference {
-        app_id: "org/repo".into(),
-        language: "".into(),
-        digest: "abc".into(),
-        kind: Kind::Readme,
-        release_id: None,
-        tag: None,
-    };
-    store.update(&mut vcx, |s, cx| {
-        s.open_modal(OpenModal::Plugins(Some(r)), cx)
-    });
-    draw(&mut vcx);
-    let dialog = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
-        ModalViewInstance::Plugins(dialog) => dialog.clone(),
-        _ => panic!(),
-    });
-    dialog.update(&mut vcx, |d, cx| {
-        d.verified = true;
-        cx.notify()
-    });
-    draw(&mut vcx);
-    for key in ["command-sample.two-echo", "back"] {
-        let center = vcx.debug_bounds(key).unwrap().center();
-        vcx.simulate_click(center, gpui::Modifiers::none());
-        draw(&mut vcx);
-    }
-    press_card_key(&mut vcx, "enter");
-    draw(&mut vcx);
-    dialog.read_with(&vcx, |d, _| {
-        assert!(matches!(&d.page,Page::Editor(e) if e.id=="sample.two"))
-    });
-    store.update(&mut vcx, |s, cx| {
-        Arc::make_mut(s.plugins.as_mut().unwrap())
-            .plugins
-            .remove("sample.two");
-        cx.notify();
-    });
-    draw(&mut vcx);
-    vcx.update(|window, cx| assert!(dialog.read(cx).focus.is_focused(window)));
-}
-
-#[gpui::test]
-fn discovery_and_installed_are_one_merged_entry_and_do_not_start_runtime(cx: &mut TestAppContext) {
+fn bundled_plugin_is_one_builtin_entry_and_does_not_start_runtime(cx: &mut TestAppContext) {
     use yezi_core::services::plugins::{Offer, OfferAction, OfferIcon};
-    let ((store, host), handle) =
-        crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
-            gpui_component::init(cx);
-            Locale::init(cx, Locale::ZhCn);
-            crate::theme::init(cx);
-            let store = AppStore::init(cx);
-            let mut snap = snapshot();
-            let data = Arc::make_mut(&mut snap);
-            let mut p = example();
-            p.package.source = Source::Bundled;
-            data.discovery.push(Offer {
-                package: p.package.clone(),
-                icon: OfferIcon::Languages,
-                summary: "本地说明".into(),
-                summary_en: Some("Summary".into()),
-                action: OfferAction::Install,
-            });
-            data.plugins.clear();
-            store.update(cx, |s, cx| {
-                s.plugins = Some(snap);
-                cx.notify();
-            });
-            let host = cx.new(|cx| ModalHost::new(store.clone(), window, cx));
-            ((store, host.clone()), Root::new(host, window, cx))
-        });
-    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
-    vcx.simulate_resize(size(px(900.), px(720.)));
-    store.update(&mut vcx, |s, cx| s.open_modal(OpenModal::Plugins(None), cx));
-    draw(&mut vcx);
-    let dialog = host.read_with(&vcx, |h, _| match &h.stack().top().unwrap().view {
-        ModalViewInstance::Plugins(d) => d.clone(),
-        _ => panic!(),
+    let mut snap = snapshot();
+    let data = Arc::make_mut(&mut snap);
+    let mut p = example();
+    p.package.source = Source::Bundled;
+    data.discovery.push(Offer {
+        package: p.package.clone(),
+        icon: OfferIcon::Languages,
+        tone: 0,
+        summary: "本地说明".into(),
+        summary_en: Some("Summary".into()),
+        action: OfferAction::Install,
     });
-    let click = |vcx: &mut VisualTestContext, key: &'static str| {
-        let point = vcx.debug_bounds(key).unwrap().center();
-        vcx.simulate_click(point, gpui::Modifiers::none());
-        draw(vcx);
+    data.plugins.clear();
+    data.official = vec!["sample.one".into()];
+    data.shelves = Shelves {
+        builtin: vec!["sample.one".into()],
+        ..Default::default()
     };
-    assert!(vcx.debug_bounds("bundled-sample.one").is_some());
-    assert!(vcx.debug_bounds("plugin-official").is_some());
-    assert!(vcx.debug_bounds("plugin-settings").is_none());
-    let discovery = vcx.debug_bounds("modal-shell").unwrap();
-    click(&mut vcx, "segment-item-1");
-    assert_eq!(
-        discovery.size,
-        vcx.debug_bounds("modal-shell").unwrap().size
-    );
+    let (Staged { store, panel, .. }, mut vcx) = page(cx, Locale::ZhCn, Some(snap), |_| {});
+    let dialog = panel;
     assert!(vcx.debug_bounds("bundled-sample.one").is_none());
+    assert!(vcx.debug_bounds("plugin-switch").is_some());
+    assert!(vcx.debug_bounds("plugin-settings-sample.one").is_none());
+    click(&mut vcx, "segment-item-2");
+    assert!(vcx.debug_bounds("plugin-open-sample.one").is_none());
     assert!(vcx.debug_bounds("choose").is_some());
     dialog.update(&mut vcx, |d, cx| {
         d.receive(
@@ -1290,11 +1221,10 @@ fn discovery_and_installed_are_one_merged_entry_and_do_not_start_runtime(cx: &mu
     });
     draw(&mut vcx);
     assert!(vcx.debug_bounds("load-route").is_some());
-    click(&mut vcx, "back");
-    assert!(vcx.debug_bounds("plugin-settings").is_some());
-    assert!(vcx.debug_bounds("bundled-sample.one").is_none());
+    assert!(vcx.debug_bounds("plugin-official").is_some());
+    click(&mut vcx, "plugin-back");
     click(&mut vcx, "segment-item-0");
-    assert!(vcx.debug_bounds("offer-settings-sample.one").is_some());
+    assert!(vcx.debug_bounds("plugin-settings-sample.one").is_some());
     assert!(vcx.debug_bounds("bundled-sample.one").is_none());
     dialog.update(&mut vcx, |d, cx| {
         use yezi_core::services::plugins::{Change, Field, ResultType};
@@ -1316,6 +1246,7 @@ fn discovery_and_installed_are_one_merged_entry_and_do_not_start_runtime(cx: &mu
             token: "review".into(),
         };
         d.receive(Ok(Reply::Preview(Box::new(preview))), None);
+        d.sync_review(cx);
         cx.notify();
     });
     draw(&mut vcx);
@@ -1364,14 +1295,6 @@ fn catalog_command_locks_current_and_releases_a_cancelled_selection(cx: &mut Tes
         ModalViewInstance::Plugins(dialog) => dialog.clone(),
         _ => panic!(),
     });
-    let click = |vcx: &mut VisualTestContext, selector: &'static str| {
-        let point = vcx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing {selector}"))
-            .center();
-        vcx.simulate_click(point, gpui::Modifiers::none());
-        draw(vcx);
-    };
     dialog.update(&mut vcx, |d, cx| {
         d.verified = true;
         cx.notify()
@@ -1459,6 +1382,7 @@ fn catalog_command_locks_current_and_releases_a_cancelled_selection(cx: &mut Tes
             d.request = Some("review".into());
             d.receive(
                 Ok(Reply::Prompt(Box::new(Prompt {
+                    delivery: Default::default(),
                     chat_provider: None,
                     permit: "temporary".into(),
                     account: "anonymous".into(),
@@ -1532,7 +1456,9 @@ fn catalog_command_locks_current_and_releases_a_cancelled_selection(cx: &mut Tes
     permission(&mut vcx);
     output(&mut vcx);
     assert!(dialog.read_with(&vcx, |d, _| d.result().is_some()));
-    store.update(&mut vcx, |s, cx| s.open_modal(OpenModal::Plugins(None), cx));
+    store.update(&mut vcx, |s, cx| {
+        s.open_modal(OpenModal::PluginSetup(PluginSetup::Providers), cx)
+    });
     draw(&mut vcx);
     dialog.read_with(&vcx, |d, _| {
         assert!(matches!(d.page, Page::List));
@@ -1602,14 +1528,6 @@ fn fixed_catalog_packages(cx: &mut TestAppContext) {
         ModalViewInstance::Plugins(dialog) => dialog.clone(),
         _ => panic!(),
     });
-    let click = |vcx: &mut VisualTestContext, key: &'static str| {
-        let point = vcx
-            .debug_bounds(key)
-            .unwrap_or_else(|| panic!("missing {key}"))
-            .center();
-        vcx.simulate_click(point, gpui::Modifiers::none());
-        draw(vcx);
-    };
     let wait = |vcx: &mut VisualTestContext| {
         wait_until(vcx, |cx| {
             let d = dialog.read(cx);

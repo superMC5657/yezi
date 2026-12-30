@@ -1,103 +1,95 @@
-import { BadgeCheck, Check, ChevronRight, Download, Languages, List, Package, RefreshCw, Plug } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { MarketNotice, Package, Snapshot } from '../../services/api/plugins';
+import { CountLabel } from '../CountBadge';
+import { SegmentedControl } from '../SegmentedControl';
+import { entryOf, providesChat } from './entry';
+import { PluginGlyph } from './Glyph';
 import { MarketReason } from './Market';
-import type { MarketNotice, Offer, Snapshot } from '../../services/api/plugins';
-import { name } from './shared';
+import { Official } from './Official';
+import { commandLabels, name, noticeName, PluginError, summaryOf } from './shared';
+import type { Library } from './useLibrary';
 
-export function PluginGlyph({ icon = 'package', hero = false }: { icon?: Offer['icon']; hero?: boolean }) {
-  const Glyph = { languages: Languages, list: List, package: Package }[icon] || Package;
-  return <span className={'plugin-glyph' + (hero ? ' plugin-hero' : '')}>
-    <Glyph size={hero ? 23 : 19} strokeWidth={1.6} aria-hidden />
-  </span>;
+const btn = 'btn-fluent btn-secondary btn-compact';
+const FILTERS = ['all', 'readme', 'changelog', 'compare', 'ai'] as const;
+export type Filter = (typeof FILTERS)[number];
+
+function uses(pkg: Package | undefined, filter: Filter) {
+  if (filter === 'all') return true;
+  if (!pkg) return false;
+  if (filter === 'ai') return providesChat(pkg);
+  const location = { readme: 'app.readme.actions', changelog: 'app.changelog.actions', compare: 'app.detail.actions' }[filter];
+  return pkg.manifest.commands.some(c => c.location === location);
 }
 
-function Compatibility({ publisher, api, target, app }: {
-  publisher?: string; api: number; target?: string | null; app?: string | null;
-}) {
+function Requirement({ notice, version }: { notice: MarketNotice; version?: boolean }) {
   const { t } = useTranslation();
-  return <div className="plugin-release-info">
-    {[publisher, target === 'windows-x86_64' ? 'Windows x64' : target,
-      'API v' + api, app && t('plugins.market_client', { range: app })].filter(Boolean).join(' · ')}
+  const { reason, requires, target, api, app } = notice;
+  const detail = !version || ['unsupported', 'unsupported_api', 'unsupported_capability', 'unreviewed', 'incompatible'].includes(reason);
+  return <div className="plugin-card-meta">
+    <MarketReason reason={reason} version={version ? notice.version : undefined} />
+    {detail && <small>{[target === 'windows-x86_64' ? 'Windows x64' : target, 'API v' + api,
+      app && t('plugins.market_client', { range: app }), ...requires].filter(Boolean).join(' · ')}</small>}
   </div>;
 }
 
-function Requirement({ notice, alternate }: { notice: MarketNotice; alternate?: boolean }) {
-  const { reason, version, requires } = notice;
-  const detail = !alternate || ['unsupported', 'unsupported_api', 'unsupported_capability', 'unreviewed', 'incompatible'].includes(reason);
-  return <div>
-    <MarketReason reason={reason} version={alternate ? version : undefined} />
-    {detail && <Compatibility {...notice} publisher={alternate ? undefined : notice.publisher} />}
-    {detail && requires.length > 0 && <div className="plugin-release-info">{requires.join(' · ')}</div>}
-  </div>;
-}
-
-export function Discovery({ offers, busy, preview, manage, snapshot, updates }: {
-  snapshot: Snapshot; updates: boolean;
-  offers: Offer[]; busy: boolean; preview: (offer: Offer) => void; manage: (id: string) => void;
+function Card({ id, snapshot, library, open }: {
+  id: string; snapshot: Snapshot; library: Library; open: (id: string) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const { market } = snapshot;
-  const ids = new Set(offers.map(o => o.package.manifest.id));
-  const unavailable = updates ? [] : Object.entries(market.notices).filter(([id]) => !ids.has(id));
-  return <div className="plugin-discovery">
-    {offers.map(offer => {
-      const { package: pkg, action } = offer;
-      const m = pkg.manifest;
-      const publication = market.publications[m.id];
-      const warning = market.notices[m.id];
-      const official = pkg.source === 'bundled' || publication?.official;
-      const old = snapshot.plugins[m.id]?.package.manifest.version;
-      const title = name(pkg, i18n.language);
-      const summary = i18n.language.startsWith('en') && offer.summary_en || offer.summary;
-      const services = m.permissions.services?.map(s => s.service.charAt(0).toUpperCase() + s.service.slice(1)).join(', ');
-      const notes = [
-        services && t('plugins.uses_service', { service: services }), ...m.permissions.network,
-        m.forwarding && m.paid ? t('plugins.cost_notice') : m.forwarding ? t('plugins.forward') : m.paid ? t('plugins.paid') : '',
-      ].filter(Boolean);
-      return <article className="plugin-offer" key={m.id} aria-label={title}>
-        <div className="plugin-offer-main">
-          <PluginGlyph icon={offer.icon} hero />
-          <div className="plugin-offer-info">
-            <div className="plugin-offer-title">
-              <strong title={title}>{title}</strong>
-              {official && <span className="plugin-official">
-                <BadgeCheck size={14} strokeWidth={1.7} aria-hidden />{t('plugins.official')}</span>}
-              <span className="plugin-version">{action === 'update' && old && <>v{old} → </>}v{m.version}</span>
-            </div>
-            <p>{summary}</p>
-            {publication && <Compatibility {...publication} api={m.api} publisher={m.publisher} />}
-          </div>
-          {action === 'installed' ?
-            <button type="button" className="btn-fluent btn-ghost plugin-offer-action" disabled={busy}
-              aria-label={t('plugins.manage') + ' · ' + title} onClick={() => manage(m.id)}>
-              <Check aria-hidden />{t('plugins.installed')}<ChevronRight aria-hidden />
-            </button>
-            : action === 'conflict' ? !warning && <span className="plugin-paused">{t('plugins.conflict')}</span>
-              : <button type="button" className="btn-fluent btn-secondary plugin-offer-action"
-                disabled={busy} aria-label={t(`plugins.${action}`) + ' · ' + title} onClick={() => preview(offer)}>
-                {action === 'install' ? <Download aria-hidden /> : <RefreshCw aria-hidden />}{t(`plugins.${action}`)}
-              </button>}
-        </div>
-        {publication && <div className="plugin-offer-note">
-          <span>{t('plugins.market_review')}</span><span>{publication.notes}</span>
-        </div>}
-        {warning && <Requirement notice={warning} alternate />}
-        {!!notes.length && <div className="plugin-offer-note"><Plug size={14} strokeWidth={1.6} aria-hidden />
-          <span>{notes.join('  ·  ')}</span>
-          {!publication && <span className="plugin-release-meta">{m.publisher} · API v{m.api}</span>}</div>}
-      </article>;
-    })}
-    {unavailable.map(([id, blocked]) => {
-      const label = (i18n.language.startsWith('en') && blocked.name_en) || blocked.name;
-      return <article className="plugin-offer plugin-unavailable" key={id} aria-label={label}>
-        <div className="plugin-offer-main">
-          <PluginGlyph hero />
-          <div className="plugin-offer-info">
-            <div className="plugin-offer-title"><strong>{label}</strong><span className="plugin-version">v{blocked.version}</span></div>
-            <Requirement notice={blocked} />
-          </div>
-        </div>
-      </article>;
-    })}
-  </div>;
+  const entry = entryOf(snapshot, id);
+  const { offer, notice, plugin } = entry;
+  const pkg = offer?.package;
+  if (!pkg) return notice ? <article className="plugin-card" data-off aria-label={noticeName(notice, i18n.language)}>
+    <PluginGlyph />
+    <div className="plugin-identity"><strong>{noticeName(notice, i18n.language)}</strong>
+      <small>{[notice.publisher, 'v' + notice.version].filter(Boolean).join(' · ')}</small></div>
+    <Requirement notice={notice} />
+  </article> : null;
+  const m = pkg.manifest;
+  const label = name(pkg, i18n.language);
+  const failure = library.errorOf(id);
+  const waiting = library.busy || library.transferring(id);
+  const tags = [...new Set(m.commands.map(c => t(commandLabels(c).page)))];
+  if (providesChat(pkg)) tags.push(t('plugins.group_ai'));
+  if (m.requires.includes('ai.chat')) tags.push(t('plugins.needs_ai'));
+  if (m.paid) tags.push(t('plugins.paid'));
+  return <article className="plugin-card" aria-label={label}>
+    <PluginGlyph icon={offer.icon} tone={offer.tone} />
+    <div className="plugin-identity">
+      <strong><button type="button" className="plugin-card-open" data-plugin={id} title={label} onClick={() => open(id)}>{label}</button>
+        {snapshot.official.includes(id) && <Official />}</strong>
+      <small>{[m.publisher, offer.action === 'update' && plugin ? `v${plugin.package.manifest.version} → v${m.version}` : 'v' + m.version].filter(Boolean).join(' · ')}</small>
+    </div>
+    <div className="plugin-card-action">
+      {offer.action === 'installed' ? <span className="plugin-installed"><Check size={13} strokeWidth={2} aria-hidden />{t('plugins.installed')}</span>
+        : offer.action === 'conflict' ? !notice && <span className="plugin-paused">{t('plugins.conflict')}</span>
+        : <button type="button" className={btn} disabled={waiting} aria-label={t(`plugins.${offer.action}`) + ' · ' + label}
+            onClick={() => library.inspect(offer)}>{t(`plugins.${offer.action}`)}</button>}
+    </div>
+    <p>{summaryOf(entry, i18n.language)}</p>
+    <div className="plugin-card-tags">{tags.map(tag => <span className="status-tag" key={tag}>{tag}</span>)}</div>
+    {failure ? <div className="plugin-card-meta"><PluginError {...failure} /></div>
+      : library.ready(offer) ? <div className="plugin-card-meta">{t('plugins.download_ready')}</div>
+      : notice && <Requirement notice={notice} version />}
+  </article>;
+}
+
+/** Market plugins. `result` is the searched snapshot, which keeps every ID on the tab the core gave it. */
+export function Discovery({ result, library, open, filter, setFilter }: {
+  result: Snapshot; library: Library; open: (id: string) => void; filter: Filter; setFilter: (filter: Filter) => void;
+}) {
+  const { t } = useTranslation();
+  const ids = result.shelves.discover;
+  const matching = (value: Filter) => ids.filter(id => uses(entryOf(result, id).offer?.package, value));
+  const labels = { all: t('plugins.filter_all'), readme: t('plugins.readme'), changelog: t('plugins.changelog'),
+    compare: t('plugins.filter_compare'), ai: t('plugins.group_ai') };
+  const visible = matching(filter);
+  return <>
+    <SegmentedControl<Filter> size="compact" ariaLabel={t('plugins.filter_label')} value={filter} onChange={setFilter}
+      options={FILTERS.map(value => ({ value, label: <CountLabel label={labels[value]} count={matching(value).length} active={filter === value} /> }))} />
+    {visible.length ? <div className="card-grid card-grid-wide">{visible.map(id =>
+      <Card key={id} id={id} snapshot={result} library={library} open={open} />)}</div>
+      : <div className="plugin-empty" role="status">{t('plugins.market_empty')}</div>}
+  </>;
 }

@@ -117,9 +117,10 @@ impl ModalKind {
             OpenModal::DraftEditor(_) => Self::DraftEditor,
             OpenModal::DraftRepo => Self::DraftRepo,
             OpenModal::IssueLink { .. } => Self::IssueLink,
-            OpenModal::Plugins(_)
+            OpenModal::PluginSetup(_)
             | OpenModal::CatalogPlugins(_)
-            | OpenModal::CatalogDetail { .. } => Self::Plugins,
+            | OpenModal::CatalogDetail { .. }
+            | OpenModal::PluginReview(_) => Self::Plugins,
             OpenModal::RulesManager => Self::RulesManager,
             OpenModal::LaunchpadDiscussion { .. } => Self::LaunchpadDiscussion,
             OpenModal::LaunchpadSubmit => Self::LaunchpadSubmit,
@@ -159,8 +160,9 @@ pub enum ModalViewInstance {
     InstallConfirm(Entity<InstallConfirmDialog>),
     LaunchpadDiscussion(Entity<LaunchpadDiscussionModal>),
     LaunchpadSubmit(Entity<LaunchpadSubmitModal>),
-    Plugins(Entity<super::plugins::PluginDialog>),
-    CatalogDetail(Entity<super::plugins::CatalogDetail>),
+    Plugins(Entity<crate::views::plugins::PluginPanel>),
+    CatalogDetail(Entity<crate::views::plugins::CatalogDetail>),
+    PluginReview(Entity<crate::views::plugins::PluginReview>),
     RulesManager(Entity<RulesManagerModal>),
     ShareBadge(Entity<ShareBadgeModal>),
 }
@@ -182,6 +184,7 @@ impl ModalViewInstance {
             Self::LaunchpadDiscussion(entity) => entity.read(cx).focus_handle(cx),
             Self::LaunchpadSubmit(entity) => entity.read(cx).focus_handle(cx),
             Self::CatalogDetail(entity) => entity.read(cx).focus_handle(cx),
+            Self::PluginReview(entity) => entity.read(cx).focus_handle(cx),
             Self::Plugins(entity) => entity.read(cx).focus_handle(cx),
             Self::RulesManager(entity) => entity.read(cx).focus_handle(cx),
             Self::ShareBadge(entity) => entity.read(cx).focus_handle(cx),
@@ -209,6 +212,7 @@ impl ModalViewInstance {
             Self::LaunchpadDiscussion(entity) => entity.clone().into_any_element(),
             Self::LaunchpadSubmit(entity) => entity.clone().into_any_element(),
             Self::CatalogDetail(entity) => entity.clone().into_any_element(),
+            Self::PluginReview(entity) => entity.clone().into_any_element(),
             Self::Plugins(entity) => entity.clone().into_any_element(),
             Self::RulesManager(entity) => entity.clone().into_any_element(),
             Self::ShareBadge(entity) => entity.clone().into_any_element(),
@@ -446,7 +450,7 @@ fn build_modal_entry(
         }
         OpenModal::CatalogDetail { parent, request } => {
             ModalViewInstance::CatalogDetail(cx.new(|cx| {
-                super::plugins::CatalogDetail::new(
+                crate::views::plugins::CatalogDetail::new(
                     parent.clone(),
                     request.clone(),
                     app_store.clone(),
@@ -455,13 +459,14 @@ fn build_modal_entry(
             }))
         }
         OpenModal::CatalogPlugins(current) => ModalViewInstance::Plugins(cx.new(|cx| {
-            super::plugins::PluginDialog::catalog(app_store.clone(), current.clone(), cx)
+            crate::views::plugins::PluginPanel::catalog(app_store.clone(), current.clone(), cx)
         })),
-        OpenModal::Plugins(reference) => {
-            ModalViewInstance::Plugins(cx.new(|cx| {
-                super::plugins::PluginDialog::new(app_store.clone(), reference.clone(), cx)
-            }))
-        }
+        OpenModal::PluginReview(parent) => ModalViewInstance::PluginReview(
+            cx.new(|cx| crate::views::plugins::PluginReview::new(parent.clone(), cx)),
+        ),
+        OpenModal::PluginSetup(setup) => ModalViewInstance::Plugins(cx.new(|cx| {
+            crate::views::plugins::PluginPanel::setup(app_store.clone(), setup.clone(), cx)
+        })),
         OpenModal::RulesManager => {
             let store = app_store.clone();
             let entity = cx.new(|cx| RulesManagerModal::new(store, window, cx));
@@ -625,7 +630,7 @@ impl ModalHost {
         };
         match &top.view {
             ModalViewInstance::ToolOptions(e) => e.read(cx).busy,
-            ModalViewInstance::Plugins(e) => e.read(cx).committing_install(),
+            ModalViewInstance::PluginReview(e) => e.read(cx).committing(cx),
             ModalViewInstance::AppImport(e) => e.read(cx).is_importing(),
             ModalViewInstance::DraftEditor(e) => e.read(cx).is_writing(),
             ModalViewInstance::IssueLink(e) => e.read(cx).is_writing(),
@@ -899,8 +904,9 @@ mod tests {
             | OpenModal::InstallLocation { .. }
             | OpenModal::ToolOptions { .. }
             | OpenModal::InstallConfirm(_) => (480., false),
-            OpenModal::Plugins(_) => (640., true),
-            OpenModal::CatalogDetail { .. }
+            OpenModal::PluginSetup(_)
+            | OpenModal::PluginReview(_)
+            | OpenModal::CatalogDetail { .. }
             | OpenModal::CatalogPlugins(_)
             | OpenModal::DraftEditor(_)
             | OpenModal::ShareBadge { .. }
@@ -950,7 +956,8 @@ mod tests {
                 app_id: app(),
                 name: "Tool".into(),
             },
-            OpenModal::Plugins(None),
+            OpenModal::PluginSetup(crate::stores::PluginSetup::Providers),
+            OpenModal::PluginReview(gpui::WeakEntity::new_invalid()),
             OpenModal::CatalogPlugins(app()),
             OpenModal::CatalogDetail {
                 parent: gpui::WeakEntity::new_invalid(),

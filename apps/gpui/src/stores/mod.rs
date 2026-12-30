@@ -34,7 +34,8 @@ pub use icon_store::{
 pub use library_store::{AppSettings, LibraryStore, UpdateFrequency, WatchNotifyFrequency};
 pub use navigation::{
     resolve_view_target, DraftEditorIntro, DraftEditorTarget, InstallConfirmKind,
-    InstallConfirmRequest, NavigationStore, OpenModal, ViewFocus, ViewTarget, ViewType, VIEW_TYPES,
+    InstallConfirmRequest, NavigationStore, OpenModal, PluginSetup, ViewFocus, ViewTarget,
+    ViewType, VIEW_TYPES,
 };
 pub use platform_filter::{
     is_platform_loading, is_summary_platform_loading, match_platform_set,

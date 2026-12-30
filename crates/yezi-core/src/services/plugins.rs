@@ -14,8 +14,8 @@ pub use yezi_plugins::{
     DownloadProgress, Error, Field, Grant, Input, Installed, Kind, Manifest, MarketInfo,
     MarketNotice, MarketRestriction, MarketState, Offer, OfferAction, OfferIcon, Package,
     Permissions, Preview, Prompt, PublicApp, Publication, Reference, Reply, Result, ResultType,
-    RuntimeInfo, RuntimeState, SelectionRow, Setting, SettingKind, Settings, Setup, Snapshot,
-    Source,
+    RuntimeInfo, RuntimeState, SelectionRow, Setting, SettingKind, Settings, Setup, Shelves,
+    Snapshot, Source,
 };
 use yezi_plugins::{Events, Evidence, Plugins, Policy, Provider};
 

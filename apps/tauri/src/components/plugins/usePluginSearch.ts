@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { pluginAction, type Snapshot } from '../../services/api/plugins';
 
-export function usePluginSearch(snapshot: Snapshot, query: string) {
+/** Keeps the last answer for the same words on screen while a newer revision is being searched. */
+export function usePluginSearch(snapshot: Snapshot | undefined, query: string) {
   const [response, set] = useState<{ query: string; revision: number; result?: Snapshot }>();
-  const revision = snapshot.revision;
+  const revision = snapshot?.revision;
   const filter = query.trim();
   useEffect(() => {
-    if (!filter) return;
+    if (!filter || revision === undefined) return;
     let active = true;
     const timer = window.setTimeout(() => {
       void pluginAction<Snapshot>({ action: 'discover', query: filter })
@@ -19,6 +20,6 @@ export function usePluginSearch(snapshot: Snapshot, query: string) {
     return () => { active = false; window.clearTimeout(timer); };
   }, [filter, revision]);
   if (!filter) return { result: snapshot, loading: false };
-  const current = response?.query === filter && response.revision === revision;
-  return { result: current ? response.result : undefined, loading: !current };
+  const answer = response?.query === filter ? response : undefined;
+  return { result: answer?.result, loading: !answer?.result && answer?.revision !== revision };
 }

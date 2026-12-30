@@ -1,27 +1,38 @@
-import { useEffect, useMemo, useReducer, useState } from 'react';
-import { ChevronDown, Shield } from 'lucide-react';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Puzzle, RotateCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { pluginAction, pluginReference, type Access, type Output, type Prompt, type Reference } from '../../services/api/plugins';
-import { ModalHeader } from '../ModalHeader';
-import { ModalShell } from '../ModalShell';
+import { AppActionsContext } from '../../app/AppContext';
+import { pluginAction, pluginReference, type Access, type Installed, type Offer, type Output, type Prompt, type Reference, type Snapshot, type Tone } from '../../services/api/plugins';
+import { SegmentedControl } from '../SegmentedControl';
+import { entryOf } from './entry';
+import { PluginGlyph } from './Glyph';
 import { Manager } from './Manager';
-import { PluginResult } from './Result';
+import { PluginCopy, PluginOutput } from './Result';
 import { Disclosure, name, PluginError, Runtime, runtimeFailure, title, TrustNotice, useRequest, useSnapshot } from './shared';
 
-type Props = Omit<Reference, 'digest'> & { text: string };
+type Source = Omit<Reference, 'digest'> & { text: string };
+type Props = Source & {
+  /** Whether a result is shown in place of the text. The text itself stays mounted. */
+  onReplace?: (replaced: boolean) => void;
+};
+type Command = Installed['package']['manifest']['commands'][number];
 const btn = 'btn-fluent btn-secondary btn-compact';
+const ghost = 'btn-fluent btn-ghost btn-compact';
 
-export function PluginCommands({ appId, kind, language, releaseId, tag, text }: Props) {
+/** Plugin commands for the text below, with the confirmation and the result opened in place. */
+export function PluginCommands({ appId, kind, language, releaseId, tag, text, onReplace }: Props) {
   const { t, i18n } = useTranslation();
   const { snapshot } = useSnapshot();
+  const { onOpenPlugins } = useContext(AppActionsContext);
+  const bar = useRef<HTMLDivElement>(null);
   const entries = Object.entries(snapshot?.plugins ?? {}).flatMap(([id, plugin]) =>
     plugin.enabled ? plugin.package.manifest.commands
       .filter(c => c.location === 'app.' + kind + '.actions')
-      .map(command => ({ id, plugin, command })) : []);
+      .map(command => ({ id, plugin, command, key: id + ':' + command.id, label: title(command, i18n.language) })) : []);
   const [session, recheck] = useReducer((value: number) => value + 1, 0);
-  const source = useMemo(() => ({ appId, kind, language, releaseId, tag, text }),
+  const source = useMemo<Source>(() => ({ appId, kind, language, releaseId, tag, text }),
     [appId, kind, language, releaseId, tag, text, session]);
-  const [check, set] = useState<{ source: Props; reference?: Reference }>();
+  const [check, set] = useState<{ source: Source; reference?: Reference }>();
   const [target, select] = useState<{ id: string; command: string; generation: string; reference: Reference; configure: boolean }>();
   const available = entries.length > 0;
   useEffect(() => {
@@ -39,85 +50,189 @@ export function PluginCommands({ appId, kind, language, releaseId, tag, text }: 
     }, () => { if (active) set({ source }); });
     return () => { active = false; };
   }, [source, available]);
-  if (!available || !snapshot) return null;
+  if (!snapshot) return null;
+  if (!available) return onOpenPlugins ? <div className="plugin-actions">
+    <button type="button" className={ghost} onClick={onOpenPlugins}><Puzzle aria-hidden />{t('plugins.inline_empty')}</button>
+  </div> : null;
   const reference = check?.source === source ? check.reference : undefined;
-  return <div className="plugin-actions">
-    {entries.map(({ id, command, plugin }) =>
-      <button key={id + ':' + command.id} type="button" className={btn} disabled={!reference || !!plugin.paused}
-        onClick={() => reference && select({ id, command: command.id, generation: plugin.generation, reference, configure: !!plugin.needs_configuration?.length })}>
-        {name(plugin.package, i18n.language)} · {title(command, i18n.language)}
-        {plugin.paused && ' · ' + t('plugins.fault')}</button>)}
-    {check?.source === source && !reference && <>
-      <span>{t('plugins.unverified')}</span>
-      <button className={btn} onClick={recheck}>{t('plugins.retry')}</button>
-    </>}
-    {target && target.reference === reference && snapshot.plugins[target.id]?.enabled &&
-      snapshot.plugins[target.id]?.generation === target.generation &&
-      (target.configure ? <Manager initialId={target.id} close={() => select(undefined)} />
-        : <Run key={target.generation + ':' + target.command} {...target} paused={snapshot.plugins[target.id].paused}
-        runtime={snapshot.runtime} close={() => select(undefined)} />)}
-  </div>;
-}
+  const open = target && target.reference === reference && snapshot.plugins[target.id]?.enabled &&
+    snapshot.plugins[target.id].generation === target.generation ? target : undefined;
+  const current = open && entries.find(e => e.key === open.id + ':' + open.command);
+  const glyph = (id: string) => {
+    const { offer, plugin } = entryOf(snapshot, id);
+    return { icon: offer?.icon, tone: plugin?.tone ?? offer?.tone };
+  };
 
-function Run({ id, command, reference, runtime, paused, close }: {
-  id: string; command: string; reference: Reference; runtime: import('../../services/api/plugins').Snapshot['runtime'];
-  paused?: string; close: () => void;
-}) {
-  const { t, i18n } = useTranslation();
-  const [prompt, set] = useState<Prompt>();
-  const [access, allow] = useState<Access>('once');
-  const [output, show] = useState<Output>();
-  const [editing, edit] = useState(false);
-  const { perform, owner, busy, error } = useRequest();
-  const prepare = () => perform(request => pluginAction<Prompt>({
-    action: 'authorize', id, command, reference, locale: i18n.language, request,
-  }), set, { retain: true });
-  useEffect(() => { prepare(); }, []);
-  if (editing) return <Manager initialId={error === 'provider_required' ? undefined : id} close={close} />;
-  const heading = output ? t('plugins.result') : t('plugins.access');
-  const ready = !output && !error && !busy && !paused && prompt;
-  const selected = ready && ready.plugin.package.manifest.commands.find(c => c.id === command);
-  const context = ready && [ready.account, ready.repo, selected ? title(selected, i18n.language) : command, t(`plugins.${reference.kind}`), reference.language, reference.tag]
-    .filter(Boolean).join('  ·  ');
-  return <ModalShell layer="top" size="md" onClose={close} ariaLabel={heading}>
-    <ModalHeader title={heading} onClose={close} closeLabel={t('plugins.close')}
-      icon={ready && <span className="plugin-glyph plugin-hero"><Shield size={22} strokeWidth={1.5} aria-hidden /></span>}
-      subtitle={context} />
-    <div className="modal-body plugin-body">
-      {output && prompt ? <PluginResult output={output} pkg={prompt.plugin.package} /> : <>
-        {runtime.state !== 'ready' && <Runtime runtime={runtime} />}
-        {paused ? <><PluginError error="paused" />
-          <button className={btn} disabled={busy}
-            onClick={() => perform(() => pluginAction({ action: 'enable', id, enabled: true }), close)}>
-            {t('plugins.resume')}
-          </button>
-        </> : error ? <>{error !== runtimeFailure(runtime) && <PluginError error={error} />}
-          {(error === 'configuration_required' || error === 'provider_required') && <button className={btn} onClick={() => edit(true)}>{t('plugins.configure')}</button>}
-          <button className={btn} onClick={() => { set(undefined); allow('once'); prepare(); }}>{t('plugins.retry')}</button>
-        </> : busy ? <span role="status">{t('plugins.busy')} · {t('plugins.cancel_note')}</span>
-          : prompt && <>
-            <Disclosure pkg={prompt.plugin.package} settings={prompt.plugin.settings} />
-            {prompt.chat_provider && <Disclosure pkg={prompt.chat_provider.package} settings={prompt.chat_provider.settings} />}
-            <TrustNotice />
-            <span className="plugin-note">{t(prompt.plugin.package.source === 'development' || prompt.chat_provider?.package.source === 'development' ? 'plugins.once' : 'plugins.scope')}</span>
-          </>}
+  function close() {
+    const inside = document.activeElement;
+    if (open && (inside === document.body || bar.current?.nextElementSibling?.contains(inside))) {
+      const key = open.id + ':' + open.command;
+      [...bar.current?.querySelectorAll<HTMLElement>('[data-command]') ?? []].find(el => el.dataset.command === key)?.focus();
+    }
+    select(undefined);
+  }
+
+  return <>
+    <div className="plugin-actions" ref={bar}>
+      {entries.map(({ id, command, plugin, key, label }) => {
+        const owner = name(plugin.package, i18n.language);
+        const state = plugin.paused ? ' · ' + t('plugins.fault') : '';
+        const shared = entries.some(other => other.key !== key && other.label === label);
+        const active = current?.key === key;
+        return <button key={key} type="button" data-command={key} className={btn} disabled={!reference || !!plugin.paused}
+          aria-label={owner + ' · ' + label + state} title={owner} aria-expanded={active}
+          onClick={() => {
+            if (active) close();
+            else if (reference) select({ id, command: command.id, generation: plugin.generation, reference, configure: !!plugin.needs_configuration?.length });
+          }}>
+          <PluginGlyph size="xs" {...glyph(id)} />{shared && owner + ' · '}{label}{state}</button>;
+      })}
+      {check?.source === source && !reference && <>
+        <span>{t('plugins.unverified')}</span>
+        <button className={btn} onClick={recheck}>{t('plugins.retry')}</button>
       </>}
     </div>
-    <div className="modal-footer plugin-confirm-footer">
-      {ready && !ready.granted && ready.plugin.package.source !== 'development' && ready.chat_provider?.package.source !== 'development' &&
-        <span className="modal-footer-start plugin-select">
-          <select aria-label={t('plugins.access')} value={access} onChange={e => allow(e.target.value as Access)}>
-            <option value="once">{t('plugins.once')}</option><option value="session">{t('plugins.session')}</option>
-            <option value="always">{t('plugins.always')}</option>
-          </select>
-          <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
-        </span>}
-      <div className="modal-footer-actions">
-        <button className="btn-fluent btn-secondary" onClick={close}>{output ? t('plugins.back') : t('common.cancel')}</button>
-        {ready && <button className="btn-fluent btn-primary" disabled={runtime.state === 'unsupported'}
-          onClick={() => perform(() => pluginAction<Output>({ action: 'run', permit: ready.permit, access }), show, { request: owner.current })}>
-          {ready.granted ? t('plugins.granted') : t('plugins.run')}</button>}
+    {open && current && (open.configure ? <Manager initialId={open.id} close={close} />
+      : <Run key={open.generation + ':' + open.command} id={open.id} reference={open.reference} command={current.command} plugin={current.plugin}
+        glyph={glyph(open.id)} runtime={snapshot.runtime} close={close} onReplace={onReplace} />)}
+  </>;
+}
+
+function Run({ id, command, plugin, glyph, reference, runtime, close, onReplace }: {
+  id: string; command: Command; plugin: Installed; glyph: { icon?: Offer['icon']; tone?: Tone }; reference: Reference;
+  runtime: Snapshot['runtime']; close: () => void; onReplace?: Props['onReplace'];
+}) {
+  const { t, i18n } = useTranslation();
+  const root = useRef<HTMLDivElement>(null);
+  const heading = useId();
+  const details = useId();
+  const [asking, ask] = useState(true);
+  const [prompt, set] = useState<Prompt>();
+  const [access, allow] = useState<Access>('once');
+  const [expanded, expand] = useState(false);
+  const [output, show] = useState<Output>();
+  const [original, toggle] = useState(false);
+  const [editing, edit] = useState(false);
+  const { perform, cancel, owner, busy, error } = useRequest();
+  const label = title(command, i18n.language);
+  const maker = name(plugin.package, i18n.language);
+  function prepare() {
+    set(undefined);
+    allow('once');
+    expand(false);
+    ask(true);
+    perform(request => pluginAction<Prompt>({
+      action: 'authorize', id, command: command.id, reference, locale: i18n.language, request,
+    }), set, { retain: true });
+  }
+  useEffect(() => { prepare(); }, []);
+
+  const replaced = output?.type === 'markdown' && !original;
+  useLayoutEffect(() => {
+    onReplace?.(replaced);
+    return () => onReplace?.(false);
+  }, [replaced, onReplace]);
+
+  const phase = !asking ? 'done' : plugin.paused || error ? 'error' : busy ? (prompt ? 'running' : 'preparing') : 'confirm';
+  // The control just used may be gone after a step, which would drop focus to the page.
+  const started = useRef(false);
+  useEffect(() => {
+    if (!started.current || document.activeElement === document.body) root.current?.focus({ preventScroll: true });
+    started.current = true;
+  }, [phase]);
+
+  if (editing) return <Manager initialId={error === 'provider_required' ? undefined : id} close={close} />;
+
+  // Leaves an earlier result in place when only the new run is dropped.
+  const dismiss = () => {
+    if (!asking || !output) return close();
+    cancel();
+    ask(false);
+  };
+  const run = (permit: string) => perform(() => pluginAction<Output>({ action: 'run', permit, access }), result => {
+    show(result);
+    toggle(false);
+    ask(false);
+  }, { request: owner.current });
+  const status = phase === 'done' ? t('plugins.result_done', { name: label })
+    : phase === 'running' ? t('plugins.running', { name: label }) + ' ' + t('plugins.cancel_note')
+    : phase === 'preparing' ? t('plugins.busy') : '';
+  const ready = phase === 'confirm' && prompt;
+  const provider = ready && ready.chat_provider;
+  const development = ready && [ready.plugin, provider].some(item => item && item.package.source === 'development');
+  const question = ready && (provider
+    ? t(`plugins.send_${reference.kind}`, { name: name(provider.package, i18n.language) })
+    : t(`plugins.allow_${reference.kind}`, { name: maker }));
+
+  return <div className="plugin-inline" ref={root} role="group" tabIndex={-1} aria-label={maker + ' · ' + label}
+    onKeyDown={e => {
+      if (e.key !== 'Escape' || e.nativeEvent.isComposing) return;
+      e.stopPropagation();
+      dismiss();
+    }}>
+    <span className="sr-only" role="status">{ready ? question : status}</span>
+    {asking && <div className="plugin-strip" data-phase={phase}>
+      <div className="plugin-strip-line">
+        <PluginGlyph {...glyph} />
+        <div className="plugin-strip-text">
+          {ready ? <>
+            <strong id={heading}>{question}</strong>
+            <span>{[ready.delivery.hosts.join(', ') || t('plugins.dest_none'), ready.delivery.model,
+              ready.delivery.forwarding && t('plugins.forward'), ready.delivery.paid && t('plugins.paid')].filter(Boolean).join(' · ')}</span>
+          </> : phase === 'error' ? <>
+            <strong>{label}</strong>
+            {plugin.paused ? <PluginError error="paused" /> : error !== runtimeFailure(runtime) && <PluginError error={error} />}
+          </> : <span aria-hidden>{status}</span>}
+        </div>
+        <div className="plugin-strip-actions">
+          {ready && <button type="button" className={ghost} aria-expanded={expanded} aria-controls={details} onClick={() => expand(!expanded)}>
+            {t('plugins.details')}{expanded ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}</button>}
+          {ready && !ready.granted && !development && <span className="plugin-select">
+            <select aria-label={t('plugins.access')} value={access} onChange={e => allow(e.target.value as Access)}>
+              <option value="once">{t('plugins.once')}</option><option value="session">{t('plugins.session')}</option>
+              <option value="always">{t('plugins.always')}</option>
+            </select>
+            <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
+          </span>}
+          <button type="button" className={btn} onClick={dismiss}>{t('common.cancel')}</button>
+          {plugin.paused ? <button type="button" className={btn} disabled={busy}
+            onClick={() => perform(() => pluginAction({ action: 'enable', id, enabled: true }), close)}>{t('plugins.resume')}</button>
+            : phase === 'error' && <>
+              {(error === 'configuration_required' || error === 'provider_required') &&
+                <button type="button" className={btn} onClick={() => edit(true)}>
+                  {t(error === 'provider_required' ? 'plugins.connect' : 'plugins.configure')}</button>}
+              <button type="button" className={btn} onClick={prepare}>{t('plugins.retry')}</button>
+            </>}
+          {ready && <button type="button" className="btn-fluent btn-primary btn-compact" aria-describedby={heading}
+            disabled={runtime.state === 'unsupported'} onClick={() => run(ready.permit)}>
+            {t(ready.granted ? 'plugins.granted' : 'plugins.run')}</button>}
+        </div>
       </div>
-    </div>
-  </ModalShell>;
+      {ready && !expanded && access !== 'once' && <span className="plugin-note">{t('plugins.scope')}</span>}
+      {runtime.state !== 'ready' && <Runtime runtime={runtime} />}
+      {ready && expanded && <div className="plugin-strip-details" id={details}>
+        <span className="plugin-note">{[ready.account, ready.repo, label, t(`plugins.${reference.kind}`), reference.language, reference.tag]
+          .filter(Boolean).join('  ·  ')}</span>
+        <Disclosure pkg={ready.plugin.package} settings={ready.plugin.settings} />
+        {provider && <Disclosure pkg={provider.package} settings={provider.settings} />}
+        <TrustNotice />
+        <span className="plugin-note">{t(development ? 'plugins.authorized_once' : 'plugins.scope')}</span>
+      </div>}
+    </div>}
+    {output && <div className="plugin-output" data-type={output.type}>
+      <div className="plugin-output-header">
+        <PluginGlyph size="xs" {...glyph} />
+        <strong>{maker}</strong><span className="status-tag">{t('plugins.generated')}</span>
+        {output.type === 'markdown' && <SegmentedControl size="compact" value={original ? 'original' : 'result'}
+          onChange={value => toggle(value === 'original')} ariaLabel={t('plugins.view_label')}
+          options={[{ value: 'result', label: t('plugins.view_result') }, { value: 'original', label: t('plugins.example_source') }]} />}
+        <div className="plugin-strip-actions">
+          <PluginCopy output={output} />
+          {!asking && <button type="button" className={ghost} onClick={prepare}><RotateCw aria-hidden />{t('plugins.rerun')}</button>}
+          <button type="button" className={ghost} onClick={close}>{t('common.collapse')}</button>
+        </div>
+      </div>
+      {(output.type !== 'markdown' || !original) && <PluginOutput output={output} />}
+    </div>}
+  </div>;
 }

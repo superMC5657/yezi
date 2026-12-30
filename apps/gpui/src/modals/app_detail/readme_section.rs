@@ -11,6 +11,7 @@ use crate::i18n::{t, t_args, Locale};
 use crate::modals::app_detail::{AppDetailModal, DetailSnapshot};
 use crate::stores::AssetImageCache;
 use crate::theme::{YeziTheme, FONT_WEIGHT_MEDIUM, FONT_WEIGHT_SEMIBOLD};
+use crate::views::plugins::TextCommands;
 use gpui::{
     div, prelude::FluentBuilder as _, px, relative, AnyElement, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -62,6 +63,7 @@ pub struct ReadmeSectionProps<'a> {
     pub(crate) nav: crate::components::markdown_view::ReadmeNavigation,
     pub(crate) repo_ctx: MarkdownRepoContext,
     pub(crate) contents: bool,
+    pub(crate) commands: Entity<TextCommands>,
     pub(crate) scroll: gpui::ScrollHandle,
     pub readme: &'a crate::components::markdown_view::MarkdownDocument,
     pub variants: &'a [ReadmeVariant],
@@ -81,6 +83,7 @@ pub fn render_readme_section(
         nav,
         repo_ctx,
         contents,
+        commands,
         scroll,
         readme,
         variants,
@@ -93,6 +96,8 @@ pub fn render_readme_section(
     let locale = Locale::current(cx);
     let theme = YeziTheme::global(cx).clone();
     let palette = &theme.palette;
+    // 插件结果占用正文的位置，目录对应的标题此时不在页面上。
+    let replaced = commands.read(cx).replaces();
 
     let card = || {
         v_flex()
@@ -253,12 +258,14 @@ pub fn render_readme_section(
                         .items_center()
                         .gap(px(4.0))
                         .when(
-                            nav.index
-                                .headings
-                                .iter()
-                                .filter(|h| h.level > 0)
-                                .nth(1)
-                                .is_some(),
+                            !replaced
+                                && nav
+                                    .index
+                                    .headings
+                                    .iter()
+                                    .filter(|h| h.level > 0)
+                                    .nth(1)
+                                    .is_some(),
                             |row| {
                                 row.child(
                                     Button::new("readme-contents")
@@ -277,47 +284,9 @@ pub fn render_readme_section(
                 ),
         )
         .when(has_content && !is_loading && !variants_loading, |card| {
-            let kind = yezi_core::services::plugins::Kind::Readme;
-            let enabled = crate::modals::plugins::has_commands(kind, cx);
-            card.when(enabled, |card| {
-                card.child(
-                    crate::components::ActionButton::new(
-                        "readme-plugins",
-                        t(locale, "plugins.title"),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let base = this
-                            .detail
-                            .as_ref()
-                            .map_or("", |d| d.readme_markdown.as_str());
-                        let body = pick_active_readme_markdown(
-                            base,
-                            &this.readme_variants,
-                            this.readme_lang,
-                        );
-                        let language = if this.readme_variants.iter().any(|v| {
-                            v.lang == this.readme_lang.as_str() && !v.markdown.trim().is_empty()
-                        }) {
-                            this.readme_lang.as_str()
-                        } else {
-                            ""
-                        };
-                        let reference = yezi_core::services::plugins::Reference {
-                            app_id: this.app_id.clone(),
-                            kind,
-                            language: language.into(),
-                            digest: yezi_core::sha256_digest_hex(body.as_bytes()),
-                            release_id: None,
-                            tag: None,
-                        };
-                        this.app_store.update(cx, |s, cx| {
-                            s.open_modal(crate::stores::OpenModal::Plugins(Some(reference)), cx)
-                        });
-                    })),
-                )
-            })
+            card.child(commands)
         })
-        .when(contents, |card| {
+        .when(contents && !replaced, |card| {
             card.child(
                 v_flex()
                     .id("readme-outline")
@@ -364,58 +333,60 @@ pub fn render_readme_section(
                     ),
             )
         })
-        .child(if is_loading && !has_content {
-            v_flex()
-                .w_full()
-                .px(px(24.0))
-                .py(px(28.0))
-                .gap(px(12.0))
-                .child(skeleton_box(relative(0.38).into(), px(24.0).into(), cx))
-                .child(skeleton_box(relative(0.95).into(), px(14.0).into(), cx))
-                .child(skeleton_box(relative(0.82).into(), px(14.0).into(), cx))
-                .child(skeleton_box(relative(0.88).into(), px(14.0).into(), cx))
-                .child(skeleton_box(relative(0.60).into(), px(14.0).into(), cx))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .mt(px(12.0))
-                        .text_size(theme.typography.base)
-                        .text_color(palette.text_tertiary)
-                        .child(status_icon(
-                            YeziIcon::LoaderCircle,
-                            px(13.0),
-                            Some(palette.text_tertiary),
-                        ))
-                        .child(t(locale, "detail.readme.loading_doc")),
-                )
-                .into_any_element()
-        } else if !has_content {
-            div()
-                .w_full()
-                .px(px(24.0))
-                .py(px(28.0))
-                .debug_selector(|| "detail-readme-fallback-desc".into())
-                .text_color(palette.text_tertiary)
-                .text_size(theme.typography.base)
-                .line_height(relative(1.65))
-                .child(selectable_text(
-                    "detail-readme-fallback-desc",
-                    &display_desc,
-                ))
-                .into_any_element()
-        } else {
-            let weak = cx.weak_entity();
-            let mut md_view = detail_readme_markdown(readme.clone())
-                .repo_context(repo_ctx)
-                .navigate(nav, scroll, move |id, cx| {
-                    let _ = weak.update(cx, |this, cx| this.open_readme_link(id, cx));
-                });
-            if let Some(cache) = asset_cache {
-                md_view = md_view.asset_cache(cache);
+        .children((!replaced).then(|| {
+            if is_loading && !has_content {
+                v_flex()
+                    .w_full()
+                    .px(px(24.0))
+                    .py(px(28.0))
+                    .gap(px(12.0))
+                    .child(skeleton_box(relative(0.38).into(), px(24.0).into(), cx))
+                    .child(skeleton_box(relative(0.95).into(), px(14.0).into(), cx))
+                    .child(skeleton_box(relative(0.82).into(), px(14.0).into(), cx))
+                    .child(skeleton_box(relative(0.88).into(), px(14.0).into(), cx))
+                    .child(skeleton_box(relative(0.60).into(), px(14.0).into(), cx))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .mt(px(12.0))
+                            .text_size(theme.typography.base)
+                            .text_color(palette.text_tertiary)
+                            .child(status_icon(
+                                YeziIcon::LoaderCircle,
+                                px(13.0),
+                                Some(palette.text_tertiary),
+                            ))
+                            .child(t(locale, "detail.readme.loading_doc")),
+                    )
+                    .into_any_element()
+            } else if !has_content {
+                div()
+                    .w_full()
+                    .px(px(24.0))
+                    .py(px(28.0))
+                    .debug_selector(|| "detail-readme-fallback-desc".into())
+                    .text_color(palette.text_tertiary)
+                    .text_size(theme.typography.base)
+                    .line_height(relative(1.65))
+                    .child(selectable_text(
+                        "detail-readme-fallback-desc",
+                        &display_desc,
+                    ))
+                    .into_any_element()
+            } else {
+                let weak = cx.weak_entity();
+                let mut md_view = detail_readme_markdown(readme.clone())
+                    .repo_context(repo_ctx)
+                    .navigate(nav, scroll, move |id, cx| {
+                        let _ = weak.update(cx, |this, cx| this.open_readme_link(id, cx));
+                    });
+                if let Some(cache) = asset_cache {
+                    md_view = md_view.asset_cache(cache);
+                }
+                detail_readme_body(md_view).into_any_element()
             }
-            detail_readme_body(md_view).into_any_element()
-        })
+        }))
         .into_any_element()
 }
 
@@ -487,6 +458,58 @@ mod tests {
         });
         draw(vcx);
         draw(vcx);
+    }
+
+    #[gpui::test]
+    fn plugin_result_replaces_the_readme_and_returns_to_the_same_place(cx: &mut TestAppContext) {
+        let (modal, mut vcx) = readme_window(cx, "A long paragraph.\n\n".repeat(120));
+        let draw = |vcx: &mut VisualTestContext| {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        vcx.simulate_resize(size(px(1000.), px(700.)));
+        modal.update(&mut vcx, |m, cx| {
+            m.is_loading = false;
+            m.load_error = None;
+            m.app_store.update(cx, |s, cx| {
+                s.plugins = Some(crate::views::plugins::tests::with_command(
+                    yezi_core::services::plugins::Kind::Readme,
+                ));
+                cx.notify();
+            });
+        });
+        draw(&mut vcx);
+        let place = point(px(0.), px(-300.));
+        modal.read_with(&vcx, |m, _| m.scroll_handle.set_offset(place));
+        draw(&mut vcx);
+        modal.read_with(&vcx, |m, _| assert_eq!(m.scroll_handle.offset(), place));
+        let commands = modal.read_with(&vcx, |m, _| m.commands.clone());
+        commands.update(&mut vcx, |c, cx| {
+            c.show_result(serde_json::json!({"type":"markdown","content":"short"}), cx)
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("detail-readme-body").is_none());
+        assert!(vcx.debug_bounds("plugin-output-body").is_some());
+        modal.read_with(&vcx, |m, _| assert_ne!(m.scroll_handle.offset(), place));
+        commands.update(&mut vcx, |c, cx| c.show_original(true, cx));
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("detail-readme-body").is_some());
+        modal.read_with(&vcx, |m, _| assert_eq!(m.scroll_handle.offset(), place));
+
+        // Another app starts at the top and without the previous result.
+        commands.update(&mut vcx, |c, cx| c.show_original(false, cx));
+        draw(&mut vcx);
+        modal.update(&mut vcx, |m, cx| {
+            m.reset_for_app("fixture/Next".into(), false, cx)
+        });
+        draw(&mut vcx);
+        assert!(!commands.read_with(&vcx, |c, _| c.replaces()));
+        modal.read_with(&vcx, |m, _| {
+            assert_eq!(m.scroll_handle.offset(), point(px(0.), px(0.)))
+        });
     }
 
     #[gpui::test]

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CountBadge } from './CountBadge';
-import { PanelLeft } from 'lucide-react';
+import { PanelLeft, Puzzle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import '../i18n';
 import { OAuthUser, VIEW_TYPES, ViewType } from '../types';
@@ -35,6 +35,8 @@ interface SidebarProps {
   platformCounts?: Record<PlatformId, number>;
   /** 收录草稿与待提交条目的计数徽标；缺席或为 0 时不渲染。 */
   pendingCount?: number;
+  /** 可更新的插件数；缺席或为 0 时不渲染。 */
+  pluginUpdatesCount?: number;
 }
 
 interface NavGroupConfig {
@@ -140,6 +142,10 @@ const NAV_ITEM_META = {
       </svg>
     ),
   },
+  plugins: {
+    slot: 'assets',
+    icon: <Puzzle strokeWidth={1.5} />,
+  },
   settings: {
     slot: 'footer',
     icon: (
@@ -165,6 +171,7 @@ export const Sidebar = React.memo(function Sidebar({
   onResetPlatforms,
   platformCounts,
   pendingCount = 0,
+  pluginUpdatesCount = 0,
   oauthUser = null,
 }: SidebarProps) {
   const { t } = useTranslation();
@@ -196,6 +203,7 @@ export const Sidebar = React.memo(function Sidebar({
     if (id === 'installed') return updatesCount;
     if (id === 'favorites') return favoritesCount;
     if (id === 'pending') return pendingCount;
+    if (id === 'plugins') return pluginUpdatesCount;
     return undefined;
   };
   // 导航项由 VIEW_TYPES 逐项展开：视图清单增删即侧栏同步，无第二份 id 列表。

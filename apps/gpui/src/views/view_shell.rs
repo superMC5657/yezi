@@ -152,6 +152,10 @@ impl ViewScrollMemory {
         self.pending_restore_target
     }
 
+    pub fn restore(&mut self, offset: f32) {
+        self.pending_restore_target = (offset > 0.0).then_some(offset);
+    }
+
     pub fn clear_pending_restore(&mut self) {
         self.pending_restore_target = None;
     }
@@ -290,6 +294,13 @@ impl ViewShell {
         };
         self.scroll_handle.set_offset(point(px(0.0), px(-clamped)));
         self.memory.clear_pending_restore();
+    }
+
+    /// 内容换回更长的一页时用：等新内容完成布局、足够长之后再回到原位置。
+    pub fn restore_scroll_y(&mut self, offset_y: f32, cx: &mut Context<Self>) {
+        self.set_scroll_y(offset_y);
+        self.memory.restore(offset_y);
+        cx.notify();
     }
 
     pub fn memory(&self) -> &ViewScrollMemory {

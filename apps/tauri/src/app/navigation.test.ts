@@ -11,6 +11,7 @@ const unionMembers = [
   'trends',
   'launchpad',
   'pending',
+  'plugins',
   'installed',
   'favorites',
   'settings',

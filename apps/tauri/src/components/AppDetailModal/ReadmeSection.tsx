@@ -81,6 +81,7 @@ export const ReadmeSection = React.memo(function ReadmeSection({
     setCodeHeaders(Array.from(body.current?.querySelectorAll<HTMLElement>('.readme-code-head') ?? []));
   }, [readmeHtmlProps, app.loadError, reset]);
   const [contents, setContents] = React.useState(false);
+  const [replaced, setReplaced] = React.useState(false);
   React.useEffect(() => {
     setGallery(null);
     setContents(false);
@@ -171,7 +172,7 @@ export const ReadmeSection = React.memo(function ReadmeSection({
               >
                 README
               </h4>
-              {headings.length > 1 && (
+              {headings.length > 1 && !replaced && (
                 <button type="button" className="btn-fluent btn-compact btn-ghost"
                   aria-expanded={contents} onClick={() => setContents(!contents)}>
                   {t('readme.contents')}
@@ -214,9 +215,10 @@ export const ReadmeSection = React.memo(function ReadmeSection({
             </div>
           </div>
           {activeMarkdown && !app.isLoading && !app.isRefreshing && !isVariantsLoading && (
-            <PluginCommands appId={app.id} text={activeMarkdown} kind="readme" language={activeLanguage} />
+            <PluginCommands appId={app.id} text={activeMarkdown} kind="readme" language={activeLanguage}
+              onReplace={setReplaced} />
           )}
-          {contents && headings.length > 1 && (
+          {contents && headings.length > 1 && !replaced && (
             <nav className="readme-outline" aria-label={t('readme.contents')}>
               {headings.map(({ id, title, level }, index) => (
                 <button type="button" key={index} style={{ paddingInlineStart: level * 12 }}
@@ -249,6 +251,7 @@ export const ReadmeSection = React.memo(function ReadmeSection({
           ) : (
             <div
               className="readme-markdown-body"
+              hidden={replaced}
               ref={mount}
               dangerouslySetInnerHTML={readmeHtmlProps}
               onClick={click}

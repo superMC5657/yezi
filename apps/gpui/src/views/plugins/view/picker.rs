@@ -4,7 +4,7 @@ use crate::i18n::t_args;
 use gpui_component::input::Input as SearchInput;
 use management::secondary;
 
-impl PluginDialog {
+impl PluginPanel {
     pub(super) fn catalog_commands(
         &mut self,
         s: &Snapshot,
@@ -303,7 +303,7 @@ impl PluginDialog {
     }
 }
 
-impl PluginDialog {
+impl PluginPanel {
     pub(super) fn catalog_output_footer(&self, l: Locale, cx: &Context<Self>) -> gpui::Div {
         h_flex()
             .gap_2()

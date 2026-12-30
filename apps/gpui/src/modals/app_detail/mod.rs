@@ -26,10 +26,11 @@ use crate::modals::modal_shell::{modal_width, MODAL_PADDING};
 use crate::modals::{ModalShell, ModalSize};
 use crate::stores::{AppEvent, AppStore, AssetImageCache, OpenModal};
 use crate::theme::{NoticeTone, YeziTheme};
+use crate::views::plugins::{TextCommands, TextSource};
 use gpui::{
-    div, point, prelude::FluentBuilder as _, px, App, AsyncApp, Context, Entity, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, point, prelude::FluentBuilder as _, px, App, AppContext as _, AsyncApp, Context, Entity,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use gpui_component::v_flex;
 use std::sync::Arc;
@@ -144,6 +145,10 @@ pub struct AppDetailModal {
     readme: crate::components::markdown_view::MarkdownDocument,
     readme_nav: Option<crate::components::markdown_view::ReadmeNavigation>,
     readme_contents: bool,
+    commands: Entity<TextCommands>,
+    /// 插件结果是否正占用正文的位置，以及切换前正文滚动到哪里。
+    replaced: bool,
+    readme_offset: gpui::Point<gpui::Pixels>,
     preview: Option<readme_preview::Preview>,
     readme_variants: Vec<ReadmeVariant>,
     readme_lang: ReadmeLang,
@@ -213,7 +218,20 @@ impl AppDetailModal {
             }
             _ => {}
         });
-        let subs = vec![sub_store, sub_events];
+        let commands = cx.new(|cx| TextCommands::new(app_store.clone(), cx));
+        let sub_commands = cx.observe(&commands, |this, commands, cx| {
+            let replaced = commands.read(cx).replaces();
+            if this.replaced != replaced {
+                this.replaced = replaced;
+                if replaced {
+                    this.readme_offset = this.scroll_handle.offset();
+                } else {
+                    this.scroll_handle.set_offset(this.readme_offset);
+                }
+            }
+            cx.notify();
+        });
+        let subs = vec![sub_store, sub_events, sub_commands];
 
         let mut modal = Self {
             detail_read: TaskSlot::default(),
@@ -241,6 +259,9 @@ impl AppDetailModal {
             readme: Default::default(),
             readme_nav: None,
             readme_contents: false,
+            commands,
+            replaced: false,
+            readme_offset: Default::default(),
             preview: None,
             readme_variants: Vec::new(),
             readme_lang: ReadmeLang::from_locale(Locale::current(cx)),
@@ -353,6 +374,9 @@ impl AppDetailModal {
     ) {
         self.preview = None;
         self.readme_contents = false;
+        self.commands
+            .update(cx, |commands, cx| commands.show(None, cx));
+        self.replaced = false;
         self.app_id = next_app_id;
         self.detail = None;
         self.invalidate_detail_projection();
@@ -721,6 +745,31 @@ impl AppDetailModal {
         self.readme = active.to_owned().into();
     }
 
+    /// 插件命令只针对当前显示的这份原文。
+    fn text_source(&self) -> Option<TextSource> {
+        let shown = !self.is_loading
+            && !self.variants_loading
+            && self.load_error.is_none()
+            && !self.readme.is_empty();
+        let lang = self.readme_lang.as_str();
+        let translated = self
+            .readme_variants
+            .iter()
+            .any(|v| v.lang.eq_ignore_ascii_case(lang) && !v.markdown.trim().is_empty());
+        shown.then(|| TextSource {
+            app_id: self.app_id.clone(),
+            kind: yezi_core::services::plugins::Kind::Readme,
+            language: if translated {
+                lang.into()
+            } else {
+                String::new()
+            },
+            release_id: None,
+            tag: None,
+            text: self.readme.clone(),
+        })
+    }
+
     fn cancel_reads(&mut self) {
         self.detail_read.cancel();
         self.readme_read.cancel();
@@ -1078,6 +1127,9 @@ impl Render for AppDetailModal {
         repo_ctx.readme = true;
         let nav = self.readme.navigation(&repo_ctx, window, cx);
         self.readme_nav = Some(nav.clone());
+        let source = self.text_source();
+        self.commands
+            .update(cx, |commands, cx| commands.show(source, cx));
         let readme_section = render_readme_section(
             &snap,
             ReadmeSectionProps {
@@ -1086,6 +1138,7 @@ impl Render for AppDetailModal {
                 repo_ctx,
                 scroll: self.scroll_handle.clone(),
                 contents: self.readme_contents,
+                commands: self.commands.clone(),
                 variants: &self.readme_variants,
                 active_lang: self.readme_lang,
                 variants_loading: self.variants_loading,
@@ -1157,7 +1210,7 @@ fn normalize_readme_variants(variants: Vec<ReadmeVariant>) -> Vec<ReadmeVariant>
 mod tests {
     use super::*;
     use crate::theme;
-    use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext};
     use gpui_component::Root;
     use yezi_core::models::InstallPlacement;
 

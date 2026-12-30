@@ -1,23 +1,32 @@
-//! User-owned permission prompts and local package management.
+//! The plugin page and the dialogs that run plugin commands. Both are drawn from one
+//! controller, so a request has the same owner and the same cancellation everywhere.
 mod catalog;
 mod detail;
 pub use detail::CatalogDetail;
+mod library;
+use library::Library;
 mod result;
+mod review;
+pub use review::PluginReview;
+mod text;
+pub(crate) use text::{TextCommands, TextSource};
 #[cfg(all(test, debug_assertions))]
-mod tests;
+pub(crate) mod tests;
 mod view;
 use result::{Choice, Output};
 use yezi_core::services::plugins::{PublicApp, SelectionRow};
 
 use crate::{
     app_runtime::{spawn_core, YeziGlobal},
-    components::{copy_icon, selectable_text, ActionButton, CopyMark},
+    components::{selectable_text, ActionButton, CopyMark},
     i18n::{t, Locale},
     modals::{ModalShell, ModalSize},
-    stores::{AppEvent, AppStore, OpenModal},
+    stores::{AppEvent, AppStore, OpenModal, PluginSetup},
     theme::YeziTheme,
 };
-use gpui::{div, prelude::*, App, Context, Entity, FocusHandle, Focusable, SharedString, Window};
+use gpui::{
+    div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, SharedString, Window,
+};
 use gpui_component::{h_flex, input::InputState, v_flex};
 use std::{
     collections::BTreeMap,
@@ -32,22 +41,6 @@ use yezi_core::services::plugins::{
 fn request_id() -> String {
     static SERIAL: AtomicU64 = AtomicU64::new(1);
     format!("gpui-{}", SERIAL.fetch_add(1, Ordering::Relaxed))
-}
-
-pub(crate) fn has_commands(kind: Kind, cx: &App) -> bool {
-    AppStore::try_global(cx).is_some_and(|store| {
-        store.read(cx).plugins.as_ref().is_some_and(|s| {
-            s.plugins.values().any(|p| {
-                p.enabled
-                    && p.paused.is_none()
-                    && p.package
-                        .manifest
-                        .commands
-                        .iter()
-                        .any(|c| c.location == kind.location())
-            })
-        })
-    })
 }
 
 pub(crate) fn has_catalog_commands(cx: &App) -> bool {
@@ -67,9 +60,9 @@ pub(crate) fn has_catalog_commands(cx: &App) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shelf {
+    Builtin,
     Discover,
     Installed,
-    Updates,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,22 +71,13 @@ enum Maintenance {
     Repair,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MarketJob {
-    Refresh,
-    Package,
-}
-
 #[derive(Default)]
 enum Page {
     #[default]
     List,
     Picker,
     ConfirmRuntime(Maintenance),
-    Preview(Box<Preview>),
     Editor(Editor),
-    ConfirmRemove(String),
-    ConfirmRollback(String),
     Tools,
     Permission(Box<Prompt>),
     Output(Output),
@@ -111,13 +95,16 @@ struct Editor {
     options: BTreeMap<String, Vec<Choice>>,
 }
 
-pub struct PluginDialog {
+pub struct PluginPanel {
     store: Entity<AppStore>,
+    /// Set on the page only.
+    library: Option<Library>,
     focus: FocusHandle,
     command_focus: FocusHandle,
     origin: Option<(String, String)>,
     focus_on_return: bool,
-    source: Option<Reference>,
+    /// Set when the dialog covers the text of an app.
+    setup: Option<PluginSetup>,
     catalog: Option<catalog::Catalog>,
     verified: bool,
     page: Page,
@@ -129,35 +116,45 @@ pub struct PluginDialog {
     probe_error: Option<Error>,
     runtime_expanded: bool,
     expanded_details: bool,
-    shelf: Shelf,
-    market_search: Option<Entity<InputState>>,
-    market_job: Option<MarketJob>,
     guide_setup: Option<Setup>,
     maintenance_error: Option<Error>,
     enable_on_install: bool,
-    access: Access,
     copied: CopyMark<()>,
     error: Option<Error>,
 }
 
-impl Focusable for PluginDialog {
+impl Focusable for PluginPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl PluginDialog {
-    pub(super) fn new(
+impl PluginPanel {
+    pub(crate) fn setup(
         store: Entity<AppStore>,
-        source: Option<Reference>,
+        setup: PluginSetup,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.on_release(|dialog, cx| dialog.cancel(cx)).detach();
+        let mut dialog = Self::build(store, cx);
+        dialog.setup = Some(setup);
+        dialog
+    }
+
+    fn build(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|dialog, cx| {
+            dialog.cancel(cx);
+            dialog.release_downloads(cx);
+        })
+        .detach();
         cx.observe(&store, |this, store, cx| {
+            if this.library.is_some() {
+                this.sync_library(cx);
+                return;
+            }
             let snapshot = store.read(cx).plugins.clone();
             let top = store.read(cx).navigation.top_modal().cloned();
             let child = this.owns_child(top.as_ref(), cx);
-            if !child && (this.child().is_some() || top.as_ref() != Some(&this.modal())) {
+            if !child && (this.child().is_some() || top != this.modal()) {
                 this.reset(cx);
             } else if this.in_catalog()
                 && matches!(this.page, Page::List)
@@ -167,37 +164,38 @@ impl PluginDialog {
             {
                 this.verify(cx);
             }
-            if let (Page::ConfirmRuntime(action), Some(snap)) = (&this.page, &snapshot) {
-                let r = &snap.runtime;
-                if matches!(r.state, RuntimeState::Preparing | RuntimeState::Unsupported)
-                    || (*action == Maintenance::Clean && r.disk == 0)
-                    || (*action == Maintenance::Repair && r.state == RuntimeState::Missing)
-                {
-                    this.dismiss_confirmation(cx);
-                }
-            }
             if let (Some((id, generation)), Some(snap)) = (&this.generation, snapshot) {
                 if !snap
                     .plugins
                     .get(id)
-                    .is_some_and(|p| (this.manager() || p.enabled) && &p.generation == generation)
+                    .is_some_and(|p| p.enabled && &p.generation == generation)
                 {
-                    this.reset(cx);
+                    if matches!(this.setup, Some(PluginSetup::Plugin(_))) {
+                        this.close(cx);
+                    } else {
+                        this.reset(cx);
+                    }
                 }
             }
             cx.notify();
         })
         .detach();
         cx.subscribe(&store, |this, _, event: &AppEvent, cx| {
-            if matches!(event, AppEvent::OAuthChanged) {
+            if !matches!(event, AppEvent::OAuthChanged) {
+                return;
+            }
+            if this.library.is_some() {
+                this.stop_reading(cx);
+            } else {
                 this.reset(cx);
                 this.verify(cx);
             }
         })
         .detach();
-        let mut dialog = Self {
+        Self {
             store,
-            source,
+            library: None,
+            setup: None,
             catalog: None,
             focus: cx.focus_handle(),
             command_focus: cx.focus_handle().tab_stop(true),
@@ -213,26 +211,18 @@ impl PluginDialog {
             probe_error: None,
             runtime_expanded: false,
             expanded_details: false,
-            shelf: Shelf::Discover,
-            market_search: None,
-            market_job: None,
             guide_setup: None,
             maintenance_error: None,
             enable_on_install: false,
-            access: Access::Once,
             copied: Default::default(),
             error: None,
-        };
-        dialog.verify(cx);
-        dialog
+        }
     }
 
     fn verify(&mut self, cx: &mut Context<Self>) {
-        let reference = self.source.clone();
-        let current = self.catalog.as_ref().map(|c| c.current.clone());
-        if reference.is_none() && current.is_none() {
+        let Some(current) = self.catalog.as_ref().map(|c| c.current.clone()) else {
             return;
-        }
+        };
         self.verified = false;
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
@@ -245,19 +235,9 @@ impl PluginDialog {
         spawn_core(
             cx,
             async move {
-                if let Some(current) = current {
-                    core.plugins
-                        .dispatch(Action::CatalogContext { current })
-                        .await
-                        .map(|_| ())
-                } else {
-                    tokio::task::spawn_blocking(move || {
-                        core.plugin_reference(reference.ok_or(Error::MissingEvidence)?)
-                    })
+                core.plugins
+                    .dispatch(Action::CatalogContext { current })
                     .await
-                    .map_err(|_| Error::Io)?
-                    .map(|_| ())
-                }
             },
             move |this, result, cx| {
                 if this.epoch != epoch {
@@ -274,7 +254,6 @@ impl PluginDialog {
 
     fn cancel(&mut self, cx: &App) {
         self.epoch += 1;
-        self.market_job = None;
         self.busy = false;
         self.probing = false;
         self.probe_error = None;
@@ -312,15 +291,15 @@ impl PluginDialog {
         }
         self.guide_setup = None;
         self.maintenance_error = None;
-        self.copied = Default::default();
-        self.access = Access::Once;
         self.error = None;
         cx.notify();
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
         self.cancel(cx);
-        let modal = self.modal();
+        let Some(modal) = self.modal() else {
+            return;
+        };
         self.store.update(cx, |s, cx| {
             if s.navigation.top_modal() == Some(&modal) {
                 s.close_top_modal(cx);
@@ -328,12 +307,8 @@ impl PluginDialog {
         });
     }
 
-    pub(super) fn committing_install(&self) -> bool {
-        self.busy && matches!(&self.page, Page::Preview(_))
-    }
-
     fn can_cancel(&self) -> bool {
-        self.busy && self.request.is_some() && !self.committing_install()
+        self.busy && self.request.is_some()
     }
 
     fn dismiss_confirmation(&mut self, cx: &mut Context<Self>) {
@@ -360,20 +335,15 @@ impl PluginDialog {
         self.maintenance_error = None;
         let maintenance = matches!(action, Action::Repair { .. } | Action::Clean);
         let service = global.core.plugins.clone();
-        let installing = matches!(&action, Action::Install { .. });
-        let show_installed = installing || matches!(&action, Action::Enable { enabled: true, .. });
-        self.market_job = match &action {
-            Action::RefreshMarket => Some(MarketJob::Refresh),
-            Action::Download { .. } => Some(MarketJob::Package),
-            Action::Install { .. } if matches!(&self.page, Page::Preview(p) if p.package.source == Source::Market) => {
-                Some(MarketJob::Package)
-            }
-            _ => None,
-        };
+        let configuring = matches!(
+            &action,
+            Action::Configure { .. } | Action::ConfigureEndpoint { .. }
+        );
+        if let Some(library) = &mut self.library {
+            library.begin(&action);
+        }
         let mut option = None;
         match &action {
-            // The confirmation consumes the preview. It cannot cancel a committed install.
-            Action::Install { .. } => self.request = None,
             Action::ProbeModels { request, .. } => {
                 self.request = Some(request.clone());
                 self.probing = true;
@@ -391,9 +361,7 @@ impl PluginDialog {
                 self.generation = None;
                 self.page = Page::List;
             }
-            Action::Repair { request } | Action::Download { request, .. } => {
-                self.request = Some(request.clone())
-            }
+            Action::Repair { request } => self.request = Some(request.clone()),
             Action::Authorize { request, .. } | Action::Select { request, .. } => {
                 self.request = Some(request.clone())
             }
@@ -419,15 +387,19 @@ impl PluginDialog {
                 if maintenance {
                     this.finish_maintenance(res);
                 } else {
-                    if show_installed && res.is_ok() && this.manager() {
-                        this.shelf = Shelf::Installed;
-                        this.market_search = None;
-                    }
+                    let saved = configuring && res.is_ok();
                     let command = matches!(this.page, Page::Permission(_)) && this.in_catalog();
                     this.receive(res, option);
                     if command {
                         this.arm_result_timer(cx);
                     }
+                    if let Some(library) = &mut this.library {
+                        library.saved = saved;
+                    }
+                    if saved && matches!(this.setup, Some(PluginSetup::Plugin(_))) {
+                        this.close(cx);
+                    }
+                    this.sync_review(cx);
                 }
                 cx.notify();
             },
@@ -438,7 +410,8 @@ impl PluginDialog {
     fn accepts(&self, epoch: u64, cx: &App) -> bool {
         (self.busy || self.probing)
             && self.epoch == epoch
-            && self.store.read(cx).navigation.top_modal() == Some(&self.modal())
+            && (self.library.is_some()
+                || self.store.read(cx).navigation.top_modal() == self.modal().as_ref())
     }
 
     fn finish_maintenance(&mut self, result: Result<Reply>) {
@@ -468,12 +441,6 @@ impl PluginDialog {
             }
             return;
         }
-        if self.market_job == Some(MarketJob::Refresh) {
-            // The market status carries refresh outcomes. Only a refused job has no snapshot.
-            self.market_job = None;
-            self.error = res.err().filter(|e| *e == Error::Busy);
-            return;
-        }
         if let Some(catalog) = self.catalog.as_mut() {
             catalog.refocus = !matches!(res, Ok(Reply::Catalog(_)));
         }
@@ -483,13 +450,15 @@ impl PluginDialog {
                 return;
             }
         }
-        if !matches!(res, Ok(Reply::Prompt(_) | Reply::Preview(_))) {
+        if !matches!(res, Ok(Reply::Prompt(_))) {
             self.request = None;
         }
         match res {
             Ok(Reply::Preview(p)) => {
                 self.enable_on_install = false;
-                self.page = Page::Preview(p);
+                if let Some(library) = &mut self.library {
+                    library.review = Some(library::Review::local(p));
+                }
             }
             Ok(Reply::Prompt(p)) => self.page = Page::Permission(p),
             Ok(Reply::Output(data)) => {
@@ -501,13 +470,20 @@ impl PluginDialog {
             }
             Ok(Reply::Setup(commit)) => {
                 self.page = Page::List;
-                if self.manager() {
-                    self.shelf = Shelf::Installed;
-                    self.market_search = None;
+                if let Some(library) = &mut self.library {
+                    library.installed();
+                }
+                if self.library.is_some() || self.setup.is_some() {
                     self.guide_setup = Some(commit);
                 }
             }
-            Ok(Reply::Done) => self.page = Page::List,
+            Ok(Reply::Done) => {
+                self.page = Page::List;
+                // A plugin without required settings is installed without a setup step.
+                if let Some(library) = &mut self.library {
+                    library.installed();
+                }
+            }
             Ok(Reply::Catalog(page)) => {
                 if let Some(p) = self.picker_mut() {
                     p.pinned = page.current.clone();
@@ -518,13 +494,12 @@ impl PluginDialog {
             Ok(Reply::Detail(_) | Reply::Selection(_)) => self.error = Some(Error::Protocol),
             Ok(Reply::Snapshot(_)) => {}
             Err(err) => {
+                if let Some(review) = self.library.as_mut().and_then(|l| l.review.as_mut()) {
+                    review.committing = false;
+                }
                 self.error = Some(err);
                 if self.in_catalog() && matches!(self.page, Page::Permission(_)) {
                     self.page = Page::Picker;
-                }
-                if self.source.is_some() && !matches!(self.page, Page::Editor(_)) {
-                    self.page = Page::List;
-                    self.access = Access::Once;
                 }
             }
         }
@@ -553,6 +528,14 @@ impl PluginDialog {
             }
         })
         .detach();
+    }
+
+    /// The plugin whose form is open, or an empty ID.
+    fn editing(&self) -> &str {
+        match &self.page {
+            Page::Editor(edit) => &edit.id,
+            _ => "",
+        }
     }
 
     fn invalidate_models(&mut self, cx: &mut Context<Self>) {
@@ -613,8 +596,8 @@ impl PluginDialog {
                             return;
                         }
                         if let Page::Editor(edit) = &this.page {
-                            if edit.fields.get("endpoint") == Some(&input)
-                                || edit.key_field.as_ref() == Some(&input)
+                            if edit.fields.get("endpoint") == Some(input)
+                                || edit.key_field.as_ref() == Some(input)
                             {
                                 this.invalidate_models(cx);
                             }

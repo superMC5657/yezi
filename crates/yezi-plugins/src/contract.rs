@@ -431,6 +431,9 @@ pub struct Installed {
     /// Host-managed routing control, populated only for the settings editor.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub provider_choice: Option<Setting>,
+    /// Icon colour, filled in snapshots only. See [`OfferIcon::tone`].
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<u8>,
     #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     pub provider_missing: bool,
     #[serde(default, skip_serializing)]
@@ -452,6 +455,29 @@ pub struct Installed {
     pub purge_pending: bool,
 }
 impl Installed {
+    pub(crate) fn new(
+        package: Package,
+        previous: Option<Package>,
+        settings: Settings,
+        enabled: bool,
+    ) -> Self {
+        Self {
+            provider_choice: None,
+            provider_missing: false,
+            tone: None,
+            protected_key: None,
+            has_api_key: false,
+            generation: nonce(),
+            package,
+            previous,
+            purge_pending: false,
+            enabled,
+            settings,
+            grants: vec![],
+            needs_configuration: vec![],
+            paused: None,
+        }
+    }
     pub(crate) fn apply_settings(&mut self, settings: Settings) -> Result<()> {
         let effective = self.package.manifest.migrate(&settings);
         if settings.iter().any(|(k, v)| effective.get(k) != Some(v)) {
@@ -597,8 +623,62 @@ pub struct Preview {
     pub current: Option<Installed>,
     pub settings: Settings,
 }
+/// Where the text of one run goes, in the few words a confirmation has room for. The packages
+/// in [`Prompt`] hold the full disclosure.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct Delivery {
+    /// Hosts from the manifests and the configured API address. Empty when none is declared.
+    pub hosts: Vec<String>,
+    pub model: Option<String>,
+    pub forwarding: bool,
+    pub paid: bool,
+}
+impl Delivery {
+    fn host(address: &str) -> String {
+        url::Url::parse(address)
+            .ok()
+            .and_then(|url| {
+                let host = url.host_str()?;
+                Some(match url.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_owned(),
+                })
+            })
+            .unwrap_or_else(|| address.to_owned())
+    }
+
+    pub(crate) fn new(plugin: &Installed, provider: Option<&Installed>) -> Self {
+        let mut delivery = Self::default();
+        for item in [Some(plugin), provider].into_iter().flatten() {
+            let m = &item.package.manifest;
+            let value = |key: &str| item.settings.get(key).filter(|v| !v.is_empty());
+            let mut hosts: Vec<_> = m
+                .permissions
+                .network
+                .iter()
+                .map(|v| Self::host(v))
+                .collect();
+            hosts.extend(m.permissions.services.iter().map(|s| s.host.clone()));
+            if m.permissions.endpoint.is_some() {
+                hosts.extend(value("endpoint").map(|v| Self::host(v)));
+            }
+            for host in hosts {
+                if !delivery.hosts.contains(&host) {
+                    delivery.hosts.push(host);
+                }
+            }
+            if m.provides_chat() {
+                delivery.model = value("model").cloned();
+            }
+            delivery.forwarding |= m.forwarding;
+            delivery.paid |= m.paid;
+        }
+        delivery
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Prompt {
+    pub delivery: Delivery,
     pub chat_provider: Option<Installed>,
     pub selection: Vec<SelectionRow>,
     pub permit: String,
@@ -655,6 +735,27 @@ pub enum OfferIcon {
     Languages,
     List,
     Package,
+    Plug,
+    Bird,
+}
+impl OfferIcon {
+    /// Index into the eight hues both shells share.
+    pub(crate) fn tone(self) -> u8 {
+        match self {
+            Self::Languages => 0,
+            Self::List => 1,
+            Self::Plug => 2,
+            Self::Bird => 3,
+            Self::Package => 4,
+        }
+    }
+}
+/// FNV-1a keeps the colour of an ID identical across platforms and releases.
+pub(crate) fn hashed_tone(id: &str) -> u8 {
+    let hash = id.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    ((hash >> 16) % 8) as u8
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -673,6 +774,7 @@ pub struct Offer {
     pub summary: String,
     pub summary_en: Option<String>,
     pub icon: OfferIcon,
+    pub tone: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
@@ -741,8 +843,24 @@ pub struct MarketInfo {
     pub rollback: Map<String, Error>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+/// Plugin IDs per tab. `builtin` never overlaps the other two. An installed
+/// third-party plugin can appear in both `discover` and `installed`.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct Shelves {
+    pub builtin: Vec<String>,
+    pub discover: Vec<String>,
+    pub installed: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Snapshot {
+    pub shelves: Shelves,
+    /// IDs whose offer is an executable [`OfferAction::Update`].
+    pub updates: Vec<String>,
+    /// IDs whose shown package, installed or offered, is published by YeZi.
+    pub official: Vec<String>,
+    /// The AI chat provider to set up when a plugin has none it can use.
+    pub connect: Option<String>,
     pub market: MarketInfo,
     pub storage_error: bool,
     pub bundle_error: bool,

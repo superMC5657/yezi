@@ -132,7 +132,7 @@ it('offers both changelog commands on a cached Demo update without weakening rel
     expect(() => demo.dispatch({ ...prepare, reference: { ...reference, releaseId: undefined } })).toThrow('missing_evidence');
     const { permit, chat_provider } = demo.dispatch(prepare) as Prompt;
     expect(chat_provider?.settings.model).toBe('demo/A');
-    expect(demo.dispatch({ action: 'run', permit, access: 'once' })).toMatchObject({ content: 'Demo · ' + row.app_id });
+    expect(demo.dispatch({ action: 'run', permit, access: 'once' })).toMatchObject({ content: expect.stringContaining('Demo · ' + row.app_id) });
   }
   expect(reference.tag).toBe(row.latest_version);
 });

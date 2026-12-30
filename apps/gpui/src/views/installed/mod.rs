@@ -53,6 +53,7 @@ use yezi_core::models::UpdateItem;
 use yezi_core::models::{InstalledApp, SharedUpdateItem, UpdateRule};
 
 use crate::components::markdown_view::MarkdownDocument;
+use crate::views::plugins::TextCommands;
 use crate::views::viewport::Viewport;
 
 // 结构通知使快照失效。定向进度只改变任务的实时值，不改变已装排序。
@@ -114,6 +115,8 @@ pub struct InstalledView {
     confirm_timer: Option<Task<()>>,
     copied: CopyMark<String>,
     active_editor: Option<Entity<InlineVersionEditor>>,
+    /// 展开的更新日志所用的插件命令。同一时刻只展开一份。
+    commands: Entity<TextCommands>,
     last_reported_counts: Option<PlatformCounts>,
     _subscriptions: Vec<Subscription>,
 }
@@ -152,6 +155,15 @@ impl InstalledView {
             cx.notify();
         });
 
+        let commands = cx.new(|cx| {
+            TextCommands::new(app_store.clone(), cx).max_height(changelog_drawer::MAX_HEIGHT)
+        });
+        // 命令条与结果改变行高，列表需要重新测量。
+        let sub_commands = cx.observe(&commands, |this, _, cx| {
+            this.layout_revision = this.layout_revision.wrapping_add(1);
+            cx.notify();
+        });
+
         let store_for_release = app_store.clone();
         cx.on_release(move |_, cx| {
             store_for_release.update(cx, |s, cx| {
@@ -178,8 +190,9 @@ impl InstalledView {
             confirm_timer: None,
             copied: CopyMark::default(),
             active_editor: None,
+            commands,
             last_reported_counts: None,
-            _subscriptions: vec![sub_input, sub_store],
+            _subscriptions: vec![sub_input, sub_store, sub_commands],
         };
         view.consume_updates_focus_if_pending(window, cx);
         view.report_counts_if_needed(cx);
@@ -918,6 +931,7 @@ impl InstalledView {
     ) -> AnyElement {
         let store = self.app_store.clone();
         let editor = self.active_editor.clone();
+        let commands = self.commands.clone();
         let copied = self.copied.current().cloned();
         let confirm = self.pending_confirm.clone();
         let changelog = self.changelog.as_ref().map(|(_, doc)| doc.clone());
@@ -960,6 +974,7 @@ impl InstalledView {
                             || library.is_updating_all,
                         pending_confirm,
                         active_editor: editor.as_ref(),
+                        commands: &commands,
                     },
                     row_callbacks.clone(),
                     store.clone(),
@@ -1090,6 +1105,10 @@ impl Render for InstalledView {
             None => self.changelog = None,
             _ => {}
         }
+        let source = log
+            .zip(self.changelog.as_ref())
+            .filter(|(_, (_, text))| !text.is_empty())
+            .map(|(update, (_, text))| changelog_drawer::text_source(update, text.clone()));
         let header = self.render_header(
             library.update_rules.len(),
             rows.share.clone(),
@@ -1157,6 +1176,9 @@ impl Render for InstalledView {
         } else {
             self.render_installed_list(rows.clone(), locale, theme, cx)
         };
+
+        self.commands
+            .update(cx, |commands, cx| commands.show(source, cx));
 
         let view = cx.weak_entity();
         let layout = self.layout;
@@ -1314,6 +1336,90 @@ mod tests {
         assert!(vcx.debug_bounds("installed-version-false-1.5.0").is_some());
         assert!(vcx.debug_bounds("installed-version-true-2.0.0").is_some());
         assert!(vcx.debug_bounds("row-log-acme/review-ide").is_some());
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn release_notes_offer_plugin_commands_and_make_room_for_the_result(cx: &mut TestAppContext) {
+        let ids = ["acme/one", "acme/two"];
+        let ((store, view), handle) =
+            crate::window::test_window(cx, gpui::DEFAULT_WINDOW_SIZE, |window, cx| {
+                crate::window::init_components(cx);
+                Locale::init(cx, Locale::ZhCn);
+                theme::init(cx);
+                let store = AppStore::init(cx);
+                store.update(cx, |s, cx| {
+                    s.navigate(ViewType::Installed, cx);
+                    s.plugins = Some(crate::views::plugins::tests::with_command(
+                        yezi_core::services::plugins::Kind::Changelog,
+                    ));
+                    s.library
+                        .set_installed_apps(ids.map(|id| sample_installed(id, id)).into());
+                    cx.notify();
+                });
+                let view = cx.new(|cx| InstalledView::new(store.clone(), window, cx));
+                ((store, view.clone()), Root::new(view, window, cx))
+            });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.simulate_resize(size(px(1100.), px(900.)));
+        let draw = |vcx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+        draw(&mut vcx);
+        for id in ids {
+            let item = UpdateItem {
+                release_target: None,
+                app_id: id.into(),
+                app_name: id.into(),
+                current_version: "1.0.0".into(),
+                latest_version: "2.0.0".into(),
+                changelog: "- Fixed one thing\n".repeat(40),
+                icon: None,
+                icon_bg: None,
+            };
+            store.update(&mut vcx, |s, cx| {
+                s.handle_core_event(&CoreEvent::UpdateItemFound(Arc::new(item)), cx)
+            });
+        }
+        draw(&mut vcx);
+        let expand = |vcx: &mut VisualTestContext, id: &str| {
+            view.update(vcx, |v, cx| {
+                v.expanded_changelog_id = Some(id.into());
+                v.layout_revision += 1;
+                cx.notify();
+            });
+            draw(vcx);
+        };
+        expand(&mut vcx, "acme/one");
+        assert!(vcx.debug_bounds("command-sample.one-echo").is_some());
+        let commands = view.read_with(&vcx, |v, _| v.commands.clone());
+        let next = |vcx: &mut VisualTestContext| {
+            let first = vcx.debug_bounds("installed-acme/one").unwrap().top();
+            let second = vcx.debug_bounds("installed-acme/two").unwrap().top();
+            (second - first).abs()
+        };
+        let original = next(&mut vcx);
+        assert!(original > px(changelog_drawer::MAX_HEIGHT));
+        commands.update(&mut vcx, |c, cx| {
+            c.show_result(serde_json::json!({"type":"markdown","content":"short"}), cx)
+        });
+        draw(&mut vcx);
+        assert!(vcx.debug_bounds("plugin-output-body").is_some());
+        // The next row follows the shorter result.
+        assert!(next(&mut vcx) < original);
+        commands.update(&mut vcx, |c, cx| c.show_original(true, cx));
+        draw(&mut vcx);
+        assert!(next(&mut vcx) > original);
+        // Only one row is open, so its result does not move to the other one.
+        expand(&mut vcx, "acme/two");
+        assert!(vcx.debug_bounds("plugin-output").is_none());
+        assert!(vcx.debug_bounds("command-sample.one-echo").is_some());
     }
 
     #[gpui::test]

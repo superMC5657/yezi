@@ -2,7 +2,7 @@
 use super::*;
 
 pub struct CatalogDetail {
-    parent: gpui::WeakEntity<PluginDialog>,
+    parent: gpui::WeakEntity<PluginPanel>,
     request: String,
     store: Entity<AppStore>,
     focus: FocusHandle,
@@ -16,7 +16,7 @@ impl Focusable for CatalogDetail {
 
 impl CatalogDetail {
     pub(crate) fn new(
-        parent: gpui::WeakEntity<PluginDialog>,
+        parent: gpui::WeakEntity<PluginPanel>,
         request: String,
         store: Entity<AppStore>,
         cx: &mut Context<Self>,

@@ -21,6 +21,16 @@
   /* 星标/收藏图标色：低饱和琥珀，仅用于星形图标本身，数字保持中性 */
   --accent-star: #C28A1E;
 
+  /* 插件图标底色：等亮度、等饱和的八种色相，深浅主题共用，色号由 Core 给出 */
+  --plugin-tone-0: #0093D0;
+  --plugin-tone-1: #00A166;
+  --plugin-tone-2: #5F80E0;
+  --plugin-tone-3: #B47900;
+  --plugin-tone-4: #956ED2;
+  --plugin-tone-5: #C65B93;
+  --plugin-tone-6: #D15C56;
+  --plugin-tone-7: #00A0A2;
+
   /* 浅色模式表面：画布 #FAFAFA，侧栏与内嵌面板 #F1F1F1，卡片与浮层 #FFFFFF */
   --bg-canvas: #FAFAFA;
   --bg-acrylic: #F1F1F1;

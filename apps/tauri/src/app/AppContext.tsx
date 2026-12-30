@@ -33,6 +33,7 @@ export interface AppActions {
   onResetPlatformFilter: () => void;
   onOpenDeveloper: (login: string) => void;
   onOpenAccount: () => void;
+  onOpenPlugins: () => void;
 }
 
 /** 视图可从上下文取得的全部字段；视图 Props 继承它，显式传入的值优先于上下文。 */

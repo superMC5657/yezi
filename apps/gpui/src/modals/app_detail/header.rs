@@ -295,7 +295,7 @@ pub fn render_detail_header(
     let app_id_for_fav = snap.id.clone();
     let app_id_for_watch = snap.id.clone();
     let app_id_for_share = snap.id.clone();
-    let catalog_entry = crate::modals::plugins::has_catalog_commands(cx);
+    let catalog_entry = crate::views::plugins::has_catalog_commands(cx);
     let catalog_id = snap.id.clone();
     let catalog_store = snap.app_store.clone();
     let summary_for_move = snap.summary.clone();

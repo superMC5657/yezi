@@ -679,8 +679,12 @@ pub fn preprocess_markdown_for_render_with_theme(
 }
 
 mod navigation;
+mod restricted;
 pub(crate) use navigation::ReadmeNavigation;
 use navigation::{index_readme, scroll_to_line, InternalLink, ReadmeIndex};
+
+type Normalize =
+    fn(&str, Option<&MarkdownRepoContext>, Locale, bool) -> (String, Vec<String>, ReadmeIndex);
 
 pub type OpenExternalUrlFn = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
@@ -688,6 +692,7 @@ pub type OpenExternalUrlFn = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sy
 #[derive(Clone, Default)]
 pub struct MarkdownDocument {
     source: SharedString,
+    restricted: bool,
     prepared: std::rc::Rc<std::cell::RefCell<Option<PreparedDocument>>>,
 }
 
@@ -713,6 +718,24 @@ impl From<String> for MarkdownDocument {
 }
 
 impl MarkdownDocument {
+    /// Text written by a plugin. It is shown without links, images or HTML.
+    pub(crate) fn restricted(source: &str) -> Self {
+        Self {
+            source: source.to_owned().into(),
+            restricted: true,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn source(&self) -> &SharedString {
+        &self.source
+    }
+
+    /// Whether both handles come from one document, not merely from equal text.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.prepared, &other.prepared)
+    }
+
     pub fn matches(&self, raw: &str) -> bool {
         self.source.as_ref() == raw
     }
@@ -757,9 +780,10 @@ impl MarkdownDocument {
             }
             let source = self.source.clone();
             let repo = repo.cloned();
+            let normalize = self.normalizer();
             let task = cx
                 .background_executor()
-                .spawn(async move { Self::normalize(&source, repo.as_ref(), locale, dark) });
+                .spawn(async move { normalize(&source, repo.as_ref(), locale, dark) });
             let weak = std::rc::Rc::downgrade(&self.prepared);
             let pending = doc.generation.clone();
             let view = window.current_view();
@@ -790,7 +814,7 @@ impl MarkdownDocument {
             })
             .detach();
         } else {
-            let (text, urls, index) = Self::normalize(&self.source, repo, locale, dark);
+            let (text, urls, index) = self.normalizer()(&self.source, repo, locale, dark);
             doc.text = text.into();
             doc.index = index.into();
             doc.urls = std::rc::Rc::new(urls);
@@ -820,6 +844,20 @@ impl MarkdownDocument {
             self.prepared.borrow_mut().as_mut().unwrap().state = Some(nav.clone());
             nav
         })
+    }
+
+    fn normalizer(&self) -> Normalize {
+        if self.restricted {
+            |source, _, _, _| {
+                (
+                    restricted::restricted_html(source),
+                    vec![],
+                    Default::default(),
+                )
+            }
+        } else {
+            Self::normalize
+        }
     }
 
     fn normalize(
@@ -1445,6 +1483,8 @@ impl RenderOnce for MarkdownView {
                     context
                         .markdown_view(TextView::new(&nav.state))
                         .on_reveal(move |bounds, _, cx| scroll_to_line(&scroll, bounds.top(), cx))
+                } else if self.source.restricted {
+                    context.html(self.id, prepared.text)
                 } else {
                     context.markdown(self.id, prepared.text)
                 }

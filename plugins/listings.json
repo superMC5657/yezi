@@ -16,7 +16,7 @@
     ]
   },
   "magpie": {
-    "icon": "package",
+    "icon": "bird",
     "summary": "连接本机 Magpie，为翻译和要点提炼等插件提供 AI 对话。",
     "summary_en": "Connect local Magpie to provide AI chat for translation, summaries and other plugins.",
     "history": [
@@ -24,7 +24,7 @@
     ]
   },
   "openai": {
-    "icon": "package",
+    "icon": "plug",
     "summary": "使用自己的 API 地址、密钥和模型，为翻译与要点提炼提供 AI 对话。",
     "summary_en": "Use your own API URL, key and model for translation and summaries.",
     "history": [

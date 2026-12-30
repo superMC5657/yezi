@@ -96,6 +96,7 @@ fn nav_slot_and_icon(view: ViewType) -> (NavSlot, YeziIcon, &'static str) {
         ViewType::Pending => (NavSlot::Assets, YeziIcon::Inbox, "nav.items.pending"),
         ViewType::Installed => (NavSlot::Assets, YeziIcon::Package, "nav.items.installed"),
         ViewType::Favorites => (NavSlot::Assets, YeziIcon::Star, "nav.items.favorites"),
+        ViewType::Plugins => (NavSlot::Assets, YeziIcon::Puzzle, "nav.items.plugins"),
         ViewType::Settings => (NavSlot::Footer, YeziIcon::Settings, "nav.items.settings"),
     }
 }
@@ -540,13 +541,14 @@ impl Render for Sidebar {
         crate::frame_trace::count("render.sidebar");
         let collapsed = self.is_collapsed;
 
-        let (current_view, updates_count, favorites_count, pending_count) = {
+        let (current_view, updates_count, favorites_count, pending_count, plugins_count) = {
             let store = self.app_store.read(cx);
             (
                 store.current_view(),
                 store.sidebar_updates_count(),
                 store.sidebar_favorites_count(),
                 store.sidebar_pending_count(),
+                store.plugins.as_ref().map_or(0, |s| s.updates.len()),
             )
         };
 
@@ -555,6 +557,7 @@ impl Render for Sidebar {
                 ViewType::Installed => Some(updates_count),
                 ViewType::Favorites => Some(favorites_count),
                 ViewType::Pending => Some(pending_count),
+                ViewType::Plugins => Some(plugins_count),
                 _ => None,
             }
         };
@@ -715,7 +718,7 @@ mod tests {
             assert!(seen.insert(v), "duplicate view type: {v:?}");
             let _ = nav_slot_and_icon(v);
         }
-        assert_eq!(seen.len(), 9);
+        assert_eq!(seen.len(), 10);
     }
 
     #[gpui::test]

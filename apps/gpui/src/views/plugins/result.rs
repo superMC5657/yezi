@@ -1,5 +1,12 @@
 use super::*;
-use serde::Deserialize;
+use crate::components::{markdown_view::MarkdownDocument, MarkdownView};
+use serde::{Deserialize, Deserializer};
+
+fn restricted<'de, D: Deserializer<'de>>(
+    source: D,
+) -> std::result::Result<MarkdownDocument, D::Error> {
+    String::deserialize(source).map(|text| MarkdownDocument::restricted(&text))
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(from = "WireChoice")]
@@ -43,8 +50,13 @@ impl Choice {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Output {
-    #[serde(alias = "markdown")]
-    Text { content: String },
+    Text {
+        content: String,
+    },
+    Markdown {
+        #[serde(deserialize_with = "restricted")]
+        content: MarkdownDocument,
+    },
     Table {
         columns: Vec<Column>,
         rows: Vec<Row>,
@@ -82,6 +94,7 @@ impl Output {
     pub(super) fn copy_text(&self, l: Locale) -> String {
         match self {
             Self::Text { content } => content.clone(),
+            Self::Markdown { content } => content.source().to_string(),
             Self::Table { columns, rows } => {
                 let header = std::iter::once(t(l, "plugins.application"))
                     .chain(columns.iter().map(|c| c.title.as_str()))
@@ -102,11 +115,62 @@ impl Output {
             }
         }
     }
+
+    /// One card per application, because the columns rarely fit side by side.
+    pub(super) fn table(&self, l: Locale, cx: &App) -> gpui::Div {
+        self.cards(l, cx, |_, name| {
+            div()
+                .font_weight(crate::theme::FONT_WEIGHT_SEMIBOLD)
+                .child(name.to_owned())
+                .into_any_element()
+        })
+    }
+
+    fn cards(
+        &self,
+        l: Locale,
+        cx: &App,
+        title: impl Fn(usize, &str) -> gpui::AnyElement,
+    ) -> gpui::Div {
+        let mut body = v_flex().min_w_0().gap_2();
+        let Self::Table { columns, rows } = self else {
+            return body;
+        };
+        let theme = YeziTheme::global(cx);
+        for (i, row) in rows.iter().enumerate() {
+            let mut card = v_flex()
+                .min_w_0()
+                .gap_1()
+                .bg(theme.palette.bg_fill_control)
+                .p_3()
+                .rounded(theme.radii.lg)
+                .child(title(i, &row.name));
+            for col in columns {
+                card = card.child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(theme.palette.text_secondary)
+                                .child(col.title.clone()),
+                        )
+                        .child(div().flex_1().min_w_0().child(row.value(col, l).to_owned())),
+                );
+            }
+            body = body.child(card.id(("result-row", i)));
+        }
+        body
+    }
+
+    /// The result of a catalog command, where every row leads to its application.
     pub(super) fn body(
         &self,
         l: Locale,
         receipt: Option<&catalog::Receipt>,
-        cx: &Context<PluginDialog>,
+        cx: &Context<PluginPanel>,
     ) -> gpui::Div {
         let detail = |i: usize, name: &str| {
             let button = ActionButton::new(
@@ -131,59 +195,26 @@ impl Output {
                 )
                 .child(button)
         };
-        let mut body = v_flex().min_w_0().gap_2();
-        match self {
-            Self::Text { content } => {
-                body.child(selectable_text("output", content))
-                    .when_some(receipt, |body, r| {
-                        body.child(
-                            v_flex().w_full().gap_1().children(
-                                r.rows
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, row)| detail(i, &row.name)),
-                            ),
-                        )
-                    })
+        let body = v_flex().min_w_0().gap_2();
+        let body = match self {
+            Self::Text { content } => body.child(selectable_text("output", content)),
+            Self::Markdown { content } => {
+                body.child(MarkdownView::new("output", content.clone()).readme_layout())
             }
-            Self::Table { columns, rows } => {
-                let theme = YeziTheme::global(cx);
-                for (i, row) in rows.iter().enumerate() {
-                    let mut card = v_flex()
-                        .min_w_0()
-                        .gap_1()
-                        .bg(theme.palette.bg_fill_control)
-                        .p_3()
-                        .rounded(theme.radii.lg)
-                        .child(if receipt.is_some() {
-                            detail(i, &row.name).into_any_element()
-                        } else {
-                            div()
-                                .font_weight(crate::theme::FONT_WEIGHT_SEMIBOLD)
-                                .child(row.name.clone())
-                                .into_any_element()
-                        });
-                    for col in columns {
-                        card = card.child(
-                            h_flex()
-                                .gap_3()
-                                .items_start()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_color(theme.palette.text_secondary)
-                                        .child(col.title.clone()),
-                                )
-                                .child(
-                                    div().flex_1().min_w_0().child(row.value(col, l).to_owned()),
-                                ),
-                        );
-                    }
-                    body = body.child(card.id(("result-row", i)));
-                }
-                body
+            Self::Table { .. } if receipt.is_some() => {
+                return self.cards(l, cx, |i, name| detail(i, name).into_any_element());
             }
-        }
+            Self::Table { .. } => return self.table(l, cx),
+        };
+        body.when_some(receipt, |body, r| {
+            body.child(
+                v_flex().w_full().gap_1().children(
+                    r.rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, row)| detail(i, &row.name)),
+                ),
+            )
+        })
     }
 }

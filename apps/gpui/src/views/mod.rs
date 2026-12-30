@@ -7,6 +7,7 @@ pub mod installed;
 pub mod latest;
 pub mod launchpad;
 pub mod pending;
+pub mod plugins;
 pub mod search;
 pub mod settings;
 pub mod trends;
@@ -22,7 +23,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// 视图路由槽位：将 `Home` 细分为精选主页与搜索结果态，其余一一对应剩余 8 个一级视图。
+/// 视图路由槽位：将 `Home` 细分为精选主页与搜索结果态，其余一一对应剩余 9 个一级视图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ViewRoute {
     Featured,
@@ -34,6 +35,7 @@ pub enum ViewRoute {
     Pending,
     Installed,
     Favorites,
+    Plugins,
     Settings,
 }
 
@@ -54,6 +56,7 @@ impl ViewRoute {
             ViewType::Pending => Self::Pending,
             ViewType::Installed => Self::Installed,
             ViewType::Favorites => Self::Favorites,
+            ViewType::Plugins => Self::Plugins,
             ViewType::Settings => Self::Settings,
         }
     }
@@ -68,6 +71,7 @@ impl ViewRoute {
             Self::Pending => ViewType::Pending,
             Self::Installed => ViewType::Installed,
             Self::Favorites => ViewType::Favorites,
+            Self::Plugins => ViewType::Plugins,
             Self::Settings => ViewType::Settings,
         }
     }
@@ -135,13 +139,15 @@ impl ViewRouter {
         Self::default()
     }
 
-    /// 预注册全量主窗口视图（六个发现/内容视图 + 四个管理/设置视图），均按首次访问惰性创建。
+    /// 预注册全量主窗口视图（六个发现/内容视图 + 五个管理/设置视图），均按首次访问惰性创建。
     pub fn with_all_routes() -> Self {
         let installed: Rc<RefCell<Option<Entity<installed::InstalledView>>>> =
             Rc::new(RefCell::new(None));
         let favorites: Rc<RefCell<Option<Entity<favorites::FavoritesView>>>> =
             Rc::new(RefCell::new(None));
         let pending: Rc<RefCell<Option<Entity<pending::PendingView>>>> =
+            Rc::new(RefCell::new(None));
+        let plugins: Rc<RefCell<Option<Entity<plugins::PluginPanel>>>> =
             Rc::new(RefCell::new(None));
         let settings: Rc<RefCell<Option<Entity<settings::SettingsView>>>> =
             Rc::new(RefCell::new(None));
@@ -170,6 +176,15 @@ impl ViewRouter {
                     .borrow_mut()
                     .get_or_insert_with(|| {
                         cx.new(|cx| pending::PendingView::new(store.clone(), window, cx))
+                    })
+                    .clone();
+                entity.into_any_element()
+            })
+            .with_route(ViewRoute::Plugins, move |store, window, cx| {
+                let entity = plugins
+                    .borrow_mut()
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| plugins::PluginPanel::page(store.clone(), window, cx))
                     })
                     .clone();
                 entity.into_any_element()

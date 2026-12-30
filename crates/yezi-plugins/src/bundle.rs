@@ -42,7 +42,8 @@ struct Resource {
 pub(crate) struct Bundles {
     root: PathBuf,
     resources: Vec<Resource>,
-    claims: HashSet<String>,
+    /// Every pinned ID in index order, including those whose archive is damaged.
+    claims: Vec<(String, OfferIcon)>,
     error: bool,
 }
 
@@ -51,15 +52,20 @@ impl Bundles {
         let mut bundles = Self {
             root,
             resources: vec![],
-            claims: HashSet::new(),
+            claims: vec![],
             error: false,
         };
         let Ok(index) = bundles.read_index(policy) else {
             bundles.error = true;
             return bundles;
         };
-        bundles.claims = index.packages.iter().map(|p| p.id.clone()).collect();
-        if bundles.claims.len() != index.packages.len() {
+        bundles.claims = index
+            .packages
+            .iter()
+            .map(|p| (p.id.clone(), p.icon))
+            .collect();
+        let unique: HashSet<_> = index.packages.iter().map(|p| &p.id).collect();
+        if unique.len() != index.packages.len() {
             bundles.error = true;
             return bundles;
         }
@@ -105,6 +111,65 @@ impl Bundles {
 
     pub fn official(&self, id: &str) -> Option<&Package> {
         self.resource(id).ok().map(|r| &r.offer.package)
+    }
+
+    pub fn claims(&self, id: &str) -> bool {
+        self.claims.iter().any(|(claimed, _)| claimed == id)
+    }
+
+    pub fn tone(&self, id: &str) -> u8 {
+        self.claims
+            .iter()
+            .find(|(claimed, _)| claimed == id)
+            .map_or_else(|| hashed_tone(id), |(_, icon)| icon.tone())
+    }
+
+    /// Registrations keep their shelf when the index or an archive is unreadable.
+    fn builtin(&self, id: &str, installed: Option<&Installed>) -> bool {
+        self.claims(id)
+            || installed.is_some_and(|i| match i.package.source {
+                Source::Bundled => true,
+                Source::Market => self.claims.is_empty() && pkg::reserved(id, API),
+                _ => false,
+            })
+    }
+
+    pub fn shelves(
+        &self,
+        offers: &[Offer],
+        notices: &Map<String, MarketNotice>,
+        installed: &Map<String, Installed>,
+    ) -> Shelves {
+        let builtin = |id: &str| self.builtin(id, installed.get(id));
+        let offered = |id: &str| offers.iter().any(|o| o.package.manifest.id == id);
+        let mut shelves = Shelves {
+            // A damaged archive that was never installed has nothing to describe it.
+            builtin: self
+                .claims
+                .iter()
+                .map(|(id, _)| id)
+                .filter(|id| {
+                    offered(id) || installed.contains_key(*id) || notices.contains_key(*id)
+                })
+                .cloned()
+                .collect(),
+            discover: offers
+                .iter()
+                .map(|o| &o.package.manifest.id)
+                .chain(notices.keys().filter(|id| !offered(id)))
+                .filter(|id| !builtin(id))
+                .cloned()
+                .collect(),
+            installed: vec![],
+        };
+        for id in installed.keys().filter(|id| !self.claims(id)) {
+            if builtin(id) {
+                shelves.builtin.push(id.clone());
+            } else {
+                shelves.installed.push(id.clone());
+            }
+        }
+        shelves
     }
 
     pub fn error(&self) -> bool {
@@ -153,7 +218,7 @@ impl Bundles {
     pub fn verify_installed(&self, package: &Package, policy: &Policy) -> Result<()> {
         let m = &package.manifest;
         if package.source != Source::Bundled {
-            return if pkg::reserved(&m.id, m.api) || self.claims.contains(&m.id) {
+            return if pkg::reserved(&m.id, m.api) || self.claims(&m.id) {
                 Err(Error::Identity)
             } else {
                 Ok(())
@@ -241,6 +306,7 @@ impl Record {
                 summary: self.summary,
                 summary_en: self.summary_en,
                 icon: self.icon,
+                tone: self.icon.tone(),
             },
             history: self.history,
         })

@@ -272,6 +272,7 @@ export const VIEW_TYPES = [
   'installed',
   'favorites',
   'pending',
+  'plugins',
   'settings',
 ] as const;
 

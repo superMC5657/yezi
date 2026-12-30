@@ -1,10 +1,10 @@
-//! 合法 9 视图导航、视图内落点、滚动位置记忆与弹窗指令栈。
+//! 合法 10 视图导航、视图内落点、滚动位置记忆与弹窗指令栈。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// 全部合法视图，顺序即侧边栏渲染顺序。
-pub const VIEW_TYPES: [ViewType; 9] = [
+pub const VIEW_TYPES: [ViewType; 10] = [
     ViewType::Home,
     ViewType::Latest,
     ViewType::Categories,
@@ -13,10 +13,11 @@ pub const VIEW_TYPES: [ViewType; 9] = [
     ViewType::Installed,
     ViewType::Favorites,
     ViewType::Pending,
+    ViewType::Plugins,
     ViewType::Settings,
 ];
 
-/// 主窗口 9 个一级视图。
+/// 主窗口 10 个一级视图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum ViewType {
     #[default]
@@ -28,6 +29,7 @@ pub enum ViewType {
     Pending,
     Installed,
     Favorites,
+    Plugins,
     Settings,
 }
 
@@ -43,6 +45,7 @@ impl ViewType {
             Self::Pending => "pending",
             Self::Installed => "installed",
             Self::Favorites => "favorites",
+            Self::Plugins => "plugins",
             Self::Settings => "settings",
         }
     }
@@ -58,6 +61,7 @@ impl ViewType {
             "pending" => Some(Self::Pending),
             "installed" => Some(Self::Installed),
             "favorites" => Some(Self::Favorites),
+            "plugins" => Some(Self::Plugins),
             "settings" => Some(Self::Settings),
             _ => None,
         }
@@ -77,6 +81,8 @@ pub enum ViewFocus {
     LaunchpadItem,
     /// 「收录」->「草稿」标签页。
     PendingDrafts,
+    /// 「插件」->「内置」标签页。
+    BuiltinPlugins,
 }
 
 /// 外部入口（如深链 `yezi://view/...`）解析出的视图目标。
@@ -86,7 +92,7 @@ pub struct ViewTarget {
     pub focus: Option<ViewFocus>,
 }
 
-/// 外部字符串转视图目标：先认现行 9 视图，再认别名（`updates` -> `installed` + `Updates`），其余返回 `None`。
+/// 外部字符串转视图目标：先认现行 10 视图，再认别名（`updates` -> `installed` + `Updates`），其余返回 `None`。
 pub fn resolve_view_target(raw: &str) -> Option<ViewTarget> {
     if let Some(view) = ViewType::from_str_strict(raw) {
         return Some(ViewTarget { view, focus: None });
@@ -117,6 +123,15 @@ pub enum InstallConfirmKind {
 pub struct InstallConfirmRequest {
     pub app_id: String,
     pub kind: InstallConfirmKind,
+}
+
+/// 从应用正文打开的插件设置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginSetup {
+    /// 一个插件的设置表单，保存后回到原文。
+    Plugin(String),
+    /// AI 服务列表，在其中连接一个服务。
+    Providers,
 }
 
 /// 收录草稿弹窗编辑的内容。
@@ -173,10 +188,13 @@ pub enum OpenModal {
     },
     CatalogPlugins(String),
     CatalogDetail {
-        parent: gpui::WeakEntity<crate::modals::plugins::PluginDialog>,
+        parent: gpui::WeakEntity<crate::views::plugins::PluginPanel>,
         request: String,
     },
-    Plugins(Option<yezi_core::services::plugins::Reference>),
+    /// 从应用正文打开的插件设置，关闭后回到原文。
+    PluginSetup(PluginSetup),
+    /// 确认插件页选中的安装包或更新。
+    PluginReview(gpui::WeakEntity<crate::views::plugins::PluginPanel>),
     RulesManager,
     LaunchpadDiscussion {
         source: gpui::WeakEntity<crate::views::launchpad::LaunchpadView>,
@@ -328,7 +346,9 @@ impl NavigationStore {
         self.modal_stack.retain(|modal| {
             let dependent = matches!(
                 modal,
-                OpenModal::CatalogPlugins(_) | OpenModal::CatalogDetail { .. }
+                OpenModal::CatalogPlugins(_)
+                    | OpenModal::CatalogDetail { .. }
+                    | OpenModal::PluginSetup(_)
             );
             let retain = keep(modal) && !(removed_parent && dependent);
             removed_parent = !retain

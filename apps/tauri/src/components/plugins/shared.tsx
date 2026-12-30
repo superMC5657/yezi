@@ -2,7 +2,7 @@ import { fieldKey } from '../../lib/pluginFields';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { observePlugins, pluginAction, type Named, type Package, type Snapshot } from '../../services/api/plugins';
+import { observePlugins, pluginAction, type MarketNotice, type Named, type Offer, type Package, type Snapshot } from '../../services/api/plugins';
 import { marketError } from './Market';
 import './plugins.css';
 
@@ -105,6 +105,14 @@ export function title(item: Named, locale: string) {
 }
 export function name(pkg: Package, locale: string) {
   return locale.startsWith('en') && pkg.manifest.name_en || pkg.manifest.name;
+}
+
+export function noticeName(notice: MarketNotice, locale: string) {
+  return locale.startsWith('en') && notice.name_en || notice.name;
+}
+export function summaryOf({ offer, pkg }: { offer?: Offer; pkg?: Package }, locale: string) {
+  const en = locale.startsWith('en');
+  return en && offer?.summary_en || offer?.summary || en && pkg?.manifest.purpose_en || pkg?.manifest.purpose || '';
 }
 
 export function fixedLabel(field: Package['manifest']['settings'][number], value: string, locale: string) {

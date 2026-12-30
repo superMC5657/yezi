@@ -770,6 +770,9 @@ async fn an_official_delisting_withdraws_exactly_the_matching_bundled_release_bu
     for client in [&s, &fresh, &server.open(&market, "preview")] {
         let snap = client.snapshot();
         assert!(snap.discovery.iter().all(|o| o.package.manifest.id != id));
+        assert_eq!(snap.shelves.builtin[0], id);
+        assert_eq!(snap.market.notices[id].reason, Error::Delisted);
+        assert!(!snap.shelves.discover.iter().any(|v| v == id));
         assert!(matches!(
             client.dispatch(action()).await,
             Err(Error::Delisted)
@@ -806,4 +809,69 @@ async fn a_record_with_an_unpinned_author_cannot_withdraw_the_bundled_release() 
         })
         .await
         .is_ok());
+}
+
+#[tokio::test]
+async fn shelves_separate_official_plugins_from_the_market_and_updates_match_offers() {
+    let mut market = Market::new();
+    let server = Server::start(&mut market).await;
+    official_source(&mut market);
+    let id = "dev.yezi.translate";
+    let s = server.open(&market, "stable");
+    let enable = |id: &str| Action::Enable {
+        id: id.into(),
+        enabled: true,
+    };
+    let bundled = s.snapshot().shelves;
+    assert_eq!(bundled.builtin.len(), 4);
+    assert!(bundled.discover.is_empty() && bundled.installed.is_empty());
+    s.dispatch(enable(id)).await.unwrap();
+    publish_official(&mut market, "1.2.0");
+    sync(&server, &s, &market).await;
+    let snap = s.snapshot();
+    assert_eq!(snap.updates, [id]);
+    assert_eq!(offer(&s, id).action, OfferAction::Update);
+    assert_eq!(snap.shelves.builtin, bundled.builtin);
+
+    commit(&s, fetch(&server, &s, &market, id).await)
+        .await
+        .unwrap();
+    let snap = s.snapshot();
+    assert_eq!(snap.plugins[id].package.source, Source::Market);
+    assert_eq!(snap.shelves.builtin, bundled.builtin);
+    assert!(snap.shelves.installed.is_empty() && snap.updates.is_empty());
+}
+
+#[tokio::test]
+async fn an_installed_market_plugin_stays_in_discover_and_restricted_entries_never_count() {
+    let mut market = Market::new();
+    let server = Server::start(&mut market).await;
+    market.publish(echo());
+    let s = server.open(&market, "stable");
+    sync(&server, &s, &market).await;
+    assert_eq!(s.snapshot().shelves.discover, [ECHO]);
+    commit(&s, fetch(&server, &s, &market, ECHO).await)
+        .await
+        .unwrap();
+    let both = s.snapshot().shelves;
+    assert_eq!(both.discover, [ECHO]);
+    assert_eq!(both.installed, [ECHO]);
+    market.doc["sequence"] = json!(2);
+    let version = echo()["version"].clone();
+    market.doc["revocations"] = json!([{"scope":"version","id":ECHO,"version":version}]);
+    sync(&server, &s, &market).await;
+    let snap = s.snapshot();
+    assert_eq!(snap.market.notices[ECHO].reason, Error::Revoked);
+    assert_eq!(snap.shelves, both);
+    assert!(snap.updates.is_empty());
+    let Reply::Snapshot(none) = s
+        .dispatch(Action::Discover {
+            query: "no such plugin".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(none.shelves.discover.is_empty());
 }

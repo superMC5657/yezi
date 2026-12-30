@@ -41,6 +41,8 @@ pub struct SegmentedOption<T> {
     pub icon: Option<YeziIcon>,
     pub count: Option<usize>,
     pub title: Option<SharedString>,
+    /// 文字后的圆点说明有新内容，名称给悬停提示与读屏软件。
+    pub dot: Option<SharedString>,
     pub disabled: bool,
 }
 
@@ -52,6 +54,7 @@ impl<T> SegmentedOption<T> {
             icon: None,
             count: None,
             title: None,
+            dot: None,
             disabled: false,
         }
     }
@@ -68,6 +71,11 @@ impl<T> SegmentedOption<T> {
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    pub fn dot(mut self, meaning: impl Into<Option<SharedString>>) -> Self {
+        self.dot = meaning.into();
         self
     }
 
@@ -250,7 +258,11 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
             .children(self.options.into_iter().enumerate().map(|(idx, opt)| {
                 let is_active = opt.value == current_value;
                 let disabled = opt.disabled;
-                let accessible_label = opt.label.clone();
+                let accessible_label = match &opt.dot {
+                    Some(meaning) => format!("{} · {meaning}", opt.label).into(),
+                    None => opt.label.clone(),
+                };
+                let title = opt.title.or_else(|| opt.dot.clone());
                 let value_for_click = opt.value.clone();
                 let on_change = Rc::clone(&on_change);
 
@@ -312,12 +324,21 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for SegmentedControl<T> {
                                 (on_change)(&value_for_click, window, cx);
                             })
                     })
-                    .when_some(opt.title, |this, title| {
+                    .when_some(title, |this, title| {
                         this.tooltip(move |window, cx| {
                             Tooltip::new(title.clone()).build(window, cx)
                         })
                     })
                     .child(content)
+                    .when(opt.dot.is_some(), |this| {
+                        this.gap(px(6.0)).child(
+                            div()
+                                .debug_selector(move || format!("segment-dot-{idx}"))
+                                .size(px(6.0))
+                                .rounded_full()
+                                .bg(palette.brand_primary),
+                        )
+                    })
                     .reveal_on_focus()
             }))
     }

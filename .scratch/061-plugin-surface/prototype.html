@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>原型 · 插件露出</title>
+<!-- 一次性原型：回答「插件放到主界面后长什么样」。数据写死，状态只在内存，不接后端。 -->
+<style>
+/* 中性灰三层沿用 yezi tokens.css（与 Vetta 黑白主题同源）；彩色只给插件图标与推荐横幅 */
+:root{
+  --canvas:#0F0F0F;--side:#181818;--card:#1D1D1D;--card-h:#262626;--fly:#2A2A2A;
+  --fill:rgba(255,255,255,.06);--fill-h:rgba(255,255,255,.10);--hover:rgba(255,255,255,.05);
+  --line:rgba(255,255,255,.07);--line-2:rgba(255,255,255,.14);
+  --t1:#D8D8D8;--t2:#A0A0A0;--t3:#808080;
+  --pri:#E4E4E4;--pri-t:#0F0F0F;--pri-h:#F2F2F2;
+  --ok:#4CB782;--ok-bg:rgba(76,183,130,.12);--warn:#D9A441;--warn-bg:rgba(217,164,65,.12);--bad:#E5534B;
+  --focus:#8C8C8C;--tile:#262626;--hero-a:.55;
+  --pop:0 12px 32px -8px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.08);
+  --ease:cubic-bezier(.16,1,.3,1);
+  --sans:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  --mono:ui-monospace,"Cascadia Code",Consolas,Menlo,monospace;
+  color-scheme:dark;
+}
+[data-theme=light]{
+  --canvas:#FAFAFA;--side:#F1F1F1;--card:#FFF;--card-h:#F5F5F5;--fly:#FFF;
+  --fill:rgba(0,0,0,.045);--fill-h:rgba(0,0,0,.07);--hover:rgba(0,0,0,.04);
+  --line:rgba(0,0,0,.07);--line-2:rgba(0,0,0,.16);
+  --t1:#141414;--t2:#5A5A5A;--t3:#737373;
+  --pri:#141414;--pri-t:#FFF;--pri-h:#2A2A2A;
+  --ok:#1F7A4D;--ok-bg:rgba(31,122,77,.09);--warn:#96610F;--warn-bg:rgba(183,121,31,.1);--bad:#C93C37;
+  --focus:#767676;--tile:#FFF;--hero-a:.42;
+  --pop:0 12px 32px -8px rgba(0,0,0,.18),0 0 0 1px rgba(0,0,0,.08);
+  color-scheme:light;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:13px/1.5 var(--sans);letter-spacing:-.006em;color:var(--t1);background:var(--canvas);overflow:hidden}
+button,input,select{font:inherit;color:inherit;letter-spacing:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;text-align:left}
+:focus{outline:none}
+:focus-visible{box-shadow:0 0 0 1px var(--focus)!important}
+h1,h2,h3,p{margin:0;font-weight:590}
+p{font-weight:400}
+svg{display:block;flex:none}
+.grow{flex:1;min-width:0}
+.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 外壳 */
+.app{display:flex;height:100%}
+.side{width:220px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:0 8px 8px;gap:2px;overflow:hidden}
+.brand{height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 8px;font-weight:590}
+.nav{display:flex;align-items:center;gap:10px;height:30px;flex:none;width:100%;padding:0 8px;border-radius:6px;color:var(--t2);font-weight:510;transition:background .15s var(--ease),color .15s var(--ease)}
+.nav:hover{background:var(--hover);color:var(--t1)}
+.nav.on{background:var(--fill-h);color:var(--t1)}
+.gap{height:16px;flex:none}
+.foot{margin-top:auto;padding-top:8px;display:flex;gap:2px}
+.badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:4px;background:var(--hover);color:var(--t3);font-size:11px;font-weight:510;line-height:1;font-variant-numeric:tabular-nums}
+.on>.badge{background:var(--fill-h);color:var(--t1)}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--warn);flex:none}
+.dot.ok{background:var(--ok)}
+.main{flex:1;min-width:0;display:flex;flex-direction:column;position:relative;container-type:inline-size;container-name:main}
+.bar{height:40px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 12px 0 38px;color:var(--t3)}
+.bar .find{width:480px}
+.win{display:flex;gap:18px;padding-right:6px}
+.find{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:6px;background:var(--fill);color:var(--t3);min-width:0}
+.find input{flex:1;min-width:0;border:0;background:none;outline:none;box-shadow:none!important;color:var(--t1)}
+.find:focus-within{box-shadow:0 0 0 1px var(--focus)}
+.find input::placeholder{color:var(--t3)}
+.scroll{flex:1;min-height:0;overflow:auto;padding:20px 38px 96px}
+.col{max-width:1600px;margin:0 auto;display:flex;flex-direction:column;gap:24px}
+
+/* 控件 */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 12px;border-radius:6px;font-weight:510;white-space:nowrap;flex:none;transition:background .12s var(--ease),color .12s var(--ease),transform .12s var(--ease)}
+.btn:active{transform:scale(.98)}
+.btn.p{background:var(--pri);color:var(--pri-t)}.btn.p:hover{background:var(--pri-h)}
+.btn.s{background:var(--fill);color:var(--t1)}.btn.s:hover{background:var(--fill-h)}
+.btn.g{color:var(--t2);padding:0 8px}.btn.g:hover{background:var(--hover);color:var(--t1)}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.btn.bad:hover{color:var(--bad)}
+.ico{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;color:var(--t3);flex:none}
+.ico:hover{background:var(--hover);color:var(--t1)}
+.ico.on{color:var(--t1)}
+.segs{display:inline-flex;gap:2px;padding:2px;border-radius:8px;background:var(--fill);flex:none}
+.segs button{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:6px;font-size:12px;font-weight:510;color:var(--t2);white-space:nowrap}
+.segs button:hover{color:var(--t1)}
+.segs button.on{background:var(--fill-h);color:var(--t1)}
+[data-theme=light] .segs button.on{background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.sw{width:32px;height:18px;border-radius:9px;background:var(--line-2);position:relative;flex:none;transition:background .15s var(--ease)}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .15s var(--ease)}
+.sw[aria-checked=true]{background:#5E6AD2}.sw[aria-checked=true]::after{transform:translateX(14px)}
+.sel{height:28px;padding:0 8px;border:0;border-radius:6px;background:var(--fill);font-size:12px;font-weight:510}
+.sel option{background:var(--fly)}
+.ver{display:inline-flex;align-items:center;gap:3px;color:var(--ok);font-size:12px}
+.tag{font-size:11px;line-height:18px;padding:0 6px;border-radius:4px;background:var(--fill);color:var(--t2);flex:none}
+.t2{color:var(--t2)}.t3{color:var(--t3)}.s12{font-size:12px}
+.warn{color:var(--warn)}
+
+/* 插件图标：等亮度等饱和，只换色相（取自 Vetta 设置图标的做法） */
+.tile{--h:268;display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:26%;background:oklch(.62 .15 var(--h));color:#fff}
+.tile svg{width:52%;height:52%}
+.tile.nav-t{width:18px;height:18px;margin-left:-1px;margin-right:-1px}
+.tile.nav-t svg{width:12px;height:12px;stroke-width:2}
+.off .tile{filter:grayscale(1);opacity:.55}
+
+/* 市场 */
+.head{display:flex;align-items:center;gap:12px;min-height:30px}
+.head h1{font-size:22px;line-height:30px;letter-spacing:-.018em}
+.picks{display:grid;grid-template-columns:1.75fr 1fr;gap:16px}
+.hero{container-type:inline-size;border-radius:12px;background:var(--card);overflow:hidden;min-width:0}
+.hero-in{display:grid;grid-template-columns:1.1fr 1fr;min-height:216px;height:100%}
+.sky{position:relative;overflow:hidden;min-height:104px;background:
+  radial-gradient(circle at 36% 50%,hsl(0 0% 100%/.16),transparent 55%),
+  linear-gradient(135deg,hsl(var(--g) 85% 58%/var(--hero-a)),hsl(calc(var(--g) + 45) 85% 55%/.28) 55%,hsl(calc(var(--g) + 90) 80% 50%/.1))}
+.ring{position:absolute;left:36%;top:50%;border-radius:50%;border:1px solid color-mix(in srgb,var(--t1) 14%,transparent);transform:translate(-50%,-50%)}
+.star{position:absolute;border-radius:26%;background:var(--tile);display:grid;place-items:center;box-shadow:0 10px 24px -6px rgba(0,0,0,.35),0 0 0 1px var(--line);color:oklch(.7 .15 var(--h))}
+[data-theme=light] .star{color:oklch(.55 .17 var(--h))}
+.star svg{width:50%;height:50%}
+.star.big{box-shadow:0 10px 24px -6px rgba(0,0,0,.4),0 0 0 4px color-mix(in srgb,var(--t1) 12%,transparent)}
+.say{padding:20px 24px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:6px;min-width:0}
+.say h2{font-size:18px;letter-spacing:-.018em;line-height:1.35}
+.say p{color:var(--t2);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.say .row{display:flex;gap:8px;margin-top:10px}
+@container (max-width:460px){
+  .hero-in{grid-template-columns:1fr;grid-template-rows:116px 1fr}
+  .say{padding:14px 16px 16px;justify-content:flex-start}.say p{-webkit-line-clamp:2}.say .row{margin-top:auto;padding-top:10px}
+}
+.panel{border-radius:12px;background:var(--card);padding:14px 8px 8px;min-width:0;display:flex;flex-direction:column}
+.panel>h3{font-size:13px;padding:0 8px 8px}
+.line{display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border-radius:8px;min-width:0}
+button.line:hover{background:var(--card-h)}
+.line .tile{width:30px;height:30px}
+.line b,.pc b,.item b{font-weight:590}
+.line .who{flex:1;min-width:0;line-height:1.4}
+.line .who>*{display:block}
+.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.head .find{width:240px}
+.sec{display:flex;flex-direction:column;gap:12px}
+.sec>h3{font-size:14px;display:flex;align-items:baseline;gap:8px}
+.sec>h3 span{font-size:12px;font-weight:400;color:var(--t3)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.pc{position:relative;display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:4px 12px;align-content:start;padding:14px 16px;border-radius:12px;background:var(--card);transition:background .15s var(--ease)}
+.pc:hover{background:var(--card-h)}
+.pc .open::after{content:"";position:absolute;inset:0;border-radius:12px}
+.pc .open:focus-visible{box-shadow:none!important}.pc:has(.open:focus-visible){box-shadow:0 0 0 1px var(--focus)}
+.pc .act{position:relative;z-index:1;align-self:start}
+.pc .sum{grid-column:2/4;color:var(--t2);font-size:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:4px}
+.pc .meta{grid-column:2/4;display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.name{display:flex;align-items:center;gap:6px;min-width:0}
+.trust{display:flex;align-items:center;gap:8px;color:var(--t3);font-size:12px}
+.trust .btn:first-of-type{margin-left:auto}
+.empty{padding:48px 0;text-align:center;color:var(--t3)}
+
+/* 内置与已安装 */
+.item{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;min-width:0}
+.item:hover{background:var(--hover)}
+.list{border-radius:12px;background:var(--card);padding:4px}
+.item{padding:10px 12px;border-radius:8px}.item:hover{background:var(--card-h)}
+.item .openrow{flex:1;min-width:0;display:flex;align-items:center;gap:12px;border-radius:6px}
+.back{display:inline-flex;align-items:center;gap:4px;align-self:flex-start;margin:0 0 -8px -8px}.back svg{transform:rotate(180deg)}
+
+/* 插件页 */
+.phead{display:flex;align-items:center;gap:16px}
+.phead .tile{width:56px;height:56px}
+.phead h1{font-size:22px;line-height:1.3;letter-spacing:-.018em}
+.two{display:grid;grid-template-columns:minmax(0,1fr) 264px;gap:32px;align-items:start}
+.stack{display:flex;flex-direction:column;gap:28px;min-width:0}
+.demo{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:20px;border-radius:12px;background:linear-gradient(135deg,hsl(var(--g) 85% 58%/calc(var(--hero-a)*.6)),hsl(calc(var(--g) + 45) 85% 55%/.12) 70%),var(--card)}
+.paper{border-radius:8px;background:var(--card);padding:14px 16px;font-size:12px;line-height:1.65;box-shadow:0 8px 20px -10px rgba(0,0,0,.4);min-width:0}
+.paper h4{margin:0 0 4px;font-size:13px;font-weight:590}
+.paper small{display:block;color:var(--t3);font-size:11px;margin-bottom:6px}
+.paper.src{color:var(--t2)}
+.paper ul{margin:0;padding-left:16px}.paper li+li{margin-top:4px}
+.box{border-radius:12px;background:var(--card)}
+.set{display:flex;align-items:center;gap:12px;min-height:48px;padding:8px 16px;position:relative}
+.set+.set::before{content:"";position:absolute;left:16px;right:16px;top:0;border-top:1px solid var(--line)}
+.facts{display:flex;flex-direction:column;gap:14px;font-size:12px}
+.facts dt{color:var(--t3)}.facts dd{margin:1px 0 0;color:var(--t1)}
+.facts dl{margin:0;display:contents}
+table{border-collapse:collapse;width:100%;font-size:12px}td,th{text-align:left;padding:6px 10px 6px 0;border-top:1px solid var(--line);font-weight:400;vertical-align:top}tr:first-child>*{border-top:0;font-weight:590}th{color:var(--t3)}
+.field{height:28px;width:260px;padding:0 10px;border:0;border-radius:6px;background:var(--fill);font-size:12px}
+
+/* 精选（只作入口，不在讨论范围） */
+.apps{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.appc{padding:16px;border-radius:12px;background:var(--card);display:flex;flex-direction:column;gap:10px}
+.appc:hover{background:var(--card-h)}
+.appc p{font-size:12px;color:var(--t2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ai{width:44px;height:44px;border-radius:22%;display:grid;place-items:center;color:#fff;font-weight:590;font-size:18px;flex:none}
+
+/* 应用详情 */
+.veil{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:30;padding:20px 20px 72px;animation:fade .14s ease-out}
+.modal{width:800px;max-width:100%;height:100%;max-height:720px;background:var(--card);border-radius:12px;box-shadow:var(--pop);display:flex;flex-direction:column;overflow:hidden}
+.mh{display:flex;gap:16px;padding:20px 24px 16px;align-items:flex-start}
+.mb{flex:1;overflow:auto;padding:0 24px 24px}
+.rh{position:sticky;top:0;background:var(--card);display:flex;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--line);z-index:1}
+.rh h3{font-size:13px}
+.plugb{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 10px 0 5px;border-radius:6px;background:var(--fill);font-size:12px;font-weight:510}
+.plugb:hover,.plugb[aria-pressed=true]{background:var(--fill-h)}
+.plugb .tile{width:18px;height:18px}.plugb .tile svg{stroke-width:2;width:12px;height:12px}
+.ask{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:8px;background:var(--fill);margin-bottom:14px;animation:drop .16s var(--ease)}
+.res{border-radius:8px;background:var(--fill);padding:14px 16px;margin-bottom:16px;animation:drop .16s var(--ease)}
+.res header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.md{font-size:14px;line-height:1.7;color:var(--t2)}
+.md h2{font-size:18px;color:var(--t1);margin:18px 0 6px}.md h2:first-child{margin-top:4px}
+.md code{font:12px var(--mono);background:var(--fill);padding:2px 5px;border-radius:4px}
+.md pre{background:var(--fill);border-radius:8px;padding:12px 14px;margin:8px 0;font:12px/1.6 var(--mono);color:var(--t1)}
+.spin{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--t3);border-right-color:transparent;animation:spin .7s linear infinite}
+.toast{position:fixed;left:50%;bottom:72px;transform:translateX(-50%);background:var(--fly);box-shadow:var(--pop);padding:8px 14px;border-radius:8px;z-index:60;font-size:12px}
+@keyframes spin{to{transform:rotate(1turn)}}@keyframes fade{from{opacity:0}}@keyframes drop{from{opacity:0;transform:translateY(-4px)}}
+@media (prefers-reduced-motion:reduce){*{animation-duration:.01s!important;transition:none!important}}
+
+@container main (max-width:875px){
+  .picks{grid-template-columns:1fr}
+  .grid{grid-template-columns:1fr}.two{grid-template-columns:1fr}.apps{grid-template-columns:1fr 1fr}
+}
+
+/* 原型控制条，不属于设计 */
+.proto{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:50;display:flex;align-items:center;gap:4px;padding:5px;border-radius:12px;background:#F5D547;color:#1b1700;box-shadow:0 8px 28px rgba(0,0,0,.4);font-size:12px;white-space:nowrap}
+.proto button{height:26px;padding:0 10px;border-radius:7px;font-weight:510}
+.proto button:hover{background:rgba(0,0,0,.08)}.proto button.on{background:#1b1700;color:#F5D547}
+.proto i{width:1px;height:16px;background:rgba(0,0,0,.2);margin:0 4px}
+</style>
+</head>
+<body>
+<div class="app"><nav class="side" id="side" aria-label="主导航"></nav><main class="main"><div class="bar"><label class="find"><svg width="14" height="14"><use href="#search"/></svg><input placeholder="搜索应用、作者或仓库" aria-label="搜索应用"></label><div class="win" aria-hidden="true"><span>─</span><span>▢</span><span>✕</span></div></div><div class="scroll" id="page"></div></main></div>
+<div id="over"></div><div id="proto" class="proto" role="toolbar" aria-label="原型控制"></div>
+<svg style="display:none"><defs id="defs"></defs></svg>
+<script>
+const ICON={
+ home:'<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
+ spark:'<path d="M9.9 15.5A2 2 0 0 0 8.5 14l-6.1-1.5a.5.5 0 0 1 0-1L8.5 10A2 2 0 0 0 10 8.500l1.500-6.100a.5.5 0 0 1 1 0L14 8.500A2 2 0 0 0 15.500 10l6.100 1.500a.5.5 0 0 1 0 1L15.500 14a2 2 0 0 0-1.400 1.400l-1.600 6.100a.5.5 0 0 1-1 0z"/>',
+ grid:'<rect width="7" height="7" x="3" y="3" rx="1.500"/><rect width="7" height="7" x="14" y="3" rx="1.500"/><rect width="7" height="7" x="14" y="14" rx="1.500"/><rect width="7" height="7" x="3" y="14" rx="1.500"/>',
+ trend:'<path d="m22 7-8.500 8.500-5-5L2 17"/><path d="M16 7h6v6"/>',
+ horn:'<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.600 16.800a3 3 0 1 1-5.800-1.600"/>',
+ box:'<path d="M21 8a2 2 0 0 0-1-1.700l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.700l7 4a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.700Z"/><path d="m3.300 7 8.700 5 8.700-5M12 22V12"/>',
+ star:'<path d="m12 2 3.100 6.300 6.900 1-5 4.800 1.200 6.900-6.200-3.200L5.800 21 7 14.100 2 9.300l6.900-1z"/>',
+ inbox:'<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.500 5.100 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.500-6.900A2 2 0 0 0 16.800 4H7.200a2 2 0 0 0-1.700 1.100z"/>',
+ gear:'<path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/>',
+ puzzle:'<path d="M15.400 4.400a2.500 2.500 0 1 0-4.800 0H7a2 2 0 0 0-2 2V10a2.500 2.500 0 1 1 0 4.800V18a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3.500a2.500 2.500 0 1 0 0-4.800V6.400a2 2 0 0 0-2-2z"/>',
+ lang:'<path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/>',
+ list:'<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+ plug:'<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+ bird:'<path d="M16 7h.01M3.400 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.300-2.300L2 20"/><path d="m20 7 2 .5-2 .5M10 18v3M14 17.800V21M7 18a6 6 0 0 0 3.800-10.600"/>',
+ scale:'<path d="m16 16 3-8 3 8c-.9.700-1.900 1-3 1s-2.100-.3-3-1ZM2 16l3-8 3 8c-.9.700-1.900 1-3 1s-2.100-.3-3-1ZM7 21h10M12 3v18M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
+ columns:'<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18M3 9h18"/>',
+ alert:'<path d="m21.700 18-8-14a2 2 0 0 0-3.500 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.700-3ZM12 9v4M12 17h.01"/>',
+ term:'<path d="m4 17 6-6-6-6M12 19h8"/>', toc:'<path d="M3 5h12M7 12h12M7 19h8"/>', layers:'<path d="m12 2 10 5-10 5L2 7ZM2 12l10 5 10-5M2 17l10 5 10-5"/>', monitor:'<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/>',
+ user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>', search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>', check:'<path d="m5 12 5 5L20 7"/>', badge:'<path d="M12 2.500 14.600 4.500l3.300-.1.900 3.200 2.700 1.900-1.200 3.100 1.200 3.100-2.700 1.900-.9 3.200-3.300-.1L12 22l-2.600-1.300-3.300.1-.9-3.200-2.700-1.900 1.200-3.100-1.200-3.100 2.700-1.900.9-3.200 3.300.1Z"/><path d="m8.800 12.200 2.200 2.200 4.300-4.600"/>',
+ chev:'<path d="m9 6 6 6-6 6"/>', pin:'<path d="M12 17v5M9 3h6l-1 7 3 3v2H7v-2l3-3Z"/>', plus:'<path d="M12 5v14M5 12h14"/>', x:'<path d="M18 6 6 18M6 6l12 12"/>', down:'<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>', shield:'<path d="M12 2 4 5v6c0 5 3.400 8.500 8 11 4.600-2.500 8-6 8-11V5Z"/>', copy:'<rect width="13" height="13" x="8" y="8" rx="2"/><path d="M16 4H5a2 2 0 0 0-2 2v10"/>'
+};
+defs.innerHTML=Object.entries(ICON).map(([k,v])=>`<symbol id="${k}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">${v}</symbol>`).join('');
+const ic=(n,s=16,w=1.6)=>`<svg width="${s}" height="${s}" stroke-width="${w}" aria-hidden="true"><use href="#${n}"/></svg>`;
+const SPROUT='<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><rect x=".5" y=".5" width="23" height="23" rx="5.500" fill="#fff" stroke="#DDE7E0" stroke-width=".5"/><path d="M11.500 19c0-4 .3-7 2-9.500" stroke="#1B743D" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M12.500 10.500c0-3.500 2.500-5.500 6-5.500 0 4-2.200 6-6 5.500Z" fill="#35A35D"/><path d="M11.500 13C8 13.500 6 11.500 5.800 8.500 9 8.300 11.300 10 11.500 13Z" fill="#1F8A49"/></svg>';
+
+const RM='README', CL='更新日志', AD='应用对比', AI='AI 服务';
+/* demo:true 的条目是为了看列表变长后的样子编的，目前不存在 */
+const P={
+ translate:{n:'基础翻译',i:'lang',h:232,v:'1.1.0',by:'YeZi',ok:1,at:[RM,CL],ai:1,s:'在简体中文和英语之间翻译 README 与更新日志，保留代码和链接。',hero:'英文 README，直接读中文',btn:'翻译',sets:[['目标语言',['跟随界面','简体中文','英语']]]},
+ digest:{n:'要点提炼',i:'list',h:160,v:'1.1.0',old:'1.0.0',by:'YeZi',ok:1,at:[RM,CL],ai:1,s:'快速了解应用用途、使用限制和升级前需要做的事。',hero:'先看三条要点，再决定装不装',btn:'提炼要点',sets:[]},
+ openai:{n:'OpenAI 兼容服务',i:'plug',h:268,v:'1.1.1',by:'YeZi',ok:1,at:[AI],net:1,s:'使用自己的 API 地址、密钥和模型，为翻译与要点提炼提供 AI 对话。'},
+ magpie:{n:'Magpie',i:'bird',h:80,v:'1.0.1',by:'YeZi',ok:1,at:[AI],net:1,s:'连接本机 Magpie，为翻译和要点提炼等插件提供 AI 对话。'},
+ compare:{n:'应用对比',i:'columns',h:45,v:'0.1.0',by:'SDK 样例',at:[AD],demo:1,s:'选 2 到 4 个应用，并排查看许可证、最新版本和支持的平台。',hero:'几个应用，一张表看完',btn:'对比',sets:[]},
+ licenses:{n:'许可证分组',i:'scale',h:350,v:'0.1.0',by:'SDK 样例',at:[AD],demo:1,s:'把选中的应用按许可证归类，方便挑出能商用的。',sets:[]},
+ breaking:{n:'不兼容变更',i:'alert',h:25,v:'0.3.2',old:'0.3.1',by:'示例作者',at:[CL],demo:1,s:'从更新日志里挑出不兼容变更和需要手动处理的步骤。',sets:[]},
+ cmds:{n:'安装命令',i:'term',h:205,v:'0.2.0',by:'示例作者',at:[RM],demo:1,s:'找出 README 里各个系统的安装命令，集中列在一起。',sets:[]},
+ toc:{n:'README 目录',i:'toc',h:135,v:'1.0.4',by:'示例作者',at:[RM],demo:1,s:'为长 README 生成标题目录，按层级展开。',sets:[]},
+ sorter:{n:'日志归类',i:'layers',h:300,v:'0.5.0',by:'示例作者',at:[CL],demo:1,s:'把更新日志重新排成新增、修复和变更三组。',sets:[]},
+ plats:{n:'平台覆盖',i:'monitor',h:185,v:'0.1.1',by:'示例作者',at:[AD],demo:1,s:'比较几个应用分别支持哪些系统和架构。',sets:[]},
+};
+const APPS=[['localsend','LocalSend','localsend','跨平台的局域网文件传输工具，不需要联网。','#0284c7,#0369a1'],['rustdesk','RustDesk','rustdesk','开箱即用的远程桌面客户端，端到端加密。','#f97316,#ea580c'],['zed','Zed Editor','zed-industries','用 Rust 编写的高性能代码编辑器。','#8b5cf6,#6d28d9'],['powertoys','PowerToys','microsoft','Windows 系统增强工具集。','#0284c7,#1e40af'],['bruno','Bruno','usebruno','离线优先的 API 调试客户端，纯文本存储。','#d97706,#b45309'],['obs','OBS Studio','obsproject','视频录制和直播推流软件。','#475569,#1e293b'],['ghostty','Ghostty','ghostty-org','GPU 加速的原生界面终端。','#2563eb,#1d4ed8'],['motrix','Motrix','agalwood','支持多种协议的下载工具。','#fb7185,#e11d48']];
+const STATES={first:{l:'首次使用',on:[]},now:{l:'现在',on:['translate','digest','openai']},market:{l:'市场上线后',on:['translate','digest','openai','compare','cmds','breaking']}};
+const S={state:'market',view:'plugins',tab:'builtin',kind:'全部',q:'',app:null,run:null,theme:'dark'};
+const built=k=>!!P[k].ok; // 随客户端附带的官方插件，用开关启用，不需要先安装
+function load(k){S.state=k;S.inst=new Set(STATES[k].on);S.on=new Set(STATES[k].on);S.up=new Set(k==='first'?[]:k==='now'?['digest']:['digest','breaking'])}
+const all=()=>Object.keys(P).filter(k=>!built(k)&&S.state==='market');
+const prov=k=>P[k].at[0]===AI, ready=()=>[...S.on].some(prov);
+const tile=(k,c='')=>`<span class="tile ${c}" style="--h:${P[k].h}">${ic(P[k].i,20,1.7)}</span>`;
+const sw=(k)=>`<button class="sw" role="switch" aria-checked="${S.on.has(k)}" aria-label="启用 ${P[k].n}" data-do="toggle" data-k="${k}"></button>`;
+const official=k=>P[k].ok?`<span class="ver" title="由 YeZi 发布">${ic('badge',14,1.7)}官方</span>`:'';
+const needs=k=>P[k].ai&&!ready();
+
+function side(){
+ const n=(id,l,i,b='')=>`<button class="nav ${S.view===id?'on':''}" data-do="nav" data-k="${id}">${ic(i)}<span class="grow">${l}</span>${b}</button>`;
+ const plug=S.view==='plugins'||P[S.view];
+ return `<div class="brand">${SPROUT}YeZi</div>
+ ${n('home','精选','home')}${n('x','最新','spark')}${n('x','分类大厅','grid')}${n('x','趋势','trend')}${n('x','广场','horn')}
+ <div class="gap"></div>${n('x','我的应用','box')}${n('x','星标','star')}${n('x','收录','inbox')}
+ <button class="nav ${plug?'on':''}" data-do="nav" data-k="plugins">${ic('puzzle')}<span class="grow">插件</span>${S.up.size?`<span class="badge" title="可更新">${S.up.size}</span>`:''}</button>
+ <div class="foot"><button class="nav grow" data-do="nav" data-k="x">${ic('user')}<span class="grow">登录 GitHub</span></button><button class="nav" style="width:30px;padding:0;justify-content:center" aria-label="设置" title="设置" data-do="nav" data-k="x">${ic('gear')}</button></div>`;
+}
+function hero(k){
+ const pool=[k,...all().filter(x=>x!==k)], L=[[36,50,84,-6],[70,25,52,8],[80,70,58,-8],[10,20,38,-10],[56,80,38,10],[10,82,34,6]];
+ return `<section class="hero" style="--g:${P[k].h}" aria-label="推荐"><div class="hero-in"><div class="sky" aria-hidden="true">${[136,210,290].map((d,i)=>`<span class="ring" style="width:${d}px;height:${d}px;opacity:${1-i*.28}"></span>`).join('')}${L.slice(0,Math.min(6,pool.length)).map(([x,y,s,r],i)=>`<span class="star ${i?'':'big'}" style="--h:${P[pool[i]].h};left:${x}%;top:${y}%;width:${s}px;height:${s}px;transform:translate(-50%,-50%) rotate(${r}deg)">${ic(P[pool[i]].i,20,1.7)}</span>`).join('')}</div>
+ <div class="say"><span class="t3 s12">${P[k].n}</span><h2>${P[k].hero}</h2><p>${P[k].s}</p><div class="row">${S.inst.has(k)?`<button class="btn p" data-do="try">找个应用试试</button>`:`<button class="btn p" data-do="install" data-k="${k}">安装</button>`}<button class="btn s" data-do="nav" data-k="${k}">详情</button></div></div></div></section>`;
+}
+const fresh=()=>`<section class="panel"><h3>上新</h3>${['breaking','toc','sorter','plats'].map(k=>`<button class="line" data-do="nav" data-k="${k}">${tile(k)}<span class="who"><b class="cut">${P[k].n}</b><span class="t3 s12 cut">${P[k].at.join('、')}</span></span></button>`).join('')}</section>`;
+function card(k){const p=P[k];return `<article class="pc">${tile(k)}<div style="min-width:0"><div class="name"><button class="open cut" data-do="nav" data-k="${k}"><b>${p.n}</b></button>${official(k)}</div><div class="t3 s12 cut">${p.by} · v${p.v}</div></div>
+ <div class="act">${S.up.has(k)?`<button class="btn s sm" data-do="update" data-k="${k}">更新</button>`:S.inst.has(k)?`<span class="btn g sm" style="pointer-events:none">${ic('check',13,2)}已安装</span>`:`<button class="btn s sm" data-do="install" data-k="${k}">安装</button>`}</div>
+ <p class="sum">${p.s}</p><div class="meta">${p.at.map(a=>`<span class="tag">${a}</span>`).join('')}${p.ai?'<span class="tag">需要 AI 服务</span>':''}${p.net?'<span class="tag">可能收费</span>':''}</div></article>`}
+function row(k){const p=P[k],on=S.on.has(k);
+ const st=needs(k)&&on?'<span class="warn">需要先接入 AI 服务</span>':S.up.has(k)?`v${p.old} → <span style="color:var(--t1)">v${p.v}</span>`:built(k)?p.s:`${p.by} · v${p.v} · ${p.at.join('、')}`;
+ return `<div class="item ${on?'':'off'}"><button class="openrow" data-do="nav" data-k="${k}" aria-label="打开 ${p.n}">${tile(k)}<span class="grow"><b class="cut" style="display:block">${p.n}</b><span class="t3 s12 cut" style="display:block">${st}</span></span></button>
+ ${needs(k)&&on?`<button class="btn s sm" data-do="nav" data-k="openai">去接入</button>`:''}${S.up.has(k)?`<button class="btn s sm" data-do="update" data-k="${k}">更新</button>`:''}${prov(k)&&on&&k==='openai'?'<span class="tag">默认</span>':''}<button class="ico" aria-label="设置 ${p.n}" title="设置" data-do="nav" data-k="${k}">${ic('gear',15)}</button>${sw(k)}</div>`}
+const group=(t,s,l)=>l.length?`<section class="sec"><h3>${t}<span>${s}</span></h3><div class="list">${l.map(row).join('')}</div></section>`:'';
+const FILE=`<button class="btn s sm" data-do="toast" data-k="这里会选择本地 ZIP，先预览再安装">${ic('plus',14)}从文件安装</button>`;
+function market(){
+ const inst=[...S.inst].filter(k=>!built(k)),hit=k=>!S.q||(P[k].n+P[k].s).toLowerCase().includes(S.q.toLowerCase());
+ const upd=t=>[...S.up].some(k=>built(k)===(t==='builtin'));
+ const tabs=[['builtin','内置'],['discover','发现'],['installed','已安装',inst.length]];
+ const head=`<header class="head"><h1>插件</h1><div class="segs" role="tablist">${tabs.map(([k,l,c])=>`<button role="tab" aria-selected="${S.tab===k}" class="${S.tab===k?'on':''}" data-do="tab" data-k="${k}">${l}${c?`<span class="badge">${c}</span>`:''}${k!=='discover'&&upd(k)?'<span class="dot" style="background:#5E6AD2" title="有更新"></span>':''}</button>`).join('')}</div><span class="grow"></span>${S.tab!=='builtin'&&(S.tab==='discover'?all():inst).length?`<label class="find">${ic('search',14)}<input id="q" value="${S.q}" placeholder="搜索插件" aria-label="搜索插件"></label>${FILE}`:''}</header>`;
+ const trust=`<footer class="trust">${ic('shield',14)}<span>插件能访问你的文件和网络，只安装信任的来源。</span><button class="btn g sm" data-do="toast" data-k="这里会打开 SDK 指南">编写插件</button></footer>`;
+ if(S.tab==='builtin')return head+`<p class="t2" style="margin-top:-8px">YeZi 自带的插件，打开开关就能用。关闭后，它的按钮会从应用详情里消失，其他功能不受影响。</p>`+group('功能','',['translate','digest'])+group('AI 服务','翻译和提炼要用到其中一个',['openai','magpie']);
+ if(S.tab==='installed'){const l=inst.filter(hit);return head+(l.length?`<div class="list">${l.map(row).join('')}</div>`+trust:`<div class="empty"><p style="margin-bottom:12px">${inst.length?'没有匹配的插件':'还没有安装其他插件'}</p>${inst.length?'':S.state==='market'?'<button class="btn p" data-do="tab" data-k="discover">去发现</button>':FILE}</div>`)}
+ const ks=all();if(!ks.length)return head+`<div class="empty"><p style="margin-bottom:12px">插件市场还没有开放，可以先用内置插件</p>${FILE}</div>`;
+ const kinds=['全部',RM,CL,AD],show=k=>hit(k)&&(S.kind==='全部'||P[k].at.includes(S.kind));
+ const secs=[['读懂一个应用','用在应用详情的 README 和更新日志',ks.filter(k=>P[k].at[0]!==AD)],['挑选和比较','在应用详情里选几个应用一起看',ks.filter(k=>P[k].at[0]===AD)]].map(([t,s,l])=>[t,s,l.filter(show)]).filter(x=>x[2].length);
+ return head+(S.q||S.kind!=='全部'?'':`<div class="picks">${hero('compare')}${fresh()}</div>`)+
+ `<div class="tools"><div class="segs">${kinds.map(k=>`<button class="${S.kind===k?'on':''}" aria-pressed="${S.kind===k}" data-do="kind" data-k="${k}">${k}<span class="badge">${k==='全部'?ks.length:ks.filter(x=>P[x].at.includes(k)).length}</span></button>`).join('')}</div></div>`+
+ (secs.map(([t,s,l])=>`<section class="sec"><h3>${t}<span>${s}</span></h3><div class="grid">${l.map(card).join('')}</div></section>`).join('')||'<div class="empty">没有匹配的插件</div>')+trust;
+}
+const EN='<h4>LocalSend</h4>Share files and messages with nearby devices over your local network. No internet connection or external servers needed.',ZH='<h4>LocalSend</h4>通过局域网与附近的设备共享文件和消息，不需要联网，也不依赖外部服务器。';
+const TABLE='<table><tr><th></th><td>LocalSend</td><td>RustDesk</td></tr><tr><th>许可证</th><td>Apache-2.0</td><td>AGPL-3.0</td></tr><tr><th>桌面平台</th><td>Windows、macOS、Linux</td><td>Windows、macOS、Linux</td></tr></table>';
+const POINTS='<ul><li>在同一局域网内互传文件和文字，不经过外部服务器。</li><li>传输经 HTTPS 加密，证书在每台设备上即时生成。</li><li>应用不会自动更新，建议从应用商店或包管理器安装。</li></ul>';
+function plugin(k){
+ const p=P[k],i=built(k)||S.inst.has(k),pv=prov(k);
+ const out=k==='digest'?POINTS:p.at[0]===AD?TABLE:ZH;
+ const demo=!['translate','digest','compare'].includes(k)?'':`<div class="demo" style="--g:${p.h}">${p.at[0]===AD?`<div class="paper" style="grid-column:1/-1"><small>对比结果</small>${out}</div>`:`<div class="paper src"><small>原文</small>${EN}</div><div class="paper"><small>${k==='digest'?'要点':'译文'}</small>${out}</div>`}</div>`;
+ const where=pv?'':`<section class="sec"><h3>在哪里用</h3><div class="box">${p.at.map(a=>`<div class="set"><span class="grow">${a===AD?'应用详情，标题旁':`应用详情，${a}${a===RM?' ':''}上方`}</span>${S.on.has(k)?`<button class="btn s sm" data-do="try">找个应用试试</button>`:''}</div>`).join('')}</div></section>`;
+ const rows=[...(p.ai?[`<div class="set"><span class="grow">AI 服务</span>${ready()?`<select class="sel" aria-label="AI 服务"><option>跟随默认（${S.on.has('openai')?'OpenAI 兼容服务':'Magpie'}）</option><option>Magpie</option></select>`:`<span class="warn s12">还没有接入</span><button class="btn s sm" data-do="nav" data-k="openai">去接入</button>`}</div>`]:[]),...(p.sets||[]).map(([l,o])=>`<div class="set"><span class="grow">${l}</span><select class="sel" aria-label="${l}">${o.map(x=>`<option>${x}</option>`)}</select></div>`),
+ ...(k==='openai'?[`<div class="set"><span class="grow">API 地址</span><input class="field" aria-label="API 地址" value="https://api.openai.com/v1"></div>`,`<div class="set"><span class="grow">API 密钥</span><input class="field" aria-label="API 密钥" type="password" value="sk-prototype-only"></div>`,`<div class="set"><span class="grow">模型</span><button class="btn g sm" data-do="toast" data-k="这里会测试连接并读取模型列表">测试连接并获取模型</button><input class="field" aria-label="模型" placeholder="选择或填写模型 ID"></div>`]:[]),
+ ...(k==='magpie'?[`<div class="set"><span class="grow">模型或路由组</span><button class="btn s sm" data-do="toast" data-k="这里会从本机 Magpie 读取列表">读取列表</button></div>`]:[]),
+ ];
+ return `<button class="btn g sm back" data-do="back">${ic('chev',14)}插件</button><header class="phead">${tile(k)}<div class="grow"><div class="name"><h1 class="cut">${p.n}</h1>${official(k)}</div><div class="t2">${p.s}</div></div>${i?`<span class="s12 t2">${S.on.has(k)?'已启用':'已停用'}</span>${sw(k)}`:`<button class="btn p" data-do="install" data-k="${k}">安装</button>`}</header>
+ <div class="two"><div class="stack">${demo}${where}${i&&rows.length?`<section class="sec"><h3>设置</h3><div class="box">${rows.join('')}</div></section>`:''}</div>
+ <aside class="facts"><dl><div><dt>内容会发到哪里</dt><dd>${p.ai?'你选的 AI 服务，每次运行前会先确认':pv?(k==='openai'?'你填写的 API 地址':'本机 Magpie，再由它转发'):'只在本机处理'}</dd></div><div><dt>费用</dt><dd>${p.ai||pv?'由 AI 服务商决定':'无'}</dd></div><div><dt>能读取</dt><dd>${pv?'功能插件交给它的文本':p.at[0]===AD?'你选中的应用的公开信息':'当前打开的'+p.at.map(a=>a===RM?' README ':a).join('或')}</dd></div><div><dt>发布者</dt><dd>${p.by}</dd></div><div><dt>版本</dt><dd>v${p.v}</dd></div></dl>${i&&!built(k)?`<div><button class="btn g sm bad" style="margin-left:-8px" data-do="remove" data-k="${k}">移除插件</button></div>`:''}</aside></div>`;
+}
+const home=()=>`<header class="head"><h1>精选</h1></header><div class="apps">${APPS.map(a=>`<button class="appc" data-do="app" data-k="${a[0]}"><span class="ai" style="background:linear-gradient(135deg,${a[4]})">${a[1][0]}</span><span><b style="font-weight:590">${a[1]}</b><br><span class="t3 s12">${a[2]}</span></span><p>${a[3]}</p></button>`).join('')}</div>`;
+function detail(){
+ if(!S.app)return '';const a=APPS.find(x=>x[0]===S.app),r=S.run,act=[...S.on].filter(k=>P[k].btn&&P[k].at.includes(RM)),cmp=S.on.has('compare');
+ const b=k=>`<button class="plugb" aria-pressed="${r?.k===k}" data-do="ask" data-k="${k}">${tile(k)}${P[k].btn}</button>`;
+ const ask=r?.s==='ask'?(P[r.k].ai&&!ready()?`<div class="ask"><span class="grow">${P[r.k].n}需要先接入一个 AI 服务。</span><button class="btn p sm" data-do="nav" data-k="openai">去接入</button></div>`:`<div class="ask" role="group" aria-label="运行确认">${tile(r.k)}<div class="grow"><b style="font-weight:590">${P[r.k].ai?`把这篇 README 发给 ${S.on.has('openai')?'OpenAI 兼容服务':'Magpie'}？`:'和 RustDesk 对比？'}</b><div class="t3 s12">${P[r.k].ai?(S.on.has('openai')?'api.openai.com，':'经本机网关转发，')+'可能产生费用':'只读取两个应用的公开信息，不联网'}</div></div><select class="sel" aria-label="允许范围"><option>仅这次</option><option>本次会话</option><option>始终允许</option></select><button class="btn g sm" data-do="stop">取消</button><button class="btn p sm" data-do="run">运行</button></div>`):r?.s==='busy'?`<div class="ask" role="status"><span class="spin"></span><span class="grow">正在${P[r.k].btn}…</span><button class="btn g sm" data-do="stop">取消</button></div>`:'';
+ const done=r?.s==='done',tr=done&&r.k==='translate';
+ const res=done&&!tr?`<div class="res"><header>${tile(r.k,'nav-t')}<b class="grow" style="font-weight:590">${r.k==='digest'?'要点':'对比结果'}</b><button class="ico" title="复制" aria-label="复制" data-do="toast" data-k="已复制">${ic('copy',14)}</button><button class="ico" title="收起" aria-label="收起" data-do="stop">${ic('x',14)}</button></header>${r.k==='digest'?`<div style="line-height:1.8">${POINTS.replace('<ul>','<ul style="margin:0;padding-left:18px">')}</div>`:TABLE}</div>`:'';
+ const zh=tr&&r.show!=='src';
+ return `<div class="veil" data-do="close"><div class="modal" role="dialog" aria-modal="true" aria-label="${a[1]}"><div class="mh"><span class="ai" style="width:56px;height:56px;background:linear-gradient(135deg,${a[4]})">${a[1][0]}</span><div class="grow"><h2 style="font-size:18px">${a[1]}</h2><div class="t3 s12">${a[2]}</div><p class="t2" style="margin-top:4px">${a[3]}</p></div>${cmp?b('compare'):''}<button class="btn p">安装</button><button class="ico" aria-label="关闭" data-do="close">${ic('x')}</button></div>
+ <div class="mb"><div class="rh"><h3>README</h3>${tr?`<div class="segs"><button class="${zh?'on':''}" data-do="show" data-k="zh">译文</button><button class="${zh?'':'on'}" data-do="show" data-k="src">原文</button></div>`:''}<span class="grow"></span>${act.length?act.map(b).join(''):`<button class="btn g sm" data-do="back" data-k="builtin">${ic('puzzle',14)}用插件翻译或提炼要点</button>`}</div>${ask}${res}
+ <div class="md">${zh?`<h2>关于</h2>LocalSend 是一款免费的开源应用，可以通过局域网与附近的设备安全地共享文件和消息，不需要联网。<h2>工作原理</h2>LocalSend 使用安全的通信协议，设备之间通过 REST API 通信。所有数据都经 HTTPS 发送，TLS/SSL 证书在每台设备上即时生成。<h2>安装</h2><pre>winget install LocalSend.LocalSend</pre>建议从应用商店或包管理器安装，因为应用本身不会自动更新。`:`<h2>About</h2>LocalSend is a free, open-source app that allows you to securely share files and messages with nearby devices over your local network without needing an internet connection.<h2>How it Works</h2>LocalSend uses a secure communication protocol that allows devices to communicate with each other using a REST API. All data is sent over HTTPS, and the TLS/SSL certificate is generated on the fly on each device.<h2>Installation</h2><pre>winget install LocalSend.LocalSend</pre>It is recommended to download the app from an app store or a package manager because the app does not have an auto-update.`}</div></div></div></div>`;
+}
+function draw(keep){
+ document.documentElement.dataset.theme=S.theme;
+ const y=page.scrollTop;side_.innerHTML=side();
+ page.innerHTML=`<div class="col">${S.view==='home'?home():S.view==='plugins'?market():plugin(S.view)}</div>`;page.scrollTop=keep?y:0;
+ over.innerHTML=detail();
+ const on=(c)=>c?'class="on"':'';
+ const t=x=>S.view==='plugins'&&S.tab===x&&!S.app;
+ proto.innerHTML=`${[['builtin','内置'],['discover','发现'],['installed','已安装']].map(([k,l])=>`<button data-do="scene" data-k="${k}" ${on(t(k))}>${l}</button>`).join('')}<button data-do="scene" data-k="translate" ${on(P[S.view]&&!S.app)}>插件页</button><button data-do="scene" data-k="app" ${on(S.app)}>应用详情</button><i></i>${Object.entries(STATES).map(([k,v])=>`<button data-do="state" data-k="${k}" ${on(S.state===k)}>${v.l}</button>`).join('')}<i></i><button data-do="theme">${S.theme==='dark'?'浅色':'深色'}</button>`;
+ history.replaceState(0,'','#'+[S.app?'app':S.view==='plugins'?S.tab:S.view,S.state,S.theme,S.app&&S.run?.s==='done'?S.run.k:''].filter(Boolean).join('/'));
+}
+const side_=document.getElementById('side');let timer;
+function toast(t){document.querySelector('.toast')?.remove();const e=document.createElement('div');e.className='toast';e.role='status';e.textContent=t;document.body.append(e);setTimeout(()=>e.remove(),2200)}
+function scene(k){S.app=S.run=null;S.q='';if(k==='app'){S.view='home';S.app='localsend'}else if(P[k]||k==='home')S.view=k;else{S.view='plugins';S.tab=['discover','installed'].includes(k)?k:'builtin'}}
+const DO={
+ nav(k){if(k==='x')return toast('这一页不在这次原型里');S.app=S.run=null;S.view=k;draw()},back(k){S.app=S.run=null;S.view='plugins';if(k)S.tab=k;draw()},
+ tab(k){S.tab=k;S.q='';draw()},kind(k){S.kind=k;draw(1)},
+ install(k){S.inst.add(k);S.on.add(k);draw(1);toast(`已安装 ${P[k].n}`)},
+ remove(k){S.inst.delete(k);S.on.delete(k);S.up.delete(k);S.view='plugins';S.tab='installed';draw();toast(`已移除 ${P[k].n}`)},
+ update(k){S.up.delete(k);draw(1);toast(`${P[k].n} 已更新到 v${P[k].v}`)},
+ toggle(k){S.on.has(k)?S.on.delete(k):(S.on.add(k),S.inst.add(k));draw(1)},
+ app(k){S.app=k;S.run=null;draw(1)},try(){S.view='home';S.app='localsend';S.run=null;draw()},
+ close(){clearTimeout(timer);S.app=S.run=null;draw(1)},ask(k){clearTimeout(timer);S.run={k,s:'ask'};draw(1)},stop(){clearTimeout(timer);S.run=null;draw(1)},
+ run(){S.run.s='busy';draw(1);timer=setTimeout(()=>{S.run.s='done';draw(1)},900)},show(k){S.run.show=k;draw(1)},
+ toast,theme(){S.theme=S.theme==='dark'?'light':'dark';draw(1)},state(k){load(k);S.run=null;S.kind='全部';S.q='';if(P[S.view]?.demo&&k!=='market')S.view='plugins';draw()},scene(k){scene(k);draw()}
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-do]');if(!b||(b.classList.contains('veil')&&e.target!==b))return;DO[b.dataset.do](b.dataset.k)});
+document.addEventListener('input',e=>{if(e.target.id!=='q')return;S.q=e.target.value;draw(1);const q=document.getElementById('q');q.focus();q.setSelectionRange(S.q.length,S.q.length)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.app)DO.close()});
+{const[a,b,c,d]=location.hash.slice(1).split('/');load(STATES[b]?b:'market');if(c)S.theme=c;scene(a||'builtin');if(S.app&&d)S.run={k:d,s:'done'};draw()}
+</script>
+</body>
+</html>

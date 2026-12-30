@@ -541,7 +541,7 @@ fn online_catalog_stamp_waits_for_the_library_and_clears_stale_local_rows() {
 fn navigation_and_view_platform_counts_slot_reset_on_switch() {
     let mut nav = NavigationStore::new();
     assert_eq!(nav.current_view, ViewType::Home);
-    assert_eq!(VIEW_TYPES.len(), 9);
+    assert_eq!(VIEW_TYPES.len(), 10);
     assert!(!nav.navigate_str("trens"));
     assert_eq!(nav.current_view, ViewType::Home);
     assert!(nav.navigate_str("updates"));

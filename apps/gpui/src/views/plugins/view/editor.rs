@@ -22,6 +22,10 @@ impl Editor {
         settings
     }
 
+    pub(super) fn changed(&self, p: &Installed, cx: &App) -> bool {
+        self.api_key(cx).is_some() || self.values(cx) != p.settings
+    }
+
     fn valid(&self, p: &Installed, cx: &App) -> bool {
         let m = &p.package.manifest;
         let draft = self.values(cx);
@@ -38,7 +42,7 @@ impl Editor {
     }
 }
 
-impl PluginDialog {
+impl PluginPanel {
     pub(super) fn editor(
         &self,
         p: &Installed,
@@ -53,10 +57,121 @@ impl PluginDialog {
         if self.busy {
             body = body.child(secondary(theme, tr(l, "busy")));
         }
-        let mut rows = v_flex().w_full();
         if p.provider_missing {
             body = body.child(secondary(theme, tr(l, "provider_required")));
         }
+        if let Some(rows) = self.settings_rows(p, e, runtime, l, cx) {
+            body = body.child(settings_section(
+                "plugin-preferences",
+                tr(l, "preferences"),
+                false,
+                theme,
+                rows,
+            ));
+        }
+        let scope = if m.provides_chat() {
+            tr(l, "chat_provider")
+        } else if m.permissions.content.is_empty() {
+            tr(l, "selection")
+        } else {
+            m.permissions
+                .content
+                .iter()
+                .map(|k| tr(l, kind(*k)))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        let mut access = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(status_icon(
+                YeziIcon::Shield,
+                theme.space(16.),
+                Some(theme.palette.text_secondary),
+            ))
+            .child(tr(l, "permission_summary"))
+            .child(secondary(theme, scope));
+        if p.grants.is_empty() {
+            access = access
+                .child(div().flex_1())
+                .child(secondary(theme, tr(l, "no_grants")));
+        } else {
+            let id = e.id.clone();
+            access = access.child(div().flex_1()).child(
+                action(cx, "revoke", tr(l, "revoke"), move |this, cx| {
+                    this.submit(Action::Revoke { id: id.clone() }, cx)
+                })
+                .ghost()
+                .disabled(self.busy),
+            );
+        }
+        let mut permissions = v_flex().gap_1().child(access);
+        let mut notices = network_access(&p.package);
+        if m.uses_chat() {
+            notices.push(tr(l, "chat_transfer"));
+        }
+        if m.forwarding {
+            notices.push(tr(l, "forward"));
+        }
+        if m.paid {
+            notices.push(tr(l, "paid"));
+        }
+        if m.api == 2 && m.settings.iter().any(|s| s.kind == SettingKind::Dynamic) {
+            notices.push(tr(l, "inspection"));
+        }
+        if !notices.is_empty() {
+            permissions = permissions.child(secondary(theme, notices.join("  ·  ")));
+        }
+        for g in &p.grants {
+            permissions = permissions.child(secondary(
+                theme,
+                format!(
+                    "{} · {} · {} · {}",
+                    g.account,
+                    g.command,
+                    tr(l, kind(g.kind)),
+                    tr(l, duration(g.duration))
+                ),
+            ));
+        }
+        body.child(permissions)
+            .child(
+                h_flex().child(
+                    action(cx, "plugin-details", tr(l, "plugin_details"), |this, _| {
+                        this.expanded_details = !this.expanded_details
+                    })
+                    .icon(YeziIcon::Info)
+                    .trailing_icon(if self.expanded_details {
+                        YeziIcon::ChevronUp
+                    } else {
+                        YeziIcon::ChevronDown
+                    })
+                    .ghost(),
+                ),
+            )
+            .when(self.expanded_details, |body| {
+                body.child(
+                    info("settings-info", l, &p.package, None, cx)
+                        .debug_selector(|| "plugin-technical".into()),
+                )
+            })
+    }
+
+    /// One row per setting, shared by the detail page and the settings dialog.
+    pub(super) fn settings_rows(
+        &self,
+        p: &Installed,
+        e: &Editor,
+        runtime: RuntimeState,
+        l: Locale,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Div> {
+        let m = &p.package.manifest;
+        if p.provider_choice.is_none() && m.settings.is_empty() {
+            return None;
+        }
+        let theme = YeziTheme::global(cx);
+        let mut rows = v_flex().w_full();
         let discover = m.permissions.models_path.is_some();
         for (i, s) in p.provider_choice.iter().chain(&m.settings).enumerate() {
             if discover && s.id == "model" {
@@ -227,101 +342,7 @@ impl PluginDialog {
         if discover {
             rows = self.model_rows(rows, p, e, l, cx);
         }
-        if p.provider_choice.is_some() || !m.settings.is_empty() {
-            body = body.child(settings_section(
-                "plugin-preferences",
-                tr(l, "preferences"),
-                false,
-                theme,
-                rows,
-            ));
-        }
-        let scope = if m.provides_chat() {
-            tr(l, "chat_provider")
-        } else if m.permissions.content.is_empty() {
-            tr(l, "selection")
-        } else {
-            m.permissions
-                .content
-                .iter()
-                .map(|k| tr(l, kind(*k)))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        };
-        let mut access = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .child(status_icon(
-                YeziIcon::Shield,
-                theme.space(16.),
-                Some(theme.palette.text_secondary),
-            ))
-            .child(tr(l, "permission_summary"))
-            .child(secondary(theme, scope));
-        if p.grants.is_empty() {
-            access = access
-                .child(div().flex_1())
-                .child(secondary(theme, tr(l, "no_grants")));
-        } else {
-            let id = e.id.clone();
-            access = access.child(div().flex_1()).child(
-                action(cx, "revoke", tr(l, "revoke"), move |this, cx| {
-                    this.submit(Action::Revoke { id: id.clone() }, cx)
-                })
-                .ghost()
-                .disabled(self.busy),
-            );
-        }
-        let mut permissions = v_flex().gap_1().child(access);
-        let mut notices = network_access(&p.package);
-        if m.uses_chat() {
-            notices.push(tr(l, "chat_transfer"));
-        }
-        if m.forwarding {
-            notices.push(tr(l, "forward"));
-        }
-        if m.paid {
-            notices.push(tr(l, "paid"));
-        }
-        if m.api == 2 && m.settings.iter().any(|s| s.kind == SettingKind::Dynamic) {
-            notices.push(tr(l, "inspection"));
-        }
-        if !notices.is_empty() {
-            permissions = permissions.child(secondary(theme, notices.join("  ·  ")));
-        }
-        for g in &p.grants {
-            permissions = permissions.child(secondary(
-                theme,
-                format!(
-                    "{} · {} · {} · {}",
-                    g.account,
-                    g.command,
-                    tr(l, kind(g.kind)),
-                    tr(l, duration(g.duration))
-                ),
-            ));
-        }
-        body.child(permissions)
-            .child(
-                h_flex().child(
-                    action(cx, "plugin-details", tr(l, "plugin_details"), |this, _| {
-                        this.expanded_details = !this.expanded_details
-                    })
-                    .icon(YeziIcon::Info)
-                    .trailing_icon(if self.expanded_details {
-                        YeziIcon::ChevronUp
-                    } else {
-                        YeziIcon::ChevronDown
-                    })
-                    .ghost(),
-                ),
-            )
-            .when(self.expanded_details, |body| {
-                body.child(
-                    info("settings-info", l, &p.package, None, cx)
-                        .debug_selector(|| "plugin-technical".into()),
-                )
-            })
+        Some(rows)
     }
 
     fn model_rows(
@@ -439,28 +460,7 @@ impl PluginDialog {
         l: Locale,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        let id = e.id.clone();
-        let mut buttons = h_flex().gap_2().w_full().flex_wrap().child(
-            action(cx, "remove", tr(l, "remove"), move |this, cx| {
-                this.invalidate_models(cx);
-                this.page = Page::ConfirmRemove(id.clone())
-            })
-            .icon(YeziIcon::Trash2)
-            .ghost()
-            .disabled(self.busy),
-        );
-        if p.previous.is_some() && !market.rollback.contains_key(&e.id) {
-            let id = e.id.clone();
-            buttons = buttons.child(
-                action(cx, "rollback", tr(l, "rollback"), move |this, cx| {
-                    this.invalidate_models(cx);
-                    this.page = Page::ConfirmRollback(id.clone())
-                })
-                .icon(YeziIcon::RotateCcw)
-                .ghost()
-                .disabled(self.busy),
-            );
-        }
+        let mut buttons = h_flex().gap_2().w_full().flex_wrap();
         buttons = buttons.child(div().flex_1());
         if !self.busy || self.can_cancel() {
             buttons = buttons.child(
@@ -474,36 +474,47 @@ impl PluginDialog {
                 .in_dialog(),
             );
         }
-        if p.provider_choice.is_some() || !p.package.manifest.settings.is_empty() {
-            let generation = p.generation.clone();
-            buttons = buttons.child(
-                action(cx, "save", t(l, "common.save"), move |this, cx| {
-                    if let Page::Editor(edit) = &this.page {
-                        let id = edit.id.clone();
-                        let settings = edit.values(cx);
-                        let action = if edit.key_field.is_some() {
-                            let api_key = edit.api_key(cx);
-                            Action::ConfigureEndpoint {
-                                id,
-                                settings,
-                                generation: generation.clone(),
-                                api_key,
-                            }
-                        } else {
-                            Action::Configure { id, settings }
-                        };
-                        this.submit(action, cx);
-                    }
-                })
-                .primary()
-                .in_dialog()
-                .disabled(
-                    self.busy
-                        || !e.valid(p, cx)
-                        || market.installed.get(&e.id).is_some_and(|r| r.blocked),
-                ),
-            );
+        buttons.children(self.save_button(p, e, market, l, cx))
+    }
+
+    pub(super) fn save_button(
+        &self,
+        p: &Installed,
+        e: &Editor,
+        market: &yezi_core::services::plugins::MarketInfo,
+        l: Locale,
+        cx: &Context<Self>,
+    ) -> Option<ActionButton> {
+        if p.provider_choice.is_none() && p.package.manifest.settings.is_empty() {
+            return None;
         }
-        buttons
+        let generation = p.generation.clone();
+        Some(
+            action(cx, "save", t(l, "common.save"), move |this, cx| {
+                if let Page::Editor(edit) = &this.page {
+                    let id = edit.id.clone();
+                    let settings = edit.values(cx);
+                    let action = if edit.key_field.is_some() {
+                        let api_key = edit.api_key(cx);
+                        Action::ConfigureEndpoint {
+                            id,
+                            settings,
+                            generation: generation.clone(),
+                            api_key,
+                        }
+                    } else {
+                        Action::Configure { id, settings }
+                    };
+                    this.submit(action, cx);
+                }
+            })
+            .primary()
+            .in_dialog()
+            .disabled(
+                self.busy
+                    || !e.valid(p, cx)
+                    || market.installed.get(&e.id).is_some_and(|r| r.blocked),
+            ),
+        )
     }
 }

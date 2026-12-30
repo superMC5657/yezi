@@ -15,6 +15,7 @@ use crate::views::installed::manage_model::{
     format_install_method_label, is_installed_version_editable, resolve_installed_app_name,
     split_path_for_display,
 };
+use crate::views::plugins::TextCommands;
 use gpui::{
     div, prelude::FluentBuilder as _, px, Anchor, AnyElement, App, Entity, InteractiveElement,
     IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
@@ -61,6 +62,7 @@ pub struct InstalledRowProps<'a> {
     pub is_checking_or_updating_all: bool,
     pub pending_confirm: Option<ConfirmActionKind>,
     pub active_editor: Option<&'a Entity<InlineVersionEditor>>,
+    pub(crate) commands: &'a Entity<TextCommands>,
 }
 
 /// 版本号文本，`is_target` 为可更新到的版本，用品牌色。
@@ -400,7 +402,7 @@ pub fn render_installed_row(
                 body.clone(),
                 locale,
                 theme,
-                app_store,
+                props.commands,
                 cx,
             ))
         })

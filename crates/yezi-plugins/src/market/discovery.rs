@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 fn matches(words: &[String], parts: &[&str]) -> bool {
     let text = parts.join(" ").to_lowercase();
@@ -24,7 +25,65 @@ fn package_matches(words: &[String], m: &Manifest, summary: &str, english: Optio
 }
 
 impl Snapshot {
+    fn offer(&self, id: &str) -> Option<&Offer> {
+        self.discovery.iter().find(|o| o.package.manifest.id == id)
+    }
+
+    fn package(&self, id: &str) -> Option<&Package> {
+        self.plugins
+            .get(id)
+            .map(|p| &p.package)
+            .or_else(|| self.offer(id).map(|o| &o.package))
+    }
+
+    pub(crate) fn official(&self) -> Vec<String> {
+        let published = |id: &str, p: &Package| {
+            self.offer(id).is_some_and(|o| o.package.digest == p.digest)
+                && self.market.publications.get(id).is_some_and(|r| r.official)
+        };
+        self.shelves
+            .builtin
+            .iter()
+            .chain(&self.shelves.discover)
+            .chain(&self.shelves.installed)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|id| {
+                self.package(id).is_some_and(|p| match p.source {
+                    Source::Bundled => true,
+                    Source::Market => published(id, p),
+                    _ => false,
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// One already on but unfinished comes first, then one that needs no other software.
+    pub(crate) fn connect(&self) -> Option<String> {
+        let providers: Vec<_> = self
+            .shelves
+            .builtin
+            .iter()
+            .chain(&self.shelves.installed)
+            .filter_map(|id| Some((id, &self.package(id)?.manifest)))
+            .filter(|(_, m)| m.provides_chat())
+            .collect();
+        providers
+            .iter()
+            .find(|(id, _)| self.plugins.get(*id).is_some_and(|p| p.enabled))
+            .or_else(|| {
+                providers
+                    .iter()
+                    .find(|(_, m)| m.permissions.endpoint.is_some())
+            })
+            .or_else(|| providers.first())
+            .map(|(id, _)| (*id).clone())
+    }
+
     /// Search is local and never sends queries to a market or to a plugin.
+    /// It removes entries from each shelf without moving them. `updates`, `official` and
+    /// `connect` stay complete.
     pub fn search(&mut self, query: &str) -> Result<()> {
         if query.len() > 1024 {
             return Err(Error::InvalidInput);
@@ -61,6 +120,24 @@ impl Snapshot {
                     ],
                 )
         });
+        let Self {
+            shelves,
+            discovery,
+            plugins,
+            market,
+            ..
+        } = self;
+        for shelf in [
+            &mut shelves.builtin,
+            &mut shelves.discover,
+            &mut shelves.installed,
+        ] {
+            shelf.retain(|id| {
+                plugins.contains_key(id)
+                    || market.notices.contains_key(id)
+                    || discovery.iter().any(|o| o.package.manifest.id == *id)
+            });
+        }
         Ok(())
     }
 }
@@ -148,12 +225,12 @@ impl Store {
             let p = &offer.package;
             let id = &p.manifest.id;
             if let Err(e) = self.distributable(p) {
-                if e == Error::Delisted {
-                    return false;
-                }
                 offer.action = OfferAction::Conflict;
                 info.notices
                     .insert(id.clone(), MarketNotice::from_package(p, e));
+                if e == Error::Delisted {
+                    return false;
+                }
             } else if let Some(current) = installed
                 .get(id)
                 .filter(|c| c.package.source == Source::Market)
@@ -251,6 +328,7 @@ impl Store {
                 summary: r.summary.clone(),
                 summary_en: r.summary_en.clone(),
                 icon: r.icon,
+                tone: bundled.tone(&r.id),
                 action: act,
             };
             match existing {

@@ -82,6 +82,13 @@ async fn chat_requires_a_configured_provider_and_binds_its_generation() {
     let Reply::Prompt(p) = s.dispatch(authorize(&id)).await.unwrap() else {
         panic!()
     };
+    let there = Delivery {
+        hosts: vec!["127.0.0.1".into()],
+        model: Some("alpha".into()),
+        forwarding: true,
+        paid: true,
+    };
+    assert_eq!(p.delivery, there);
     assert_eq!(p.chat_provider.unwrap().settings["model"], "alpha");
     assert!(!p.plugin.settings.contains_key("model"));
     s.dispatch(configure("beta")).await.unwrap();
@@ -515,6 +522,8 @@ async fn endpoint_keys_stay_private_across_restart_and_cannot_follow_a_url_chang
     let Reply::Prompt(prompt) = s.dispatch(authorize(&task)).await.unwrap() else {
         panic!()
     };
+    assert_eq!(prompt.delivery.hosts, ["example.org"]);
+    assert_eq!(prompt.delivery.model.as_deref(), Some("custom/model"));
     let visible = json!(prompt).to_string();
     assert!(!visible.contains(key) && !visible.contains("protected_key"));
     assert!(

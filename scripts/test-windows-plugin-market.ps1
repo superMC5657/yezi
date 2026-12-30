@@ -21,7 +21,7 @@ $files = @('crates/yezi-plugins/host/host.js', 'config/yezi.toml', 'packages/plu
     'packages/plugin-sdk/src/index.ts', 'packages/plugin-sdk/tools/manifest.ts', $env:YEZI_TEST_BUN_EXE)
 # Pin the executable fixtures reviewed for this test user.
 $reference = [ordered]@{
-    'index.json'    = 'a6854deb5bd8dc168f630e7a58a8eff31965998cb7894c7d24defc4df626cca2'
+    'index.json'    = '737df6453935abe5095a683669f5e59ba8e1132fd918da19c53d143682d39f28'
     'translate.zip' = 'b55b8dd40ac21e699095e3493a8a487a13c916e5208a3ef979d71f0bca13a281'
     'digest.zip'    = 'eb645ad5d74a3da15fbc1cbe8dc1dfcd7536d2d3262adf5084a84a9276c26133'
     'magpie.zip'    = 'b0be6f1f4fec9a1f6653afa109e60b7adc42ea7b5929a682dd1f0aaee96e88a6'

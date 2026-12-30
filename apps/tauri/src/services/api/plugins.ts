@@ -26,7 +26,10 @@ export interface Package {
     settings: (Named & { kind: 'text' | 'enum' | 'dynamic' | 'boolean'; required?: boolean; options: string[]; option_labels?: Record<string, { title: string; title_en?: string }>; default: string })[];
   };
 }
+/** Host palette index, 0 to 7. */
+export type Tone = number;
 export interface Installed {
+  tone?: Tone;
   provider_missing?: boolean;
   has_api_key?: boolean;
   provider_choice?: Package['manifest']['settings'][number];
@@ -37,7 +40,8 @@ export interface Installed {
 export interface Offer {
   package: Package;
   action: 'install' | 'update' | 'installed' | 'conflict';
-  icon: 'languages' | 'list' | 'package';
+  icon: 'languages' | 'list' | 'package' | 'plug' | 'bird';
+  tone: Tone;
   summary: string;
   summary_en?: string | null;
 }
@@ -58,7 +62,15 @@ export interface MarketInfo {
   rollback: Record<string, string>;
   downloads: Record<string, { request: string; received: number; total: number }>;
 }
+/** Plugin IDs per tab, decided by the core. An installed third-party plugin can be in both `discover` and `installed`. */
+export interface Shelves { builtin: string[]; discover: string[]; installed: string[] }
 export interface Snapshot {
+  shelves: Shelves;
+  updates: string[];
+  /** IDs published by YeZi. */
+  official: string[];
+  /** The AI provider to set up when a plugin has none it can use. */
+  connect?: string | null;
   market: MarketInfo;
   sample_files?: Named[];
   storage_error: boolean;
@@ -85,7 +97,9 @@ export interface CatalogDetail extends CatalogEntry {
 }
 export type CatalogOutput = Output & { receipt: string; valid_ms: number };
 export interface SelectionRow { reference: string; name: string; values: Record<string, string | string[] | null> }
-export interface Prompt { chat_provider?: Installed | null; selection?: SelectionRow[]; plugin: Installed; repo: string; command: string; account: string; permit: string; granted: boolean }
+/** Where one run sends the text: declared hosts, the provider's model and its cost notices. */
+export interface Delivery { hosts: string[]; model?: string | null; forwarding: boolean; paid: boolean }
+export interface Prompt { delivery: Delivery; chat_provider?: Installed | null; selection?: SelectionRow[]; plugin: Installed; repo: string; command: string; account: string; permit: string; granted: boolean }
 export interface Table {
   type: 'table';
   columns: { key: string; title: string }[];
