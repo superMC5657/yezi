@@ -49,10 +49,7 @@ impl WaylandGeometry {
 
 // _NET_WORKAREA 包含整个虚拟桌面，每个桌面一组坐标。先与目标显示器求交，再换算为 GPUI 逻辑像素。
 fn monitor_area(monitor: [i32; 4], desktops: &[u32], desktop: u32, scale: f32) -> Option<[f32; 4]> {
-    let area = desktops
-        .chunks_exact(4)
-        .nth(desktop as usize)
-        .and_then(|r| r.try_into().ok());
+    let area = desktops.as_chunks::<4>().0.get(desktop as usize).copied();
     yezi_core::window_size::monitor_work_area(monitor, area, scale)
 }
 

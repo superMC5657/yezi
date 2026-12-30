@@ -95,8 +95,9 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Probe {
             } => {
                 let maximized = (xdg_toplevel::State::Maximized as u32).to_ne_bytes();
                 state.maximized = states
-                    .chunks_exact(4)
-                    .any(|s| s == maximized)
+                    .as_chunks::<4>()
+                    .0
+                    .contains(&maximized)
                     .then_some((width, height));
             }
             _ => {}
