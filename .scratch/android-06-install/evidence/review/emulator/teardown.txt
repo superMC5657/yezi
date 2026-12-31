@@ -1,0 +1,10 @@
+No port mappings
+OK: killing emulator, bye bye
+
+OK
+
+List of devices attached
+
+Private key present=False
+Server present=False
+Emulator present=False

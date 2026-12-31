@@ -8,6 +8,7 @@ import type { Install } from '../src/useInstalls';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
+let preview = true;
 const app = { id: 'test/source', name: 'Sample', description: '', source: 'remote' };
 const task: DownloadTask = {
   app_id: app.id, release_repo: 'test/releases', version: 'v2', file_name: 'sample.apk', selection_key: 'file',
@@ -44,6 +45,7 @@ const dismissed = () => waitFor(() => {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  preview = true;
   history.replaceState({ tab: 'mine' }, '');
   history.pushState({ tab: 'mine', downloads: true }, '');
   downloads.mockResolvedValue({ revision: 1, tasks: [task] });
@@ -51,7 +53,7 @@ beforeEach(() => {
   settings.mockResolvedValue();
   vi.mocked(invoke).mockImplementation(async (name, args) => {
     switch (name) {
-      case 'get_startup_snapshot': return { generation: 1, apps: [app] };
+      case 'get_startup_snapshot': return { generation: 1, apps: preview ? [app] : [] };
       case 'device_info': return null;
       case 'refresh_catalog': return;
       case 'favorite_apps': return [];
@@ -376,5 +378,49 @@ it('does not treat an IPC timeout behind Android settings as a failure to open',
   }
   await signal('visibilitychange', document);
   await screen.findByText(/未获得来源授权/);
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it('preserves the app name from a completed task outside the startup preview through detail', async () => {
+  preview = false;
+  downloads.mockResolvedValue({ revision: 1, tasks: [{ ...task, app_name: 'Offline Sample' }] });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
+  const detail = await screen.findByRole('main', { name: 'Offline Sample' });
+  fireEvent.click(await within(detail).findByRole('button', { name: '安装' }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByText('Offline Sample')).toBeTruthy();
+  expect(dialog.getByText(app.id)).toBeTruthy();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it.each(['permission_required', 'device_unknown'])('shows a late %s once after dismissal', async error => {
+  let fail!: () => void;
+  submit.mockImplementation(() => new Promise((_, reject) => { fail = () => reject(error); }));
+  const dialog = await prompt();
+  click('确认安装');
+  fireEvent.click(dialog.getAllByRole('button', { name: '关闭' })[0]);
+  await dismissed();
+  await act(async () => fail());
+  await signal();
+  const text = error === 'device_unknown' ? /无法读取设备信息/ : /未获得来源授权/;
+  expect(screen.getAllByText(text)).toHaveLength(1);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(settings).not.toHaveBeenCalled();
+  expect(submit).toHaveBeenCalledTimes(1);
+  click('关闭通知');
+  expect(screen.queryByText(text)).toBeNull();
+});
+
+it('discards a late rejection once the confirmed download is replaced', async () => {
+  let fail!: () => void;
+  submit.mockImplementation(() => new Promise((_, reject) => { fail = () => reject('device_unknown'); }));
+  await prompt();
+  click('确认安装');
+  downloads.mockResolvedValue({ revision: 2, tasks: [{ ...task, attempt_id: 'f'.repeat(32) }] });
+  await signal();
+  await dismissed();
+  await act(async () => fail());
+  expect(screen.queryByText(/无法读取设备信息/)).toBeNull();
   expect(submit).toHaveBeenCalledTimes(1);
 });

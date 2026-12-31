@@ -1,0 +1,21 @@
+== plain/plain.apk ==
+7FA1B7F85298A3E3574E2B3EFE69307CAE55FE23FEDC2DF750F6D923907CEF65
+4202898
+package: org.yezi.fixture
+
+package: name='org.yezi.fixture' versionCode='25' versionName='2.5.0' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+minSdkVersion:'24'
+targetSdkVersion:'36'
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Signer #1 certificate SHA-256 digest: 47af8ce190a8b525711f6903f9bac209200b4f302d5516b7b9d8d1adc81c3cef
+== other/plain.apk ==
+8D8A8DD310DBDC263BA7E30534582944C7E10050E79B6106531BD407DCC40FA0
+4202898
+package: org.yezi.fixture
+package: name='org.yezi.fixture' versionCode='25' versionName='2.5.0' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+minSdkVersion:'24'
+targetSdkVersion:'36'
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Signer #1 certificate SHA-256 digest: 38fa01311c121bd5c02a4331ab621fe22e1c892171ff52d9a257b47ee540a9e9

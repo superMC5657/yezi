@@ -24,3 +24,11 @@ Status: needs-triage
 - `cargo test --locked --offline --workspace --no-fail-fast` 共 2,897 通过、0 失败、59 默认忽略。含核心安装 7、跨项目同包 DB 1、移动安装桥 4 与架构守卫 29。`python -B apps/mobile/tests/https_download.py` 和 `python -B scripts/test-offline-https-manual-archive.py` 各补跑 1 项通过。双桌面默认构建、fmt、Clippy 均通过。[宿主回执](../evidence/host.txt)。
 - Android 工程 `./gradlew.bat --offline :app:testUniversalDebugUnitTest --rerun-tasks` 7 项通过，含复核后替换、截断、增长、模拟写失败、无关会话/包名与终态重复投递。核心另测发布凭据变化、绑定落盘失败、提交失联与权限收回。
 - Android 16 x86_64 隔离模拟器双击仅建立 403326853，[等待系统](../evidence/emulator/final-system.png)时 active=1、installed=0，系统[取消](../evidence/emulator/final-cancel.png)后均为 0。[回执与文件散列](../evidence/emulator/consent.txt)。仅在自有样本操作。未实际填满磁盘、制造设备策略或开发者验证拒绝，按固定错误覆盖。ARM64 仅编译与静态检查。
+
+### 2027-01-01 · 两轮复验 · 通过，限受控环境
+
+基线 `7ac3a03e`，交付 `792a2d86`，修复 `a12d7236`、`ef23c43e`。最终测试对象 `ef23c43e6a06a920ac29239ffb53943d1f11b27b`。[工具链、失败记录与命令](../evidence/review/README.md) · [宿主回执](../evidence/review/host.txt) · [设备步骤与日志](../evidence/review/emulator/README.md)。
+
+- Rust/Cargo 1.101.0。`cargo test --locked --offline --workspace --no-fail-fast` 2,899 通过，0 失败，59 默认忽略，含安装核心 9、跨项目同包 DB 1、安装桥 4、架构守卫 29。首轮修前 6 项因提交过早断言失败，现已通过。另跑移动与桌面回环 HTTPS、跨发布仓夹具。双桌面默认构建、fmt、Clippy 通过，Tauri 前端 2,592 通过。
+- OpenJDK 24.0.2、Gradle 8.14.3、Kotlin 2.3.10。`./gradlew.bat --offline :app:testUniversalDebugUnitTest --rerun-tasks` 9 项通过。覆盖实际写入流长度和摘要、替换、截断、增长、写入异常、错误会话与包名、重复和迟到回调。两个回执句柄交错用例另跑 100 次全部通过。[回执](../evidence/review/build.txt)。
+- adb 37、API 36 模拟器。连续触控仅一条[系统会话](../evidence/review/emulator/final-system.png) 2057104804，等待时 active=1、installed=0，[取消后](../evidence/review/emulator/final-cancel.png)两者为 0。异签同名样本会话 35527395 冲突，未覆盖原包。未制造物理满盘、企业策略或开发者验证拒绝，错误分类使用固定输入。无 ARM64 真机。

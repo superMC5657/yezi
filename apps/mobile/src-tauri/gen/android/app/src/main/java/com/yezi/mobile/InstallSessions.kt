@@ -137,15 +137,14 @@ internal class InstallSessions(private val context: Context) {
         }
         val (bound, status) = inbox.read(target.install) ?: return result
         if (bound != target) return result
-        when (status) {
-            "writing" -> {
-                if (!writing.contains(target.install)) {
-                    abandon(target)
-                    result.put("status", "failed")
-                }
-                return result
+        when {
+            status == "writing" -> {
+                // Core excludes ongoing submissions. On this serial worker a
+                // remaining write binding means commit never ran.
+                abandon(target)
+                return result.put("status", "failed")
             }
-            "submitted", "committed", "pending" -> {
+            awaitingCallback(status) -> {
                 val info = installer.getSessionInfo(target.session)
                 if (info != null && info.installerPackageName == context.packageName &&
                     info.appPackageName == target.name

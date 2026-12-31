@@ -1,0 +1,222 @@
+ef23c43e6a06a920ac29239ffb53943d1f11b27b
+Windows x64 · local offline fixtures
+
+rust-red, red-ui = 792a2d86 with new test assertions before R1 fixes
+red2 = a12d7236 with new test assertions before R2 fixes
+r1, bridge = first fixes before commit a12d7236
+ui, final-* = ef23c43e
+
+
+rust-red
+Finished `test` profile [unoptimized + debuginfo] target(s) in 31.03s
+left: String("submitted")
+right: "preparing"
+left: String("submitted")
+right: "preparing"
+left: String("submitted")
+right: "preparing"
+left: String("submitted")
+right: "preparing"
+left: String("submitted")
+right: "preparing"
+left: String("submitted")
+right: "preparing"
+test result: FAILED. 1 passed; 6 failed; 0 ignored; 0 measured; 402 filtered out; finished in 1.15s
+
+red-ui
+FAIL  tests/installs.test.tsx > binds the displayed APK, only submits on explicit consent and ignores double clicks and late receipts
+FAIL  tests/installs.test.tsx > removes obsolete verification immediately even if the download reread fails
+FAIL  tests/installs.test.tsx > keeps a settings timeout while hidden recoverable and ignores focus on a departed document
+FAIL  tests/installs.test.tsx > rechecks permission on resume instead of displaying a late result from a previous document
+FAIL  tests/installs.test.tsx > shows an exact long package version even without a version name
+Test Files  1 failed (1)
+Tests  5 failed | 17 passed (22)
+
+red2
+FAIL  tests/installs.test.tsx > preserves the app name from a completed task outside the startup preview through detail
+FAIL  tests/installs.test.tsx > shows a late permission_required once after dismissal
+FAIL  tests/installs.test.tsx > shows a late device_unknown once after dismissal
+Test Files  1 failed (1)
+Tests  3 failed | 23 passed (26)
+
+r1
+Finished `test` profile [unoptimized + debuginfo] target(s) in 12.91s
+test result: ok. 27 passed; 0 failed; 1 ignored; 0 measured; 383 filtered out; finished in 2.11s
+
+bridge
+Finished `test` profile [unoptimized + debuginfo] target(s) in 7.96s
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+ui
+✓ tests/icons.test.tsx (7 tests) 60ms
+✓ tests/startup.test.tsx (13 tests) 729ms
+✓ tests/downloads.test.tsx (26 tests) 2091ms
+✓ tests/installs.test.tsx (27 tests) 2553ms
+✓ tests/catalog.test.tsx (30 tests) 5038ms
+Test Files  5 passed (5)
+Tests  103 passed (103)
+
+final-fmt
+
+cargo test --locked --offline --workspace --no-fail-fast
+passed, failed, ignored = [2899, 0, 59]
+
+final-ws
+Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 08s
+Running unittests src\main.rs
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+Running tests\bump.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.58s
+Running unittests src\lib.rs
+test result: ok. 49 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.10s
+Running unittests src\lib.rs
+test repositories::detail_service::tests::late_platform_304_cannot_overwrite_new_release ... ok
+test result: ok. 602 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.24s
+Running tests\catalog_working_directory.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+Running unittests src\lib.rs
+test installer_e2e_tests::split_managed_update_and_rustdesk_control_keep_source_ids_after_restart ... ok
+test services::apk_download::tests::installation::binding_does_not_report_submission_while_native_copy_is_running ... ok
+test services::apk_download::tests::installation::long_version_codes_are_exact_in_both_directions ... ok
+test services::apk_download::tests::installation::concurrent_start_cannot_replace_the_download_or_create_another_session ... ok
+test services::apk_download::tests::installation::consent_is_separate_from_the_download_and_is_checked_for_every_retry ... ok
+test services::apk_download::tests::private_https_transfer_and_inspection ... ignored, apps/mobile/tests/https_download.py supplies an isolated mirror and CA
+test services::apk_download::tests::installation::failed_binding_cannot_submit_and_unfinished_creation_recovers_without_replay ... ok
+test services::apk_download::tests::installation::lost_commit_visibility_and_unrelated_package_are_never_success ... ok
+test services::apk_download::tests::installation::lost_creation_reply_and_changed_release_abandon_before_commit ... ok
+test services::apk_download::tests::installation::permission_write_and_system_failures_are_distinct_retryable_receipts ... ok
+test services::apk_download::tests::installation::restart_and_late_callbacks_cannot_replay_or_misattribute_success ... ok
+test services::catalog_detail::browse::tests::apk_late_release_from_previous_repo_cannot_restore_a_choice ... ok
+test services::catalog_sync::local_release_tests::review_probe_late_detail_cannot_undo_newer_local_release ... ok
+test services::catalog_sync::local_release_tests::split_daily_same_tag_late_node_cannot_replace_newer_release ... ok
+test result: ok. 406 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 17.72s
+Running tests\architecture_guards.rs
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.70s
+Running tests\domain27_detail_order.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+Running tests\plugin_distribution.rs
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests\tauri_upgrade_bridge.rs
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+Running unittests src\lib.rs
+test apk_downloads::tests::only_one_project_can_reserve_a_package_and_a_late_write_cannot_unlock_it ... ok
+test result: ok. 166 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.41s
+Running unittests src\lib.rs
+test result: ok. 361 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 5.75s
+Running unittests src\installer\deb\guard.rs
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running unittests src\main.rs
+test stores::app_store::install::queue::tests::split_confirm_displayed_release_in_both_catalog_modes ... ignored, requires the catalog round trip in scripts/test-release-repo.mjs
+test stores::repo_enrich_cache::tests::late_disk_rows_use_the_new_release_for_display_and_keep_private_flags ... ok
+test result: ok. 712 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 11.23s
+Running tests\wheel_glide.rs
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running unittests src\lib.rs
+test session::installs::tests::bridge_binds_native_arguments_and_never_turns_a_timeout_into_failure ... ok
+test session::installs::tests::missing_or_ambiguous_receipts_never_imply_success ... ok
+test session::installs::tests::install_accepts_only_the_decision_and_attempt_keys ... ok
+test session::installs::tests::cold_snapshot_never_checks_permission_or_creates_a_session ... ok
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.90s
+Running unittests src\lib.rs
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests\launchpad_discussions.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests\launchpad_projects.rs
+Running tests\shared_fixtures.rs
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running unittests src\lib.rs
+test result: ok. 195 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.59s
+Running unittests src\lib.rs
+test result: ok. 94 passed; 0 failed; 26 ignored; 0 measured; 0 filtered out; finished in 2.81s
+Running tests\execution_modes.rs
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running unittests src\lib.rs
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+Running unittests src\lib.rs
+test result: ok. 92 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 2.05s
+Running unittests src\lib.rs
+test commands::shared_data_tests::split_draft_keeps_the_same_release_repo_in_both_issue_paths ... ok
+test result: ok. 35 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 5.71s
+Running unittests src\main.rs
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests\blocking_facade_commands.rs
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+Running tests\client_update_ipc.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+Running tests\detail_asset_order_ipc.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+Running tests\latest_catalog_page_ipc.rs
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+Running tests\manual_archive_ipc.rs
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests\native_readme.rs
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Running tests\readme_ipc.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+Running tests\startup_ipc.rs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+final-clippy
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 32.85s
+
+final-desktop
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 33.32s
+
+final-https
+Finished `test` profile [unoptimized + debuginfo] target(s) in 8.91s
+test services::apk_download::tests::private_https_transfer_and_inspection ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 410 filtered out; finished in 0.84s
+
+final-deskhttps
+Finished `test` profile [unoptimized + debuginfo] target(s) in 5.58s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 363 filtered out; finished in 0.06s
+
+final-shared
+Finished `test` profile [unoptimized + debuginfo] target(s) in 13.45s
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 581 filtered out; finished in 2.04s
+test result: ok. 36 passed; 0 failed; 1 ignored; 0 measured; 327 filtered out; finished in 3.98s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 60 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 190 filtered out; finished in 0.02s
+
+final-corpus
+Ran 4 tests in 0.002s
+OK
+
+final-core-split
+test installer_e2e_tests::split_managed_update_and_rustdesk_control_keep_source_ids_after_restart ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 410 filtered out; finished in 0.44s
+
+final-tauri-split
+test commands::shared_data_tests::split_draft_keeps_the_same_release_repo_in_both_issue_paths ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.17s
+
+final-gpui-split
+test stores::app_store::install::queue::tests::split_confirm_displayed_release_in_both_catalog_modes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 722 filtered out; finished in 0.02s
+
+final-web
+Test Files  198 passed (198)
+Tests  2592 passed (2592)
+
+final-webbuild
+✓ built in 4.58s
+
+Exit codes
+fmt 0
+ws 0
+clippy 0
+desktop 0
+https 0
+deskhttps 0
+shared 0
+tree 0
+corpus 0
+
+aarch64-linux-android -e normal,build · excluded crates detected = []
+
+Browser (fixed IPC)
+base Chromium 141.0.7390.37
+apk Chromium 141.0.7390.37
+downloads Chromium 141.0.7390.37
+installs Chromium 141.0.7390.37

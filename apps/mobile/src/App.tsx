@@ -9,7 +9,7 @@ import { useFavorites } from './useFavorites';
 import { useDownloads } from './useDownloads';
 import { DownloadPage } from './Downloads';
 import { Installs, useInstalls, type InstallTarget } from './useInstalls';
-import { InstallDialog, InstalledApps } from './Installs';
+import { InstallDialog, InstalledApps, InstallNotices } from './Installs';
 import { AppList, Dialog, IconRevision, Loading, Notice } from './components';
 import { HomePage } from './HomePage';
 import { DiscoverPage, type DiscoverState, type Filter } from './DiscoverPage';
@@ -57,7 +57,7 @@ export function App() {
   const downloads = useDownloads(!!startup.snapshot);
   const [route, setRoute] = useState(currentRoute);
   const { tab, device, app, overlay } = route;
-  const installs = useInstalls(!!startup.snapshot, downloads.reload, install => {
+  const installs = useInstalls(!!startup.snapshot, downloads, install => {
     if (!history.state?.overlay) push({ ...route, overlay: 'install', install });
   });
   const target = downloads.tasks?.find(task => task.attempt_id === route.install?.attemptId);
@@ -125,11 +125,13 @@ export function App() {
     if (document.activeElement instanceof HTMLElement) taskTrigger.current = document.activeElement;
     const row = startup.snapshot?.apps?.find(item => item.id === id);
     // The startup preview is paged. Load other projects by their source ID.
-    push({ tab, downloads: true, app: row ?? { id, name: id, description: '', source: 'unknown' } });
+    const name = downloads.tasks?.find(task => task.app_id === id)?.app_name || id;
+    push({ tab, downloads: true, app: row ?? { id, name, description: '', source: 'unknown' } });
   }
   return (
     <IconRevision value={startup.catalogRevision}><Installs value={installs}>
       <div className="app-window">
+        <InstallNotices />
         <header className="brand-bar" inert={!!overlay}>
           {subpage ? (
             <button className="btn-fluent btn-ghost btn-icon-only" aria-label="返回" onClick={() => history.back()}>

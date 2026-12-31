@@ -125,6 +125,9 @@ def mobile(browser):
               case 'install_permission': return window.authorized;
               case 'install_settings': window.opened++; return;
               case 'install_apk': {
+                if (window.holdInstall) return new Promise((_, reject) => {
+                  window.rejectInstall = () => reject("device_unknown");
+                });
                 const {attemptId, previousInstallId, installId, allowUnverified} = args.request;
                 window.requests.push(args.request);
                 if (!window.authorized) throw 'permission_required';
@@ -345,8 +348,15 @@ def install_scenarios(page, wait, tap, capture):
                   " sha256: '9876543210abcdef'.repeat(4)})", facts)
     tap("安装")
     capture("confirm")
+    page.evaluate("window.holdInstall = true")
+    tap("确认安装")
+    page.wait_for_function("!!window.rejectInstall")
     page.go_back()
     expect(page.get_by_role("dialog")).to_have_count(0)
+    page.evaluate("window.holdInstall = false; rejectInstall()")
+    wait("无法读取设备信息")
+    capture("late")
+    tap("关闭通知")
     page.evaluate("progress({attempt_id:'2'.repeat(32),status:'completed_unverified',digest:'completed_unverified'})")
     wait("已下载 · 未校验")
     tap("安装")

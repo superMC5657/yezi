@@ -91,6 +91,41 @@ class InstallTransferTest {
     }
 
     @Test
+    fun callbacksAndCommitReturnSerializeAcrossInboxInstances() {
+        for (status in listOf(PackageInstaller.STATUS_PENDING_USER_ACTION, PackageInstaller.STATUS_SUCCESS)) {
+            val expected = if (status == PackageInstaller.STATUS_SUCCESS) "success" else "pending"
+            var stored = "submitted"
+            fun inbox() = object : InstallReceipts() {
+                override fun read(id: String) = target to stored
+                override fun save(target: InstallTarget, status: String) { stored = status }
+            }
+            val receiver = inbox()
+            val worker = inbox()
+            val entered = java.util.concurrent.CountDownLatch(1)
+            val returning = java.util.concurrent.CountDownLatch(1)
+            val ack = java.util.concurrent.FutureTask {
+                check(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                returning.countDown()
+                worker.advance(target, "submitted", "committed")
+            }
+            Thread(ack).start()
+            assertNotNull(receiver.update(target.install) { _, previous ->
+                entered.countDown()
+                assertTrue(returning.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                callback(status, previous)
+            })
+            assertFalse(ack.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(expected, stored)
+            assertNull(receiver.update(target.install) { _, previous -> callback(status, previous) })
+
+            stored = "submitted"
+            assertTrue(worker.advance(target, "submitted", "committed"))
+            assertNotNull(receiver.update(target.install) { _, previous -> callback(status, previous) })
+            assertEquals(expected, stored)
+        }
+    }
+
+    @Test
     fun mapsSystemFailures() {
         assertEquals("cancelled", callback(PackageInstaller.STATUS_FAILURE_ABORTED))
         assertEquals("denied", callback(PackageInstaller.STATUS_FAILURE_ABORTED, verificationFailed = true))

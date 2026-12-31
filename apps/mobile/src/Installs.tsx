@@ -1,5 +1,7 @@
-import { useContext, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, LoaderCircle, PackageCheck, RefreshCw, Square, SquareCheck } from 'lucide-react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { X, AlertTriangle, CheckCircle2, LoaderCircle, PackageCheck, RefreshCw, Square, SquareCheck } from 'lucide-react';
+import { notifyToast, useToasts } from '../../tauri/src/useToasts';
+import { NoticeIcon } from '../../tauri/src/components/NoticeIcon';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
 import { CMD, tauriInvoke, type CatalogRow } from './commands';
 import { AppIcon, Dialog, Loading, Notice } from './components';
@@ -86,8 +88,30 @@ export function InstalledApps({ apps, open }: { apps?: CatalogRow[] | null; open
   </>;
 }
 
+export function InstallNotices() {
+  const { toasts, handleDismissToast, holdToasts } = useToasts();
+  return <div className="toast-container" aria-live="polite">
+    {toasts.map(({ id, text, type = 'info' }) => (
+      <div className="toast-slot" key={id}>
+        <div className="toast-slot-content">
+          <div className="toast" data-tone={type} onPointerEnter={() => holdToasts(true)}
+            onPointerLeave={() => holdToasts(false)}>
+            <span className="toast-icon"><NoticeIcon tone={type} size={16} /></span>
+            <span className="toast-text">{text}</span>
+            <button className="toast-close-btn" aria-label="关闭通知" onClick={() => {
+              holdToasts(false);
+              handleDismissToast(id);
+            }}><X aria-hidden="true" size={18} /></button>
+          </div>
+        </div>
+      </div>
+    ))}
+  </div>;
+}
+
 function feedback(error: unknown) {
   switch (error) {
+    case 'permission_required': return '未获得来源授权，未提交安装。';
     case 'already_started': return '这个包已有安装任务，请查看下载任务。';
     case 'file_changed': return statusText.file_changed;
     case 'selection_changed': return downloadMessages.selection_changed;
@@ -103,7 +127,7 @@ function feedback(error: unknown) {
 export function InstallDialog({ target, name, downloads }: {
   target: InstallTarget; name?: string; downloads: Downloads;
 }) {
-  const { snapshot, readFailed, submit, reload, busy, occupied } = useContext(Installs)!;
+  const { snapshot, readFailed, submit, reload, busy, occupied, current } = useContext(Installs)!;
   const { attemptId, previousInstallId } = target;
   const task = downloads.tasks?.find(item => item.attempt_id === attemptId);
   const row = snapshot?.installs.find(item => item.attempt_id === attemptId);
@@ -113,6 +137,11 @@ export function InstallDialog({ target, name, downloads }: {
   const pending = useRef(false);
   const settingsRequest = useRef(0);
   const closing = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const paused = useRef(false);
   const reloadTasks = downloads.reload;
 
@@ -213,9 +242,12 @@ export function InstallDialog({ target, name, downloads }: {
     try {
       await submit(target, packageName, unverified && accepted);
     } catch (error) {
-      if (error === 'permission_required') setPermission('ask');
-      else setMessage(feedback(error));
       reloadTasks();
+      if (!current(target) || closing.current) return;
+      if (!mounted.current) {
+        if (error !== 'file_changed') notifyToast(appName + ' · ' + feedback(error), 'warning');
+      } else if (error === 'permission_required') setPermission('ask');
+      else setMessage(feedback(error));
     } finally {
       pending.current = false;
     }

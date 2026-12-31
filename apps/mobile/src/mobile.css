@@ -10,6 +10,7 @@
 @import "../../tauri/src/styles/components-buttons.css";
 @import "../../tauri/src/styles/components-feedback.css";
 @import "../../tauri/src/styles/components-modal.css";
+@import "../../tauri/src/styles/components-toast.css";
 @import "../../tauri/src/styles/utilities-a11y.css";
 
 #root {
@@ -118,6 +119,15 @@ dd { text-align: end; color: var(--text-secondary); overflow-wrap: anywhere; }
 .install-target dd { text-align: start; white-space: normal; }
 .btn-fluent.install-risk { white-space: normal; text-align: start; }
 .install-risk svg { flex: none; }
+
+.toast-container {
+  right: layout(gutter);
+  max-width: calc(100% - 2 * layout(gutter));
+  bottom: layout(gutter);
+}
+.app-window:has(> nav) .toast-container { bottom: 80px; }
+.toast { align-items: center; padding-block: 4px; }
+.toast-close-btn { width: 44px; height: 44px; margin: 0; opacity: 1; }
 
 nav {
   display: flex;

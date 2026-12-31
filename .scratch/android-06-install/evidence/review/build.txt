@@ -1,0 +1,115 @@
+ef23c43e6a06a920ac29239ffb53943d1f11b27b
+02 x86_64
+C933056052453F574930C3A5B46E3A195A4FA6A49598EB33B90E1360A090076B
+package: com.yezi.mobile.debug
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+permission: com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+
+06 browse
+Local main: ['apk_downloads', 'apk_installs', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+Installer: False named packages: 0 private callbacks: 0
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/x86_64/libyezi_mobile.so 84629920 bytes, 6413 classes, adaptive and five legacy icons
+SHA-256 933f73e92614d1bfee38544e2ece1ad790b9d89a595a370a9daebcedc271031a
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+zipalign -c -P 16 4 passed
+package: com.yezi.mobile.debug
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+permission: com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+
+06 x86_64
+Local main: ['apk_downloads', 'apk_installs', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+Installer: True named packages: 43 private callbacks: 1
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'android.permission.REQUEST_INSTALL_PACKAGES', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/x86_64/libyezi_mobile.so 84629920 bytes, 6414 classes, adaptive and five legacy icons
+SHA-256 eaa046904613a43d508a58e7f676cc3f38135d068aba73ffcb3016638d7e8d09
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+zipalign -c -P 16 4 passed
+package: com.yezi.mobile.debug
+uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+permission: com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+
+06 aarch64
+Local main: ['apk_downloads', 'apk_installs', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+Installer: True named packages: 43 private callbacks: 1
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'android.permission.REQUEST_INSTALL_PACKAGES', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/arm64-v8a/libyezi_mobile.so 85649536 bytes, 6414 classes, adaptive and five legacy icons
+SHA-256 9c07c7681c1c2f5d11bcc088530aff53c1a901b8fc35a1c141b2cf9fef9c82af
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+zipalign -c -P 16 4 passed
+package: com.yezi.mobile.debug
+uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+permission: com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+
+06 replay
+Local main: ['apk_downloads', 'apk_installs', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+Installer: True named packages: 44 private callbacks: 1
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'android.permission.REQUEST_INSTALL_PACKAGES', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/x86_64/libyezi_mobile.so 84701128 bytes, 6414 classes, adaptive and five legacy icons
+SHA-256 029630d7e9cf97ccee4d3acb067caad098c100a8254ba257e369fc0b9e98f5c8
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+zipalign -c -P 16 4 passed
+package: com.yezi.mobile.debug
+uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+permission: com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+browse 933f73e92614d1bfee38544e2ece1ad790b9d89a595a370a9daebcedc271031a {'fixture CA': False, 'loopback': False, 'fixture package': False, 'fixture project': False}
+x86_64 eaa046904613a43d508a58e7f676cc3f38135d068aba73ffcb3016638d7e8d09 {'fixture CA': False, 'loopback': False, 'fixture package': False, 'fixture project': False}
+aarch64 9c07c7681c1c2f5d11bcc088530aff53c1a901b8fc35a1c141b2cf9fef9c82af {'fixture CA': False, 'loopback': False, 'fixture package': False, 'fixture project': False}
+replay 029630d7e9cf97ccee4d3acb067caad098c100a8254ba257e369fc0b9e98f5c8 {'fixture CA': True, 'loopback': True, 'fixture package': True, 'fixture project': True}
+Gradle --offline :app:testUniversalDebugUnitTest --rerun-tasks
+tests=9 errors=0 failures=0 skipped=0
+invalidAttemptCannotSelectAFile
+ignoresUnrelatedCallbacks
+rejectsReplacementTruncationAndGrowth
+failedWriteNeverYieldsAReceipt
+mapsSystemFailures
+exactStagedBytes
+interruptedCommitRequiresSealingOrAnAcknowledgement
+pendingIsDeliveredOnceAndTerminalIsFinal
+callbacksAndCommitReturnSerializeAcrossInboxInstances
+callbacksAndCommitReturnSerializeAcrossInboxInstances 100/100 passed
+Replay copy comparison ignoring CRLF against ef23c43e
+apps/mobile 70 tracked files, 0 differences
+crates 456 tracked files, only crates/yezi-net/src/client_registry.rs differs (loopback and CA)
+Yezi Fixture name in libyezi_mobile.so: replay true, browse false, x86_64 false, aarch64 false

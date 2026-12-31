@@ -1,0 +1,245 @@
+== finish ==
+REQUEST_INSTALL_PACKAGES: deny; time=+17s125ms ago
+revoked-ask 3279 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 YeziFixture-universal.apk  yezi/fixture · v2.5.0  已下载 · 包名与设备要求相符  文
+revoked pid 3279
+mCurrentFocus=Window{6bfc58 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|0f9cf9b66f33d11fe4fc0010356e46e9|41d565b09d3fd1d2a949e1e067b46211|0|0
+2|e7c2dd642f174ec8b37d6de29b74e76d|92cd7484cf4d1b0fcb3a1ee95efc9f2e|0|0
+regranted 3279 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 YeziFixture-universal.apk  yezi/fixture · v2.5.0  已下载 · 包名与设备要求相符  文
+regranted pid 3279
+mCurrentFocus=Window{6bfc58 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|0f9cf9b66f33d11fe4fc0010356e46e9|41d565b09d3fd1d2a949e1e067b46211|0|0
+2|e7c2dd642f174ec8b37d6de29b74e76d|92cd7484cf4d1b0fcb3a1ee95efc9f2e|0|0
+mCurrentFocus=Window{1157e88 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+{
+  "enabled": true,
+  "revision": 4,
+  "installs": [
+    {
+      "attempt_id": "e7c2dd642f174ec8b37d6de29b74e76d",
+      "install_id": "6f3d538aa9f47810d1ef09f088a9832e",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "pending"
+    }
+  ],
+  "installed": []
+}
+native inbox [{'attemptId': '0f9cf9b66f33d11fe4fc0010356e46e9', 'installId': '41d565b09d3fd1d2a949e1e067b46211', 'packageName': 'org.yezi.fixture', 'sessionId': 2057104804, 'sha256': '7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65', 'size': 4202898, 'status': 'cancelled'}, {'attemptId': 'e7c2dd642f174ec8b37d6de29b74e76d', 'installId': '6f3d538aa9f47810d1ef09f088a9832e', 'packageName': 'org.yezi.fixture', 'sessionId': 972698339, 'sha256': '7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65', 'size': 4202898, 'status': 'pending'}, {'attemptId': 'e7c2dd642f174ec8b37d6de29b74e76d', 'installId': '92cd7484cf4d1b0fcb3a1ee95efc9f2e', 'packageName': 'org.yezi.fixture', 'sessionId': 35527395, 'sha256': '7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65', 'size': 4202898, 'status': 'conflict'}]
+retry pid 3279
+mCurrentFocus=Window{1157e88 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+1|0f9cf9b66f33d11fe4fc0010356e46e9|41d565b09d3fd1d2a949e1e067b46211|0|0
+2|e7c2dd642f174ec8b37d6de29b74e76d|92cd7484cf4d1b0fcb3a1ee95efc9f2e|0|0
+3|e7c2dd642f174ec8b37d6de29b74e76d|6f3d538aa9f47810d1ef09f088a9832e|1|0
+mCurrentFocus=Window{1157e88 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+after-reclaim pid
+mCurrentFocus=Window{1157e88 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+1|0f9cf9b66f33d11fe4fc0010356e46e9|41d565b09d3fd1d2a949e1e067b46211|0|0
+2|e7c2dd642f174ec8b37d6de29b74e76d|92cd7484cf4d1b0fcb3a1ee95efc9f2e|0|0
+3|e7c2dd642f174ec8b37d6de29b74e76d|6f3d538aa9f47810d1ef09f088a9832e|1|0
+after-system-confirm pid 3607
+mCurrentFocus=Window{9a3093a u0 com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher}
+1|0f9cf9b66f33d11fe4fc0010356e46e9|41d565b09d3fd1d2a949e1e067b46211|0|0
+2|e7c2dd642f174ec8b37d6de29b74e76d|92cd7484cf4d1b0fcb3a1ee95efc9f2e|0|0
+3|e7c2dd642f174ec8b37d6de29b74e76d|6f3d538aa9f47810d1ef09f088a9832e|1|0
+package:<test-package>/base.apk
+native inbox [{'attemptId': '0f9cf9b66f33d11fe4fc0010356e46e9', 'installId': '41d565b09d3fd1d2a949e1e067b46211', 'packageName': 'org.yezi.fixture', 'sessionId': 2057104804, 'sha256': '7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65', 'size': 4202898, 'status': 'cancelled'}, {'attemptId': 'e7c2dd642f174ec8b37d6de29b74e76d', 'installId': '6f3d538aa9f47810d1ef09f088a9832e', 'packageName': 'org.yezi.fixture', 'sessionId': 972698339, 'sha256': '7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65', 'size': 4202898, 'status': 'success'}, {'attemptId': 'e7c2dd642f174ec8b37d6de29b74e76d', 'installId': '92cd7484cf4d1b0fcb3a1ee95efc9f2e', 'packageName': 'org.yezi.fixture', 'sessionId': 35527395, 'sha256': '7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65', 'size': 4202898, 'status': 'conflict'}]
+versionCode=25 minSdk=24 targetSdk=36
+    versionName=2.5.0
+    installerPackageName=com.yezi.mobile.debug
+7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65  <test-package>/base.apk
+== compare ==
+browse Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1224
+WaitTime: 1239
+Complete
+browse pid 3725
+mCurrentFocus=Window{839f872 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|0f9cf9b66f33d11fe4fc0010356e46e9|41d565b09d3fd1d2a949e1e067b46211|0|0
+2|e7c2dd642f174ec8b37d6de29b74e76d|92cd7484cf4d1b0fcb3a1ee95efc9f2e|0|0
+3|e7c2dd642f174ec8b37d6de29b74e76d|6f3d538aa9f47810d1ef09f088a9832e|1|0
+package:<test-package>/base.apk
+{
+  "enabled": false,
+  "revision": 0,
+  "installs": [],
+  "installed": []
+}
+clean-browse-mine 3725 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 本地收藏 0  还没有收藏，在应用详情中点击「收藏」即可添加。  首页 发现 我的
+clean-browse-tasks 3725 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 YeziFixture-universal.apk  yezi/fixture · v2.5.0  已下载 · 包名与设备要求相符  文
+x86_64 Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1930
+WaitTime: 1949
+Complete
+x86_64 pid 3898
+mCurrentFocus=Window{c803455 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|0f9cf9b66f33d11fe4fc0010356e46e9|41d565b09d3fd1d2a949e1e067b46211|0|0
+2|e7c2dd642f174ec8b37d6de29b74e76d|92cd7484cf4d1b0fcb3a1ee95efc9f2e|0|0
+3|e7c2dd642f174ec8b37d6de29b74e76d|6f3d538aa9f47810d1ef09f088a9832e|1|0
+package:<test-package>/base.apk
+{
+  "enabled": true,
+  "revision": 1,
+  "installs": [
+    {
+      "attempt_id": "e7c2dd642f174ec8b37d6de29b74e76d",
+      "install_id": "6f3d538aa9f47810d1ef09f088a9832e",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "unknown"
+    }
+  ],
+  "installed": []
+}
+clean-x86_64-mine 3898 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 0  还没有经叶子确认的安装记录。  本地收藏 0  还没有收藏，在应用详情中点击「收藏」即可添加。  首页
+clean-x86_64-tasks 3898 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 YeziFixture-universal.apk  yezi/fixture · v2.5.0  已下载 · 包名与设备要求相符  文
+{
+  "enabled": true,
+  "revision": 1,
+  "installs": [
+    {
+      "attempt_id": "e7c2dd642f174ec8b37d6de29b74e76d",
+      "install_id": "6f3d538aa9f47810d1ef09f088a9832e",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "unknown"
+    }
+  ],
+  "installed": []
+}
+replay Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1959
+WaitTime: 2027
+Complete
+replay pid 4088
+mCurrentFocus=Window{5934911 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|0f9cf9b66f33d11fe4fc0010356e46e9|41d565b09d3fd1d2a949e1e067b46211|0|0
+2|e7c2dd642f174ec8b37d6de29b74e76d|92cd7484cf4d1b0fcb3a1ee95efc9f2e|0|0
+3|e7c2dd642f174ec8b37d6de29b74e76d|6f3d538aa9f47810d1ef09f088a9832e|0|1
+package:<test-package>/base.apk
+{
+  "enabled": true,
+  "revision": 1,
+  "installs": [
+    {
+      "attempt_id": "e7c2dd642f174ec8b37d6de29b74e76d",
+      "install_id": "6f3d538aa9f47810d1ef09f088a9832e",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed"
+    }
+  ],
+  "installed": [
+    {
+      "attempt_id": "e7c2dd642f174ec8b37d6de29b74e76d",
+      "install_id": "6f3d538aa9f47810d1ef09f088a9832e",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed",
+      "version_name": "2.5.0"
+    }
+  ]
+}
+clean-replay-mine 4088 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 本地收藏 0
+clean-replay-tasks 4088 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 YeziFixture-universal.apk  yezi/fixture · v2.5.0  已下载 · 包名与设备要求相符  文
+clean-complete 4088 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 YeziFixture-universal.apk  yezi/fixture · v2.5.0  已下载 · 包名与设备要求相符  文
+{
+  "enabled": true,
+  "revision": 1,
+  "installs": [
+    {
+      "attempt_id": "e7c2dd642f174ec8b37d6de29b74e76d",
+      "install_id": "6f3d538aa9f47810d1ef09f088a9832e",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed"
+    }
+  ],
+  "installed": [
+    {
+      "attempt_id": "e7c2dd642f174ec8b37d6de29b74e76d",
+      "install_id": "6f3d538aa9f47810d1ef09f088a9832e",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed",
+      "version_name": "2.5.0"
+    }
+  ]
+}
+last pid 4088
+mCurrentFocus=Window{5934911 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|0f9cf9b66f33d11fe4fc0010356e46e9|41d565b09d3fd1d2a949e1e067b46211|0|0
+2|e7c2dd642f174ec8b37d6de29b74e76d|92cd7484cf4d1b0fcb3a1ee95efc9f2e|0|0
+3|e7c2dd642f174ec8b37d6de29b74e76d|6f3d538aa9f47810d1ef09f088a9832e|0|1
+package:<test-package>/base.apk
+{
+  "enabled": true,
+  "revision": 1,
+  "installs": [
+    {
+      "attempt_id": "e7c2dd642f174ec8b37d6de29b74e76d",
+      "install_id": "6f3d538aa9f47810d1ef09f088a9832e",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed"
+    }
+  ],
+  "installed": [
+    {
+      "attempt_id": "e7c2dd642f174ec8b37d6de29b74e76d",
+      "install_id": "6f3d538aa9f47810d1ef09f088a9832e",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed",
+      "version_name": "2.5.0"
+    }
+  ]
+}
+repeat pid 4088
+mCurrentFocus=Window{5934911 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|0f9cf9b66f33d11fe4fc0010356e46e9|41d565b09d3fd1d2a949e1e067b46211|0|0
+2|e7c2dd642f174ec8b37d6de29b74e76d|92cd7484cf4d1b0fcb3a1ee95efc9f2e|0|0
+3|e7c2dd642f174ec8b37d6de29b74e76d|6f3d538aa9f47810d1ef09f088a9832e|0|1
+package:<test-package>/base.apk

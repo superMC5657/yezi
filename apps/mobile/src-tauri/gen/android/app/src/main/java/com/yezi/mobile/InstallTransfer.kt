@@ -45,7 +45,7 @@ internal data class InstallTarget(
         status: Int,
         verificationFailed: Boolean
     ): String? {
-        if (previous != "submitted" && previous != "committed" && previous != "pending") return null
+        if (!awaitingCallback(previous)) return null
         if (action != install || session != sessionId || session < 0) return null
         if (packageName != null && packageName != name) return null
         return when (status) {
@@ -60,6 +60,33 @@ internal data class InstallTarget(
             else -> null
         }
     }
+}
+
+internal fun awaitingCallback(status: String) =
+    status == "submitted" || status == "committed" || status == "pending"
+
+// The worker and manifest receiver open separate handles to the same private files.
+internal abstract class InstallReceipts {
+    protected companion object {
+        val lock = Any()
+    }
+
+    abstract fun read(id: String): Pair<InstallTarget, String>?
+    abstract fun save(target: InstallTarget, status: String)
+
+    fun update(
+        id: String, transition: (InstallTarget, String) -> String?
+    ): Pair<InstallTarget, String>? = synchronized(lock) {
+        val (target, previous) = read(id) ?: return null
+        val next = transition(target, previous) ?: return null
+        save(target, next)
+        target to next
+    }
+
+    fun advance(target: InstallTarget, from: String, to: String): Boolean =
+        update(target.install) { bound, previous ->
+            if (bound == target && previous == from) to else null
+        } != null
 }
 
 // API 24–25 cannot report sealing. Intent to submit alone proves nothing.

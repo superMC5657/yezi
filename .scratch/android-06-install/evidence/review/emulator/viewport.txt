@@ -1,0 +1,26 @@
+WebView [width,height,dpr] [[scrollTop,clientHeight,scrollHeight,clientWidth,scrollWidth]] CSS px
+local-search [412, 818, 2.625] [[0, 702, 702, 412, 412]] minHeight 44
+local-detail [412, 818, 2.625] [[195.04762268066406, 766, 961, 412, 412]] minHeight 44
+final-risk [412, 818, 2.625] [[276.19049072265625, 766, 1043, 412, 412]] minHeight 44
+final-explain [412, 818, 2.625] [[276.19049072265625, 766, 1043, 412, 412]] minHeight 44
+final-reject [412, 818, 2.625] [[276.19049072265625, 766, 1043, 412, 412]] minHeight 44
+final-returned [412, 818, 2.625] [[276.19049072265625, 766, 1043, 412, 412]] minHeight 44
+final-landscape [818, 388, 2.625] [[276.19049072265625, 336, 1043, 720, 720]] minHeight 44
+final-cancel [412, 818, 2.625] [[276.19049072265625, 766, 1068, 412, 412]] minHeight 44
+changed [412, 818, 2.625] [[225.90475463867188, 766, 992, 412, 412]] minHeight 44
+conflict-confirmed [412, 818, 2.625] [[0, 766, 766, 412, 412]] minHeight 44
+revoked-ask [412, 818, 2.625] [[0, 766, 766, 412, 412]] minHeight 44
+regranted [412, 818, 2.625] [[0, 766, 766, 412, 412]] minHeight 44
+clean-browse-tasks [412, 818, 2.625] [[0, 766, 766, 412, 412]] minHeight 44
+clean-x86_64-tasks [412, 818, 2.625] [[0, 766, 766, 412, 412]] minHeight 44
+clean-replay-mine [412, 818, 2.625] [[0, 702, 702, 412, 412]] minHeight 44
+clean-complete [412, 818, 2.625] [[0, 766, 766, 412, 412]] minHeight 44
+journey-search [412, 818, 2.625] [[0, 702, 702, 412, 412]] minHeight 44
+journey-detail [412, 818, 2.625] [[67.42857360839844, 766, 834, 412, 412]] minHeight 44
+journey-download [412, 818, 2.625] [[256.76190185546875, 766, 1023, 412, 412]] minHeight 44
+journey-confirm [412, 818, 2.625] [[256.76190185546875, 766, 1023, 412, 412]] minHeight 44
+journey-return [412, 818, 2.625] [[256.76190185546875, 766, 1023, 412, 412]] minHeight 44
+journey-success [412, 818, 2.625] [[222.4761962890625, 766, 989, 412, 412]] minHeight 44
+journey-restart [412, 818, 2.625] [[0, 702, 702, 412, 412]] minHeight 44
+mine-detail [412, 818, 2.625] [[168.76190185546875, 766, 935, 412, 412]] minHeight 44
+mine-back [412, 818, 2.625] [[0, 702, 702, 412, 412]] minHeight 44

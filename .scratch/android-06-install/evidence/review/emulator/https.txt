@@ -1,0 +1,43 @@
+Host, path, fixture response mode
+api.github.com /repos/localsend/localsend/releases/latest absentapi.github.com
+ /repos/localsend/localsend absent
+api.github.com /repos/localsend/localsend/readme absent
+api.github.com /repos/yezi/fixture/releases/latest absent
+api.github.com /repos/yezi/fixture absent
+api.github.com /repos/yezi/fixture/readme absent
+github.com /yezi/fixture/releases/download/v2.5.0/YeziFixture-universal.apk absent
+api.github.com /repos/yezi/fixture/releases/latest verifiedapi.github.com
+ /repos/yezi/fixture verified
+api.github.com /repos/yezi/fixture/readme verified
+github.com /yezi/fixture/releases/download/v2.5.0/YeziFixture-universal.apk verified
+api.github.com /repos/localsend/localsend/releases/latestapi.github.com verified
+/repos/localsend/localsend verified
+api.github.com /repos/localsend/localsend/readme verified
+api.github.com /repos/yezi/fixture/releases/latest verified
+api.github.com /repos/yezi/fixture verified
+api.github.com /repos/yezi/fixture/readme verified
+github.com /yezi/fixture/releases/download/v2.5.0/YeziFixture-universal.apk verified
+HTTP results
+127.0.0.1 - - [01/Jan/2027 06:05:05] "GET /repos/localsend/localsend/releases/latest HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:05:05] "GET /repos/localsend/localsend HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:05:05] code 404, message Not Found
+127.0.0.1 - - [01/Jan/2027 06:05:05] "GET /repos/localsend/localsend/readme HTTP/1.1" 404 -
+127.0.0.1 - - [01/Jan/2027 06:05:06] "GET /repos/yezi/fixture/releases/latest HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:05:06] "GET /repos/yezi/fixture HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:05:06] code 404, message Not Found
+127.0.0.1 - - [01/Jan/2027 06:05:06] "GET /repos/yezi/fixture/readme HTTP/1.1" 404 -
+127.0.0.1 - - [01/Jan/2027 06:05:25] "GET /yezi/fixture/releases/download/v2.5.0/YeziFixture-universal.apk HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:06:14] "GET /repos/yezi/fixture/releases/latest HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:06:14] "GET /repos/yezi/fixture HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:06:14] code 404, message Not Found
+127.0.0.1 - - [01/Jan/2027 06:06:14] "GET /repos/yezi/fixture/readme HTTP/1.1" 404 -
+127.0.0.1 - - [01/Jan/2027 06:06:14] "GET /yezi/fixture/releases/download/v2.5.0/YeziFixture-universal.apk HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:09:42] "GET /repos/localsend/localsend HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:09:42] "GET /repos/localsend/localsend/releases/latest HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:09:42] code 404, message Not Found
+127.0.0.1 - - [01/Jan/2027 06:09:42] "GET /repos/localsend/localsend/readme HTTP/1.1" 404 -
+127.0.0.1 - - [01/Jan/2027 06:09:42] "GET /repos/yezi/fixture/releases/latest HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:09:42] "GET /repos/yezi/fixture HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 06:09:42] code 404, message Not Found
+127.0.0.1 - - [01/Jan/2027 06:09:42] "GET /repos/yezi/fixture/readme HTTP/1.1" 404 -
+127.0.0.1 - - [01/Jan/2027 06:09:51] "GET /yezi/fixture/releases/download/v2.5.0/YeziFixture-universal.apk HTTP/1.1" 200 -
