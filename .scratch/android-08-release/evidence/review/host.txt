@@ -1,0 +1,20 @@
+test services::apk_download::tests::installation::a_late_package_preview_cannot_replace_the_new_prompt ... ok
+test services::apk_download::tests::installation::a_late_success_cannot_replace_a_newer_external_version_while_unknown ... ok
+test services::apk_download::tests::installation::lost_creation_reply_and_changed_release_abandon_before_commit ... ok
+test services::apk_download::tests::installation::lost_commit_visibility_and_unrelated_package_are_never_success ... ok
+test services::apk_download::tests::installation::release_changed_during_copy_abandons_the_written_session ... ok
+test services::apk_download::tests::installation::restricted_and_late_observations_preserve_evidence_until_confirmed_removed ... ok
+test services::apk_download::tests::installation::restart_and_late_callbacks_cannot_replay_or_misattribute_success ... ok
+test services::apk_download::tests::late_start_cannot_replace_a_newer_terminal_attempt ... ok
+test services::apk_download::tests::private_https_transfer_and_inspection ... ignored, apps/mobile/tests/https_download.py supplies an isolated mirror and CA
+test services::apk_download::tests::mismatch_survives_late_cancel_but_cannot_replace_a_retry ... ok
+test services::apk_download::updates::tests::a_rule_changed_in_flight_takes_effect_before_publication ... ok
+test services::apk_download::updates::tests::changed_release_source_requires_review_and_does_not_reuse_previous_tag ... ok
+test services::apk_download::updates::tests::old_inventory_finishing_last_does_not_trigger_a_second_batch ... ok
+test services::apk_download::updates::tests::offline_snapshot_rechecks_frozen_skipped_and_changed_package_mapping ... ok
+test services::apk_download::updates::tests::superseded_batch_and_replaced_installation_cannot_write_old_results ... ok
+test result: ok. 426 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 45.16s
+test session::installs::tests::a_slow_device_query_cannot_restart_a_superseded_check ... ok
+test session::installs::tests::cold_snapshot_never_checks_permission_or_creates_a_session ... ok
+test session::tests::failed_path_resolution_can_retry_and_cache_loss_preserves_private_database ... ok
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.99s

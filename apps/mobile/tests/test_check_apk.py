@@ -127,7 +127,11 @@ class CandidateTests(unittest.TestCase):
         verify.return_value = (v2 + signer).encode()
         with patch("builtins.print"):
             apk.check_signature(Path("test.apk"), cert)
-        align.assert_called_once()
+            align.assert_called_once_with(
+                [apk.tools() / "zipalign", "-c", "-P", "16", "4", Path("test.apk")], check=True)
+            verify.assert_called_once_with(
+                [Path("jdk/bin/java"), "-jar", apk.tools() / "lib/apksigner.jar",
+                 "verify", "--verbose", "--print-certs", Path("test.apk")])
         for report in (v2 + signer.replace(cert, "b" * 64), v2 + signer * 2, v2, signer):
             verify.return_value = report.encode()
             with self.subTest(report=report), self.assertRaises(SystemExit):

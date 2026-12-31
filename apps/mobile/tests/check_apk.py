@@ -67,6 +67,14 @@ def tools():
     return Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
 
 
+def apksigner():
+    return [Path(os.environ["JAVA_HOME"]) / "bin/java", "-jar", tools() / "lib/apksigner.jar"]
+
+
+def check_alignment(path):
+    subprocess.run([tools() / "zipalign", "-c", "-P", "16", "4", path], check=True)
+
+
 def dump(path, kind, *args):
     return subprocess.check_output([tools() / "aapt2", "dump", kind, path, *args]).decode()
 
@@ -124,13 +132,12 @@ def check_manifest(path, browse, test_release):
 def check_signature(path, expected):
     # Invoke the SDK's verifier directly, including on Windows with spaces in the APK path.
     report = subprocess.check_output(
-        [Path(os.environ["JAVA_HOME"]) / "bin/java", "-jar", tools() / "lib/apksigner.jar",
-         "verify", "--verbose", "--print-certs", path]
+        [*apksigner(), "verify", "--verbose", "--print-certs", path]
     ).decode(errors="replace")
     certs = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})\b", report)
     require(certs == [expected], "Expected one signer with the pinned test certificate")
     require("Verified using v2 scheme (APK Signature Scheme v2): true" in report, "Missing v2 signature")
-    subprocess.run([tools() / "zipalign", "-c", "-P", "16", "4", path], check=True)
+    check_alignment(path)
     print(path.name, "v2 verified, certificate SHA-256", expected)
 
 

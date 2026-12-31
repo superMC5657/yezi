@@ -1,0 +1,35 @@
+69939087f8900d9403fea516cfe295a5ec3129af6ed6b6bb80d1dde261b3e981 21557471
+0 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile/.MainActivity
+TotalTime: 494
+WaitTime: 499
+Complete
+1 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile/.MainActivity
+TotalTime: 853
+WaitTime: 864
+Complete
+['Total frames rendered: 308', 'Janky frames: 36 (11.69%)', '50th percentile: 30ms', '90th percentile: 38ms', '95th percentile: 42ms', '99th percentile: 53ms', '50th gpu percentile: 5ms', '90th gpu percentile: 18ms', '95th gpu percentile: 21ms']
+2 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile/.MainActivity
+TotalTime: 839
+WaitTime: 862
+Complete
+['Total frames rendered: 315', 'Janky frames: 25 (7.94%)', '50th percentile: 29ms', '90th percentile: 38ms', '95th percentile: 38ms', '99th percentile: 44ms', '50th gpu percentile: 7ms', '90th gpu percentile: 17ms', '95th gpu percentile: 19ms']
+3 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile/.MainActivity
+TotalTime: 470
+WaitTime: 477
+Complete
+['Total frames rendered: 285', 'Janky frames: 41 (14.39%)', '50th percentile: 32ms', '90th percentile: 38ms', '95th percentile: 42ms', '99th percentile: 48ms', '50th gpu percentile: 5ms', '90th gpu percentile: 17ms', '95th gpu percentile: 20ms']
+           TOTAL PSS:   110630            TOTAL RSS:   272720      TOTAL SWAP (KB):        0
+           TOTAL PSS:   109367            TOTAL RSS:   271308      TOTAL SWAP (KB):        0
+           TOTAL PSS:   109510            TOTAL RSS:   271624      TOTAL SWAP (KB):        0

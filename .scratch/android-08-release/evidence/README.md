@@ -1,8 +1,8 @@
 # Android 08 · 首版验收索引
 
-**仅限本地测试，正式发布受阻。** [结论、渠道和撤回方案](decision.md) · [四份 APK 与证书](candidate.md) · [性能与磁盘](perf/README.md)
+**仅限本地测试，正式发布受阻。** [复审与修复后测试包 #4006 → #4007](review/README.md) · [结论、渠道和撤回方案](decision.md) · [四份 APK 与证书](candidate.md) · [性能与磁盘](perf/README.md)
 
-2027-01-01，Windows 10 x64。起点 `474ae06edba4255f0b31fb3cf79b7ccaebc7c2a8`。按 [ADR-0037](../../../docs/adr/0037-unified-core-workspace-and-layered-crates.md) 从 [Tauri run](../../../apps/tauri/src-tauri/src/lib.rs)、[GPUI main](../../../apps/gpui/src/main.rs) 对照 CoreRuntime::prepare、bootstrap_prepared 和共享门面。桌面启动快照、搜索与安装保留各自入口，Android 只经 [移动会话](../../../apps/mobile/src-tauri/src/session.rs) 调核心。来源设置、系统事实和 JNI 兼容落在移动工程，未更改共享规则。`git diff --exit-code 474ae06e HEAD -- .github/workflows apps/gpui apps/tauri crates xtask config scripts Cargo.lock pnpm-lock.yaml` 退出 0。
+2027-01-01，Windows 10 x64。起点 `474ae06edba4255f0b31fb3cf79b7ccaebc7c2a8`。按 [ADR-0037](../../../docs/adr/0037-unified-core-workspace-and-layered-crates.md) 从 [Tauri run](../../../apps/tauri/src-tauri/src/lib.rs)、[GPUI main](../../../apps/gpui/src/main.rs) 对照 CoreRuntime::prepare、bootstrap_prepared 和共享门面。桌面启动快照、搜索与安装保留各自入口，Android 只经 [移动会话](../../../apps/mobile/src-tauri/src/session.rs) 调核心。来源设置、系统事实和 JNI 兼容落在移动工程，未更改共享规则。`git diff --exit-code 474ae06e df3d7424 -- .github/workflows apps/gpui apps/tauri crates xtask config scripts Cargo.lock pnpm-lock.yaml` 退出 0。
 
 | 检查 | 状态和复验入口 |
 | --- | --- |

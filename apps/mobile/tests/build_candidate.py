@@ -11,7 +11,7 @@ import sys
 import tempfile
 from zipfile import ZipFile
 
-from check_apk import check_identity, dump, require
+from check_apk import apksigner, check_alignment, check_identity, dump, require
 
 MOBILE = Path(__file__).resolve().parents[1]
 ANDROID = MOBILE / "src-tauri/gen/android"
@@ -26,9 +26,7 @@ def library_digests(path, abis):
 
 def build(output, code):
     output.mkdir(parents=True, exist_ok=False)
-    sdk = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
     java = Path(os.environ["JAVA_HOME"]) / "bin"
-    signer = [java / "java", "-jar", sdk / "lib/apksigner.jar"]
     version = json.loads((MOBILE.parents[1] / "package.json").read_bytes())["version"]
     env = dict(os.environ, ORG_GRADLE_PROJECT_yeziInstall="true")
     pnpm = shutil.which("pnpm")
@@ -67,8 +65,8 @@ def build(output, code):
             _, actual_code, actual_version = check_identity(dump(UNSIGNED, "badging"), test_release=True)
             require((actual_code, actual_version) == (number, version), "Unexpected test release version")
             path = output / f"{kind}-{number}.apk"
-            run(sdk / "zipalign", "-c", "-P", "16", "4", UNSIGNED)
-            run(*signer, "sign", "--ks", key, "--ks-pass", "env:YEZI_EPHEMERAL", "--v4-signing-enabled",
+            check_alignment(UNSIGNED)
+            run(*apksigner(), "sign", "--ks", key, "--ks-pass", "env:YEZI_EPHEMERAL", "--v4-signing-enabled",
                 "false", "--out", path, UNSIGNED, signing=True)
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             print(path, path.stat().st_size, digest, flush=True)

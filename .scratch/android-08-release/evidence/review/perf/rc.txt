@@ -1,0 +1,35 @@
+df55da81c021cbd2e39d430f4a770c312deb7790fc94fcd38d121d15a0530891 42447144
+0 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 591
+WaitTime: 592
+Complete
+1 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 801
+WaitTime: 803
+Complete
+['Total frames rendered: 311', 'Janky frames: 29 (9.32%)', '50th percentile: 30ms', '90th percentile: 38ms', '95th percentile: 38ms', '99th percentile: 48ms', '50th gpu percentile: 7ms', '90th gpu percentile: 17ms', '95th gpu percentile: 20ms']
+2 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 832
+WaitTime: 849
+Complete
+['Total frames rendered: 312', 'Janky frames: 34 (10.90%)', '50th percentile: 31ms', '90th percentile: 38ms', '95th percentile: 38ms', '99th percentile: 42ms', '50th gpu percentile: 6ms', '90th gpu percentile: 15ms', '95th gpu percentile: 19ms']
+3 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 807
+WaitTime: 809
+Complete
+['Total frames rendered: 311', 'Janky frames: 26 (8.36%)', '50th percentile: 32ms', '90th percentile: 38ms', '95th percentile: 40ms', '99th percentile: 44ms', '50th gpu percentile: 7ms', '90th gpu percentile: 19ms', '95th gpu percentile: 20ms']
+           TOTAL PSS:   111896            TOTAL RSS:   273980      TOTAL SWAP (KB):        0
+           TOTAL PSS:   110939            TOTAL RSS:   272960      TOTAL SWAP (KB):        0
+           TOTAL PSS:   110675            TOTAL RSS:   272528      TOTAL SWAP (KB):        0

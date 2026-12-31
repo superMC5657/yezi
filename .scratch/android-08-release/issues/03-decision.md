@@ -21,3 +21,10 @@ Status: needs-triage
 
 - `git diff --exit-code 474ae06e HEAD` 按[验收索引](../evidence/README.md)限定路径为空。`apksigner verify --verbose --print-certs` 与 `check_apk.py` 通过。两个模拟器实测系统升级，受管应用另走隔离 HTTPS 回放。旧 WebView 无法浏览，ARM64 无获准真机，签名和渠道归属未定。未验证平台和失败项见[矩阵](02-matrix.md)。
 - **不进入正式发布评审**。仅留本地测试文件，可继续后续开发。无正式签名候选或已发布版本。已查 Tauri 打包、Android 签名、地区验证和 Play 权限政策，无控制台操作、上传、发布或推送。未实施后续阶段。
+
+### 2027-01-01 · 08 复验结论，继续阻止正式发布
+
+基线 `474ae06e`，交付 `df3d7424`，产品 `3cfbed36`，检查器 `5c5b2179`。Windows x64、Rust 1.101.0、Tauri CLI 2.11.4、JDK 24.0.2、adb 37。见[两批签名、设备结果、未跑项与 09–22 复测入口](../evidence/review/README.md)和[发布决定与撤回方案](../evidence/decision.md)。
+
+- `apksigner verify --verbose --print-certs` 通过。原 `git diff --exit-code` 空差异限定 df3d7424。终点 3cfbed36 包含共享 gutter-min 及其测试，原宽范围命令返回 1，限定工作流、两桌面后端、核心、配置、脚本和锁文件返回 0。发布脚本 16/16、CI 计划 7/7。
+- 复核官方打包、签名、地区验证及安装权限政策。两批均为测试包，无正式签名候选或已发布版本。真机、渠道、签名归属及原样包联网全链仍待验，旧 WebView 不可浏览。不进入发布评审。无真实提交、发布或推送，未进入下一阶段。

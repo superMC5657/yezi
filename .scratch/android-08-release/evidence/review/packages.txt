@@ -1,0 +1,37 @@
+Test certificate SHA-256 05c9e2f3c006f7c5373761945e8f261960a9304f27da2263559294b4389e49ca
+C:\Yezi08Review-df3d7424\rc\test-4006.apk 42447144 bytes, SHA-256 3dfab287a2b2b0d7618bc0a4d79d2cd1ab6b324f9072e3eed1b13ef68f641141
+test-4006.apk v2 verified, certificate SHA-256 05c9e2f3c006f7c5373761945e8f261960a9304f27da2263559294b4389e49ca
+Local main: ['apk_downloads', 'apk_installs', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'check_apk_updates', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'manage_apk', 'preview_apk_install', 'preview_apk_link', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+Installer: True named packages: 43 private callbacks: 1
+package: name='com.yezi.mobile.test' versionCode='4006' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'android.permission.REQUEST_DELETE_PACKAGES', 'android.permission.REQUEST_INSTALL_PACKAGES', 'com.yezi.mobile.test.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/arm64-v8a/libyezi_mobile.so 19559696 bytes
+lib/x86_64/libyezi_mobile.so 21552528 bytes
+1582 classes, adaptive and five legacy icons
+C:\Yezi08Review-df3d7424\rc\test-4007.apk 42447144 bytes, SHA-256 df55da81c021cbd2e39d430f4a770c312deb7790fc94fcd38d121d15a0530891
+test-4007.apk v2 verified, certificate SHA-256 05c9e2f3c006f7c5373761945e8f261960a9304f27da2263559294b4389e49ca
+Local main: ['apk_downloads', 'apk_installs', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'check_apk_updates', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'manage_apk', 'preview_apk_install', 'preview_apk_link', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+Installer: True named packages: 43 private callbacks: 1
+package: name='com.yezi.mobile.test' versionCode='4007' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'android.permission.REQUEST_DELETE_PACKAGES', 'android.permission.REQUEST_INSTALL_PACKAGES', 'com.yezi.mobile.test.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/arm64-v8a/libyezi_mobile.so 19559696 bytes
+lib/x86_64/libyezi_mobile.so 21552528 bytes
+1582 classes, adaptive and five legacy icons
+test-4006.apk v2 verified, certificate SHA-256 05c9e2f3c006f7c5373761945e8f261960a9304f27da2263559294b4389e49ca
+Prior test APK 4006 -> 4007 prior SHA-256 3dfab287a2b2b0d7618bc0a4d79d2cd1ab6b324f9072e3eed1b13ef68f641141
+C:\Yezi08Review-df3d7424\rc\arm64-4007.apk 20889822 bytes, SHA-256 ab7f9bdd59952f778e8e9bcb9bc0d0023485441af8612cb5e17f0dfba6e85d55
+arm64-4007.apk v2 verified, certificate SHA-256 05c9e2f3c006f7c5373761945e8f261960a9304f27da2263559294b4389e49ca
+Local main: ['apk_downloads', 'apk_installs', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'check_apk_updates', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'manage_apk', 'preview_apk_install', 'preview_apk_link', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+Installer: True named packages: 43 private callbacks: 1
+package: name='com.yezi.mobile.test' versionCode='4007' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'android.permission.REQUEST_DELETE_PACKAGES', 'android.permission.REQUEST_INSTALL_PACKAGES', 'com.yezi.mobile.test.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/arm64-v8a/libyezi_mobile.so 19559696 bytes
+1582 classes, adaptive and five legacy icons
+test-4006.apk v2 verified, certificate SHA-256 05c9e2f3c006f7c5373761945e8f261960a9304f27da2263559294b4389e49ca
+Prior test APK 4006 -> 4007 prior SHA-256 3dfab287a2b2b0d7618bc0a4d79d2cd1ab6b324f9072e3eed1b13ef68f641141
+C:\Yezi08Review-df3d7424\rc\x64-4007.apk 22884571 bytes, SHA-256 58bfc8db4d5b7fcefc8c045d2795127091d8769b55040cd738b136bdbbc785fa
+x64-4007.apk v2 verified, certificate SHA-256 05c9e2f3c006f7c5373761945e8f261960a9304f27da2263559294b4389e49ca
+Local main: ['apk_downloads', 'apk_installs', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'check_apk_updates', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'manage_apk', 'preview_apk_install', 'preview_apk_link', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+Installer: True named packages: 43 private callbacks: 1
+package: name='com.yezi.mobile.test' versionCode='4007' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'android.permission.REQUEST_DELETE_PACKAGES', 'android.permission.REQUEST_INSTALL_PACKAGES', 'com.yezi.mobile.test.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/x86_64/libyezi_mobile.so 21552528 bytes
+1582 classes, adaptive and five legacy icons
+test-4006.apk v2 verified, certificate SHA-256 05c9e2f3c006f7c5373761945e8f261960a9304f27da2263559294b4389e49ca
+Prior test APK 4006 -> 4007 prior SHA-256 3dfab287a2b2b0d7618bc0a4d79d2cd1ab6b324f9072e3eed1b13ef68f641141
