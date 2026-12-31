@@ -237,17 +237,7 @@ pub async fn search_apps(
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> crate::AppResult<Vec<AppSummary>> {
-    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
-
-    let results = state.catalog.search_local_catalog(&query);
-    let filtered: Vec<AppSummary> = if hidden_ids.is_empty() {
-        results
-    } else {
-        results
-            .into_iter()
-            .filter(|a| !hidden_ids.contains(&a.core.id))
-            .collect()
-    };
+    let filtered = super::catalog_browse::visible_apps(state, &query, None, None)?;
     let paged = paginate_optional(filtered, limit, offset);
     Ok(paged)
 }

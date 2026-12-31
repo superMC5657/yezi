@@ -1,0 +1,97 @@
+import { useEffect, useRef, useState } from 'react';
+import { Bookmark, LoaderCircle, RefreshCw } from 'lucide-react';
+import { PageHeader } from '../../tauri/src/components/PageHeader';
+import { formatPlatformLabels } from '../../tauri/src/lib/platformFilter';
+import { catalog, type Detail } from './catalog';
+import type { CatalogRow } from './commands';
+import { AppIcon, Loading, Notice } from './components';
+import type { useFavorites } from './useFavorites';
+
+function useDetail(id: string, automatic: boolean, offline: boolean, revision?: number) {
+  const [detail, setDetail] = useState<Detail>();
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const consumed = useRef(0);
+  useEffect(() => {
+    if (revision === undefined) return;
+    const manual = consumed.current !== attempt;
+    consumed.current = attempt;
+    let current = true;
+    setLoading(true);
+    setFailed(false);
+    async function read() {
+      const local = await catalog.detail(id, 'cached').catch(() => undefined);
+      if (!current) return;
+      if (local) setDetail(local);
+      if (offline || (!automatic && !manual)) {
+        setFailed(!local);
+      } else if (manual || !local || local.is_stale || local.status === 'uncached' || local.status === 'unavailable') {
+        const latest = await catalog.detail(id, manual ? 'refresh' : 'normal');
+        if (current) {
+          setDetail(latest);
+          setFailed(latest.status === 'unavailable');
+        }
+      }
+    }
+    read().catch(() => { if (current) setFailed(true); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [id, automatic, offline, revision, attempt]);
+
+  return { detail, failed, loading, refresh: () => setAttempt(value => value + 1) };
+}
+
+export function DetailPage({ app, favorites, automatic, offline, revision }: {
+  app: CatalogRow; favorites: ReturnType<typeof useFavorites>; automatic: boolean;
+  offline: boolean; revision?: number;
+}) {
+  const { detail, failed, loading, refresh } = useDetail(app.id, automatic, offline, revision);
+  const saved = favorites.apps?.some(row => row.id === app.id);
+  const busy = favorites.pending.has(app.id);
+  const cached = detail?.cached_at != null;
+
+  const summaryOnly = !detail || detail.status === 'uncached' || (detail.status === 'unavailable' && !cached);
+  const version = summaryOnly ? app.latest_version : detail.version;
+  const released = summaryOnly ? app.released_at : detail.released_at;
+  return <>
+    <PageHeader title={app.name} icon={<AppIcon app={app} size="lg" online={automatic && !offline} />} />
+    <p className="intro">{detail?.description || app.description || app.id}</p>
+    <div className="detail-actions">
+      <button className={'btn-fluent ' + (saved ? 'btn-fill' : 'btn-primary')}
+        aria-pressed={saved} aria-busy={busy} disabled={busy || saved === undefined}
+        onClick={() => favorites.toggle(app)}>
+        {busy ? <LoaderCircle className="icon-spin" aria-hidden="true" /> :
+          <Bookmark aria-hidden="true" fill={saved ? 'currentColor' : 'none'} />}
+        {saved ? '取消收藏' : '收藏'}
+      </button>
+      <button className="btn-fluent btn-ghost" onClick={refresh} aria-busy={loading} disabled={loading || offline}>
+        <RefreshCw className={loading ? 'icon-spin' : undefined} aria-hidden="true" />刷新详情
+      </button>
+    </div>
+    {favorites.readFailed && <Notice retry={favorites.retry}>无法读取收藏</Notice>}
+    {favorites.failed.has(app.id) && <Notice>收藏保存失败，原有状态已保留</Notice>}
+    {loading && <Loading>正在读取发布信息…</Loading>}
+    {!loading && offline && <Notice offline>当前离线，{cached ? '显示缓存详情' : '显示本地概要'}</Notice>}
+    {!loading && failed && !offline && <Notice>发布信息请求失败，{cached ? '显示缓存详情' : '显示本地概要'}</Notice>}
+    {detail?.is_stale && <p className="caption" role="status">缓存已过期，发布信息可能有变化。</p>}
+    {!loading && detail?.status === 'uncached' && !failed &&
+      <p className="caption">详情尚未缓存，联网后可刷新。</p>}
+
+    <h3>项目信息</h3>
+    <dl>
+      <div><dt>源码仓</dt><dd>{app.id}</dd></div>
+      <div><dt>有效发布仓</dt><dd>{detail?.release_repo || '待确认'}</dd></div>
+      {!!app.platforms?.length && <div><dt>支持平台</dt><dd>{formatPlatformLabels(app.platforms)}</dd></div>}
+      {version && <div><dt>{summaryOnly ? '目录版本' : '版本'}</dt><dd>{version}</dd></div>}
+      {released && <div><dt>发布时间</dt><dd>{released}</dd></div>}
+    </dl>
+    {detail?.status === 'empty' && <p className="release-note">尚未发布正式版</p>}
+    {detail?.has_apk === false && detail.status !== 'empty' &&
+      <p className="release-note">此版本未找到 APK</p>}
+    {(detail?.status === 'available' || detail?.changelog) && <>
+      <h3>发布说明</h3>
+      <p className="changelog">{detail.changelog || '此版本暂无发布说明'}</p>
+    </>}
+  </>;
+}

@@ -59,9 +59,19 @@ pub async fn collection_apps(
     state: &dyn CatalogHost,
     app_ids: &[String],
 ) -> crate::AppResult<Vec<AppSummary>> {
+    let ids =
+        yezi_model::deeplink::normalize_collection_app_ids(app_ids.iter().map(String::as_str));
+    local_apps(state, &ids).await
+}
+
+/// 保留全部规范应用标识和原始顺序。即使项目离开目录、缓存已淘汰，用户仍能取消收藏。
+pub async fn local_apps(
+    state: &dyn CatalogHost,
+    clean_ids: &[String],
+) -> crate::AppResult<Vec<AppSummary>> {
     let (mut summaries, jobs) = {
         let db = state.db()?;
-        resolve_collection_apps_deferred(&db, state.catalog(), app_ids, crate::now_secs())
+        local_apps_deferred(&db, state.catalog(), clean_ids, crate::now_secs())
     };
     crate::icons::resolve_and_patch_icons(
         state,
@@ -532,22 +542,18 @@ fn placeholder_collection_summary(clean_id: &str) -> Option<AppSummary> {
     })
 }
 
-/// 批量本地水合合集应用列表（DB 阶段，持锁）：
-/// 归一化并去重前 `MAX_COLLECTION_APPS` 条合法坐标，优先合并目录，其次 `repo_card_cache` /
-/// `app_details` 本地缓存，均未命中则合成最小占位卡片并规划确认图标延迟任务。
-fn resolve_collection_apps_deferred(
+/// 目录与本地缓存均未命中时，保留来自仓库坐标的最小概要。
+fn local_apps_deferred(
     db: &crate::db::Database,
     catalog: &crate::github::CatalogService,
-    app_ids: &[String],
+    clean_ids: &[String],
     now: i64,
 ) -> (Vec<AppSummary>, Vec<crate::icons::DeferredIcon>) {
-    let clean_ids =
-        yezi_model::deeplink::normalize_collection_app_ids(app_ids.iter().map(String::as_str));
     if clean_ids.is_empty() {
         return (Vec::new(), Vec::new());
     }
 
-    let (hydrated, mut jobs) = hydrate_repo_cards_deferred(db, catalog, &clean_ids, now);
+    let (hydrated, mut jobs) = hydrate_repo_cards_deferred(db, catalog, clean_ids, now);
     let mut summaries: Vec<Option<AppSummary>> = Vec::with_capacity(clean_ids.len());
     let mut missing_indices: Vec<usize> = Vec::new();
     let mut missing_pendings: Vec<crate::icons::PendingIcon> = Vec::new();
@@ -599,7 +605,9 @@ pub(crate) fn resolve_collection_apps_sync(
     app_ids: &[String],
     now: i64,
 ) -> Vec<AppSummary> {
-    let (mut summaries, jobs) = resolve_collection_apps_deferred(db, catalog, app_ids, now);
+    let ids =
+        yezi_model::deeplink::normalize_collection_app_ids(app_ids.iter().map(String::as_str));
+    let (mut summaries, jobs) = local_apps_deferred(db, catalog, &ids, now);
     let icons_dir = test_icons_dir();
     let icons = crate::icons::materialize_icons_inline(db, &icons_dir, &jobs);
     crate::icons::patch_core_icons(summaries.iter_mut().map(|s| Some(&mut s.core)), icons);

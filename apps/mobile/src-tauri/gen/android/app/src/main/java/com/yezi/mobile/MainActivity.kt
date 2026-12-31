@@ -8,8 +8,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlin.math.roundToInt
 
 class MainActivity : TauriActivity() {
+    private var browser: WebView? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -29,6 +32,13 @@ class MainActivity : TauriActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         syncSystemBars(newConfig)
+        // Keep the WebView and its system Back callback together across font changes.
+        browser?.let { syncTextZoom(it, newConfig) }
+    }
+
+    private fun syncTextZoom(webView: WebView, config: Configuration) {
+        val zoom = (config.fontScale * 100).roundToInt()
+        if (webView.settings.textZoom != zoom) webView.settings.textZoom = zoom
     }
 
     // The Activity handles uiMode without recreation. Match the WebView canvas
@@ -45,6 +55,8 @@ class MainActivity : TauriActivity() {
 
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
+        browser = webView
+        syncTextZoom(webView, resources.configuration)
         webView.settings.allowFileAccess = false
         webView.settings.allowContentAccess = false
         webView.settings.setGeolocationEnabled(false)

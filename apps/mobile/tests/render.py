@@ -1,5 +1,6 @@
 """Render both production bundles offline with Playwright. Pass DEMO_OUT_DIR and a screenshot directory."""
 import json
+import re
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
@@ -38,22 +39,41 @@ def desktop(browser, theme):
 def mobile(browser):
     seed = json.loads((MOBILE.parents[1] / "assets/data/catalog.json").read_text("utf-8"))
     apps = [
-        {**{k: row[k] for k in ("id", "name", "description")}, "source": "remote"}
-        for row in seed if "android" in row.get("platforms", [])
-    ][:12]
+        {**{k: row[k] for k in ("id", "name", "description", "platforms", "category")},
+         "latest_version": row.get("default_version"), "released_at": row.get("released_at"),
+         "source": "remote"}
+        for row in sorted(seed, key=lambda row: row["id"] != "localsend/localsend")
+        if "android" in row.get("platforms", [])
+    ][:20]
     page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True,
                             has_touch=True, locale="zh-CN", color_scheme="light")
     page.route("**/*", serve)
     errors = []
     page.on("pageerror", lambda error: errors.append(error))
     page.add_init_script("const apps = " + json.dumps(apps) + """
-        let generation = 0;
+        let generation = 0, saved = [];
         window.__TAURI_INTERNALS__ = {
           async invoke(name, args) {
             switch (name) {
               case 'get_startup_snapshot':
                 if (location.search === '?error') throw Error('private_storage_unavailable');
                 return { apps, generation: ++generation };
+              case 'browse_home':
+                return { featured: apps.slice(0, 5), recent: apps.slice(5, 10), fallback: false };
+              case 'browse_apps': {
+                const items = args.query === 'LocalSend' ? apps.filter(a => a.name === 'LocalSend')
+                  : args.query ? [] : apps;
+                return { items, total: items.length, has_more: false };
+              }
+              case 'catalog_icon': return null;
+              case 'favorite_apps': return saved;
+              case 'toggle_favorite':
+                saved = saved.length ? [] : apps.filter(a => a.id === args.appId);
+                return saved.length > 0;
+              case 'browse_detail':
+                return { app_id: args.appId, release_repo: args.appId, description: '',
+                  version: 'v0.0.0-fixture', released_at: '2026-03-01', changelog: '固定样本 · 局域网文件传输',
+                  status: 'available', has_apk: false, is_stale: false, cached_at: 1 };
               case 'device_info':
                 return location.search === '?unknown' ? null :
                   { system_version: '16', abis: ['arm64-v8a', 'armeabi-v7a'] };
@@ -70,65 +90,113 @@ def mobile(browser):
     """)
 
     def capture(name):
+        page.wait_for_timeout(330)
         page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
         page.wait_for_function("""() => document.getAnimations().every(
           a => a.effect.getTiming().iterations === Infinity || a.playState === 'finished')""")
-        assert page.evaluate("""() => document.documentElement.scrollWidth <= innerWidth &&
-          Array.from(document.querySelectorAll('button,main')).every(el => {
+        bad = page.evaluate("""() => [...document.querySelectorAll('button,main,input,nav,[role=dialog]')]
+          .filter(el => {
             const r = el.getBoundingClientRect();
-            return !r.width || (r.right <= innerWidth && r.bottom <= innerHeight &&
-              r.x >= 0 && r.y >= 0 && (el.tagName !== 'BUTTON' || (r.width >= 44 && r.height >= 44)));
-          })"""), name
+            const control = el.matches('button,input');
+            return r.width && (r.right > innerWidth + 1 || r.x < -1 ||
+              (control ? r.width < 44 || r.height < 44 :
+                r.bottom > innerHeight + 1 || r.y < -1 || el.scrollWidth > el.clientWidth + 1));
+          }).map(el => [el.className, el.outerHTML.slice(0, 70), el.getBoundingClientRect().toJSON()])""")
+        assert not bad and page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (name, bad)
         page.screenshot(path=OUTPUT / f"mobile-{name}.png", animations="disabled")
 
+    def tap(name):
+        page.get_by_role("button", name=name, exact=isinstance(name, str)).tap()
+
+    def wait(text):
+        page.get_by_text(text, exact=False).filter(visible=True).first.wait_for()
+
     page.goto("https://mobile.test/")
-    expect(page.get_by_role("listitem")).to_have_count(len(apps))
-    page.get_by_text("刷新失败", exact=False).wait_for()
+    wait("刷新失败")
+    wait("最近更新")
     capture("light")
-    page.get_by_role("button", name="重试").tap()
-    expect(page.get_by_role("status")).to_contain_text("已同步")
+    tap("重试")
+    wait("已同步")
     page.emulate_media(color_scheme="dark")
     capture("dark")
-    page.get_by_role("listitem").last.scroll_into_view_if_needed()
-    scroll = page.get_by_role("main").evaluate("el => el.scrollTop")
-    page.get_by_role("button", name="设备", exact=True).tap()
-    expect(page.get_by_text("arm64-v8a", exact=False)).to_be_visible()
-    capture("device")
-    page.get_by_role("button", name="设备信息说明").tap()
-    expect(page.get_by_role("dialog")).to_be_visible()
+    tap("发现")
+    expect(page.get_by_role("listitem")).to_have_count(len(apps))
+    main = page.get_by_role("main")
+    page.wait_for_timeout(250)
+    main.evaluate("m => m.scrollTop = 540")
+    scroll = main.evaluate("m => m.scrollTop")
+    assert scroll > 0
+    tap("查看 " + apps[11]["name"] + " 详情")
+    wait("有效发布仓")
+    page.go_back()
+    wait("全部分类")
+    page.wait_for_timeout(350)
+    assert abs(main.evaluate("m => m.scrollTop") - scroll) < 1
+    main.evaluate("m => m.scrollTop = 0")
+    tap(re.compile("分类，当前"))
+    tap("网络应用")
+    search = page.get_by_role("searchbox", name="搜索应用")
+    search.fill("LocalSend")
+    expect(page.get_by_role("listitem")).to_have_count(1)
+    capture("search")
+    tap("查看 LocalSend 详情")
+    wait("此版本未找到 APK")
+    expect(page.get_by_role("heading", name="LocalSend")).to_be_visible()
+    tap("收藏")
+    page.get_by_role("button", name="取消收藏").wait_for()
+    capture("detail")
+    tap("返回")
+    expect(search).to_have_value("LocalSend")
+    expect(page.get_by_role("button", name="分类，当前为网络应用")).to_be_visible()
+    tap("我的")
+    wait("本地收藏")
+    capture("mine")
+    tap("发现")
     page.set_viewport_size({"width": 844, "height": 390})
+    tap(re.compile("平台，当前"))
+    expect(page.locator("nav")).to_have_js_property("inert", True)
+    page.get_by_role("checkbox", name="Android").tap()
+    capture("filters")
+    page.go_back()
+    wait("未选择平台，请")
+    expect(page.locator("nav")).to_have_js_property("inert", False)
+    capture("landscape")
+    tap("清除条件")
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.evaluate("document.documentElement.style.setProperty('--font-scale','1.4')")
+    search.fill("zzz-no-match")
+    wait("没有匹配的应用")
+    capture("large")
+    tap("设备")
+    wait("arm64-v8a")
+    tap("设备信息说明")
+    expect(page.get_by_role("dialog")).to_be_visible()
     capture("overlay")
     page.go_back()
-    expect(page.get_by_role("dialog")).to_have_count(0)
-    expect(page.get_by_text("支持的 ABI")).to_be_visible()
+    wait("支持的 ABI")
     page.go_back()
-    expect(page.get_by_role("listitem")).to_have_count(len(apps))
-    assert page.get_by_role("main").evaluate("el => el.scrollTop") == scroll
-    page.get_by_role("main").evaluate("el => el.scrollTop = 0")
-    capture("landscape")
-    page.set_viewport_size({"width": 320, "height": 568})
+    expect(search).to_have_value("zzz-no-match")
     page.goto("https://mobile.test/?unknown")
-    page.get_by_role("button", name="设备", exact=True).tap()
-    page.get_by_text("无法读取设备信息", exact=False).wait_for()
+    tap("设备")
+    wait("无法读取设备信息")
     capture("unknown")
     page.go_back()
-    expect(page.get_by_role("listitem")).to_have_count(len(apps))
+    wait("最近更新")
     page.goto("https://mobile.test/?error")
-    page.get_by_text("无法打开本地目录", exact=False).wait_for()
+    wait("无法打开本地目录")
     capture("failure")
     page.context.set_offline(True)
     page.goto("https://mobile.test/")
-    page.get_by_text("当前离线", exact=False).wait_for()
-    expect(page.get_by_role("listitem")).to_have_count(len(apps))
+    wait("当前离线")
+    wait("最近更新")
     capture("offline")
-    page.get_by_role("button", name="数据来源").tap()
+    tap("数据来源")
     expect(page.get_by_role("dialog")).to_be_visible()
-    page.get_by_role("button", name="关闭").tap()
+    tap("关闭")
     expect(page.get_by_role("dialog")).to_have_count(0)
-    expect(page.get_by_role("listitem")).to_have_count(len(apps))
-    page.get_by_role("button", name="重试").tap()
+    tap("重试")
     page.context.set_offline(False)
-    expect(page.get_by_role("status")).to_contain_text("已同步")
+    wait("已同步")
     assert not errors, errors
     page.close()
 

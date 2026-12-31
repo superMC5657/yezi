@@ -4,6 +4,12 @@ fn main() {
             "get_startup_snapshot",
             "refresh_catalog",
             "device_info",
+            "browse_home",
+            "browse_apps",
+            "favorite_apps",
+            "toggle_favorite",
+            "browse_detail",
+            "catalog_icon",
         ]);
         tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
             .expect("Android Tauri configuration");

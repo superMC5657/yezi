@@ -1,3 +1,4 @@
+mod catalog_browse;
 pub mod catalog_custom;
 pub mod catalog_detail;
 pub mod catalog_draft;
@@ -42,6 +43,7 @@ mod self_managed_tests;
 #[cfg(test)]
 mod tests;
 
+pub use catalog_browse::BrowseHome;
 pub use catalog_custom::*;
 pub use catalog_detail::*;
 pub use catalog_feed::*;

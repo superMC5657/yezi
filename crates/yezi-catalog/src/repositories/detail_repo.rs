@@ -82,7 +82,21 @@ impl DetailRepository {
         ttl_seconds: Option<i64>,
         mark_stale: bool,
     ) -> Option<AppDetail> {
-        let mut detail = db.get_app_detail(clean_id, ttl_seconds).ok().flatten()?;
+        Self::try_project_detail(db, catalog, clean_id, ttl_seconds, mark_stale)
+            .ok()
+            .flatten()
+    }
+
+    pub(super) fn try_project_detail(
+        db: &Database,
+        catalog: &CatalogService,
+        clean_id: &str,
+        ttl_seconds: Option<i64>,
+        mark_stale: bool,
+    ) -> Result<Option<AppDetail>> {
+        let Some(mut detail) = db.get_app_detail(clean_id, ttl_seconds)? else {
+            return Ok(None);
+        };
         detail.core.id = clean_id.to_string();
         if mark_stale {
             detail.is_stale = Some(true);
@@ -91,7 +105,7 @@ impl DetailRepository {
         let cat_item = catalog.get_catalog_item(clean_id);
         crate::github::detail_assets::heal_cached_detail(&mut detail, cat_item.as_ref());
         catalog.stamp_detail(&mut detail);
-        Some(detail)
+        Ok(Some(detail))
     }
 
     pub(super) fn summary_details(

@@ -1,0 +1,38 @@
+import { CMD, tauriInvoke, type CatalogRow } from './commands';
+
+export interface Home {
+  featured: CatalogRow[];
+  recent: CatalogRow[];
+  fallback: boolean;
+}
+
+export interface BrowsePage {
+  items: CatalogRow[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface Detail {
+  app_id: string;
+  release_repo: string;
+  description: string;
+  version: string | null;
+  released_at: string | null;
+  changelog: string;
+  status: 'uncached' | 'empty' | 'available' | 'unavailable';
+  has_apk: boolean | null;
+  is_stale: boolean;
+  cached_at: number | null;
+}
+
+export const catalog = {
+  home: (visitSeed: number) => tauriInvoke<Home>(CMD.home, 10_000, { visitSeed }),
+  browse: (query: string, category: string, platforms: string[], page: number) =>
+    tauriInvoke<BrowsePage>(CMD.browse, 10_000, { query, category, platforms, page }),
+  favorites: () => tauriInvoke<CatalogRow[]>(CMD.favorites, 10_000),
+  toggle: (appId: string) => tauriInvoke<boolean>(CMD.toggle, null, { appId }),
+  detail: (appId: string, mode: 'cached' | 'normal' | 'refresh') =>
+    tauriInvoke<Detail>(CMD.detail, mode === 'cached' ? 10_000 : 32_000, { appId, mode }),
+  icon: (appId: string, online: boolean) =>
+    tauriInvoke<string | null>(CMD.icon, 18_000, { appId, online }),
+};

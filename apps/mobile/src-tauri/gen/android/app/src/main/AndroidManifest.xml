@@ -11,7 +11,7 @@
         android:theme="@style/Theme.yezi_mobile"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
         <activity
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|fontScale"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:name=".MainActivity"

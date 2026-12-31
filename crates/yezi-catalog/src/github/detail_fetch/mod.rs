@@ -25,6 +25,7 @@ pub use yezi_model::homepage::{lowercase_http_scheme, resolve_homepage};
 /// 预读的 ETag 条件请求缓存束（由调用方短锁预读传入，彻底消除底层 DB 直连）。
 #[derive(Debug, Clone, Default)]
 pub struct DetailEtagPrefetch {
+    pub(crate) require_release_status: bool,
     pub(crate) tracked_asset: Option<String>,
     pub release_etag: Option<String>,
     pub release_payload: Option<String>,
@@ -817,16 +818,17 @@ impl CatalogService {
             EtagGetOutcome::NotModified => prefetch.release_payload.as_deref(),
             _ => None,
         };
+        let require_evidence = split || prefetch.require_release_status;
         let valid = !partial
             && raw.is_some_and(|raw| {
                 serde_json::from_str::<super::models::GitHubReleaseResponse>(raw).is_ok_and(|r| {
                     !r.draft
                         && !r.prerelease
                         && !r.tag_name.trim().is_empty()
-                        && (!split || r.id.is_some() || r.node_id.is_some())
+                        && (!require_evidence || r.id.is_some() || r.node_id.is_some())
                 })
             });
-        let empty = if split && rel_diag.status == Some(404) {
+        let empty = if require_evidence && rel_diag.status == Some(404) {
             super::release_fetch::confirmed_empty(
                 client,
                 &release_url,
@@ -838,6 +840,10 @@ impl CatalogService {
         } else {
             false
         };
+        if prefetch.require_release_status && !valid && !empty {
+            // 交给详情仓储回退同一来源的过期行，不用目录默认版本覆盖它。
+            return Err("暂时无法获取发布信息".into());
+        }
         let unavailable = split && !valid && !empty;
         let release_outcome = if partial || (raw.is_some() && !valid) {
             EtagGetOutcome::Failed

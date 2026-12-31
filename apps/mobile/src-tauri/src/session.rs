@@ -1,12 +1,14 @@
 //! One session belongs to the Tauri application. A WebView only owns its IPC listeners.
 
+pub(crate) mod browse;
+
 use serde::Serialize;
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{watch, Mutex};
 use yezi_core::{
     event_stream::{BridgedEvent, CoreEventStream},
     events::CoreEvent,
-    models::{HostQuotaEvent, SyncCatalogResult},
+    models::{AppSummary, HostQuotaEvent, SyncCatalogResult},
     runtime::{BootstrapOptions, CoreRuntime},
     AppResult,
 };
@@ -17,11 +19,31 @@ const NO_STORAGE: &str = "private_storage_unavailable";
 type Reply<T> = Result<T, &'static str>;
 
 #[derive(Serialize)]
-struct AppRow {
+pub(crate) struct AppRow {
     id: String,
     name: String,
     description: String,
     source: String,
+    category_name: String,
+    latest_version: String,
+    released_at: Option<String>,
+    platforms: Vec<String>,
+}
+
+impl From<AppSummary> for AppRow {
+    fn from(row: AppSummary) -> Self {
+        let app = row.core;
+        Self {
+            id: app.id,
+            name: app.name,
+            description: app.description,
+            source: app.source.unwrap_or_else(|| "unknown".into()),
+            category_name: app.category_name,
+            latest_version: app.latest_version,
+            released_at: app.released_at,
+            platforms: app.platforms,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -38,28 +60,14 @@ async fn snapshot(core: &CoreRuntime) -> Reply<Snapshot> {
         .startup_snapshot(None)
         .await
         .map_err(|_| "startup_failed")?;
-    let apps = core
-        .catalog()
-        .search_apps("", None, None)
-        .await
-        .ok()
-        .map(|rows| {
-            rows.into_iter()
-                .map(|row| row.core)
-                .filter(|app| {
-                    app.platforms
-                        .iter()
-                        .any(|p| p.eq_ignore_ascii_case("android"))
-                })
-                .take(PREVIEW_SIZE)
-                .map(|app| AppRow {
-                    id: app.id,
-                    name: app.name,
-                    description: app.description,
-                    source: app.source.unwrap_or_else(|| "unknown".into()),
-                })
-                .collect()
-        });
+    let catalog = core.catalog();
+    let apps = tokio::task::spawn_blocking(move || {
+        catalog.browse_apps("", "", &["android".into()], 1, PREVIEW_SIZE as u32)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .map(|page| page.items.into_iter().map(AppRow::from).collect());
     Ok(Snapshot {
         generation: startup.generation,
         apps,

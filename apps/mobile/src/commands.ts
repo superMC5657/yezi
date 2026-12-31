@@ -5,6 +5,10 @@ export interface CatalogRow {
   name: string;
   description: string;
   source: string;
+  category_name?: string;
+  latest_version?: string;
+  released_at?: string | null;
+  platforms?: string[];
 }
 
 export interface StartupSnapshot {
@@ -18,13 +22,21 @@ export interface DeviceInfo {
   abis: string[];
 }
 
-const CMD = {
+export const CMD = {
   startup: 'get_startup_snapshot',
   refresh: 'refresh_catalog',
   device: 'device_info',
+  home: 'browse_home',
+  browse: 'browse_apps',
+  favorites: 'favorite_apps',
+  toggle: 'toggle_favorite',
+  detail: 'browse_detail',
+  icon: 'catalog_icon',
 } as const;
 
-async function tauriInvoke<T>(command: typeof CMD[keyof typeof CMD], ms: number, args?: Record<string, unknown>) {
+export async function tauriInvoke<T>(command: typeof CMD[keyof typeof CMD], ms: number | null, args?: Record<string, unknown>) {
+  // A local transaction must settle before the next write for this app.
+  if (ms === null) return invoke<T>(command, args);
   let timer: number | undefined;
   try {
     return await Promise.race([

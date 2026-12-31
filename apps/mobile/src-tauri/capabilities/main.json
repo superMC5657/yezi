@@ -5,6 +5,12 @@
   "permissions": [
     "allow-get-startup-snapshot",
     "allow-refresh-catalog",
-    "allow-device-info"
+    "allow-device-info",
+    "allow-browse-home",
+    "allow-browse-apps",
+    "allow-favorite-apps",
+    "allow-toggle-favorite",
+    "allow-browse-detail",
+    "allow-catalog-icon"
   ]
 }

@@ -15,6 +15,12 @@ pub fn run() {
             session::get_startup_snapshot,
             session::refresh_catalog,
             device::device_info,
+            session::browse::browse_home,
+            session::browse::browse_apps,
+            session::browse::favorite_apps,
+            session::browse::toggle_favorite,
+            session::browse::browse_detail,
+            session::browse::catalog_icon,
         ])
         .build(tauri::generate_context!())
         .expect("Android shell")

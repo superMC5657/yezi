@@ -69,13 +69,7 @@ pub fn get_category_apps(
     per_page: Option<u32>,
     allowed_ids: Option<Vec<String>>,
 ) -> crate::AppResult<FeedPage> {
-    let cat_clean = category.trim().to_lowercase();
-    let hidden_ids: std::collections::HashSet<String> = super::hidden_rule_ids(state)?;
-
-    let filtered: Vec<AppSummary> = state.catalog.merged_summaries_filtered(|item| {
-        crate::github::catalog_service::category_matches(item, &cat_clean)
-            && !hidden_ids.contains(&item.id)
-    });
+    let filtered = super::catalog_browse::visible_apps(state, "", Some(&category), None)?;
 
     let (offset, limit) =
         category_page_window(&crate::config::get_project_config().limits, page, per_page);
@@ -217,7 +211,7 @@ fn sort_latest_apps(mut apps: Vec<AppSummary>, window: LatestWindow) -> Vec<AppS
 
 /// 类别页分页窗口归一（纯函数，可单测）：`page` 下限 1，
 /// `per_page` 复用搜索钳制；返回 `(offset, limit)`。
-fn category_page_window(
+pub(super) fn category_page_window(
     limits: &crate::config::LimitsConfig,
     page: Option<u32>,
     per_page: Option<u32>,

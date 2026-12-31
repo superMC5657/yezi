@@ -10,7 +10,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 const row = { id: 'localsend/localsend', name: 'LocalSend', description: '文件传输', source: 'remote' };
 const first = { generation: 1, apps: [row], host_quotas: [{ host: 'example.test' }] };
 const startup = vi.fn<() => Promise<unknown>>();
-const refresh = vi.fn<() => Promise<void>>();
+const refresh = vi.fn<(args: unknown) => Promise<void>>();
 const device = vi.fn<() => Promise<unknown>>();
 const call = vi.mocked(invoke);
 const never = () => new Promise<never>(() => {});
@@ -21,11 +21,18 @@ beforeEach(() => {
   startup.mockResolvedValue(first);
   refresh.mockResolvedValue(undefined);
   device.mockResolvedValue({ system_version: '16', abis: ['arm64-v8a', 'armeabi-v7a'] });
-  call.mockImplementation(async name => {
+  let preview = first.apps;
+  call.mockImplementation(async (name, args) => {
     switch (name) {
-      case 'get_startup_snapshot': return startup();
-      case 'refresh_catalog': return refresh();
+      case 'get_startup_snapshot': {
+        const result = await startup() as typeof first;
+        if (result.apps) preview = result.apps;
+        return result;
+      }
+      case 'refresh_catalog': return refresh(args);
       case 'device_info': return device();
+      case 'browse_home': return { featured: preview, recent: [], fallback: true };
+      case 'favorite_apps': return [];
       default: throw Error(name);
     }
   });
@@ -69,7 +76,7 @@ it('recovers a failed offline retry on reconnect, even if the reply arrives late
   await act(async () => { fail(); });
   expect(screen.getByText(/已同步/)).toBeTruthy();
   expect(refresh).toHaveBeenCalledTimes(2);
-  expect(call).toHaveBeenLastCalledWith('refresh_catalog', { reason: 'reconnect' });
+  expect(refresh).toHaveBeenLastCalledWith({ reason: 'reconnect' });
 });
 
 it('never reuses a completed offline failure when connectivity returns', async () => {
@@ -83,7 +90,7 @@ it('never reuses a completed offline failure when connectivity returns', async (
   fireEvent(window, new Event('online'));
   await screen.findByText(/已同步/);
   expect(refresh).toHaveBeenCalledTimes(2);
-  expect(call).toHaveBeenLastCalledWith('refresh_catalog', { reason: 'reconnect' });
+  expect(refresh).toHaveBeenLastCalledWith({ reason: 'reconnect' });
 });
 
 it('remembers reconnect during a restored document’s delayed local read', async () => {
@@ -100,7 +107,7 @@ it('remembers reconnect during a restored document’s delayed local read', asyn
   fireEvent(window, new Event('online'));
   expect(refresh).toHaveBeenCalledTimes(1);
   await act(async () => { finish({ ...first, generation: 2 }); });
-  expect(call).toHaveBeenLastCalledWith('refresh_catalog', { reason: 'reconnect' });
+  expect(refresh).toHaveBeenLastCalledWith({ reason: 'reconnect' });
   expect(screen.getByText(/已同步/)).toBeTruthy();
 });
 
@@ -159,7 +166,7 @@ it('never blocks the seed on an unknown device or a stalled refresh and ignores 
   await act(async () => { render(<App />); });
   expect(screen.getByText('LocalSend')).toBeTruthy();
   await act(() => vi.advanceTimersByTimeAsync(18_001));
-  fireEvent.click(screen.getByText('设备'));
+  fireEvent.click(screen.getByRole('button', { name: '设备' }));
   expect(screen.getByText(/无法读取设备信息/)).toBeTruthy();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
   expect(screen.getByText('arm64-v8a、armeabi-v7a')).toBeTruthy();

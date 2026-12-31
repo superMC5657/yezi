@@ -140,6 +140,15 @@ fn build_external_seed_summary(seed: &SimilarAppSeed<'_>) -> AppSummary {
 impl CatalogService {
     /// 本地合并目录搜索（空查询按 stars 降序，命中分类名返回全分类，否则按关键词匹配分排序）。
     pub fn search_local_catalog(&self, query: &str) -> Vec<AppSummary> {
+        self.search_local_catalog_filtered(query, |_| true)
+    }
+
+    /// 分类词命中以完整目录为准，再按当前可见范围投影，避免筛掉整类后回退成关键词搜索。
+    pub fn search_local_catalog_filtered(
+        &self,
+        query: &str,
+        include: impl Fn(&CatalogItem) -> bool,
+    ) -> Vec<AppSummary> {
         let q = query.trim().to_lowercase();
         let store = self.read_store();
         let by_stars_desc = |mut rows: Vec<AppSummary>| {
@@ -151,6 +160,7 @@ impl CatalogService {
             return by_stars_desc(
                 store
                     .merged()
+                    .filter(|(item, _)| include(item))
                     .map(|(item, origin)| Self::project_merged_summary(item, origin))
                     .collect(),
             );
@@ -175,6 +185,7 @@ impl CatalogService {
             return by_stars_desc(
                 category_hits
                     .into_iter()
+                    .filter(|(item, _)| include(item))
                     .map(|(item, origin)| Self::project_merged_summary(item, origin))
                     .collect(),
             );
@@ -183,6 +194,7 @@ impl CatalogService {
         keyword_hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.stars.cmp(&a.1.stars)));
         keyword_hits
             .into_iter()
+            .filter(|(_, item, _)| include(item))
             .map(|(_, item, origin)| Self::project_merged_summary(item, origin))
             .collect()
     }

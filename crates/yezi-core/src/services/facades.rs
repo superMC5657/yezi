@@ -217,6 +217,16 @@ pub struct DetailFacade {
 }
 
 impl DetailFacade {
+    /// 只读发布信息。离线读取不会触发网络、安装器或资源下载。
+    pub async fn browse_detail(
+        &self,
+        app_id: &str,
+        cache_only: bool,
+        force_refresh: bool,
+    ) -> AppResult<super::BrowseDetail> {
+        super::catalog_detail::browse_detail(&self.state, app_id, cache_only, force_refresh).await
+    }
+
     pub async fn get_app_details(&self, id: &str, force_refresh: bool) -> AppResult<AppDetail> {
         super::catalog_detail::get_app_details(&self.state, id.to_string(), force_refresh).await
     }
@@ -863,6 +873,17 @@ impl SocialFacade {
 
     pub fn get_favorites(&self) -> AppResult<Vec<String>> {
         super::history::get_favorites(&self.state)
+    }
+
+    /// 收藏保序读取全部本地概要，不沿用分享合集的条数限制。
+    pub async fn favorite_apps(&self) -> AppResult<Vec<AppSummary>> {
+        let ids = self.get_favorites()?;
+        self.state
+            .scope(crate::repositories::card_hydrator::local_apps(
+                &self.state,
+                &ids,
+            ))
+            .await
     }
 
     pub fn get_favorite_entries(&self) -> AppResult<Vec<FavoriteEntry>> {

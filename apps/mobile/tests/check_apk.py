@@ -11,7 +11,8 @@ from zipfile import ZipFile
 
 SHELL = Path(__file__).resolve().parents[1] / "src-tauri"
 PACKAGE = "com.yezi.mobile.debug"
-COMMANDS = {"get_startup_snapshot", "refresh_catalog", "device_info"}
+COMMANDS = {"get_startup_snapshot", "refresh_catalog", "device_info", "browse_home", "browse_apps",
+            "favorite_apps", "toggle_favorite", "browse_detail", "catalog_icon"}
 
 
 def require(ok, message):

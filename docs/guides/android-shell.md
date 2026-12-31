@@ -53,13 +53,19 @@ adb install "$env:TEMP/yezi-arm64-debug.apk"
 ```
 
 1. 在隔离设备关闭 Wi-Fi 并打开飞行模式，从启动器点「叶子测试」。载入后应看到本地目录和重试。进入设备页，比对系统版本与 ABI 顺序。
-2. 在设备页打开说明，连续系统返回应依次回到设备页、带原滚动位置的首页、系统。旋转、切换系统深浅色、切入后台再回来，确认系统栏不遮挡操作区。
+2. 从顶部设备按钮打开设备页，再打开说明。连续系统返回应依次回到设备页、首页、系统。旋转、切换系统深浅色和字号、切入后台再回来，确认系统栏不遮挡操作区。
 3. 在 Android 设置中只清测试包的缓存。用 `adb shell run-as com.yezi.mobile.debug ls -li files/yezi` 比对数据库。回到桌面后用 `adb shell am kill com.yezi.mobile.debug` 回收后台进程，再从图标启动验证持久化。
 4. 恢复联网，观察刷新或主动重试。失败保留已读内容，成功时由核心发送清单变化信号。运行日志位于测试包私有的 files/yezi/logs。主源和镜像的证据分别记录，不从“已同步”推断首跳成功。
 
+## 浏览与收藏
+
+首页通过 `catalog().browse_home` 在 Android 范围内读取精选和最近更新。进入发现，在 Android 和网络应用条件下搜索 LocalSend。清空平台选择时应提示选择平台，选择全部平台后可重新搜索。分类和平台通过 `browse_apps` 在核心内交叉筛选后分页。滚动加载下一页，打开详情再按系统返回，检查条件、滚动位置和后续页。弹层打开时切换系统字号，系统返回应先关闭弹层。
+
+详情先读本地，源码仓与有效发布仓由核心分别提供。首页和发现进入时可自动重验过期详情，从我的进入时仅手动刷新联网。收藏绑定源码项目。用隔离目录和固定 Release 响应验证收藏后离线重启、从我的打开缓存详情、取消收藏再重启。没有缓存时仍可阅读目录概要。设备截图和首屏测量方法见 [Android 03 验收记录](../../.scratch/android-03-catalog/evidence/README.md)。
+
 ## 自动化与边界
 
-根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，本地 main 仅允许 get_startup_snapshot、refresh_catalog 和 device_info。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
+根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、目录浏览、图标和本地收藏。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
 
 以下浏览器对照在仓库根执行，需要 Python Playwright 和 Chromium。脚本拦截请求，只提供本地构建文件与种子固定响应。截图不证明原生安装、系统返回或 Android 联网。
 

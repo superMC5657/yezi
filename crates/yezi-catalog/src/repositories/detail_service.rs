@@ -81,6 +81,54 @@ fn host_token(state: &dyn CatalogHost, coord: &UniversalRepoCoord) -> Option<Str
     crate::oauth::resolve_host_token(&db, coord.forge, &coord.host, state.github_token_slot())
 }
 
+/// 只读快照沿用详情的 TTL 和发布证据校验，过期行仅供离线阅读。
+pub fn cached_app_detail(
+    state: &dyn CatalogHost,
+    clean_id: &str,
+) -> crate::AppResult<Option<AppDetail>> {
+    if let Some(hit) = project_from_cache(state, clean_id, true) {
+        return Ok(Some(hit.detail));
+    }
+    let db = state.db()?;
+    Ok(db.in_read_scope(|| {
+        DetailRepository::try_project_detail(&db, state.catalog(), clean_id, None, true)
+    })?)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct DetailMode {
+    refresh: RefreshMode,
+    require_release_status: bool,
+}
+
+impl From<RefreshMode> for DetailMode {
+    fn from(refresh: RefreshMode) -> Self {
+        Self {
+            refresh,
+            require_release_status: false,
+        }
+    }
+}
+
+/// 需要明确区分未发版和查询失败的读取。目录默认版本不能证明已有 Release。
+pub async fn resolve_release_detail(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+    force_refresh: bool,
+) -> crate::AppResult<AppDetail> {
+    resolve_app_detail_shared(
+        state,
+        sources,
+        clean_id,
+        DetailMode {
+            refresh: Resource::Detail.mode(force_refresh),
+            require_release_status: true,
+        },
+    )
+    .await
+}
+
 /// 应用详情决议（`clean_id` 须已归一）：非强制时 TTL 命中直返缓存；否则按 forge 拉取远端并落库，
 /// 瞬时失败仅返回带 `is_stale = true` 的旧缓存，无旧缓存时返回错误，不污染 SQLite。
 pub async fn resolve_app_detail(
@@ -93,7 +141,7 @@ pub async fn resolve_app_detail(
         state,
         sources,
         clean_id,
-        Resource::Detail.mode(force_refresh),
+        Resource::Detail.mode(force_refresh).into(),
     )
     .await
 }
@@ -107,7 +155,7 @@ pub async fn resolve_app_detail_revalidated(
     clean_id: &str,
 ) -> crate::AppResult<AppDetail> {
     let detail =
-        resolve_app_detail_shared(state, sources, clean_id, RefreshMode::Revalidate).await?;
+        resolve_app_detail_shared(state, sources, clean_id, RefreshMode::Revalidate.into()).await?;
     if detail.is_stale == Some(true) {
         if let Ok(db) = state.db() {
             if let Some(known_latest) =
@@ -134,7 +182,7 @@ fn detail_key(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     id: &str,
-    mode: RefreshMode,
+    mode: DetailMode,
     auth: &RequestCredential,
 ) -> impl Eq + std::hash::Hash + Clone + Send + Sync + 'static {
     (
@@ -154,7 +202,7 @@ async fn resolve_app_detail_shared(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     clean_id: &str,
-    mode: RefreshMode,
+    mode: DetailMode,
 ) -> crate::AppResult<AppDetail> {
     let canonical =
         crate::forge::canonical_app_id(clean_id).unwrap_or_else(|| clean_id.trim().to_owned());
@@ -194,14 +242,22 @@ async fn resolve_app_detail_inner(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     clean_id: &str,
-    mode: RefreshMode,
+    mode: DetailMode,
     auth: &RequestCredential,
 ) -> crate::AppResult<AppDetail> {
     auth.check_current(state)?;
     let start = std::time::Instant::now();
-    let force_refresh = !mode.allow_etag();
-    if mode.use_local() {
-        if let Some(hit) = project_from_cache(state, clean_id, true) {
+    let force_refresh = !mode.refresh.allow_etag();
+    if mode.refresh.use_local() {
+        if let Some(hit) = project_from_cache(state, clean_id, true).filter(|hit| {
+            !mode.require_release_status
+                || non_github_coord(clean_id).is_some()
+                || hit.detail.release.as_ref().is_some_and(|release| {
+                    use crate::models::ReleaseStatus;
+                    release.status == ReleaseStatus::Empty
+                        || (release.status == ReleaseStatus::Available && release.id.is_some())
+                })
+        }) {
             Scene::Detail.record(Sample::Local);
             let mut ev = crate::z_log::WideEvent::new("detail", "fetch ok").with_started(start);
             ev.field("via", "cache:db").dev("cache_why", "ttl_hit");
@@ -230,7 +286,10 @@ async fn resolve_app_detail_inner(
             state,
             sources,
             clean_id,
-            RefreshMode::Revalidate,
+            DetailMode {
+                refresh: RefreshMode::Revalidate,
+                ..mode
+            },
             start,
             auth,
         )
@@ -661,6 +720,7 @@ fn prefetch_detail_etags(
     let (readme_etag, readme_payload) = take(&readme_ep);
     let (projected_release_etag, projected_checksum_host) = take(&projection_ep);
     Ok(crate::github::detail_fetch::DetailEtagPrefetch {
+        require_release_status: false,
         tracked_asset: None,
         release_etag,
         release_payload,
@@ -679,11 +739,11 @@ async fn resolve_github_detail(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     clean_id: &str,
-    mode: RefreshMode,
+    mode: DetailMode,
     start: std::time::Instant,
     auth: &RequestCredential,
 ) -> Result<AppDetail, String> {
-    let is_force = !mode.allow_etag();
+    let is_force = !mode.refresh.allow_etag();
     let version = state.catalog().projection_version();
     let token = auth.token();
     let coords = match state.catalog().get_repo_coordinates(clean_id) {
@@ -712,7 +772,7 @@ async fn resolve_github_detail(
     }
     let start_epoch = state.catalog_ctx().readme.current_readme_epoch(clean_id);
     let target = state.catalog().get_release_coordinates(clean_id)?;
-    let (prefetch, cached_detail, release_watch) = {
+    let (mut prefetch, cached_detail, release_watch) = {
         let db = state.db()?;
         db.in_read_scope(|| {
             let mut prefetch = prefetch_detail_etags(
@@ -727,7 +787,7 @@ async fn resolve_github_detail(
             let watch = ReleaseCacheWatch {
                 owner: target.owner.clone(),
                 repo: target.repo.clone(),
-                revalidating: mode == RefreshMode::Revalidate,
+                revalidating: mode.refresh == RefreshMode::Revalidate,
                 evidence: db.release_evidence(clean_id)?,
                 local_release: db.local_release_snapshot(clean_id)?,
                 initial: ReleaseCacheSnapshot::new(&prefetch, cached.as_ref()),
@@ -758,6 +818,7 @@ async fn resolve_github_detail(
         })
         .map_err(|e| e.to_string())?
     };
+    prefetch.require_release_status = mode.require_release_status;
     let prev_version = cached_detail
         .as_ref()
         .map(|c| c.core.latest_version.clone());
@@ -2668,7 +2729,8 @@ async fn resolve_readme_once(
             async {
                 // 列目录期间主详情可能刚开始，或已经结束。只旁听现有任务，不能触发新的详情请求。
                 if !force_refresh {
-                    let key = detail_key(state, sources, clean_id, RefreshMode::Cached, auth);
+                    let key =
+                        detail_key(state, sources, clean_id, RefreshMode::Cached.into(), auth);
                     state
                         .signals()
                         .request_flights()
