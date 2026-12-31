@@ -279,6 +279,7 @@ button:focus-visible { outline-offset: -1px; }
 .managed-heading h3 { margin: 8px 0; }
 .managed-heading .btn-fluent { padding-inline: 8px; }
 .managed-row .app-card { flex: 1; }
+.managed-row .app-name svg { margin-inline-end: 4px; vertical-align: middle; }
 .managed-row .btn-fill { padding-inline: 10px; }
 .managed-status {
   color: var(--text-secondary);

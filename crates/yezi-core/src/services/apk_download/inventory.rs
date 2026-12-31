@@ -6,6 +6,29 @@ use super::{
 };
 use crate::services::{apk_inspection::version_code, catalog_detail::browse::mapping};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Origin {
+    Yezi,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Visibility {
+    Confirmed,
+    Removed,
+    Restricted,
+    Conflict,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Project {
+    pub(super) release_repo: String,
+    app_name: String,
+    pub(super) package_name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Managed {
     pub(super) id: String,
@@ -13,8 +36,8 @@ pub struct Managed {
     pub(super) app_name: String,
     pub(super) package_name: String,
     pub(super) release_repo: String,
-    pub(super) origin: String,
-    pub(super) visibility: String,
+    pub(super) origin: Origin,
+    pub(super) visibility: Visibility,
     pub(super) version: String,
     #[serde(default)]
     pub(super) release_id: Option<String>,
@@ -141,7 +164,7 @@ impl Managed {
         if !same_signers(&self.signer_sha256, &actual.signer_sha256) {
             return Err("signature");
         }
-        if self.visibility != "confirmed"
+        if self.visibility != Visibility::Confirmed
             || self.version_code != actual.version_code
             || self.version_name != actual.version_name
         {
@@ -150,28 +173,41 @@ impl Managed {
         Ok(())
     }
 
-    fn reconcile(&mut self, state: &AppState, report: Result<PackageReport>) -> Result<bool> {
+    fn reconcile(
+        &mut self,
+        state: &AppState,
+        report: Result<PackageReport>,
+        pending: Option<(u64, bool)>,
+    ) -> Result<bool> {
         let mut changed = false;
         let status = match report.and_then(|r| r.visible(&self.package_name)) {
             Ok(f) if same_signers(&self.signer_sha256, &f.signer_sha256) => {
-                if f.version_code != self.version_code || f.version_name != self.version_name {
-                    self.version_code = f.version_code;
-                    self.version_name = f.version_name;
-                    self.version.clear();
-                    self.release_id = None;
-                    self.update = None;
-                    changed = true;
+                // A matching target still needs a successful system receipt.
+                if pending == Some((f.version_code, false)) {
+                    return Ok(false);
                 }
-                "confirmed"
+                if pending == Some((f.version_code, true)) && self.version_code != f.version_code {
+                    Visibility::Restricted
+                } else {
+                    if f.version_code != self.version_code || f.version_name != self.version_name {
+                        self.version_code = f.version_code;
+                        self.version_name = f.version_name;
+                        self.version.clear();
+                        self.release_id = None;
+                        self.update = None;
+                        changed = true;
+                    }
+                    Visibility::Confirmed
+                }
             }
-            Ok(_) | Err("signature") => "conflict",
-            Err("not_installed") => "removed",
-            Err(_) if self.visibility == "removed" => "removed",
-            Err(_) => "restricted",
+            Ok(_) | Err("signature") => Visibility::Conflict,
+            Err("not_installed") => Visibility::Removed,
+            Err(_) if self.visibility == Visibility::Removed => Visibility::Removed,
+            Err(_) => Visibility::Restricted,
         };
         if changed || self.visibility != status {
             self.id = token(state)?;
-            self.visibility = status.into();
+            self.visibility = status;
             save(state, self)?;
             return Ok(true);
         }
@@ -179,7 +215,7 @@ impl Managed {
     }
 }
 
-pub(super) fn mapping_for(state: &AppState, app: &str) -> Result<(String, String, String)> {
+pub(super) fn mapping_for(state: &AppState, app: &str) -> Result<Project> {
     let (repo, name) = {
         let db = state.db().map_err(|_| STORAGE)?;
         (
@@ -194,7 +230,11 @@ pub(super) fn mapping_for(state: &AppState, app: &str) -> Result<(String, String
         .map_err(|_| "conflict")?
         .ok_or("conflict")?
         .name;
-    Ok((repo, name, package))
+    Ok(Project {
+        release_repo: repo,
+        app_name: name,
+        package_name: package,
+    })
 }
 
 fn vacant(state: &AppState, app: &str, package: &str) -> Result<()> {
@@ -215,26 +255,31 @@ impl CoreRuntime {
     ) -> Result<Managed> {
         let app = crate::services::require_app_id(&app).map_err(|_| "conflict")?;
         let project = app.clone();
-        let mapping = self
-            .install_access(move |s, _| {
+        let (generation, mapping) = self
+            .install_access(move |s, r| {
+                r.link_generation += 1;
+                r.link_preview = None;
                 let mapping = mapping_for(s, &project)?;
-                vacant(s, &project, &mapping.2)?;
-                Ok(mapping)
+                vacant(s, &project, &mapping.package_name)?;
+                Ok((r.link_generation, mapping))
             })
             .await?;
-        let f = system.package(&mapping.2).await?.visible(&mapping.2)?;
+        let f = system
+            .package(&mapping.package_name)
+            .await?
+            .visible(&mapping.package_name)?;
         self.install_access(move |s, r| {
-            if mapping_for(s, &app)? != mapping {
+            if generation != r.link_generation || mapping_for(s, &app)? != mapping {
                 return Err("stale");
             }
-            vacant(s, &app, &mapping.2)?;
+            vacant(s, &app, &mapping.package_name)?;
             let row = Managed {
                 app_id: app,
-                app_name: mapping.1,
-                package_name: mapping.2,
-                release_repo: mapping.0,
-                origin: "manual".into(),
-                visibility: "confirmed".into(),
+                app_name: mapping.app_name,
+                package_name: mapping.package_name,
+                release_repo: mapping.release_repo,
+                origin: Origin::Manual,
+                visibility: Visibility::Confirmed,
                 id: token(s)?,
                 version: String::new(),
                 release_id: None,
@@ -293,8 +338,11 @@ impl CoreRuntime {
                 install::idle(s, &row.app_id, &row.package_name)?;
                 if link {
                     vacant(s, &row.app_id, &row.package_name)?;
-                    let (repo, _, name) = mapping_for(s, &row.app_id)?;
-                    if repo != row.release_repo || name != row.package_name {
+                    let project = mapping_for(s, &row.app_id)?;
+                    if project.release_repo != row.release_repo
+                        || project.package_name != row.package_name
+                        || project.app_name != row.app_name
+                    {
                         return Err("stale");
                     }
                     save(s, &row)?;
@@ -374,16 +422,11 @@ impl CoreRuntime {
                 return Ok(());
             }
             let mut current = managed(s)?;
+            let pending = install::pending_versions(s)?;
             for (id, report) in observations {
                 if let Some(row) = current.iter_mut().find(|p| p.id == id) {
-                    match install::idle(s, &row.app_id, &row.package_name) {
-                        Ok(()) => {
-                            if row.reconcile(s, report)? {
-                                r.revision += 1;
-                            }
-                        }
-                        Err("already_started") => continue,
-                        Err(reason) => return Err(reason),
+                    if row.reconcile(s, report, pending.get(&row.package_name).copied())? {
+                        r.revision += 1;
                     }
                 }
             }
@@ -412,7 +455,7 @@ pub(super) fn preview(
     }
     let previous = match (row, actual) {
         (None, Err("not_installed")) => None,
-        (Some(row), Err("not_installed")) if row.visibility == "removed" => None,
+        (Some(row), Err("not_installed")) if row.visibility == Visibility::Removed => None,
         (None, Ok(_)) => return Err("unlinked"),
         (_, Err(reason)) => return Err(reason),
         (Some(row), Ok(installed)) => {
@@ -452,8 +495,8 @@ pub(super) fn fixture(app_id: &str, package_name: &str) -> Managed {
         app_name: app_id.into(),
         package_name: package_name.into(),
         release_repo: app_id.into(),
-        origin: "yezi".into(),
-        visibility: "confirmed".into(),
+        origin: Origin::Yezi,
+        visibility: Visibility::Confirmed,
         version: "v1".into(),
         release_id: None,
         version_code: 1,

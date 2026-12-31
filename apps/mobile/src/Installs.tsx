@@ -40,22 +40,23 @@ export function InstallAction({ task, current, downloads, openDetail }: {
   const occupied = installs.occupied.has(task.package_name);
   const busy = installs.busy.has(task.package_name) || downloads.pending.has(task.app_id) || occupied;
   const disabled = busy || downloads.readFailed || readFailed;
-  const Icon = installed ? CheckCircle2 : pending && row.status !== 'unknown' ? LoaderCircle : AlertTriangle;
-  const show = eligible(task) && current && !pending && !installed;
+  const Icon = installed && !row.can_redownload ? CheckCircle2 : pending && row.status !== 'unknown' ? LoaderCircle : AlertTriangle;
+  const redownload = installed && row.can_redownload;
+  const show = eligible(task) && current && !pending && (!installed || redownload);
   return <>
     {row && !(changed && task.reason === 'file_changed') && (
       <p className="task-status" role="status">
         <Icon aria-hidden="true" className={Icon === LoaderCircle ? 'icon-spin' : undefined} />
-        {statusText[row.status]}
+        {redownload ? '设备上的应用已变更，需重新下载并核验。' : statusText[row.status]}
       </p>
     )}
     {pending && <button className="btn-fluent btn-fill apk-start" onClick={reload}>
       <RefreshCw aria-hidden="true" />重新查询
     </button>}
     {show && occupied && <p role="status">此包已有安装任务，请先核对原任务的结果。</p>}
-    {show && changed && <button className="btn-fluent btn-fill apk-start" disabled={disabled}
+    {show && (changed || redownload) && <button className="btn-fluent btn-fill apk-start" disabled={disabled}
       onClick={() => downloads.start(task.app_id, task.selection_key)}>重新下载</button>}
-    {show && !changed && <button className="btn-fluent btn-primary apk-start" disabled={disabled}
+    {show && !changed && !redownload && <button className="btn-fluent btn-primary apk-start" disabled={disabled}
       aria-haspopup="dialog" onClick={() => installs.confirm({
         attemptId: task.attempt_id, previousInstallId: row?.install_id ?? null,
       })}>

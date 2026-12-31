@@ -6,6 +6,7 @@ import { newAttempt, useApkSnapshot } from './useApkSnapshot';
 export interface Install {
   attempt_id: string;
   install_id: string;
+  can_redownload?: boolean;
   app_id: string;
   app_name?: string;
   package_name: string;
@@ -31,7 +32,7 @@ export interface ManagedApp extends PackageInfo {
   origin: 'yezi' | 'manual';
   visibility: 'confirmed' | 'removed' | 'restricted' | 'conflict';
   update?: {
-    status: 'found' | 'failed' | 'no_candidate' | 'current' | 'frozen' | 'skipped' | 'source_changed';
+    status: 'found' | 'failed' | 'rate_limited' | 'no_candidate' | 'current' | 'frozen' | 'skipped' | 'source_changed';
     version: string | null;
     release_repo: string;
   } | null;

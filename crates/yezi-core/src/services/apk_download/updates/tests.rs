@@ -31,13 +31,18 @@ fn sources(server: &TestServer) -> DetailSources<'_> {
 
 impl CoreRuntime {
     async fn check_from(&self, device: AndroidDevice, sources: DetailSources<'_>) -> Result<()> {
-        self.check_after(device, sources, async { Ok(()) }).await
+        self.check_after(async { Ok(device) }, sources, async { Ok(()) })
+            .await
     }
 }
 
 fn publish(rt: &CoreRuntime, repo: &str) {
+    publish_with_package(rt, repo, PACKAGE)
+}
+
+fn publish_with_package(rt: &CoreRuntime, repo: &str, package: &str) {
     let items = [
-        (APP, PACKAGE),
+        (APP, package),
         ("acme/other", "org.yezi.other"),
         ("acme/new", "org.yezi.new"),
     ]
@@ -88,7 +93,11 @@ fn item(rt: &CoreRuntime, id: &str) -> Managed {
 
 fn expect(rt: &CoreRuntime, id: &str, status: &str, version: Option<&str>) {
     let check = item(rt, id).update.unwrap();
-    assert_eq!(check.status, status, "{id}: {check:?}");
+    assert_eq!(
+        serde_json::to_value(check.status).unwrap(),
+        status,
+        "{id}: {check:?}"
+    );
     assert_eq!(check.version.as_deref(), version);
 }
 
@@ -105,7 +114,7 @@ async fn partial_failure_and_no_candidate_keep_last_trusted_tag_and_never_fetch_
     let rt = runtime(&dir);
     let mut other = inventory::fixture("acme/other", "org.yezi.other");
     other.version.clear();
-    other.origin = "manual".into();
+    other.origin = inventory::Origin::Manual;
     other.version_name = Some("v2".into());
     save(&rt.state, &other).unwrap();
     let fresh = serve(|_| release("v2", FILE)).await;
@@ -154,7 +163,7 @@ async fn rules_etag_restart_and_query_limits_apply_before_and_after_http() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime(&dir);
     let mut other = inventory::fixture("acme/other", "org.yezi.other");
-    other.visibility = "restricted".into();
+    other.visibility = inventory::Visibility::Restricted;
     save(&rt.state, &other).unwrap();
     let api = serve(|req| {
         if req.to_lowercase().contains("if-none-match: v2") {
@@ -363,7 +372,7 @@ async fn old_inventory_finishing_last_does_not_trigger_a_second_batch() {
     let entered = Notify::new();
     let resume = Notify::new();
     let (first, ()) = tokio::join!(
-        rt.check_after(device(), sources(&old), async {
+        rt.check_after(async { Ok(device()) }, sources(&old), async {
             entered.notify_one();
             resume.notified().await;
             Ok(())
@@ -378,4 +387,51 @@ async fn old_inventory_finishing_last_does_not_trigger_a_second_batch() {
     assert_eq!(old.hits(), 0);
     assert_eq!(next.hits(), 1);
     expect(&rt, APP, "found", Some("v2"));
+}
+
+#[tokio::test]
+async fn offline_snapshot_rechecks_frozen_skipped_and_changed_package_mapping() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    let api = serve(|_| release("v2", FILE)).await;
+    rt.check_from(device(), sources(&api)).await.unwrap();
+    let snapshot = || {
+        Registry::access(&rt.state, |r| {
+            Ok(serde_json::to_value(install::snapshot(&rt.state, r)?).unwrap())
+        })
+        .unwrap()
+    };
+    rt.state.db().unwrap().set_frozen_status(APP, true).unwrap();
+    let frozen = snapshot();
+    assert_eq!(frozen["installed"][0]["update"]["status"], "frozen");
+    rt.state
+        .db()
+        .unwrap()
+        .set_frozen_status(APP, false)
+        .unwrap();
+    rt.state
+        .db()
+        .unwrap()
+        .set_skip_version(APP, Some("2"))
+        .unwrap();
+    assert_eq!(snapshot()["installed"][0]["update"]["status"], "skipped");
+    rt.state.db().unwrap().set_skip_version(APP, None).unwrap();
+    assert_eq!(snapshot()["installed"][0]["update"]["status"], "found");
+    publish_with_package(&rt, REPO, "org.yezi.other");
+    let changed = snapshot();
+    assert_eq!(changed["installed"][0]["update"]["status"], "failed");
+    assert_eq!(changed["installed"][0]["update"]["version"], "v2");
+    assert_eq!(snapshot(), changed);
+    assert_eq!(api.hits(), 1);
+}
+
+#[tokio::test]
+async fn rate_limit_preserves_last_tag_and_reports_why_it_is_not_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    let fresh = serve(|_| release("v2", FILE)).await;
+    rt.check_from(device(), sources(&fresh)).await.unwrap();
+    let api = serve(|_| Reply::status("429 Too Many Requests")).await;
+    rt.check_from(device(), sources(&api)).await.unwrap();
+    expect(&rt, APP, "rate_limited", Some("v2"));
 }

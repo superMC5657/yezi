@@ -65,6 +65,9 @@ class DeviceInfo(activity: Activity) : Plugin(activity) {
     fun createInstall(invoke: Invoke) = install(invoke, InstallSessions::create)
 
     @Command
+    fun stageInstall(invoke: Invoke) = install(invoke, InstallSessions::stage)
+
+    @Command
     fun commitInstall(invoke: Invoke) = install(invoke, InstallSessions::commit)
 
     @Command

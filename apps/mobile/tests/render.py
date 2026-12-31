@@ -369,9 +369,11 @@ def update_scenarios(page, wait, tap, capture):
     checked = [
         {**link, "update": dict(status="found", version="v2.1", release_repo=link["release_repo"])},
         *[{**link, "id": name, "app_id": "yezi-test/" + name, "app_name": name,
-           "package_name": "org.yezi.test." + name.lower(), "visibility": state, "update": update}
+           "package_name": "org.yezi.test." + name.lower().replace(" ", ""), "visibility": state, "update": update}
           for name, state, update in [
               ("Leaf Notes", "confirmed", dict(status="failed", version="v2.0", release_repo="yezi-test/notes")),
+              ("Leaf Pad", "confirmed", dict(status="rate_limited", version="v1.2", release_repo="yezi-test/pad")),
+              ("Leaf Lock", "confirmed", dict(status="frozen", version=None, release_repo="yezi-test/lock")),
               ("Leaf Camera", "restricted", None), ("Leaf Mail", "removed", None),
           ]],
     ]
@@ -398,6 +400,13 @@ def update_scenarios(page, wait, tap, capture):
     wait("发现新版本，待核对")
     assert page.evaluate("!sessionStorage.getItem('downloads') && !requests.length")
     capture("light")
+    page.context.set_offline(True)
+    wait("当前离线，显示上次检查结果")
+    expect(page.get_by_role("button", name="检查更新", exact=True)).to_be_disabled()
+    expect(page.get_by_role("button", name="更新", exact=True)).to_be_disabled()
+    capture("offline-updates")
+    page.context.set_offline(False)
+    expect(page.get_by_role("button", name="检查更新", exact=True)).to_be_enabled()
     page.emulate_media(color_scheme="dark")
     capture("dark")
     page.set_viewport_size({"width": 320, "height": 568})

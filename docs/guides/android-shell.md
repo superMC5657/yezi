@@ -98,7 +98,7 @@ python tests/check_apk.py $apk x86_64
 ```
 
 1. 在详情或下载任务里核对应用、包名、版本、发布仓、文件和校验结论。上游没有摘要时须另行勾选风险。用户确认后才读来源授权。API 26 起如未授权，可主动进入[本来源设置](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls())。回来后重读授权与任务，仍需再次确认。API 24–25 由系统安装器执行旧版限制。
-2. `install_apk` 只接收 `request` 内的 `attemptId`、`installId`、`previousInstallId`、`allowUnverified`、`previewId` 和 `allowSourceChange`。沿用下载尝试，每次安装另生成 16 字节随机标识。前序指向同一下载的上一次安装，首次传 null。核心调用 `recheck_apk`，复核有效发布仓、选择、归档与设备要求。SQLite 的 `apk_installs` 每个包名只允许一条活动会话，关联落盘后才开始写入。Kotlin 边写入边核对字节数和实测 SHA-256，提交前再检查授权。
+2. `install_apk` 只接收 `request` 内的 `attemptId`、`installId`、`previousInstallId`、`allowUnverified`、`previewId` 和 `allowSourceChange`。沿用下载尝试，每次安装另生成 16 字节随机标识。前序指向同一下载的上一次安装，首次传 null。核心调用 `recheck_apk`，复核有效发布仓、选择、归档与设备要求。SQLite 的 `apk_installs` 每个包名只允许一条活动会话，关联落盘后才开始写入。Kotlin 边写入边核对字节数和实测 SHA-256。写入并同步后，核心再次复核发布仓、选择和发布凭据。失效时放弃未提交的会话。Kotlin 在提交前检查授权和已装包身份。
 3. [PackageInstaller](https://developer.android.com/reference/android/content/pm/PackageInstaller) 的确认界面由系统负责。应用私有接收器按尝试和会话核对回执，应用未打开时也可在 `files/yezi/install-inbox` 原子保存结果。系统提交返回前仍显示准备中。API 24–25 若在提交时中断且缺少系统回执，显示待确认。`apk_installs` 在启动、恢复前台和用户重新查询时读取回执。仅系统成功且包名、版本与签名均匹配时，才在「我的应用」显示该次安装的实际版本名和版本码。超过 JavaScript 安全整数范围的版本码按十进制文本传递。查询受限或系统结果不明时显示待确认，可重新查询，不会重新提交。安装记录独立于下载任务，不能据此判断设备上所有应用的当前状态。
 
 使用隔离模拟器测试自有样本，见 [Android 06 验收记录](../../.scratch/android-06-install/evidence/README.md)。在 src-tauri/gen/android 执行 `./gradlew :app:testUniversalDebugUnitTest` 验证写入与回调边界。在下面的浏览器命令末尾添加 `--installs` 对照确认页。
@@ -108,9 +108,9 @@ python tests/check_apk.py $apk x86_64
 「我的应用」只读本地记录。安装成功时，核心将系统回执和实际包身份一同写入 SQLite。手动关联从项目详情进入，核心依据有效发布仓和官方目录原文解析唯一包名。用户在弹层中核对项目、包名、实际版本和签名后确认，核心再次读取系统事实。冲突、多渠道、来源不明或签名缺失的目标不能关联。浏览其他目录条目不会触发设备扫描。
 
 - `apk_installs` 在启动和恢复前台时核对受管包。系统查询受限会显示上次确认信息。只有可见范围内确认不存在的包才标为「已移除」。签名不符的同名包保留旧证据，不能打开、覆盖或卸载。管理弹层的「取消关联」只在本机解除关系。已有成功回执不会在冷启动后恢复已解除的关联。收藏独立保留。
-- 「检查更新」调用 `check_apk_updates`，按有效发布仓读取最新正式 Release，复用更新规则、条件请求和单 APK 筛选。只展示待核对版本。失败和无候选保留上次可信结果。点「更新」或「核对」后刷新详情，选择 APK 并主动下载。版本标签、显示版本与实际版本码相互独立。
+- 「检查更新」调用 `check_apk_updates`，按有效发布仓读取最新正式 Release，复用更新规则、条件请求和单 APK 筛选。只展示待核对版本。失败和无候选保留上次可信结果。部分失败显示未确认数量与限流提示。离线快照按当前包映射和规则复核。点「更新」或「核对」后刷新详情，选择 APK 并主动下载。版本标签、显示版本与实际版本码相互独立。
 - `preview_apk_install` 核对实际包，预览标识绑定下载尝试和已装证据。覆盖安装要求相同包名、完全一致的当前签名证书集合及更高的版本码。签名轮换缺少兼容性证据时停止。发布仓改变需另行确认。系统提交前再次核对已装目标，取消或失败保留原记录。
-- `preview_apk_link` 只接受源码项目标识。`manage_apk` 通过 `request` 内的 `appId`、`id` 和 `action` 确认关联、取消关联、打开应用或前往系统卸载。包名由核心提供。系统卸载页的返回仅触发重读。
+- `preview_apk_link` 只接受源码项目标识。`manage_apk` 通过 `request` 内的 `appId`、`id` 和 `action` 确认关联、取消关联、打开应用或前往系统卸载。包名由核心提供。系统卸载页的返回仅触发重读。确认移除或外部换回同签名低版本后，详情和下载任务允许重新下载同一份构建资产。历史成功回执不授权再次安装。
 
 在独立模拟器用 `python apps/mobile/tests/apk_samples.py <新目录> --updates` 生成无权限、可启动的同签名、异签和包名变体样本。只在隔离回放构建中加入样本包名。浏览器命令追加 `--updates` 检查界面。设备回放与限制见 [Android 07 验收记录](../../.scratch/android-07-updates/evidence/README.md)。
 

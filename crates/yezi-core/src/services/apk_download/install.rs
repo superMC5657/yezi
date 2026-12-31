@@ -36,6 +36,7 @@ pub trait ApkInstaller: Send + Sync + 'static {
         uninstall: bool,
     ) -> impl Future<Output = Result<()>> + Send;
     fn create(&self, target: InstallTarget) -> impl Future<Output = Result<i32>> + Send;
+    fn stage(&self, target: InstallTarget) -> impl Future<Output = Result<()>> + Send;
     fn commit(&self, target: InstallTarget) -> impl Future<Output = Result<()>> + Send;
     fn query(&self, target: InstallTarget) -> impl Future<Output = Result<InstallReport>> + Send;
     fn abandon(&self, target: InstallTarget) -> impl Future<Output = ()> + Send;
@@ -119,6 +120,8 @@ struct Install {
     #[serde(with = "version_code")]
     version_code: u64,
     status: Phase,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    can_redownload: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -156,8 +159,8 @@ impl Receipt {
             app_name: item.app_name.clone(),
             package_name: item.package_name.clone(),
             release_repo: self.release_repo.clone(),
-            origin: "yezi".into(),
-            visibility: "confirmed".into(),
+            origin: inventory::Origin::Yezi,
+            visibility: inventory::Visibility::Confirmed,
             version: item.version.clone(),
             release_id: self.release_id.clone(),
             version_code: item.version_code,
@@ -214,6 +217,7 @@ impl Receipt {
                 version: task.version.clone(),
                 version_code: facts.version_code,
                 status: Phase::Preparing,
+                can_redownload: false,
             },
             session_id: None,
             sha256: task.sha256.clone().ok_or(STALE)?,
@@ -367,6 +371,21 @@ pub(super) fn idle(state: &AppState, app: &str, package: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn pending_versions(
+    state: &AppState,
+) -> Result<std::collections::HashMap<String, (u64, bool)>> {
+    Ok(receipts(state)?
+        .into_iter()
+        .filter(|r| r.item.status.active())
+        .map(|r| {
+            (
+                r.item.package_name,
+                (r.item.version_code, r.item.status == Phase::Unknown),
+            )
+        })
+        .collect())
+}
+
 fn receipts(state: &AppState) -> Result<Vec<Receipt>> {
     state
         .db()
@@ -378,32 +397,28 @@ fn receipts(state: &AppState) -> Result<Vec<Receipt>> {
         .collect()
 }
 
-fn snapshot(state: &AppState, r: &mut Registry) -> Result<InstallSnapshot> {
+pub(super) fn snapshot(state: &AppState, r: &mut Registry) -> Result<InstallSnapshot> {
     let mut installs = Vec::new();
     let mut installed = inventory::managed(state)?;
-    {
-        let db = state.db().map_err(|_| STORAGE)?;
-        for row in &mut installed {
-            if let Some(check) = &mut row.update {
-                let repo = db.release_source(&row.app_id).map_err(|_| STORAGE)?;
-                if repo != check.release_repo
-                    || (repo != row.release_repo && check.status != "source_changed")
-                {
-                    check.status = "source_changed".into();
-                    check.release_repo = repo;
-                    db.set_apk_inventory(
-                        &row.package_name,
-                        Some(&serde_json::to_string(row).map_err(|_| STORAGE)?),
-                    )
-                    .map_err(|_| STORAGE)?;
-                    r.revision += 1;
-                }
-            }
+    for row in &mut installed {
+        if updates::revalidate(state, row)? {
+            inventory::save(state, row)?;
+            r.revision += 1;
         }
     }
     for row in receipts(state)? {
-        let item = row.item;
+        let mut item = row.item;
         if r.tasks.iter().any(|t| t.attempt_id == item.attempt_id) {
+            // The receipt remains terminal. A changed device requires a fresh attempt.
+            item.can_redownload = item.status == Phase::Installed
+                && installed.iter().any(|app| {
+                    app.package_name == item.package_name
+                        && app.app_id == item.app_id
+                        && (app.visibility == inventory::Visibility::Removed
+                            || (app.visibility == inventory::Visibility::Confirmed
+                                && app.version_code < item.version_code
+                                && inventory::same_signers(&app.signer_sha256, &row.signer_sha256)))
+                });
             installs.push(item);
         }
     }
@@ -492,6 +507,7 @@ impl CoreRuntime {
         };
         row.session_id = Some(session);
         let mut bound = row.clone();
+        let initial_device = device.clone();
         let saved = self
             .install_access(move |state, r| {
                 let task = r
@@ -499,7 +515,10 @@ impl CoreRuntime {
                     .iter()
                     .find(|t| t.attempt_id == bound.item.attempt_id && t.complete())
                     .ok_or(STALE)?;
-                bound.release_id = Some(task.check_selection(state, &device).map_err(|_| STALE)?);
+                bound.release_id = Some(
+                    task.check_selection(state, &initial_device)
+                        .map_err(|_| STALE)?,
+                );
                 // Commit can hand off control before the bridge returns. A durable
                 // binding must already exist when the first callback arrives.
                 bound.persist(state, r)?;
@@ -512,6 +531,33 @@ impl CoreRuntime {
                 installer.abandon(row.target()).await;
                 return Err(reason);
             }
+        }
+        // Copy and fsync may outlive a catalog refresh. A staged session is
+        // still unsealed and can be abandoned without asking Android to install.
+        if let Err(reason) = installer.stage(row.target()).await {
+            installer.abandon(row.target()).await;
+            return Err(if Phase::failure(reason).active() {
+                "failed"
+            } else {
+                reason
+            });
+        }
+        let attempt = row.item.attempt_id.clone();
+        let release = row.release_id.clone();
+        if let Err(reason) = self
+            .install_access(move |state, r| {
+                let task = r
+                    .tasks
+                    .iter()
+                    .find(|task| task.attempt_id == attempt && task.complete())
+                    .ok_or(STALE)?;
+                let current = task.check_selection(state, &device).map_err(|_| STALE)?;
+                (Some(current) == release).then_some(()).ok_or(STALE)
+            })
+            .await
+        {
+            installer.abandon(row.target()).await;
+            return Err(reason);
         }
         installer.commit(row.target()).await
     }

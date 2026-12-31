@@ -51,7 +51,7 @@ impl<T: Transport> Android<T> {
         let body = serde_json::to_value(args).map_err(|_| UNKNOWN)?;
         // A missing commit reply does not tell us whether Android accepted
         // the session. Leave that distinction to the core's recovery path.
-        let seconds = if method == "commitInstall" { 180 } else { 5 };
+        let seconds = if method == "stageInstall" { 180 } else { 5 };
         let value = tokio::time::timeout(Duration::from_secs(seconds), self.0.invoke(method, body))
             .await
             .ok()
@@ -80,6 +80,27 @@ impl<T: Transport> Android<T> {
             .call::<Permission>("installPermission", json!({}))
             .await?
             .allowed)
+    }
+
+    async fn check(
+        self,
+        core: &yezi_core::runtime::CoreRuntime,
+        device: impl Future<Output = Option<yezi_core::services::AndroidDevice>>,
+    ) -> Reply<()>
+    where
+        T: Clone,
+    {
+        let guard = Android(self.0.clone());
+        core.check_apk_updates(
+            async {
+                if !guard.enabled().await? {
+                    return Err(UNKNOWN);
+                }
+                device.await.ok_or("device_unknown")
+            },
+            self,
+        )
+        .await
     }
 
     async fn read(self, session: &Session) -> Reply<Snapshot> {
@@ -125,16 +146,13 @@ impl<T: Transport> ApkInstaller for Android<T> {
         }
     }
 
+    async fn stage(&self, target: InstallTarget) -> Reply<()> {
+        self.write_session("stageInstall", target, "staged").await
+    }
+
     async fn commit(&self, target: InstallTarget) -> Reply<()> {
-        #[derive(Deserialize)]
-        struct Receipt {
-            status: String,
-        }
-        let receipt: Receipt = self.call("commitInstall", target).await?;
-        match receipt.status.as_str() {
-            "submitted" => Ok(()),
-            reason => Err(InstallReport::rejection(reason)),
-        }
+        self.write_session("commitInstall", target, "submitted")
+            .await
     }
 
     async fn query(&self, target: InstallTarget) -> Reply<InstallReport> {
@@ -143,6 +161,25 @@ impl<T: Transport> ApkInstaller for Android<T> {
 
     async fn abandon(&self, target: InstallTarget) {
         let _ = self.call::<Value>("abandonInstall", target).await;
+    }
+}
+
+impl<T: Transport> Android<T> {
+    async fn write_session(
+        &self,
+        method: &'static str,
+        target: InstallTarget,
+        expected: &str,
+    ) -> Reply<()> {
+        #[derive(Deserialize)]
+        struct Receipt {
+            status: String,
+        }
+        let receipt: Receipt = self.call(method, target).await?;
+        match receipt.status.as_str() {
+            status if status == expected => Ok(()),
+            reason => Err(InstallReport::rejection(reason)),
+        }
     }
 }
 
@@ -216,7 +253,7 @@ pub(crate) async fn preview_apk_link(
     session
         .running()
         .await?
-        .preview_apk_link(app_id, &management(app).await?)
+        .preview_apk_link(app_id, &Android(app))
         .await
 }
 
@@ -259,11 +296,9 @@ pub(crate) async fn check_apk_updates(
     session: tauri::State<'_, Session>,
 ) -> Reply<()> {
     let core = session.running().await?;
-    let android = management(app.clone()).await?;
-    let device = crate::device::device_info(app.clone())
-        .await
-        .ok_or("device_unknown")?;
-    let result = core.check_apk_updates(device, android).await;
+    let result = Android(app.clone())
+        .check(&core, crate::device::device_info(app.clone()))
+        .await;
     super::downloads::notify(&app);
     result
 }
@@ -273,7 +308,32 @@ mod tests {
     use super::*;
     use serde_json::from_value;
 
+    #[derive(Clone)]
     struct System;
+
+    #[tokio::test]
+    async fn a_slow_device_query_cannot_restart_a_superseded_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = (dir.path().to_owned(), dir.path().join("cache"));
+        let session = Session::default();
+        let core = session.open(move || Ok(paths), || {}).await.unwrap();
+        let entered = tokio::sync::Notify::new();
+        let old = Android(System).check(&core, async {
+            entered.notify_one();
+            std::future::pending().await
+        });
+        let next = async {
+            entered.notified().await;
+            Android(System).check(&core, async { None }).await
+        };
+        let (first, second) =
+            tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(old, next) })
+                .await
+                .unwrap();
+        assert_eq!(first, Ok(()));
+        assert_eq!(second, Err("device_unknown"));
+        assert!(session.shutdown().await);
+    }
     impl Transport for System {
         async fn invoke(&self, method: &'static str, args: Value) -> Option<Value> {
             assert_eq!(args, json!({}));
@@ -399,6 +459,10 @@ mod tests {
                         assert_eq!(args["sessionId"], Value::Null);
                         Some(json!({"session_id":42}))
                     }
+                    "stageInstall" => {
+                        assert_eq!(args["sessionId"], 42);
+                        Some(json!({"status":"staged"}))
+                    }
                     "commitInstall" => {
                         assert_eq!(args["sessionId"], 42);
                         assert_eq!(args["sha256"], "c".repeat(64));
@@ -424,6 +488,7 @@ mod tests {
             session_id: None,
         };
         target.session_id = Some(android.create(target.clone()).await.unwrap());
+        android.stage(target.clone()).await.unwrap();
         assert_eq!(android.commit(target.clone()).await, Err(UNKNOWN));
         android.query(target).await.unwrap();
     }

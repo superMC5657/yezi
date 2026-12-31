@@ -1,5 +1,5 @@
-import { useContext, useLayoutEffect, useRef, useState } from 'react';
-import { Ellipsis, Link2, LoaderCircle, MinusCircle, Play, RotateCcw, Trash2 } from 'lucide-react';
+import { useContext, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Ellipsis, Link2, LoaderCircle, Lock, MinusCircle, Play, RotateCcw, Trash2 } from 'lucide-react';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
 import { notifyToast } from '../../tauri/src/useToasts';
 import { CMD, tauriInvoke, type CatalogRow } from './commands';
@@ -34,6 +34,7 @@ const visibility = {
 const updateText = {
   found: '发现新版本，待核对',
   failed: '检查失败',
+  rate_limited: '检查受限',
   no_candidate: '未找到适配的 APK',
   current: '未发现新版本',
   frozen: '已锁定',
@@ -45,6 +46,7 @@ function AppRow({ app, row, open, update, manage, blockUpdate }: {
   app: CatalogRow; row: ManagedApp; open: OpenApp; update: OpenApp; manage: Manage; blockUpdate: boolean;
 }) {
   const { reload, occupied, busy, readFailed } = useContext(Installs)!;
+  const description = useId();
   const [opening, setOpening] = useState(false);
   const { update: result, package_name: packageName } = row;
   const visible = row.visibility === 'confirmed';
@@ -63,22 +65,23 @@ function AppRow({ app, row, open, update, manage, blockUpdate }: {
     }
   }
   return <li className="managed-row">
-    <button className="app-card" onClick={() => open(app)} aria-label={'查看安装记录 ' + app.name + ' 详情'}>
+    <button className="app-card" aria-describedby={description} onClick={() => open(app)} aria-label={'查看安装记录 ' + app.name + ' 详情'}>
       <AppIcon app={app} online={false} />
-      <span className="app-meta">
-        <span className="app-name">{app.name}</span>
+      <span className="app-meta" id={description}>
+        <span className="app-name">{visible && result?.status === 'frozen' &&
+          <Lock size={14} role="img" aria-label="已锁定" />}{app.name}</span>
         <span className="summary"><bdi>{packageVersion(row)}</bdi>
           {found && result.version ? <span className="release-version"> → <bdi>{result.version}</bdi></span>
             : <> · <bdi>{packageName}</bdi></>}
         </span>
         {!visible ? <span className="managed-status">{visibility[row.visibility]}</span> : result &&
           <span className="managed-status">{updateText[result.status]}
-            {['failed', 'no_candidate', 'source_changed'].includes(result.status) && result.version &&
+            {['failed', 'rate_limited', 'no_candidate', 'source_changed'].includes(result.status) && result.version &&
               <>，上次为 <bdi>{result.version}</bdi></>}
           </span>}
       </span>
     </button>
-    {found || changed ? <button className="btn-fluent btn-fill" disabled={unavailable || blockUpdate} onClick={() => update(app)}>
+    {found || changed ? <button className="btn-fluent btn-fill" aria-describedby={description} disabled={unavailable || blockUpdate} onClick={() => update(app)}>
       {changed ? '核对' : '更新'}
     </button>
       : visible && <button className="btn-fluent btn-ghost btn-icon-only" disabled={unavailable || opening}
@@ -114,6 +117,9 @@ export function InstalledApps({ apps, open, update, manage, offline }: {
     }
   }
   const rows = snapshot?.installed ?? [];
+  const unconfirmed = rows.filter(row => row.visibility === 'confirmed' &&
+    (row.update?.status === 'failed' || row.update?.status === 'rate_limited'));
+  const limited = unconfirmed.some(row => row.update?.status === 'rate_limited');
   const checkable = rows.some(row => row.visibility === 'confirmed');
   return <>
     <div className="managed-heading">
@@ -130,6 +136,10 @@ export function InstalledApps({ apps, open, update, manage, offline }: {
     {readFailed ? <Notice retry={reload}>无法读取安装记录</Notice>
       : offline && checkable ? <Notice offline>当前离线，显示上次检查结果</Notice>
         : failed && <Notice>检查更新失败，已保留之前的记录。</Notice>}
+    {!readFailed && !failed && unconfirmed.length > 0 && <Notice>
+      <span className="count-label"><span>未确认</span><CountBadge value={unconfirmed.length} /></span>
+      {limited && '，请求受限，请稍后重试。'}
+    </Notice>}
     {!rows.length && !readFailed && <p className="empty">安装应用后，或在项目详情中关联已装应用，即可在这里检查更新。</p>}
     <ul>{rows.map(row => {
       const app = apps?.find(item => item.id === row.app_id)

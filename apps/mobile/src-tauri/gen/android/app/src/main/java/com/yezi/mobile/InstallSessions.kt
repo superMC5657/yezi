@@ -26,7 +26,7 @@ private fun failure(error: Exception): String = when {
 
 // Only touched by DeviceInfo's serial install worker. A process restart drops
 // this set, so an interrupted write can never resume itself or be committed.
-private val writing = mutableSetOf<String>()
+private val staged = mutableSetOf<String>()
 
 internal class InstallSessions(private val context: Context) {
     private val installer = context.packageManager.packageInstaller
@@ -48,7 +48,6 @@ internal class InstallSessions(private val context: Context) {
             val session = installer.createSession(params)
             try {
                 inbox.save(target.copy(session = session), "writing")
-                writing.add(target.install)
                 result.put("session_id", session)
             } catch (e: Exception) {
                 installer.abandonSession(session)
@@ -71,14 +70,29 @@ internal class InstallSessions(private val context: Context) {
         }
     }
 
+    fun stage(target: InstallTarget): JSONObject {
+        require(inbox.read(target.install) == (target to "writing") && target.install !in staged)
+        val status = try {
+            when {
+                !context.installAllowed() -> "denied"
+                !installer.openSession(target.session).use { stage(target, it) } -> "file_changed"
+                else -> {
+                    staged.add(target.install)
+                    "staged"
+                }
+            }
+        } catch (e: Exception) {
+            failure(e)
+        }
+        return JSONObject().put("status", status)
+    }
+
     fun commit(target: InstallTarget): JSONObject {
-        require(inbox.read(target.install) == (target to "writing") && writing.remove(target.install))
+        require(inbox.read(target.install) == (target to "writing") && staged.remove(target.install))
         var submitting = false
         val status = try {
             installer.openSession(target.session).use { session ->
                 when {
-                    !context.installAllowed() -> "denied"
-                    !stage(target, session) -> "file_changed"
                     !context.installAllowed() -> "denied"
                     !context.observePackage(target.name).matches(target.expected) -> "conflict"
                     else -> {
@@ -122,7 +136,7 @@ internal class InstallSessions(private val context: Context) {
             val bound = binding.first
             val original = target.copy(expected = bound.expected)
             require(original == bound || original == bound.copy(session = -1))
-            writing.remove(target.install)
+            staged.remove(target.install)
             runCatching { installer.abandonSession(bound.session) }
             inbox.save(bound, "failed")
         }

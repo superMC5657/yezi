@@ -46,7 +46,7 @@ struct Bridge {
     failure: Option<&'static str>,
     query: Option<Value>,
     gate: Option<Arc<(Notify, Notify)>>,
-    commit_gate: Option<Arc<(Notify, Notify)>>,
+    stage_gate: Option<Arc<(Notify, Notify)>>,
     abandoned: Option<Arc<Notify>>,
 }
 
@@ -111,7 +111,7 @@ impl ApkInstaller for Bridge {
         Ok(i32::from_str_radix(&target.install_id, 16).unwrap())
     }
 
-    async fn commit(&self, target: InstallTarget) -> Result<()> {
+    async fn stage(&self, target: InstallTarget) -> Result<()> {
         let state = self.state.as_ref().unwrap();
         let receipts = state.db().unwrap().apk_install_receipts().unwrap();
         let row: Value = serde_json::from_str(&receipts[0]).unwrap();
@@ -119,7 +119,7 @@ impl ApkInstaller for Bridge {
         assert_eq!(row["item"]["install_id"], target.install_id);
         assert_eq!(row["item"]["attempt_id"], target.attempt_id);
         assert_eq!(row["item"]["status"], "preparing");
-        if let Some((start, resume)) = self.commit_gate.as_deref() {
+        if let Some((start, resume)) = self.stage_gate.as_deref() {
             start.notify_one();
             wait(resume).await;
         }
@@ -137,6 +137,10 @@ impl ApkInstaller for Bridge {
         if yezi_model::sha256_digest_hex(&written) != target.sha256 {
             return Err("file_changed");
         }
+        Ok(())
+    }
+
+    async fn commit(&self, _: InstallTarget) -> Result<()> {
         self.failure.map_or(Ok(()), Err)
     }
 
@@ -214,8 +218,10 @@ async fn concurrent_start_cannot_replace_the_download_or_create_another_session(
     let rt = runtime(&dir);
     let path = complete(&rt, ApkChecksum::Available).await;
     let gate = Arc::new((Notify::new(), Notify::new()));
+    let abandoned = Arc::new(Notify::new());
     let system = Bridge {
         gate: Some(gate.clone()),
+        abandoned: Some(abandoned.clone()),
         ..bridge(&rt)
     };
     let start = rt.start_apk_install(request(2, None), device(), system);
@@ -237,6 +243,7 @@ async fn concurrent_start_cannot_replace_the_download_or_create_another_session(
         gate.1.notify_one();
     };
     let (result, _) = tokio::join!(start, race);
+    wait(&abandoned).await;
     assert_eq!(
         to_value(result.unwrap()).unwrap()["installs"][0]["status"],
         "file_changed"
@@ -506,7 +513,7 @@ async fn binding_does_not_report_submission_while_native_copy_is_running() {
     complete(&rt, ApkChecksum::Available).await;
     let gate = Arc::new((Notify::new(), Notify::new()));
     let system = Bridge {
-        commit_gate: Some(gate.clone()),
+        stage_gate: Some(gate.clone()),
         ..bridge(&rt)
     };
     let install = rt.start_apk_install(request(2, None), device(), system);
@@ -557,7 +564,7 @@ async fn link_is_explicit_revalidated_and_cannot_be_replayed_after_unlink() {
         Err("stale")
     );
     let linked = link(&rt).await;
-    assert_eq!(linked.origin, "manual");
+    assert_eq!(linked.origin, inventory::Origin::Manual);
     assert!(linked.version.is_empty());
     assert_eq!(
         rt.preview_apk_link(APP.into(), &visible(24))
@@ -623,12 +630,12 @@ async fn restricted_and_late_observations_preserve_evidence_until_confirmed_remo
     impostor.package.as_mut().unwrap()["installed"]["signer_sha256"] = json!(["b".repeat(64)]);
     rt.apk_installs(impostor).await.unwrap();
     let conflict = inventory::managed(&rt.state).unwrap().remove(0);
-    assert_eq!(conflict.visibility, "conflict");
+    assert_eq!(conflict.visibility, inventory::Visibility::Conflict);
     assert_eq!(conflict.version_code, 26);
     rt.apk_installs(missing("absent")).await.unwrap();
     assert_eq!(
         inventory::managed(&rt.state).unwrap()[0].visibility,
-        "removed"
+        inventory::Visibility::Removed
     );
 }
 
@@ -710,4 +717,142 @@ async fn updates_require_a_verified_link_matching_signers_and_a_higher_code() {
     drop(rt);
     let rt = runtime(&dir);
     assert!(inventory::managed(&rt.state).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_late_package_preview_cannot_replace_the_new_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    let gate = Arc::new((Notify::new(), Notify::new()));
+    let old = Bridge {
+        package_gate: Some(gate.clone()),
+        ..visible(23)
+    };
+    let (first, latest) = tokio::join!(rt.preview_apk_link(APP.into(), &old), async {
+        wait(&gate.0).await;
+        let current = rt.preview_apk_link(APP.into(), &visible(24)).await.unwrap();
+        gate.1.notify_one();
+        current
+    });
+    assert_eq!(first.unwrap_err(), "stale");
+    rt.manage_apk(action(&latest.id, "link"), &visible(24))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_successful_receipt_allows_a_new_download_only_after_removal_or_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    complete(&rt, ApkChecksum::Available).await;
+    rt.start_apk_install(request(2, None), device(), bridge(&rt))
+        .await
+        .unwrap();
+    let data = observe(&rt, report(2, "success")).await;
+    assert_ne!(data["installs"][0]["can_redownload"], true);
+    for (system, expected) in [
+        (
+            Bridge {
+                package: Some(json!({"status":"unknown"})),
+                ..Default::default()
+            },
+            false,
+        ),
+        (visible(26), false),
+        (
+            Bridge {
+                package: Some(json!({"status":"absent"})),
+                ..Default::default()
+            },
+            true,
+        ),
+        (visible(24), true),
+    ] {
+        let data = to_value(rt.apk_installs(system).await.unwrap()).unwrap();
+        assert_eq!(data["installs"][0]["status"], "installed");
+        assert_eq!(data["installs"][0]["can_redownload"] == true, expected);
+    }
+    let again = choose(&rt, 3, &release(ApkChecksum::Available)).await;
+    assert_eq!(again.previous_attempt_id, Some(request(2, None).attempt_id));
+    begin(&rt, again).unwrap().finish(Err("network_failed"));
+    assert_eq!(inventory::managed(&rt.state).unwrap()[0].version_code, 24);
+}
+
+#[tokio::test]
+async fn unknown_upgrade_does_not_mask_external_removal_or_claim_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    complete(&rt, ApkChecksum::Available).await;
+    link(&rt).await;
+    let mut req = request(2, None);
+    req.preview_id = rt
+        .preview_apk_install(req.attempt_id.clone(), &visible(24))
+        .await
+        .unwrap()
+        .id;
+    rt.start_apk_install(
+        req,
+        device(),
+        Bridge {
+            state: Some(rt.state.clone()),
+            ..visible(24)
+        },
+    )
+    .await
+    .unwrap();
+    for (system, visibility, code) in [
+        (
+            Bridge {
+                package: Some(json!({"status":"absent"})),
+                ..Default::default()
+            },
+            "removed",
+            24,
+        ),
+        (visible(26), "confirmed", 26),
+        (visible(25), "restricted", 26),
+    ] {
+        let mut success = report(2, "success");
+        success["installed"] = Value::Null;
+        let data = to_value(
+            rt.apk_installs(Bridge {
+                query: Some(success),
+                ..system
+            })
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data["installs"][0]["status"], "unknown");
+        assert_eq!(data["installed"][0]["visibility"], visibility);
+        assert_eq!(data["installed"][0]["version_code"], code);
+    }
+}
+
+#[tokio::test]
+async fn release_changed_during_copy_abandons_the_written_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    complete(&rt, ApkChecksum::Available).await;
+    let gate = Arc::new((Notify::new(), Notify::new()));
+    let abandoned = Arc::new(Notify::new());
+    let system = Bridge {
+        stage_gate: Some(gate.clone()),
+        abandoned: Some(abandoned.clone()),
+        ..bridge(&rt)
+    };
+    let start = rt.start_apk_install(request(2, None), device(), system);
+    let refresh = async {
+        wait(&gate.0).await;
+        let mut changed = release(ApkChecksum::Available);
+        changed.release.as_mut().unwrap().id = Some("new".into());
+        rt.state
+            .db()
+            .unwrap()
+            .save_app_detail(APP, &changed)
+            .unwrap();
+        gate.1.notify_one();
+    };
+    assert_eq!(tokio::join!(start, refresh).0.unwrap_err(), STALE);
+    wait(&abandoned).await;
 }

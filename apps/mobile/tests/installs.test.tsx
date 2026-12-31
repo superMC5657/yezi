@@ -514,3 +514,17 @@ it('invalidates an open update and clears source consent when an external instal
   expect(button('确认更新').hasAttribute('disabled')).toBe(true);
   expect(submit).not.toHaveBeenCalled();
 });
+
+it.each([true, false])('starts a fresh download after confirmed removal from tasks or detail (tasks=%s)', async tasks => {
+  if (!tasks) history.replaceState({ tab: 'mine', app }, '');
+  const past = snapshot(1, 'installed');
+  past.installed[0].visibility = 'removed';
+  read.mockResolvedValue({ ...past, installs: [{ ...past.installs[0], can_redownload: true }] });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: '重新下载' }));
+  expect(invoke).toHaveBeenCalledWith('start_apk_download', { request: expect.objectContaining({
+    previousAttemptId: task.attempt_id, selectionKey: task.selection_key, appId: app.id,
+  }) });
+  expect(submit).not.toHaveBeenCalled();
+  expect(screen.queryByText(/安装成功/)).toBeNull();
+});

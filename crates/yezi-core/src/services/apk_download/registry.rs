@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(crate) struct Registry {
     pub(super) check_generation: watch::Sender<u64>,
+    pub(super) link_generation: u64,
     pub(super) link_preview: Option<inventory::Managed>,
     pub(super) observation: u64,
     pub(super) revision: u64,

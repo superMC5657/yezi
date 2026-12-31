@@ -217,3 +217,26 @@ it('rereads local results on catalog invalidation without starting a network che
   await invalidate();
   expect(read).toHaveBeenCalledTimes(2);
 });
+
+it('identifies update targets and preserves partial results with limits, lock and offline feedback', async () => {
+  read.mockResolvedValue(snapshot(3, update,
+    { ...managed, id: 'two', app_id: 'test/two', app_name: 'Two', package_name: 'test.two',
+      update: { ...release, status: 'rate_limited' } },
+    { ...managed, id: 'three', app_id: 'test/three', app_name: 'Three', package_name: 'test.three',
+      update: { ...release, status: 'frozen' } }));
+  render(<App />);
+  await screen.findByText('发现新版本，待核对');
+  expect(screen.getByRole('button', { name: '更新', description: /Sample.*v3/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '查看安装记录 Sample 详情', description: /#9007199254740993.*待核对/ })).toBeTruthy();
+  expect(screen.getByRole('img', { name: '已锁定' })).toBeTruthy();
+  expect(screen.getByText('未确认').parentElement?.textContent).toContain('未确认 1');
+  expect(screen.getByText(/请求受限/)).toBeTruthy();
+  await act(async () => { window.dispatchEvent(new Event('offline')); });
+  expect(button('更新').hasAttribute('disabled')).toBe(true);
+  expect(button('检查更新').hasAttribute('disabled')).toBe(true);
+  click('查看安装记录 Sample 详情');
+  await screen.findByText(/显示缓存详情/);
+  expect(invoke).toHaveBeenCalledWith('browse_detail', { appId: app.id, mode: 'cached' });
+  expect(invoke).not.toHaveBeenCalledWith('browse_detail', { appId: app.id, mode: 'refresh' });
+  expect(check).not.toHaveBeenCalled();
+});
