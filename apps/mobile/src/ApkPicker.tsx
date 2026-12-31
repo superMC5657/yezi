@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
-import type { ApkExclusion, ApkOptions, Detail } from './catalog';
+import { usableApk, type ApkExclusion, type ApkOptions, type Detail } from './catalog';
 
 const exclusions: Record<ApkExclusion, string> = {
   not_apk: '非 APK 文件',
@@ -45,11 +45,9 @@ function evidence(abi: string | null) {
 export function ApkPicker({ detail, loading, failed, choice, select }: {
   detail?: Detail; loading: boolean; failed: boolean; choice?: string; select: (key: string) => void;
 }) {
-  const apk = detail?.apk;
-  const usable = !failed && detail?.status === 'available' && !detail.is_stale && apk && !apk.incomplete;
-
-  if (loading || !apk) return null;
-  if (!usable) return <p className="release-note">无法核实此版本的文件，请刷新详情后重新选择。</p>;
+  if (loading || !detail?.apk) return null;
+  const apk = usableApk(detail);
+  if (failed || !apk) return <p className="release-note">无法核实此版本的文件，请刷新详情后重新选择。</p>;
   const selected = choice ?? apk.recommended;
   const { candidates, excluded } = apk;
   return <section className="apk-picker" aria-labelledby="apk-title">

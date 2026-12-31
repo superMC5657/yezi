@@ -164,7 +164,17 @@ async fn browse_from(
         .filter(|_| status != BrowseStatus::Empty)
         .map(|device| apk::project(state, &app_id, &release_repo, &detail, device))
         .transpose()?;
-    let has_apk = has_apk.filter(|_| !apk.as_ref().is_some_and(|choices| choices.incomplete));
+    // The desktop display can omit small configuration APKs retained in the raw inventory.
+    let has_apk = match &apk {
+        Some(choices) if choices.incomplete => None,
+        Some(_) => release.map(|record| {
+            record
+                .asset_ids
+                .keys()
+                .any(|name| name.to_ascii_lowercase().ends_with(".apk"))
+        }),
+        None => has_apk,
+    };
     Ok(BrowseDetail {
         apk,
         app_id,

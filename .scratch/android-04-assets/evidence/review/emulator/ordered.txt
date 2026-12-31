@@ -1,0 +1,167 @@
+{
+  "device": {
+    "system_version": "16",
+    "abis": [
+      "arm64-v8a",
+      "armeabi-v7a",
+      "x86_64"
+    ]
+  },
+  "details": [
+    {
+      "app_id": "localsend/localsend",
+      "release_repo": "localsend/localsend",
+      "version": "v0.4-fixture",
+      "status": "available",
+      "apk": {
+        "revision": "ab8a3dea92a21d458809c429e1ed3b3390f5557f46c07cc6b76e2682421fefb2",
+        "system_version": "16",
+        "abis": [
+          "arm64-v8a",
+          "armeabi-v7a",
+          "x86_64"
+        ],
+        "candidates": [
+          {
+            "key": "b807f1d34f55c303b3998d329ce9136dea262a273c8161bda0b8fd6807d7ec4e",
+            "name": "LocalSend-arm64-v8a.apk",
+            "abi": "arm64-v8a"
+          },
+          {
+            "key": "2ceeb9e99474f641196d64c63f15a21d1b94593f2b445628849b1baf165aacdc",
+            "name": "LocalSend-armeabi-v7a.apk",
+            "abi": "armeabi-v7a"
+          },
+          {
+            "key": "b05985c09706734f94591d2dc69d2223704d832a8ccd64bf4ab6c74140c44b66",
+            "name": "LocalSend-x86_64.apk",
+            "abi": "x86_64"
+          },
+          {
+            "key": "e61e0c5017faec6adc0ddda51d18b058c2477c503a8240e33616e17d77fcda52",
+            "name": "LocalSend-universal.apk",
+            "abi": "universal"
+          }
+        ],
+        "excluded": [
+          {
+            "name": "LocalSend-x86_64.apk.sha256",
+            "abi": null,
+            "reason": "checksum"
+          }
+        ],
+        "recommended": "b807f1d34f55c303b3998d329ce9136dea262a273c8161bda0b8fd6807d7ec4e",
+        "package_name": "org.localsend.localsend_app",
+        "package_source": "official",
+        "incomplete": false
+      }
+    },
+    {
+      "app_id": "rustdesk/rustdesk",
+      "release_repo": "rustdesk/rustdesk",
+      "version": "v0.4-fixture",
+      "status": "available",
+      "apk": {
+        "revision": "f480bffe46b0bd9f3be7f5db47114202e9360aa534f25e6011ac129cf7f7bf25",
+        "system_version": "16",
+        "abis": [
+          "arm64-v8a",
+          "armeabi-v7a",
+          "x86_64"
+        ],
+        "candidates": [
+          {
+            "key": "09b3523b3728de1351e472bb94ce5446d08708b6c3c35d68696beb1cc6fb3af7",
+            "name": "RustDesk-foss-x86_64.apk",
+            "abi": "x86_64"
+          },
+          {
+            "key": "417f0249b903ca5ee8f04e2f713a4e3204de9b0211cabac6bffbe0549a0e6235",
+            "name": "RustDesk-play-x86_64.apk",
+            "abi": "x86_64"
+          }
+        ],
+        "excluded": [
+          {
+            "name": "RustDesk-debug.apk",
+            "abi": null,
+            "reason": "debug"
+          }
+        ],
+        "recommended": null,
+        "package_name": "com.carriez.flutter_rustdesk",
+        "package_source": "official",
+        "incomplete": false
+      }
+    },
+    {
+      "app_id": "predidit/kazumi",
+      "release_repo": "predidit/kazumi",
+      "version": "v0.4-fixture",
+      "status": "available",
+      "apk": {
+        "revision": "eeb7633d151fae644fc9507454087ec3c9e95c65844c4cc0e017a3a99440e380",
+        "system_version": "16",
+        "abis": [
+          "arm64-v8a",
+          "armeabi-v7a",
+          "x86_64"
+        ],
+        "candidates": [],
+        "excluded": [
+          {
+            "name": "Kazumi-Setup.exe",
+            "abi": null,
+            "reason": "not_apk"
+          },
+          {
+            "name": "Kazumi.aab",
+            "abi": null,
+            "reason": "bundle"
+          },
+          {
+            "name": "Kazumi.apks",
+            "abi": null,
+            "reason": "bundle"
+          },
+          {
+            "name": "split_config.x86_64.apk",
+            "abi": "x86_64",
+            "reason": "split"
+          }
+        ],
+        "recommended": null,
+        "package_name": "com.predidit.kazumi",
+        "package_source": "official",
+        "incomplete": false
+      }
+    },
+    {
+      "app_id": "mihonapp/mihon",
+      "release_repo": "mihonapp/mihon",
+      "version": "v0.4-fixture",
+      "status": "available",
+      "apk": {
+        "revision": "7bd750299d2aa104af6116c59b0ed678ab6dbb8cfe17356a9c0e9a8e2293c0d5",
+        "system_version": "16",
+        "abis": [
+          "arm64-v8a",
+          "armeabi-v7a",
+          "x86_64"
+        ],
+        "candidates": [
+          {
+            "key": "3dc41edd809c442047326c9c6b5dc5b66bc7f8cc48b5d31b92310d88283c6ef4",
+            "name": "Mihon-release.apk",
+            "abi": null
+          }
+        ],
+        "excluded": [],
+        "recommended": null,
+        "package_name": "app.mihon",
+        "package_source": "official",
+        "incomplete": false
+      }
+    }
+  ]
+}

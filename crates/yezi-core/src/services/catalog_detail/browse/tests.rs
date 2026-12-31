@@ -752,13 +752,13 @@ async fn apk_sidecar_binds_the_device_choice_independently_of_process_architectu
     let state = state(&dir);
     catalog(&state, true);
     let manifest = serve(|_| Reply::ok("c".repeat(64))).await;
-    let endpoint = format!("{}/Tool-arm64.apk.sha256", manifest.base);
+    let endpoint = format!("{}/com.example.app.arm64-v8a.apk.sha256", manifest.base);
     let api = serve(move |raw| {
         if raw.starts_with("GET /repos/builds/release/releases/latest ") {
             return Reply::ok(json!({"id":7,"tag_name":"v2","assets":[
-                {"id":1,"name":"Tool-arm64.apk","size":45000000,
-                 "browser_download_url":"https://github.com/builds/release/releases/download/v2/Tool-arm64.apk"},
-                {"id":2,"name":"Tool-arm64.apk.sha256","size":64,"browser_download_url":endpoint}
+                {"id":1,"name":"com.example.app.arm64-v8a.apk","size":45000000,
+                 "browser_download_url":"https://github.com/builds/release/releases/download/v2/com.example.app.arm64-v8a.apk"},
+                {"id":2,"name":"com.example.app.arm64-v8a.apk.sha256","size":64,"browser_download_url":endpoint}
             ]}).to_string());
         }
         Reply::ok("{}")
@@ -783,5 +783,97 @@ async fn apk_sidecar_binds_the_device_choice_independently_of_process_architectu
         assert_eq!(manifest.hits(), 1);
         let (name, target) = apk.selection(apk.recommended.as_ref().unwrap()).unwrap();
         assert_eq!(target.digests[name], "c".repeat(64));
+    }
+}
+
+#[cfg(yezi_desktop)]
+#[tokio::test]
+async fn apk_checksum_budget_and_choice_keys_are_stable_across_release_order() {
+    use crate::installer_e2e_tests::CHECKSUM_HOST_FIXTURE;
+    use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
+    let checks = serve(|_| Reply::ok("d".repeat(64))).await;
+    let mut assets = Vec::new();
+    for i in 0..9 {
+        let name = format!("Tool-{i}-arm64.apk");
+        assets.push(json!({"id": i+1, "name": name, "size": 45000000,
+            "browser_download_url":format!("https://github.com/builds/release/releases/download/v2/{name}")}));
+        assets.push(
+            json!({"id": i+11,"name": format!("{name}.sha256"),"size":64,
+            "browser_download_url":format!("{}/{name}.sha256",checks.base)}),
+        );
+    }
+    let mut results = Vec::new();
+    for _ in 0..2 {
+        assets.reverse();
+        let response = json!({"id":7,"tag_name":"v2","assets":assets}).to_string();
+        let api = serve(move |raw| {
+            if raw.starts_with("GET /repos/builds/release/releases/latest ") {
+                return Reply::ok(response.clone());
+            }
+            Reply::ok("{}")
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(&dir);
+        catalog(&state, true);
+        let apk = CHECKSUM_HOST_FIXTURE
+            .scope(
+                TargetHost::new(DetectedOs::Android, DetectedArch::X86_64),
+                browse_from(
+                    &state,
+                    APP,
+                    BrowseMode::Refresh,
+                    sources(&api),
+                    Some(device(&["arm64-v8a"])),
+                ),
+            )
+            .await
+            .unwrap()
+            .apk
+            .unwrap();
+        assert_eq!(apk.candidates.len(), 9);
+        assert_eq!(
+            apk.selection(&apk.candidates[0].key)
+                .unwrap()
+                .1
+                .digests
+                .len(),
+            8
+        );
+        results.push(json!(apk));
+    }
+    assert_eq!(checks.hits(), 16);
+    assert_eq!(results[0]["revision"], results[1]["revision"]);
+    assert_eq!(results[0], results[1]);
+}
+
+#[tokio::test]
+async fn apk_filtered_split_is_not_reported_as_no_apk() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(&dir);
+    catalog(&state, true);
+    let api = serve(|raw| {
+        if raw.starts_with("GET /repos/builds/release/releases/latest ") {
+            return Reply::ok(json!({"id":7,"tag_name":"v2","assets":[
+                {"id":1,"name":"feature-master.apk","size":1000,
+                 "browser_download_url":"https://github.com/builds/release/releases/download/v2/feature-master.apk"}
+            ]}).to_string());
+        }
+        Reply::ok("{}")
+    }).await;
+    for mode in [BrowseMode::Normal, BrowseMode::Cached] {
+        let row = browse_from(
+            &state,
+            APP,
+            mode,
+            sources(&api),
+            Some(device(&["arm64-v8a"])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row.has_apk, Some(true));
+        let apk = row.apk.unwrap();
+        assert!(apk.candidates.is_empty() && !apk.incomplete);
+        assert_eq!(apk.excluded[0].reason, "split");
     }
 }

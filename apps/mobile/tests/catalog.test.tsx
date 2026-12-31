@@ -478,3 +478,29 @@ it('does not accept a delayed recommendation across different empty inventories'
   await act(async () => pending.finish({ ...variants, apk: { ...options, recommended: play.key } }));
   expect(main().queryByRole('button', { name: /app-play/ })).toBeNull();
 });
+
+it.each(['confirmed', 'replaced'])('rechecks an expired favorite after rotation during refresh: %s', async result => {
+  favorites.mockResolvedValue([local]);
+  const expired: Detail = { ...variants, is_stale: true, status: 'unavailable',
+    apk: { ...options, candidates: [], revision: null, incomplete: true } };
+  const pending = deferred<Detail>();
+  detail.mockImplementation(async (_, mode) => mode === 'refresh' ? pending.promise : expired);
+  render(<App />);
+  tap('我的');
+  await main().findByText('LocalSend');
+  tap('查看 LocalSend 详情');
+  await main().findByText(/缓存已过期/);
+  tap('刷新详情');
+  await waitFor(() => expect(detail).toHaveBeenCalledWith(local.id, 'refresh'));
+  await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
+  detail.mockResolvedValue(result === 'confirmed' ? variants : { ...uncached, release_repo: 'org/moved' });
+  await act(async () => pending.finish(variants));
+  expect(detail.mock.calls.filter(([, mode]) => mode !== 'cached')).toEqual([[local.id, 'refresh']]);
+  if (result === 'confirmed') {
+    expect(button(/app-play/).getAttribute('aria-pressed')).toBe('false');
+    expect(main().queryByText(/发布信息请求失败/)).toBeNull();
+  } else {
+    expect(main().getByText('org/moved')).toBeTruthy();
+    expect(main().queryByRole('button', { name: /app-play/ })).toBeNull();
+  }
+});

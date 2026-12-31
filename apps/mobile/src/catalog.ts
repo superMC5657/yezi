@@ -43,6 +43,11 @@ export interface Detail {
   cached_at: number | null;
 }
 
+export function usableApk(detail?: Detail) {
+  if (detail?.status !== 'available' || detail.is_stale || detail.apk?.incomplete) return;
+  return detail.apk?.revision ? detail.apk : undefined;
+}
+
 export const catalog = {
   home: (visitSeed: number) => tauriInvoke<Home>(CMD.home, 10_000, { visitSeed }),
   browse: (query: string, category: string, platforms: string[], page: number) =>

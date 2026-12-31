@@ -78,6 +78,12 @@ def mobile(browser):
                 saved = saved.length ? [] : apps.filter(a => a.id === args.appId);
                 return saved.length > 0;
               case 'browse_detail':
+                if (window.holdRefresh && args.mode === 'refresh') {
+                  await new Promise(resolve => { window.finishRefresh = resolve; });
+                }
+                if (window.finishRefresh && args.mode === 'cached' && !navigator.onLine) {
+                  window.readOffline = true;
+                }
                 return { app_id: args.appId, release_repo: args.appId, description: '',
                   version: 'v0.0.0-fixture', released_at: '2026-03-01', changelog: '固定样本 · 局域网文件传输',
                   status: 'available', has_apk: !!window.apk, apk: window.apk, is_stale: false, cached_at: 1 };
@@ -300,6 +306,23 @@ def apk_scenarios(page, wait, tap, capture):
     tap("刷新详情")
     expect(options).to_contain_text("arm64")
     capture("recommended")
+    tap(re.compile("LocalSend-universal"))
+    expect(options).to_contain_text("universal")
+    page.evaluate("window.holdRefresh = true")
+    tap("刷新详情")
+    page.wait_for_function("!!window.finishRefresh")
+    page.context.set_offline(True)
+    page.wait_for_function("window.readOffline === true")
+    expect(page.locator(".apk-picker")).to_have_count(0)
+    fixture(candidates=[{**package("universal", "universal"), "key": "replacement"},
+                        package("play-universal", "universal")])
+    page.evaluate("window.finishRefresh()")
+    wait("当前离线")
+    wait("按文件名和渠道")
+    expect(options).to_have_count(0)
+    expect(page.get_by_role("button", name="刷新详情")).to_be_disabled()
+    main.evaluate("m => m.scrollTop = m.scrollHeight")
+    capture("offline-replaced")
     expect(page.get_by_role("button", name=re.compile("安装|下载"))).to_have_count(0)
     expect(page.get_by_role("link")).to_have_count(0)
 

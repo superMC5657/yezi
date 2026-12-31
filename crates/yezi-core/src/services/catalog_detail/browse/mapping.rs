@@ -3,9 +3,16 @@ use crate::github::CatalogItem;
 use crate::{AppError, AppResult, AppState};
 
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageSource {
+    Official,
+    Local,
+}
+
+#[derive(Debug, serde::Serialize, PartialEq, Eq)]
 pub(super) struct PackageMapping {
     pub name: String,
-    pub source: &'static str,
+    pub source: PackageSource,
 }
 
 // A local confirmation belongs to one revision and is separate from the
@@ -55,7 +62,7 @@ fn checked_local(
         && check.version_token == entry.version_token)
         .then(|| PackageMapping {
             name: name.into(),
-            source: "local",
+            source: PackageSource::Local,
         })
 }
 
@@ -82,7 +89,7 @@ fn resolve_with_confirmation(
             };
             Some(PackageMapping {
                 name: name.into(),
-                source: "official",
+                source: PackageSource::Official,
             })
         } else if let Some(check) = check {
             db.get_custom_app(app_id)?
@@ -99,10 +106,10 @@ fn resolve_with_confirmation(
         let original = originals.iter().find(|item| item.id == app_id);
         let valid = match original {
             Some(item) => {
-                mapping.source == "official"
+                mapping.source == PackageSource::Official
                     && package(item, app_id, release_repo) == Some(mapping.name.as_str())
             }
-            None => mapping.source == "local",
+            None => mapping.source == PackageSource::Local,
         };
         let conflict = originals.iter().any(|item| {
             item.id != app_id
@@ -176,7 +183,7 @@ mod tests {
             resolve(&state, localsend, localsend).unwrap(),
             Some(PackageMapping {
                 name: "org.localsend.localsend_app".into(),
-                source: "official",
+                source: PackageSource::Official,
             })
         );
 
@@ -268,7 +275,7 @@ mod tests {
             confirmed(),
             Some(PackageMapping {
                 name: NAME.into(),
-                source: "local"
+                source: PackageSource::Local
             })
         );
         for invalid in [

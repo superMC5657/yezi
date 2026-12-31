@@ -1,0 +1,1 @@
+[["button","返回"],["button","数据来源"],["button","收藏"],["button","刷新详情"],["heading","项目信息"],["heading","发布说明"],["heading","RustDesk"],["heading","APK 选择 2"],["button","不可选文件 1"],["button","RustDesk-foss-x86_64.apk x86_64 · 匹配设备架构 选用"],["button","RustDesk-play-x86_64.apk x86_64 · 匹配设备架构 已选"]]

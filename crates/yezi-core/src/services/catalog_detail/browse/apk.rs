@@ -45,7 +45,7 @@ pub struct ApkChoices {
     pub excluded: Vec<ExcludedFile>,
     pub recommended: Option<String>,
     pub package_name: Option<String>,
-    pub package_source: Option<&'static str>,
+    pub package_source: Option<mapping::PackageSource>,
     pub incomplete: bool,
     /// 仅核心持有凭据，WebView 只保留本次选择的内容指纹。
     #[serde(skip)]

@@ -1,0 +1,143 @@
+{
+  "device": null,
+  "details": [
+    {
+      "app_id": "localsend/localsend",
+      "release_repo": "localsend/localsend",
+      "version": "v0.4-fixture",
+      "status": "available",
+      "apk": {
+        "revision": "890d75c19cbdca92d1aa23235ae059554edc99c233b54869fa964020bfa94eec",
+        "system_version": null,
+        "abis": [],
+        "candidates": [
+          {
+            "key": "1a4987478ec0906f09f098c1157ad7e075ff160c42f2d7c7842b088b7a32e636",
+            "name": "LocalSend-universal.apk",
+            "abi": "universal"
+          }
+        ],
+        "excluded": [
+          {
+            "name": "LocalSend-arm64-v8a.apk",
+            "abi": "arm64-v8a",
+            "reason": "device_unknown"
+          },
+          {
+            "name": "LocalSend-armeabi-v7a.apk",
+            "abi": "armeabi-v7a",
+            "reason": "device_unknown"
+          },
+          {
+            "name": "LocalSend-x86_64.apk",
+            "abi": "x86_64",
+            "reason": "device_unknown"
+          },
+          {
+            "name": "LocalSend-x86_64.apk.sha256",
+            "abi": null,
+            "reason": "checksum"
+          }
+        ],
+        "recommended": "1a4987478ec0906f09f098c1157ad7e075ff160c42f2d7c7842b088b7a32e636",
+        "package_name": "org.localsend.localsend_app",
+        "package_source": "official",
+        "incomplete": false
+      }
+    },
+    {
+      "app_id": "rustdesk/rustdesk",
+      "release_repo": "rustdesk/rustdesk",
+      "version": "v0.4-fixture",
+      "status": "available",
+      "apk": {
+        "revision": "978af2fc132d6ed4f3c0cb9ded736746f140d972c1ae1b7dd85a333b3f9c6a16",
+        "system_version": null,
+        "abis": [],
+        "candidates": [],
+        "excluded": [
+          {
+            "name": "RustDesk-debug.apk",
+            "abi": null,
+            "reason": "debug"
+          },
+          {
+            "name": "RustDesk-foss-x86_64.apk",
+            "abi": "x86_64",
+            "reason": "device_unknown"
+          },
+          {
+            "name": "RustDesk-play-x86_64.apk",
+            "abi": "x86_64",
+            "reason": "device_unknown"
+          }
+        ],
+        "recommended": null,
+        "package_name": "com.carriez.flutter_rustdesk",
+        "package_source": "official",
+        "incomplete": false
+      }
+    },
+    {
+      "app_id": "predidit/kazumi",
+      "release_repo": "predidit/kazumi",
+      "version": "v0.4-fixture",
+      "status": "available",
+      "apk": {
+        "revision": "87cb50d51f41d9e1bda99aa3b3f01492f250ccd81d33457d4d350432215b10cb",
+        "system_version": null,
+        "abis": [],
+        "candidates": [],
+        "excluded": [
+          {
+            "name": "Kazumi-Setup.exe",
+            "abi": null,
+            "reason": "not_apk"
+          },
+          {
+            "name": "Kazumi.aab",
+            "abi": null,
+            "reason": "bundle"
+          },
+          {
+            "name": "Kazumi.apks",
+            "abi": null,
+            "reason": "bundle"
+          },
+          {
+            "name": "split_config.x86_64.apk",
+            "abi": "x86_64",
+            "reason": "split"
+          }
+        ],
+        "recommended": null,
+        "package_name": "com.predidit.kazumi",
+        "package_source": "official",
+        "incomplete": false
+      }
+    },
+    {
+      "app_id": "mihonapp/mihon",
+      "release_repo": "mihonapp/mihon",
+      "version": "v0.4-fixture",
+      "status": "available",
+      "apk": {
+        "revision": "3eb7bfadc005cbdd48410e15011daba4305eb7cdba8e412d8d27699a18a5fd93",
+        "system_version": null,
+        "abis": [],
+        "candidates": [
+          {
+            "key": "123c892347c11d1fd8cdc9a08e0402d65675c9d23c7d0575cda5cc6e821dd473",
+            "name": "Mihon-release.apk",
+            "abi": null
+          }
+        ],
+        "excluded": [],
+        "recommended": null,
+        "package_name": "app.mihon",
+        "package_source": "official",
+        "incomplete": false
+      }
+    }
+  ]
+}

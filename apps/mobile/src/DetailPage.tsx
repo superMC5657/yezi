@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { Bookmark, LoaderCircle, RefreshCw } from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { formatPlatformLabels } from '../../tauri/src/lib/platformFilter';
-import { catalog, type Detail } from './catalog';
+import { catalog, usableApk, type Detail } from './catalog';
 import type { CatalogRow } from './commands';
 import { AppIcon, Loading, Notice } from './components';
 import { ApkPicker } from './ApkPicker';
@@ -30,8 +30,7 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
     setFailed(false);
     function apply(row?: Detail) {
       setDetail(row);
-      select(key => key && row?.status === 'available' && !row.is_stale && !row.apk?.incomplete &&
-        row.apk?.candidates.some(file => file.key === key) ? key : undefined);
+      select(key => key && usableApk(row)?.candidates.some(file => file.key === key) ? key : undefined);
     }
     async function read() {
       const local = await catalog.detail(id, 'cached').catch(() => undefined);
@@ -52,7 +51,19 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
         }
         const latest = await (refresh?.request ?? catalog.detail(id, 'normal'));
         if (!current) return;
-        // After a resume, a newer cached target supersedes a delayed refresh receipt.
+        // A stale snapshot has no revision. Check the committed result once, without another fetch.
+        if (resumed && local?.apk?.incomplete && usableApk(latest)) {
+          const committed = await catalog.detail(id, 'cached');
+          if (!current) return;
+          if (committed.app_id !== id) {
+            apply();
+            setFailed(true);
+            return;
+          }
+          apply(committed);
+          setFailed(latest.app_id !== id || !sameTargets(latest, committed));
+          return;
+        }
         if (latest.app_id !== id || (local && latest.release_repo !== local.release_repo) ||
           (resumed && local && !sameTargets(refresh?.origin, local) && !sameTargets(latest, local))) {
           select(undefined);

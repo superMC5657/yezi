@@ -264,6 +264,16 @@ pub(crate) async fn extract_checksums_map(
     let mut aggregate_candidates: Vec<&str> = Vec::new();
     let mut per_asset_candidates: Vec<(String, &str)> = Vec::new();
 
+    // Android selection keys include published digests. Apply the request budget
+    // in stable order even when a forge reshuffles the same release.
+    let mut ordered;
+    let assets = if host.os == yezi_assets::DetectedOs::Android {
+        ordered = assets.to_vec();
+        ordered.sort_unstable();
+        ordered.as_slice()
+    } else {
+        assets
+    };
     for &(name, download_url) in assets {
         let n = name.to_lowercase();
         if !crate::release_assets::is_checksum_manifest_asset(&n) {

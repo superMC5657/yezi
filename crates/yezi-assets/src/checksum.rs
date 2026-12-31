@@ -83,7 +83,12 @@ fn checksum_asset_eligible_impl(
     host_arch: Option<DetectedArch>,
     confirmed_guest: impl Fn(DetectedArch) -> bool,
 ) -> (bool, &'static str) {
-    let os_hint = detect_checksum_os(lower_name);
+    // A package name may contain ".app." without identifying a macOS bundle.
+    let os_hint = if host_os == Some(DetectedOs::Android) && lower_name.contains(".apk.") {
+        detect_explicit_os(lower_name).or(Some(DetectedOs::Android))
+    } else {
+        detect_checksum_os(lower_name)
+    };
     let has_any_os = os_hint.is_some();
     if let (Some(os), Some(target_os)) = (os_hint, host_os) {
         if os != target_os {
@@ -204,6 +209,14 @@ mod host_facts_tests {
     use super::*;
     #[test]
     fn apk_checksums_are_device_independent_and_excluded_on_desktop() {
+        assert!(
+            checksum_asset_platform_eligible_for(
+                "com.example.app.arm64-v8a.apk.sha256",
+                "android",
+                "x86_64"
+            )
+            .0
+        );
         for file in ["tool-arm64.apk.sha256", "tool-android-arm64.apk.sha256"] {
             for os in [
                 DetectedOs::Android,
