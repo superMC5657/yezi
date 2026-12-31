@@ -28,7 +28,7 @@ function snapshot(revision: number, status?: Install['status'], install_id = row
   const installs = status ? [{ ...row, status, install_id }] : [];
   const installed: ManagedApp[] = status === 'installed' ? [{ ...row, id: install_id,
     visibility: 'confirmed', origin: 'yezi', release_repo: task.release_repo, signer_sha256: task.facts!.signer_sha256 }] : [];
-  return { enabled: true, revision, installs, installed };
+  return { enabled: true, global_install_permission: false, revision, installs, installed };
 }
 
 const downloads = vi.fn<() => Promise<{revision: number; tasks: DownloadTask[]}>>();
@@ -534,6 +534,7 @@ it.each([[true, true], [true, false], [false, true], [false, false]])(
   });
 
 it.each([24, 25, 26, 36])('explains the scope of the permission on API %i without submitting on return', async sdk => {
+  read.mockResolvedValue({ ...snapshot(1), global_install_permission: sdk < 26 });
   downloads.mockResolvedValue({ revision: 1, tasks: [{ ...task, facts: { ...task.facts!, device_sdk: sdk } }] });
   submit.mockRejectedValue('permission_required');
   permission.mockResolvedValue(true);
@@ -545,5 +546,20 @@ it.each([24, 25, 26, 36])('explains the scope of the permission on API %i withou
   click('打开设置');
   await signal('focus');
   await screen.findByText(/已获得来源授权/);
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it('uses current per-source settings for an Android 7 download after an OS upgrade', async () => {
+  downloads.mockResolvedValue({ revision: 1, tasks: [{ ...task,
+    facts: { ...task.facts!, device_sdk: 24, system_version: '7.0' } }] });
+  submit.mockRejectedValue('permission_required');
+  permission.mockResolvedValue(false);
+  await prompt();
+  click('确认安装');
+  await screen.findByText(/允许来自此来源的应用/);
+  expect(screen.queryByText(/开关影响所有应用/)).toBeNull();
+  click('打开设置');
+  await signal('focus');
+  await screen.findByText(/未获得来源授权/);
   expect(submit).toHaveBeenCalledTimes(1);
 });

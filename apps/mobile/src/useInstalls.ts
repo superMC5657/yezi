@@ -46,6 +46,7 @@ export interface InstallPreview {
 
 interface Snapshot {
   enabled: boolean;
+  global_install_permission: boolean;
   revision: number;
   installs: Install[];
   installed: ManagedApp[];

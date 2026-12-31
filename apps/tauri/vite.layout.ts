@@ -20,6 +20,7 @@ export function layoutTokens(toml: string): Record<string, string> {
   const tokens: Record<string, string> = {
     'content-max-width': `${read('content_max_width')}px`,
     'settings-max-width': `${read('settings_max_width')}px`,
+    'gutter-min': `${read('gutter_min')}px`,
     // cqw 以窗口主体为准，并随界面缩放换算；vw 在 zoom 里会被多放大一次。
     gutter: `clamp(${read('gutter_min')}px, ${read('gutter_percent')}cqw, ${read('gutter_max')}px)`,
     'card-gap': `${gap}px`,

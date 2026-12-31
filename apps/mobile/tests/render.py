@@ -79,14 +79,16 @@ def mobile(browser):
     page.route("**/*", serve)
     errors = []
     page.on("pageerror", lambda error: errors.append(error))
-    page.add_init_script("const apps = " + json.dumps(apps) + "; const enabled = " + json.dumps(INSTALLS or UPDATES) + """
-        let installs = JSON.parse(sessionStorage.getItem("installs")) || {enabled, revision: 0, installs: [], installed: []};
+    support = dict(enabled=INSTALLS or UPDATES, global_install_permission=INSTALLS)
+    page.add_init_script("const apps = " + json.dumps(apps) + "; const support = " + json.dumps(support) + """
+        const {enabled} = support;
+        let installs = JSON.parse(sessionStorage.getItem("installs")) || {...support, revision: 0, installs: [], installed: []};
         window.result = (status, installId = installs.installs[0].install_id) => {
           const {app_id, package_name, version, attempt_id, facts} = downloads.tasks[0];
           const row = {app_id, package_name, version, attempt_id, status, install_id: installId, version_code: facts.version_code, version_name: facts.version_name};
           const managed = {...row, id: installId, release_repo: app_id, origin: 'yezi', visibility: 'confirmed',
             signer_sha256: facts.signer_sha256};
-          installs = {enabled, revision: installs.revision + 1, installs: [row], installed: status === 'installed' ? [managed] : installs.installed};
+          installs = {...support, revision: installs.revision + 1, installs: [row], installed: status === 'installed' ? [managed] : installs.installed};
           sessionStorage.setItem("installs", JSON.stringify(installs));
           window.dispatchEvent(new Event('yezi://downloads-changed'));
           return installs;

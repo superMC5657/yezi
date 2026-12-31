@@ -13,9 +13,12 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 
+internal const val PER_SOURCE_INSTALL_API = 26
+internal fun globalInstallPermission(sdk: Int) = sdk < PER_SOURCE_INSTALL_API
+
 // Android 7 can leave a sealed session pending after the unknown-sources dialog is dismissed.
 @Suppress("DEPRECATION")
-internal fun Context.installAllowed() = BuildConfig.YEZI_INSTALL && if (Build.VERSION.SDK_INT >= 26) {
+internal fun Context.installAllowed() = BuildConfig.YEZI_INSTALL && if (Build.VERSION.SDK_INT >= PER_SOURCE_INSTALL_API) {
     packageManager.canRequestPackageInstalls()
 } else {
     Settings.Secure.getInt(contentResolver, Settings.Secure.INSTALL_NON_MARKET_APPS, 0) == 1

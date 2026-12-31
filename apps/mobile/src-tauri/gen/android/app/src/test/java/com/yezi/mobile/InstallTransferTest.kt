@@ -10,6 +10,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InstallTransferTest {
+    @Test
+    fun permissionScopeFollowsCurrentSystem() {
+        assertTrue(globalInstallPermission(24))
+        assertTrue(globalInstallPermission(25))
+        assertFalse(globalInstallPermission(26))
+        assertFalse(globalInstallPermission(36))
+    }
+
     private val original = ByteArray(512 * 1024 + 43) { it.toByte() }
     private val hash = MessageDigest.getInstance("SHA-256").digest(original)
         .joinToString("") { "%02x".format(it) }

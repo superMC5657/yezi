@@ -37,6 +37,7 @@ describe('layout tokens', () => {
     expect(layoutTokens(SAMPLE)).toEqual({
       'content-max-width': '1000px',
       'settings-max-width': '500px',
+      'gutter-min': '10px',
       gutter: 'clamp(10px, 5cqw, 40px)',
       'card-gap': '10px',
       'hero-visual-min-width': '450px',

@@ -23,7 +23,10 @@ class DeviceInfo(activity: Activity) : Plugin(activity) {
 
     @Command
     fun installEnabled(invoke: Invoke) {
-        invoke.resolve(JSObject().apply { put("enabled", BuildConfig.YEZI_INSTALL) })
+        invoke.resolve(JSObject().apply {
+            put("enabled", BuildConfig.YEZI_INSTALL)
+            put("global_install_permission", globalInstallPermission(Build.VERSION.SDK_INT))
+        })
     }
 
     @Command
@@ -39,7 +42,7 @@ class DeviceInfo(activity: Activity) : Plugin(activity) {
     fun installSettings(invoke: Invoke) {
         try {
             check(BuildConfig.YEZI_INSTALL)
-            val settings = if (Build.VERSION.SDK_INT >= 26) {
+            val settings = if (Build.VERSION.SDK_INT >= PER_SOURCE_INSTALL_API) {
                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", context.packageName, null))
             } else {
                 Intent(Settings.ACTION_SECURITY_SETTINGS)

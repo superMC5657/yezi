@@ -11,9 +11,16 @@ use yezi_core::services::{
 
 const UNKNOWN: &str = "unavailable";
 
+#[derive(Deserialize, Serialize)]
+struct InstallSupport {
+    enabled: bool,
+    global_install_permission: bool,
+}
+
 #[derive(Serialize)]
 pub(crate) struct Snapshot {
-    enabled: bool,
+    #[serde(flatten)]
+    support: InstallSupport,
     #[serde(flatten)]
     data: InstallSnapshot,
 }
@@ -60,15 +67,8 @@ impl<T: Transport> Android<T> {
         serde_json::from_value(value).map_err(|_| UNKNOWN)
     }
 
-    async fn enabled(&self) -> Reply<bool> {
-        #[derive(Deserialize)]
-        struct Build {
-            enabled: bool,
-        }
-        Ok(self
-            .call::<Build>("installEnabled", json!({}))
-            .await?
-            .enabled)
+    async fn support(&self) -> Reply<InstallSupport> {
+        self.call("installEnabled", json!({})).await
     }
 
     async fn permission(&self) -> Reply<bool> {
@@ -93,7 +93,7 @@ impl<T: Transport> Android<T> {
         let guard = Android(self.0.clone());
         core.check_apk_updates(
             async {
-                if !guard.enabled().await? {
+                if !guard.support().await?.enabled {
                     return Err(UNKNOWN);
                 }
                 device.await.ok_or("device_unknown")
@@ -105,14 +105,14 @@ impl<T: Transport> Android<T> {
 
     async fn read(self, session: &Session) -> Reply<Snapshot> {
         let core = session.running().await?;
-        let enabled = self.enabled().await?;
+        let support = self.support().await?;
         // A browsing build must leave any previous installer receipts alone.
-        let data = if enabled {
+        let data = if support.enabled {
             core.apk_installs(self).await?
         } else {
             InstallSnapshot::default()
         };
-        Ok(Snapshot { enabled, data })
+        Ok(Snapshot { support, data })
     }
 }
 
@@ -196,7 +196,7 @@ pub(crate) async fn apk_installs(
 #[tauri::command]
 pub(crate) async fn install_settings(app: tauri::AppHandle) -> Reply<()> {
     let android = Android(app);
-    if !android.enabled().await? {
+    if !android.support().await?.enabled {
         return Err(UNKNOWN);
     }
     android.call::<Value>("installSettings", json!({})).await?;
@@ -220,7 +220,8 @@ pub(crate) async fn install_apk(
     super::downloads::validate_envelope(&envelope)?;
     let core = session.running().await?;
     let android = Android(app.clone());
-    if !android.enabled().await? {
+    let support = android.support().await?;
+    if !support.enabled {
         return Err(UNKNOWN);
     }
     if !android.permission().await? {
@@ -232,7 +233,7 @@ pub(crate) async fn install_apk(
     let result = core.start_apk_install(request, device, android).await;
     super::downloads::notify(&app);
     Ok(Snapshot {
-        enabled: true,
+        support,
         data: result?,
     })
 }
@@ -240,7 +241,12 @@ pub(crate) async fn install_apk(
 #[cfg(target_os = "android")]
 async fn management(app: tauri::AppHandle) -> Reply<Android<tauri::AppHandle>> {
     let android = Android(app);
-    android.enabled().await?.then_some(android).ok_or(UNKNOWN)
+    android
+        .support()
+        .await?
+        .enabled
+        .then_some(android)
+        .ok_or(UNKNOWN)
 }
 
 #[cfg(target_os = "android")]
@@ -338,7 +344,7 @@ mod tests {
         async fn invoke(&self, method: &'static str, args: Value) -> Option<Value> {
             assert_eq!(args, json!({}));
             match method {
-                "installEnabled" => Some(json!({"enabled":true})),
+                "installEnabled" => Some(json!({"enabled":true,"global_install_permission":true})),
                 "installPermission" => Some(json!({"allowed":false})),
                 "stalled" => std::future::pending().await,
                 _ => panic!("unexpected interaction {method}"),
@@ -353,7 +359,9 @@ mod tests {
         impl Transport for Packages {
             async fn invoke(&self, method: &'static str, args: Value) -> Option<Value> {
                 match method {
-                    "installEnabled" => Some(json!({"enabled":true})),
+                    "installEnabled" => {
+                        Some(json!({"enabled":true,"global_install_permission":false}))
+                    }
                     "queryPackage" => {
                         assert_eq!(args, json!({"packageName":"org.localsend.localsend_app"}));
                         Some(json!({"status":"visible","installed":{
@@ -504,7 +512,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(snapshot).unwrap(),
             json!({
-                "enabled":true, "revision":0, "installs":[], "installed":[]
+                "enabled":true, "global_install_permission":true, "revision":0, "installs":[], "installed":[]
             })
         );
         assert!(session.shutdown().await);

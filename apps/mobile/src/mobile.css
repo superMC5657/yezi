@@ -14,7 +14,7 @@
 @import "../../tauri/src/styles/utilities-a11y.css";
 
 /* The embedded module cannot start on the stock Android 7 WebView. */
-.webview-help { padding: 24px 16px; line-height: 1.6; }
+.webview-help { padding: 24px layout(gutter-min); line-height: 1.6; }
 .webview-help h1 { font-size: 22px; margin-bottom: 12px; }
 .webview-help img { vertical-align: middle; }
 @supports (container-type: inline-size) {

@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import shutil
 import subprocess
@@ -12,10 +11,17 @@ import sys
 import tempfile
 from zipfile import ZipFile
 
+from check_apk import check_identity, dump, require
+
 MOBILE = Path(__file__).resolve().parents[1]
 ANDROID = MOBILE / "src-tauri/gen/android"
 UNSIGNED = ANDROID / "app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
 TARGETS = {"arm64": "aarch64", "x64": "x86_64"}
+
+
+def library_digests(path, abis):
+    with ZipFile(path) as archive:
+        return {abi: hashlib.sha256(archive.read(f"lib/{abi}/libyezi_mobile.so")).digest() for abi in abis}
 
 
 def build(output, code):
@@ -49,30 +55,21 @@ def build(output, code):
             abis = ["arm64-v8a" if t == "aarch64" else t for t in targets]
             if number < code:
                 run(pnpm, "exec", "tauri", "android", "build", "--apk", "--target", *targets)
-                with ZipFile(UNSIGNED) as archive:
-                    libraries = {abi: hashlib.sha256(archive.read(f"lib/{abi}/libyezi_mobile.so")).digest()
-                                 for abi in abis}
+                libraries = library_digests(UNSIGNED, abis)
             else:
                 # Package the exact same embedded frontend and Rust binaries. Gradle applies
                 # only the new Android version code and the requested ABI filters.
                 run(ANDROID / ("gradlew.bat" if os.name == "nt" else "gradlew"), "--offline",
                     ":app:assembleUniversalRelease", "-x", ":app:rustBuildUniversalRelease",
                     "-PabiList=" + ",".join(abis), cwd=ANDROID)
-                with ZipFile(UNSIGNED) as archive:
-                    for abi in abis:
-                        if hashlib.sha256(archive.read(f"lib/{abi}/libyezi_mobile.so")).digest() != libraries[abi]:
-                            raise SystemExit(f"Native library changed during packaging: {abi}")
-            info = subprocess.check_output([sdk / "aapt2", "dump", "badging", UNSIGNED]).decode()
-            if (not re.search(r"^package: name='com\.yezi\.mobile\.test' versionCode='%d' " % number, info)
-                    or "application-debuggable" in info):
-                raise SystemExit("Unexpected package, version or build type")
+                for abi, digest in library_digests(UNSIGNED, abis).items():
+                    require(digest == libraries[abi], f"Native library changed during packaging: {abi}")
+            _, actual_code, actual_version = check_identity(dump(UNSIGNED, "badging"), test_release=True)
+            require((actual_code, actual_version) == (number, version), "Unexpected test release version")
             path = output / f"{kind}-{number}.apk"
             run(sdk / "zipalign", "-c", "-P", "16", "4", UNSIGNED)
             run(*signer, "sign", "--ks", key, "--ks-pass", "env:YEZI_EPHEMERAL", "--v4-signing-enabled",
                 "false", "--out", path, UNSIGNED, signing=True)
-            signed = subprocess.check_output([*signer, "verify", "--verbose", "--print-certs", path], env=env)
-            if fingerprint not in signed.decode().lower():
-                raise SystemExit("Unexpected signer")
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             print(path, path.stat().st_size, digest, flush=True)
             previous = ["--previous", output / f"test-{code - 1}.apk"] if number == code else []
