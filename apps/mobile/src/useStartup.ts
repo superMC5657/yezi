@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { commands, type DeviceInfo, type StartupSnapshot } from './commands';
 
 interface State {
-  iconRevision: number;
+  catalogRevision: number;
   snapshot?: StartupSnapshot;
   readFailed: boolean;
   offline: boolean;
@@ -10,7 +10,7 @@ interface State {
   device?: DeviceInfo | null;
 }
 
-const initial: State = { iconRevision: 0, readFailed: false, refresh: 'local', offline: false };
+const initial: State = { catalogRevision: 0, readFailed: false, refresh: 'local', offline: false };
 
 export function mergeSnapshot(previous: StartupSnapshot | undefined, next: StartupSnapshot) {
   return {
@@ -24,7 +24,7 @@ export function mergeSnapshot(previous: StartupSnapshot | undefined, next: Start
 function attach(publish: (state: State) => void, previous?: State) {
   let state: State = {
     ...initial, snapshot: previous?.snapshot, offline: !navigator.onLine,
-    iconRevision: previous ? previous.iconRevision + 1 : 0,
+    catalogRevision: previous ? previous.catalogRevision + 1 : 0,
   };
   let disposed = false;
   let readId = 0;
@@ -95,7 +95,7 @@ function attach(publish: (state: State) => void, previous?: State) {
   }
 
   const unsubscribe = commands.listenCatalog(() => {
-    update({ iconRevision: state.iconRevision + 1 });
+    update({ catalogRevision: state.catalogRevision + 1 });
     void read();
   });
   void read();

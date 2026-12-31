@@ -1,3 +1,4 @@
+pub mod android;
 pub mod checksum;
 pub mod context;
 #[cfg(test)]

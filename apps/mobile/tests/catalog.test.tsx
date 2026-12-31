@@ -20,6 +20,14 @@ const uncached: Detail = {
   ...release, version: null, status: 'uncached', description: '', released_at: null,
   changelog: '', has_apk: null, cached_at: null,
 };
+const play = { key: 'play-v1', name: 'app-play-arm64.apk', abi: 'arm64-v8a' };
+const foss = { key: 'foss-v1', name: 'app-foss-arm64.apk', abi: 'arm64-v8a' };
+const options: NonNullable<Detail['apk']> = {
+  candidates: [play, foss], recommended: null, abis: ['arm64-v8a', 'armeabi-v7a'], system_version: '16',
+  package_name: 'example.app', package_source: 'official', incomplete: false,
+  excluded: [{ name: 'app-x86.apk', abi: 'x86', reason: 'unsupported_abi' }],
+};
+const variants: Detail = { ...release, has_apk: true, apk: options };
 
 function deferred<T>() {
   let finish!: (result: T) => void;
@@ -188,6 +196,102 @@ it('shows effective release identity, literal notes and no APK without exposing 
   expect(screen.queryByRole('button', { name: /安装|下载/ })).toBeNull();
   expect(detail.mock.calls).toEqual([[local.id, 'cached']]);
 });
+
+async function openVariants(value = variants) {
+  detail.mockResolvedValue(value);
+  render(<App />);
+  await screen.findByText('精选');
+  tap('查看 LocalSend 详情');
+  await main().findByRole('heading', { name: /APK 选择/ });
+}
+
+it('requires an explicit channel and only keeps it while the current receipt contains the same key', async () => {
+  await openVariants();
+  expect(main().getByText(/按文件名和渠道选择/)).toBeTruthy();
+  expect(main().getByText(/arm64-v8a、armeabi-v7a/)).toBeTruthy();
+  expect(main().getByText('example.app')).toBeTruthy();
+  expect(main().queryByRole('button', { name: /\.apk/, pressed: true })).toBeNull();
+  tap(/app-foss/);
+  expect(button(/app-foss/).getAttribute('aria-pressed')).toBe('true');
+  tap(/不可选文件/);
+  expect(main().getByText('app-x86.apk')).toBeTruthy();
+  expect(main().getByText(/x86 · 设备未报告支持此架构/)).toBeTruthy();
+  expect(main().queryByRole('button', { name: /安装|下载|app-x86/ })).toBeNull();
+  expect(screen.queryByRole('link')).toBeNull();
+  expect(detail).toHaveBeenCalledTimes(1);
+  await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
+  expect(button(/app-foss/).getAttribute('aria-pressed')).toBe('true');
+  const refresh = deferred<Detail>();
+  detail.mockImplementation(async (_, mode) => mode === 'refresh' ? refresh.promise : variants);
+  tap('刷新详情');
+  expect(main().queryByRole('button', { name: /\.apk/ })).toBeNull();
+  await act(async () => refresh.finish({ ...variants,
+    apk: { ...options, candidates: [play, { ...foss, key: 'replaced' }] } }));
+  expect(button(/app-foss/).getAttribute('aria-pressed')).toBe('false');
+  await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
+  expect(button(/app-foss/).getAttribute('aria-pressed')).toBe('false');
+});
+
+it('shows only Core recommendations and distinguishes unknown ABI, missing package and no candidates', async () => {
+  const fallback = { key: 'fallback', name: 'universal.apk', abi: 'universal' };
+  const unknown = { key: 'unknown', name: 'app.apk', abi: null };
+  await openVariants({ ...variants, apk: { ...options, candidates: [unknown, fallback],
+    recommended: fallback.key, package_name: null, package_source: null, abis: [], system_version: null } });
+  expect(main().getByText(/无法读取设备架构/)).toBeTruthy();
+  expect(main().getByText(/缺少已确认的包名/)).toBeTruthy();
+  expect(button(/未标明架构 · 待检查/).getAttribute('aria-pressed')).toBe('false');
+  expect(button(/通用包 · 推荐/).getAttribute('aria-pressed')).toBe('true');
+  detail.mockResolvedValue({ ...variants, apk: { ...options, candidates: [],
+    excluded: [{ name: 'split.apk', abi: null, reason: 'split' }] } });
+  tap('刷新详情');
+  await main().findByText(/此版本没有可选的独立 APK.*拆分包/);
+  expect(main().queryByRole('button', { name: /\.apk/ })).toBeNull();
+  detail.mockResolvedValue({ ...variants, apk: { ...options, incomplete: true } });
+  tap('刷新详情');
+  await main().findByText(/无法核实此版本/);
+  expect(main().queryByRole('button', { name: /\.apk/ })).toBeNull();
+});
+
+it('invalidates a selection immediately on catalog change even when the startup snapshot fails', async () => {
+  await openVariants();
+  tap(/app-play/);
+  const replacement = deferred<Detail>();
+  detail.mockReturnValueOnce(replacement.promise);
+  call.mockRejectedValueOnce(Error('snapshot'));
+  await act(async () => { window.dispatchEvent(new Event('yezi://catalog-changed')); });
+  expect(main().queryByRole('button', { name: /\.apk/ })).toBeNull();
+  await act(async () => replacement.finish({ ...uncached, release_repo: 'new/repo' }));
+  await main().findByText('new/repo');
+  expect(main().queryByRole('button', { name: /\.apk/ })).toBeNull();
+  await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
+  expect(button(/app-play/).getAttribute('aria-pressed')).toBe('false');
+});
+
+it.each(['repo', 'version', 'asset', 'device', 'package', 'failure'])(
+  'does not restore an old choice after a delayed refresh and a %s change', async change => {
+    await openVariants();
+    tap(/app-play/);
+    const late = deferred<Detail>();
+    detail.mockImplementation(async (_, mode) => mode === 'refresh' ? late.promise : variants);
+    tap('刷新详情');
+    await waitFor(() => expect(detail).toHaveBeenCalledWith(local.id, 'refresh'));
+    const updated = {
+      ...variants, release_repo: change === 'repo' ? 'new/repo' : variants.release_repo,
+      version: change === 'version' ? 'v2' : variants.version,
+      apk: { ...options, package_name: change === 'package' ? null : options.package_name,
+        abis: change === 'device' ? ['arm64-v8a'] : options.abis,
+        candidates: [{ ...play, key: 'new-target' }] },
+    };
+    detail.mockResolvedValue(change === 'failure' ? variants : updated);
+    await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
+    await act(async () => late.finish(change === 'failure' ? { ...variants, status: 'unavailable' } : variants));
+    expect(main().getByText(/发布信息请求失败/)).toBeTruthy();
+    expect(main().queryByRole('button', { name: /\.apk/ })).toBeNull();
+    detail.mockResolvedValue(variants);
+    await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
+    expect(button(/app-play/).getAttribute('aria-pressed')).toBe('false');
+  },
+);
 
 it('ignores a late detail reply after switching projects and distinguishes a confirmed empty release', async () => {
   const late = deferred<Detail>();

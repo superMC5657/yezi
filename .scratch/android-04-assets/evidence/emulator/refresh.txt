@@ -1,0 +1,26 @@
+{
+  "app_id": "localsend/localsend",
+  "release_repo": "localsend/localsend",
+  "description": "跨平台的开源局域网文件传输工具，无需互联网，基于安全协议高速传输。",
+  "catalog_version": null,
+  "catalog_released_at": null,
+  "version": "v0.4-fixture",
+  "released_at": "2026-12-31",
+  "changelog": "固定说明 · 局域网文件传输",
+  "status": "unavailable",
+  "has_apk": null,
+  "apk": {
+    "system_version": "16",
+    "abis": [
+      "x86_64"
+    ],
+    "candidates": [],
+    "excluded": [],
+    "recommended": null,
+    "package_name": null,
+    "package_source": null,
+    "incomplete": true
+  },
+  "is_stale": true,
+  "cached_at": 1798747995
+}

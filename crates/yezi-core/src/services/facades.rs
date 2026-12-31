@@ -226,6 +226,16 @@ impl DetailFacade {
         super::catalog_detail::browse_detail(&self.state, app_id, mode).await
     }
 
+    /// 设备事实来自移动壳。读取失败时不使用当前进程的架构代替。
+    pub async fn browse_android_detail(
+        &self,
+        app_id: &str,
+        mode: super::BrowseMode,
+        device: Option<super::AndroidDevice>,
+    ) -> AppResult<super::BrowseDetail> {
+        super::catalog_detail::browse_android_detail(&self.state, app_id, mode, device).await
+    }
+
     pub async fn get_app_details(&self, id: &str, force_refresh: bool) -> AppResult<AppDetail> {
         super::catalog_detail::get_app_details(&self.state, id.to_string(), force_refresh).await
     }

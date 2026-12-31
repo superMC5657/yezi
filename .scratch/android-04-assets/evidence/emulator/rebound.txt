@@ -1,0 +1,45 @@
+{
+  "device": {
+    "system_version": "16",
+    "abis": [
+      "x86_64"
+    ]
+  },
+  "details": [
+    {
+      "app_id": "rustdesk/rustdesk",
+      "release_repo": "rustdesk/rustdesk",
+      "version": "v0.4-fixture",
+      "status": "available",
+      "apk": {
+        "system_version": "16",
+        "abis": [
+          "x86_64"
+        ],
+        "candidates": [
+          {
+            "key": "1800fea2eba7c1997caefcee2d80c103239d777340c68c914a9e74e7d9049280",
+            "name": "RustDesk-foss-x86_64.apk",
+            "abi": "x86_64"
+          },
+          {
+            "key": "7ded99e8b2b97ce31b557de059f42f4a72de1c546c39bb56ca00d7dd17831439",
+            "name": "RustDesk-play-x86_64.apk",
+            "abi": "x86_64"
+          }
+        ],
+        "excluded": [
+          {
+            "name": "RustDesk-debug.apk",
+            "abi": null,
+            "reason": "debug"
+          }
+        ],
+        "recommended": null,
+        "package_name": "com.carriez.flutter_rustdesk",
+        "package_source": "official",
+        "incomplete": false
+      }
+    }
+  ]
+}

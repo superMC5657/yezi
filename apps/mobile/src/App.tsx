@@ -99,7 +99,7 @@ export function App() {
   const open = (app: CatalogRow) => push({ tab, app });
   const topic = device ? '设备信息说明' : '数据来源';
   return (
-    <IconRevision value={startup.iconRevision}>
+    <IconRevision value={startup.catalogRevision}>
       <div className="app-window">
         <header className="brand-bar" inert={!!overlay}>
           {subpage ? (
@@ -139,7 +139,8 @@ export function App() {
             {app ? startup.readFailed && !startup.snapshot
               ? <Notice retry={startup.retry}>无法打开本地目录</Notice>
               : <DetailPage key={app.id} app={app} favorites={favorites} automatic={tab !== 'mine'}
-                  revision={startup.snapshot?.generation} offline={startup.offline} />
+                  revision={startup.snapshot && startup.catalogRevision + ':' + startup.snapshot.generation}
+                  offline={startup.offline} />
               : <Device {...startup} />}
           </main>
         ) : (

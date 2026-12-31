@@ -134,6 +134,71 @@ fn release_corpus_matches_reviewed_decisions() {
 }
 
 #[test]
+fn android_candidates_survive_desktop_cache_order_and_legacy_fields() {
+    let data = fs::read(root().join("tests/fixtures/release-corpus.json")).unwrap();
+    let corpus: Corpus = serde_json::from_slice(&data).unwrap();
+    let mut checked_localsend = false;
+    for sample in corpus.releases.into_iter().chain(corpus.feedback) {
+        if !sample.assets.iter().any(|(name, _)| name.ends_with(".apk")) {
+            continue;
+        }
+        let raw: Vec<_> = sample
+            .assets
+            .iter()
+            .map(|(name, size)| RawAsset {
+                upstream_id: None,
+                name,
+                download_url: "",
+                size_bytes: *size,
+            })
+            .collect();
+        let (_, repo) = sample.app.split_once('/').unwrap();
+        let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+        let online = analyze_release(&raw, &HashMap::new(), repo, host, SizeGate::Strict).assets;
+        let mut cached: Vec<ReleaseAsset> =
+            serde_json::from_slice(&serde_json::to_vec(&online).unwrap()).unwrap();
+        cached.reverse();
+        for item in &mut cached {
+            if item.kind == "apk" {
+                item.arch = "arm64-v8a".into();
+                item.recommended = true;
+            }
+        }
+        for abis in [
+            vec![],
+            vec!["arm64-v8a".into()],
+            vec!["x86_64".into(), "x86".into()],
+        ] {
+            let projection = |rows: &[ReleaseAsset]| {
+                let ranked = android::rank_apks(rows, &sample.app, &abis);
+                let name = |index: usize| rows[index].name.clone();
+                let candidates: Vec<_> = ranked
+                    .candidates
+                    .into_iter()
+                    .map(|c| (name(c.index), c.abi))
+                    .collect();
+                let excluded: Vec<_> = ranked
+                    .excluded
+                    .into_iter()
+                    .map(|(i, r)| (name(i), r))
+                    .collect();
+                (ranked.recommended.map(name), candidates, excluded)
+            };
+            let actual = projection(&online);
+            assert_eq!(actual, projection(&cached), "{} {abis:?}", sample.app);
+            if sample.app == "localsend/localsend" && abis == ["arm64-v8a"] {
+                assert_eq!(
+                    actual.0.as_deref(),
+                    Some("LocalSend-1.19.1-android-arm64v8.apk")
+                );
+                checked_localsend = true;
+            }
+        }
+    }
+    assert!(checked_localsend);
+}
+
+#[test]
 #[ignore = "writes a candidate snapshot under target/ for review"]
 fn write_release_decisions() {
     let dir = root().join("target");

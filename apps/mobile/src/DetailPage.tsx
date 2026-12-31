@@ -1,20 +1,28 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Bookmark, LoaderCircle, RefreshCw } from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { formatPlatformLabels } from '../../tauri/src/lib/platformFilter';
 import { catalog, type Detail } from './catalog';
 import type { CatalogRow } from './commands';
 import { AppIcon, Loading, Notice } from './components';
+import { ApkPicker } from './ApkPicker';
 import type { useFavorites } from './useFavorites';
 
-function useDetail(id: string, automatic: boolean, offline: boolean, revision?: number) {
+function sameTargets(a: Detail | undefined, b: Detail) {
+  const left = a?.apk?.candidates ?? [];
+  const right = b.apk?.candidates ?? [];
+  return a?.release_repo === b.release_repo && a.version === b.version &&
+    left.length === right.length && left.every(({ key }, index) => key === right[index].key);
+}
+
+function useDetail(id: string, automatic: boolean, offline: boolean, revision?: string) {
   const [detail, setDetail] = useState<Detail>();
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   // A new snapshot may arrive while the user is waiting for a refresh receipt.
-  const manual = useRef<{ request?: Promise<Detail> } | null>(null);
-  useEffect(() => {
+  const manual = useRef<{ request?: Promise<Detail>; origin?: Detail } | null>(null);
+  useLayoutEffect(() => {
     if (revision === undefined) return;
     const refresh = manual.current;
     let current = true;
@@ -23,15 +31,24 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
     async function read() {
       const local = await catalog.detail(id, 'cached').catch(() => undefined);
       if (!current) return;
+      if (local && local.app_id !== id) {
+        setDetail(undefined);
+        setFailed(true);
+        return;
+      }
       setDetail(local);
       if (offline || (!automatic && !refresh) || (refresh?.request && !local)) {
         setFailed(!local);
       } else if (refresh || !local || local.is_stale || local.status === 'uncached' || local.status === 'unavailable') {
-        const latest = await (refresh
-          ? refresh.request ??= catalog.detail(id, 'refresh')
-          : catalog.detail(id, 'normal'));
+        if (refresh && !refresh.request) {
+          refresh.origin = local;
+          refresh.request = catalog.detail(id, 'refresh');
+        }
+        const latest = await (refresh?.request ?? catalog.detail(id, 'normal'));
         if (!current) return;
-        if (latest.app_id !== id || (local && latest.release_repo !== local.release_repo)) {
+        // After a resume, a newer cached target supersedes a delayed refresh receipt.
+        if (latest.app_id !== id || (local && latest.release_repo !== local.release_repo) ||
+          (refresh && local && !sameTargets(refresh.origin, local) && !sameTargets(latest, local))) {
           setFailed(true);
           return;
         }
@@ -54,7 +71,7 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
 
 export function DetailPage({ app, favorites, automatic, offline, revision }: {
   app: CatalogRow; favorites: ReturnType<typeof useFavorites>; automatic: boolean;
-  offline: boolean; revision?: number;
+  offline: boolean; revision?: string;
 }) {
   const { detail, failed, loading, refresh, retry } = useDetail(app.id, automatic, offline, revision);
   const saved = favorites.apps?.some(row => row.id === app.id);
@@ -99,8 +116,9 @@ export function DetailPage({ app, favorites, automatic, offline, revision }: {
       {released && <div><dt>发布时间</dt><dd>{released}</dd></div>}
     </dl>
     {detail?.status === 'empty' && <p className="release-note">尚未发布正式版</p>}
-    {detail?.has_apk === false && detail.status !== 'empty' &&
+    {detail?.has_apk === false && !detail.apk && detail.status !== 'empty' &&
       <p className="release-note">此版本未找到 APK</p>}
+    <ApkPicker detail={detail} loading={loading} failed={failed} />
     {(detail?.status === 'available' || detail?.changelog) && <>
       <h3>发布说明</h3>
       <p className="changelog">{detail.changelog || '此版本暂无发布说明'}</p>

@@ -16,6 +16,33 @@ pub fn verify_sha256_str(actual_hex: &str, expected_hex: &str) -> bool {
     !exp.is_empty() && !act.is_empty() && act.eq_ignore_ascii_case(exp)
 }
 
+/// Both shells compare the same public release generation. An unversioned or
+/// unstamped source is insufficient evidence to attach an unsigned receipt.
+pub fn source_token(tag: &str, asset: &crate::models::ReleaseAsset) -> Option<String> {
+    let id = asset.upstream_id.as_deref()?;
+    if tag.is_empty()
+        || id.parse::<u64>().ok().filter(|id| *id > 0).is_none()
+        || asset.download_url.is_empty()
+    {
+        return None;
+    }
+    let identity = serde_json::to_vec(&(
+        tag,
+        id,
+        &asset.name,
+        &asset.download_url,
+        asset.size_bytes.to_string(),
+        asset
+            .sha256
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase(),
+    ))
+    .ok()?;
+    Some(sha256_digest_hex(&identity))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

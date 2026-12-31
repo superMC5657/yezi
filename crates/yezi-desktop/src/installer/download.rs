@@ -22,33 +22,7 @@ pub struct DownloadAssetResult {
     pub source_token: Option<String>,
 }
 
-/// Both shells compare the same public release generation. An unversioned or
-/// unstamped source is insufficient evidence to attach an unsigned receipt.
-pub fn source_token(tag: &str, asset: &ReleaseAsset) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let id = asset.upstream_id.as_deref()?;
-    if tag.is_empty()
-        || id.parse::<u64>().ok().filter(|id| *id > 0).is_none()
-        || asset.download_url.is_empty()
-    {
-        return None;
-    }
-    let identity = serde_json::to_vec(&(
-        tag,
-        id,
-        &asset.name,
-        &asset.download_url,
-        asset.size_bytes.to_string(),
-        asset
-            .sha256
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase(),
-    ))
-    .ok()?;
-    Some(format!("{:x}", Sha256::digest(identity)))
-}
+pub use yezi_model::digest::source_token;
 
 /// 无官方 SHA-256 校验清单时的安装门禁：默认拒绝并返回 [`AppError::UnverifiedChecksum`]，
 /// 仅在用户显式确认（`allow_unverified == true`）后放行。

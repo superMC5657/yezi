@@ -73,7 +73,7 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
     assert!(local.version.is_none() && local.has_apk.is_none());
 
     let api = server(Some("Tool.apk")).await;
-    let live = browse_from(&first, APP, BrowseMode::Normal, sources(&api))
+    let live = browse_from(&first, APP, BrowseMode::Normal, sources(&api), None)
         .await
         .unwrap();
     assert!(!api.requests().join("").contains("/acme/tool/releases/"));
@@ -85,7 +85,7 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
     assert_eq!(live.changelog, "说明");
     assert!(!serde_json::to_string(&live).unwrap().contains("download"));
     let hits = api.hits();
-    let fresh = browse_from(&first, APP, BrowseMode::Normal, sources(&api))
+    let fresh = browse_from(&first, APP, BrowseMode::Normal, sources(&api), None)
         .await
         .unwrap();
     assert_eq!(fresh.has_apk, Some(true));
@@ -112,7 +112,7 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
     assert_eq!(local.changelog, live.changelog);
     assert_eq!(local.has_apk, None);
     let failed = serve(|_| Reply::status("403 Forbidden")).await;
-    let fallback = browse_from(&second, APP, BrowseMode::Normal, sources(&failed))
+    let fallback = browse_from(&second, APP, BrowseMode::Normal, sources(&failed), None)
         .await
         .unwrap();
     assert_eq!(fallback.status, BrowseStatus::Unavailable);
@@ -142,7 +142,7 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
         Reply::ok("{}")
     })
     .await;
-    let refreshed = browse_from(&second, APP, BrowseMode::Normal, sources(&current))
+    let refreshed = browse_from(&second, APP, BrowseMode::Normal, sources(&current), None)
         .await
         .unwrap();
     assert_eq!(refreshed.release_repo, APP);
@@ -180,7 +180,7 @@ async fn browse_detail_incomplete_cached_release_requires_revalidation() {
         .unwrap();
     assert_eq!(cached.status, BrowseStatus::Unavailable);
     let api = server(None).await;
-    let live = browse_from(&state, APP, BrowseMode::Normal, sources(&api))
+    let live = browse_from(&state, APP, BrowseMode::Normal, sources(&api), None)
         .await
         .unwrap();
     assert_eq!(live.version.as_deref(), Some("v2"));
@@ -194,7 +194,7 @@ async fn browse_detail_android_declaration_does_not_prove_an_apk() {
         let state = state(&dir);
         catalog(&state, true);
         let api = server(asset).await;
-        let row = browse_from(&state, APP, BrowseMode::Refresh, sources(&api))
+        let row = browse_from(&state, APP, BrowseMode::Refresh, sources(&api), None)
             .await
             .unwrap();
         assert_eq!(row.status, BrowseStatus::Available);
@@ -209,7 +209,7 @@ async fn browse_detail_same_repo_requires_confirmation_only_for_explicit_status(
     catalog(&state, false);
     let denied = serve(|_| Reply::status("404 Not Found")).await;
     assert!(
-        browse_from(&state, APP, BrowseMode::Normal, sources(&denied))
+        browse_from(&state, APP, BrowseMode::Normal, sources(&denied), None)
             .await
             .is_err()
     );
@@ -230,7 +230,7 @@ async fn browse_detail_same_repo_requires_confirmation_only_for_explicit_status(
         .await
         .unwrap();
     assert!(!api.requests().join("").contains("/releases?"));
-    let row = browse_from(&state, APP, BrowseMode::Normal, sources(&api))
+    let row = browse_from(&state, APP, BrowseMode::Normal, sources(&api), None)
         .await
         .unwrap();
     assert_eq!(row.status, BrowseStatus::Empty);
@@ -239,7 +239,7 @@ async fn browse_detail_same_repo_requires_confirmation_only_for_explicit_status(
     drop(state);
     let reopened = self::state(&dir);
     for mode in [BrowseMode::Cached, BrowseMode::Normal] {
-        let again = browse_from(&reopened, APP, mode, sources(&api))
+        let again = browse_from(&reopened, APP, mode, sources(&api), None)
             .await
             .unwrap();
         assert_eq!(again.status, BrowseStatus::Empty);
@@ -264,7 +264,7 @@ async fn browse_detail_timeout_keeps_the_local_summary() {
         Reply::status("408 Request Timeout")
     })
     .await;
-    let request = browse_from(&state, APP, BrowseMode::Normal, sources(&slow));
+    let request = browse_from(&state, APP, BrowseMode::Normal, sources(&slow), None);
     assert!(tokio::time::timeout(Duration::from_millis(500), request)
         .await
         .is_err());
@@ -316,4 +316,331 @@ async fn browse_detail_favorites_fail_closed_and_survive_catalog_removal_without
         social.get_favorites().unwrap()
     );
     assert!(!social.toggle_favorite(APP).unwrap());
+}
+
+fn device(abis: &[&str]) -> AndroidDevice {
+    AndroidDevice {
+        system_version: "16".into(),
+        abis: abis.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn apk_live_cache_and_refresh_bind_the_same_evidence_without_exposing_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = state(&dir);
+    catalog(&first, true);
+    let names = [
+        "Tool-foss-arm64.apk",
+        "Tool-play-arm64.apk",
+        "Tool-universal.apk",
+        "Tool.apk",
+        "Tool.aab",
+        "split_config.arm64_v8a.apk",
+        "Tool-debug.apk",
+        "Tool-Setup.exe",
+    ];
+    let api = serve(move |raw| {
+        if raw.starts_with("GET /repos/builds/release/releases/latest ") {
+            let assets = names.iter().enumerate().map(|(i,name)| json!({
+                "id": 101+i, "node_id":format!("RA_{i}"), "name": name, "size": 45_000_000,
+                "digest":format!("sha256:{}", "b".repeat(64)),
+                "browser_download_url": format!("https://github.com/builds/release/releases/download/v2/{name}")
+            })).collect::<Vec<_>>();
+            return Reply::ok(json!({
+                "id": 7, "tag_name": "v2", "body": "说明", "assets": assets,
+                "published_at":"2026-09-03T01:20:00+08:00"
+            }).to_string()).header("etag", "fixture");
+        }
+        if raw.starts_with("GET /repos/acme/tool ") {
+            return Reply::ok(r#"{"stargazers_count":12,"private":false}"#);
+        }
+        Reply::ok("# Source")
+    }).await;
+    let arm = || Some(device(&["arm64-v8a"]));
+    let live = browse_from(&first, APP, BrowseMode::Normal, sources(&api), arm())
+        .await
+        .unwrap();
+    let wire = serde_json::to_string(&live).unwrap();
+    for private in ["download", "RA_0", &"b".repeat(64), "release_target"] {
+        assert!(!wire.contains(private));
+    }
+    let apk = live.apk.unwrap();
+    assert!(!apk.incomplete);
+    assert_eq!(apk.recommended, None);
+    assert_eq!(apk.candidates.len(), 4);
+    assert!(apk.candidates[3].abi.is_none());
+    assert!(apk.package_name.is_none());
+    assert_eq!(
+        apk.excluded.iter().map(|f| f.reason).collect::<Vec<_>>(),
+        ["not_apk", "debug", "bundle", "split"]
+    );
+    let old_key = &apk.candidates[1].key;
+    let (name, target) = apk.selection(old_key).unwrap();
+    assert_eq!(name, "Tool-play-arm64.apk");
+    assert_eq!(
+        (&*target.app_id, &*target.repo, &*target.tag, &*target.id),
+        (APP, "builds/release", "v2", "7")
+    );
+    assert_eq!(target.digests[name], "b".repeat(64));
+    assert_eq!(target.candidates.as_ref().unwrap()[name], "RA_1");
+    assert!(target.assets.as_ref().unwrap().contains_key(name));
+    assert!(Arc::ptr_eq(
+        target,
+        apk.selection(&apk.candidates[0].key).unwrap().1
+    ));
+    let hits = api.hits();
+    drop(first);
+
+    let reopened = state(&dir);
+    let detail = DetailFacade {
+        state: reopened.clone(),
+    };
+    let cached = detail
+        .browse_android_detail(APP, BrowseMode::Cached, arm())
+        .await
+        .unwrap()
+        .apk
+        .unwrap();
+    assert_eq!(json!(cached), json!(apk));
+    assert_eq!(cached.selection(old_key), apk.selection(old_key));
+    assert_eq!(api.hits(), hits);
+    for device in [Some(device(&["x86_64"])), None] {
+        let choices = detail
+            .browse_android_detail(APP, BrowseMode::Cached, device)
+            .await
+            .unwrap()
+            .apk
+            .unwrap();
+        assert_eq!(
+            choices
+                .selection(choices.recommended.as_ref().unwrap())
+                .unwrap()
+                .0,
+            "Tool-universal.apk"
+        );
+        assert!(choices.selection(old_key).is_none());
+        assert!(choices.selection(&apk.candidates[2].key).is_none());
+    }
+    let fresh = browse_from(&reopened, APP, BrowseMode::Refresh, sources(&api), arm())
+        .await
+        .unwrap();
+    assert_eq!(json!(fresh.apk), json!(apk));
+    assert!(api.hits() > hits);
+    assert!(api
+        .requests()
+        .iter()
+        .all(|r| !r.contains("releases/download/")));
+    let replaced = server(Some("Tool-play-arm64.apk")).await;
+    let changed = browse_from(
+        &reopened,
+        APP,
+        BrowseMode::Refresh,
+        sources(&replaced),
+        arm(),
+    )
+    .await
+    .unwrap();
+    let next = changed.apk.unwrap();
+    assert!(next.selection(old_key).is_none());
+    assert!(next.recommended.is_some());
+    catalog(&reopened, false);
+    let moved = detail
+        .browse_android_detail(APP, BrowseMode::Cached, arm())
+        .await
+        .unwrap();
+    assert_eq!(moved.release_repo, APP);
+    assert!(moved.apk.is_none());
+}
+
+#[tokio::test]
+async fn apk_same_name_cannot_transfer_selection_between_projects_releases_assets_or_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(&dir);
+    catalog(&state, true);
+    let api = server(Some("Tool-arm64.apk")).await;
+    let repo = "builds/release";
+    let live = browse_from(
+        &state,
+        APP,
+        BrowseMode::Normal,
+        sources(&api),
+        Some(device(&["arm64-v8a"])),
+    )
+    .await
+    .unwrap();
+    let key = live.apk.unwrap().recommended.unwrap();
+    let detail = state
+        .db()
+        .unwrap()
+        .get_app_detail(APP, None)
+        .unwrap()
+        .unwrap();
+    let project = |d: &crate::models::AppDetail| {
+        apk::project(&state, APP, repo, d, device(&["arm64-v8a"])).unwrap()
+    };
+    assert!(project(&detail).selection(&key).is_some());
+    let mut legacy = detail.clone();
+    legacy.releases[0].arch = "x86".into();
+    legacy.releases[0].recommended = false;
+    assert!(project(&legacy).selection(&key).is_some());
+    let changed_release = |mutate: fn(&mut crate::models::AppDetail)| {
+        let mut row = detail.clone();
+        mutate(&mut row);
+        let next = project(&row);
+        assert!(next.selection(&key).is_none());
+        next
+    };
+    let incomplete = |mutate| {
+        let next = changed_release(mutate);
+        assert!(next.incomplete && next.candidates.is_empty());
+    };
+    incomplete(|d| d.core.id = "other/tool".into());
+    incomplete(|d| d.release.as_mut().unwrap().repo = "other/tool".into());
+    incomplete(|d| d.core.latest_version = "v3".into());
+    incomplete(|d| d.releases[0].upstream_id = Some("23".into()));
+    incomplete(|d| d.releases[0].upstream_id = None);
+    incomplete(|d| d.release.as_mut().unwrap().asset_ids.clear());
+    incomplete(|d| d.is_stale = Some(true));
+    incomplete(|d| {
+        d.release
+            .as_mut()
+            .unwrap()
+            .asset_ids
+            .insert("Tool-store-arm64.apk".into(), "23".into());
+    });
+    incomplete(|d| {
+        d.releases[0].download_url = d.releases[0].download_url.replace("builds/release", APP)
+    });
+    incomplete(|d| d.releases[0].download_url = d.releases[0].download_url.replace("v2", "v1"));
+    incomplete(|d| d.releases[0].download_url.push_str("?other"));
+    assert!(!changed_release(|d| d.release.as_mut().unwrap().id = Some("8".into())).incomplete);
+    assert!(!changed_release(|d| d.releases[0].size_bytes += 1).incomplete);
+    assert!(!changed_release(|d| d.releases[0].sha256 = Some("a".repeat(64))).incomplete);
+    for changed in [
+        device(&["arm64-v8a", "x86"]),
+        AndroidDevice {
+            system_version: "15".into(),
+            ..device(&["arm64-v8a"])
+        },
+    ] {
+        let next = apk::project(&state, APP, repo, &detail, changed).unwrap();
+        assert!(next.recommended.is_some() && next.selection(&key).is_none());
+    }
+}
+
+#[tokio::test]
+async fn apk_unlisted_project_keeps_browsing_without_an_install_mapping() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(&dir);
+    let api = server(Some("Tool.apk")).await;
+    let row = browse_from(
+        &state,
+        "builds/release",
+        BrowseMode::Normal,
+        sources(&api),
+        Some(device(&["arm64-v8a"])),
+    )
+    .await
+    .unwrap();
+    let apk = row.apk.unwrap();
+    assert!(apk.package_name.is_none() && apk.recommended.is_none());
+    assert_eq!(apk.candidates.len(), 1);
+    assert_eq!(apk.candidates[0].abi, None);
+}
+
+#[tokio::test]
+async fn apk_keys_follow_the_official_mapping_even_with_an_unchanged_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(&dir);
+    let publish = |name: &str| {
+        let mut item = sample_item(APP);
+        item.release_repo = Some("builds/release".into());
+        item.platforms.push("android".into());
+        item.identifiers.insert("android".into(), vec![name.into()]);
+        state
+            .catalog
+            .apply_remote_manifest(&state.db().unwrap(), &[item], None)
+            .unwrap();
+    };
+    let first = "org.example.first";
+    publish(first);
+    let api = server(Some("Tool-universal.apk")).await;
+    let live = browse_from(
+        &state,
+        APP,
+        BrowseMode::Normal,
+        sources(&api),
+        Some(device(&["x86_64"])),
+    )
+    .await
+    .unwrap()
+    .apk
+    .unwrap();
+    assert_eq!(live.package_name.as_deref(), Some(first));
+    let key = live.recommended.unwrap();
+    publish("org.example.second");
+    let new = browse_android_detail(&state, APP, BrowseMode::Cached, Some(device(&["x86_64"])))
+        .await
+        .unwrap()
+        .apk
+        .unwrap();
+    assert!(new.selection(&key).is_none());
+    assert_eq!(new.package_name.as_deref(), Some("org.example.second"));
+    assert!(new.recommended.is_some());
+}
+
+#[tokio::test]
+async fn apk_late_release_from_previous_repo_cannot_restore_a_choice() {
+    use tokio::sync::Notify;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(&dir);
+    catalog(&state, true);
+    let started = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let api = serve_concurrent({
+        let started = started.clone();
+        let resume = resume.clone();
+        move |raw| {
+            let started = started.clone();
+            let resume = resume.clone();
+            async move {
+                if raw.starts_with("GET /repos/builds/release/releases/latest ") {
+                    started.notify_one();
+                    resume.notified().await;
+                    return Reply::ok(json!({
+                        "id":7,"tag_name":"v2","assets":[{"id":22,"name":"Tool-universal.apk","size":45000000,
+                        "browser_download_url":"https://github.com/builds/release/releases/download/v2/Tool-universal.apk"}]
+                    }).to_string());
+                }
+                Reply::ok("{}")
+            }
+        }
+    }).await;
+    let request = browse_from(
+        &state,
+        APP,
+        BrowseMode::Refresh,
+        sources(&api),
+        Some(device(&["x86_64"])),
+    );
+    let switch = async {
+        started.notified().await;
+        catalog(&state, false);
+        resume.notify_one();
+    };
+    let (returned, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(request, switch)
+    })
+    .await
+    .unwrap();
+    if let Ok(row) = returned {
+        assert_eq!(row.release_repo, APP);
+        assert!(row.apk.is_none_or(|apk| apk.candidates.is_empty()));
+    }
+    let local = browse_android_detail(&state, APP, BrowseMode::Cached, None)
+        .await
+        .unwrap();
+    assert_eq!(local.release_repo, APP);
+    assert!(local.apk.is_none());
 }

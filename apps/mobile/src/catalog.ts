@@ -12,6 +12,17 @@ export interface BrowsePage {
   has_more: boolean;
 }
 
+export interface ApkOptions {
+  abis: string[];
+  system_version: string | null;
+  package_name: string | null;
+  package_source: 'official' | 'local' | null;
+  recommended: string | null;
+  candidates: { key: string; name: string; abi: string | null }[];
+  excluded: { name: string; abi: string | null; reason: string }[];
+  incomplete: boolean;
+}
+
 export interface Detail {
   app_id: string;
   release_repo: string;
@@ -23,6 +34,7 @@ export interface Detail {
   changelog: string;
   status: 'uncached' | 'empty' | 'available' | 'unavailable';
   has_apk: boolean | null;
+  apk?: ApkOptions | null;
   is_stale: boolean;
   cached_at: number | null;
 }

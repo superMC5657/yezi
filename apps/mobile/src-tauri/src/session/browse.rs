@@ -115,12 +115,19 @@ pub(crate) async fn toggle_favorite(session: SessionState<'_>, app_id: String) -
 
 #[cfg_attr(target_os = "android", tauri::command(rename_all = "camelCase"))]
 pub(crate) async fn browse_detail(
+    #[cfg(target_os = "android")] app: tauri::AppHandle,
     session: SessionState<'_>,
     app_id: String,
     mode: BrowseMode,
 ) -> Reply<BrowseDetail> {
     let detail = session.running().await?.detail();
-    let request = detail.browse_detail(&app_id, mode);
+    let request = async {
+        #[cfg(target_os = "android")]
+        let device = crate::device::device_info(app).await;
+        #[cfg(not(target_os = "android"))]
+        let device = None;
+        detail.browse_android_detail(&app_id, mode, device).await
+    };
     timeout(Duration::from_secs(30), Box::pin(request))
         .await
         .map_err(|_| "detail_timeout")?

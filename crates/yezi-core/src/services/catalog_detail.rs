@@ -11,8 +11,8 @@ use crate::repositories::{card_hydrator, detail_service, DetailSources};
 use crate::AppState;
 
 mod browse;
-pub(super) use browse::browse_detail;
-pub use browse::{BrowseDetail, BrowseMode, BrowseStatus};
+pub(super) use browse::{browse_android_detail, browse_detail};
+pub use browse::{AndroidDevice, ApkChoices, BrowseDetail, BrowseMode, BrowseStatus};
 
 /// 应用详情：网络默认允许；TTL 命中直返缓存，否则走 ETag 条件请求拉取并落库。
 /// `force_refresh` 为手动刷新按钮透传位，为 `true` 时跳过 TTL 与 ETag 复用、直探远端。
@@ -69,6 +69,41 @@ pub async fn get_app_details(
     Ok(detail)
 }
 
+/// 详情凭据只绑定同一发布的原始资产，宿主动作不参与资产身份计算。
+fn release_target(
+    app_id: &str,
+    record: &crate::models::ReleaseRecord,
+    tag: &str,
+    assets: &[crate::models::ReleaseAsset],
+) -> Option<crate::models::ReleaseTarget> {
+    Some(crate::models::ReleaseTarget {
+        default_asset: assets
+            .iter()
+            .find(|a| {
+                a.actions
+                    .is_some_and(|caps| caps.default_selected == Some(true))
+            })
+            .map(|a| a.name.clone()),
+        candidates: None,
+        digests: Default::default(),
+        app_id: app_id.to_owned(),
+        repo: record.repo.to_ascii_lowercase(),
+        id: record.id.clone()?,
+        tag: tag.to_owned(),
+        assets: Some(
+            assets
+                .iter()
+                .filter_map(|asset| {
+                    Some((
+                        asset.name.clone(),
+                        yezi_model::digest::source_token(tag, asset)?,
+                    ))
+                })
+                .collect(),
+        ),
+    })
+}
+
 pub(crate) fn project_release(
     state: &AppState,
     clean_id: &str,
@@ -104,40 +139,13 @@ pub(crate) fn project_release(
                 }) {
                     record.status = ReleaseStatus::NoMatch;
                 }
-                detail.release_target = record.id.as_ref().map(|id| {
-                    crate::models::ReleaseTarget {
-                        default_asset: detail
-                            .releases
-                            .iter()
-                            .find(|a| {
-                                a.actions
-                                    .is_some_and(|caps| caps.default_selected == Some(true))
-                            })
-                            .map(|a| a.name.clone()),
-                        candidates: None,
-                        digests: Default::default(),
-                        app_id: clean_id.to_owned(),
-                        repo: record.repo.to_ascii_lowercase(),
-                        id: id.clone(),
-                        tag: detail.core.latest_version.clone(),
-                        assets: Some(
-                            detail
-                                .releases
-                                .iter()
-                                .filter_map(|a| {
-                                    Some((
-                                        a.name.clone(),
-                                        crate::installer::download::source_token(
-                                            &detail.core.latest_version,
-                                            a,
-                                        )?,
-                                    ))
-                                })
-                                .collect(),
-                        ),
-                    }
-                    .into()
-                });
+                detail.release_target = release_target(
+                    clean_id,
+                    record,
+                    &detail.core.latest_version,
+                    &detail.releases,
+                )
+                .map(Into::into);
             }
         } else if detail.is_stale == Some(true)
             && state

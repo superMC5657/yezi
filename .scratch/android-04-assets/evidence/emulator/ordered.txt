@@ -1,0 +1,59 @@
+{
+  "device": {
+    "system_version": "16",
+    "abis": [
+      "arm64-v8a",
+      "armeabi-v7a",
+      "x86_64"
+    ]
+  },
+  "details": [
+    {
+      "app_id": "localsend/localsend",
+      "release_repo": "localsend/localsend",
+      "version": "v0.4-fixture",
+      "status": "available",
+      "apk": {
+        "system_version": "16",
+        "abis": [
+          "arm64-v8a",
+          "armeabi-v7a",
+          "x86_64"
+        ],
+        "candidates": [
+          {
+            "key": "b807f1d34f55c303b3998d329ce9136dea262a273c8161bda0b8fd6807d7ec4e",
+            "name": "LocalSend-arm64-v8a.apk",
+            "abi": "arm64-v8a"
+          },
+          {
+            "key": "2ceeb9e99474f641196d64c63f15a21d1b94593f2b445628849b1baf165aacdc",
+            "name": "LocalSend-armeabi-v7a.apk",
+            "abi": "armeabi-v7a"
+          },
+          {
+            "key": "b05985c09706734f94591d2dc69d2223704d832a8ccd64bf4ab6c74140c44b66",
+            "name": "LocalSend-x86_64.apk",
+            "abi": "x86_64"
+          },
+          {
+            "key": "e61e0c5017faec6adc0ddda51d18b058c2477c503a8240e33616e17d77fcda52",
+            "name": "LocalSend-universal.apk",
+            "abi": "universal"
+          }
+        ],
+        "excluded": [
+          {
+            "name": "LocalSend-x86_64.apk.sha256",
+            "abi": null,
+            "reason": "checksum"
+          }
+        ],
+        "recommended": "b807f1d34f55c303b3998d329ce9136dea262a273c8161bda0b8fd6807d7ec4e",
+        "package_name": "org.localsend.localsend_app",
+        "package_source": "official",
+        "incomplete": false
+      }
+    }
+  ]
+}

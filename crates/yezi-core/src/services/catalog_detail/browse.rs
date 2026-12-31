@@ -3,6 +3,10 @@ use crate::models::ReleaseStatus;
 use crate::AppResult;
 use serde::Serialize;
 
+mod apk;
+mod mapping;
+pub use apk::{AndroidDevice, ApkChoices};
+
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +41,8 @@ pub struct BrowseDetail {
     pub status: BrowseStatus,
     /// 只有完整的发布资产清单能确认是否含 APK，不代表适用于当前设备。
     pub has_apk: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apk: Option<ApkChoices>,
     pub is_stale: bool,
     pub cached_at: Option<i64>,
 }
@@ -46,7 +52,23 @@ pub(crate) async fn browse_detail(
     app_id: &str,
     mode: BrowseMode,
 ) -> AppResult<BrowseDetail> {
-    browse_from(state, app_id, mode, DetailSources::default()).await
+    browse_from(state, app_id, mode, DetailSources::default(), None).await
+}
+
+pub(crate) async fn browse_android_detail(
+    state: &AppState,
+    app_id: &str,
+    mode: BrowseMode,
+    device: Option<AndroidDevice>,
+) -> AppResult<BrowseDetail> {
+    browse_from(
+        state,
+        app_id,
+        mode,
+        DetailSources::default(),
+        Some(device.unwrap_or_default()),
+    )
+    .await
 }
 
 async fn browse_from(
@@ -54,6 +76,7 @@ async fn browse_from(
     app_id: &str,
     mode: BrowseMode,
     sources: DetailSources<'_>,
+    device: Option<AndroidDevice>,
 ) -> AppResult<BrowseDetail> {
     let app_id = crate::services::require_app_id(app_id)?;
     let detail = if mode == BrowseMode::Cached {
@@ -106,6 +129,7 @@ async fn browse_from(
             changelog: String::new(),
             status: BrowseStatus::Uncached,
             has_apk: None,
+            apk: None,
             is_stale: false,
             cached_at: None,
         });
@@ -136,7 +160,12 @@ async fn browse_from(
             .iter()
             .any(|asset| asset.kind == yezi_model::AssetKind::Apk.as_str())
     });
+    let apk = device
+        .filter(|_| status != BrowseStatus::Empty)
+        .map(|device| apk::project(state, &app_id, &release_repo, &detail, device))
+        .transpose()?;
     Ok(BrowseDetail {
+        apk,
         app_id,
         release_repo,
         description: detail.core.description,

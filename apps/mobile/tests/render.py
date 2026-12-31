@@ -1,5 +1,6 @@
-"""Render both production bundles offline with Playwright. Pass DEMO_OUT_DIR and a screenshot directory."""
+"""Render production bundles offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk."""
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -9,14 +10,16 @@ from playwright.sync_api import expect, sync_playwright
 
 
 MOBILE = Path(__file__).resolve().parents[1]
+MOBILE_DIST = Path(os.getenv("MOBILE_OUT_DIR", MOBILE / "dist"))
 DEMO = Path(sys.argv[1])
 OUTPUT = Path(sys.argv[2])
 OUTPUT.mkdir(exist_ok=True, parents=True)
+APK = "--apk" in sys.argv[3:]
 
 
 def serve(route):
     url = urlparse(route.request.url)
-    base = {"mobile.test": MOBILE / "dist", "desktop.test": DEMO}.get(url.hostname)
+    base = {"mobile.test": MOBILE_DIST, "desktop.test": DEMO}.get(url.hostname)
     if base:
         path = (base / (url.path.lstrip("/") or "index.html")).resolve()
         if path.is_relative_to(base.resolve()) and path.is_file():
@@ -31,6 +34,10 @@ def desktop(browser, theme):
     page.locator(".app-brand-badge").wait_for()
     page.get_by_text("最新", exact=True).first.click()
     page.locator(".app-card").first.wait_for()
+    if APK:
+        page.locator(".app-card .app-name").first.click()
+        page.get_by_title("查看全部构建资产").click()
+        page.locator(".asset-list-scroll").wait_for()
     page.wait_for_timeout(600)
     page.screenshot(path=OUTPUT / f"tauri-{theme}.png", animations="disabled")
     page.close()
@@ -73,7 +80,7 @@ def mobile(browser):
               case 'browse_detail':
                 return { app_id: args.appId, release_repo: args.appId, description: '',
                   version: 'v0.0.0-fixture', released_at: '2026-03-01', changelog: '固定样本 · 局域网文件传输',
-                  status: 'available', has_apk: false, is_stale: false, cached_at: 1 };
+                  status: 'available', has_apk: !!window.apk, apk: window.apk, is_stale: false, cached_at: 1 };
               case 'device_info':
                 return location.search === '?unknown' ? null :
                   { system_version: '16', abis: ['arm64-v8a', 'armeabi-v7a'] };
@@ -131,6 +138,11 @@ def mobile(browser):
     page.goto("https://mobile.test/")
     wait("刷新失败")
     home_content()
+    if APK:
+        apk_scenarios(page, wait, tap, capture)
+        assert not errors, errors
+        page.close()
+        return
     capture("light")
     tap("重试")
     wait("已同步")
@@ -231,6 +243,65 @@ def mobile(browser):
     home_content()
     assert not errors, errors
     page.close()
+
+
+def apk_scenarios(page, wait, tap, capture):
+    def package(key, abi="arm64-v8a"):
+        return dict(key=key, name=f"LocalSend-{key}.apk", abi=abi)
+
+    def fixture(**changes):
+        data = dict(abis=["arm64-v8a", "armeabi-v7a"], system_version="16",
+                    candidates=[package("play-arm64"), package("foss-arm64")],
+                    excluded=[dict(name="LocalSend-x64.apk", abi="x86_64", reason="unsupported_abi"),
+                              dict(name="LocalSend.aab", abi=None, reason="bundle")],
+                    recommended=None, incomplete=False,
+                    package_name="org.localsend.localsend_app", package_source="official")
+        page.evaluate("apk => { window.apk = apk }", {**data, **changes})
+
+    fixture()
+    tap("查看 LocalSend 详情")
+    wait("按文件名和渠道")
+    options = page.get_by_role("button", name=re.compile(r"\.apk"), pressed=True)
+    expect(options).to_have_count(0)
+    capture("variants")
+    tap(re.compile("foss-arm64"))
+    expect(options).to_have_count(1)
+    tap("刷新详情")
+    expect(options).to_contain_text("foss-arm64")
+    tap(re.compile("不可选文件"))
+    wait("设备未报告支持此架构")
+    page.emulate_media(color_scheme="dark")
+    main = page.get_by_role("main")
+    main.evaluate("m => m.scrollTop = m.scrollHeight")
+    capture("selected")
+    page.set_viewport_size({"width": 844, "height": 390})
+    page.locator(".apk-picker").evaluate("m => m.scrollIntoView()")
+    capture("landscape")
+    fixture(candidates=[package("release-with-a-long-filename-without-architecture", None)],
+            abis=[], system_version=None, package_name=None, package_source=None,
+            excluded=[dict(name="LocalSend-arm64.apk", abi="arm64-v8a", reason="device_unknown")])
+    tap("刷新详情")
+    wait("待检查")
+    expect(options).to_have_count(0)
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.evaluate("document.documentElement.style.setProperty('--font-scale','1.4')")
+    page.locator(".apk-picker").evaluate("m => m.scrollIntoView()")
+    capture("unknown")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("document.documentElement.style.removeProperty('--font-scale')")
+    page.emulate_media(color_scheme="light")
+    fixture(candidates=[])
+    tap("刷新详情")
+    wait("此版本没有可选")
+    tap(re.compile("不可选文件"))
+    main.evaluate("m => m.scrollTop = m.scrollHeight")
+    capture("excluded")
+    fixture(candidates=[package("arm64"), package("universal", "universal")], recommended="arm64")
+    tap("刷新详情")
+    expect(options).to_contain_text("arm64")
+    capture("recommended")
+    expect(page.get_by_role("button", name=re.compile("安装|下载"))).to_have_count(0)
+    expect(page.get_by_role("link")).to_have_count(0)
 
 
 with sync_playwright() as playwright:

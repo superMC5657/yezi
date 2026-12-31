@@ -1,11 +1,6 @@
-use serde::{Deserialize, Serialize};
 use std::{future::Future, time::Duration};
 
-#[derive(Debug, Deserialize, Serialize)]
-pub(crate) struct DeviceInfo {
-    system_version: String,
-    abis: Vec<String>,
-}
+pub(crate) use yezi_core::services::AndroidDevice as DeviceInfo;
 
 async fn read<E>(call: impl Future<Output = Result<DeviceInfo, E>>) -> Option<DeviceInfo> {
     let info = tokio::time::timeout(Duration::from_secs(3), call)
