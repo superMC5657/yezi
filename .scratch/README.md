@@ -2,6 +2,7 @@
 
 | 规划规格 | 状态与依赖 |
 | --- | --- |
+| [Android · 叶子移动客户端](./android-client/spec.md) | 规格已复核，未实施 · 22 步、74 张工单 · [功能对照](./android-client/coverage.md) · [08 首版候选](./android-08-release/spec.md) · [22 全功能验收](./android-22-parity/spec.md) |
 | [052 · GitHub 源码仓与安装包发布仓分离](./052-github-release-repo/spec.md) | 已实施 · [自动化验收与未执行项](./052-github-release-repo/acceptance.md) |
 | [053 · 广场第一阶段 · 作品发现与讨论体验优化](./053-launchpad-creation/spec.md) | 已实施 · [本地验收与未执行项](./053-launchpad-creation/acceptance.md) |
 | [054 · 广场第二阶段 · 实时交流](./054-launchpad-chat/spec.md) | 服务方案、预算和试点规模待评审，须先通过[第一阶段验收](./053-launchpad-creation/issues/05-discovery.md) |
@@ -21,6 +22,7 @@
 ## 目录规范约定
 
 - **单个特性对应单一目录**：`.scratch/<NNN>-<feature-slug>/`（按执行时序三位数字编号前缀 `001` 递增）
+- **Android 专题**：[总规格](./android-client/spec.md) 汇总 `.scratch/android-<NN>-<slug>/` 中按步骤编号的分规格。每步工单在本目录的 `issues/` 下从 `01` 编号。
 - **核心规格文档**：`.scratch/<NNN>-<feature-slug>/spec.md`（或 `SPEC.md` / `plan.md`）
 - **原子工单拆解**：`.scratch/<NNN>-<feature-slug>/issues/<NN>-<slug>.md`（从 `01` 递增编号）
 - **工单状态流转**：工单头部通过 `Status:` 标注状态（`needs-triage` → `ready` → `claimed` → `resolved`），遵循 [`docs/agents/triage-labels.md`](../docs/agents/triage-labels.md)
