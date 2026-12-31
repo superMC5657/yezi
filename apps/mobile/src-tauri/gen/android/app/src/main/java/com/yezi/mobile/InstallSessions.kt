@@ -86,6 +86,7 @@ internal class InstallSessions(private val context: Context) {
                         inbox.save(target, "submitted")
                         submitting = true
                         session.commit(sender.intentSender)
+                        inbox.advance(target, "submitted", "committed")
                         "submitted"
                     }
                 }
@@ -96,7 +97,7 @@ internal class InstallSessions(private val context: Context) {
         }
         if (status != "submitted" && status != "unknown") {
             runCatching { installer.abandonSession(target.session) }
-            inbox.save(target, status)
+            inbox.advance(target, if (submitting) "submitted" else "writing", status)
         }
         return JSONObject().put("status", status)
     }
@@ -144,17 +145,18 @@ internal class InstallSessions(private val context: Context) {
                 }
                 return result
             }
-            "submitted", "pending" -> {
+            "submitted", "committed", "pending" -> {
                 val info = installer.getSessionInfo(target.session)
                 if (info != null && info.installerPackageName == context.packageName &&
                     info.appPackageName == target.name
                 ) {
-                    if (Build.VERSION.SDK_INT >= 26 && !info.isSealed) {
+                    val sealed = if (Build.VERSION.SDK_INT >= 26) info.isSealed else null
+                    val observed = liveSessionStatus(status, sealed)
+                    if (observed == "failed") {
                         installer.abandonSession(target.session)
-                        inbox.save(target, "failed")
-                        return result.put("status", "failed")
+                        if (!inbox.advance(target, status, observed)) return result
                     }
-                    result.put("status", status)
+                    result.put("status", observed)
                 }
             }
             else -> result.put("status", status)

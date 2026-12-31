@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApkFacts {
     pub package_name: String,
+    #[serde(with = "version_code")]
     pub version_code: u64,
     pub version_name: Option<String>,
     pub signer_sha256: Vec<String>,
@@ -14,6 +15,33 @@ pub struct ApkFacts {
     pub device_sdk: u32,
     pub device_abis: Vec<String>,
     pub system_version: String,
+}
+
+// Preserve Android longVersionCode across the JavaScript number boundary.
+// Kotlin and earlier persisted receipts send integer values.
+pub(super) mod version_code {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(code: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        if *code < (1 << 53) {
+            serializer.serialize_u64(*code)
+        } else {
+            serializer.collect_str(code)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Code {
+            Integer(u64),
+            Text(String),
+        }
+        match Code::deserialize(d)? {
+            Code::Integer(code) => Ok(code),
+            Code::Text(text) => text.parse().map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

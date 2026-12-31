@@ -9,7 +9,8 @@ export interface Install {
   app_name?: string;
   package_name: string;
   version: string;
-  version_code: number;
+  version_code: number | string;
+  version_name?: string | null;
   status: 'preparing' | 'submitted' | 'pending' | 'unknown' | 'installed'
     | 'cancelled' | 'denied' | 'conflict' | 'no_space' | 'failed' | 'file_changed';
 }

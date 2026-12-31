@@ -4,7 +4,7 @@ import { CMD, tauriInvoke } from './commands';
 
 interface ApkFacts {
   package_name: string;
-  version_code: number;
+  version_code: number | string;
   version_name: string | null;
   signer_sha256: string[];
   min_sdk: number;
@@ -13,6 +13,11 @@ interface ApkFacts {
   device_sdk: number;
   device_abis: string[];
   system_version: string;
+}
+
+export function packageVersionCode(code: ApkFacts['version_code']) {
+  const valid = typeof code === 'string' ? /^[1-9][0-9]*$/.test(code) : Number.isSafeInteger(code) && code > 0;
+  return valid ? '#' + code : '';
 }
 
 export interface DownloadTask {
@@ -52,6 +57,7 @@ const api = {
 };
 
 export const downloadMessages = {
+  file_changed: '本地文件已更改或丢失，需要重新下载。',
   selection_changed: '文件选择已失效，请刷新详情并重新选择。',
   no_space: '设备可用空间不足，请释放空间后重试。',
 };

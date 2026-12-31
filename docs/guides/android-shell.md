@@ -99,7 +99,7 @@ python tests/check_apk.py $apk x86_64
 
 1. 在详情或下载任务里核对应用、包名、版本、发布仓、文件和校验结论。上游没有摘要时须另行勾选风险。用户确认后才读来源授权。API 26 起如未授权，可主动进入[本来源设置](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls())。回来后重读授权与任务，仍需再次确认。API 24–25 由系统安装器执行旧版限制。
 2. `install_apk` 只接收 `request` 内的 `attemptId`、`installId`、`previousInstallId` 和 `allowUnverified`。沿用下载尝试，每次安装另生成 16 字节随机标识。前序指向同一下载的上一次安装，首次传 null。核心调用 `recheck_apk`，复核有效发布仓、选择、归档与设备要求。SQLite 的 `apk_installs` 每个包名只允许一条活动会话，关联落盘后才开始写入。Kotlin 边写入边核对字节数和实测 SHA-256，提交前再检查授权。
-3. [PackageInstaller](https://developer.android.com/reference/android/content/pm/PackageInstaller) 的确认界面由系统负责。应用私有接收器按尝试和会话核对回执，应用未打开时也可保存结果。`apk_installs` 在启动、恢复前台和用户重新查询时读取回执。仅系统成功且包名、版本与签名均匹配时，才在「我的应用」显示该次安装记录。查询受限或系统结果不明时显示待确认，可重新查询，不会重新提交。安装记录独立于下载任务，不能据此判断设备上所有应用的当前状态。
+3. [PackageInstaller](https://developer.android.com/reference/android/content/pm/PackageInstaller) 的确认界面由系统负责。应用私有接收器按尝试和会话核对回执，应用未打开时也可在 `files/yezi/install-inbox` 原子保存结果。系统提交返回前仍显示准备中。API 24–25 若在提交时中断且缺少系统回执，显示待确认。`apk_installs` 在启动、恢复前台和用户重新查询时读取回执。仅系统成功且包名、版本与签名均匹配时，才在「我的应用」显示该次安装的实际版本名和版本码。超过 JavaScript 安全整数范围的版本码按十进制文本传递。查询受限或系统结果不明时显示待确认，可重新查询，不会重新提交。安装记录独立于下载任务，不能据此判断设备上所有应用的当前状态。
 
 使用隔离模拟器测试自有样本，见 [Android 06 验收记录](../../.scratch/android-06-install/evidence/README.md)。在 src-tauri/gen/android 执行 `./gradlew :app:testUniversalDebugUnitTest` 验证写入与回调边界。在下面的浏览器命令末尾添加 `--installs` 对照确认页。
 

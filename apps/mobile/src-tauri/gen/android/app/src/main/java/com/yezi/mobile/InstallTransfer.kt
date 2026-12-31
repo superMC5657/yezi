@@ -45,11 +45,11 @@ internal data class InstallTarget(
         status: Int,
         verificationFailed: Boolean
     ): String? {
-        if (previous != "submitted" && previous != "pending") return null
+        if (previous != "submitted" && previous != "committed" && previous != "pending") return null
         if (action != install || session != sessionId || session < 0) return null
         if (packageName != null && packageName != name) return null
         return when (status) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> if (previous == "submitted") "pending" else null
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> if (previous != "pending") "pending" else null
             PackageInstaller.STATUS_SUCCESS -> "success"
             PackageInstaller.STATUS_FAILURE_ABORTED -> if (verificationFailed) "denied" else "cancelled"
             PackageInstaller.STATUS_FAILURE_BLOCKED -> "denied"
@@ -60,4 +60,12 @@ internal data class InstallTarget(
             else -> null
         }
     }
+}
+
+// API 24–25 cannot report sealing. Intent to submit alone proves nothing.
+internal fun liveSessionStatus(receipt: String, sealed: Boolean?): String = when {
+    receipt == "pending" -> "pending"
+    receipt == "committed" || sealed == true -> "submitted"
+    sealed == false -> "failed"
+    else -> "unknown"
 }

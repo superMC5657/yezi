@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
 import org.json.JSONObject
+import java.io.File
 
 internal fun JSONObject.installTarget() = InstallTarget(
     getString("attemptId"), getString("installId"), getString("packageName"),
@@ -15,18 +16,36 @@ internal fun JSONObject.installTarget() = InstallTarget(
 // A manifest receiver may run before the WebView or even the Rust runtime.
 // Each operation keeps its own receipt so reads need no destructive drain.
 internal class InstallInbox(context: Context) {
-    private val prefs = context.getSharedPreferences("install-inbox", Context.MODE_PRIVATE)
+    private val dir = File(context.filesDir, "yezi/install-inbox")
+    private val legacy by lazy { context.getSharedPreferences("install-inbox", Context.MODE_PRIVATE) }
 
-    fun read(id: String): Pair<InstallTarget, String>? {
-        val json = JSONObject(prefs.getString(id, null) ?: return null)
-        val target = json.installTarget()
-        require(target.install == id)
-        return target to json.getString("status")
+    private companion object {
+        val lock = Any()
+        val validId = Regex("[0-9a-f]{32}")
     }
 
-    fun boundSessions(): Set<Int> = prefs.all.keys.mapNotNull { read(it)?.first?.session }.toSet()
+    fun read(id: String): Pair<InstallTarget, String>? = synchronized(lock) {
+        if (!validId.matches(id)) return null
+        val file = File(dir, "$id.json")
+        val json = JSONObject(if (file.exists()) file.readText() else legacy.getString(id, null) ?: return null)
+        val target = json.installTarget()
+        require(target.install == id)
+        target to json.getString("status")
+    }
 
-    fun save(target: InstallTarget, status: String) {
+    fun boundSessions(): Set<Int> = synchronized(lock) {
+        val ids = dir.listFiles().orEmpty().filter { it.extension == "json" }.map { it.nameWithoutExtension }
+        (legacy.all.keys + ids).mapNotNull { read(it)?.first?.session }.toSet()
+    }
+
+    // The receiver and install worker can race the return from commit().
+    fun advance(target: InstallTarget, from: String, to: String): Boolean = synchronized(lock) {
+        if (read(target.install) != (target to from)) return false
+        save(target, to)
+        true
+    }
+
+    fun save(target: InstallTarget, status: String) = synchronized(lock) {
         val json = JSONObject().apply {
             put("attemptId", target.attempt)
             put("installId", target.install)
@@ -36,7 +55,17 @@ internal class InstallInbox(context: Context) {
             put("size", target.size)
             put("status", status)
         }
-        check(prefs.edit().putString(target.install, json.toString()).commit())
+        check(dir.mkdirs() || dir.isDirectory)
+        val tmp = File(dir, "${target.install}.tmp")
+        try {
+            tmp.outputStream().use {
+                it.write(json.toString().toByteArray())
+                it.fd.sync()
+            }
+            check(tmp.renameTo(File(dir, "${target.install}.json")))
+        } finally {
+            tmp.delete()
+        }
     }
 }
 
@@ -48,7 +77,7 @@ class InstallReceiver : BroadcastReceiver() {
         // The non-exported, explicit PendingIntent has a fixed action. Android
         // supplies the extras, including the session id, on every delivery.
         val inbox = InstallInbox(context)
-        val (target, previous) = inbox.read(id) ?: return
+        val (target, previous) = runCatching { inbox.read(id) }.getOrNull() ?: return
         val status = target.callback(
             previous, id, intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1),
             intent.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME),
@@ -56,7 +85,7 @@ class InstallReceiver : BroadcastReceiver() {
             intent.hasExtra("android.content.pm.extra.DEVELOPER_VERIFICATION_FAILURE_REASON")
         ) ?: return
         if (status != "pending") {
-            runCatching { inbox.save(target, status) }
+            runCatching { inbox.advance(target, previous, status) }
             return
         }
         val confirm = if (Build.VERSION.SDK_INT >= 33) {
@@ -68,13 +97,13 @@ class InstallReceiver : BroadcastReceiver() {
             confirm.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, target.session) != target.session
         ) return
         try {
-            inbox.save(target, status)
+            if (!inbox.advance(target, previous, status)) return
             checkNotNull(MainActivity.resumed).startActivity(confirm)
         } catch (_: Exception) {
             // No background launch and no automatic re-prompt on resume.
             runCatching {
                 context.packageManager.packageInstaller.abandonSession(target.session)
-                inbox.save(target, "cancelled")
+                inbox.advance(target, "pending", "cancelled")
             }
         }
     }

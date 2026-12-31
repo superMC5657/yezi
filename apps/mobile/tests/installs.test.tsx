@@ -20,7 +20,7 @@ const task: DownloadTask = {
 const unverified: DownloadTask = { ...task, status: 'completed_unverified', digest: 'completed_unverified' };
 const row: Install = {
   attempt_id: task.attempt_id, install_id: '2'.repeat(32), app_id: app.id, package_name: task.package_name,
-  version: 'v2', version_code: 42, status: 'pending',
+  version: 'v2', version_name: '2.0', version_code: 42, status: 'pending',
 };
 
 function snapshot(revision: number, status?: Install['status'], install_id = row.install_id) {
@@ -111,7 +111,7 @@ it('binds the displayed APK, only submits on explicit consent and ignores double
   expect(screen.queryByText(/等待系统/)).toBeNull();
   click('返回');
   await screen.findByRole('heading', { name: '我的应用 1' });
-  expect(button('查看安装记录 Sample 详情').textContent).toContain('v2 · test.sample');
+  expect(button('查看安装记录 Sample 详情').textContent).toContain('2.0 #42 · test.sample');
 });
 
 it('requires separate consent for an absent digest and resets it on dismissal and every permission result', async () => {
@@ -302,4 +302,79 @@ it.each(['package_mismatch', 'unsupported_abi', 'file_changed'])('does not offer
   expect(screen.queryByRole('button', { name: /安装/ })).toBeNull();
   expect(permission).not.toHaveBeenCalled();
   expect(submit).not.toHaveBeenCalled();
+});
+
+it('removes obsolete verification immediately even if the download reread fails', async () => {
+  render(<App />);
+  await screen.findByRole('button', { name: '安装' });
+  downloads.mockRejectedValue('unavailable');
+  read.mockResolvedValue(snapshot(2, 'file_changed'));
+  await signal();
+  await screen.findByText('无法读取最新下载任务');
+  expect(screen.queryByText(/与官方一致|包名与设备要求相符/)).toBeNull();
+  expect(screen.getByText(/本地文件已更改/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '安装' })).toBeNull();
+});
+
+it('keeps a settings timeout while hidden recoverable and ignores focus on a departed document', async () => {
+  let reject!: () => void;
+  settings.mockImplementation(() => new Promise((_, fail) => { reject = () => fail('timeout'); }));
+  submit.mockRejectedValue('permission_required');
+  permission.mockResolvedValue(true);
+  await prompt();
+  click('确认安装');
+  fireEvent.click(await screen.findByText('打开设置'));
+  await signal('pagehide');
+  await signal('focus');
+  expect(permission).not.toHaveBeenCalled();
+  await act(async () => reject());
+  await signal('pageshow');
+  await screen.findByText(/已获得来源授权/);
+  expect(permission).toHaveBeenCalledTimes(1);
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it('rechecks permission on resume instead of displaying a late result from a previous document', async () => {
+  let resolve!: (ok: boolean) => void;
+  submit.mockRejectedValue('permission_required');
+  permission.mockImplementationOnce(() => new Promise(done => { resolve = done; })).mockResolvedValue(false);
+  await prompt();
+  click('确认安装');
+  fireEvent.click(await screen.findByText('打开设置'));
+  await signal('focus');
+  await signal('pagehide');
+  await signal('pageshow');
+  await act(async () => resolve(true));
+  await screen.findByText(/未获得来源授权/);
+  expect(screen.queryByText(/已获得来源授权/)).toBeNull();
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it('shows an exact long package version even without a version name', async () => {
+  const facts = { ...task.facts!, version_name: null, version_code: '9007199254740993' };
+  downloads.mockResolvedValue({ revision: 1, tasks: [{ ...task, facts }] });
+  const dialog = await prompt();
+  expect(dialog.getByText(/#9007199254740993/)).toBeTruthy();
+});
+
+it('does not treat an IPC timeout behind Android settings as a failure to open', async () => {
+  let reject!: () => void;
+  settings.mockImplementation(() => new Promise((_, fail) => { reject = () => fail('timeout'); }));
+  submit.mockRejectedValue('permission_required');
+  permission.mockResolvedValue(false);
+  await prompt();
+  click('确认安装');
+  fireEvent.click(await screen.findByText('打开设置'));
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  try {
+    await signal('visibilitychange', document);
+    await act(async () => reject());
+    expect(permission).not.toHaveBeenCalled();
+    expect(screen.queryByText(/无法打开系统设置/)).toBeNull();
+  } finally {
+    hidden.mockRestore();
+  }
+  await signal('visibilitychange', document);
+  await screen.findByText(/未获得来源授权/);
+  expect(submit).toHaveBeenCalledTimes(1);
 });

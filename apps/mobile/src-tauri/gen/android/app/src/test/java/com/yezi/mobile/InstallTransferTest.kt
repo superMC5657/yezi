@@ -80,6 +80,17 @@ class InstallTransferTest {
     }
 
     @Test
+    fun interruptedCommitRequiresSealingOrAnAcknowledgement() {
+        assertEquals("unknown", liveSessionStatus("submitted", null))
+        assertEquals("failed", liveSessionStatus("submitted", false))
+        assertEquals("submitted", liveSessionStatus("submitted", true))
+        assertEquals("submitted", liveSessionStatus("committed", null))
+        assertEquals("pending", liveSessionStatus("pending", null))
+        assertEquals("pending", callback(PackageInstaller.STATUS_PENDING_USER_ACTION, "committed"))
+        assertEquals("success", callback(PackageInstaller.STATUS_SUCCESS, "committed"))
+    }
+
+    @Test
     fun mapsSystemFailures() {
         assertEquals("cancelled", callback(PackageInstaller.STATUS_FAILURE_ABORTED))
         assertEquals("denied", callback(PackageInstaller.STATUS_FAILURE_ABORTED, verificationFailed = true))

@@ -7,7 +7,7 @@ import { usableApk, type Detail } from './catalog';
 import { Loading, Notice } from './components';
 import { InstallAction } from './Installs';
 import { Installs, unresolved } from './useInstalls';
-import { active, downloadMessages, type Downloads, type DownloadTask } from './useDownloads';
+import { active, downloadMessages, packageVersionCode, type Downloads, type DownloadTask } from './useDownloads';
 
 const statusText: Record<DownloadTask['status'], string> = {
   downloading: '正在下载',
@@ -40,7 +40,6 @@ const reasons: Record<string, string> = {
   ...downloadMessages,
   storage_failed: '无法写入应用私有目录。',
   network_failed: '传输失败，请检查网络后重试。',
-  file_changed: '本地文件已更改或丢失，需要重新下载。',
   device_unknown: '无法读取设备信息，暂时无法确认兼容性。',
 };
 
@@ -48,8 +47,7 @@ function Evidence({ task }: { task: DownloadTask }) {
   const [open, setOpen] = useState(false);
   const { facts, sha256 } = task;
   if (!sha256 && !facts) return null;
-  const version = facts && Number.isSafeInteger(facts.version_code) && facts.version_code > 0
-    ? '#' + facts.version_code : '';
+  const version = facts && packageVersionCode(facts.version_code);
   return <>
     <button className="btn-fluent btn-ghost apk-disclosure" aria-expanded={open} onClick={() => setOpen(!open)}>
       核验详情<ChevronDown aria-hidden="true" />
@@ -74,6 +72,10 @@ function TaskRow({ task, downloads, retry, openDetail, stale }: {
   task: DownloadTask; downloads: Downloads; retry: boolean; stale?: boolean; openDetail?: () => void;
 }) {
   const { app_id, status, received, total, digest, reason } = task;
+  const installs = useContext(Installs)!;
+  // Native rejection invalidates the older download evidence even if its reread fails.
+  const changed = installs.snapshot?.installs.some(row =>
+    row.attempt_id === task.attempt_id && row.status === 'file_changed');
   const busy = downloads.pending.has(app_id);
   const running = active(task);
   const failed = status === 'failed' || status === 'blocked';
@@ -92,21 +94,23 @@ function TaskRow({ task, downloads, retry, openDetail, stale }: {
       {retryable && <button className="btn-fluent btn-fill" disabled={busy || downloads.readFailed}
         onClick={() => downloads.start(app_id, task.selection_key)}>重试下载</button>}
     </div>
-    <p className="task-status" role={failed ? 'alert' : 'status'}>
-      {running ? <LoaderCircle className="icon-spin" aria-hidden="true" />
-        : failed || status === 'completed_unverified' ? <AlertTriangle aria-hidden="true" />
-          : status === 'verified' && <CheckCircle2 aria-hidden="true" />}
-      {statusText[status]}
-    </p>
-    {running && <>
-      <p>{formatBytes(received)}{total ? ' / ' + formatBytes(total) : ''}</p>
-      <DownloadProgressBar downloaded={received} total={total ?? 0} transferComplete={status === 'inspecting'}
-        label={'下载 ' + task.file_name} />
+    {(!changed || reason === 'file_changed') && <>
+      <p className="task-status" role={failed ? 'alert' : 'status'}>
+        {running ? <LoaderCircle className="icon-spin" aria-hidden="true" />
+          : failed || status === 'completed_unverified' ? <AlertTriangle aria-hidden="true" />
+            : status === 'verified' && <CheckCircle2 aria-hidden="true" />}
+        {statusText[status]}
+      </p>
+      {running && <>
+        <p>{formatBytes(received)}{total ? ' / ' + formatBytes(total) : ''}</p>
+        <DownloadProgressBar downloaded={received} total={total ?? 0} transferComplete={status === 'inspecting'}
+          label={'下载 ' + task.file_name} />
+      </>}
+      {digestText[digest] && reason !== 'file_changed' && <p>{digestText[digest]}</p>}
+      {status === 'completed_unverified' && <p>包名与设备要求相符。</p>}
+      {reason && typeof reasons[reason] === 'string' && <p>{reasons[reason]}</p>}
+      <Evidence task={task} />
     </>}
-    {digestText[digest] && reason !== 'file_changed' && <p>{digestText[digest]}</p>}
-    {status === 'completed_unverified' && <p>包名与设备要求相符。</p>}
-    {reason && typeof reasons[reason] === 'string' && <p>{reasons[reason]}</p>}
-    <Evidence task={task} />
     <InstallAction task={task} current={retry} downloads={downloads} openDetail={openDetail} />
   </article>;
 }

@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCircle2, LoaderCircle, PackageCheck, RefreshCw, Squ
 import { CountBadge } from '../../tauri/src/components/CountBadge';
 import { CMD, tauriInvoke, type CatalogRow } from './commands';
 import { AppIcon, Dialog, Loading, Notice } from './components';
-import { downloadMessages, type Downloads, type DownloadTask } from './useDownloads';
+import { downloadMessages, packageVersionCode, type Downloads, type DownloadTask } from './useDownloads';
 import { Installs, unresolved, type Install, type InstallTarget } from './useInstalls';
 
 const statusText: Record<Install['status'], string> = {
@@ -17,7 +17,7 @@ const statusText: Record<Install['status'], string> = {
   conflict: '安装包与设备上的应用冲突，请核对包名和签名。',
   no_space: downloadMessages.no_space,
   failed: '安装失败，请检查安装包后重试。',
-  file_changed: '本地文件已更改或丢失，需要重新下载。',
+  file_changed: downloadMessages.file_changed,
 };
 
 function eligible(task: DownloadTask) {
@@ -78,7 +78,7 @@ export function InstalledApps({ apps, open }: { apps?: CatalogRow[] | null; open
           <AppIcon app={app} online={false} />
           <span className="app-meta">
             <span className="app-name">{app.name}</span>
-            <span className="summary"><bdi>{row.version}</bdi> · <bdi>{row.package_name}</bdi></span>
+            <span className="summary"><bdi>{[row.version_name, packageVersionCode(row.version_code)].filter(Boolean).join(' ')}</bdi> · <bdi>{row.package_name}</bdi></span>
           </span>
         </button>
       </li>;
@@ -113,6 +113,7 @@ export function InstallDialog({ target, name, downloads }: {
   const pending = useRef(false);
   const settingsRequest = useRef(0);
   const closing = useRef(false);
+  const paused = useRef(false);
   const reloadTasks = downloads.reload;
 
   // A new attempt supersedes this prompt even if its command receipt is delayed.
@@ -127,35 +128,56 @@ export function InstallDialog({ target, name, downloads }: {
   }, [stale]);
 
   async function checkPermission() {
-    if (document.hidden || pending.current) return;
+    if (paused.current || document.hidden || pending.current) return;
     // WebView may suspend IPC delivery until after focus is restored.
-    settingsRequest.current++;
+    const request = ++settingsRequest.current;
     pending.current = true;
     setPermission('checking');
     reloadTasks();
     reload();
     try {
-      setMessage(await tauriInvoke<boolean>(CMD.installPermission, 4_000)
-        ? '已获得来源授权，请再次确认安装。' : '未获得来源授权，未提交安装。');
+      const allowed = await tauriInvoke<boolean>(CMD.installPermission, 4_000);
+      if (request === settingsRequest.current) {
+        setMessage(allowed ? '已获得来源授权，请再次确认安装。' : '未获得来源授权，未提交安装。');
+      }
     } catch {
-      setMessage('无法读取来源授权，未提交安装。');
+      if (request === settingsRequest.current) setMessage('无法读取来源授权，未提交安装。');
     } finally {
-      setPermission(undefined);
-      pending.current = false;
+      if (request === settingsRequest.current) {
+        setPermission(undefined);
+        pending.current = false;
+      }
     }
   }
 
+  const awaitingReturn = permission === 'waiting' || permission === 'checking';
   useEffect(() => {
-    if (permission !== 'waiting') return;
-    window.addEventListener('focus', checkPermission);
-    window.addEventListener('pageshow', checkPermission);
-    document.addEventListener('visibilitychange', checkPermission);
-    return () => {
+    if (!awaitingReturn) return;
+    function attach() {
+      paused.current = false;
+      window.addEventListener('focus', checkPermission);
+      document.addEventListener('visibilitychange', checkPermission);
+    }
+    function pause() {
+      paused.current = true;
+      settingsRequest.current++;
+      pending.current = false;
       window.removeEventListener('focus', checkPermission);
-      window.removeEventListener('pageshow', checkPermission);
       document.removeEventListener('visibilitychange', checkPermission);
+    }
+    function resume() {
+      attach();
+      void checkPermission();
+    }
+    attach();
+    window.addEventListener('pagehide', pause);
+    window.addEventListener('pageshow', resume);
+    return () => {
+      pause();
+      window.removeEventListener('pagehide', pause);
+      window.removeEventListener('pageshow', resume);
     };
-  }, [permission]);
+  }, [awaitingReturn]);
 
   async function settings() {
     const request = ++settingsRequest.current;
@@ -163,7 +185,7 @@ export function InstallDialog({ target, name, downloads }: {
     try {
       await tauriInvoke<void>(CMD.installSettings, 4_000);
     } catch {
-      if (request !== settingsRequest.current) return;
+      if (request !== settingsRequest.current || document.hidden || paused.current) return;
       setMessage('无法打开系统设置，未提交安装。');
       setPermission(undefined);
     }
@@ -219,8 +241,8 @@ export function InstallDialog({ target, name, downloads }: {
           <dt>源码仓</dt><dd><bdi>{task.app_id}</bdi></dd>
         </>}
         <dt>包名</dt><dd><bdi>{packageName}</bdi></dd>
-        <dt>版本</dt><dd><bdi>{facts.version_name || task.version}</bdi>
-          {Number.isSafeInteger(facts.version_code) && ' #' + facts.version_code}</dd>
+        <dt>版本</dt><dd>{facts.version_name && <bdi>{facts.version_name} </bdi>}
+          {packageVersionCode(facts.version_code)}</dd>
         <dt>发布仓</dt><dd><bdi>{task.release_repo}</bdi> · <bdi>{task.version}</bdi></dd>
         <dt>文件</dt><dd className="text-mono"><bdi>{task.file_name}</bdi></dd>
         <dt>校验</dt><dd>{unverified ? '未校验' : 'SHA-256 与官方一致'}</dd>

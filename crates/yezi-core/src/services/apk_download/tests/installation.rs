@@ -41,6 +41,7 @@ struct Bridge {
     failure: Option<&'static str>,
     query: Option<Value>,
     gate: Option<Arc<(Notify, Notify)>>,
+    commit_gate: Option<Arc<(Notify, Notify)>>,
     abandoned: Option<Arc<Notify>>,
 }
 
@@ -81,7 +82,11 @@ impl ApkInstaller for Bridge {
         assert_eq!(row["session_id"], target.session_id.unwrap());
         assert_eq!(row["item"]["install_id"], target.install_id);
         assert_eq!(row["item"]["attempt_id"], target.attempt_id);
-        assert_eq!(row["item"]["status"], "submitted");
+        assert_eq!(row["item"]["status"], "preparing");
+        if let Some((start, resume)) = self.commit_gate.as_deref() {
+            start.notify_one();
+            wait(resume).await;
+        }
         assert_eq!(target.size, SIZE as u64);
         assert_eq!(
             target.sha256,
@@ -307,6 +312,7 @@ async fn restart_and_late_callbacks_cannot_replay_or_misattribute_success() {
     let success = observe(&rt, report(3, "success")).await;
     assert_eq!(success["installed"][0]["version_code"], 25);
     assert_eq!(success["installed"][0]["version"], "v99");
+    assert_eq!(success["installed"][0]["version_name"], "2.5.0");
     assert_eq!(observe(&rt, report(3, "failed")).await, success);
     assert_eq!(
         rt.start_apk_install(request(4, Some(3)), device(), Bridge::default())
@@ -445,4 +451,36 @@ async fn failed_binding_cannot_submit_and_unfinished_creation_recovers_without_r
     rt.start_apk_install(request(3, Some(2)), device(), bridge(&rt))
         .await
         .unwrap();
+}
+
+#[test]
+fn long_version_codes_are_exact_in_both_directions() {
+    let mut apk = facts();
+    apk.version_code = 9_007_199_254_740_993;
+    let encoded = to_value(&apk).unwrap();
+    assert_eq!(encoded["version_code"], "9007199254740993");
+    assert_eq!(serde_json::from_value::<ApkFacts>(encoded).unwrap(), apk);
+    assert_eq!(InstallReport::rejection("cancelled"), "cancelled");
+}
+
+#[tokio::test]
+async fn binding_does_not_report_submission_while_native_copy_is_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    complete(&rt, ApkChecksum::Available).await;
+    let gate = Arc::new((Notify::new(), Notify::new()));
+    let system = Bridge {
+        commit_gate: Some(gate.clone()),
+        ..bridge(&rt)
+    };
+    let install = rt.start_apk_install(request(2, None), device(), system);
+    let resume = async {
+        wait(&gate.0).await;
+        let during = observe(&rt, Value::Null).await;
+        assert_eq!(during["installs"][0]["status"], "preparing");
+        assert_eq!(during["installed"], json!([]));
+        gate.1.notify_one();
+    };
+    let snapshot = to_value(tokio::join!(install, resume).0.unwrap()).unwrap();
+    assert_eq!(snapshot["installs"][0]["status"], "submitted");
 }

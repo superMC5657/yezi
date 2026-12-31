@@ -1,5 +1,6 @@
 //! Android installation is a separate user decision. Only the core can turn a
 //! download into a system request. The native bridge supplies observations.
+use super::super::apk_inspection::version_code;
 use super::*;
 use std::collections::HashSet;
 
@@ -74,15 +75,25 @@ impl Phase {
     }
 
     fn failure(reason: &str) -> Self {
-        match reason {
-            "cancelled" => Self::Cancelled,
-            "denied" | "permission_required" => Self::Denied,
-            "conflict" => Self::Conflict,
-            "no_space" => Self::NoSpace,
-            "failed" => Self::Failed,
-            "file_changed" => Self::FileChanged,
-            _ => Self::Unknown,
-        }
+        rejection(reason).1
+    }
+}
+
+fn rejection(reason: &str) -> (&'static str, Phase) {
+    match reason {
+        "cancelled" => ("cancelled", Phase::Cancelled),
+        "denied" | "permission_required" => ("denied", Phase::Denied),
+        "conflict" => ("conflict", Phase::Conflict),
+        "no_space" => ("no_space", Phase::NoSpace),
+        "failed" => ("failed", Phase::Failed),
+        "file_changed" => ("file_changed", Phase::FileChanged),
+        _ => ("unavailable", Phase::Unknown),
+    }
+}
+
+impl InstallReport {
+    pub fn rejection(reason: &str) -> &'static str {
+        rejection(reason).0
     }
 }
 
@@ -95,6 +106,7 @@ struct Install {
     app_name: String,
     package_name: String,
     version: String,
+    #[serde(with = "version_code")]
     version_code: u64,
     status: Phase,
 }
@@ -103,7 +115,14 @@ struct Install {
 pub struct InstallSnapshot {
     revision: u64,
     installs: Vec<Install>,
-    installed: Vec<Install>,
+    installed: Vec<Installed>,
+}
+
+#[derive(Debug, Serialize)]
+struct Installed {
+    #[serde(flatten)]
+    item: Install,
+    version_name: Option<String>,
 }
 
 // A confirmed row is also the durable association with the source project.
@@ -117,6 +136,8 @@ struct Receipt {
     release_repo: String,
     version_name: Option<String>,
     signer_sha256: Vec<String>,
+    #[serde(default = "yezi_net::z_log::new_trace_id")]
+    trace: String,
 }
 
 impl Receipt {
@@ -147,6 +168,7 @@ impl Receipt {
             release_repo: task.release_repo.clone(),
             version_name: facts.version_name.clone(),
             signer_sha256: facts.signer_sha256.clone(),
+            trace: yezi_net::z_log::new_trace_id(),
         };
         if receipts(state)?.iter().any(|prior| {
             prior.item.status == Phase::Installed
@@ -169,9 +191,17 @@ impl Receipt {
         {
             return Err("already_started");
         }
+        row.log("apk_started");
         r.submitting.insert(row.item.install_id.clone());
         r.revision += 1;
         Ok(row)
+    }
+
+    fn log(&self, name: &'static str) {
+        let mut event = yezi_net::z_log::WideEvent::new("installer", name);
+        event.field("t", &self.trace);
+        event.field("status", format!("{:?}", self.item.status));
+        event.info();
     }
 
     fn target(&self) -> InstallTarget {
@@ -190,6 +220,26 @@ impl Receipt {
             return Ok(());
         }
         self.item.status = next;
+        self.persist(state, r)?;
+        if !next.active() {
+            self.log("apk_finished");
+        }
+        if next == Phase::FileChanged {
+            if let Some(task) = r
+                .tasks
+                .iter_mut()
+                .find(|t| t.attempt_id == self.item.attempt_id)
+            {
+                task.fail("file_changed");
+                registry::discard(&registry::root(state).join(&task.attempt_id));
+                registry::save(state, task)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn persist(&self, state: &AppState, r: &mut Registry) -> Result<()> {
+        let next = self.item.status;
         if !state
             .db()
             .map_err(|_| STORAGE)?
@@ -204,17 +254,6 @@ impl Receipt {
             return Err(STALE);
         }
         r.revision += 1;
-        if next == Phase::FileChanged {
-            if let Some(task) = r
-                .tasks
-                .iter_mut()
-                .find(|t| t.attempt_id == self.item.attempt_id)
-            {
-                task.fail("file_changed");
-                registry::discard(&registry::root(state).join(&task.attempt_id));
-                registry::save(state, task)?;
-            }
-        }
         Ok(())
     }
 
@@ -275,7 +314,10 @@ fn snapshot(state: &AppState, r: &Registry) -> Result<InstallSnapshot> {
     for row in receipts(state)? {
         let item = row.item;
         if item.status == Phase::Installed && seen.insert(item.package_name.clone()) {
-            installed.push(item.clone());
+            installed.push(Installed {
+                item: item.clone(),
+                version_name: row.version_name,
+            });
         }
         if r.tasks.iter().any(|t| t.attempt_id == item.attempt_id) {
             installs.push(item);
@@ -322,7 +364,7 @@ impl CoreRuntime {
                 core.install_access(move |state, r| {
                     r.submitting.remove(&row.item.install_id);
                     match outcome {
-                        Ok(()) => (),
+                        Ok(()) => row.apply(state, r, Phase::Submitted)?,
                         Err(reason)
                             if row.session_id.is_none() || matches!(reason, STALE | STORAGE) =>
                         {
@@ -362,7 +404,7 @@ impl CoreRuntime {
             }
         };
         row.session_id = Some(session);
-        let mut bound = row.clone();
+        let bound = row.clone();
         let saved = self
             .install_access(move |state, r| {
                 let task = r
@@ -373,14 +415,13 @@ impl CoreRuntime {
                 task.check_selection(state, &device).map_err(|_| STALE)?;
                 // Commit can hand off control before the bridge returns. A durable
                 // binding must already exist when the first callback arrives.
-                bound.apply(state, r, Phase::Submitted)
+                bound.persist(state, r)
             })
             .await;
         if let Err(reason) = saved {
             installer.abandon(row.target()).await;
             return Err(reason);
         }
-        row.item.status = Phase::Submitted;
         installer.commit(row.target()).await
     }
 

@@ -24,18 +24,6 @@ enum Created {
     Rejected { error: String },
 }
 
-fn rejected(reason: &str) -> &'static str {
-    match reason {
-        "permission_required" => "permission_required",
-        "no_space" => "no_space",
-        "conflict" => "conflict",
-        "denied" => "denied",
-        "file_changed" => "file_changed",
-        "failed" => "failed",
-        _ => UNKNOWN,
-    }
-}
-
 trait Transport: Send + Sync + 'static {
     fn invoke(
         &self,
@@ -110,7 +98,7 @@ impl<T: Transport> ApkInstaller for Android<T> {
     async fn create(&self, target: InstallTarget) -> Reply<i32> {
         match self.call("createInstall", target).await? {
             Created::Session { session_id } if session_id >= 0 => Ok(session_id),
-            Created::Rejected { error } => Err(rejected(&error)),
+            Created::Rejected { error } => Err(InstallReport::rejection(&error)),
             _ => Err(UNKNOWN),
         }
     }
@@ -123,7 +111,7 @@ impl<T: Transport> ApkInstaller for Android<T> {
         let receipt: Receipt = self.call("commitInstall", target).await?;
         match receipt.status.as_str() {
             "submitted" => Ok(()),
-            reason => Err(rejected(reason)),
+            reason => Err(InstallReport::rejection(reason)),
         }
     }
 
@@ -235,8 +223,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn missing_or_ambiguous_receipts_never_imply_success() {
         assert!(from_value::<Created>(json!({"session_id":1,"error":"failed"})).is_err());
-        assert_eq!(rejected("success"), UNKNOWN);
-        assert_eq!(rejected("no_space"), "no_space");
+        assert_eq!(InstallReport::rejection("success"), UNKNOWN);
+        assert_eq!(InstallReport::rejection("no_space"), "no_space");
         assert_eq!(
             Android(System).call::<Value>("stalled", json!({})).await,
             Err(UNKNOWN)

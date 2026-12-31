@@ -82,7 +82,7 @@ def mobile(browser):
         let installs = JSON.parse(sessionStorage.getItem("installs")) || {enabled, revision: 0, installs: [], installed: []};
         window.result = (status, installId = installs.installs[0].install_id) => {
           const {app_id, package_name, version, attempt_id, facts} = downloads.tasks[0];
-          const row = {app_id, package_name, version, attempt_id, status, install_id: installId, version_code: facts.version_code};
+          const row = {app_id, package_name, version, attempt_id, status, install_id: installId, version_code: facts.version_code, version_name: facts.version_name};
           installs = {enabled, revision: installs.revision + 1, installs: [row], installed: status === 'installed' ? [row] : []};
           sessionStorage.setItem("installs", JSON.stringify(installs));
           window.dispatchEvent(new Event('yezi://downloads-changed'));
