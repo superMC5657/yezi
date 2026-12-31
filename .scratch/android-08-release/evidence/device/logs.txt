@@ -1,0 +1,11 @@
+[2026-12-31 23:20:21][INF][app] start v0.4.3 sid=s11c559468de4 os=android arch=x86_64 pid=4549 proxy=pending mirror=direct strict=true
+[2026-12-31 23:22:02][INF][app] start v0.4.3 sid=s13e9dc1a73a4 os=android arch=x86_64 pid=5097 proxy=pending mirror=direct strict=true
+[2026-12-31 23:22:12][INF][app] start v0.4.3 sid=s147f3f8909e4 os=android arch=x86_64 pid=5247 proxy=pending mirror=direct strict=true
+UID 10156 logcat lines
+584
+Matches (URL, auth, password, bearer, token=, localsend, apk-downloads, fixture, fatal)
+0
+netstats uid=10156 rows
+0
+Download Manager appop
+REQUEST_INSTALL_PACKAGES: default; time=+1m35s907ms ago; rejectTime=+2m16s869ms ago

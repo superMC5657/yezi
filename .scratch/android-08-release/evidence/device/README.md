@@ -1,0 +1,9 @@
+# Android 16 系统覆盖升级
+
+被测 `b439997f55b596758563636fde95dc982b2da6a5`。Yezi03、API 36、x86_64、WebView 133.0.6943.137。Windows 10 x64、WHPX、Emulator 36.4.9、adb 37。使用固定测试 AVD，只读覆盖层启动。`emulator -avd Yezi03 -read-only -no-window -no-audio -no-snapshot -no-metrics -gpu swiftshader -cores 2 -memory 3072 -port 5578`。全程 `adb -s emulator-5578`。测试设备与宿主时钟分别为 UTC 和 UTC+8。未接入真实账号、真实设备或外网。
+
+- [原始命令结果](upgrade.txt)与[签名构建](../build.txt)。确认飞行模式、Wi-Fi 停用、无外部路由与转发。临时覆盖层最初只含 03 的已知测试包。移除前核对测试包 SHA-256。安装失败版本 #4003 的排查在独立步骤完成，按散列核对并从覆盖层移除后才验证最终包对。使用 AOSP 调试镜像的 `adb root` 只读核实测试沙盒，应用本身为普通非调试 Release。
+- `adb install C:\Yezi08\final\test-4004.apk`，`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.yezi.mobile.test/com.yezi.mobile.MainActivity`。PID 4549，[离线搜索](search.png) LocalSend → [概要](detail.png) → [收藏](saved.png) → [我的](before-upgrade.png)。私有数据库 `SELECT app_id FROM user_favorites` 得到 `localsend/localsend`。
+- `adb push C:\Yezi08\final\test-4005.apk /sdcard/Download/YeZi-4005.apk`。从系统[文件](files.png)打开，初次被[来源权限](prompt.png)阻止。打开 Download Manager 的来源权限，重新点文件，在[系统确认页](update.png)点 Update，[安装成功](updated.png)。恢复该来源的 appop 为 default。`dumpsys package com.yezi.mobile.test` 版本码变为 4005，首次安装时间未变。对 `pm path` 返回的 base.apk 执行 sha256sum，前后均与留存文件相同。冷开 PID 5097，[收藏保留](after-upgrade.png)。
+- Home 后 `am kill com.yezi.mobile.test`，确认 pidof 为空。`pm clear --cache-only com.yezi.mobile.test` 前后，`du -sk` 为 392 → 8 KiB，`ls -in` 数据库 inode 352752 和大小 1,413,120 字节未变。PID 5247 [重新打开](recovered.png)，收藏仍在。`cmd uimode night yes`、`wm user-rotation lock 1`。设备页[实际系统与 ABI](abi.png)符合 getprop，深色[横屏说明](wide.png)避开系统栏，系统返回依次到[设备](back-device.png)、[我的](back-mine.png)。恢复竖屏浅色，继续返回直至[系统](back-root.png)。
+- [私有日志与 UID 统计](logs.txt)中 3 次启动只见版本、临时会话标记、架构、进程、代理和镜像状态。`logcat -d --uid=10156` 的 584 行中 URL、Authorization、口令、Bearer、token=、LocalSend、下载目录、测试应用包名和致命异常匹配 0 行。`dumpsys netstats detail` 无该 UID 记录。此时离线，只证明这段操作的结果。联网边界另见[自有应用固定响应](../managed/README.md)。

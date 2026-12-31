@@ -38,11 +38,13 @@ class DeviceInfo(activity: Activity) : Plugin(activity) {
     @Command
     fun installSettings(invoke: Invoke) {
         try {
-            check(BuildConfig.YEZI_INSTALL && Build.VERSION.SDK_INT >= 26)
-            val uri = Uri.fromParts("package", context.packageName, null)
-            checkNotNull(MainActivity.resumed).startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, uri)
-            )
+            check(BuildConfig.YEZI_INSTALL)
+            val settings = if (Build.VERSION.SDK_INT >= 26) {
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", context.packageName, null))
+            } else {
+                Intent(Settings.ACTION_SECURITY_SETTINGS)
+            }
+            checkNotNull(MainActivity.resumed).startActivity(settings)
             invoke.resolve(JSObject())
         } catch (_: Exception) {
             invoke.reject("settings_unavailable")

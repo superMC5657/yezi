@@ -1,0 +1,3 @@
+changed entries []
+extra signed entries {'META-INF/TEST.SF', 'META-INF/MANIFEST.MF', 'META-INF/TEST.RSA'}
+classes.dex 0a172590bb95686a0bc843da8248aad735629d33b7e8745ace3eb7320eafdc80

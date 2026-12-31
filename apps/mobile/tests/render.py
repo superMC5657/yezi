@@ -482,7 +482,8 @@ def install_scenarios(page, wait, tap, capture):
     wait("无法读取设备信息")
     capture("late")
     tap("关闭通知")
-    page.evaluate("progress({attempt_id:'2'.repeat(32),status:'completed_unverified',digest:'completed_unverified'})")
+    page.evaluate("facts => progress({facts,attempt_id:'2'.repeat(32),status:'completed_unverified',"
+                  "digest:'completed_unverified'})", {**facts, "device_sdk": 24, "system_version": "7.0"})
     wait("已下载 · 未校验")
     tap("安装")
     confirm = page.get_by_role("button", name="确认安装")
@@ -503,6 +504,7 @@ def install_scenarios(page, wait, tap, capture):
     page.evaluate("document.documentElement.style.removeProperty('--font-scale')")
     confirm.tap()
     wait("安装来源授权")
+    wait("开关影响所有应用")
     capture("permission")
     tap("打开设置")
     page.wait_for_function("opened === 1")

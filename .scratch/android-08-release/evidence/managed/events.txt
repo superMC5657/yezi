@@ -1,0 +1,27 @@
+[2026-12-31 23:09:46][INF][download] apk_started t=2d0001
+[2026-12-31 23:09:51][INF][download] apk_finished t=2d0001 result=cancelled ms=5201
+[2026-12-31 23:09:54][INF][download] apk_started t=2a0002
+[2026-12-31 23:09:54][WRN][download] apk_finished t=2a0002 reason=network_failed ms=89
+[2026-12-31 23:09:59][INF][download] apk_started t=8f0003
+[2026-12-31 23:09:59][WRN][download] apk_finished t=8f0003 reason=digest_mismatch ms=119
+[2026-12-31 23:10:03][INF][download] apk_started t=940004
+[2026-12-31 23:10:03][INF][download] apk_finished t=940004 result=Verified ms=402
+[2026-12-31 23:10:31][INF][installer] apk_started t=6d0005 status=Preparing
+[2026-12-31 23:10:45][INF][installer] apk_finished t=6d0005 status=Installed
+[2026-12-31 23:10:51][ERR][catalog] sync sources=1 failed=1 updated=false count=434 ms=6 force=false graduated=0
+[2026-12-31 23:11:28][INF][download] apk_started t=b90001
+[2026-12-31 23:11:29][INF][download] apk_finished t=b90001 result=Verified ms=203
+[2026-12-31 23:11:36][INF][installer] apk_started t=820002 status=Preparing
+[2026-12-31 23:11:39][INF][installer] apk_finished t=820002 status=Cancelled
+[2026-12-31 23:11:48][INF][installer] apk_started t=fb0003 status=Preparing
+[2026-12-31 23:11:53][INF][installer] apk_finished t=fb0003 status=Installed
+[2026-12-31 23:12:56][INF][download] apk_started t=340004
+[2026-12-31 23:12:56][INF][download] apk_finished t=340004 result=Verified ms=193
+[2026-12-31 23:13:09][INF][download] apk_started t=550005
+[2026-12-31 23:13:09][INF][download] apk_finished t=550005 result=Verified ms=97
+[2026-12-31 23:13:12][INF][download] apk_started t=760006
+[2026-12-31 23:13:12][INF][download] apk_finished t=760006 result=Verified ms=102
+[2026-12-31 23:13:15][INF][download] apk_started t=7f0007
+[2026-12-31 23:13:15][INF][download] apk_finished t=7f0007 result=Verified ms=85
+[2026-12-31 23:13:18][INF][download] apk_started t=240008
+[2026-12-31 23:13:18][WRN][download] apk_finished t=240008 reason=package_mismatch ms=81

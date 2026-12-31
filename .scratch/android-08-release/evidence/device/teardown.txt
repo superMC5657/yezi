@@ -1,0 +1,7 @@
+no routes or reverse mappings
+ee0a3fefee88e3b5ae76a3b0339eccf851d6c6ede682539da4df4e8fc8c68242
+
+OK: killing emulator, bye bye
+
+
+OK

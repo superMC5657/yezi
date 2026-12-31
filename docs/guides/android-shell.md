@@ -4,7 +4,9 @@
 
 ## 工具链
 
-Windows 10 x64 MSVC 上验证过以下组合。根目录使用 Node 24.14.0、pnpm 10.33.0、Rust 1.101.0，移动包使用 Tauri CLI 2.11.4、Tauri Rust 与 JS API 2.13.0、React 19。Gradle 包装器为 8.14.3，配合 OpenJDK 24.0.2、AGP 8.13.2、Kotlin 2.3.10、JVM 17 字节码和 NDK r29。系统最低 API 24，编译和目标 API 36。需要支持 ES2020 和容器查询的系统 WebView。设备回归环境为 Android 16、WebView 133。
+Windows 10 x64 MSVC 上验证过以下组合。根目录使用 Node 24.14.0、pnpm 10.33.0、Rust 1.101.0，移动包使用 Tauri CLI 2.11.4、Tauri Rust 与 JS API 2.13.0、React 19。Gradle 包装器为 8.14.3，配合 OpenJDK 24.0.2、AGP 8.13.2、Kotlin 2.3.10、JVM 17 字节码和 NDK r29。系统最低 API 24，编译和目标 API 36。需要支持 ES2020 和容器查询的系统 WebView。设备回归环境为 Android 16、WebView 133 与 Android 7.0、WebView 113。WebView 52 无法执行前端模块，需先更新系统网页组件。
+
+Tauri 2.13.0 的 Jackson 2.15.3 在初始化时可能引用 [API 26 才有的异常](https://developer.android.com/reference/java/lang/BootstrapMethodError)。Android 工程只为 ExceptionUtil.isFatal 的这一项类型检查增加版本判断。R8 规则显式保留 TauriActivity.getPluginManager 供 JNI 调用。升级依赖时用 API 24 重测调试和 Release 冷启动。参见 [Jackson #4653](https://github.com/FasterXML/jackson-databind/issues/4653)。
 
 在新 PowerShell 中将 JAVA_HOME 指向上述 JDK，ANDROID_HOME 指向 SDK，确保能调用 sdkmanager、adb、pnpm 和 cargo。Windows 下需要允许构建进程创建符号链接。Android 工程随仓库提供，直接构建。重新运行 android init 会改写原生定制。
 
@@ -27,7 +29,7 @@ pnpm exec tauri android dev
 
 ## 构建和安装
 
-每次只运行一个 Android 构建。不同目标共享 Gradle 中间文件和 universal 输出路径。下列命令在 apps/mobile 执行，完成检查后按 ABI 分开保存。Python 3 通过 Android Build Tools 检查最终 Manifest、DEX 类定义、原生库、图标、资源和同次生成的 Tauri 权限。
+每次只运行一个 Android 构建。固定响应回放副本必须使用独立的 CARGO_TARGET_DIR，避免临时 CA、测试项目和正常构建共享增量输出。不同目标共享 Gradle 中间文件和 universal 输出路径。下列命令在 apps/mobile 执行，完成检查后按 ABI 分开保存。Python 3 通过 Android Build Tools 检查最终 Manifest、DEX 类定义、原生库、图标、资源和同次生成的 Tauri 权限。
 
 ```powershell
 $apk = "src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
@@ -56,6 +58,28 @@ adb install "$env:TEMP/yezi-arm64-debug.apk"
 2. 从顶部设备按钮打开设备页，再打开说明。连续系统返回应依次回到设备页、首页、系统。旋转、切换系统深浅色和字号、切入后台再回来，确认系统栏不遮挡操作区。
 3. 在 Android 设置中只清测试包的缓存。用 `adb shell run-as com.yezi.mobile.debug ls -li files/yezi` 比对数据库。回到桌面后用 `adb shell am kill com.yezi.mobile.debug` 回收后台进程，再从图标启动验证持久化。
 4. 恢复联网，观察刷新或主动重试。失败保留已读内容，成功时由核心发送清单变化信号。运行日志位于测试包私有的 files/yezi/logs。主源和镜像的证据分别记录，不从“已同步”推断首跳成功。
+
+## 隔离测试候选
+
+在仓库根按上文准备好 SDK、JDK、两个 Rust 目标和锁定依赖后执行。输出目录必须不存在。脚本用临时 PKCS12 为本轮四个安装包签名，退出时删除密钥。重跑会生成新证书和摘要。复核旧包请使用留存文件、独立记录的证书指纹与文件摘要。同一轮的两个版本才可配对覆盖。
+
+```powershell
+$dir = Join-Path $env:TEMP ("yezi-candidate-" + [guid]::NewGuid())
+python -B apps/mobile/tests/test_check_apk.py
+python -B apps/mobile/tests/build_candidate.py $dir 4005
+```
+
+命令使用 [Tauri APK 构建](https://v2.tauri.app/distribute/google-play/) 生成双 ABI 安装版 Release。随后 Gradle 用同一对原生库重打包，脚本逐项核对库摘要。Gradle 属性 `yeziTestVersionCode` 只对 Release 生效，同时选用 `com.yezi.mobile.test` 和「叶子测试」。不设置该属性时，分发身份和版本取默认值。版本名来自根 package.json。测试构建不使用桌面更新凭据。不要在正式构建中设置这个属性。
+
+- `test-4004.apk` 和 `test-4005.apk` 同时包含 arm64-v8a 和 x86_64。用同一文件在专用真机和模拟器验证。先查设备和包名，确认没有同名应用。在无账号的隔离设备上全新安装旧版，离线收藏后通过系统安装新版。复核安装前后版本码、签名、base.apk 摘要和收藏。再回收进程并重开。
+- `arm64-4005.apk` 和 `x64-4005.apk` 用于独立核对单 ABI 包体与性能。单 ABI 包与双 ABI 文件分开记录。
+- 每次打包后立即检查同次生成的本地命令授权、最终 APK 和签名。单独复查时将下列变量设为验收时留存的值，确保 gen/schemas 对应同一构建。仅对 APK 执行 `apksigner verify --verbose --print-certs` 无需源码或密钥。
+
+```powershell
+python -B apps/mobile/tests/check_apk.py "$dir/test-4005.apk" arm64-v8a x86_64 --test-release --version-code 4005 --version-name 0.4.3 --cert-sha256 $cert --sha256 $digest --previous "$dir/test-4004.apk"
+```
+
+按[验收矩阵](../../.scratch/android-08-release/spec.md)保留设备与隐私证据。正式分发需要独立的[应用签名](https://developer.android.com/studio/publish/app-signing)、渠道和地区核对。
 
 ## 浏览与收藏
 
@@ -97,7 +121,7 @@ pnpm exec tauri android build --debug --apk --target x86_64
 python tests/check_apk.py $apk x86_64
 ```
 
-1. 在详情或下载任务里核对应用、包名、版本、发布仓、文件和校验结论。上游没有摘要时须另行勾选风险。用户确认后才读来源授权。API 26 起如未授权，可主动进入[本来源设置](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls())。回来后重读授权与任务，仍需再次确认。API 24–25 由系统安装器执行旧版限制。
+1. 在详情或下载任务里核对应用、包名、版本、发布仓、文件和校验结论。上游没有摘要时须另行勾选风险。用户确认后才读来源授权。API 26 起如未授权，可主动进入[本来源设置](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls())。回来后重读授权与任务，仍需再次确认。API 24–25 先读全局「未知来源」开关。关闭时可主动进入安全设置，返回后重新核对。应用不会自行更改系统设置。
 2. `install_apk` 只接收 `request` 内的 `attemptId`、`installId`、`previousInstallId`、`allowUnverified`、`previewId` 和 `allowSourceChange`。沿用下载尝试，每次安装另生成 16 字节随机标识。前序指向同一下载的上一次安装，首次传 null。核心调用 `recheck_apk`，复核有效发布仓、选择、归档与设备要求。SQLite 的 `apk_installs` 每个包名只允许一条活动会话，关联落盘后才开始写入。Kotlin 边写入边核对字节数和实测 SHA-256。写入并同步后，核心再次复核发布仓、选择和发布凭据。失效时放弃未提交的会话。Kotlin 在提交前检查授权和已装包身份。
 3. [PackageInstaller](https://developer.android.com/reference/android/content/pm/PackageInstaller) 的确认界面由系统负责。应用私有接收器按尝试和会话核对回执，应用未打开时也可在 `files/yezi/install-inbox` 原子保存结果。系统提交返回前仍显示准备中。API 24–25 若在提交时中断且缺少系统回执，显示待确认。`apk_installs` 在启动、恢复前台和用户重新查询时读取回执。仅系统成功且包名、版本与签名均匹配时，才在「我的应用」显示该次安装的实际版本名和版本码。超过 JavaScript 安全整数范围的版本码按十进制文本传递。查询受限或系统结果不明时显示待确认，可重新查询，不会重新提交。安装记录独立于下载任务，不能据此判断设备上所有应用的当前状态。
 

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
+import android.provider.Settings
 import android.system.ErrnoException
 import android.system.OsConstants
 import org.json.JSONObject
@@ -12,8 +13,13 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 
-internal fun Context.installAllowed() = BuildConfig.YEZI_INSTALL &&
-    (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls())
+// Android 7 can leave a sealed session pending after the unknown-sources dialog is dismissed.
+@Suppress("DEPRECATION")
+internal fun Context.installAllowed() = BuildConfig.YEZI_INSTALL && if (Build.VERSION.SDK_INT >= 26) {
+    packageManager.canRequestPackageInstalls()
+} else {
+    Settings.Secure.getInt(contentResolver, Settings.Secure.INSTALL_NON_MARKET_APPS, 0) == 1
+}
 
 private fun failure(error: Exception): String = when {
     error is SecurityException -> "denied"

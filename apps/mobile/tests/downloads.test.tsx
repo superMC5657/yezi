@@ -37,6 +37,11 @@ const start = vi.fn<(args: { request: { attemptId: string } }) => Promise<Return
 const cancel = vi.fn<() => Promise<ReturnType<typeof reply>>>();
 const browse = vi.fn<() => Promise<Detail>>();
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+const readyDownload = () => waitFor(() => {
+  const button = screen.getByRole('button', { name: '下载并核验' });
+  expect(button.hasAttribute('disabled')).toBe(false);
+  return button;
+});
 const signal = async (type = 'yezi://downloads-changed', target: Window | Document = window) =>
   act(async () => { target.dispatchEvent(new Event(type)); });
 
@@ -103,7 +108,7 @@ it('starts only on tap with the chosen key and an opaque attempt, then cancels a
 it('explains failure to allocate a private directory before a task exists', async () => {
   start.mockRejectedValueOnce('no_space');
   render(<App />);
-  fireEvent.click(await screen.findByText('下载并核验'));
+  fireEvent.click(await readyDownload());
   await screen.findByText(/设备可用空间不足/);
   expect(screen.queryByRole('progressbar')).toBeNull();
 });
@@ -112,7 +117,7 @@ it('keeps a terminal snapshot over late start receipts and old progress, then sh
   let release!: (value: ReturnType<typeof reply>) => void;
   start.mockImplementation(async () => new Promise(resolve => { release = resolve; }));
   render(<App />);
-  fireEvent.click(await screen.findByText('下载并核验'));
+  fireEvent.click(await readyDownload());
   const attempt_id = start.mock.calls[0][0].request.attemptId;
   read.mockResolvedValueOnce(reply(3, { ...verified, attempt_id }))
     .mockResolvedValueOnce(reply(2, { ...task, attempt_id, total: 2048 }));

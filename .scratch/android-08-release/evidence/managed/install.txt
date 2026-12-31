@@ -1,0 +1,32 @@
+favorites yezi/fixture
+sessions [(1037271326, 'pending')]
+pid before 2209 after 2784
+favorites yezi/fixture
+sessions [(1037271326, 'success')]
+actual apk 29333dea16f796b0a3145bdbdb0ed1a76a2d1d3223ff540a54354226b140420a
+receipt [{'attemptId': 'e5050f6cf3ccfbb29e7f2ee3e9b9b310', 'installId': '8ccf49501ab0e837aef7086e96b24151', 'packageName': 'org.yezi.fixture', 'sessionId': 1037271326, 'sha256': '29333dea16f796b0a3145bdbdb0ed1a76a2d1d3223ff540a54354226b140420a', 'size': 4207051, 'status': 'success'}]
+attempts, current, last 4|1|4
+1|7ff9e8669282ec035530e7cb3eabe11f|0
+2|569fdd3bdfe074877f1b95b4b7c43d21|0
+3|380a8d7bc98275b51adfc3f941708c2e|0
+4|e5050f6cf3ccfbb29e7f2ee3e9b9b310|1
+attempts, current, last 4|1|4
+favorites yezi/fixture
+sessions [(1037271326, 'success'), (1098847701, 'pending')]
+favorites yezi/fixture
+sessions [(1037271326, 'success'), (1098847701, 'cancelled'), (1375703160, 'pending')]
+actual fb83c67cefc3b6bcfb8c2da585a5d7aaca65824ac9b0ed44aa4727fa8f4450bb
+favorites yezi/fixture
+sessions [(1037271326, 'success'), (1098847701, 'cancelled'), (1375703160, 'success')]
+after unlink fb83c67cefc3b6bcfb8c2da585a5d7aaca65824ac9b0ed44aa4727fa8f4450bb yezi/fixture
+favorites yezi/fixture
+sessions [(1037271326, 'success'), (1098847701, 'cancelled'), (1375703160, 'success')]
+previous/new download attempts, selection, status and SHA-256 91820641c35273f6fb9d9cdcf343901e 3d27e0d3fe7ebe269c27d404abea7467 c530f9d9f1fc0e1ef64aed5cbd36d122c7f9c9d86052c78f5641812b6845cc34 c530f9d9f1fc0e1ef64aed5cbd36d122c7f9c9d86052c78f5641812b6845cc34 verified fb83c67cefc3b6bcfb8c2da585a5d7aaca65824ac9b0ed44aa4727fa8f4450bb
+outcome {'preview': 'same_version', 'submit': 'same_version'}
+unchanged sessions 3 apk fb83c67cefc3b6bcfb8c2da585a5d7aaca65824ac9b0ed44aa4727fa8f4450bb
+outcome {'preview': 'downgrade', 'submit': 'downgrade'}
+unchanged sessions 3 apk fb83c67cefc3b6bcfb8c2da585a5d7aaca65824ac9b0ed44aa4727fa8f4450bb
+outcome {'preview': 'signature', 'submit': 'signature'}
+unchanged sessions 3 apk fb83c67cefc3b6bcfb8c2da585a5d7aaca65824ac9b0ed44aa4727fa8f4450bb
+outcome {'preview': 'selection_changed', 'submit': 'selection_changed'}
+unchanged sessions 3 apk fb83c67cefc3b6bcfb8c2da585a5d7aaca65824ac9b0ed44aa4727fa8f4450bb

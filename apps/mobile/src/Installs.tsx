@@ -263,7 +263,10 @@ export function InstallDialog({ target, name, downloads }: {
         </button>}
   </>}>
     {permission ? <p className="modal-lead">
-      叶子需要「允许来自此来源的应用」授权，才能把 APK 交给系统安装。你可以取消。返回后仍需手动确认安装。
+      {facts.device_sdk < 26
+        ? 'Android 7 的「未知来源」开关影响所有应用。如需安装，请在安全设置中开启，安装后建议关闭。'
+        : '叶子需要「允许来自此来源的应用」授权，才能把 APK 交给系统安装。'}
+      你可以取消。返回后仍需手动确认安装。
     </p> : <>
       {message && <p className="modal-lead" role="status">{message}</p>}
       <dl className="modal-kv install-target">

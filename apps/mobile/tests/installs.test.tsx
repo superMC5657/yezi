@@ -532,3 +532,18 @@ it.each([[true, true], [true, false], [false, true], [false, false]])(
     expect(submit).not.toHaveBeenCalled();
     expect(screen.queryByText(/安装成功/)).toBeNull();
   });
+
+it.each([24, 25, 26, 36])('explains the scope of the permission on API %i without submitting on return', async sdk => {
+  downloads.mockResolvedValue({ revision: 1, tasks: [{ ...task, facts: { ...task.facts!, device_sdk: sdk } }] });
+  submit.mockRejectedValue('permission_required');
+  permission.mockResolvedValue(true);
+  await prompt();
+  click('确认安装');
+  await screen.findByText('安装来源授权');
+  expect(screen.getByText(sdk < 26 ? /开关影响所有应用/ : /允许来自此来源的应用/)).toBeTruthy();
+  expect(settings).not.toHaveBeenCalled();
+  click('打开设置');
+  await signal('focus');
+  await screen.findByText(/已获得来源授权/);
+  expect(submit).toHaveBeenCalledTimes(1);
+});

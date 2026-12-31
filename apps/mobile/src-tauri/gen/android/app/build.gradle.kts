@@ -1,3 +1,4 @@
+import com.android.build.api.instrumentation.InstrumentationScope
 import groovy.json.JsonSlurper
 import java.util.Properties
 
@@ -8,6 +9,7 @@ plugins {
 }
 
 val installs = providers.gradleProperty("yeziInstall").orElse("true").get().toBooleanStrict()
+val testVersion = providers.gradleProperty("yeziTestVersionCode").orNull?.toInt()
 
 // A miss is ambiguous on Android 11+ unless this exact package is declared.
 // Generate both sides of the visibility check from the same validated names.
@@ -32,6 +34,9 @@ android {
     compileSdk = 36
     ndkVersion = "29.0.14206865"
     sourceSets.getByName("main").res.srcDir("../../../../../../assets/brand/icons/android")
+    if (testVersion != null) {
+        sourceSets.getByName("release").res.srcDir("src/debug/res")
+    }
     namespace = "com.yezi.mobile"
     defaultConfig {
         buildConfigField("boolean", "YEZI_INSTALL", installs.toString())
@@ -58,6 +63,7 @@ android {
             }
         }
         getByName("release") {
+            if (testVersion != null) applicationIdSuffix = ".test"
             isMinifyEnabled = true
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
@@ -72,6 +78,14 @@ android {
     }
     buildFeatures {
         buildConfig = true
+    }
+}
+
+// The test channel has its own version sequence. Debug and distribution builds use Tauri defaults.
+testVersion?.let { code ->
+    require(code in 1..2_100_000_000)
+    androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+        variant.outputs.forEach { it.versionCode.set(code) }
     }
 }
 
@@ -95,6 +109,10 @@ abstract class InstallManifest : DefaultTask() {
             </manifest>
         """.trimIndent())
     }
+}
+
+androidComponents.onVariants { variant ->
+    variant.instrumentation.transformClassesWith(JacksonApi24::class.java, InstrumentationScope.ALL) {}
 }
 
 if (installs) {

@@ -1,0 +1,29 @@
+ee0a3fefee88e3b5ae76a3b0339eccf851d6c6ede682539da4df4e8fc8c68242 42443048
+0 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 1004
+WaitTime: 1035
+Complete
+1 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 852
+WaitTime: 860
+Complete
+2 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 464
+WaitTime: 472
+Complete
+3 Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 795
+WaitTime: 807
+Complete

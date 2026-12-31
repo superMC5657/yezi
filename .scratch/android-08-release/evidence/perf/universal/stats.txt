@@ -1,0 +1,73 @@
+0 TotalTime 1004, first content 3158
+1 TotalTime 852, first content 3061
+Total frames rendered: 317
+Janky frames: 30 (9.46%)
+Janky frames (legacy): 317 (100.00%)
+50th percentile: 31ms
+90th percentile: 38ms
+95th percentile: 40ms
+99th percentile: 48ms
+50th gpu percentile: 7ms
+90th gpu percentile: 18ms
+95th gpu percentile: 19ms
+99th gpu percentile: 22ms
+Total frames rendered: 317
+Janky frames: 30 (9.46%)
+Janky frames (legacy): 317 (100.00%)
+50th percentile: 31ms
+90th percentile: 38ms
+95th percentile: 40ms
+99th percentile: 48ms
+50th gpu percentile: 7ms
+90th gpu percentile: 18ms
+95th gpu percentile: 19ms
+99th gpu percentile: 22ms
+TOTAL PSS:   112721            TOTAL RSS:   274772      TOTAL SWAP (KB):        0
+2 TotalTime 464, first content 2906
+Total frames rendered: 306
+Janky frames: 41 (13.40%)
+Janky frames (legacy): 306 (100.00%)
+50th percentile: 32ms
+90th percentile: 38ms
+95th percentile: 44ms
+99th percentile: 53ms
+50th gpu percentile: 6ms
+90th gpu percentile: 17ms
+95th gpu percentile: 20ms
+99th gpu percentile: 23ms
+Total frames rendered: 306
+Janky frames: 41 (13.40%)
+Janky frames (legacy): 306 (100.00%)
+50th percentile: 32ms
+90th percentile: 38ms
+95th percentile: 44ms
+99th percentile: 53ms
+50th gpu percentile: 6ms
+90th gpu percentile: 17ms
+95th gpu percentile: 20ms
+99th gpu percentile: 23ms
+TOTAL PSS:   110790            TOTAL RSS:   272656      TOTAL SWAP (KB):        0
+3 TotalTime 795, first content 2969
+Total frames rendered: 307
+Janky frames: 42 (13.68%)
+Janky frames (legacy): 307 (100.00%)
+50th percentile: 31ms
+90th percentile: 38ms
+95th percentile: 40ms
+99th percentile: 48ms
+50th gpu percentile: 5ms
+90th gpu percentile: 14ms
+95th gpu percentile: 20ms
+99th gpu percentile: 23ms
+Total frames rendered: 307
+Janky frames: 42 (13.68%)
+Janky frames (legacy): 307 (100.00%)
+50th percentile: 31ms
+90th percentile: 38ms
+95th percentile: 40ms
+99th percentile: 48ms
+50th gpu percentile: 5ms
+90th gpu percentile: 14ms
+95th gpu percentile: 20ms
+99th gpu percentile: 23ms
+TOTAL PSS:   111323            TOTAL RSS:   273216      TOTAL SWAP (KB):        0

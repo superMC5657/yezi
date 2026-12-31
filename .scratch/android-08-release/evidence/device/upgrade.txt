@@ -1,0 +1,84 @@
+Yezi03
+OK
+ro.product.model Android SDK built for x86_64
+ro.product.cpu.abilist x86_64
+ro.build.version.sdk 36
+ro.build.version.release 16
+sys.boot_completed 1
+init.svc.bootanim stopped
+Physical size: 1080x2400
+Physical density: 420
+Night mode: no
+Current WebView Update Service state
+  Current WebView package (name, version): (com.android.webview, 133.0.6943.137)
+airplane_mode_on=1 Wifi is disabled
+Wifi scanning is only available when wifi is enabled no routes
+Isolated overlay contains only fixed LocalSend metadata, no favorites and no fixture
+no routes or reverse mappings
+install Performing Streamed Install
+Success
+versionCode=4004 minSdk=24 targetSdk=36
+    versionName=0.4.3
+    lastUpdateTime=2026-12-31 23:20:16
+      firstInstallTime=2026-12-31 23:20:16
+No operations.
+Default mode: default
+apk 0a4c7d5eaaba5590d246fb2d786faf2469461cddd33705c8206641aea226b12f
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 751
+WaitTime: 765
+Complete
+pid 4549
+mCurrentFocus=Window{2eff198 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{2eff198 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{2eff198 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{2eff198 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{2eff198 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+localsend/localsend
+mCurrentFocus=Window{2eff198 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+versionCode=4005 minSdk=24 targetSdk=36
+    versionName=0.4.3
+    lastUpdateTime=2026-12-31 23:21:52
+      firstInstallTime=2026-12-31 23:20:16
+No operations.
+Default mode: default
+apk ee0a3fefee88e3b5ae76a3b0339eccf851d6c6ede682539da4df4e8fc8c68242
+confirmed favorite localsend/localsend
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 709
+WaitTime: 718
+Complete
+pid 5097
+mCurrentFocus=Window{9905f86 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+confirmed favorite localsend/localsend
+reclaimed 5097
+392	/data/data/com.yezi.mobile.test/cache
+352752 -rw------- 1 10156 10156 1413120 2026-12-31 23:22 /data/data/com.yezi.mobile.test/files/yezi/yezi.db
+Success
+8	/data/data/com.yezi.mobile.test/cache
+352752 -rw------- 1 10156 10156 1413120 2026-12-31 23:22 /data/data/com.yezi.mobile.test/files/yezi/yezi.db
+confirmed favorite localsend/localsend
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.test/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.test/com.yezi.mobile.MainActivity
+TotalTime: 883
+WaitTime: 899
+Complete
+pid 5247
+mCurrentFocus=Window{75f2975 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{75f2975 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{75f2975 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{75f2975 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{75f2975 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{75f2975 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{75f2975 u0 com.yezi.mobile.test/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{8aaa597 u0 com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher}
+confirmed favorite localsend/localsend

@@ -13,6 +13,14 @@
 @import "../../tauri/src/styles/components-toast.css";
 @import "../../tauri/src/styles/utilities-a11y.css";
 
+/* The embedded module cannot start on the stock Android 7 WebView. */
+.webview-help { padding: 24px 16px; line-height: 1.6; }
+.webview-help h1 { font-size: 22px; margin-bottom: 12px; }
+.webview-help img { vertical-align: middle; }
+@supports (container-type: inline-size) {
+  .webview-help { display: none; }
+}
+
 #root {
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
