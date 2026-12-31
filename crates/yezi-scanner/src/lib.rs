@@ -70,18 +70,20 @@ impl AppScanner {
             portable_dir,
             shared_dir,
             custom_scan_dirs,
-            &executable::ScanContext::default(),
+            Some(&executable::ScanContext::default()),
         )
     }
     fn sources_with(
         portable_dir: Option<&std::path::Path>,
         shared_dir: Option<&std::path::Path>,
         custom_scan_dirs: &[std::path::PathBuf],
-        ctx: &executable::ScanContext,
+        system: Option<&executable::ScanContext>,
     ) -> Vec<ScannedRawApp> {
-        let mut sources = SourceAccumulator::new(Self::system_with(ctx));
+        let mut sources = SourceAccumulator::new(system.map(Self::system_with).unwrap_or_default());
         sources.extend_placements(portable_dir, shared_dir);
-        sources.extend(node_pm::scan_global_node_packages());
+        if system.is_some() {
+            sources.extend(node_pm::scan_global_node_packages());
+        }
         for dir in custom_scan_dirs {
             sources.extend(custom_paths::scan_custom_dir(dir));
         }
@@ -100,7 +102,9 @@ impl AppScanner {
         custom_scan_dirs: &[std::path::PathBuf],
     ) -> ScanOutcome {
         let ctx = executable::ScanContext::default();
-        let scanned = Self::sources_with(portable_dir, shared_dir, custom_scan_dirs, &ctx);
+        // 壳层隔离测试只发现夹具目录，避免枚举宿主注册表和全局 Node 包。
+        let system = (!cfg!(feature = "test-isolated-config")).then_some(&ctx);
+        let scanned = Self::sources_with(portable_dir, shared_dir, custom_scan_dirs, system);
         let scanned_count = scanned.len();
         let unmanaged = Self::match_unmanaged_with(&scanned, catalog, installed_ids, &ctx)
             .into_iter()

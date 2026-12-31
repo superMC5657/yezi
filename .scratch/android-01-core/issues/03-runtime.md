@@ -10,7 +10,16 @@ Status: needs-triage
 
 ## 验收
 
-- [ ] 隔离目录下完成离线查询、收藏写入、重开和退出。路径不可写时报错，不回退到桌面目录。
-- [ ] 模拟初始化失败、延迟任务、滞后事件及关闭。桌面快照字段和插件关闭顺序保持兼容。
+- [x] 隔离目录下完成离线查询、收藏写入、重开和退出。路径不可写时报错，不回退到桌面目录。
+- [x] 模拟初始化失败、延迟任务、滞后事件及关闭。桌面快照字段和插件关闭顺序保持兼容。
 
 ## Comments
+
+### 2027-01-01 · 通过
+
+核心被测提交 `9af294745ce6c6d5e948ee81202ba45cd6714573`，Windows 10 x64 MSVC，rustc/Cargo 1.101.0。隔离环境同 01-01 的复测。执行 `cargo test --locked -p yezi-core`，398 通过、0 失败、7 忽略，含 363 个单元测试和 29 个架构测试。日志 `Z:\rust_workplace\yezi-01-logs\verify-test_--locked_-p_yezi-core.txt`。
+
+- `runtime::private_tests` 三项均通过。用生产私有目录准备函数和共享初始化入口，在独立临时目录依次测试缺失、空、相对路径、普通文件占位及数据库无法打开，修复后重试成功。首次离线搜索 LocalSend、详情摘要、收藏幂等写入、关闭两次、删除缓存后重开并核对收藏。无默认目录回退。
+- 同组测试用真实同步锁使清单请求保持待处理，关闭取消并拒绝新写入。广播溢出后补发信号，旧确认不能抹去新一代同步标记。`delayed_daily_sync_cannot_roll_back_manual_release_but_updates_other_repositories`、`recovery_resumes_after_cancel_without_losing_the_cut_or_reordering_frames`、`failed_snapshot_read_does_not_clear_updates_or_drop_live_frames` 均通过。
+- 桌面 `grouped_projection_is_local_tri_state_and_preserves_unaffected_fields`、`lag_recovery_discards_only_covered_plugin_revisions` 和 `issue34_shutdown_cancels_reads_drains_real_sqlite_and_tracks_running_blocking_work` 通过。维持停止接收、关闭窗口写入、并行排空任务与关闭插件的顺序。移动端没有安装、插件及窗口装配，快照不输出对应字段。
+- 上述运行证据来自 Windows，含桌面装配。Android 分支由 01-04 编译及最终链接验证。未在设备执行沙盒权限、进程回收或日志落盘测试，本步没有手机壳。

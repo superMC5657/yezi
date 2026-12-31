@@ -12,16 +12,19 @@ path = "src/lib.rs"
 
 [features]
 default = []
-test-isolated-config = ["yezi-plugins/test-isolated-config", "yezi-net/test-support", "yezi-net/test-isolated-config", "yezi-catalog/test-isolated-config"]
+test-isolated-config = [
+    "yezi-scanner/test-isolated-config",
+    "yezi-plugins/test-isolated-config",
+    "yezi-net/test-support",
+    "yezi-net/test-isolated-config",
+    "yezi-catalog/test-isolated-config",
+]
 
 [dependencies]
 yezi-model.workspace = true
 yezi-assets.workspace = true
-yezi-scanner.workspace = true
 yezi-net.workspace = true
 yezi-db.workspace = true
-yezi-desktop.workspace = true
-yezi-plugins.workspace = true
 yezi-catalog.workspace = true
 log = { workspace = true, features = ["std"] }
 serde.workspace = true
@@ -34,7 +37,15 @@ futures-util.workspace = true
 urlencoding.workspace = true
 thiserror.workspace = true
 
-[dev-dependencies]
+[target.'cfg(not(any(windows, target_os = "linux", target_os = "macos")))'.dependencies]
+tempfile.workspace = true
+
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+yezi-desktop.workspace = true
+yezi-scanner.workspace = true
+yezi-plugins.workspace = true
+
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dev-dependencies]
 yezi-desktop = { path = "../yezi-desktop", features = ["deb-fixture"] }
 yezi-core = { path = ".", features = ["test-isolated-config"] }
 yezi-net = { path = "../yezi-net", features = ["test-isolated-config", "test-support"] }

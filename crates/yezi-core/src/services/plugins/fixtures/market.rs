@@ -24,7 +24,7 @@ impl Lab {
         options.background_tasks = false;
         options.register_protocol = false;
         options.init_logger = false;
-        let core = CoreRuntime::with_plugin_policy(CoreRuntime::prepare(options), policy).unwrap();
+        let core = CoreRuntime::initialize(CoreRuntime::prepare(options), policy).unwrap();
         Self {
             core,
             id: field("id").to_owned(),

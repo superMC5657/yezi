@@ -242,17 +242,10 @@ fn detail_follows_the_registration_it_shows(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_switch_installs_a_bundled_plugin_and_opens_its_settings(cx: &mut TestAppContext) {
     use crate::test_support::wait_until;
-    use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
-    let runtime = crate::app_runtime::build_tokio_runtime().unwrap();
-    let mut opts = BootstrapOptions::new(runtime.handle().clone());
-    opts.data_dir = Some(dir.path().into());
-    opts.background_tasks = false;
-    opts.register_protocol = false;
-    opts.init_logger = false;
-    let core = CoreRuntime::bootstrap(opts).unwrap();
+    let (runtime, core) = crate::test_support::make_test_core(dir.path());
     let mut pump = None;
     let state = Arc::new(core.plugins.snapshot());
     let id = "dev.yezi.openai";
@@ -316,6 +309,12 @@ fn the_switch_installs_a_bundled_plugin_and_opens_its_settings(cx: &mut TestAppC
         "typed",
         "leaving saves what was typed"
     );
+    click(&mut vcx, "plugin-switch");
+    sync(&mut vcx);
+    let disabled = core.plugins.snapshot();
+    assert!(!disabled.plugins[id].enabled);
+    assert_eq!(disabled.plugins[id].settings["model"], "typed");
+    assert!(disabled.runtime.pid.is_none());
     let open = format!("plugin-open-{id}");
     click(&mut vcx, &open);
     type_model(&mut vcx, "elsewhere");

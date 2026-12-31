@@ -90,10 +90,7 @@ fn record_catalog_sync_cycle(
 ) -> rusqlite::Result<()> {
     db.set_setting(SETTING_CATALOG_LAST_SYNCED_DAY, cycle_day)?;
     db.set_setting(SETTING_CATALOG_LAST_SYNCED_URL, fingerprint)?;
-    db.set_setting(
-        LAST_SYNCED_VERSION,
-        crate::self_update::current_app_version(),
-    )
+    db.set_setting(LAST_SYNCED_VERSION, env!("CARGO_PKG_VERSION"))
 }
 
 /// 收录清单同步：`force=true` 强制拉取远端；否则同周期日内跳过，跨周期走 ETag 条件请求。
@@ -367,7 +364,7 @@ async fn sync_once(state: &AppState, key: CatalogSyncKey) -> crate::AppResult<Sy
             let mode = crate::github::refresh::Resource::Catalog.mode(
                 force
                     || db.get_setting(LAST_SYNCED_VERSION)?.as_deref()
-                        != Some(crate::self_update::current_app_version()),
+                        != Some(env!("CARGO_PKG_VERSION")),
             );
             if !mode.use_local() || !should_skip_daily_auto_sync(&db, &fingerprint, &cycle_day) {
                 let primary_request = primary.as_ref().map(|url| (0, url));

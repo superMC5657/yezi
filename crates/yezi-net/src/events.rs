@@ -39,6 +39,7 @@ pub struct UpdateCheckFinished {
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     /// 只发布插件服务已提交的修订号，正文与结果仅由发起请求接收。
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     PluginsChanged(u64),
     /// 主机配额已接受并立即可见；后台按批持久化。
     QuotaUpdated(HostQuotaEvent),
@@ -83,8 +84,9 @@ impl SignalMarks {
                 self.update_check_finished += 1;
                 self.last_update_check = Some(payload.clone());
             }
-            CoreEvent::PluginsChanged(_)
-            | CoreEvent::QuotaUpdated(_)
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            CoreEvent::PluginsChanged(_) => {}
+            CoreEvent::QuotaUpdated(_)
             | CoreEvent::WatchUpdated(_)
             | CoreEvent::IconReady(_)
             | CoreEvent::DownloadProgress(_)
@@ -304,6 +306,7 @@ mod tests {
 
     fn sample_events() -> Vec<CoreEvent> {
         vec![
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             CoreEvent::PluginsChanged(42),
             CoreEvent::QuotaUpdated(HostQuotaEvent {
                 resource: Default::default(),
@@ -366,6 +369,7 @@ mod tests {
 
     fn event_discriminant_name(ev: &CoreEvent) -> &'static str {
         match ev {
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             CoreEvent::PluginsChanged(_) => "PluginsChanged",
             CoreEvent::QuotaUpdated(_) => "QuotaUpdated",
             CoreEvent::WatchUpdated(_) => "WatchUpdated",
@@ -479,6 +483,7 @@ mod tests {
         let got1: Vec<&'static str> = r1.drain().iter().map(event_discriminant_name).collect();
         let got2: Vec<&'static str> = r2.drain().iter().map(event_discriminant_name).collect();
         let expected = vec![
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             "PluginsChanged",
             "QuotaUpdated",
             "WatchUpdated",

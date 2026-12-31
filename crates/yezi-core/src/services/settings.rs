@@ -15,18 +15,24 @@ const MANAGED_SETTING_DEFS: &[(&str, SettingDefault)] = &[
     ("language", SettingDefault::Static("zh-CN")),
     ("ui_scale", SettingDefault::Static("100")),
     ("font_size", SettingDefault::Static("14")),
+    #[cfg(yezi_desktop)]
     (
         "portable_dir",
         SettingDefault::Static("%LOCALAPPDATA%\\Programs\\yezi-apps"),
     ),
+    #[cfg(yezi_desktop)]
     (
         "shared_dir",
         SettingDefault::Static(crate::installer::paths::DEFAULT_SHARED_DIR),
     ),
+    #[cfg(yezi_desktop)]
     ("download_dir", SettingDefault::Static("~/Downloads")),
+    #[cfg(yezi_desktop)]
     ("custom_scan_dirs", SettingDefault::Static("[]")),
     ("active_mirror", SettingDefault::Static("direct")),
+    #[cfg(yezi_desktop)]
     ("launch_on_startup", SettingDefault::Static("false")),
+    #[cfg(yezi_desktop)]
     ("update_frequency", SettingDefault::Static("startup")),
     (
         "detail_cache_ttl_minutes",
@@ -131,6 +137,7 @@ pub(super) fn effective_settings(
 #[derive(Debug, Clone, Default)]
 pub struct ShellStartupSettings {
     pub settings: HashMap<String, String>,
+    #[cfg(yezi_desktop)]
     pub saved_window_size: Option<String>,
     pub ui_prefs: HashMap<String, String>,
     pub(super) revision: Option<(u64, i64)>,
@@ -141,27 +148,28 @@ pub(crate) fn shell_startup_settings(
     state: &AppState,
     pref_keys: &[&str],
 ) -> crate::AppResult<ShellStartupSettings> {
-    let (stored, saved_window_size, ui_prefs, revision) = {
+    let (stored, ui_prefs, revision) = {
         let db = state.db()?;
         let revision = db.read_revision().ok();
-        let mut stored = db.get_all_settings()?;
-        let saved_window_size = stored.remove(crate::window_size::SAVED_SIZE_KEY);
+        let stored = db.get_all_settings()?;
         let pref_keys = pref_keys
             .iter()
             .map(|key| crate::db::validate_ui_pref_key(key).map_err(crate::AppError::invalid_input))
             .collect::<crate::AppResult<Vec<_>>>()?;
         let ui_prefs = db.get_ui_prefs(&pref_keys)?;
-        (stored, saved_window_size, ui_prefs, revision)
+        (stored, ui_prefs, revision)
     };
     Ok(ShellStartupSettings {
+        #[cfg(yezi_desktop)]
+        saved_window_size: stored.get(crate::window_size::SAVED_SIZE_KEY).cloned(),
         settings: effective_settings(stored)?,
-        saved_window_size,
         ui_prefs,
         revision,
         database: std::sync::Arc::downgrade(&state.db),
     })
 }
 
+#[cfg(yezi_desktop)]
 pub use yezi_desktop::sync_launch_on_startup_for_channel;
 
 /// 通用设置面的值校验：专用命令自带校验的键在此对齐同一口径，防止经 `save_setting` 或备份导入绕过。
@@ -169,6 +177,7 @@ pub(crate) fn validate_setting_value(key: &str, value: &str) -> Result<(), Strin
     match key {
         "active_mirror" => crate::mirror::validate_custom_proxy(value),
         CATALOG_SOURCES => parse_catalog_sources(value).map(|_| ()),
+        #[cfg(yezi_desktop)]
         "custom_scan_dirs" => crate::scanner::scan_dirs::parse_and_validate_json(value).map(|_| ()),
         _ => Ok(()),
     }
@@ -201,6 +210,7 @@ pub fn prepared_setting_value(key: &str, value: &str) -> crate::AppResult<String
 }
 
 /// 设置页与备份导入共用。旧记录缺少来源时，在原目录设置被替换前保留它的单文件约束。
+#[cfg(yezi_desktop)]
 pub(crate) fn store_setting(
     db: &crate::db::Database,
     key: &str,
@@ -254,15 +264,20 @@ pub(crate) fn save_setting_inner(
     }
     {
         let db = state.db()?;
+        #[cfg(not(yezi_desktop))]
+        db.set_setting(key, &value)?;
+        #[cfg(yezi_desktop)]
         if let Some(old) = store_setting(&db, key, &value)? {
             state.shared_scan_roots.remember(&old);
         }
     }
 
+    #[cfg(yezi_desktop)]
     if key == "launch_on_startup" {
         let enabled = value == "true" || value == "1";
         sync_launch_on_startup_for_channel(enabled, state.channel);
-    } else if key == "enable_local_affinity" || key == "enable_github_affinity" {
+    }
+    if key == "enable_local_affinity" || key == "enable_github_affinity" {
         state.notify_affinity_updated();
     }
 
@@ -274,6 +289,7 @@ pub fn save_setting(state: &AppState, key: String, value: String) -> crate::AppR
 }
 
 /// 读取主窗口启动尺寸计算所需的 `(saved_window_size, ui_scale)` 设置项。
+#[cfg(yezi_desktop)]
 pub fn load_window_size_settings(state: &AppState) -> (Option<String>, Option<String>) {
     let Ok(db) = state.db() else {
         return (None, None);

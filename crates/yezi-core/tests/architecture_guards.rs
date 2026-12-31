@@ -134,6 +134,138 @@ fn assert_no_forbidden_deps(scope: &str, deps: &BTreeSet<String>, forbidden_rule
     }
 }
 
+// Let Cargo evaluate target predicates, aliases, feature unification and transitive
+// build dependencies. Manifest traversal alone includes inactive desktop targets.
+fn android_target_tree(root: &Path, isolated: bool) -> BTreeSet<String> {
+    let mut cargo = std::process::Command::new(env!("CARGO"));
+    cargo.current_dir(root).args([
+        "tree",
+        "--locked",
+        "-p",
+        "yezi-core",
+        "--target",
+        "aarch64-linux-android",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+        "--color",
+        "never",
+    ]);
+    if isolated {
+        cargo.args([
+            "-e",
+            "normal,build,dev",
+            "--features",
+            "test-isolated-config",
+        ]);
+    } else {
+        cargo.args(["-e", "normal,build"]);
+    }
+    let output = cargo.output().expect("run cargo tree");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let packages: BTreeSet<_> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_whitespace().next().map(String::from))
+        .collect();
+    assert!(packages.contains("yezi-core"));
+    packages
+}
+
+fn android_target_violation(packages: &BTreeSet<String>) -> Option<&String> {
+    packages.iter().find(|name| {
+        [
+            "yezi-desktop",
+            "yezi-scanner",
+            "yezi-plugins",
+            "yezi-tauri",
+            "yezi-gpui",
+            "tauri*",
+            "gpui*",
+        ]
+        .iter()
+        .any(|rule| matches_rule(name, rule))
+    })
+}
+
+#[test]
+fn android_target_excludes_desktop_and_ui_including_isolated_tests() {
+    for isolated in [false, true] {
+        let packages = android_target_tree(&workspace_root(), isolated);
+        assert!(packages.contains("yezi-catalog"));
+        assert_eq!(
+            android_target_violation(&packages),
+            None,
+            "isolated={isolated}"
+        );
+    }
+}
+
+#[test]
+fn android_target_guard_catches_renamed_indirect_build_dependency() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let core = r#"
+        [workspace]
+        [features]
+        test-isolated-config = []
+        [target.'cfg(target_os = "android")'.dev-dependencies]
+        helper = { path = "helper" }
+    "#;
+    let helper = r#"
+        [build-dependencies]
+        alias = { package = "yezi-plugins", path = "../yezi-plugins" }
+    "#;
+    for (name, edges) in [
+        ("yezi-core", core),
+        ("helper", helper),
+        ("yezi-plugins", ""),
+    ] {
+        let dir = if name == "yezi-core" {
+            root.to_owned()
+        } else {
+            root.join(name)
+        };
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        let package = format!(
+            "[package]
+name='{name}'
+version='0.0.0'
+edition='2021'"
+        );
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                "{package}
+{edges}
+"
+            ),
+        )
+        .unwrap();
+    }
+    std::fs::write(root.join("helper/build.rs"), "fn main() {}").unwrap();
+    assert!(std::process::Command::new(env!("CARGO"))
+        .current_dir(root)
+        .args(["generate-lockfile", "--offline"])
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        android_target_violation(&android_target_tree(root, false)),
+        None
+    );
+    assert_eq!(
+        android_target_violation(&android_target_tree(root, true)).map(String::as_str),
+        Some("yezi-plugins")
+    );
+}
+
 fn visit_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;

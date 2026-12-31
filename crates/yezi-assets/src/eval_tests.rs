@@ -1,6 +1,25 @@
 use super::*;
 use std::collections::HashMap;
 
+// 交叉编译测试时也能校验真实目标，无需运行 Android 二进制。
+#[cfg(target_os = "android")]
+const _: () = {
+    assert!(matches!(TargetHost::current().os, DetectedOs::Android));
+    assert!(matches!(
+        yezi_model::CatalogItem::current_platform_key().as_bytes(),
+        b"android"
+    ));
+};
+
+#[test]
+fn asset_host_agrees_with_catalog_platform() {
+    let os = std::env::consts::OS;
+    if matches!(os, "windows" | "linux" | "macos" | "android") {
+        assert_eq!(TargetHost::current().os.as_str(), os);
+        assert_eq!(yezi_model::CatalogItem::current_platform_key(), os);
+    }
+}
+
 fn mk_raw<'a>(items: &[(&'a str, u64)]) -> Vec<RawAsset<'a>> {
     items
         .iter()

@@ -1,8 +1,10 @@
-//! A marked subscription shared by the desktop clients. All snapshot IO runs on the
+//! A marked subscription shared by all clients. All snapshot IO runs on the
 //! runtime that owns the database, never the UI executor polling this stream.
 use crate::events::{CoreEvent, EventFence, EventHub, SignalMarks};
 use crate::runtime::{CoreRuntime, RuntimeSnapshot};
-use std::collections::{HashSet, VecDeque};
+#[cfg(yezi_desktop)]
+use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::broadcast::{
     error::{RecvError, TryRecvError},
@@ -43,6 +45,7 @@ pub struct CoreEventStream {
     recovery: Option<PendingRecovery>,
     retained: VecDeque<StreamEvent>,
     quota_revision: u64,
+    #[cfg(yezi_desktop)]
     plugin_revision: u64,
 }
 
@@ -62,6 +65,7 @@ impl CoreEventStream {
             recovery: None,
             retained: VecDeque::new(),
             quota_revision: 0,
+            #[cfg(yezi_desktop)]
             plugin_revision: 0,
         }
     }
@@ -79,9 +83,14 @@ impl CoreEventStream {
     }
 
     fn is_covered_revision(&self, event: &CoreEvent) -> bool {
-        matches!(event, CoreEvent::QuotaUpdated(row)
-            if row.revision != 0 && row.revision <= self.quota_revision)
-            || matches!(event, CoreEvent::PluginsChanged(revision) if *revision <= self.plugin_revision)
+        match event {
+            CoreEvent::QuotaUpdated(row) => {
+                row.revision != 0 && row.revision <= self.quota_revision
+            }
+            #[cfg(yezi_desktop)]
+            CoreEvent::PluginsChanged(revision) => *revision <= self.plugin_revision,
+            _ => false,
+        }
     }
 
     /// Drain only immediately available events; any recovery is performed by next().
@@ -138,7 +147,10 @@ impl CoreEventStream {
             missed_signals,
             snapshot: self.runtime.tokio.spawn_blocking(move || {
                 let mut s = runtime.read_snapshot(generation);
-                if s.oauth_user.is_none() || s.cached_updates.is_none() || s.host_quotas.is_none() {
+                let incomplete = s.oauth_user.is_none() || s.host_quotas.is_none();
+                #[cfg(yezi_desktop)]
+                let incomplete = incomplete || s.cached_updates.is_none();
+                if incomplete {
                     std::thread::sleep(std::time::Duration::from_millis(25));
                     runtime.read_missing_snapshot_fields(&mut s);
                 }
@@ -152,8 +164,6 @@ impl CoreEventStream {
         let result = (&mut self.recovery.as_mut()?.snapshot).await;
         let recovery = self.recovery.take()?;
         let snapshot = result.ok()?;
-        self.quota_revision = self.quota_revision.max(snapshot.quota_revision);
-        self.plugin_revision = self.plugin_revision.max(snapshot.plugin_revision);
         self.retain_backlog(recovery.backlog, &snapshot);
         Some(BridgedEvent::Resync {
             skipped: recovery.skipped,
@@ -163,6 +173,11 @@ impl CoreEventStream {
     }
 
     fn retain_backlog(&mut self, backlog: Vec<CoreEvent>, snapshot: &RuntimeSnapshot) {
+        self.quota_revision = self.quota_revision.max(snapshot.quota_revision);
+        #[cfg(yezi_desktop)]
+        {
+            self.plugin_revision = self.plugin_revision.max(snapshot.plugin_revision);
+        }
         // Signals are replayed before retained frames. A pre-sync check start
         // must not undo the invalidation introduced by CatalogSynced.
         let boundary = backlog.iter().rposition(|event| {
@@ -171,16 +186,23 @@ impl CoreEventStream {
                 CoreEvent::UpdateCheckFinished(_) | CoreEvent::CatalogSynced
             )
         });
+        #[cfg(yezi_desktop)]
         let restored: HashSet<_> = snapshot
             .downloads
             .iter()
             .map(|task| task.task_id.as_str())
             .collect();
         for (index, event) in backlog.into_iter().enumerate() {
+            if self.is_covered_revision(&event) {
+                continue;
+            }
             let covered_by_snapshot = match &event {
+                #[cfg(yezi_desktop)]
                 CoreEvent::DownloadProgress(p) => {
                     restored.contains(crate::forge::canonical_lookup_id(&p.task_id).as_str())
                 }
+                #[cfg(not(yezi_desktop))]
+                CoreEvent::DownloadProgress(_) => false,
                 CoreEvent::IconReady(_) | CoreEvent::WatchUpdated(_) => false,
                 CoreEvent::UpdateCheckProgress(_) | CoreEvent::UpdateItemFound(_) => {
                     if boundary.is_some_and(|end| index <= end) {
@@ -188,12 +210,9 @@ impl CoreEventStream {
                     }
                     false
                 }
-                CoreEvent::QuotaUpdated(_) | CoreEvent::PluginsChanged(_)
-                    if self.is_covered_revision(&event) =>
-                {
-                    continue
-                }
-                CoreEvent::QuotaUpdated(_) | CoreEvent::PluginsChanged(_) => false,
+                CoreEvent::QuotaUpdated(_) => false,
+                #[cfg(yezi_desktop)]
+                CoreEvent::PluginsChanged(_) => false,
                 CoreEvent::OAuthExpired
                 | CoreEvent::AffinityUpdated
                 | CoreEvent::CatalogSynced

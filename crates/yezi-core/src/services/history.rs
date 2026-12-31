@@ -1,8 +1,10 @@
+#[cfg(yezi_desktop)]
+use crate::models::ImportUserDataResult;
 use crate::models::{
-    AppSummary, FavoriteEntry, ImportUserDataResult, WatchDismissedEntry, WatchUpdatedPayload,
-    WatchedApp,
+    AppSummary, FavoriteEntry, WatchDismissedEntry, WatchUpdatedPayload, WatchedApp,
 };
 use crate::AppState;
+#[cfg(yezi_desktop)]
 use std::sync::Arc;
 
 pub fn get_favorites(state: &AppState) -> crate::AppResult<Vec<String>> {
@@ -143,6 +145,7 @@ pub fn restore_watch_notification(state: &AppState, app_id: String) -> crate::Ap
 }
 
 /// 校验导出预设文件名（纯函数）：仅允许单层 `.json` 文件名，拒绝路径分隔符、父目录引用与空值。
+#[cfg(yezi_desktop)]
 pub fn validate_export_file_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
@@ -163,6 +166,7 @@ pub fn validate_export_file_name(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+#[cfg(yezi_desktop)]
 fn write_export_json(out_path: &std::path::Path, content: &str) -> Result<String, String> {
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -174,6 +178,7 @@ fn write_export_json(out_path: &std::path::Path, content: &str) -> Result<String
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg(yezi_desktop)]
 pub struct BackupExport {
     #[serde(serialize_with = "serialize_display_path")]
     pub path: std::path::PathBuf,
@@ -182,6 +187,7 @@ pub struct BackupExport {
     pub watched: usize,
 }
 
+#[cfg(yezi_desktop)]
 fn serialize_display_path<S: serde::Serializer>(
     path: &std::path::Path,
     serializer: S,
@@ -192,6 +198,7 @@ fn serialize_display_path<S: serde::Serializer>(
 /// 组装并导出用户数据备份 JSON 至 `out_path`（含已装应用、收藏、关注、白名单设置与未归档自维护条目；
 /// 显式排除 `github_token` 等凭据与独立 `ui_prefs` 键空间）。
 /// 任一部分读取失败都不写文件，避免留下缺项的备份。
+#[cfg(yezi_desktop)]
 pub async fn export_backup_to(
     state: &Arc<AppState>,
     out_path: &std::path::Path,
@@ -221,6 +228,7 @@ pub async fn export_backup_to(
 // 手动跨设备同步：导入侧（导出见 `export_backup_to`）
 
 /// 合并式导入收藏、关注与白名单设置；主事务成功后按备份顺序逐条暂存草稿。
+#[cfg(yezi_desktop)]
 pub(crate) fn import_user_data_inner(
     state: &AppState,
     json: &str,
@@ -276,6 +284,7 @@ pub(crate) fn import_user_data_inner(
     Ok(result)
 }
 
+#[cfg(yezi_desktop)]
 pub fn import_user_data(state: &AppState, json: String) -> crate::AppResult<ImportUserDataResult> {
     import_user_data_inner(state, &json, true)
 }

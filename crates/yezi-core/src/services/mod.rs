@@ -4,26 +4,37 @@ pub mod catalog_draft;
 pub mod catalog_feed;
 pub mod catalog_search;
 pub mod catalog_sync;
+#[cfg(yezi_desktop)]
 pub(crate) mod client_update;
 pub mod facades;
 pub mod forge;
 pub mod history;
+#[cfg(yezi_desktop)]
 pub mod installer_download;
+#[cfg(yezi_desktop)]
 pub mod installer_install;
+#[cfg(yezi_desktop)]
 pub mod installer_query;
+#[cfg(yezi_desktop)]
 pub mod installer_uninstall;
 pub mod launchpad;
 pub mod network;
 pub mod oauth;
+#[cfg(yezi_desktop)]
 pub mod plugins;
 pub mod recommend;
+#[cfg(yezi_desktop)]
 pub mod scanner;
 pub mod settings;
 pub(crate) mod startup;
+#[cfg(yezi_desktop)]
 pub mod system;
 pub mod trends_cache;
+#[cfg(yezi_desktop)]
 pub mod updates_check;
+#[cfg(yezi_desktop)]
 pub mod updates_rules;
+#[cfg(yezi_desktop)]
 pub(crate) mod window_writes;
 
 #[cfg(test)]
@@ -39,22 +50,31 @@ pub use catalog_sync::*;
 pub use facades::*;
 pub use forge::*;
 pub use history::*;
+#[cfg(yezi_desktop)]
 pub use installer_download::*;
+#[cfg(yezi_desktop)]
 pub use installer_install::*;
+#[cfg(yezi_desktop)]
 pub use installer_query::*;
+#[cfg(yezi_desktop)]
 pub use installer_uninstall::*;
 pub use launchpad::*;
 pub use network::*;
 pub use oauth::*;
 pub use recommend::*;
+#[cfg(yezi_desktop)]
 pub use scanner::*;
 pub use settings::*;
 pub use startup::StartupSnapshot;
+#[cfg(yezi_desktop)]
 pub use system::*;
 pub use trends_cache::*;
+#[cfg(yezi_desktop)]
 pub use updates_check::*;
+#[cfg(yezi_desktop)]
 pub use updates_rules::*;
 
+#[cfg(yezi_desktop)]
 pub use crate::installer::resolve_uninstaller_command;
 pub use crate::release_assets::select_best_asset;
 

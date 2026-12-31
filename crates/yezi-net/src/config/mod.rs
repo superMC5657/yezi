@@ -152,10 +152,12 @@ pub fn get_project_config() -> &'static ProjectConfig {
         if let Some(ch) = PROCESS_CHANNEL.get().copied() {
             compiled.app = compiled.app.with_channel(ch);
         }
-        // 测试环境（含 yezi-core 集成测试与 yezi-gpui 测试，经 dev-dependency feature `test-isolated-config` 启用）
-        // 隔离宿主机用户目录下的外部 yezi.toml，避免本机自定义项污染断言；
-        // 外部覆写逻辑由 config::tests 针对临时目录与 load_external_config 独立验证。
-        if cfg!(any(test, feature = "test-isolated-config")) {
+        // Android 使用内置配置和沙盒数据库，隔离测试也不探测桌面外部配置。
+        if cfg!(any(
+            test,
+            target_os = "android",
+            feature = "test-isolated-config"
+        )) {
             let _ = CONFIG_SOURCE.set("embedded".to_string());
             sync_downstream_runtime_policies(&compiled);
             return compiled;

@@ -915,6 +915,10 @@ async fn download_snapshot_ipc_serializes_latest_typed_frame_flat_and_per_attemp
 mod download_order;
 
 #[cfg(test)]
+#[path = "../../../../tests/fixtures/desktop_scan.rs"]
+mod desktop_scan;
+
+#[cfg(test)]
 #[tokio::test]
 async fn interleaved_command_order_retains_the_correct_core_snapshot_and_ipc_rejection() {
     use yezi_core::installer::{with_download_attempt, DownloadRegistry};
@@ -1988,7 +1992,8 @@ mod shared_data_tests {
     use yezi_core::runtime::BootstrapOptions;
 
     fn core(dir: &Path, runtime: &tokio::runtime::Runtime) -> Arc<CoreRuntime> {
-        let mut opts = BootstrapOptions::new(runtime.handle().clone());
+        let mut opts =
+            BootstrapOptions::new(runtime.handle().clone()).with_channel(crate::TAURI_CHANNEL);
         opts.background_tasks = false;
         opts.init_logger = false;
         opts.register_protocol = false;
@@ -2026,6 +2031,9 @@ mod shared_data_tests {
                 get_custom_app_pr_url,
                 list_host_quotas,
                 get_startup_snapshot,
+                search_apps,
+                scan_and_match_local_apps,
+                cancel_download,
                 ui_prefs_get,
                 ui_prefs_set,
                 set_app_hidden,
@@ -2466,6 +2474,56 @@ mod shared_data_tests {
             .contains("Sample README"));
         assert_eq!(s["discovery"].as_array().unwrap().len(), 4);
         println!("Tauri distribution: {commands} commands, PID {pid}");
+    }
+
+    #[test]
+    fn desktop_ipc_keeps_startup_search_scan_cancellation_and_plugin_switches() {
+        use desktop_scan::ID;
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let rt = core(dir.path(), &runtime);
+        assert_eq!(rt.channel, yezi_core::ReleaseChannel::Stable);
+        let _scan = desktop_scan::portable_app(&rt);
+        let (guard, cancelled) = runtime.block_on(yezi_core::installer::with_download_attempt(
+            Some(42),
+            async { rt.state.downloads.register(ID) },
+        ));
+        with_ipc(&rt, |invoke| {
+            let startup = invoke("get_startup_snapshot", json!({})).unwrap();
+            assert_eq!(startup["cached_updates"], json!([]));
+            assert_eq!(startup["downloads"][0]["task_id"], ID);
+            assert_eq!(startup["downloads"][0]["attempt_id"], 42);
+            let rows = invoke("search_apps", json!({"query":"LocalSend"})).unwrap();
+            assert!(rows.as_array().unwrap().iter().any(|row| row["id"] == ID));
+            let matches = invoke("scan_and_match_local_apps", json!({})).unwrap();
+            assert_eq!(matches.as_array().unwrap().len(), 1);
+            assert_eq!(matches[0]["catalog_id"], ID);
+            assert_eq!(matches[0]["scanned"]["source_kind"], "portable_dir");
+
+            let cancel = |attempt| {
+                invoke(
+                    "cancel_download",
+                    json!({"appId": ID, "attemptId": attempt}),
+                )
+                .unwrap()
+            };
+            assert_eq!(cancel(41), false);
+            assert!(!*cancelled.borrow());
+            assert_eq!(cancel(42), true);
+            assert!(*cancelled.borrow());
+
+            let plugin =
+                |payload: Value| invoke("plugin_action", json!({"payload": payload})).unwrap();
+            let id = "dev.yezi.openai";
+            for enabled in [true, false] {
+                plugin(json!({"action":"enable","id":id,"enabled":enabled}));
+                let snapshot = plugin(json!({"action":"snapshot"}));
+                assert_eq!(snapshot["plugins"][id]["enabled"], enabled);
+                assert!(snapshot["runtime"]["pid"].is_null());
+            }
+        });
+        drop(guard);
+        assert!(runtime.block_on(rt.finish_shell_shutdown()));
     }
 
     #[test]

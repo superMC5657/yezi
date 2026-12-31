@@ -1,6 +1,7 @@
-use crate::{db::Database, services::system::is_windows_network_path, AppResult};
+use crate::{db::Database, AppResult};
 use std::collections::HashSet;
 use std::sync::LazyLock;
+use yezi_model::path_utils::is_windows_network_path;
 
 pub(crate) const CATALOG_SOURCES: &str = "catalog_source_urls";
 pub(crate) const LEGACY_CATALOG_SOURCE: &str = "catalog_source_url";

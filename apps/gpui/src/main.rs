@@ -270,6 +270,26 @@ mod tests {
 
     #[test]
     fn gpui_shell_defaults_to_preview_channel_while_core_stays_stable() {
+        // Process channel is write-once. Read the uninjected default before
+        // another test can bootstrap the preview runtime in this process.
+        const CHILD: &str = "YEZI_TEST_FRESH_CHANNEL";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::gpui_shell_defaults_to_preview_channel_while_core_stays_stable",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && output.contains("1 passed"),
+                "{output}{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();

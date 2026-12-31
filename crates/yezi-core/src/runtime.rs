@@ -6,10 +6,14 @@ use crate::events::{CoreEvent, EventHub};
 use crate::github::CatalogService;
 use crate::mirror::MirrorManager;
 use crate::{models, z_log, AppState};
+#[cfg(yezi_desktop)]
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
+
+/// Executor for callers that do not already own a Tokio runtime.
+pub use tokio::runtime::Runtime as AsyncRuntime;
 
 #[path = "startup_maintenance.rs"]
 mod startup_maintenance;
@@ -27,6 +31,7 @@ pub struct BootstrapOptions {
     /// 显式覆写缓存目录（缺省为 `<data_dir>/cache`；移动端可注入独立系统缓存沙盒目录）。
     pub cache_dir: Option<PathBuf>,
     /// Directory containing the client-pinned offline plugin index and ZIPs.
+    #[cfg(yezi_desktop)]
     pub plugin_resources: Option<PathBuf>,
     /// 显式覆写日志目录（缺省为 `<data_dir>/logs`）。
     pub log_dir: Option<PathBuf>,
@@ -39,6 +44,7 @@ pub struct BootstrapOptions {
     /// 配额落库与 401 吊销信号协程不受此开关影响，始终随运行时启动，避免信号静默空转。
     pub background_tasks: bool,
     /// 是否在启动期尝试注册共享的 `yezi://` 深链协议。
+    #[cfg(yezi_desktop)]
     pub register_protocol: bool,
     /// 是否在引导第一步初始化全局独立滚动日志器（测试进程多次 bootstrap 时可置 `false` 跳过）。
     pub init_logger: bool,
@@ -51,11 +57,13 @@ impl BootstrapOptions {
         Self {
             data_dir: None,
             cache_dir: None,
+            #[cfg(yezi_desktop)]
             plugin_resources: None,
             log_dir: None,
             channel: None,
             tokio,
             background_tasks: true,
+            #[cfg(yezi_desktop)]
             register_protocol: !cfg!(debug_assertions),
             init_logger: true,
         }
@@ -80,10 +88,13 @@ pub fn effective_app_config(opts: &BootstrapOptions) -> AppConfig {
 /// 滞后重同步权威快照（订阅者收到 `RecvError::Lagged` 后调用 [`CoreRuntime::resync_snapshot`] 获取）。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RuntimeSnapshot {
+    #[cfg(yezi_desktop)]
     pub plugin_revision: u64,
     pub generation: u64,
+    #[cfg(yezi_desktop)]
     pub downloads: Vec<models::DownloadTask>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg(yezi_desktop)]
     pub cached_updates: Option<Vec<models::SharedUpdateItem>>,
     pub host_quotas: Option<Vec<models::HostQuotaEvent>>,
     #[serde(skip)]
@@ -95,6 +106,12 @@ pub struct RuntimeSnapshot {
 /// [`CoreRuntime::bootstrap`] 初始化失败错误。
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
+    #[error("invalid private {kind} directory '{path}': {reason}")]
+    Directory {
+        kind: &'static str,
+        path: PathBuf,
+        reason: String,
+    },
     #[error("failed to open database '{path}': {reason}")]
     DatabaseOpen { path: PathBuf, reason: String },
     #[error("failed to open fallback in-memory database: {0}")]
@@ -103,6 +120,7 @@ pub enum BootstrapError {
     Catalog(#[from] crate::AppError),
 }
 
+#[cfg(yezi_desktop)]
 fn data_dir_override(opts: &BootstrapOptions, env: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(dir) = opts.data_dir.as_ref().filter(|p| !p.as_os_str().is_empty()) {
         return Some(dir.clone());
@@ -110,6 +128,7 @@ fn data_dir_override(opts: &BootstrapOptions, env: Option<&OsStr>) -> Option<Pat
     env_data_dir(env)
 }
 
+#[cfg(yezi_desktop)]
 pub(crate) fn env_data_dir(env: Option<&OsStr>) -> Option<PathBuf> {
     let env = env?.to_string_lossy();
     let trimmed = env.trim();
@@ -118,10 +137,36 @@ pub(crate) fn env_data_dir(env: Option<&OsStr>) -> Option<PathBuf> {
 
 /// 按优先级解析应用数据目录：
 /// `BootstrapOptions.data_dir` > `YEZI_DATA_DIR` > 平台目录 + 通道标识（`preview` 带 `.preview` 后缀）。
+#[cfg(yezi_desktop)]
 pub fn resolve_app_data_dir(opts: &BootstrapOptions) -> PathBuf {
     let app = effective_app_config(opts);
     let env_dir = std::env::var_os("YEZI_DATA_DIR");
     resolve_paths(opts, &app, env_dir.as_deref()).0.data_dir
+}
+
+#[cfg(any(test, not(yezi_desktop)))]
+fn private_paths(opts: &BootstrapOptions) -> Result<RuntimePaths, BootstrapError> {
+    fn directory(kind: &'static str, path: &Option<PathBuf>) -> Result<PathBuf, BootstrapError> {
+        let path = path.clone().unwrap_or_default();
+        let error = |reason| BootstrapError::Directory {
+            kind,
+            path: path.clone(),
+            reason,
+        };
+        if !path.is_absolute() {
+            return Err(error("absolute path required".into()));
+        }
+        // Creating the directory alone cannot detect a read-only mount.
+        std::fs::create_dir_all(&path)
+            .and_then(|()| tempfile::tempfile_in(&path))
+            .map_err(|err| error(err.to_string()))?;
+        Ok(path)
+    }
+    Ok(RuntimePaths {
+        data_dir: directory("data", &opts.data_dir)?,
+        cache_dir: directory("cache", &opts.cache_dir)?,
+        log_dir: directory("log", &opts.log_dir)?,
+    })
 }
 
 /// 目录迁移后的启动上下文。单实例锁、外部日志器和数据库都使用同一组路径。
@@ -129,6 +174,7 @@ pub struct PreparedBootstrap {
     opts: BootstrapOptions,
     app: AppConfig,
     paths: RuntimePaths,
+    #[cfg(yezi_desktop)]
     use_default_data: bool,
     logging_ready: bool,
     startup_time: std::time::SystemTime,
@@ -142,6 +188,7 @@ impl PreparedBootstrap {
     /// 仅主实例写配置和清理日志。挂载外部日志器时须在打开日志文件之前调用。
     pub fn prepare_logging(&mut self) -> &std::path::Path {
         if !self.logging_ready {
+            #[cfg(yezi_desktop)]
             if self.use_default_data {
                 crate::config::prepare_user_config_file(&self.paths.data_dir);
             }
@@ -152,6 +199,7 @@ impl PreparedBootstrap {
     }
 }
 
+#[cfg(yezi_desktop)]
 fn resolve_paths(
     opts: &BootstrapOptions,
     app: &AppConfig,
@@ -188,6 +236,7 @@ fn resolve_paths(
     )
 }
 
+#[cfg(yezi_desktop)]
 fn migrate_startup_dirs(opts: &BootstrapOptions, app: &AppConfig) -> (RuntimePaths, bool) {
     let _ = crate::config::set_process_channel(app.channel);
     let env_dir = std::env::var_os("YEZI_DATA_DIR");
@@ -208,8 +257,11 @@ fn migrate_startup_dirs(opts: &BootstrapOptions, app: &AppConfig) -> (RuntimePat
 
 /// 无 UI 依赖的核心运行时容器：持有隔离的 [`AppState`]、[`EventHub`]、路径集合与强类型发布通道。
 pub struct CoreRuntime {
+    #[cfg(yezi_desktop)]
     pub plugins: crate::services::plugins::PluginFacade,
+    #[cfg(yezi_desktop)]
     window_writes: crate::services::window_writes::WindowWrites,
+    #[cfg(yezi_desktop)]
     client_update_tasks: Arc<crate::services::client_update::ClientUpdateTasks>,
     pub(crate) tokio: tokio::runtime::Handle,
     generation: std::sync::atomic::AtomicU64,
@@ -218,6 +270,7 @@ pub struct CoreRuntime {
     pub paths: RuntimePaths,
     pub channel: ReleaseChannel,
     signals: RuntimeSignals,
+    #[cfg(yezi_desktop)]
     protocol_registered: bool,
     _logger_guard: Option<z_log::LoggerGuard>,
 }
@@ -289,9 +342,13 @@ impl CoreRuntime {
     pub async fn shutdown_within(&self, maximum: std::time::Duration) -> bool {
         let tasks = self.signals.tasks();
         tasks.begin_shutdown();
+        #[cfg(yezi_desktop)]
         self.window_writes.close();
         tokio::time::timeout(maximum, async {
+            #[cfg(yezi_desktop)]
             tokio::join!(tasks.drain(), self.plugins.shutdown());
+            #[cfg(not(yezi_desktop))]
+            tasks.drain().await;
         })
         .await
         .is_ok()
@@ -313,6 +370,7 @@ impl CoreRuntime {
 
     /// Desktop final-exit paths no longer run a live UI loop. Keep the last
     /// runtime wait in Core; normal event handling must use the async entry.
+    #[cfg(yezi_desktop)]
     pub fn finish_after_ui_exit(&self) -> bool {
         self.tokio.block_on(self.finish_shell_shutdown())
     }
@@ -345,6 +403,7 @@ impl CoreRuntime {
     }
 
     /// 在加载全局配置与打开日志文件前完成目录迁移。
+    #[cfg(yezi_desktop)]
     pub fn prepare(opts: BootstrapOptions) -> PreparedBootstrap {
         let startup_time = std::time::SystemTime::now();
         z_log::install_panic_hook();
@@ -360,19 +419,44 @@ impl CoreRuntime {
         }
     }
 
-    /// 引导并构造隔离的核心运行时实例。
+    #[cfg(any(test, not(yezi_desktop)))]
+    fn prepare_private(opts: BootstrapOptions) -> Result<PreparedBootstrap, BootstrapError> {
+        let paths = private_paths(&opts)?;
+        let app = effective_app_config(&opts);
+        let _ = crate::config::set_process_channel(app.channel);
+        z_log::install_panic_hook();
+        Ok(PreparedBootstrap {
+            opts,
+            app,
+            paths,
+            #[cfg(yezi_desktop)]
+            use_default_data: false,
+            logging_ready: false,
+            startup_time: std::time::SystemTime::now(),
+        })
+    }
+
+    /// 引导并构造隔离的核心运行时实例。移动端必须提供私有数据、缓存与日志的绝对路径。
     pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
-        Self::bootstrap_prepared(Self::prepare(opts))
+        #[cfg(yezi_desktop)]
+        let prepared = Self::prepare(opts);
+        #[cfg(not(yezi_desktop))]
+        let prepared = Self::prepare_private(opts)?;
+        Self::bootstrap_prepared(prepared)
     }
 
     /// 使用已准备的目录引导核心。外部日志器应在此之前挂载。
     pub fn bootstrap_prepared(prepared: PreparedBootstrap) -> Result<Arc<Self>, BootstrapError> {
-        Self::with_plugin_policy(prepared, yezi_plugins::Policy::default())
+        Self::initialize(
+            prepared,
+            #[cfg(yezi_desktop)]
+            yezi_plugins::Policy::default(),
+        )
     }
 
-    pub(crate) fn with_plugin_policy(
+    pub(crate) fn initialize(
         mut prepared: PreparedBootstrap,
-        policy: yezi_plugins::Policy,
+        #[cfg(yezi_desktop)] policy: yezi_plugins::Policy,
     ) -> Result<Arc<Self>, BootstrapError> {
         prepared.prepare_logging();
         let PreparedBootstrap {
@@ -380,6 +464,7 @@ impl CoreRuntime {
             opts,
             app,
             paths,
+            #[cfg(yezi_desktop)]
             use_default_data,
             startup_time,
         } = prepared;
@@ -391,8 +476,17 @@ impl CoreRuntime {
         let logger_guard = if opts.init_logger {
             match z_log::init_standalone(&paths.log_dir) {
                 Ok(guard) => Some(guard),
-                Err(z_log::LogInitError::AlreadyInitialized)
-                | Err(z_log::LogInitError::Io { .. }) => None,
+                Err(z_log::LogInitError::AlreadyInitialized) => None,
+                Err(z_log::LogInitError::Io { path, source }) => {
+                    if !cfg!(yezi_desktop) {
+                        return Err(BootstrapError::Directory {
+                            kind: "log",
+                            path,
+                            reason: source.to_string(),
+                        });
+                    }
+                    None
+                }
             }
         } else {
             None
@@ -410,7 +504,7 @@ impl CoreRuntime {
         let db_path = data_dir.join("yezi.db");
 
         let config_source = crate::config::config_source_summary();
-        let strict_errors = crate::config::is_strict_errors();
+        let strict_errors = !cfg!(yezi_desktop) || crate::config::is_strict_errors();
 
         let (db, db_mode, db_fallback_err) = match Database::open(&db_path) {
             Ok(db) => (db, "disk", None),
@@ -462,6 +556,7 @@ impl CoreRuntime {
 
         let db_arc = Arc::new(Mutex::new(db));
         let state = Arc::new(AppState {
+            #[cfg(yezi_desktop)]
             plugin_session: Default::default(),
             #[cfg(feature = "test-isolated-config")]
             draft_api: Default::default(),
@@ -476,12 +571,15 @@ impl CoreRuntime {
             device_login: Mutex::default(),
             github_token: Mutex::new(saved_token.clone()),
             sync_lock: tokio::sync::Mutex::new(()),
+            #[cfg(yezi_desktop)]
             shared_scan_roots: Default::default(),
             startup_catalog_synced: Default::default(),
             login_notice: Default::default(),
+            #[cfg(yezi_desktop)]
             downloads: crate::installer::DownloadRegistry::new(),
             // Stable, preview and custom databases operate on the same OS resources.
             // Do not silently fall back to process-local locking on filesystem errors.
+            #[cfg(yezi_desktop)]
             install_locks: crate::installer::InstallLockRegistry::with_lock_directory(
                 if cfg!(any(test, feature = "test-isolated-config")) {
                     data_dir.join(".operation-locks")
@@ -489,6 +587,7 @@ impl CoreRuntime {
                     crate::installer::coordination::default_lock_directory()
                 },
             ),
+            #[cfg(yezi_desktop)]
             inventory_scan: tokio::sync::Mutex::new(()),
             data_dir,
             cache_dir,
@@ -497,6 +596,7 @@ impl CoreRuntime {
             signals: signals.clone(),
         });
 
+        #[cfg(yezi_desktop)]
         let plugins = crate::services::plugins::PluginFacade::new(
             &state,
             opts.tokio.clone(),
@@ -504,6 +604,7 @@ impl CoreRuntime {
             policy,
         );
 
+        #[cfg(yezi_desktop)]
         if let Err(error) = crate::installer::startup::reconcile(state.as_ref()) {
             log::warn!("未完成的安装或恢复记录需要人工核对：{error}");
         }
@@ -525,6 +626,7 @@ impl CoreRuntime {
         }
 
         // 测试和隔离数据目录不修改宿主机协议关联。
+        #[cfg(yezi_desktop)]
         let protocol_registered = if opts.register_protocol
             && use_default_data
             && !cfg!(any(test, feature = "test-isolated-config"))
@@ -587,6 +689,7 @@ impl CoreRuntime {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .reset();
+                            #[cfg(yezi_desktop)]
                             state.plugin_session_changed();
                             auth_hub.emit(CoreEvent::OAuthExpired);
                         }
@@ -665,8 +768,11 @@ impl CoreRuntime {
         }
 
         Ok(Arc::new(Self {
+            #[cfg(yezi_desktop)]
             plugins,
+            #[cfg(yezi_desktop)]
             window_writes: Default::default(),
+            #[cfg(yezi_desktop)]
             client_update_tasks: Arc::default(),
             tokio: opts.tokio.clone(),
             generation: 0.into(),
@@ -675,6 +781,7 @@ impl CoreRuntime {
             paths,
             channel,
             signals,
+            #[cfg(yezi_desktop)]
             protocol_registered,
             _logger_guard: logger_guard,
         }))
@@ -720,9 +827,12 @@ impl CoreRuntime {
 
     pub(crate) fn read_snapshot(&self, generation: u64) -> RuntimeSnapshot {
         let mut snapshot = RuntimeSnapshot {
+            #[cfg(yezi_desktop)]
             plugin_revision: self.plugins.revision(),
             generation,
+            #[cfg(yezi_desktop)]
             downloads: self.state.downloads.snapshot(),
+            #[cfg(yezi_desktop)]
             cached_updates: None,
             host_quotas: None,
             quota_revision: 0,
@@ -734,6 +844,7 @@ impl CoreRuntime {
 
     /// 重试只读取未知字段，已确认的空集合、身份与配额修订号保持在首次读取的位置。
     pub(crate) fn read_missing_snapshot_fields(&self, snapshot: &mut RuntimeSnapshot) {
+        #[cfg(yezi_desktop)]
         if snapshot.cached_updates.is_none() {
             snapshot.cached_updates =
                 crate::services::updates_check::get_cached_updates(&self.state).ok();
@@ -780,6 +891,7 @@ impl CoreRuntime {
     }
 
     /// 本实例引导期是否实际执行了 `yezi://` 协议注册。
+    #[cfg(yezi_desktop)]
     pub fn protocol_registered(&self) -> bool {
         self.protocol_registered
     }
@@ -817,6 +929,7 @@ impl CoreRuntime {
     }
 
     /// 安装、下载、卸载、启动与版本管理门面。
+    #[cfg(yezi_desktop)]
     pub fn installer(&self) -> crate::services::InstallerFacade {
         crate::services::InstallerFacade {
             state: Arc::clone(&self.state),
@@ -824,6 +937,7 @@ impl CoreRuntime {
     }
 
     /// 客户端二进制自更新（与目录应用更新独立）。
+    #[cfg(yezi_desktop)]
     pub fn client_update(&self) -> crate::services::ClientUpdateFacade {
         crate::services::ClientUpdateFacade {
             state: Arc::clone(&self.state),
@@ -835,6 +949,7 @@ impl CoreRuntime {
     }
 
     /// 更新检查与更新规则（跳过/冻结/隐藏）门面。
+    #[cfg(yezi_desktop)]
     pub fn updates(&self) -> crate::services::UpdatesFacade {
         crate::services::UpdatesFacade {
             state: Arc::clone(&self.state),
@@ -842,6 +957,7 @@ impl CoreRuntime {
     }
 
     /// 本地应用扫描与导入门面。
+    #[cfg(yezi_desktop)]
     pub fn scanner(&self) -> crate::services::ScannerFacade {
         crate::services::ScannerFacade {
             state: Arc::clone(&self.state),
@@ -893,6 +1009,7 @@ impl CoreRuntime {
     /// 应用设置、运行期配置与独立 `ui_prefs` 存储门面。
     pub fn settings(&self) -> crate::services::SettingsFacade {
         crate::services::SettingsFacade {
+            #[cfg(yezi_desktop)]
             window_writes: self.window_writes.clone(),
             state: Arc::clone(&self.state),
         }
@@ -906,10 +1023,14 @@ impl CoreRuntime {
     }
 
     /// 深链解析、CLI 参数消费与外链打开门面。
+    #[cfg(yezi_desktop)]
     pub fn system(&self) -> crate::services::SystemFacade {
         crate::services::SystemFacade
     }
 }
+
+#[cfg(test)]
+mod private_tests;
 
 #[cfg(test)]
 mod tests {

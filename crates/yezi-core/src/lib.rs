@@ -1,6 +1,7 @@
 pub use yezi_catalog::{github, icons, launchpad, oauth, recommend, repositories, trends};
 pub use yezi_db as db;
 pub use yezi_db::error;
+#[cfg(yezi_desktop)]
 pub use yezi_desktop::{deeplink, installer, self_update, window_material, window_size};
 pub use yezi_model::date_utils;
 pub use yezi_net::{app_dirs, events, forge, log_support, mirror, proxy};
@@ -12,12 +13,14 @@ pub mod models;
 pub use yezi_assets as release_assets;
 pub mod event_stream;
 pub mod runtime;
+#[cfg(yezi_desktop)]
 pub use yezi_scanner as scanner;
-#[cfg(test)]
+#[cfg(all(test, yezi_desktop))]
 mod installer_e2e_tests;
 pub mod services;
 #[cfg(test)]
 pub(crate) use yezi_net::test_support;
+#[cfg(yezi_desktop)]
 pub mod userdata;
 pub mod z_log;
 
@@ -33,6 +36,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub struct AppState {
+    #[cfg(yezi_desktop)]
     pub(crate) plugin_session: std::sync::OnceLock<std::sync::Weak<yezi_plugins::Plugins>>,
     #[cfg(feature = "test-isolated-config")]
     draft_api: std::sync::OnceLock<String>,
@@ -49,13 +53,17 @@ pub struct AppState {
     /// 登录成功后唤醒本地库刷新；尚无等待者时保留一次。
     pub(crate) login_notice: tokio::sync::Notify,
     /// 盘点串行化，不在文件探测或网络检查期间持有数据库锁。
+    #[cfg(yezi_desktop)]
     pub(crate) inventory_scan: tokio::sync::Mutex<()>,
+    #[cfg(yezi_desktop)]
     pub(crate) shared_scan_roots: services::scanner::SharedScanRoots,
     /// Unacknowledged startup catalog synchronization for this runtime.
     pub(crate) startup_catalog_synced: services::startup::StartupCatalogSync,
     /// 在途下载任务注册表（供 `cancel_download` 协同取消并保护安装期不误取消）。
+    #[cfg(yezi_desktop)]
     pub downloads: crate::installer::DownloadRegistry,
     /// 按 canonical `app_id` 的安装/更新/卸载并发互斥锁。
+    #[cfg(yezi_desktop)]
     pub install_locks: crate::installer::InstallLockRegistry,
     /// 实例级应用数据根目录（由 `CoreRuntime::bootstrap` 解析）。
     pub data_dir: PathBuf,
@@ -83,6 +91,7 @@ impl AppState {
         Self {
             #[cfg(feature = "test-isolated-config")]
             draft_api: Default::default(),
+            #[cfg(yezi_desktop)]
             plugin_session: Default::default(),
             db: Arc::new(Mutex::new(db)),
             catalog,
@@ -93,9 +102,13 @@ impl AppState {
             sync_lock: tokio::sync::Mutex::new(()),
             login_notice: Default::default(),
             startup_catalog_synced: Default::default(),
+            #[cfg(yezi_desktop)]
             downloads: crate::installer::DownloadRegistry::new(),
+            #[cfg(yezi_desktop)]
             install_locks: crate::installer::InstallLockRegistry::new(),
+            #[cfg(yezi_desktop)]
             inventory_scan: tokio::sync::Mutex::new(()),
+            #[cfg(yezi_desktop)]
             shared_scan_roots: Default::default(),
             cache_dir: data_dir.join("cache"),
             data_dir,
@@ -183,6 +196,7 @@ impl AppState {
 }
 
 impl AppState {
+    #[cfg(yezi_desktop)]
     pub(crate) async fn durable<T, E>(
         &self,
         work: impl std::future::Future<Output = Result<T, E>> + Send + 'static,
@@ -203,6 +217,7 @@ impl AppState {
 }
 
 impl yezi_catalog::CatalogHost for AppState {
+    #[cfg(yezi_desktop)]
     fn asset_target_host(&self) -> yezi_assets::TargetHost {
         #[cfg(test)]
         if let Ok(host) = crate::installer_e2e_tests::CHECKSUM_HOST_FIXTURE.try_with(|h| *h) {
@@ -237,6 +252,7 @@ impl yezi_catalog::CatalogHost for AppState {
     }
 }
 
+#[cfg(yezi_desktop)]
 impl yezi_desktop::installer::InstallerHost for AppState {
     #[cfg(all(test, target_os = "linux"))]
     fn deb_test_system(&self) -> Option<Arc<crate::installer::DebSandbox>> {

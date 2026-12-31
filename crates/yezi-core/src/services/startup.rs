@@ -1,8 +1,8 @@
 use super::settings::{effective_settings, ShellStartupSettings};
 use crate::db::CustomAppEntry;
-use crate::models::{
-    DownloadTask, HostQuotaEvent, SharedUpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp,
-};
+#[cfg(yezi_desktop)]
+use crate::models::{DownloadTask, SharedUpdateItem, UpdateRule};
+use crate::models::{HostQuotaEvent, WatchUpdatedPayload, WatchedApp};
 use crate::oauth::OAuthUser;
 use crate::AppState;
 use serde::Serialize;
@@ -23,14 +23,17 @@ pub struct StartupSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watch_notifications: Option<Vec<WatchUpdatedPayload>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg(yezi_desktop)]
     pub update_rules: Option<Vec<UpdateRule>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_apps: Option<Vec<CustomAppEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg(yezi_desktop)]
     pub cached_updates: Option<Vec<SharedUpdateItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth_user: Option<Option<OAuthUser>>,
     pub oauth_refresh_needed: bool,
+    #[cfg(yezi_desktop)]
     pub downloads: Vec<DownloadTask>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_quotas: Option<Vec<HostQuotaEvent>>,
@@ -89,7 +92,9 @@ pub(crate) fn read(
                 })
                 .map(|seed| seed.settings.clone())
                 .or_else(|| effective_settings(db.get_all_settings().ok()?).ok());
+            #[cfg(yezi_desktop)]
             let update_rules = db.get_all_rules().ok();
+            #[cfg(yezi_desktop)]
             let cached_updates = update_rules.as_ref().and_then(|rules| {
                 Some(super::updates_check::filter_cached_updates(
                     db.get_installed_apps().ok()?,
@@ -123,8 +128,10 @@ pub(crate) fn read(
                 favorites: db.get_favorites().ok(),
                 watched: db.get_watched_apps().ok(),
                 watch_notifications: db.get_pending_watch_notifications().ok(),
+                #[cfg(yezi_desktop)]
                 update_rules,
                 custom_apps: db.list_custom_apps(true).ok(),
+                #[cfg(yezi_desktop)]
                 cached_updates,
                 oauth_user,
                 oauth_refresh_needed,
@@ -136,6 +143,7 @@ pub(crate) fn read(
     });
     StartupSnapshot {
         generation,
+        #[cfg(yezi_desktop)]
         downloads: state.downloads.snapshot(),
         startup_catalog_sync_token: state.startup_catalog_synced.pending(),
         ..local.unwrap_or_else(|| StartupSnapshot {

@@ -1,10 +1,9 @@
 //! `stores` 全域单元测试与 GPUI headless 集成测试。
 
 use super::*;
-use crate::app_runtime::{
-    build_tokio_runtime, spawn_core_event_pump, spawn_core_event_pump_with_stream, YeziGlobal,
-};
+use crate::app_runtime::{spawn_core_event_pump, spawn_core_event_pump_with_stream, YeziGlobal};
 use crate::i18n::Locale;
+pub(super) use crate::test_support::make_test_core;
 use crate::test_support::wait_until;
 use crate::theme::{self, NoticeTone};
 use gpui::TestAppContext;
@@ -20,7 +19,6 @@ use yezi_core::models::{
     UpdateRule, VersionSource, WatchUpdatedPayload,
 };
 use yezi_core::oauth::OAuthUser;
-use yezi_core::runtime::{BootstrapOptions, CoreRuntime};
 
 pub(super) fn make_summary(id: &str, platforms: &[&str]) -> AppSummary {
     let mut parts = id.splitn(2, '/');
@@ -135,20 +133,6 @@ pub(super) fn make_custom_entry(
         updated_at: 1_700_000_000,
         archived,
     }
-}
-
-pub(super) fn make_test_core(
-    dir: &std::path::Path,
-) -> (Arc<tokio::runtime::Runtime>, Arc<CoreRuntime>) {
-    let tokio = build_tokio_runtime().unwrap();
-    let mut opts = BootstrapOptions::new(tokio.handle().clone());
-    opts.data_dir = Some(dir.to_path_buf());
-    opts.background_tasks = false;
-    opts.init_logger = false;
-    opts.register_protocol = false;
-    let core = yezi_core::runtime::CoreRuntime::bootstrap(opts).unwrap();
-    crate::test_support::use_offline_catalog_fixture(&core);
-    (tokio, core)
 }
 
 #[test]

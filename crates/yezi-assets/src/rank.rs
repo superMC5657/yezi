@@ -78,20 +78,15 @@ impl TargetHost {
 }
 
 const fn current_target_os_enum() -> DetectedOs {
-    #[cfg(target_os = "windows")]
-    {
+    if cfg!(target_os = "windows") {
         DetectedOs::Windows
-    }
-    #[cfg(target_os = "macos")]
-    {
+    } else if cfg!(target_os = "macos") {
         DetectedOs::MacOS
-    }
-    #[cfg(target_os = "linux")]
-    {
+    } else if cfg!(target_os = "linux") {
         DetectedOs::Linux
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
+    } else if cfg!(target_os = "android") {
+        DetectedOs::Android
+    } else {
         DetectedOs::Unknown
     }
 }
@@ -144,7 +139,7 @@ const fn current_target_arch_enum() -> DetectedArch {
     }
 }
 
-/// 获取当前系统平台标识字符串（windows / macos / linux / all）。
+/// 获取当前系统平台标识字符串（windows / macos / linux / android / all）。
 pub fn current_target_os() -> &'static str {
     current_target_os_enum().as_str()
 }

@@ -1,9 +1,12 @@
-//! 桌面双壳共享的领域门面集合（经 [`crate::runtime::CoreRuntime`] 访问）。
+//! 共享的领域门面集合（经 [`crate::runtime::CoreRuntime`] 访问）。
 
+#[cfg(yezi_desktop)]
 pub use super::client_update::{
     ClientUpdateCheck, ClientUpdateFacade, ClientUpdateOffer, ClientUpdateProgress, InstallOutcome,
     SelfUpdateError,
 };
+#[cfg(yezi_desktop)]
+use super::DownloadAssetResult;
 use crate::db::{CustomAppEntry, FeedbackScope};
 use crate::github::models::CatalogItem;
 use crate::icons::{IconCycleResult, IconHit};
@@ -12,27 +15,34 @@ use crate::launchpad::{
     LaunchpadPreflightResult, LaunchpadPulseItem, LaunchpadReactionResult, LaunchpadUpvoteResult,
 };
 use crate::models::{
-    AppDetail, AppSummary, DeepLinkAction, DeveloperProfile, DevicePollResult, DownloadTask,
-    FavoriteEntry, HydratedRepoCard, ImportUserDataResult, InstalledApp, ReadmeVariantsResponse,
-    SearchListCacheEntry, SharedUpdateItem, StarredFeedCacheEntry, StarredPageResult,
-    SyncCatalogResult, UpdateRule, WatchDismissedEntry, WatchUpdatedPayload, WatchedApp,
+    AppDetail, AppSummary, DeveloperProfile, DevicePollResult, FavoriteEntry, HydratedRepoCard,
+    ReadmeVariantsResponse, SearchListCacheEntry, StarredFeedCacheEntry, StarredPageResult,
+    SyncCatalogResult, WatchDismissedEntry, WatchUpdatedPayload, WatchedApp,
+};
+#[cfg(yezi_desktop)]
+use crate::models::{
+    DeepLinkAction, DownloadTask, ImportUserDataResult, InstalledApp, SharedUpdateItem, UpdateRule,
 };
 use crate::oauth::{DeviceStartResult, OAuthUser, StarRepoOutcome};
 use crate::recommend::FeaturedPage;
+#[cfg(yezi_desktop)]
 use crate::scanner::scan_dirs::CustomScanDirEntry;
+#[cfg(yezi_desktop)]
 use crate::scanner::{AppMatchResult, ImportAppRequest};
 use crate::trends::models::{TrendBoardId, TrendBoardResponse};
 use crate::{AppResult, AppState};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(yezi_desktop)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 // Pin measured large service futures before passing them by value through
 // task-local signals and UI dispatch, as the Rust debug stack is still bounded.
 use super::{
-    AffinityProfileSummary, DownloadAssetResult, FeedPage, LatestWindow, LicenseAllowlist,
-    OnlineSearchResult, ProxyTestResult, ReactionContent, RecentlyViewedApp, RuntimeConfigPayload,
-    SimilarAppsResponse, TrendEnrichRequest,
+    AffinityProfileSummary, FeedPage, LatestWindow, LicenseAllowlist, OnlineSearchResult,
+    ProxyTestResult, ReactionContent, RecentlyViewedApp, RuntimeConfigPayload, SimilarAppsResponse,
+    TrendEnrichRequest,
 };
 
 /// `get_similar_apps` 强类型查询入参。
@@ -461,10 +471,12 @@ impl CustomAppsFacade {
 }
 
 #[derive(Clone)]
+#[cfg(yezi_desktop)]
 pub struct InstallerFacade {
     pub(crate) state: Arc<AppState>,
 }
 
+#[cfg(yezi_desktop)]
 impl InstallerFacade {
     pub async fn cached_card_actions(
         &self,
@@ -730,10 +742,12 @@ impl InstallerFacade {
 }
 
 #[derive(Clone)]
+#[cfg(yezi_desktop)]
 pub struct UpdatesFacade {
     pub(crate) state: Arc<AppState>,
 }
 
+#[cfg(yezi_desktop)]
 impl UpdatesFacade {
     pub async fn check_for_updates(
         &self,
@@ -785,10 +799,12 @@ impl UpdatesFacade {
 }
 
 #[derive(Clone)]
+#[cfg(yezi_desktop)]
 pub struct ScannerFacade {
     pub(crate) state: Arc<AppState>,
 }
 
+#[cfg(yezi_desktop)]
 impl ScannerFacade {
     pub fn list_unavailable_links(&self) -> AppResult<Vec<super::UnavailableLink>> {
         super::scanner::list_unavailable_links(&self.state)
@@ -834,6 +850,7 @@ pub struct SocialFacade {
 }
 
 impl SocialFacade {
+    #[cfg(yezi_desktop)]
     pub fn validate_export_file_name(&self, value: &str) -> AppResult<String> {
         Ok(super::history::validate_export_file_name(value)?)
     }
@@ -897,6 +914,7 @@ impl SocialFacade {
         super::history::get_watch_notifications(&self.state)
     }
 
+    #[cfg(yezi_desktop)]
     pub async fn check_watched_updates(
         &self,
         force_refresh: bool,
@@ -967,10 +985,12 @@ impl SocialFacade {
             .await
     }
 
+    #[cfg(yezi_desktop)]
     pub fn import_user_data(&self, json: &str) -> AppResult<ImportUserDataResult> {
         super::history::import_user_data(&self.state, json.to_string())
     }
 
+    #[cfg(yezi_desktop)]
     pub async fn export_backup_to(&self, path: &Path) -> AppResult<super::BackupExport> {
         self.state
             .scope(super::history::export_backup_to(&self.state, path))
@@ -1371,6 +1391,7 @@ impl TrendsFacade {
 
 #[derive(Clone)]
 pub struct SettingsFacade {
+    #[cfg(yezi_desktop)]
     pub(crate) window_writes: super::window_writes::WindowWrites,
     pub(crate) state: Arc<AppState>,
 }
@@ -1390,14 +1411,17 @@ impl SettingsFacade {
         Ok(["theme", "ui_scale", "font_size"].map(|key| db.get_setting(key).ok().flatten()))
     }
 
+    #[cfg(yezi_desktop)]
     pub fn window_size_inputs(&self) -> (Option<String>, Option<String>) {
         super::settings::load_window_size_settings(&self.state)
     }
 
+    #[cfg(yezi_desktop)]
     pub fn save_window_size(&self, value: &str) -> AppResult<()> {
         self.window_writes.save(&self.state, value)
     }
 
+    #[cfg(yezi_desktop)]
     pub fn flush_window_size(&self) -> AppResult<()> {
         self.window_writes.flush()
     }
@@ -1482,8 +1506,10 @@ impl NetworkFacade {
 }
 
 #[derive(Clone)]
+#[cfg(yezi_desktop)]
 pub struct SystemFacade;
 
+#[cfg(yezi_desktop)]
 impl SystemFacade {
     pub fn expand_env_path(&self, path: &str) -> PathBuf {
         crate::installer::expand_env_path(path)

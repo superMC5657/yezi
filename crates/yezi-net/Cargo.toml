@@ -19,7 +19,6 @@ serde_json.workspace = true
 time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-reqwest.workspace = true
 encoding_rs = "0.8"
 mime = "0.3"
 zip.workspace = true
@@ -34,6 +33,12 @@ base64 = "0.22"
 sha2.workspace = true
 sha1_smol = "1"
 tempfile.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { workspace = true, features = ["rustls-tls-webpki-roots", "charset", "http2", "system-proxy"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { workspace = true, features = ["default"] }
 
 [dev-dependencies]
 yezi-net = { path = ".", features = ["test-isolated-config", "test-support"] }

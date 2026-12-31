@@ -6,6 +6,9 @@ license.workspace = true
 description = "Desktop local application scanner and inverted-index matcher for YeZi"
 authors = ["superMC"]
 
+[features]
+test-isolated-config = []
+
 [dependencies]
 log.workspace = true
 yezi-model.workspace = true

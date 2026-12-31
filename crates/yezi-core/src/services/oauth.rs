@@ -250,11 +250,13 @@ fn commit_login(
             state
                 .signals
                 .replace_oauth_session_with_fallback(None, fallback.as_deref());
+            #[cfg(yezi_desktop)]
             state.plugin_session_changed();
         }
         return Err(error);
     }
     state.signals.replace_oauth_session(Some(clean_token));
+    #[cfg(yezi_desktop)]
     state.plugin_session_changed();
     if let Ok(mut token) = state.github_token.lock() {
         *token = Some(clean_token.to_owned());
@@ -321,6 +323,7 @@ where
                                 .as_ref()
                                 .is_none_or(|old| !old.login.eq_ignore_ascii_case(&user.login))
                             {
+                                #[cfg(yezi_desktop)]
                                 state.plugin_session_changed();
                             }
                             return Ok(Some(user));
@@ -361,6 +364,7 @@ pub(crate) fn revoke_manual_oauth_session(state: &AppState) -> crate::AppResult<
     state
         .signals
         .replace_oauth_session_with_fallback(None, fallback.as_deref());
+    #[cfg(yezi_desktop)]
     state.plugin_session_changed();
     Ok(fallback)
 }

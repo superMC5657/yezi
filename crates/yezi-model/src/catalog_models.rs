@@ -140,21 +140,14 @@ impl CatalogItem {
     }
 
     /// 当前编译目标对应的平台键（与 catalog.json identifiers 的键对齐）。
-    pub fn current_platform_key() -> &'static str {
-        #[cfg(target_os = "windows")]
-        {
-            "windows"
-        }
-        #[cfg(target_os = "linux")]
-        {
+    pub const fn current_platform_key() -> &'static str {
+        if cfg!(target_os = "linux") {
             "linux"
-        }
-        #[cfg(target_os = "macos")]
-        {
+        } else if cfg!(target_os = "macos") {
             "macos"
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-        {
+        } else if cfg!(target_os = "android") {
+            "android"
+        } else {
             "windows"
         }
     }
@@ -183,8 +176,7 @@ impl CatalogItem {
         if !native.is_empty() {
             return native;
         }
-        // 非 Windows 回退：windows 标识去扩展名后仍可用于 PATH/desktop 匹配。
-        // Windows 自身直接返回空（exe_candidates(repo) 兜底语义）。
+        // 只有 Linux 可将 Windows 标识去扩展名后用于 PATH/desktop 匹配。
         if key == "linux" {
             let win = self.get_identifiers("windows");
             if !win.is_empty() {
@@ -722,6 +714,30 @@ mod tests {
             platforms,
             identifiers: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn android_identifiers_never_fall_back_to_desktop_executables() {
+        fn check(item: &CatalogItem, platform: &str, expected: &[&str]) {
+            assert_eq!(item.get_identifiers_for_platform(platform), expected);
+            if platform == CatalogItem::current_platform_key() {
+                assert_eq!(item.get_native_identifiers(), expected);
+            }
+        }
+
+        let mut item = dummy_item(vec!["android".into(), "windows".into()]);
+        item.identifiers = HashMap::from([
+            ("android".into(), vec!["org.example.app".into()]),
+            ("windows".into(), vec!["Example.exe".into()]),
+        ]);
+        check(&item, "android", &["org.example.app"]);
+        check(&item, "windows", &["Example.exe"]);
+
+        item.identifiers.remove("android");
+        check(&item, "android", &[]);
+        check(&item, "windows", &["Example.exe"]);
+        check(&item, "linux", &["Example"]);
+        check(&item, "macos", &[]);
     }
 
     #[test]

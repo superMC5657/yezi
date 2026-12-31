@@ -3,6 +3,61 @@ use gpui::{AppContext as _, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use yezi_core::scanner::ScannedRawApp;
 
+#[path = "../../../../../tests/fixtures/desktop_scan.rs"]
+mod desktop_scan;
+
+#[gpui::test]
+fn desktop_startup_restores_cancellable_download_and_searches_and_scans_offline(
+    cx: &mut TestAppContext,
+) {
+    use crate::test_support::wait_until;
+    use desktop_scan::ID;
+
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, core) = crate::test_support::make_test_core(dir.path());
+    let _scan = desktop_scan::portable_app(&core);
+    let (guard, cancelled) = core.state.downloads.register(ID);
+
+    let store = cx.update(|cx| {
+        crate::window::init_components(cx);
+        Locale::init(cx, Locale::EnUs);
+        YeziGlobal::init(cx, core.clone(), runtime.clone());
+        crate::theme::init(cx);
+        AppStore::init(cx)
+    });
+    wait_until(cx, |cx| store.read(cx).is_startup_loaded());
+    store.update(cx, |s, cx| {
+        assert!(!*cancelled.borrow());
+        s.cancel_download(ID, cx);
+        assert!(*cancelled.borrow());
+        s.submit_catalog_search("LocalSend".into(), cx);
+    });
+    drop(guard);
+    wait_until(cx, |cx| !store.read(cx).search.is_searching_local);
+    cx.read(|cx| {
+        assert!(store
+            .read(cx)
+            .catalog
+            .search_local_apps
+            .iter()
+            .any(|row| row.core.id == ID));
+    });
+    let modal = cx.update(|cx| cx.new(|cx| AppImportModal::new(store, cx)));
+    wait_until(cx, |cx| !modal.read(cx).is_loading);
+    cx.read(|cx| {
+        let modal = modal.read(cx);
+        assert_eq!(modal.error, None);
+        assert_eq!(modal.matches.len(), 1);
+        assert_eq!(modal.matches[0].catalog_id, ID);
+        assert_eq!(
+            modal.matches[0].scanned.source_kind,
+            Some(SourceKind::PortableDir)
+        );
+    });
+    assert!(core.finish_after_ui_exit());
+}
+
 fn sample_candidate(
     kind: SourceKind,
     confidence: f32,

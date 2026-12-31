@@ -104,6 +104,7 @@ pub fn get_cli_deep_link() -> Option<String> {
 
 pub use yezi_desktop::browser::{open_external_url, validate_external_http_url};
 
+#[cfg(any(windows, test))]
 pub(crate) use crate::installer::paths::is_windows_network_path;
 
 /// 在系统文件管理器中打开路径或高亮文件。
