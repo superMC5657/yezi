@@ -8,7 +8,7 @@ import { useStartup } from './useStartup';
 import { useFavorites } from './useFavorites';
 import { AppList, Dialog, Loading, Notice } from './components';
 import { HomePage } from './HomePage';
-import { DiscoverPage, type Filter } from './DiscoverPage';
+import { DiscoverPage, type DiscoverState, type Filter } from './DiscoverPage';
 import { DetailPage } from './DetailPage';
 
 const navigation = [
@@ -22,6 +22,7 @@ const tabs = navigation.filter(tab => tab.Icon !== null);
 type Tab = typeof tabs[number]['id'];
 interface Route {
   tab: Tab;
+  discover?: DiscoverState;
   device?: boolean;
   app?: CatalogRow;
   overlay?: 'help' | Filter;
@@ -53,6 +54,7 @@ export function App() {
   const { tab, device, app, overlay } = route;
   const subpage = !!(device || app);
   const [discovered, setDiscovered] = useState(tab === 'discover');
+  const readDiscover = useRef<() => DiscoverState>(null);
   const previous = useRef<HTMLElement>(null);
   const detail = useRef<HTMLElement>(null);
 
@@ -71,6 +73,12 @@ export function App() {
   }, [subpage]);
 
   function push(next: Route) {
+    if (tab === 'discover' && !subpage && readDiscover.current) {
+      // A WebView reload may rebuild either the list or the page covering it.
+      const discover = readDiscover.current();
+      history.replaceState({ ...route, discover }, '');
+      next = { ...next, discover };
+    }
     if (!next.overlay && (next.device || next.app) && document.activeElement instanceof HTMLElement) {
       previous.current = document.activeElement;
     }
@@ -111,13 +119,11 @@ export function App() {
         </button>
       </header>
       <main aria-label="首页" inert={!!overlay} hidden={subpage || tab !== 'home'}>
-        <HomePage startup={startup} open={open} discover={() => navigate('discover')} />
+        {tab === 'home' && <HomePage startup={startup} open={open} discover={() => navigate('discover')} />}
       </main>
       {discovered && (
-        <main aria-label="发现" inert={!!overlay} hidden={subpage || tab !== 'discover'}>
-          <DiscoverPage startup={startup} open={open} filter={overlay === 'help' ? undefined : overlay}
-            showFilter={overlay => push({ tab, overlay })} />
-        </main>
+        <DiscoverPage ref={readDiscover} initial={route.discover} startup={startup} open={open}
+          hidden={subpage || tab !== 'discover'} overlay={overlay} showFilter={overlay => push({ tab, overlay })} />
       )}
       <main aria-label="我的" inert={!!overlay} hidden={subpage || tab !== 'mine'}>
         <PageHeader title="我的" />
@@ -131,8 +137,11 @@ export function App() {
       </main>
       {subpage ? (
         <main ref={detail} inert={!!overlay} tabIndex={-1} aria-label={app?.name || '设备信息'} className="subpage">
-          {app ? <DetailPage key={app.id} app={app} favorites={favorites} automatic={tab !== 'mine'}
-            revision={startup.snapshot?.generation} offline={startup.offline} /> : <Device {...startup} />}
+          {app ? startup.readFailed && !startup.snapshot
+            ? <Notice retry={startup.retry}>无法打开本地目录</Notice>
+            : <DetailPage key={app.id} app={app} favorites={favorites} automatic={tab !== 'mine'}
+                revision={startup.snapshot?.generation} offline={startup.offline} />
+            : <Device {...startup} />}
         </main>
       ) : (
         <nav aria-label="主导航" inert={!!overlay}>

@@ -118,6 +118,15 @@ impl ReleaseEvidence {
     }
 
     pub fn matches_detail(&self, detail: &AppDetail) -> bool {
+        if self.tag.is_none() {
+            // 撤版证据只与明确确认的空发布相容，不能恢复旧资产或未知状态。
+            return self == &Self::default()
+                && detail.release.as_ref().is_some_and(|record| {
+                    record.status == yezi_model::models::ReleaseStatus::Empty && record.id.is_none()
+                })
+                && detail.core.latest_version.is_empty()
+                && detail.releases.is_empty();
+        }
         self.tag.as_deref() == Some(detail.core.latest_version.trim())
             && self
                 .release_id

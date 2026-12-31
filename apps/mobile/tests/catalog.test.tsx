@@ -76,7 +76,7 @@ afterEach(() => {
 });
 
 it('discards an old search and preserves filters, scroll, loaded pages and keyboard focus on return', async () => {
-  render(<App />);
+  const view = render(<App />);
   await screen.findByText('精选');
   expect(screen.getAllByRole('navigation')[0].textContent).toBe('首页发现我的');
   tap('发现');
@@ -89,7 +89,7 @@ it('discards an old search and preserves filters, scroll, loaded pages and keybo
   const stale = deferred<BrowsePage>();
   browse.mockReturnValueOnce(stale.promise)
     .mockResolvedValueOnce({ ...page, total: 2, has_more: true })
-    .mockResolvedValueOnce({ items: [other], total: 2, has_more: false });
+    .mockResolvedValueOnce({ items: [other, local], total: 2, has_more: false });
   change('slow');
   await waitFor(() => expect(browse).toHaveBeenCalledTimes(3));
   change('send');
@@ -97,6 +97,8 @@ it('discards an old search and preserves filters, scroll, loaded pages and keybo
   expect(screen.getByRole('heading', { name: '发现 2' })).toBeTruthy();
   tap('加载更多');
   await main().findByText('Other');
+  expect(main().getAllByRole('button', { name: /详情$/ }).map(row => row.getAttribute('aria-label')))
+    .toEqual(['查看 Other 详情', '查看 LocalSend 详情']);
   expect(call).toHaveBeenCalledWith('browse_apps',
     { query: 'send', category: 'network', platforms: ['android'], page: 2 });
   await act(async () => stale.finish({ items: [], total: 0, has_more: false }));
@@ -111,6 +113,44 @@ it('discards an old search and preserves filters, scroll, loaded pages and keybo
   expect(button(/分类，当前为网络应用/)).toBeTruthy();
   expect(main().getByText('Other')).toBeTruthy();
   expect(browse).toHaveBeenCalledTimes(5);
+
+  // Rebuild the document on the detail route, then return before the saved prefix arrives.
+  browse.mockResolvedValueOnce({ ...page, total: 2, has_more: true })
+    .mockResolvedValueOnce({ items: [local, other], total: 2, has_more: false });
+  tap(/平台，当前为 Android/);
+  tap('全部平台');
+  await back();
+  await main().findByText('加载更多');
+  tap('加载更多');
+  await main().findByText('Other');
+  screen.getByRole('main').scrollTop = 378;
+  tap('查看 LocalSend 详情');
+  await screen.findByText('改进文件传输');
+  view.unmount();
+  const pending = deferred<BrowsePage>();
+  browse.mockReturnValueOnce(pending.promise);
+  call.mockClear();
+  const restored = render(<App />);
+  await main().findByText('改进文件传输');
+  await back();
+  expect(screen.getByDisplayValue('send')).toBeTruthy();
+  expect(button(/分类，当前为网络应用/)).toBeTruthy();
+  expect(button(/平台，当前为 全部平台/)).toBeTruthy();
+  await waitFor(() => expect(call).toHaveBeenCalledWith('browse_apps', {
+    query: 'send', category: 'network', platforms: ['windows', 'macos', 'linux', 'ios', 'android', 'other'], page: 2,
+  }));
+  await act(async () => pending.finish({ items: [local, other], total: 2, has_more: false }));
+  await main().findByText('Other');
+  expect(screen.getByRole('main').scrollTop).toBe(378);
+  expect(browse).toHaveBeenCalledTimes(8);
+
+  restored.unmount();
+  browse.mockResolvedValueOnce({ items: [other, local], total: 2, has_more: false });
+  render(<App />);
+  await main().findByText('Other');
+  expect(screen.getByDisplayValue('send')).toBeTruthy();
+  expect(screen.getByRole('main').scrollTop).toBe(378);
+  expect(browse).toHaveBeenCalledTimes(9);
 });
 
 it('keeps failure, no matches, empty selection and all platforms distinct', async () => {
@@ -236,4 +276,60 @@ it('a manual refresh from favorites never enables automatic network requests', a
   await waitFor(() => expect(detail).toHaveBeenCalledWith(local.id, 'refresh'));
   await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
   expect(detail.mock.calls.map(([, mode]) => mode)).toEqual(['cached', 'cached', 'refresh', 'cached']);
+});
+
+it('renews the featured visit only on re-entry from another tab', async () => {
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.25);
+  const seeds = () => call.mock.calls.filter(([name]) => name === 'browse_home').map(([, args]) => args);
+  render(<App />);
+  await screen.findByText('精选');
+  tap('查看 LocalSend 详情');
+  await back();
+  await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
+  expect(seeds()).toHaveLength(2);
+  expect(seeds()[1]).toEqual(seeds()[0]);
+  tap('我的');
+  random.mockReturnValue(0.5);
+  await back();
+  await waitFor(() => expect(seeds()).toHaveLength(3));
+  expect(seeds()[2]).not.toEqual(seeds()[0]);
+});
+
+it.each(['success', 'failure', 'source change'])('keeps a manual refresh across rotation: %s', async result => {
+  const pending = deferred<Detail>();
+  favorites.mockResolvedValue([{ ...local, latest_version: 'v-old', released_at: '2020-01-01' }]);
+  detail.mockImplementation(async (_, mode) => mode === 'refresh' ? pending.promise : release);
+  render(<App />);
+  tap('我的');
+  await main().findByText('LocalSend');
+  tap('查看 LocalSend 详情');
+  await main().findByText(release.changelog);
+  tap('刷新详情');
+  await waitFor(() => expect(detail).toHaveBeenCalledWith(local.id, 'refresh'));
+  if (result === 'source change') detail.mockResolvedValue({ ...uncached, release_repo: 'org/new' });
+  await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
+  await act(async () => pending.finish(result === 'failure'
+    ? { ...release, status: 'unavailable', is_stale: true }
+    : { ...release, changelog: '手动刷新完成' }));
+  expect(detail.mock.calls.filter(([, mode]) => mode !== 'cached')).toEqual([[local.id, 'refresh']]);
+  if (result === 'source change') {
+    expect(main().getByText('org/new')).toBeTruthy();
+    expect(main().queryByText(/v-old|2020-01-01|手动刷新完成/)).toBeNull();
+  } else {
+    expect(main().getByText(result === 'failure' ? /发布信息请求失败/ : '手动刷新完成')).toBeTruthy();
+  }
+});
+
+it('can retry startup and a failed offline cache read from a restored detail', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+  history.replaceState({ tab: 'mine', app: local }, '');
+  call.mockRejectedValueOnce(Error('storage'));
+  detail.mockRejectedValueOnce(Error('read'));
+  render(<App />);
+  await main().findByText(/无法打开本地目录/);
+  tap('重试');
+  await main().findByText(/无法读取缓存详情/);
+  tap('重试');
+  await main().findByText(release.changelog);
+  expect(detail.mock.calls).toEqual([[local.id, 'cached'], [local.id, 'cached']]);
 });

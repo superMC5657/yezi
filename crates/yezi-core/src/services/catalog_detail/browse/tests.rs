@@ -64,7 +64,7 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
         state: first.clone(),
     };
     let local = detail
-        .browse_detail("Acme/TOOL", true, false)
+        .browse_detail("Acme/TOOL", BrowseMode::Cached)
         .await
         .unwrap();
     assert_eq!(local.status, BrowseStatus::Uncached);
@@ -73,7 +73,7 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
     assert!(local.version.is_none() && local.has_apk.is_none());
 
     let api = server(Some("Tool.apk")).await;
-    let live = browse_from(&first, APP, false, false, sources(&api))
+    let live = browse_from(&first, APP, BrowseMode::Normal, sources(&api))
         .await
         .unwrap();
     assert!(!api.requests().join("").contains("/acme/tool/releases/"));
@@ -85,7 +85,7 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
     assert_eq!(live.changelog, "说明");
     assert!(!serde_json::to_string(&live).unwrap().contains("download"));
     let hits = api.hits();
-    let fresh = browse_from(&first, APP, false, false, sources(&api))
+    let fresh = browse_from(&first, APP, BrowseMode::Normal, sources(&api))
         .await
         .unwrap();
     assert_eq!(fresh.has_apk, Some(true));
@@ -104,7 +104,7 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
     let rows = social.favorite_apps().await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].core.id, APP);
-    let local = detail.browse_detail(APP, true, false).await.unwrap();
+    let local = detail.browse_detail(APP, BrowseMode::Cached).await.unwrap();
     assert!(local.is_stale);
     assert_eq!(local.release_repo, live.release_repo);
     assert_eq!(local.version, live.version);
@@ -112,7 +112,7 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
     assert_eq!(local.changelog, live.changelog);
     assert_eq!(local.has_apk, None);
     let failed = serve(|_| Reply::status("403 Forbidden")).await;
-    let fallback = browse_from(&second, APP, false, false, sources(&failed))
+    let fallback = browse_from(&second, APP, BrowseMode::Normal, sources(&failed))
         .await
         .unwrap();
     assert_eq!(fallback.status, BrowseStatus::Unavailable);
@@ -124,9 +124,12 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
         .iter()
         .any(|r| r.to_lowercase().contains("if-none-match:")));
     catalog(&second, false);
-    let changed = detail.browse_detail(APP, true, false).await.unwrap();
+    let changed = detail.browse_detail(APP, BrowseMode::Cached).await.unwrap();
     assert_eq!(changed.release_repo, APP);
     assert_eq!(changed.status, BrowseStatus::Uncached);
+    assert_eq!(changed.catalog_version.as_deref(), Some("v1.0.0"));
+    assert_eq!(changed.catalog_released_at.as_deref(), Some("2020-01-01"));
+    assert!(changed.version.is_none() && changed.released_at.is_none());
     second
         .db()
         .unwrap()
@@ -139,7 +142,7 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
         Reply::ok("{}")
     })
     .await;
-    let refreshed = browse_from(&second, APP, false, false, sources(&current))
+    let refreshed = browse_from(&second, APP, BrowseMode::Normal, sources(&current))
         .await
         .unwrap();
     assert_eq!(refreshed.release_repo, APP);
@@ -160,7 +163,7 @@ async fn browse_detail_android_declaration_does_not_prove_an_apk() {
         let state = state(&dir);
         catalog(&state, true);
         let api = server(asset).await;
-        let row = browse_from(&state, APP, false, true, sources(&api))
+        let row = browse_from(&state, APP, BrowseMode::Refresh, sources(&api))
             .await
             .unwrap();
         assert_eq!(row.status, BrowseStatus::Available);
@@ -174,9 +177,11 @@ async fn browse_detail_same_repo_requires_confirmation_only_for_explicit_status(
     let state = state(&dir);
     catalog(&state, false);
     let denied = serve(|_| Reply::status("404 Not Found")).await;
-    assert!(browse_from(&state, APP, false, false, sources(&denied))
-        .await
-        .is_err());
+    assert!(
+        browse_from(&state, APP, BrowseMode::Normal, sources(&denied))
+            .await
+            .is_err()
+    );
     let api = serve(|raw| {
         if raw.starts_with("GET /repos/acme/tool/releases?") {
             return Reply::ok("[]");
@@ -194,11 +199,28 @@ async fn browse_detail_same_repo_requires_confirmation_only_for_explicit_status(
         .await
         .unwrap();
     assert!(!api.requests().join("").contains("/releases?"));
-    let row = browse_from(&state, APP, false, false, sources(&api))
+    let row = browse_from(&state, APP, BrowseMode::Normal, sources(&api))
         .await
         .unwrap();
     assert_eq!(row.status, BrowseStatus::Empty);
     assert!(row.version.is_none() && row.released_at.is_none() && row.has_apk.is_none());
+    let hits = api.hits();
+    drop(state);
+    let reopened = self::state(&dir);
+    for mode in [BrowseMode::Cached, BrowseMode::Normal] {
+        let again = browse_from(&reopened, APP, mode, sources(&api))
+            .await
+            .unwrap();
+        assert_eq!(again.status, BrowseStatus::Empty);
+        assert!(!again.is_stale);
+        assert_eq!(api.hits(), hits);
+    }
+    reopened.db().unwrap().touch_app_detail(APP, 1).unwrap();
+    let expired = browse_detail(&reopened, APP, BrowseMode::Cached)
+        .await
+        .unwrap();
+    assert!(expired.is_stale);
+    assert_eq!(expired.status, BrowseStatus::Unavailable);
 }
 
 #[tokio::test]
@@ -211,12 +233,14 @@ async fn browse_detail_timeout_keeps_the_local_summary() {
         Reply::status("408 Request Timeout")
     })
     .await;
-    let request = browse_from(&state, APP, false, false, sources(&slow));
+    let request = browse_from(&state, APP, BrowseMode::Normal, sources(&slow));
     assert!(tokio::time::timeout(Duration::from_millis(500), request)
         .await
         .is_err());
     assert!(slow.hits() > 0);
-    let row = browse_detail(&state, APP, true, false).await.unwrap();
+    let row = browse_detail(&state, APP, BrowseMode::Cached)
+        .await
+        .unwrap();
     assert_eq!(row.status, BrowseStatus::Uncached);
     assert_eq!(row.description, "目录简介");
 }

@@ -12,48 +12,58 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
-  const consumed = useRef(0);
+  // A new snapshot may arrive while the user is waiting for a refresh receipt.
+  const manual = useRef<{ request?: Promise<Detail> } | null>(null);
   useEffect(() => {
     if (revision === undefined) return;
-    const manual = consumed.current !== attempt;
-    consumed.current = attempt;
+    const refresh = manual.current;
     let current = true;
     setLoading(true);
     setFailed(false);
     async function read() {
       const local = await catalog.detail(id, 'cached').catch(() => undefined);
       if (!current) return;
-      if (local) setDetail(local);
-      if (offline || (!automatic && !manual)) {
+      setDetail(local);
+      if (offline || (!automatic && !refresh)) {
         setFailed(!local);
-      } else if (manual || !local || local.is_stale || local.status === 'uncached' || local.status === 'unavailable') {
-        const latest = await catalog.detail(id, manual ? 'refresh' : 'normal');
-        if (current) {
-          setDetail(latest);
-          setFailed(latest.status === 'unavailable');
+      } else if (refresh || !local || local.is_stale || local.status === 'uncached' || local.status === 'unavailable') {
+        const latest = await (refresh
+          ? refresh.request ??= catalog.detail(id, 'refresh')
+          : catalog.detail(id, 'normal'));
+        if (!current) return;
+        if (latest.app_id !== id || (local && latest.release_repo !== local.release_repo)) {
+          setFailed(true);
+          return;
         }
+        setDetail(latest);
+        setFailed(latest.status === 'unavailable');
       }
     }
     read().catch(() => { if (current) setFailed(true); })
-      .finally(() => { if (current) setLoading(false); });
+      .finally(() => {
+        if (!current) return;
+        if (manual.current === refresh) manual.current = null;
+        setLoading(false);
+      });
     return () => { current = false; };
   }, [id, automatic, offline, revision, attempt]);
 
-  return { detail, failed, loading, refresh: () => setAttempt(value => value + 1) };
+  const retry = () => setAttempt(value => value + 1);
+  return { detail, failed, loading, retry, refresh: () => { manual.current = {}; retry(); } };
 }
 
 export function DetailPage({ app, favorites, automatic, offline, revision }: {
   app: CatalogRow; favorites: ReturnType<typeof useFavorites>; automatic: boolean;
   offline: boolean; revision?: number;
 }) {
-  const { detail, failed, loading, refresh } = useDetail(app.id, automatic, offline, revision);
+  const { detail, failed, loading, refresh, retry } = useDetail(app.id, automatic, offline, revision);
   const saved = favorites.apps?.some(row => row.id === app.id);
   const busy = favorites.pending.has(app.id);
   const cached = detail?.cached_at != null;
 
   const summaryOnly = !detail || detail.status === 'uncached' || (detail.status === 'unavailable' && !cached);
-  const version = summaryOnly ? app.latest_version : detail.version;
-  const released = summaryOnly ? app.released_at : detail.released_at;
+  const version = summaryOnly ? detail?.catalog_version : detail.version;
+  const released = summaryOnly ? detail?.catalog_released_at : detail.released_at;
   return <>
     <PageHeader title={app.name} icon={<AppIcon app={app} size="lg" online={automatic && !offline} />} />
     <p className="intro">{detail?.description || app.description || app.id}</p>
@@ -72,7 +82,9 @@ export function DetailPage({ app, favorites, automatic, offline, revision }: {
     {favorites.readFailed && <Notice retry={favorites.retry}>无法读取收藏</Notice>}
     {favorites.failed.has(app.id) && <Notice>收藏保存失败，原有状态已保留</Notice>}
     {loading && <Loading>正在读取发布信息…</Loading>}
-    {!loading && offline && <Notice offline>当前离线，{cached ? '显示缓存详情' : '显示本地概要'}</Notice>}
+    {!loading && offline && (failed
+      ? <Notice retry={retry}>当前离线，无法读取缓存详情，显示本地概要</Notice>
+      : <Notice offline>当前离线，{cached ? '显示缓存详情' : '显示本地概要'}</Notice>)}
     {!loading && failed && !offline && <Notice>发布信息请求失败，{cached ? '显示缓存详情' : '显示本地概要'}</Notice>}
     {detail?.is_stale && <p className="caption" role="status">缓存已过期，发布信息可能有变化。</p>}
     {!loading && detail?.status === 'uncached' && !failed &&

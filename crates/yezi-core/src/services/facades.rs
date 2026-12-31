@@ -221,10 +221,9 @@ impl DetailFacade {
     pub async fn browse_detail(
         &self,
         app_id: &str,
-        cache_only: bool,
-        force_refresh: bool,
+        mode: super::BrowseMode,
     ) -> AppResult<super::BrowseDetail> {
-        super::catalog_detail::browse_detail(&self.state, app_id, cache_only, force_refresh).await
+        super::catalog_detail::browse_detail(&self.state, app_id, mode).await
     }
 
     pub async fn get_app_details(&self, id: &str, force_refresh: bool) -> AppResult<AppDetail> {

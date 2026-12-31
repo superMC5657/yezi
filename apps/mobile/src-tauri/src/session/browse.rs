@@ -1,12 +1,19 @@
 use super::{AppRow, Phase, Reply, Session, STOPPED};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde::{Deserialize, Serialize};
-use std::{io::Read, path::Path, sync::Arc, time::Duration};
+use serde::Serialize;
+use std::{
+    future::Future,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::time::timeout;
 use yezi_core::{
+    forge::canonical_app_id,
     icons::{detect_image_mime, is_valid_image},
     runtime::CoreRuntime,
-    services::{BrowseDetail, ConfirmedIcon},
+    services::{BrowseDetail, BrowseMode, ConfirmedIcon},
     AppResult,
 };
 
@@ -77,7 +84,7 @@ pub(crate) async fn browse_apps(
         .local(move |core| {
             let feed = core
                 .catalog()
-                .browse_apps(&query, &category, &platforms, page, None)?;
+                .browse_prefix(&query, &category, &platforms, page)?;
             Ok(Page {
                 items: feed.items.into_iter().map(AppRow::from).collect(),
                 total: feed.total,
@@ -106,26 +113,14 @@ pub(crate) async fn toggle_favorite(session: SessionState<'_>, app_id: String) -
         .await
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Mode {
-    Cached,
-    Normal,
-    Refresh,
-}
-
 #[cfg_attr(target_os = "android", tauri::command(rename_all = "camelCase"))]
 pub(crate) async fn browse_detail(
     session: SessionState<'_>,
     app_id: String,
-    mode: Mode,
+    mode: BrowseMode,
 ) -> Reply<BrowseDetail> {
     let detail = session.running().await?.detail();
-    let request = detail.browse_detail(
-        &app_id,
-        matches!(mode, Mode::Cached),
-        matches!(mode, Mode::Refresh),
-    );
+    let request = detail.browse_detail(&app_id, mode);
     timeout(Duration::from_secs(30), Box::pin(request))
         .await
         .map_err(|_| "detail_timeout")?
@@ -155,36 +150,51 @@ fn image_data(root: &Path, path: &Path) -> Option<String> {
     ))
 }
 
+// The confirmed path can be stale. Online requests let Core check freshness first.
+async fn icon_path(
+    online: bool,
+    restore: impl Future<Output = Option<PathBuf>>,
+    local: impl Future<Output = Reply<Option<PathBuf>>>,
+) -> Reply<Option<PathBuf>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    if online {
+        let attempt = async {
+            let _slot = SLOTS.acquire().await.ok()?;
+            restore.await
+        };
+        if let Ok(Some(path)) = timeout(Duration::from_secs(16), Box::pin(attempt)).await {
+            return Ok(Some(path));
+        }
+    }
+    local.await
+}
+
 #[cfg_attr(target_os = "android", tauri::command(rename_all = "camelCase"))]
 pub(crate) async fn catalog_icon(
     session: SessionState<'_>,
     app_id: String,
     online: bool,
 ) -> Reply<Option<String>> {
-    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let app_id = canonical_app_id(&app_id).ok_or("invalid_app_id")?;
     let core = session.running().await?;
     let icons = core.icons();
     let root = icons.icons_dir();
-    let cached = core
-        .detail()
-        .get_confirmed_icons_batch(vec![app_id.clone()])
-        .await
-        .map_err(|_| "icon_failed")?
-        .pop()
-        .flatten();
-    let path = match cached {
-        Some(ConfirmedIcon::LocalPath(path)) => path,
-        _ if online => {
-            let attempt = async {
-                let _slot = SLOTS.acquire().await.ok()?;
-                icons.restore_or_fetch_icon_cycle(&app_id).await.ok()?.path
-            };
-            let Ok(Some(path)) = timeout(Duration::from_secs(16), Box::pin(attempt)).await else {
-                return Ok(None);
-            };
-            path
-        }
-        _ => return Ok(None),
+    let restore = async { icons.restore_or_fetch_icon_cycle(&app_id).await.ok()?.path };
+    let local = async {
+        let cached = core
+            .detail()
+            .get_confirmed_icons_batch(vec![app_id.clone()])
+            .await
+            .map_err(|_| "icon_failed")?
+            .pop()
+            .flatten();
+        Ok(match cached {
+            Some(ConfirmedIcon::LocalPath(path)) => Some(path),
+            _ => None,
+        })
+    };
+    let Some(path) = icon_path(online, restore, local).await? else {
+        return Ok(None);
     };
     tokio::task::spawn_blocking(move || image_data(&root, &path))
         .await
@@ -223,7 +233,13 @@ mod tests {
             .await
             .unwrap()
             .is_none());
-        let detail = browse_detail(&session, id.into(), Mode::Cached)
+        for online in [false, true] {
+            assert_eq!(
+                catalog_icon(&session, "bad\nid".into(), online).await,
+                Err("invalid_app_id")
+            );
+        }
+        let detail = browse_detail(&session, id.into(), BrowseMode::Cached)
             .await
             .unwrap();
         assert_eq!(detail.status, BrowseStatus::Uncached);
@@ -246,14 +262,37 @@ mod tests {
 
     #[test]
     fn detail_modes_are_explicit() {
-        for (mode, expected) in [("normal", Mode::Normal), ("refresh", Mode::Refresh)] {
-            let actual = serde_json::from_value::<Mode>(json!(mode)).unwrap();
-            assert_eq!(
-                std::mem::discriminant(&actual),
-                std::mem::discriminant(&expected)
-            );
+        for (mode, expected) in [
+            ("cached", BrowseMode::Cached),
+            ("normal", BrowseMode::Normal),
+            ("refresh", BrowseMode::Refresh),
+        ] {
+            let actual = serde_json::from_value::<BrowseMode>(json!(mode)).unwrap();
+            assert_eq!(actual, expected);
         }
-        assert!(serde_json::from_value::<Mode>(json!("other")).is_err());
+        assert!(serde_json::from_value::<BrowseMode>(json!("other")).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn online_revalidates_before_local_fallback_and_offline_never_probes() {
+        let local = || async { Ok(Some(PathBuf::from("stale"))) };
+        let fresh = Some(PathBuf::from("fresh"));
+        assert_eq!(
+            icon_path(true, std::future::ready(fresh.clone()), local()).await,
+            Ok(fresh)
+        );
+        assert_eq!(
+            icon_path(true, async { None }, local()).await,
+            local().await
+        );
+        assert_eq!(
+            icon_path(true, std::future::pending(), local()).await,
+            local().await
+        );
+        assert_eq!(
+            icon_path(false, async { panic!("offline probe") }, local()).await,
+            local().await
+        );
     }
 
     #[test]

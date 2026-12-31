@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
+import { visitSeed } from '../../tauri/src/services/visitSeed';
 import { catalog, type Home } from './catalog';
 import { AppIcon, AppList, Loading, Notice, type OpenApp } from './components';
 import type { CatalogRow } from './commands';
@@ -67,7 +68,7 @@ export function HomePage({ startup, open, discover }: {
   startup: Startup; open: OpenApp; discover: () => void;
 }) {
   const { snapshot, readFailed, refresh, offline, retry } = startup;
-  const [seed] = useState(() => Math.floor(Math.random() * 2 ** 32));
+  const [seed] = useState(() => visitSeed());
   const [page, setPage] = useState<Home>();
   const [failure, setFailure] = useState(false);
   const [attempt, setAttempt] = useState(0);

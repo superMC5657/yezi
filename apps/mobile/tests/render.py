@@ -132,6 +132,14 @@ def mobile(browser):
     wait("全部分类")
     page.wait_for_timeout(350)
     assert abs(main.evaluate("m => m.scrollTop") - scroll) < 1
+    tap("查看 " + apps[11]["name"] + " 详情")
+    wait("有效发布仓")
+    page.reload()
+    wait("有效发布仓")
+    page.go_back()
+    expect(page.get_by_role("listitem")).to_have_count(len(apps))
+    capture("restored")
+    assert abs(main.evaluate("m => m.scrollTop") - scroll) < 1
     main.evaluate("m => m.scrollTop = 0")
     tap(re.compile("分类，当前"))
     tap("网络应用")
@@ -142,6 +150,8 @@ def mobile(browser):
     tap("查看 LocalSend 详情")
     wait("此版本未找到 APK")
     expect(page.get_by_role("heading", name="LocalSend")).to_be_visible()
+    page.reload()
+    wait("此版本未找到 APK")
     tap("收藏")
     page.get_by_role("button", name="取消收藏").wait_for()
     capture("detail")

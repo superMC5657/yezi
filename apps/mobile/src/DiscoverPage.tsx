@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { Check, ChevronDown, ListFilter, MonitorSmartphone, Search, X } from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { PlatformIcon } from '../../tauri/src/components/icons/PlatformIcons';
@@ -19,6 +19,12 @@ interface Conditions {
   platforms: Set<PlatformId>;
 }
 
+export interface DiscoverState extends Omit<Conditions, 'platforms'> {
+  platforms: PlatformId[];
+  page: number;
+  scrollTop: number;
+}
+
 const defaults: Conditions = { query: '', category: '', platforms: new Set(['android']) };
 
 function categoryName(id: Conditions['category']) {
@@ -28,12 +34,11 @@ function categoryName(id: Conditions['category']) {
 interface Results extends BrowsePage {
   scope: Conditions;
   page: number;
-  revision: StartupSnapshot['apps'];
 }
 
-function useResults(scope: Conditions, revision: StartupSnapshot['apps']) {
+function useResults(scope: Conditions, revision: StartupSnapshot['apps'], initialPage = 1) {
   const [result, setResult] = useState<Results>();
-  const [request, setRequest] = useState({ scope, page: 1 });
+  const [request, setRequest] = useState({ scope, page: initialPage });
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const visible = result?.scope === scope ? result : undefined;
@@ -44,47 +49,55 @@ function useResults(scope: Conditions, revision: StartupSnapshot['apps']) {
     if (!revision || !scope.platforms.size) { setLoading(false); return; }
     let current = true;
     setLoading(true);
-    async function load() {
-      // A catalog invalidation refreshes the loaded prefix without jumping back to page one.
-      const previous = visible && visible.revision === revision && visible.page + 1 === page ? visible : undefined;
-      let items = previous?.items ?? [];
-      for (let i = (previous?.page ?? 0) + 1; i <= page; i++) {
-        const next = await catalog.browse(scope.query.trim(), scope.category, [...scope.platforms], i);
+    const timer = window.setTimeout(async () => {
+      try {
+        const next = await catalog.browse(scope.query.trim(), scope.category, [...scope.platforms], page);
         if (!current) return;
-        items = items.concat(next.items);
-        if (!next.has_more || i === page) {
-          setResult({ ...next, items, scope, page: i, revision });
-          setLoading(false);
-          return;
-        }
+        setResult({ ...next, scope, page });
+      } catch {
+        if (current) setFailed(true);
+      } finally {
+        if (current) setLoading(false);
       }
-    }
-    const timer = window.setTimeout(() => load().catch(() => {
-      if (current) { setLoading(false); setFailed(true); }
-    }), scope.query && page === 1 ? 150 : 0);
+    }, scope.query && page === 1 ? 150 : 0);
     return () => { current = false; window.clearTimeout(timer); };
   }, [scope, revision, request]);
 
   return {
-    visible, loading, failed,
+    visible, loading, failed, page,
     retry: () => setRequest({ scope, page }),
     more: () => setRequest({ scope, page: (visible?.page ?? 0) + 1 }),
   };
 }
 
-export function DiscoverPage({ startup, open, filter, showFilter }: {
-  startup: ReturnType<typeof useStartup>; open: OpenApp; filter?: Filter; showFilter: (filter: Filter) => void;
+export function DiscoverPage({ ref, initial, startup, open, hidden, overlay, showFilter }: {
+  ref: Ref<() => DiscoverState>; initial?: DiscoverState;
+  startup: ReturnType<typeof useStartup>; open: OpenApp; hidden: boolean;
+  overlay?: Filter | 'help'; showFilter: (filter: Filter) => void;
 }) {
-  const [scope, setScope] = useState(defaults);
+  const list = useRef<HTMLElement>(null);
+  const [scope, setScope] = useState<Conditions>(() => initial
+    ? { query: initial.query, category: initial.category, platforms: new Set(initial.platforms) }
+    : defaults);
   const { query, category, platforms } = scope;
-  const { visible, failed, loading, retry, more } = useResults(scope, startup.snapshot?.apps);
+  const { visible, failed, loading, retry, more, page } = useResults(scope, startup.snapshot?.apps, initial?.page);
+  const restore = useRef({ scope, scrollTop: initial?.scrollTop ?? 0 });
+  useLayoutEffect(() => {
+    if (hidden || !visible || !list.current || restore.current.scope !== scope || !restore.current.scrollTop) return;
+    list.current.scrollTop = restore.current.scrollTop;
+    restore.current.scrollTop = 0;
+  }, [hidden, visible, scope]);
+  useImperativeHandle(ref, () => () => ({
+    query, category, platforms: [...platforms], page: visible?.page ?? page,
+    scrollTop: list.current?.scrollTop ?? 0,
+  }));
   const all = platforms.size === PLATFORM_IDS.length;
   const platformNames = [...platforms].map(id => PLATFORM_META[id].label).join('、');
   const platformName = all ? '全部平台' : platformNames || '未选择平台';
   const empty = !platforms.size;
   const cleared = !query && !category && platforms.size === 1 && platforms.has('android');
   const reset = () => setScope({ ...defaults });
-  return <>
+  return <main ref={list} aria-label="发现" inert={!!overlay} hidden={hidden}>
     <PageHeader title="发现" count={empty ? 0 : visible?.total} actions={!cleared && (
       <button className="btn-fluent btn-ghost" onClick={reset}>清除条件</button>
     )} />
@@ -116,7 +129,7 @@ export function DiscoverPage({ startup, open, filter, showFilter }: {
     {failed ? <Notice retry={retry}>应用列表加载失败</Notice>
       : loading ? <Loading>正在查询…</Loading>
       : visible?.has_more && <button className="btn-fluent btn-fill more" onClick={more}>加载更多</button>}
-    {filter === 'platform' && <Dialog title="平台">
+    {overlay === 'platform' && <Dialog title="平台">
       <button className="btn-fluent btn-ghost option" aria-pressed={all}
         onClick={() => setScope({ ...scope, platforms: new Set(PLATFORM_IDS) })}>
         <MonitorSmartphone aria-hidden="true" />全部平台{all && <Check aria-hidden="true" />}
@@ -130,7 +143,7 @@ export function DiscoverPage({ startup, open, filter, showFilter }: {
         </button>
       ))}
     </Dialog>}
-    {filter === 'category' && <Dialog title="分类">
+    {overlay === 'category' && <Dialog title="分类">
       {(['', ...OFFICIAL_CATEGORIES] as const).map(id => (
         <button key={id} className="btn-fluent btn-ghost option" aria-pressed={category === id}
           onClick={() => { setScope({ ...scope, category: id }); history.back(); }}>
@@ -138,5 +151,5 @@ export function DiscoverPage({ startup, open, filter, showFilter }: {
         </button>
       ))}
     </Dialog>}
-  </>;
+  </main>;
 }

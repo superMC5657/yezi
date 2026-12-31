@@ -6,6 +6,14 @@ use serde::Serialize;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowseMode {
+    Cached,
+    Normal,
+    Refresh,
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowseStatus {
@@ -21,6 +29,8 @@ pub struct BrowseDetail {
     pub app_id: String,
     pub release_repo: String,
     pub description: String,
+    pub catalog_version: Option<String>,
+    pub catalog_released_at: Option<String>,
     pub version: Option<String>,
     pub released_at: Option<String>,
     pub changelog: String,
@@ -34,28 +44,19 @@ pub struct BrowseDetail {
 pub(crate) async fn browse_detail(
     state: &AppState,
     app_id: &str,
-    cache_only: bool,
-    force_refresh: bool,
+    mode: BrowseMode,
 ) -> AppResult<BrowseDetail> {
-    browse_from(
-        state,
-        app_id,
-        cache_only,
-        force_refresh,
-        DetailSources::default(),
-    )
-    .await
+    browse_from(state, app_id, mode, DetailSources::default()).await
 }
 
 async fn browse_from(
     state: &AppState,
     app_id: &str,
-    cache_only: bool,
-    force_refresh: bool,
+    mode: BrowseMode,
     sources: DetailSources<'_>,
 ) -> AppResult<BrowseDetail> {
     let app_id = crate::services::require_app_id(app_id)?;
-    let detail = if cache_only {
+    let detail = if mode == BrowseMode::Cached {
         detail_service::cached_app_detail(state, &app_id)?
     } else {
         Some(
@@ -64,7 +65,7 @@ async fn browse_from(
                     state,
                     sources,
                     &app_id,
-                    force_refresh,
+                    mode == BrowseMode::Refresh,
                 )))
                 .await?,
         )
@@ -79,15 +80,25 @@ async fn browse_from(
                 .as_deref()
                 .is_some_and(|forge| forge != "github")
     }) else {
-        if !cache_only {
+        if mode != BrowseMode::Cached {
             return Err("暂时无法获取发布信息".into());
         }
+        let item = state.catalog.get_catalog_item(&app_id);
+        if let Some(row) = &item {
+            if !row
+                .effective_release_repo()?
+                .eq_ignore_ascii_case(&release_repo)
+            {
+                return Err(crate::AppError::ReleaseChanged);
+            }
+        }
         return Ok(BrowseDetail {
-            description: state
-                .catalog
-                .get_catalog_item(&app_id)
-                .map(|item| item.description)
-                .unwrap_or_default(),
+            catalog_version: item
+                .as_ref()
+                .filter(|row| crate::github::CatalogItem::is_concrete_version(&row.default_version))
+                .map(|row| row.default_version.clone()),
+            catalog_released_at: item.as_ref().and_then(|row| row.released_at.clone()),
+            description: item.map(|row| row.description).unwrap_or_default(),
             app_id,
             release_repo,
             version: None,
@@ -132,6 +143,8 @@ async fn browse_from(
         app_id,
         release_repo,
         description: detail.core.description,
+        catalog_version: None,
+        catalog_released_at: None,
         version: has_version.then_some(detail.core.latest_version),
         released_at: detail
             .release

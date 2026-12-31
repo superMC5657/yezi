@@ -15,6 +15,8 @@ export interface BrowsePage {
 export interface Detail {
   app_id: string;
   release_repo: string;
+  catalog_version?: string | null;
+  catalog_released_at?: string | null;
   description: string;
   version: string | null;
   released_at: string | null;

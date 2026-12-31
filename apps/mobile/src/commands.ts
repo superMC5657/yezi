@@ -5,7 +5,6 @@ export interface CatalogRow {
   name: string;
   description: string;
   source: string;
-  category_name?: string;
   latest_version?: string;
   released_at?: string | null;
   platforms?: string[];

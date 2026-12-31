@@ -54,6 +54,16 @@ pub(super) fn visible_apps(
 }
 
 impl CatalogFacade {
+    fn browse_matches(
+        &self,
+        query: &str,
+        category: &str,
+        platforms: &[String],
+    ) -> AppResult<Vec<AppSummary>> {
+        let category = (!category.trim().is_empty()).then_some(category);
+        visible_apps(&self.state, query, category, Some(platforms))
+    }
+
     /// 按平台和可选分类交叉过滤后分页，返回总数始终对应当前条件。
     pub fn browse_apps(
         &self,
@@ -63,8 +73,7 @@ impl CatalogFacade {
         page: u32,
         per_page: impl Into<Option<u32>>,
     ) -> AppResult<FeedPage> {
-        let category = (!category.trim().is_empty()).then_some(category);
-        let matched = visible_apps(&self.state, query, category, Some(platforms))?;
+        let matched = self.browse_matches(query, category, platforms)?;
         let (offset, limit) = category_page_window(
             &crate::config::get_project_config().limits,
             Some(page),
@@ -75,6 +84,30 @@ impl CatalogFacade {
             items,
             total,
             has_more,
+            matched_ids: None,
+        })
+    }
+
+    /// 从同一次目录查询取前 page 页。详情回写可能改变排序，跨页拼接会重复或漏掉条目。
+    pub fn browse_prefix(
+        &self,
+        query: &str,
+        category: &str,
+        platforms: &[String],
+        page: u32,
+    ) -> AppResult<FeedPage> {
+        let mut items = self.browse_matches(query, category, platforms)?;
+        let (offset, limit) = category_page_window(
+            &crate::config::get_project_config().limits,
+            Some(page),
+            None,
+        );
+        let total = items.len();
+        items.truncate(offset.saturating_add(limit));
+        Ok(FeedPage {
+            has_more: items.len() < total,
+            items,
+            total,
             matched_ids: None,
         })
     }
@@ -198,6 +231,56 @@ mod tests {
             ids(&category.items),
             ["org/first", "org/second", "org/local"]
         );
+    }
+
+    #[test]
+    fn prefix_reorders_loaded_pages_after_detail_changes_stars() {
+        let (_, limit) =
+            category_page_window(&crate::config::get_project_config().limits, None, None);
+        let count = limit * 2 + 1;
+        let facade = fixture(
+            (0..count)
+                .map(|i| item(&format!("app{i}"), "android", (count + 1 - i) as u64))
+                .collect(),
+        );
+        let android = ["android".into()];
+        let prefix = |page| facade.browse_prefix("feed", "dev", &android, page).unwrap();
+        let first = prefix(1);
+        assert_eq!(first.items.len(), limit);
+        assert_eq!(first.items[0].core.id, "org/app0");
+        assert!(first.has_more);
+
+        let mut core = first.items[0].core.clone();
+        core.stars = 1;
+        let detail = crate::models::AppDetail {
+            core,
+            release_target: None,
+            release: None,
+            changelog: String::new(),
+            readme_markdown: String::new(),
+            readme_variants: None,
+            releases: Vec::new(),
+            cached_at: None,
+            is_stale: None,
+            is_private: false,
+        };
+        facade
+            .state
+            .catalog
+            .update_catalog_item_from_detail(&detail);
+        let second = prefix(2);
+        assert_eq!(second.total, count);
+        assert!(second.has_more);
+        assert_eq!(
+            ids(&second.items),
+            (1..count)
+                .map(|i| format!("org/app{i}"))
+                .collect::<Vec<_>>()
+        );
+        let last = prefix(3);
+        assert_eq!(last.items.len(), count);
+        assert_eq!(last.items.last().unwrap().core.id, "org/app0");
+        assert!(!last.has_more);
     }
 
     #[test]
