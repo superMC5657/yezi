@@ -7,7 +7,10 @@ import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
+import java.io.DataInputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -82,6 +85,30 @@ private fun parseManifest(pm: PackageManager, path: String, resource: String): M
     }
 }
 
+// Only read the ELF header. An ABI directory alone cannot identify a library.
+private fun verifyLibraryHeader(zip: ZipFile, entry: ZipEntry, abi: String) {
+    val header = ByteArray(64)
+    zip.getInputStream(entry).use { input ->
+        val data = DataInputStream(input)
+        data.readFully(header, 0, 52)
+        if (header[4].toInt() == 2) data.readFully(header, 52, 12)
+    }
+    val elf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+    require(elf.getInt(0) == 0x464c457f && header[5].toInt() == 1 && header[6].toInt() == 1)
+    val width = header[4].toInt()
+    require(elf.getShort(16).toInt() == 3) // ET_DYN
+    val machine = elf.getShort(18).toInt()
+    require(when (abi) {
+        "armeabi", "armeabi-v7a" -> width == 1 && machine == 40
+        "arm64-v8a" -> width == 2 && machine == 183
+        "x86" -> width == 1 && machine == 3
+        "x86_64" -> width == 2 && machine == 62
+        "riscv64" -> width == 2 && machine == 243
+        "mips", "mips64" -> machine == 8 && width == (if (abi == "mips") 1 else 2)
+        else -> false
+    })
+}
+
 private fun nativeAbis(file: File): Set<String> = ZipFile(file).use { zip ->
     val abis = sortedSetOf<String>()
     var manifests = 0
@@ -91,6 +118,7 @@ private fun nativeAbis(file: File): Set<String> = ZipFile(file).use { zip ->
         if (!path.startsWith("lib/") || !path.endsWith(".so")) continue
         val parts = path.split('/')
         require(parts.size == 3 && parts[1].isNotBlank() && entry.size > 0)
+        verifyLibraryHeader(zip, entry, parts[1])
         abis.add(parts[1])
     }
     require(manifests == 1)

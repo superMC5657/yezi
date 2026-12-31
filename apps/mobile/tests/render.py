@@ -89,7 +89,8 @@ def mobile(browser):
               case 'catalog_icon': return null;
               case 'apk_downloads': return downloads;
               case 'start_apk_download': {
-                const {appId, selectionKey, attemptId} = args.request;
+                const {appId, selectionKey, attemptId, previousAttemptId} = args.request;
+                if (previousAttemptId !== (downloads.tasks[0]?.attempt_id ?? null)) throw Error('already_started');
                 const file = window.apk.candidates.find(file => file.key === selectionKey);
                 if (appId !== apps[0].id || !file || !/^[0-9a-f]{32}$/.test(attemptId)) throw Error('selection_changed');
                 return progress({app_id: appId, release_repo: appId, selection_key: file.key, file_name: file.name,
@@ -306,6 +307,14 @@ def download_scenarios(page, wait, tap, capture):
     wait("已取消下载")
     capture("cancelled")
     page.evaluate("apk => { window.apk = apk }", apk)
+    page.evaluate("progress({status: 'blocked', reason: 'digest_unavailable', digest: 'unavailable'})")
+    wait("暂时无法核实")
+    capture("unavailable")
+    tap("查看详情")
+    wait("刷新详情")
+    tap("返回")
+    wait("暂时无法核实")
+    page.evaluate("progress({status: 'cancelled', reason: null, digest: 'pending'})")
     tap("重试下载")
     wait("正在下载")
     page.emulate_media(color_scheme="dark")

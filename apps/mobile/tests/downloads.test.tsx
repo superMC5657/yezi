@@ -80,7 +80,7 @@ it('starts only on tap with the chosen key and an opaque attempt, then cancels a
   expect(screen.getByText('1.0 KB')).toBeTruthy();
   expect(start).toHaveBeenCalledTimes(1);
   expect(start).toHaveBeenCalledWith({
-    request: { appId: app.id, selectionKey: file.key, attemptId: expect.stringMatching(/^[0-9a-f]{32}$/) },
+    request: { appId: app.id, selectionKey: file.key, previousAttemptId: null, attemptId: expect.stringMatching(/^[0-9a-f]{32}$/) },
   });
   const { attemptId } = start.mock.calls[0][0].request;
   cancel.mockResolvedValue(reply(2, { ...task, attempt_id: attemptId, status: 'cancelled' }));
@@ -92,7 +92,7 @@ it('starts only on tap with the chosen key and an opaque attempt, then cancels a
   expect(invoke).toHaveBeenCalledWith('cancel_apk_download', { request: { attemptId } });
   click('重试下载');
   await screen.findByText('正在下载');
-  expect(start.mock.calls[1][0].request).toMatchObject({ appId: app.id, selectionKey: file.key });
+  expect(start.mock.calls[1][0].request).toMatchObject({ appId: app.id, selectionKey: file.key, previousAttemptId: attemptId });
   expect(start.mock.calls[1][0].request.attemptId).not.toBe(attemptId);
   read.mockResolvedValue(reply(2, { ...task, attempt_id: attemptId, status: 'cancelled' }));
   await signal('orientationchange');
@@ -175,6 +175,43 @@ it('retains the last task on read failure and recovers on resume without applyin
   await screen.findByText(/还没有下载任务/);
   await signal();
   expect(screen.queryByText(/设备可用空间不足/)).toBeNull();
+});
+
+it('ignores a delayed failed read after a successful cancellation snapshot', async () => {
+  let reject!: () => void;
+  read.mockResolvedValueOnce(reply(1, task))
+    .mockImplementationOnce(() => new Promise((_, fail) => { reject = () => fail(Error('late')); }));
+  cancel.mockResolvedValue(reply(2, { ...task, status: 'cancelled' }));
+  render(<App />);
+  await screen.findByText('正在下载');
+  await signal();
+  click('取消下载');
+  await screen.findByText('已取消下载');
+  await act(async () => reject());
+  expect(screen.queryByText('无法读取最新下载任务')).toBeNull();
+  expect(screen.getByRole('button', { name: '重试下载' }).hasAttribute('disabled')).toBe(false);
+});
+
+it('keeps the universal candidate browsable without offering a download on missing device facts', async () => {
+  browse.mockResolvedValue({ ...detail, apk: { ...apk, abis: [], system_version: null } });
+  render(<App />);
+  await screen.findByText(file.name);
+  expect(screen.queryByText('下载并核验')).toBeNull();
+  expect(screen.getByText(/无法读取设备架构/)).toBeTruthy();
+});
+
+it.each(['unavailable', 'conflict'] as const)('avoids replaying stale %s evidence from the task list', async digest => {
+  history.replaceState({ tab: 'mine', downloads: true }, '');
+  vi.mocked(invoke).mockResolvedValueOnce({ generation: 1, apps: [] });
+  read.mockResolvedValue(reply(1, { ...task, status: 'blocked', digest, reason: 'digest_' + digest }));
+  render(<App />);
+  await screen.findByText('核验未通过');
+  expect(screen.queryByText('重试下载')).toBeNull();
+  click('查看详情');
+  await screen.findByText('刷新详情');
+  expect(start).not.toHaveBeenCalled();
+  click('返回');
+  await screen.findByRole('main', { name: '下载任务' });
 });
 
 it('reads active progress after a lost notification and stops polling at the terminal state', async () => {

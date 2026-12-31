@@ -67,7 +67,7 @@ adb install "$env:TEMP/yezi-arm64-debug.apk"
 
 详情页选择具体 APK，点「下载并核验」。从「我的 → 下载任务」可查看进度、取消或重试。需要同一次发布的完整核验依据和可信包名。缺少记录、选择过期或换仓时刷新详情重新选择。无官方摘要时保存实测值，展示「未校验」。清单读取失败、冲突与摘要不符分别阻止发布。签名证书指纹只描述归档，不能证明签名与已装版本兼容。
 
-`start_apk_download` 只接受 `request` 内的 `appId`、`selectionKey`、`attemptId`。操作标识是 16 个随机字节的小写十六进制串，重试使用新值。`cancel_apk_download` 只接收 `request.attemptId`。事件 `yezi://downloads-changed` 只唤醒当前文档，`apk_downloads` 返回按启动顺序倒排的各项目最近一次尝试，运行时修订号用于丢弃迟到的回执。
+`start_apk_download` 只接受 `request` 内的 `appId`、`selectionKey`、`attemptId`、`previousAttemptId`。核心在登记时核对同一项目的上次尝试标识，首次下载传空值，已被新任务取代的请求不能再次开工。操作标识是 16 个随机字节的小写十六进制串，重试使用新值。`cancel_apk_download` 只接收 `request.attemptId`。事件 `yezi://downloads-changed` 只唤醒当前文档，`apk_downloads` 返回按启动顺序倒排的各项目最近一次尝试，运行时修订号用于丢弃迟到的回执。
 
 核心在 `files/yezi/apk-downloads/<attemptId>/` 写入 `transfer.part`。Kotlin 只读取同目录的 `candidate.apk`，将编译后的清单以唯一资源名隔离，避免读取 WebView 的同名清单。清单展开上限为 8 MiB。核对包名、签名信息、系统与原生库要求并复算摘要后，核心才可发布为 `complete.apk`。SQLite 的 `apk_downloads` 保留当前任务与已用标识。进程重建清理未完成文件并复核完成文件，不自动续传。后续用户确认须在核心调用 `recheck_apk` 重读当前选择并复核私有文件。当前版本不请求安装权限。
 

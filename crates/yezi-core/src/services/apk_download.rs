@@ -32,6 +32,7 @@ pub struct StartApk {
     app_id: String,
     selection_key: String,
     attempt_id: String,
+    previous_attempt_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,10 +167,13 @@ impl Task {
         Ok(())
     }
 
-    fn matches_file(&self, path: &Path) -> bool {
-        path.symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() == self.received && m.len() > 0)
-            && transfer::sha256_of_file_blocking(path)
+    fn matches_complete_file(&self, dir: &Path) -> bool {
+        let path = dir.join("complete.apk");
+        dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == self.received && m.len() > 0)
+            && transfer::sha256_of_file_blocking(&path)
                 .is_ok_and(|(_, hash)| Some(&hash) == self.sha256.as_ref())
     }
 
@@ -197,6 +201,8 @@ struct Attempt {
     device: AndroidDevice,
     dir: PathBuf,
     stop: watch::Receiver<bool>,
+    trace: String,
+    started: std::time::Instant,
 }
 
 impl Attempt {
@@ -294,7 +300,7 @@ impl Attempt {
                 }
             }
         }
-        Registry::finish(&self.state, &self.task);
+        Registry::finish(&self.state, &mut self.task);
     }
 }
 
@@ -303,9 +309,23 @@ impl Drop for Attempt {
         // Includes runtime shutdown, a dropped bridge call or an unwinding worker.
         if self.task.active() {
             self.task.status = Status::Interrupted;
-            Registry::finish(&self.state, &self.task);
+            Registry::finish(&self.state, &mut self.task);
         }
-        if !self.task.complete() || *self.stop.borrow() {
+        let cancelled = *self.stop.borrow();
+        let mut event =
+            yezi_net::z_log::WideEvent::new("download", "apk_finished").with_started(self.started);
+        event.field("t", &self.trace);
+        if cancelled && self.task.digest != Digest::Mismatch {
+            event.field("result", "cancelled");
+            event.info();
+        } else if let Some(reason) = &self.task.reason {
+            event.field("reason", reason);
+            event.warn();
+        } else {
+            event.field("result", format_args!("{:?}", self.task.status));
+            event.info();
+        }
+        if !self.task.complete() || cancelled {
             registry::discard(&self.dir);
         }
     }

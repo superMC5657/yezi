@@ -64,6 +64,14 @@ async fn choose(rt: &CoreRuntime, n: u32, detail: &AppDetail) -> StartApk {
         app_id: APP.to_uppercase(),
         selection_key: choices.recommended.unwrap(),
         attempt_id: format!("{n:032x}"),
+        previous_attempt_id: rt
+            .apk_downloads()
+            .await
+            .unwrap()
+            .tasks
+            .into_iter()
+            .find(|task| task.app_id == APP)
+            .map(|task| task.attempt_id),
     }
 }
 
@@ -213,6 +221,50 @@ async fn cancel_retry_terminal_fence_and_private_write_failures() {
     third.finish(Ok(()));
     assert_eq!(wait_done(&rt).await.reason.as_deref(), Some(STORAGE));
     assert!(!path.parent().unwrap().exists());
+}
+
+#[tokio::test]
+async fn mismatch_survives_late_cancel_but_cannot_replace_a_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    let detail = release(ApkChecksum::Available);
+    for n in [1, 2] {
+        let mut attempt = begin(&rt, choose(&rt, n, &detail).await).unwrap();
+        let reason = attempt.task.transfer_error(PrivateError::Mismatch {
+            expected: "a".repeat(64),
+            actual: "b".repeat(64),
+        });
+        rt.cancel_apk_download(attempt.task.attempt_id.clone())
+            .await
+            .unwrap();
+        if n == 1 {
+            attempt.finish(Err(reason));
+            let task = wait_done(&rt).await;
+            assert_eq!(task.digest, Digest::Mismatch);
+            assert_eq!(task.status, Status::Blocked);
+            assert_eq!(task.sha256, Some("b".repeat(64)));
+        } else {
+            let retry = begin(&rt, choose(&rt, 3, &detail).await).unwrap();
+            attempt.finish(Err(reason));
+            let task = rt.apk_downloads().await.unwrap().tasks.remove(0);
+            assert_eq!(task.attempt_id, retry.task.attempt_id);
+            assert!(task.active());
+            assert!(retry.dir.exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn late_start_cannot_replace_a_newer_terminal_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    let detail = release(ApkChecksum::Available);
+    let late = choose(&rt, 1, &detail).await;
+    let current = begin(&rt, choose(&rt, 2, &detail).await).unwrap();
+    let id = current.task.attempt_id.clone();
+    current.finish(Err("network_failed"));
+    assert!(begin(&rt, late).is_err());
+    assert_eq!(wait_done(&rt).await.attempt_id, id);
 }
 
 #[tokio::test]

@@ -69,6 +69,8 @@ public final class ReaderTest extends Instrumentation {
             expect(read("feature", true).getBoolean("split"), "feature");
             expect(read("required", true).getBoolean("split"), "required");
             expect(read("future", true).getInt("min_sdk") == 37, "future");
+            read("misplaced", false);
+            read("truncated", false);
             read("unsigned", false);
             read("broken", false);
             read("disguised", false);
@@ -76,7 +78,7 @@ public final class ReaderTest extends Instrumentation {
                 ApkInspectionKt.inspectApk(getTargetContext(), "../plain");
                 throw new AssertionError("path");
             } catch (IllegalArgumentException expectedFailure) {
-                result.putString("passed", "plain,arm,wrong,feature,required,future,unsigned,broken,disguised,path");
+                result.putString("passed", "plain,arm,misplaced,truncated,wrong,feature,required,future,unsigned,broken,disguised,path");
             }
             finish(Activity.RESULT_OK, result);
         } catch (Throwable failure) {

@@ -78,6 +78,10 @@ def generate(options, tmp):
                 archive.writestr("assets/identity", f"{package}\n{digest}".encode())
             elif name == "arm":
                 archive.write(library, "lib/arm64-v8a/libsample.so")
+            elif name == "misplaced":
+                archive.write(library, "lib/x86_64/libsample.so")
+            elif name == "truncated":
+                archive.writestr("lib/arm64-v8a/libsample.so", library.read_bytes()[:32])
             elif name == "plain" and options.mib:
                 archive.writestr("assets/payload", bytes(options.mib * 1024 * 1024))
         dest = out / (name + ".apk")
@@ -92,6 +96,8 @@ def generate(options, tmp):
 
     build("plain")
     build("arm")
+    build("misplaced")
+    build("truncated")
     build("wrong", "org.yezi.other")
     build("feature", extra='split="feature" android:isFeatureSplit="true"')
     build("required", extra='android:isSplitRequired="true"')

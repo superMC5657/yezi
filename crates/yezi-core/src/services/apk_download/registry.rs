@@ -73,9 +73,7 @@ impl Registry {
                 save(state, &task)?;
             } else if task.complete() {
                 let dir = root.join(&id);
-                if dir.symlink_metadata().is_ok_and(|m| m.is_dir())
-                    && task.matches_file(&dir.join("complete.apk"))
-                {
+                if task.matches_complete_file(&dir) {
                     keep.insert(id);
                 } else {
                     task.fail("file_changed");
@@ -123,7 +121,11 @@ impl Registry {
             return Err(STALE);
         }
         let prev = self.tasks.iter().position(|t| t.app_id == app);
-        if prev.is_some_and(|i| self.tasks[i].active()) {
+        // Compare the observed predecessor under the admission lock. An IPC
+        // request may outlive a WebView and arrive after a later retry settled.
+        if prev.is_some_and(|i| self.tasks[i].active() || self.tasks[i].attempt_id == id)
+            || prev.map(|i| &self.tasks[i].attempt_id) != req.previous_attempt_id.as_ref()
+        {
             return Err("already_started");
         }
         let selected = resolve(state, &app, &req.selection_key, &device)?;
@@ -173,8 +175,14 @@ impl Registry {
         self.running.insert(id, sender);
         self.tasks.insert(0, task.clone());
         self.revision += 1;
+        let trace = yezi_net::z_log::new_trace_id();
+        let mut event = yezi_net::z_log::WideEvent::new("download", "apk_started");
+        event.field("t", &trace);
+        event.info();
         Ok((
             Attempt {
+                trace,
+                started: std::time::Instant::now(),
                 state: state.clone(),
                 task,
                 device,
@@ -218,29 +226,36 @@ impl Registry {
         .unwrap_or(false)
     }
 
-    fn settle(&mut self, state: &AppState, id: &str, apply: impl FnOnce(&mut Task)) {
+    fn settle(&mut self, state: &AppState, task: &mut Task) {
+        let id = &task.attempt_id;
+        let Some(entry) = self.tasks.iter_mut().find(|t| t.attempt_id == *id) else {
+            return;
+        };
+        // A digest mismatch already measured on this attempt takes precedence
+        // over cancellation while its terminal write was queued.
+        if !(entry.active()
+            || (entry.status == Status::Cancelled && task.digest == Digest::Mismatch))
+        {
+            return;
+        }
         self.running.remove(id);
-        self.update(id, |task| {
-            apply(task);
-            if save(state, task).is_err() {
-                task.fail(STORAGE);
-            }
-            if !task.complete() {
-                discard(&root(state).join(id));
-            }
-        });
+        if task.received == 0 {
+            task.received = entry.received;
+            task.total = entry.total;
+        }
+        if save(state, task).is_err() {
+            task.fail(STORAGE);
+        }
+        if !task.complete() {
+            discard(&root(state).join(&task.attempt_id));
+        }
+        *entry = task.clone();
+        self.revision += 1;
     }
 
-    pub(super) fn finish(state: &AppState, task: &Task) {
+    pub(super) fn finish(state: &AppState, task: &mut Task) {
         let _ = Self::access(state, |r| {
-            r.settle(state, &task.attempt_id, |entry| {
-                let (received, total) = (entry.received, entry.total);
-                *entry = task.clone();
-                if entry.received == 0 {
-                    entry.received = received;
-                    entry.total = total;
-                }
-            });
+            r.settle(state, task);
             Ok(())
         });
     }
@@ -248,7 +263,10 @@ impl Registry {
     pub(super) fn cancel(&mut self, state: &AppState, id: &str) {
         if let Some(signal) = self.running.get(id) {
             signal.send_replace(true);
-            self.settle(state, id, |task| task.status = Status::Cancelled);
+            if let Some(mut task) = self.tasks.iter().find(|t| t.attempt_id == id).cloned() {
+                task.status = Status::Cancelled;
+                self.settle(state, &mut task);
+            }
         }
     }
 
@@ -265,8 +283,7 @@ impl Registry {
                 .ok_or(STALE)
         })?;
         let dir = root(state).join(id);
-        let intact = dir.symlink_metadata().is_ok_and(|m| m.is_dir())
-            && task.matches_file(&dir.join("complete.apk"));
+        let intact = task.matches_complete_file(&dir);
         Self::access(state, |r| {
             let row = r
                 .tasks

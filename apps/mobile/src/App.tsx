@@ -105,7 +105,11 @@ export function App() {
   function renderSubpage() {
     if (device) return <Device {...startup} />;
     if (startup.readFailed && !startup.snapshot) return <Notice retry={startup.retry}>无法打开本地目录</Notice>;
-    if (!app) return <DownloadPage downloads={downloads} />;
+    if (!app) return <DownloadPage downloads={downloads} openDetail={id => {
+      const row = startup.snapshot?.apps?.find(item => item.id === id);
+      // The startup preview is paged. Load other projects by their source ID.
+      open(row ?? { id, name: id, description: '', source: 'unknown' });
+    }} />;
     return <DetailPage key={app.id} app={app} favorites={favorites} downloads={downloads}
       automatic={tab !== 'mine'} offline={startup.offline}
       revision={startup.snapshot && startup.catalogRevision + ':' + startup.snapshot.generation} />;

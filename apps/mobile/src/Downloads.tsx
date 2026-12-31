@@ -5,7 +5,7 @@ import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { formatBytes } from '../../tauri/src/utils/appHelper';
 import { usableApk, type Detail } from './catalog';
 import { Loading, Notice } from './components';
-import { active, type Downloads, type DownloadTask } from './useDownloads';
+import { active, downloadMessages, type Downloads, type DownloadTask } from './useDownloads';
 
 const statusText: Record<DownloadTask['status'], string> = {
   downloading: '正在下载',
@@ -24,7 +24,7 @@ const digestText: Record<DownloadTask['digest'], string> = {
   completed_unverified: '上游未提供官方 SHA-256，文件未校验。',
   mismatch: '文件 SHA-256 与官方不符，文件已删除。',
   unavailable: '暂时无法核实官方 SHA-256，请刷新详情后重试。',
-  conflict: '官方 SHA-256 记录冲突，无法确认文件。',
+  conflict: '官方 SHA-256 记录冲突，请刷新详情后重新选择。',
 };
 
 const reasons: Record<string, string> = {
@@ -35,9 +35,8 @@ const reasons: Record<string, string> = {
   split_apk: '这是拆分包，无法独立安装。',
   unsupported_sdk: '设备系统版本低于 APK 要求。',
   unsupported_abi: 'APK 内的原生库不支持此设备架构。',
-  selection_changed: '文件选择已失效，请刷新详情并重新选择。',
+  ...downloadMessages,
   storage_failed: '无法写入应用私有目录。',
-  no_space: '设备可用空间不足，请释放空间后重试。',
   network_failed: '传输失败，请检查网络后重试。',
   file_changed: '本地文件已更改或丢失，需要重新下载。',
   device_unknown: '无法读取设备信息，暂时无法确认兼容性。',
@@ -69,14 +68,15 @@ function Evidence({ task }: { task: DownloadTask }) {
   </>;
 }
 
-function TaskRow({ task, downloads, retry }: {
-  task: DownloadTask; downloads: Downloads; retry: boolean;
+function TaskRow({ task, downloads, retry, openDetail }: {
+  task: DownloadTask; downloads: Downloads; retry: boolean; openDetail?: () => void;
 }) {
   const { app_id, status, received, total, digest, reason } = task;
   const busy = downloads.pending.has(app_id);
   const running = active(task);
   const failed = status === 'failed' || status === 'blocked';
-  const retryable = retry && (failed || status === 'cancelled' || status === 'interrupted');
+  const refresh = digest === 'unavailable' || digest === 'conflict' || reason === 'selection_changed';
+  const retryable = !refresh && retry && (failed || status === 'cancelled' || status === 'interrupted');
   return <article className="apk-task">
     <div className="task-heading">
       <div>
@@ -86,6 +86,7 @@ function TaskRow({ task, downloads, retry }: {
       </div>
       {running && <button className="btn-fluent btn-fill" disabled={busy}
         onClick={() => downloads.cancel(task)}>取消下载</button>}
+      {refresh && openDetail && <button className="btn-fluent btn-fill" onClick={openDetail}>查看详情</button>}
       {retryable && <button className="btn-fluent btn-fill" disabled={busy || downloads.readFailed}
         onClick={() => downloads.start(app_id, task.selection_key)}>重试下载</button>}
     </div>
@@ -111,7 +112,9 @@ function ReadError({ downloads }: { downloads: Downloads }) {
   return downloads.readFailed && <Notice retry={downloads.reload}>无法读取最新下载任务</Notice>;
 }
 
-export function DownloadPage({ downloads }: { downloads: Downloads }) {
+export function DownloadPage({ downloads, openDetail }: {
+  downloads: Downloads; openDetail: (id: string) => void;
+}) {
   const { tasks, readFailed } = downloads;
   return <>
     <PageHeader title="下载任务" count={tasks?.length} />
@@ -121,7 +124,7 @@ export function DownloadPage({ downloads }: { downloads: Downloads }) {
     {tasks?.map(task => {
       const error = downloads.error(task.app_id, task, task.selection_key);
       return <div key={task.attempt_id}>
-        <TaskRow task={task} downloads={downloads} retry />
+        <TaskRow task={task} downloads={downloads} retry openDetail={() => openDetail(task.app_id)} />
         {error && <Notice>{error}</Notice>}
       </div>;
     })}
@@ -133,7 +136,8 @@ export function DetailDownload({ downloads, id, detail, choice }: {
 }) {
   const apk = usableApk(detail);
   const key = choice ?? apk?.recommended;
-  const eligible = apk?.package_name && apk.package_source && key && apk.candidates.some(file => file.key === key);
+  const deviceKnown = apk?.system_version && apk.abis.length > 0;
+  const eligible = deviceKnown && apk?.package_name && apk.package_source && key && apk.candidates.some(file => file.key === key);
   const task = downloads.tasks?.find(task => task.app_id === id);
   const current = !!task && eligible && key === task.selection_key;
   const running = task && active(task);

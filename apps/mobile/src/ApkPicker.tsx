@@ -54,7 +54,7 @@ export function ApkPicker({ detail, loading, failed, choice, select }: {
     <h3 id="apk-title">APK 选择<CountBadge value={candidates.length} /></h3>
     <p className="caption">{apk.abis.length
       ? '设备架构（按优先顺序）' + apk.abis.join('、')
-      : '无法读取设备架构，暂不匹配专用包。'}</p>
+      : '无法读取设备架构，暂不匹配专用包。请刷新详情后再下载。'}</p>
     {!candidates.length ? (
       <p className="release-note">{detail.has_apk === false ? '此版本未找到 APK' : '此版本没有可选的独立 APK'}
         {!!excluded.length && '。' + Array.from(new Set(excluded.map(file => exclusion(file.reason)))).join('、')}</p>

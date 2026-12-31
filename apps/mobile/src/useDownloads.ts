@@ -47,19 +47,23 @@ function newAttempt() {
 
 const api = {
   snapshot: () => tauriInvoke<Snapshot>(CMD.downloads, 8_000),
-  start: (appId: string, selectionKey: string) =>
-    tauriInvoke<Snapshot>(CMD.startDownload, 12_000, { request: { appId, selectionKey, attemptId: newAttempt() } }),
+  start: (appId: string, selectionKey: string, previousAttemptId?: string) =>
+    tauriInvoke<Snapshot>(CMD.startDownload, 12_000, { request: { appId, selectionKey, attemptId: newAttempt(), previousAttemptId: previousAttemptId ?? null } }),
   cancel: (attemptId: string) =>
     tauriInvoke<Snapshot>(CMD.cancelDownload, 12_000, { request: { attemptId } }),
 };
 
+export const downloadMessages = {
+  selection_changed: '文件选择已失效，请刷新详情并重新选择。',
+  no_space: '设备可用空间不足，请释放空间后重试。',
+};
+
 function feedback(error: unknown) {
   switch (error) {
-    case 'selection_changed': return '文件选择已失效，请刷新详情并重新选择。';
+    case 'selection_changed':
+    case 'no_space': return downloadMessages[error];
     case 'digest_unavailable': return '缺少官方校验记录，请刷新详情后重试。';
     case 'storage_failed': return '无法保存任务，请检查可用空间。';
-    case 'no_space': return '设备可用空间不足，请释放空间后重试。';
-    case 'no_space': return '设备可用空间不足，请释放空间后重试。';
     case 'already_started': return '已有下载任务，请查看最新进度。';
     case 'device_unknown': return '无法读取设备信息，请稍后重试。';
     default: return '无法确认操作结果，请查看最新任务。';
@@ -78,8 +82,13 @@ export function useDownloads(ready: boolean) {
   const running = snapshot?.tasks.some(active);
 
   // Events and command receipts can race. Only the core orders attempts and their terminal states.
+  const latest = useRef(-1);
   const accept = useCallback((next: Snapshot) => {
-    setSnapshot(current => !current || next.revision > current.revision ? next : current);
+    if (next.revision < latest.current) return;
+    setReadFailed(false);
+    if (next.revision === latest.current) return;
+    latest.current = next.revision;
+    setSnapshot(next);
   }, []);
 
   useEffect(() => {
@@ -91,13 +100,13 @@ export function useDownloads(ready: boolean) {
       if (disposed || document.hidden) return;
       if (reading) { queued = true; return; }
       reading = true;
+      const revision = latest.current;
       try {
         const next = await api.snapshot();
         if (disposed) return;
         accept(next);
-        setReadFailed(false);
       } catch {
-        if (!disposed) setReadFailed(true);
+        if (!disposed && revision === latest.current) setReadFailed(true);
       } finally {
         reading = false;
         if (queued) { queued = false; void read(); }
@@ -134,7 +143,7 @@ export function useDownloads(ready: boolean) {
     return () => window.clearInterval(timer);
   }, [running]);
 
-  async function write(id: string, action: () => Promise<Snapshot>, selection?: string) {
+  async function write(id: string, action: (previous?: string) => Promise<Snapshot>, selection?: string) {
     if (writing.current.has(id)) return;
     writing.current.add(id);
     setPending(new Set(writing.current));
@@ -145,7 +154,7 @@ export function useDownloads(ready: boolean) {
     });
     const previous = snapshot?.tasks.find(task => task.app_id === id)?.attempt_id;
     try {
-      accept(await action());
+      accept(await action(previous));
     } catch (error) {
       setErrors(current => new Map(current).set(id, { previous, selection, message: feedback(error) }));
       reload.current?.();
@@ -165,7 +174,7 @@ export function useDownloads(ready: boolean) {
       if (!failure || failure.previous !== task?.attempt_id) return;
       if (failure.selection ? failure.selection === selection : task && active(task)) return failure.message;
     },
-    start: (id: string, key: string) => write(id, () => api.start(id, key), key),
+    start: (id: string, key: string) => write(id, previous => api.start(id, key, previous), key),
     cancel: (task: DownloadTask) => write(task.app_id, () => api.cancel(task.attempt_id)),
   };
 }
