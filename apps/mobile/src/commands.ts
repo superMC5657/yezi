@@ -40,8 +40,8 @@ async function tauriInvoke<T>(command: typeof CMD[keyof typeof CMD], ms: number,
 
 export const commands = {
   startup: () => tauriInvoke<StartupSnapshot>(CMD.startup, 12_000),
-  refresh: (reason: 'startup' | 'manual' | 'reconnect') => tauriInvoke<void>(CMD.refresh, 18_000,
-    reason === 'reconnect' ? { forceRefresh: false, afterReconnect: true } : { forceRefresh: reason === 'manual' }),
+  refresh: (reason: 'startup' | 'manual' | 'reconnect') =>
+    tauriInvoke<void>(CMD.refresh, 18_000, { reason }),
   device: () => tauriInvoke<DeviceInfo | null>(CMD.device, 4_000),
   listenCatalog(changed: () => void) {
     const event = 'yezi://catalog-changed';

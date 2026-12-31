@@ -4,11 +4,12 @@ import { commands, type DeviceInfo, type StartupSnapshot } from './commands';
 interface State {
   snapshot?: StartupSnapshot;
   readFailed: boolean;
-  refresh: 'local' | 'pending' | 'synced' | 'failed' | 'offline';
+  offline: boolean;
+  refresh: 'local' | 'pending' | 'synced' | 'failed';
   device?: DeviceInfo | null;
 }
 
-const initial: State = { readFailed: false, refresh: 'local' };
+const initial: State = { readFailed: false, refresh: 'local', offline: false };
 
 export function mergeSnapshot(previous: StartupSnapshot | undefined, next: StartupSnapshot) {
   return {
@@ -19,11 +20,11 @@ export function mergeSnapshot(previous: StartupSnapshot | undefined, next: Start
 }
 
 // One controller per document. Foreground and rotation only re-read local state.
-function attach(publish: (state: State) => void, previous?: StartupSnapshot) {
-  let state: State = { ...initial, snapshot: previous };
+function attach(publish: (state: State) => void, previous?: State) {
+  let state: State = { ...initial, snapshot: previous?.snapshot, offline: !navigator.onLine };
   let disposed = false;
   let readId = 0;
-  let interrupted = false;
+  let reconnectPending = previous?.offline === true && navigator.onLine;
   let deviceId = 0;
   let started = false;
 
@@ -41,16 +42,16 @@ function attach(publish: (state: State) => void, previous?: StartupSnapshot) {
 
   async function refresh(reason: Parameters<typeof commands.refresh>[0]) {
     if (state.refresh === 'pending') return;
-    interrupted = !navigator.onLine;
+    reconnectPending = false;
     update({ refresh: 'pending' });
     try {
       await commands.refresh(reason);
-      if (!disposed) update({ refresh: navigator.onLine ? 'synced' : 'offline' });
+      if (!disposed) update({ refresh: 'synced' });
     } catch {
       if (disposed) return;
-      update({ refresh: navigator.onLine ? 'failed' : 'offline' });
+      update({ refresh: 'failed' });
       // Connectivity can return before the interrupted request reports failure.
-      if (interrupted && navigator.onLine) void refresh('reconnect');
+      if (reconnectPending && !state.offline) void refresh('reconnect');
     }
   }
 
@@ -62,8 +63,7 @@ function attach(publish: (state: State) => void, previous?: StartupSnapshot) {
       update({ snapshot: mergeSnapshot(state.snapshot, next), readFailed: next.apps == null });
       if (started || next.apps == null) return;
       started = true;
-      if (navigator.onLine) void refresh('startup');
-      else update({ refresh: 'offline' });
+      if (!state.offline) void refresh(reconnectPending ? 'reconnect' : 'startup');
     } catch {
       if (!disposed && readId === id) update({ readFailed: true });
     }
@@ -75,17 +75,18 @@ function attach(publish: (state: State) => void, previous?: StartupSnapshot) {
   }
 
   function offline() {
-    if (!started) return;
-    if (state.refresh === 'pending') interrupted = true;
-    else update({ refresh: 'offline' });
+    update({ offline: true });
   }
 
   function online() {
-    if (started && state.refresh === 'offline') void refresh('reconnect');
+    if (!state.offline) return;
+    update({ offline: false });
+    if (!started || state.refresh === 'pending') reconnectPending = true;
+    else void refresh('reconnect');
   }
 
   function retry() {
-    if (!started || state.readFailed) void read();
+    if (!started || state.readFailed || state.refresh === 'pending') void read();
     else void refresh('manual');
   }
 
@@ -99,7 +100,7 @@ function attach(publish: (state: State) => void, previous?: StartupSnapshot) {
   return {
     retry,
     device,
-    snapshot: () => state.snapshot,
+    currentState: () => state,
     dispose() {
       disposed = true;
       unsubscribe();
@@ -115,12 +116,12 @@ export function useStartup() {
   const [state, setState] = useState(initial);
   const controller = useRef<ReturnType<typeof attach>>(undefined);
   useEffect(() => {
-    let previous: StartupSnapshot | undefined;
+    let previous: State | undefined;
     function connect() {
       controller.current ??= attach(setState, previous);
     }
     function disconnect() {
-      previous = controller.current?.snapshot();
+      previous = controller.current?.currentState();
       controller.current?.dispose();
       controller.current = undefined;
     }

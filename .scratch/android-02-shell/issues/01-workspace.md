@@ -24,3 +24,12 @@ Status: needs-triage
 - 清除 Android SDK/NDK、JAVA_HOME 环境变量，用独立的 APPDATA、LOCALAPPDATA、TEMP、TMP 运行 `cargo test --locked --workspace`，2828 通过、0 失败、58 忽略。相对 01 的 2819 新增移动会话和设备桥 9 项。两次全量成功，含扩展后的薄壳与资源守卫。`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo build --locked -p yezi-tauri`、`cargo build --locked -p yezi-gpui`、根 `pnpm build` 与 `pnpm check` 均通过，桌面前端 198 文件、2591 通过、1 跳过。根脚本、默认成员与两个发布工作流未变。
 - 初轮 pnpm 离线解析缺 CLI 索引，沿用锁定版本并冻结安装。宿主测试修复 String 比较和 Tokio 测试时钟后通过。目录守卫遇 Windows 文件占用，临时目录移出仓库后完整通过。Kotlin 跨盘增量缓存异常已在移动工程关闭该缓存。并行打包曾争用 DEX 输出，残缺 APK 因缺 androidx.startup.R$string 崩溃，执行 `gradlew.bat :app:clean` 并串行重建，检查脚本覆盖此类缺失。CLI 使用配置中的调试后缀，首轮预编译无后缀的包未安装。
 - 未跑 Linux、macOS、旧版 Android 和正式签名，无 ARM64 设备，未推送、未发布。桌面回归为移除 Android 环境变量的宿主进程，本机物理磁盘仍装有 SDK。
+
+### 2027-01-01 · 两轮复审，工程与桌面回归通过
+
+固定基线 `abfa0fe8`，开发交付 `56ae5083`，第一轮 `2e396416`，最终被测 `d192a8ff`。Windows 10.0.19045 x64 MSVC，Rust/Cargo 1.101.0、Node 24.14.0、pnpm 10.33.0、Tauri CLI 2.11.4、OpenJDK 24.0.2、Gradle 8.14.3、AGP 8.13.2、Kotlin 2.3.10、SDK 36、NDK 29.0.14206865。
+
+- 在 apps/mobile 串行运行 `pnpm exec tauri android build --debug --apk --target x86_64` 和 `pnpm exec tauri android build --debug --apk --target aarch64`。每次从 src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk 分开保存。最终包由 02-03 核对，ARM64 为 ELF64 DYN AArch64，系统依赖仅 android、dl、log、m、c。x86_64 新装及开发服务器见 02-04。
+- 隔离 APPDATA、LOCALAPPDATA、TMP、TEMP，在宿主测试进程移除 SDK、NDK、JAVA_HOME 和 Android 工具路径。`cargo test --locked --workspace` 最终汇总 2829 通过、0 失败、58 忽略，含架构守卫 29 项。Tauri IPC 和 GPUI AppStore 启动、扫描、下载取消、事件积压恢复用例通过。`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo build --locked -p yezi-tauri`、`cargo build --locked -p yezi-gpui` 通过。实际磁盘仍有 SDK。
+- 失败与恢复记录在本地 `.dev/android02-review/workspace*.log`。前两次隔离变量混用斜杠，两处临时目录均有 38 个桌面安装器用例报路径身份错误。保持第二处目录，改为 Windows 反斜杠后，先单测失败项，再跑工作区。第三次核心库通过，资源守卫检出本轮临时 Demo 带有新芽 SVG。将 Demo 移到仓库外后第四次全部通过。未改守卫或桌面安装器。
+- `2e396416` 的根 `pnpm check` 为 198 文件、2591 通过、1 跳过，`pnpm build` 通过。Tauri 图标 27 项通过，jsdom 记录缺少 Canvas 上下文，另用 Chromium 对照。第二轮无桌面改动。根脚本、默认成员及桌面发布工作流保持桌面目标。未跑默认忽略项、Linux、macOS 和远端 CI，无对应宿主且未推送。

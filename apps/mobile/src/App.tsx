@@ -28,12 +28,12 @@ function AppRow({ app }: { app: CatalogRow }) {
   );
 }
 
-function Catalog({ snapshot, readFailed, refresh, retry }: Startup) {
+function Catalog({ snapshot, readFailed, refresh, offline, retry }: Startup) {
   const apps = snapshot?.apps;
   const busy = refresh === 'pending';
   const warning = readFailed
     ? (apps ? '未能重新读取本地目录' : '无法打开本地目录，请检查存储空间后重试')
-    : refresh === 'offline' ? '当前离线，显示本地目录'
+    : offline && apps ? '当前离线，显示本地目录'
     : refresh === 'failed' ? '刷新失败，显示本地目录' : null;
   return (
     <>
@@ -45,7 +45,7 @@ function Catalog({ snapshot, readFailed, refresh, retry }: Startup) {
       )} />
       {warning ? (
         <div className="notice" role="alert">
-          {refresh === 'offline' ? <WifiOff aria-hidden="true" /> : <CircleAlert aria-hidden="true" />}
+          {offline && !readFailed ? <WifiOff aria-hidden="true" /> : <CircleAlert aria-hidden="true" />}
           <p>{warning}</p>
           <button className={apps ? 'btn-fluent btn-fill' : 'btn-fluent btn-primary'} onClick={retry}>重试</button>
         </div>

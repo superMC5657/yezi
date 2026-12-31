@@ -81,8 +81,9 @@ enum Phase {
 #[derive(Default)]
 pub(crate) struct Session(Arc<Mutex<Phase>>);
 
-#[derive(Clone, Copy)]
-enum Refresh {
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Refresh {
     Startup,
     Reconnect,
     Manual,
@@ -243,22 +244,16 @@ pub(crate) async fn get_startup_snapshot(
 }
 
 #[cfg(target_os = "android")]
-#[tauri::command(rename_all = "camelCase")]
+#[tauri::command]
 pub(crate) async fn refresh_catalog(
     session: tauri::State<'_, Session>,
-    force_refresh: bool,
-    after_reconnect: Option<bool>,
+    reason: Refresh,
 ) -> Reply<()> {
-    let reason = if force_refresh {
-        Refresh::Manual
-    } else if after_reconnect == Some(true) {
-        Refresh::Reconnect
-    } else {
-        Refresh::Startup
-    };
     session
         .refresh(reason, Duration::from_secs(15), move |core| async move {
-            core.catalog().sync_catalog(force_refresh).await
+            core.catalog()
+                .sync_catalog(matches!(reason, Refresh::Manual))
+                .await
         })
         .await
 }

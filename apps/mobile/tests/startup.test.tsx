@@ -69,7 +69,7 @@ it('recovers a failed offline retry on reconnect, even if the reply arrives late
   await act(async () => { fail(); });
   expect(screen.getByText(/已同步/)).toBeTruthy();
   expect(refresh).toHaveBeenCalledTimes(2);
-  expect(call).toHaveBeenLastCalledWith('refresh_catalog', { forceRefresh: false, afterReconnect: true });
+  expect(call).toHaveBeenLastCalledWith('refresh_catalog', { reason: 'reconnect' });
 });
 
 it('never reuses a completed offline failure when connectivity returns', async () => {
@@ -83,7 +83,41 @@ it('never reuses a completed offline failure when connectivity returns', async (
   fireEvent(window, new Event('online'));
   await screen.findByText(/已同步/);
   expect(refresh).toHaveBeenCalledTimes(2);
-  expect(call).toHaveBeenLastCalledWith('refresh_catalog', { forceRefresh: false, afterReconnect: true });
+  expect(call).toHaveBeenLastCalledWith('refresh_catalog', { reason: 'reconnect' });
+});
+
+it('remembers reconnect during a restored document’s delayed local read', async () => {
+  const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+  refresh.mockRejectedValueOnce('offline');
+  render(<App />);
+  await screen.findByText(/当前离线/);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
+  fireEvent(window, new Event('pagehide'));
+  let finish!: (value: unknown) => void;
+  startup.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  fireEvent(window, new Event('pageshow'));
+  online.mockReturnValue(true);
+  fireEvent(window, new Event('online'));
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await act(async () => { finish({ ...first, generation: 2 }); });
+  expect(call).toHaveBeenLastCalledWith('refresh_catalog', { reason: 'reconnect' });
+  expect(screen.getByText(/已同步/)).toBeTruthy();
+});
+
+it('shows offline immediately while a refresh is pending and retains it after late success', async () => {
+  const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  let finish!: () => void;
+  refresh.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<App />);
+  await screen.findByText(/正在刷新/);
+  online.mockReturnValue(false);
+  fireEvent(window, new Event('offline'));
+  expect(screen.getByText(/当前离线/)).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await act(async () => { finish(); });
+  expect(screen.getByText(/当前离线/)).toBeTruthy();
+  expect(screen.getByText('LocalSend')).toBeTruthy();
 });
 
 it('uses the shared initials and status tags only for local and unknown origins', async () => {
@@ -114,7 +148,7 @@ it('recovers after private directory errors and starts network work only after a
   expect(refresh).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('重试'));
   await screen.findByText('LocalSend');
-  expect(call).toHaveBeenCalledWith('refresh_catalog', { forceRefresh: false });
+  expect(call).toHaveBeenCalledWith('refresh_catalog', { reason: 'startup' });
 });
 
 it('never blocks the seed on an unknown device or a stalled refresh and ignores a late failure', async () => {
@@ -135,7 +169,7 @@ it('never blocks the seed on an unknown device or a stalled refresh and ignores 
   });
   expect(screen.getByText(/刷新失败/)).toBeTruthy();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
-  expect(call).toHaveBeenCalledWith('refresh_catalog', { forceRefresh: true });
+  expect(call).toHaveBeenCalledWith('refresh_catalog', { reason: 'manual' });
   await act(async () => { fail(); });
   expect(screen.getByText(/已同步/)).toBeTruthy();
 });

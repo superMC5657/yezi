@@ -58,8 +58,11 @@ def mobile(browser):
                 return location.search === '?unknown' ? null :
                   { system_version: '16', abis: ['arm64-v8a', 'armeabi-v7a'] };
               case 'refresh_catalog':
-                if (args.forceRefresh === false) throw Error('offline');
-                if (args.forceRefresh === true) { window.dispatchEvent(new Event('yezi://catalog-changed')); return; }
+                if (args.reason === 'startup' || !navigator.onLine) throw Error('offline');
+                if (args.reason === 'manual' || args.reason === 'reconnect') {
+                  window.dispatchEvent(new Event('yezi://catalog-changed'));
+                  return;
+                }
             }
             throw Error('Unexpected command: ' + name);
           }
@@ -123,6 +126,9 @@ def mobile(browser):
     page.get_by_role("button", name="关闭").tap()
     expect(page.get_by_role("dialog")).to_have_count(0)
     expect(page.get_by_role("listitem")).to_have_count(len(apps))
+    page.get_by_role("button", name="重试").tap()
+    page.context.set_offline(False)
+    expect(page.get_by_role("status")).to_contain_text("已同步")
     assert not errors, errors
     page.close()
 

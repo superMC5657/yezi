@@ -16,6 +16,19 @@ fn sandbox(dir: &Path) -> impl FnOnce() -> Reply<(PathBuf, PathBuf)> + 'static {
 }
 
 #[test]
+fn refresh_reason_is_a_single_known_ipc_value() {
+    use serde_json::from_value;
+    assert!(matches!(from_value(json!("startup")), Ok(Refresh::Startup)));
+    assert!(matches!(from_value(json!("manual")), Ok(Refresh::Manual)));
+    assert!(matches!(
+        from_value(json!("reconnect")),
+        Ok(Refresh::Reconnect)
+    ));
+    assert!(from_value::<Refresh>(json!("other")).is_err());
+    assert!(from_value::<Refresh>(json!(true)).is_err());
+}
+
+#[test]
 fn unknown_is_omitted_and_an_authoritative_empty_list_is_preserved() {
     let mut projection = Snapshot {
         generation: 1,
