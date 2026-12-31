@@ -289,7 +289,7 @@ pub fn import_user_data(state: &AppState, json: String) -> crate::AppResult<Impo
     import_user_data_inner(state, &json, true)
 }
 
-#[cfg(test)]
+#[cfg(all(test, yezi_desktop))]
 mod export_file_tests {
     use super::{validate_export_file_name, write_export_json};
 

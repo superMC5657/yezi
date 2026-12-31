@@ -3,12 +3,7 @@ use crate::runtime::{BootstrapOptions, CoreRuntime};
 use std::sync::Arc;
 
 fn runtime(dir: &std::path::Path) -> Arc<CoreRuntime> {
-    let mut options = BootstrapOptions::new(tokio::runtime::Handle::current());
-    options.data_dir = Some(dir.to_path_buf());
-    options.background_tasks = false;
-    options.register_protocol = false;
-    options.init_logger = false;
-    CoreRuntime::bootstrap(options).unwrap()
+    CoreRuntime::bootstrap(BootstrapOptions::isolated(dir)).unwrap()
 }
 
 fn quota(host: &str, remaining: u32) -> HostQuotaEvent {
@@ -69,6 +64,7 @@ const PERIOD: Duration = Duration::from_millis(1_500);
 /// A live GitHub identity transition clears both wire aliases before delivering
 /// any auth notification. Existing auth/isolation contracts assert that exact
 /// sequence instead of filtering away unrelated events or hidden extra clears.
+#[cfg(yezi_desktop)]
 pub(crate) async fn assert_github_quota_tombstones(
     events: &mut crate::events::EventRecorder,
     timeout: Duration,

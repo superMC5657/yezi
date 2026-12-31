@@ -26,14 +26,14 @@ pub use yezi_net::{
 /// [`CoreRuntime::bootstrap`] 引导选项。
 #[derive(Debug, Clone)]
 pub struct BootstrapOptions {
-    /// 显式覆写数据目录（优先级高于 `YEZI_DATA_DIR` 与平台默认目录）。
+    /// Android 必填私有数据目录绝对路径。桌面显式路径优先于 YEZI_DATA_DIR 和平台默认值。
     pub data_dir: Option<PathBuf>,
-    /// 显式覆写缓存目录（缺省为 `<data_dir>/cache`；移动端可注入独立系统缓存沙盒目录）。
+    /// Android 必填私有缓存目录绝对路径。桌面默认 `<data_dir>/cache`。
     pub cache_dir: Option<PathBuf>,
     /// Directory containing the client-pinned offline plugin index and ZIPs.
     #[cfg(yezi_desktop)]
     pub plugin_resources: Option<PathBuf>,
-    /// 显式覆写日志目录（缺省为 `<data_dir>/logs`）。
+    /// Android 必填私有日志目录绝对路径。桌面默认使用通道日志目录，指定数据目录时使用 `<data_dir>/logs`。
     pub log_dir: Option<PathBuf>,
     /// 显式覆写运行通道（[`ReleaseChannel::Stable`] 或 [`ReleaseChannel::Preview`]；缺省沿用内置 `config/yezi.toml` 的 `[app].channel`）。
     /// 仅影响数据/日志目录后缀、协议注册优先级与自更新通道，不改变任何业务语义。
@@ -51,7 +51,7 @@ pub struct BootstrapOptions {
 }
 
 impl BootstrapOptions {
-    /// 默认开启后台任务和日志，发布构建还会尝试注册协议。
+    /// 默认开启后台任务和日志。桌面发布构建还会尝试注册协议。
     /// 不提前读取外部 `yezi.toml`，避免在通道注入或旧目录迁移前冻结全局配置。
     pub fn new(tokio: tokio::runtime::Handle) -> Self {
         Self {
@@ -67,6 +67,17 @@ impl BootstrapOptions {
             register_protocol: !cfg!(debug_assertions),
             init_logger: true,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn isolated(root: &std::path::Path) -> Self {
+        let mut opts = Self::new(tokio::runtime::Handle::current());
+        opts.data_dir = Some(root.to_owned());
+        opts.cache_dir = Some(root.join("cache"));
+        opts.log_dir = Some(root.join("logs"));
+        opts.background_tasks = false;
+        opts.init_logger = false;
+        opts
     }
 
     /// 指定本实例运行通道，保留调用方的协议注册设置。
@@ -169,13 +180,21 @@ fn private_paths(opts: &BootstrapOptions) -> Result<RuntimePaths, BootstrapError
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectorySource {
+    #[cfg(yezi_desktop)]
+    Platform,
+    #[cfg(yezi_desktop)]
+    Override,
+    Private,
+}
+
 /// 目录迁移后的启动上下文。单实例锁、外部日志器和数据库都使用同一组路径。
 pub struct PreparedBootstrap {
     opts: BootstrapOptions,
     app: AppConfig,
     paths: RuntimePaths,
-    #[cfg(yezi_desktop)]
-    use_default_data: bool,
+    source: DirectorySource,
     logging_ready: bool,
     startup_time: std::time::SystemTime,
 }
@@ -189,7 +208,7 @@ impl PreparedBootstrap {
     pub fn prepare_logging(&mut self) -> &std::path::Path {
         if !self.logging_ready {
             #[cfg(yezi_desktop)]
-            if self.use_default_data {
+            if self.source == DirectorySource::Platform {
                 crate::config::prepare_user_config_file(&self.paths.data_dir);
             }
             z_log::prune(&self.paths.log_dir);
@@ -414,7 +433,11 @@ impl CoreRuntime {
             opts,
             app,
             paths,
-            use_default_data,
+            source: if use_default_data {
+                DirectorySource::Platform
+            } else {
+                DirectorySource::Override
+            },
             startup_time,
         }
     }
@@ -429,8 +452,7 @@ impl CoreRuntime {
             opts,
             app,
             paths,
-            #[cfg(yezi_desktop)]
-            use_default_data: false,
+            source: DirectorySource::Private,
             logging_ready: false,
             startup_time: std::time::SystemTime::now(),
         })
@@ -464,8 +486,7 @@ impl CoreRuntime {
             opts,
             app,
             paths,
-            #[cfg(yezi_desktop)]
-            use_default_data,
+            source,
             startup_time,
         } = prepared;
         // 同步引导也可能由 UI 主线程调用，让两端的初始化都使用显式传入的运行时。
@@ -473,21 +494,9 @@ impl CoreRuntime {
         let channel = app.channel;
         let data_dir = paths.data_dir.clone();
         let cache_dir = paths.cache_dir.clone();
-        let logger_guard = if opts.init_logger {
-            match z_log::init_standalone(&paths.log_dir) {
-                Ok(guard) => Some(guard),
-                Err(z_log::LogInitError::AlreadyInitialized) => None,
-                Err(z_log::LogInitError::Io { path, source }) => {
-                    if !cfg!(yezi_desktop) {
-                        return Err(BootstrapError::Directory {
-                            kind: "log",
-                            path,
-                            reason: source.to_string(),
-                        });
-                    }
-                    None
-                }
-            }
+        let private = source == DirectorySource::Private;
+        let desktop_logger = if opts.init_logger && !private {
+            z_log::init_standalone(&paths.log_dir).ok()
         } else {
             None
         };
@@ -504,7 +513,7 @@ impl CoreRuntime {
         let db_path = data_dir.join("yezi.db");
 
         let config_source = crate::config::config_source_summary();
-        let strict_errors = !cfg!(yezi_desktop) || crate::config::is_strict_errors();
+        let strict_errors = private || crate::config::is_strict_errors();
 
         let (db, db_mode, db_fallback_err) = match Database::open(&db_path) {
             Ok(db) => (db, "disk", None),
@@ -531,6 +540,17 @@ impl CoreRuntime {
             &db,
             &crate::config::get_project_config().catalog,
         )?;
+        let logger_guard = if private && opts.init_logger {
+            Some(
+                z_log::init_private(&paths.log_dir).map_err(|err| BootstrapError::Directory {
+                    kind: "log",
+                    path: paths.log_dir.clone(),
+                    reason: err.to_string(),
+                })?,
+            )
+        } else {
+            desktop_logger
+        };
         let mut mirror = MirrorManager::new();
         if let Some(ref m_id) = saved_mirror {
             mirror.apply_initial_mirror(m_id);
@@ -628,7 +648,7 @@ impl CoreRuntime {
         // 测试和隔离数据目录不修改宿主机协议关联。
         #[cfg(yezi_desktop)]
         let protocol_registered = if opts.register_protocol
-            && use_default_data
+            && source == DirectorySource::Platform
             && !cfg!(any(test, feature = "test-isolated-config"))
         {
             match crate::deeplink::sync_windows_protocol(
@@ -1032,7 +1052,7 @@ impl CoreRuntime {
 #[cfg(test)]
 mod private_tests;
 
-#[cfg(test)]
+#[cfg(all(test, yezi_desktop))]
 mod tests {
     use super::*;
     use crate::events::EventRecorder;
@@ -2022,7 +2042,7 @@ mod tests {
             "forwarding a second instance must not prune logs"
         );
         assert_eq!(prepared.prepare_logging(), logs);
-        assert!(!prepared.use_default_data);
+        assert!(prepared.source == DirectorySource::Override);
         assert!(!stale.exists());
         assert!(!dir.path().join("yezi.db").exists());
         assert!(!dir.path().join("yezi.toml").exists());
@@ -2125,7 +2145,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, yezi_desktop))]
 #[tokio::test]
 async fn issue34_shutdown_cancels_reads_drains_real_sqlite_and_tracks_running_blocking_work() {
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};

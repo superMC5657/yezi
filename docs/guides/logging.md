@@ -5,7 +5,9 @@
 
 ## 1. 落盘目录（OS 路径）
 
-日志目录位于各平台配置目录下的 `logs` 子目录（稳定通道标识 `com.yezi.app`，GPUI 预览通道标识 `com.yezi.app.preview`；若设置了 `YEZI_DATA_DIR` 或移动端沙盒覆写则统一落入 `<data_dir>/logs`）。Tauri 壳使用 `tauri-plugin-log`（写入与 `CoreRuntime.paths.log_dir` 同一目录），GPUI 壳使用 `yezi_core::z_log::init_standalone` 独立滚动日志器，两者共用 `yezi-net::z_log` 的脱敏、标签映射、过期清理与打包逻辑；主日志文件名为 `yezi.log`。
+桌面日志目录默认位于各平台配置目录下的 `logs` 子目录（稳定通道标识 `com.yezi.app`，GPUI 预览通道标识 `com.yezi.app.preview`；若设置了 `YEZI_DATA_DIR` 或显式指定数据目录且未覆写日志目录则统一落入 `<data_dir>/logs`）。Android 必须通过 `BootstrapOptions.log_dir` 传入可写的私有绝对路径，不回退到桌面目录。
+
+桌面 Tauri 壳使用 `tauri-plugin-log`（写入与 `CoreRuntime.paths.log_dir` 同一目录），GPUI 壳使用 `yezi_core::z_log::init_standalone` 独立滚动日志器，两者共用 `yezi-net::z_log` 的脱敏、标签映射、过期清理与打包逻辑；主日志文件名为 `yezi.log`。
 
 | OS | Stable 日志目录（Tauri 默认） | Preview 日志目录（GPUI 默认） |
 |---|---|---|

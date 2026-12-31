@@ -407,19 +407,23 @@ mod setting_gate_tests {
 
     #[test]
     fn ui_setting_keys_pass_gate() {
+        for key in [
+            "portable_dir",
+            "shared_dir",
+            "download_dir",
+            "custom_scan_dirs",
+            "launch_on_startup",
+            "update_frequency",
+        ] {
+            assert_eq!(is_managed_setting_key(key), cfg!(yezi_desktop), "{key}");
+        }
         // 白名单与默认键集同源：全部默认键必然放行（抽 commonly written 的代表）。
         for key in [
             "theme",
             "language",
             "ui_scale",
             "font_size",
-            "portable_dir",
-            "shared_dir",
-            "download_dir",
-            "custom_scan_dirs",
             "active_mirror",
-            "launch_on_startup",
-            "update_frequency",
             "detail_cache_ttl_minutes",
             "catalog_source_urls",
             "watch_notify_frequency",

@@ -1,3 +1,5 @@
+#![cfg(yezi_desktop)]
+
 //! Acceptance tests for artifacts built outside Cargo, with a fresh user profile per case.
 use std::{
     path::{Path, PathBuf},

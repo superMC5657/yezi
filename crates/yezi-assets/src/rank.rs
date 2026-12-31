@@ -73,21 +73,7 @@ impl TargetHost {
     }
     /// Compile-time process target only; desktop callers inject observed guest abilities.
     pub const fn current() -> Self {
-        Self::new(current_target_os_enum(), current_target_arch_enum())
-    }
-}
-
-const fn current_target_os_enum() -> DetectedOs {
-    if cfg!(target_os = "windows") {
-        DetectedOs::Windows
-    } else if cfg!(target_os = "macos") {
-        DetectedOs::MacOS
-    } else if cfg!(target_os = "linux") {
-        DetectedOs::Linux
-    } else if cfg!(target_os = "android") {
-        DetectedOs::Android
-    } else {
-        DetectedOs::Unknown
+        Self::new(DetectedOs::current(), current_target_arch_enum())
     }
 }
 
@@ -141,7 +127,7 @@ const fn current_target_arch_enum() -> DetectedArch {
 
 /// 获取当前系统平台标识字符串（windows / macos / linux / android / all）。
 pub fn current_target_os() -> &'static str {
-    current_target_os_enum().as_str()
+    DetectedOs::current().as_str()
 }
 
 /// 获取当前 CPU 架构标识字符串。

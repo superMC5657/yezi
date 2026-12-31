@@ -10,6 +10,7 @@ pub mod collections;
 pub mod coord;
 pub mod date_utils;
 pub mod deeplink;
+mod detected_os;
 pub mod digest;
 pub mod github_meta;
 pub mod homepage;
@@ -39,6 +40,7 @@ pub use coord::{
     repo_lookup_keys, ForgeType, RepoRef, RepositoryUrlParser, UniversalRepoCoord,
 };
 pub use date_utils::{now_ms, now_secs};
+pub use detected_os::DetectedOs;
 pub use digest::{sha256_digest_hex, verify_sha256_str};
 pub use github_meta::{is_valid_github_username, validate_github_username};
 pub use license::{normalize_license_token, LicenseGateConfig, DEFAULT_LICENSE_ALLOWLIST};

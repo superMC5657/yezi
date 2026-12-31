@@ -49,6 +49,7 @@ struct LoggerInner {
 #[derive(Debug)]
 pub struct LoggerGuard {
     inner: Arc<Mutex<LoggerInner>>,
+    _private_logger: Option<Arc<StandaloneLogger>>,
 }
 
 impl LoggerGuard {
@@ -68,6 +69,7 @@ impl Drop for LoggerGuard {
     }
 }
 
+#[derive(Debug)]
 struct StandaloneLogger {
     level: log::LevelFilter,
     inner: Arc<Mutex<LoggerInner>>,
@@ -195,6 +197,7 @@ impl StandaloneLogger {
             rotation_keep_count: rotation_keep_count.max(1),
         }));
         let guard = LoggerGuard {
+            _private_logger: None,
             inner: Arc::clone(&inner),
         };
         Ok((
@@ -292,12 +295,16 @@ pub fn resolve_default_log_dir(identifier: &str) -> PathBuf {
 /// 初始化独立滚动日志器并注册为全局 `log` 后端。
 /// 重复初始化返回 `Err(LogInitError::AlreadyInitialized)`，不 panic。
 pub fn init_standalone(log_dir: &Path) -> Result<LoggerGuard, LogInitError> {
+    init_standalone_with_level(log_dir, standalone_level())
+}
+
+fn standalone_level() -> log::LevelFilter {
     let default_level = if cfg!(debug_assertions) {
         log::LevelFilter::Debug
     } else {
         log::LevelFilter::Info
     };
-    init_standalone_with_level(log_dir, resolve_level(default_level))
+    resolve_level(default_level)
 }
 
 fn init_standalone_with_level(
@@ -308,21 +315,7 @@ fn init_standalone_with_level(
         return Err(LogInitError::AlreadyInitialized);
     }
 
-    let logging = &crate::config::get_project_config().logging;
-    let max_single_file_bytes = logging
-        .max_single_file_mb
-        .max(1)
-        .saturating_mul(1024 * 1024);
-    let rotation_keep_count = logging.rotation_keep_count.max(1);
-    let (logger, guard) = StandaloneLogger::new_with_limits(
-        log_dir,
-        level,
-        max_single_file_bytes,
-        rotation_keep_count,
-        // dev 构建或 `YEZI_LOG=debug`（含 release）均同时输出 Stdout（docs/guides/logging.md §2）。
-        cfg!(debug_assertions) || level >= log::LevelFilter::Debug,
-    )?;
-
+    let (logger, guard) = open_logger(log_dir, level)?;
     match log::set_boxed_logger(Box::new(logger)) {
         Ok(()) => {
             LOGGER_INITIALIZED.store(true, Ordering::Release);
@@ -331,6 +324,73 @@ fn init_standalone_with_level(
         }
         Err(_) => Err(LogInitError::AlreadyInitialized),
     }
+}
+
+fn open_logger(
+    log_dir: &Path,
+    level: log::LevelFilter,
+) -> Result<(StandaloneLogger, LoggerGuard), LogInitError> {
+    let logging = &crate::config::get_project_config().logging;
+    let max_single_file_bytes = logging
+        .max_single_file_mb
+        .max(1)
+        .saturating_mul(1024 * 1024);
+    let rotation_keep_count = logging.rotation_keep_count.max(1);
+    StandaloneLogger::new_with_limits(
+        log_dir,
+        level,
+        max_single_file_bytes,
+        rotation_keep_count,
+        // dev 构建或 `YEZI_LOG=debug`（含 release）均同时输出 Stdout（docs/guides/logging.md §2）。
+        cfg!(debug_assertions) || level >= log::LevelFilter::Debug,
+    )
+}
+
+// log 的进程入口只能注册一次。私有目录的文件由运行时持有，退出或引导失败后解除绑定。
+struct PrivateLogger(Mutex<std::sync::Weak<StandaloneLogger>>);
+
+impl PrivateLogger {
+    fn active(&self) -> Option<Arc<StandaloneLogger>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
+    }
+}
+
+impl log::Log for PrivateLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        self.active().is_some_and(|logger| logger.enabled(metadata))
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if let Some(logger) = self.active() {
+            logger.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        if let Some(logger) = self.active() {
+            logger.flush();
+        }
+    }
+}
+
+/// 同一时刻只允许一个私有日志目标，避免不同沙盒之间串写。
+pub fn init_private(log_dir: &Path) -> Result<LoggerGuard, LogInitError> {
+    static LOGGER: PrivateLogger = PrivateLogger(Mutex::new(std::sync::Weak::new()));
+    static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if LOGGER.active().is_some() {
+        return Err(LogInitError::AlreadyInitialized);
+    }
+    let level = standalone_level();
+    let (logger, mut guard) = open_logger(log_dir, level)?;
+    let mut target = LOGGER.0.lock().unwrap_or_else(|e| e.into_inner());
+    if target.upgrade().is_some() || !REGISTERED.get_or_init(|| log::set_logger(&LOGGER).is_ok()) {
+        return Err(LogInitError::AlreadyInitialized);
+    }
+    let logger = Arc::new(logger);
+    *target = Arc::downgrade(&logger);
+    guard._private_logger = Some(logger);
+    log::set_max_level(level);
+    Ok(guard)
 }
 
 /// 返回运行时日志目录并确保目录存在。

@@ -107,6 +107,7 @@ impl CacheMaintenance {
                 "feed feedback",
                 db.prune_expired_feed_feedback(now, db::affinity::FEED_FEEDBACK_TTL_SECS),
             );
+            #[cfg(yezi_desktop)]
             let _ = report(
                 "terminal history",
                 db.prune_terminal_history_tables(
@@ -188,12 +189,9 @@ mod tests {
     use std::path::Path;
 
     fn bootstrap_options(root: &Path, background_tasks: bool) -> BootstrapOptions {
-        let mut opts = BootstrapOptions::new(Handle::current());
-        opts.data_dir = Some(root.to_owned());
+        let mut opts = BootstrapOptions::isolated(root);
         opts.cache_dir = Some(root.join("runtime-cache"));
         opts.background_tasks = background_tasks;
-        opts.register_protocol = false;
-        opts.init_logger = false;
         opts
     }
 
@@ -540,6 +538,7 @@ mod tests {
         assert!(db.get_icon_cache_record(orphan).unwrap().is_none());
     }
 
+    #[cfg(yezi_desktop)]
     #[tokio::test(start_paused = true)]
     async fn issue37_real_period_trims_default_caps_and_survives_core_restart() {
         let counts = |db: &Database| {

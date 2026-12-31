@@ -37,7 +37,7 @@ pub mod updates_rules;
 #[cfg(yezi_desktop)]
 pub(crate) mod window_writes;
 
-#[cfg(test)]
+#[cfg(all(test, yezi_desktop))]
 mod self_managed_tests;
 #[cfg(test)]
 mod tests;

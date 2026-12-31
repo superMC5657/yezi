@@ -1,3 +1,5 @@
+#![cfg(yezi_desktop)]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use yezi_core::config::{AppConfig, ProjectConfig};

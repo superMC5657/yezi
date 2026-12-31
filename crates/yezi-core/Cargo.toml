@@ -47,14 +47,16 @@ yezi-plugins.workspace = true
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dev-dependencies]
 yezi-desktop = { path = "../yezi-desktop", features = ["deb-fixture"] }
-yezi-core = { path = ".", features = ["test-isolated-config"] }
-yezi-net = { path = "../yezi-net", features = ["test-isolated-config", "test-support"] }
-tempfile.workspace = true
-toml.workspace = true
 syn = { version = "2", features = ["full", "visit"] }
 zip.workspace = true
 sha2.workspace = true
 hex.workspace = true
+
+[dev-dependencies]
+yezi-core = { path = ".", features = ["test-isolated-config"] }
+yezi-net = { path = "../yezi-net", features = ["test-isolated-config", "test-support"] }
+tempfile.workspace = true
+toml.workspace = true
 # 测试内本地 HTTP 桩服务（TcpListener）。
 tokio = { version = "1", features = ["net", "test-util"] }
 

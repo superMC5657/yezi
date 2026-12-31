@@ -2,12 +2,8 @@ use super::*;
 use crate::event_stream::{BridgedEvent, CoreEventStream};
 
 fn options(root: &std::path::Path) -> BootstrapOptions {
-    let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
+    let mut opts = BootstrapOptions::isolated(root);
     opts.data_dir = Some(root.join("data"));
-    opts.cache_dir = Some(root.join("cache"));
-    opts.log_dir = Some(root.join("logs"));
-    opts.background_tasks = false;
-    opts.init_logger = false;
     opts
 }
 
@@ -143,4 +139,57 @@ async fn private_runtime_recovers_signals_and_cancels_a_queued_catalog_sync() {
     assert!(core.signals.tasks().is_empty());
     assert!(core.admit_durable().is_err());
     assert!(stream.try_event().is_none());
+}
+
+// 进程日志入口只能安装一次，单独运行以免捕获其他测试的日志。
+#[cfg(yezi_desktop)]
+#[tokio::test]
+async fn private_logger_reopens_after_failed_bootstrap_and_shutdown() {
+    const CHILD: &str = "YEZI_TEST_PRIVATE_LOGGER";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "runtime::private_tests::private_logger_reopens_after_failed_bootstrap_and_shutdown", "--nocapture"])
+            .env(CHILD,"1")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("private logs verified"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut opts = options(root.path());
+    opts.init_logger = true;
+    let db = root.path().join("data/yezi.db");
+    std::fs::create_dir_all(&db).unwrap();
+    assert!(matches!(
+        open(opts.clone()),
+        Err(BootstrapError::DatabaseOpen { .. })
+    ));
+    assert!(!root.path().join("logs/yezi.log").exists());
+    std::fs::remove_dir(&db).unwrap();
+    let first = root.path().join("first/yezi.log");
+    opts.log_dir = Some(root.path().join("first"));
+    std::fs::create_dir_all(&first).unwrap();
+    assert!(matches!(
+        open(opts.clone()),
+        Err(BootstrapError::Directory { kind: "log", .. })
+    ));
+    std::fs::remove_dir(&first).unwrap();
+    let core = open(opts.clone()).unwrap();
+    log::error!("first-private-log");
+    assert!(core.shutdown().await);
+    drop(core);
+    opts.log_dir = Some(root.path().join("second"));
+    let core = open(opts).unwrap();
+    log::error!("second-private-log");
+    assert!(core.shutdown().await);
+    drop(core);
+    let a = std::fs::read_to_string(first).unwrap();
+    let b = std::fs::read_to_string(root.path().join("second/yezi.log")).unwrap();
+    assert!(a.contains("first-private-log") && !a.contains("second-private-log"));
+    assert!(b.contains("second-private-log") && !b.contains("first-private-log"));
+    println!("private logs verified");
 }

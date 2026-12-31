@@ -1,3 +1,5 @@
+#![cfg(yezi_desktop)]
+
 //! 架构边界与契约守卫测试（ADR-0037）：
 //! 1. 所有后端分层 Crate 严禁依赖 UI/壳层 crate（含 `package = ...` 改名与 `tauri*`/`gpui*` 前缀），
 //!    且 `src/`、`tests/`、`build.rs` 与 `[features]` 严禁出现 `tauri` / `gpui` 条件编译分叉；
@@ -177,6 +179,8 @@ fn android_target_tree(root: &Path, isolated: bool) -> BTreeSet<String> {
     packages
 }
 
+const UI_DEPENDENCIES: &[&str] = &["tauri*", "gpui*", "rfd"];
+
 fn android_target_violation(packages: &BTreeSet<String>) -> Option<&String> {
     packages.iter().find(|name| {
         [
@@ -185,10 +189,9 @@ fn android_target_violation(packages: &BTreeSet<String>) -> Option<&String> {
             "yezi-plugins",
             "yezi-tauri",
             "yezi-gpui",
-            "tauri*",
-            "gpui*",
         ]
         .iter()
+        .chain(UI_DEPENDENCIES)
         .any(|rule| matches_rule(name, rule))
     })
 }
@@ -208,6 +211,12 @@ fn android_target_excludes_desktop_and_ui_including_isolated_tests() {
 
 #[test]
 fn android_target_guard_catches_renamed_indirect_build_dependency() {
+    for package in ["yezi-plugins", "rfd"] {
+        check_indirect_build_dependency(package);
+    }
+}
+
+fn check_indirect_build_dependency(package: &str) {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     let core = r#"
@@ -217,14 +226,16 @@ fn android_target_guard_catches_renamed_indirect_build_dependency() {
         [target.'cfg(target_os = "android")'.dev-dependencies]
         helper = { path = "helper" }
     "#;
-    let helper = r#"
+    let helper = format!(
+        r#"
         [build-dependencies]
-        alias = { package = "yezi-plugins", path = "../yezi-plugins" }
-    "#;
+        alias = {{ package = "{package}", path = "../{package}" }}
+    "#
+    );
     for (name, edges) in [
         ("yezi-core", core),
-        ("helper", helper),
-        ("yezi-plugins", ""),
+        ("helper", helper.as_str()),
+        (package, ""),
     ] {
         let dir = if name == "yezi-core" {
             root.to_owned()
@@ -262,7 +273,7 @@ edition='2021'"
     );
     assert_eq!(
         android_target_violation(&android_target_tree(root, true)).map(String::as_str),
-        Some("yezi-plugins")
+        Some(package)
     );
 }
 
@@ -283,7 +294,6 @@ fn visit_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn core_crates_never_depend_on_ui_or_shell_crates() {
     let root = workspace_root();
-    let forbidden = ["tauri*", "gpui*", "rfd"];
     for core_manifest in [
         "crates/yezi-model/Cargo.toml",
         "crates/yezi-assets/Cargo.toml",
@@ -297,7 +307,7 @@ fn core_crates_never_depend_on_ui_or_shell_crates() {
         "crates/yezi-core/Cargo.toml",
     ] {
         let deps = dependency_names(&root.join(core_manifest), true);
-        assert_no_forbidden_deps(core_manifest, &deps, &forbidden);
+        assert_no_forbidden_deps(core_manifest, &deps, UI_DEPENDENCIES);
     }
 }
 

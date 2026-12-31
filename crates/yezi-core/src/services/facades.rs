@@ -72,6 +72,12 @@ pub struct CatalogFacade {
 }
 
 impl CatalogFacade {
+    #[cfg(feature = "test-isolated-config")]
+    pub fn use_offline_catalog_fixture(&self) -> AppResult<()> {
+        let db = self.state.db()?;
+        Ok(self.state.catalog.clear_remote_icons_for_test(&db)?)
+    }
+
     pub async fn search_apps(
         &self,
         query: &str,
@@ -1541,7 +1547,7 @@ impl SystemFacade {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, yezi_desktop))]
 mod facade_tests {
     use crate::db::{UI_PREF_PLATFORM_FILTER, UI_PREF_TRENDS_OPTS};
     use crate::runtime::{BootstrapOptions, CoreRuntime};

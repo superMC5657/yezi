@@ -33,6 +33,8 @@ def verify_elf(binary, tools):
     symbols = subprocess.check_output(
         [tools / "bin" / "llvm-nm", "-C", "--defined-only", binary], text=True, encoding="utf-8"
     ).replace(">", "")
+    if "prune_terminal_history_tables" in symbols:
+        raise SystemExit("Android must not run desktop installation history maintenance")
     for name in ("CoreRuntime::bootstrap", "CoreRuntime::startup_snapshot",
                  "catalog_search::search_apps", "catalog_detail::get_app_details",
                  "history::add_favorite", "CoreEventStream::new", "CoreRuntime::shutdown",
@@ -83,6 +85,7 @@ def main():
     cargo("check", "--tests", "-p", "yezi-model", "-p", "yezi-assets", "--target", TARGET)
     cargo("check", *core, "--lib")
     cargo("check", *core, "--lib", "--features", "test-isolated-config")
+    cargo("check", *core, "--tests", "--features", "test-isolated-config")
     cargo("build", *core, "--lib")
     cargo("build", *core, "--example", EXAMPLE)
     metadata = json.loads(cargo("metadata", "--format-version", "1", "--no-deps", capture=True))

@@ -33,22 +33,7 @@ pub(crate) fn make_test_core(
 /// Preserve the bundled catalog for UI fixtures without loading live icon URLs
 /// during startup preheating. Apply only to a test's own temporary runtime.
 pub(crate) fn use_offline_catalog_fixture(core: &yezi_core::runtime::CoreRuntime) {
-    let db = core.state.db().unwrap();
-    // Replacing the manifest drops source ownership and excludes seed apps
-    // from trusted-only operations such as local discovery.
-    let sources = db.catalog_app_sources().unwrap();
-    db.with_immediate_transaction(|| {
-        for mut item in db.list_catalog_apps()? {
-            if yezi_core::github::models::CatalogItem::is_remote_http_icon(&item.icon) {
-                item.icon.clear();
-                let source = sources[&item.id].as_deref().expect("seed source");
-                db.upsert_catalog_item_in_tx(&item, source)?;
-            }
-        }
-        db.bump_catalog_projection_revision_in_tx()
-    })
-    .unwrap();
-    core.state.catalog.sync_from_db(&db).unwrap();
+    core.catalog().use_offline_catalog_fixture().unwrap();
 }
 
 /// 推进前台执行器并真实等待，直到 `done` 成立；超时则 panic。

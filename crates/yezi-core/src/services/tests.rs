@@ -54,6 +54,7 @@ fn app_id_matches_shell_url_fixtures() {
     }
 }
 
+#[cfg(yezi_desktop)]
 #[test]
 fn test_select_best_asset() {
     let assets = vec![

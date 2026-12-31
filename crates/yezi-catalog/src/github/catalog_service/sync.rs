@@ -277,6 +277,26 @@ impl CatalogService {
         db.purge_cataloged_repo_cards().unwrap();
     }
 
+    /// 离线启动夹具保留种子的可信来源，便于验证只匹配可信条目的扫描路径。
+    #[cfg(any(test, feature = "test-isolated-config"))]
+    pub fn clear_remote_icons_for_test(&self, db: &crate::db::Database) -> rusqlite::Result<()> {
+        db.with_immediate_transaction(|| {
+            let sources = db.catalog_app_sources()?;
+            for mut item in db.list_catalog_apps()? {
+                if CatalogItem::is_remote_http_icon(&item.icon) {
+                    item.icon.clear();
+                    let source = sources
+                        .get(&item.id)
+                        .and_then(Option::as_deref)
+                        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+                    db.upsert_catalog_item_in_tx(&item, source)?;
+                }
+            }
+            db.bump_catalog_projection_revision_in_tx()
+        })?;
+        self.sync_from_db(db)
+    }
+
     /// 单源测试夹具，生产同步由调用方在设置事务内使用 reconcile_sources。
     #[cfg(any(test, feature = "test-isolated-config"))]
     pub fn apply_remote_manifest(

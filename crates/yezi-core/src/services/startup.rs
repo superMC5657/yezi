@@ -160,12 +160,7 @@ mod tests {
     use serde_json::{json, Value};
 
     fn runtime(dir: &std::path::Path) -> Arc<CoreRuntime> {
-        let mut options = BootstrapOptions::new(tokio::runtime::Handle::current());
-        options.background_tasks = false;
-        options.register_protocol = false;
-        options.init_logger = false;
-        options.data_dir = Some(dir.to_path_buf());
-        CoreRuntime::bootstrap(options).unwrap()
+        CoreRuntime::bootstrap(BootstrapOptions::isolated(dir)).unwrap()
     }
 
     #[tokio::test]
@@ -187,12 +182,19 @@ mod tests {
         assert_eq!(first["favorites"], json!(["local/app"]));
         assert_eq!(first["oauth_user"], Value::Null);
         assert_eq!(first["oauth_refresh_needed"], false);
+        #[cfg(not(yezi_desktop))]
+        for key in ["update_rules", "cached_updates", "downloads"] {
+            assert!(first.get(key).is_none(), "{key}");
+        }
         for field in [
             "watched",
             "watch_notifications",
+            #[cfg(yezi_desktop)]
             "update_rules",
             "custom_apps",
+            #[cfg(yezi_desktop)]
             "cached_updates",
+            #[cfg(yezi_desktop)]
             "downloads",
             "host_quotas",
         ] {

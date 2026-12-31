@@ -22,48 +22,7 @@ pub(crate) fn contains_word(name_lower: &str, word: &str) -> bool {
     false
 }
 
-/// 识别到的目标操作系统分类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DetectedOs {
-    Windows,
-    MacOS,
-    Linux,
-    Android,
-    NonDesktop,
-    Unknown,
-}
-
-impl DetectedOs {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DetectedOs::Windows => "windows",
-            DetectedOs::MacOS => "macos",
-            DetectedOs::Linux => "linux",
-            DetectedOs::Android => "android",
-            DetectedOs::NonDesktop => "other",
-            DetectedOs::Unknown => "all",
-        }
-    }
-
-    pub fn parse_exact(s: &str) -> Option<Self> {
-        match s {
-            "windows" => Some(DetectedOs::Windows),
-            "macos" => Some(DetectedOs::MacOS),
-            "linux" => Some(DetectedOs::Linux),
-            "android" => Some(DetectedOs::Android),
-            "other" => Some(DetectedOs::NonDesktop),
-            "all" => Some(DetectedOs::Unknown),
-            _ => None,
-        }
-    }
-
-    pub fn is_desktop(self) -> bool {
-        matches!(
-            self,
-            DetectedOs::Windows | DetectedOs::MacOS | DetectedOs::Linux
-        )
-    }
-}
+pub use yezi_model::DetectedOs;
 
 /// 识别到的目标 CPU 架构分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -29,7 +29,11 @@ python scripts/check-android-core.py
 
 [检查脚本](../../scripts/check-android-core.py) 只在子进程中设置 `CC_aarch64_linux_android`、`CXX_aarch64_linux_android`、`AR_aarch64_linux_android` 及对应的 Cargo 目标链接器与参数。C/C++ 使用 NDK 的 `aarch64-linux-android24-clang` / `clang++` 包装器和 `llvm-ar`。最终链接直接调用 Clang 并传入 `--target=aarch64-linux-android24`，避免 Windows 命令脚本的长度限制。无需修改全局 Cargo 配置，也不要给 Android 指定宿主机的 `OPENSSL_DIR` 或 SQLite 库。
 
-脚本在检查 TLS 和 SQLite 特性后，依次编译模型和资产测试、分别检查默认和隔离配置、构建默认核心库、链接样例。最后用 NDK 的 `llvm-readelf -h -l -d` 验证 ELF64、AArch64、`/system/bin/linker64` 以及动态依赖是否在该 API 的系统库中。`llvm-nm` 核查 SQLite、启动、搜索、详情、收藏、事件与关闭符号。产物位于 `<target-dir>/aarch64-linux-android/debug/examples/android_core_smoke`。
+脚本在检查 TLS 和 SQLite 特性后，依次编译模型和资产测试、分别检查默认和隔离配置、编译 ARM64 核心测试（含私有路径、快照和滞后恢复）、构建默认核心库、链接样例。最后用 NDK 的 `llvm-readelf -h -l -d` 验证 ELF64、AArch64、`/system/bin/linker64` 以及动态依赖是否在该 API 的系统库中。`llvm-nm` 核查 SQLite、启动、搜索、详情、收藏、事件与关闭符号，并拒绝桌面安装历史清理符号。产物位于 `<target-dir>/aarch64-linux-android/debug/examples/android_core_smoke`。
+
+## 私有目录与生命周期
+
+Android 调用方须在 `BootstrapOptions` 中分别指定 data_dir、cache_dir、log_dir。三者都要是可写的应用私有绝对路径。数据库打开失败时返回错误，不切换到内存数据库。内置日志器由运行时持有，关闭并释放运行时及事件订阅后可在同一进程重新绑定日志目录。已有外部日志器时应关闭 init_logger 并自行管理日志。
 
 ## 依赖排查
 

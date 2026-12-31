@@ -1,3 +1,5 @@
+#![cfg(yezi_desktop)]
+
 #[path = "../../../tests/fixtures/domain27_detail.rs"]
 mod fixture;
 

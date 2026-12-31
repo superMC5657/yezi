@@ -141,14 +141,9 @@ impl CatalogItem {
 
     /// 当前编译目标对应的平台键（与 catalog.json identifiers 的键对齐）。
     pub const fn current_platform_key() -> &'static str {
-        if cfg!(target_os = "linux") {
-            "linux"
-        } else if cfg!(target_os = "macos") {
-            "macos"
-        } else if cfg!(target_os = "android") {
-            "android"
-        } else {
-            "windows"
+        match crate::DetectedOs::current() {
+            crate::DetectedOs::Unknown => "windows",
+            os => os.as_str(),
         }
     }
 

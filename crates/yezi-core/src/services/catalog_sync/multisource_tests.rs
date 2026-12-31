@@ -284,7 +284,7 @@ async fn upgrade_retries_full_sync_until_success_then_skips_the_same_day() {
             .get_setting(LAST_SYNCED_VERSION)
             .unwrap()
             .as_deref(),
-        Some(crate::self_update::current_app_version())
+        Some(env!("CARGO_PKG_VERSION"))
     );
 }
 
@@ -420,6 +420,7 @@ async fn damaged_extra_list_is_paused_recoverable_and_not_exported_as_empty() {
             db.get_setting(CATALOG_SOURCES).unwrap().as_deref(),
             Some(broken)
         );
+        #[cfg(yezi_desktop)]
         assert!(crate::userdata::build_user_data_backup(&db).is_err());
     }
     drop(state);
@@ -441,6 +442,7 @@ async fn damaged_extra_list_is_paused_recoverable_and_not_exported_as_empty() {
         Some(broken)
     );
     assert_eq!(db.get_favorites().unwrap(), ["acme/mine"]);
+    #[cfg(yezi_desktop)]
     assert!(!crate::userdata::build_user_data_backup(&db)
         .unwrap()
         .contains("missing"));

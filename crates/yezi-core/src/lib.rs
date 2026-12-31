@@ -341,7 +341,7 @@ pub use yezi_net::{
     resolve_default_app_data_dir, shared_http_client,
 };
 
-#[cfg(test)]
+#[cfg(all(test, yezi_desktop))]
 mod tests {
     use super::*;
 

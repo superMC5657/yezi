@@ -234,12 +234,7 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, Arc<CoreRuntime>) {
         let dir = tempfile::tempdir().unwrap();
-        let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
-        opts.data_dir = Some(dir.path().into());
-        opts.background_tasks = false;
-        opts.init_logger = false;
-        opts.register_protocol = false;
-        let rt = CoreRuntime::bootstrap(opts).unwrap();
+        let rt = CoreRuntime::bootstrap(BootstrapOptions::isolated(dir.path())).unwrap();
         (dir, rt)
     }
 
@@ -392,8 +387,10 @@ mod tests {
             assert!(snapshot.generation > last);
             last = snapshot.generation;
             assert!(matches!(snapshot.oauth_user, Some(None)));
+            #[cfg(yezi_desktop)]
             assert!(snapshot.cached_updates.unwrap().is_empty());
             assert!(snapshot.host_quotas.unwrap().is_empty());
+            #[cfg(yezi_desktop)]
             assert!(snapshot.downloads.is_empty());
             assert!(
                 matches!(missed_signals.as_slice(), [CoreEvent::OAuthExpired,
@@ -487,6 +484,7 @@ mod tests {
         }
     }
 
+    #[cfg(yezi_desktop)]
     #[tokio::test]
     async fn progress_coverage_ends_at_the_cut_and_preserves_attempts_and_file_verdicts() {
         use crate::models::{DownloadProgressPayload, DownloadState::*};
@@ -536,6 +534,7 @@ mod tests {
             if p.state == Downloading && p.attempt_id == Some(8)));
     }
 
+    #[cfg(yezi_desktop)]
     #[tokio::test]
     async fn failed_snapshot_read_does_not_clear_updates_or_drop_live_frames() {
         let (_dir, rt) = setup();
