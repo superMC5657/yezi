@@ -167,6 +167,17 @@ pub struct AppDetail {
     pub is_private: bool,
 }
 
+impl AppDetail {
+    /// 目录默认版本不能替代正式发布的身份和版本。
+    pub fn has_confirmed_release(&self) -> bool {
+        !self.core.latest_version.trim().is_empty()
+            && self.release.as_ref().is_some_and(|record| {
+                record.status == ReleaseStatus::Available
+                    && record.id.as_deref().is_some_and(|id| !id.trim().is_empty())
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadmeVariant {
     pub lang: String,

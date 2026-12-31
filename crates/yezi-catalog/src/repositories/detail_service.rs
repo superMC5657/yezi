@@ -249,15 +249,16 @@ async fn resolve_app_detail_inner(
     let start = std::time::Instant::now();
     let force_refresh = !mode.refresh.allow_etag();
     if mode.refresh.use_local() {
-        if let Some(hit) = project_from_cache(state, clean_id, true).filter(|hit| {
-            !mode.require_release_status
-                || non_github_coord(clean_id).is_some()
-                || hit.detail.release.as_ref().is_some_and(|release| {
-                    use crate::models::ReleaseStatus;
-                    release.status == ReleaseStatus::Empty
-                        || (release.status == ReleaseStatus::Available && release.id.is_some())
-                })
-        }) {
+        if let Some(hit) =
+            project_from_cache(state, clean_id, true).filter(|hit| {
+                !mode.require_release_status
+                    || non_github_coord(clean_id).is_some()
+                    || hit.detail.has_confirmed_release()
+                    || hit.detail.release.as_ref().is_some_and(|release| {
+                        release.status == crate::models::ReleaseStatus::Empty
+                    })
+            })
+        {
             Scene::Detail.record(Sample::Local);
             let mut ev = crate::z_log::WideEvent::new("detail", "fetch ok").with_started(start);
             ev.field("via", "cache:db").dev("cache_why", "ttl_hit");

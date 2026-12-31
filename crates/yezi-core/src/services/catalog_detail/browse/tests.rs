@@ -157,6 +157,37 @@ async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
 }
 
 #[tokio::test]
+async fn browse_detail_incomplete_cached_release_requires_revalidation() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(&dir);
+    catalog(&state, true);
+    state
+        .db()
+        .unwrap()
+        .conn()
+        .execute(
+            "INSERT INTO app_details(app_id,name,owner,repo,latest_version,cached_at,release_json)
+         VALUES (?1,'Tool','acme','tool','',?2,?3)",
+            (
+                APP,
+                crate::now_secs(),
+                r#"{"repo":"builds/release","status":"available","id":"7"}"#,
+            ),
+        )
+        .unwrap();
+    let cached = browse_detail(&state, APP, BrowseMode::Cached)
+        .await
+        .unwrap();
+    assert_eq!(cached.status, BrowseStatus::Unavailable);
+    let api = server(None).await;
+    let live = browse_from(&state, APP, BrowseMode::Normal, sources(&api))
+        .await
+        .unwrap();
+    assert_eq!(live.version.as_deref(), Some("v2"));
+    assert!(api.hits() > 0);
+}
+
+#[tokio::test]
 async fn browse_detail_android_declaration_does_not_prove_an_apk() {
     for asset in [Some("Tool-Setup.exe"), None] {
         let dir = tempfile::tempdir().unwrap();

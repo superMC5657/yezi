@@ -295,7 +295,7 @@ it('renews the featured visit only on re-entry from another tab', async () => {
   expect(seeds()[2]).not.toEqual(seeds()[0]);
 });
 
-it.each(['success', 'failure', 'source change'])('keeps a manual refresh across rotation: %s', async result => {
+it.each(['success', 'failure', 'source change', 'unverified source'])('keeps a manual refresh across rotation: %s', async result => {
   const pending = deferred<Detail>();
   favorites.mockResolvedValue([{ ...local, latest_version: 'v-old', released_at: '2020-01-01' }]);
   detail.mockImplementation(async (_, mode) => mode === 'refresh' ? pending.promise : release);
@@ -307,17 +307,28 @@ it.each(['success', 'failure', 'source change'])('keeps a manual refresh across 
   tap('刷新详情');
   await waitFor(() => expect(detail).toHaveBeenCalledWith(local.id, 'refresh'));
   if (result === 'source change') detail.mockResolvedValue({ ...uncached, release_repo: 'org/new' });
+  if (result === 'unverified source') detail.mockRejectedValue(Error('storage'));
   await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
   await act(async () => pending.finish(result === 'failure'
     ? { ...release, status: 'unavailable', is_stale: true }
     : { ...release, changelog: '手动刷新完成' }));
   expect(detail.mock.calls.filter(([, mode]) => mode !== 'cached')).toEqual([[local.id, 'refresh']]);
-  if (result === 'source change') {
+  if (result === 'unverified source') {
+    expect(main().queryByText('手动刷新完成')).toBeNull();
+    expect(main().getByText(/发布信息请求失败/)).toBeTruthy();
+  } else if (result === 'source change') {
     expect(main().getByText('org/new')).toBeTruthy();
     expect(main().queryByText(/v-old|2020-01-01|手动刷新完成/)).toBeNull();
   } else {
     expect(main().getByText(result === 'failure' ? /发布信息请求失败/ : '手动刷新完成')).toBeTruthy();
   }
+});
+
+it.each(['category', 'platform'])('keeps a restored %s dialog outside the inert background', async overlay => {
+  history.replaceState({ tab: 'discover', overlay }, '');
+  render(<App />);
+  expect((await screen.findByRole('dialog')).closest('[inert]')).toBeNull();
+  expect(screen.getByRole('navigation').hasAttribute('inert')).toBe(true);
 });
 
 it('can retry startup and a failed offline cache read from a restored detail', async () => {

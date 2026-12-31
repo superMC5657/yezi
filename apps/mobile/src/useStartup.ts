@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { commands, type DeviceInfo, type StartupSnapshot } from './commands';
 
 interface State {
+  iconRevision: number;
   snapshot?: StartupSnapshot;
   readFailed: boolean;
   offline: boolean;
@@ -9,7 +10,7 @@ interface State {
   device?: DeviceInfo | null;
 }
 
-const initial: State = { readFailed: false, refresh: 'local', offline: false };
+const initial: State = { iconRevision: 0, readFailed: false, refresh: 'local', offline: false };
 
 export function mergeSnapshot(previous: StartupSnapshot | undefined, next: StartupSnapshot) {
   return {
@@ -21,7 +22,10 @@ export function mergeSnapshot(previous: StartupSnapshot | undefined, next: Start
 
 // One controller per document. Foreground and rotation only re-read local state.
 function attach(publish: (state: State) => void, previous?: State) {
-  let state: State = { ...initial, snapshot: previous?.snapshot, offline: !navigator.onLine };
+  let state: State = {
+    ...initial, snapshot: previous?.snapshot, offline: !navigator.onLine,
+    iconRevision: previous ? previous.iconRevision + 1 : 0,
+  };
   let disposed = false;
   let readId = 0;
   let reconnectPending = previous?.offline === true && navigator.onLine;
@@ -90,7 +94,10 @@ function attach(publish: (state: State) => void, previous?: State) {
     else void refresh('manual');
   }
 
-  const unsubscribe = commands.listenCatalog(() => void read());
+  const unsubscribe = commands.listenCatalog(() => {
+    update({ iconRevision: state.iconRevision + 1 });
+    void read();
+  });
   void read();
   void device();
   window.addEventListener('orientationchange', resume);

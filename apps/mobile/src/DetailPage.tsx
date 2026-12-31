@@ -24,7 +24,7 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
       const local = await catalog.detail(id, 'cached').catch(() => undefined);
       if (!current) return;
       setDetail(local);
-      if (offline || (!automatic && !refresh)) {
+      if (offline || (!automatic && !refresh) || (refresh?.request && !local)) {
         setFailed(!local);
       } else if (refresh || !local || local.is_stale || local.status === 'uncached' || local.status === 'unavailable') {
         const latest = await (refresh

@@ -1,0 +1,1 @@
+[["button","返回"],["button","数据来源"],["button","取消收藏"],["button","刷新详情"],["heading","项目信息"],["heading","发布说明"],["heading","LocalSend"]]

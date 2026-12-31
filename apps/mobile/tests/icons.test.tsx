@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AppIcon } from '../src/components';
+import { AppIcon, IconRevision } from '../src/components';
 import { catalog } from '../src/catalog';
 
 const app = { id: 'org/example', name: 'SomeApp', description: '', source: 'remote' };
@@ -71,5 +71,25 @@ it('shares an in-flight lookup and discards its result after changing apps', asy
   expect(view.container.querySelector('img')?.src).toBe(data);
   await act(async () => { finish('data:image/png;base64,AQ=='); });
   expect(icon).toHaveBeenCalledTimes(2);
+  expect(view.container.querySelector('img')?.src).toBe(data);
+});
+
+it('isolates images, pending lookups and backoff when the same ID changes catalog source', async () => {
+  const row = { ...app, id: 'org/changed' };
+  const tree = (revision: number) => <IconRevision value={revision}><AppIcon app={row} online /></IconRevision>;
+  let finish!: (url: string) => void;
+  icon.mockResolvedValueOnce(data).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(null).mockResolvedValueOnce(data);
+  const view = render(tree(1));
+  await act(async () => {});
+  expect(view.container.querySelector('img')?.src).toBe(data);
+  view.rerender(tree(2));
+  expect(view.container.querySelector('img')).toBeNull();
+  view.rerender(tree(3));
+  await act(async () => { finish(data); });
+  expect(view.container.querySelector('img')).toBeNull();
+  view.rerender(tree(4));
+  await act(async () => {});
+  expect(icon).toHaveBeenCalledTimes(4);
   expect(view.container.querySelector('img')?.src).toBe(data);
 });

@@ -119,11 +119,8 @@ async fn browse_from(
         return Err(crate::AppError::ReleaseChanged);
     }
     let stale = detail.is_stale == Some(true);
-    let has_version = !detail.core.latest_version.trim().is_empty()
-        && match release {
-            Some(record) => record.status == ReleaseStatus::Available && record.id.is_some(),
-            None => true,
-        };
+    let has_version = detail.has_confirmed_release()
+        || (release.is_none() && !detail.core.latest_version.trim().is_empty());
     let status = if stale {
         BrowseStatus::Unavailable
     } else if has_version {

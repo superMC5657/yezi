@@ -1,0 +1,48 @@
+Run 1
+** Graphics info for pid 4195 [com.yezi.mobile] **
+Total frames rendered: 309
+Janky frames: 33 (10.68%)
+Janky frames (legacy): 309 (100.00%)
+50th percentile: 32ms
+90th percentile: 38ms
+95th percentile: 42ms
+99th percentile: 53ms
+Number Missed Vsync: 2
+50th gpu percentile: 9ms
+90th gpu percentile: 18ms
+95th gpu percentile: 20ms
+99th gpu percentile: 24ms
+** MEMINFO in pid 4195 [com.yezi.mobile] **
+           TOTAL PSS:   110662            TOTAL RSS:   272340      TOTAL SWAP (KB):        0
+Run 2
+** Graphics info for pid 4452 [com.yezi.mobile] **
+Total frames rendered: 312
+Janky frames: 30 (9.62%)
+Janky frames (legacy): 312 (100.00%)
+50th percentile: 32ms
+90th percentile: 38ms
+95th percentile: 42ms
+99th percentile: 53ms
+Number Missed Vsync: 3
+50th gpu percentile: 9ms
+90th gpu percentile: 18ms
+95th gpu percentile: 21ms
+99th gpu percentile: 23ms
+** MEMINFO in pid 4452 [com.yezi.mobile] **
+           TOTAL PSS:   109976            TOTAL RSS:   271496      TOTAL SWAP (KB):        0
+Run 3
+** Graphics info for pid 4694 [com.yezi.mobile] **
+Total frames rendered: 317
+Janky frames: 33 (10.41%)
+Janky frames (legacy): 317 (100.00%)
+50th percentile: 32ms
+90th percentile: 38ms
+95th percentile: 42ms
+99th percentile: 48ms
+Number Missed Vsync: 0
+50th gpu percentile: 8ms
+90th gpu percentile: 19ms
+95th gpu percentile: 21ms
+99th gpu percentile: 24ms
+** MEMINFO in pid 4694 [com.yezi.mobile] **
+           TOTAL PSS:   110181            TOTAL RSS:   271676      TOTAL SWAP (KB):        0

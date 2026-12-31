@@ -98,9 +98,18 @@ def mobile(browser):
           .filter(el => {
             const r = el.getBoundingClientRect();
             const control = el.matches('button,input');
-            return r.width && (r.right > innerWidth + 1 || r.x < -1 ||
-              (control ? r.width < 44 || r.height < 44 :
-                r.bottom > innerHeight + 1 || r.y < -1 || el.scrollWidth > el.clientWidth + 1));
+            if (!r.width) return false;
+            if (r.right > innerWidth + 1 || r.x < -1) return true;
+            if (!control) return r.bottom > innerHeight + 1 || r.y < -1 || el.scrollWidth > el.clientWidth + 1;
+            if (r.width < 44 || r.height < 44) return true;
+            const scroller = el.closest('main, .modal-body');
+            if (!scroller || scroller.scrollHeight <= scroller.clientHeight)
+              return r.bottom > innerHeight + 1 || r.y < -1;
+            const bounds = scroller.getBoundingClientRect();
+            const top = r.top - bounds.top + scroller.scrollTop;
+            return !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY) ||
+              bounds.top < -1 || bounds.bottom > innerHeight + 1 || r.height > scroller.clientHeight + 1 ||
+              top < -1 || top + r.height > scroller.scrollHeight + 1;
           }).map(el => [el.className, el.outerHTML.slice(0, 70), el.getBoundingClientRect().toJSON()])""")
         assert not bad and page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (name, bad)
         page.screenshot(path=OUTPUT / f"mobile-{name}.png", animations="disabled")
@@ -111,12 +120,21 @@ def mobile(browser):
     def wait(text):
         page.get_by_text(text, exact=False).filter(visible=True).first.wait_for()
 
+    def home_content():
+        wait("最近更新")
+        expected = apps[:10]
+        rows = page.get_by_role("main").get_by_role("button", name=re.compile(r"^查看 .+ 详情$"))
+        expect(rows).to_have_count(len(expected))
+        for i, row in enumerate(expected):
+            expect(rows.nth(i)).to_contain_text(row["name"])
+
     page.goto("https://mobile.test/")
     wait("刷新失败")
-    wait("最近更新")
+    home_content()
     capture("light")
     tap("重试")
     wait("已同步")
+    home_content()
     page.emulate_media(color_scheme="dark")
     capture("dark")
     tap("发现")
@@ -165,6 +183,9 @@ def mobile(browser):
     page.set_viewport_size({"width": 844, "height": 390})
     tap(re.compile("平台，当前"))
     expect(page.locator("nav")).to_have_js_property("inert", True)
+    page.reload()
+    expect(page.get_by_role("dialog")).to_be_visible()
+    expect(page.locator("[inert] [role=dialog]")).to_have_count(0)
     page.get_by_role("checkbox", name="Android").tap()
     capture("filters")
     page.go_back()
@@ -198,7 +219,7 @@ def mobile(browser):
     page.context.set_offline(True)
     page.goto("https://mobile.test/")
     wait("当前离线")
-    wait("最近更新")
+    home_content()
     capture("offline")
     tap("数据来源")
     expect(page.get_by_role("dialog")).to_be_visible()
@@ -207,6 +228,7 @@ def mobile(browser):
     tap("重试")
     page.context.set_offline(False)
     wait("已同步")
+    home_content()
     assert not errors, errors
     page.close()
 

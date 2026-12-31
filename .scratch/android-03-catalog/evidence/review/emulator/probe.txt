@@ -1,0 +1,40 @@
+{
+  online: false,
+  android: [ 53, true, 20, 'rustdesk/rustdesk' ],
+  second: [ 53, true, 40, 'rustdesk/rustdesk' ],
+  all: [ 433, true, 20, 'openclaw/openclaw' ],
+  empty: [ 0, false, 0, null ],
+  miss: [ 0, false, 0, null ],
+  local: [ 1, false, 1, 'localsend/localsend' ],
+  confirmed: {
+    app_id: 'localsend/localsend',
+    release_repo: 'localsend/localsend',
+    description: '跨平台的开源局域网文件传输工具，无需互联网，基于安全协议高速传输。',
+    catalog_version: null,
+    catalog_released_at: null,
+    version: 'v0.0.0-fixture',
+    released_at: '2026-03-01',
+    changelog: '固定说明 · 局域网文件传输',
+    status: 'available',
+    has_apk: true,
+    is_stale: false,
+    cached_at: 1798745580
+  },
+  revalidated: {
+    app_id: 'localsend/localsend',
+    release_repo: 'localsend/localsend',
+    description: '跨平台的开源局域网文件传输工具，无需互联网，基于安全协议高速传输。',
+    catalog_version: null,
+    catalog_released_at: null,
+    version: 'v0.0.0-fixture',
+    released_at: '2026-03-01',
+    changelog: '固定说明 · 局域网文件传输',
+    status: 'unavailable',
+    has_apk: null,
+    is_stale: true,
+    cached_at: 1798745580
+  },
+  uncached: 'detail_failed',
+  saved: 0,
+  icon: null
+}

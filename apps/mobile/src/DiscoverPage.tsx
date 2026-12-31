@@ -97,38 +97,40 @@ export function DiscoverPage({ ref, initial, startup, open, hidden, overlay, sho
   const empty = !platforms.size;
   const cleared = !query && !category && platforms.size === 1 && platforms.has('android');
   const reset = () => setScope({ ...defaults });
-  return <main ref={list} aria-label="发现" inert={!!overlay} hidden={hidden}>
-    <PageHeader title="发现" count={empty ? 0 : visible?.total} actions={!cleared && (
-      <button className="btn-fluent btn-ghost" onClick={reset}>清除条件</button>
-    )} />
-    <form className="search" role="search" onSubmit={event => {
-      event.preventDefault();
-      event.currentTarget.querySelector('input')?.blur();
-    }}>
-      <Search size={18} strokeWidth={1.5} aria-hidden="true" />
-      <input type="search" aria-label="搜索应用" placeholder="搜索应用" enterKeyHint="search" autoComplete="off"
-        value={query} onChange={event => setScope({ ...scope, query: event.target.value })} />
-      {query && <button type="button" className="btn-fluent btn-ghost btn-icon-only" aria-label="清空关键词"
-        onClick={() => setScope({ ...scope, query: '' })}><X aria-hidden="true" /></button>}
-    </form>
-    <div className="filters">
-      <button className="btn-fluent btn-fill" aria-label={'分类，当前为' + categoryName(category)}
-        aria-haspopup="dialog" onClick={() => showFilter('category')}>
-        <ListFilter aria-hidden="true" />{categoryName(category)}<ChevronDown aria-hidden="true" />
-      </button>
-      <button className="btn-fluent btn-fill" aria-label={'平台，当前为 ' + platformName}
-        aria-haspopup="dialog" onClick={() => showFilter('platform')}>
-        <MonitorSmartphone aria-hidden="true" /><span>{platformName}</span><ChevronDown aria-hidden="true" />
-      </button>
-    </div>
-    <CatalogStatus startup={startup} />
-    {empty ? <p className="empty" role="status">未选择平台，请选择平台或清除条件。</p>
-      : visible && (visible.items.length
-        ? <AppList apps={visible.items} open={open} online={!startup.offline} />
-        : <p className="empty" role="status">没有匹配的应用，请调整搜索词或筛选条件。</p>)}
-    {failed ? <Notice retry={retry}>应用列表加载失败</Notice>
-      : loading ? <Loading>正在查询…</Loading>
-      : visible?.has_more && <button className="btn-fluent btn-fill more" onClick={more}>加载更多</button>}
+  return <>
+    <main ref={list} aria-label="发现" inert={!!overlay} hidden={hidden}>
+      <PageHeader title="发现" count={empty ? 0 : visible?.total} actions={!cleared && (
+        <button className="btn-fluent btn-ghost" onClick={reset}>清除条件</button>
+      )} />
+      <form className="search" role="search" onSubmit={event => {
+        event.preventDefault();
+        event.currentTarget.querySelector('input')?.blur();
+      }}>
+        <Search size={18} strokeWidth={1.5} aria-hidden="true" />
+        <input type="search" aria-label="搜索应用" placeholder="搜索应用" enterKeyHint="search" autoComplete="off"
+          value={query} onChange={event => setScope({ ...scope, query: event.target.value })} />
+        {query && <button type="button" className="btn-fluent btn-ghost btn-icon-only" aria-label="清空关键词"
+          onClick={() => setScope({ ...scope, query: '' })}><X aria-hidden="true" /></button>}
+      </form>
+      <div className="filters">
+        <button className="btn-fluent btn-fill" aria-label={'分类，当前为' + categoryName(category)}
+          aria-haspopup="dialog" onClick={() => showFilter('category')}>
+          <ListFilter aria-hidden="true" />{categoryName(category)}<ChevronDown aria-hidden="true" />
+        </button>
+        <button className="btn-fluent btn-fill" aria-label={'平台，当前为 ' + platformName}
+          aria-haspopup="dialog" onClick={() => showFilter('platform')}>
+          <MonitorSmartphone aria-hidden="true" /><span>{platformName}</span><ChevronDown aria-hidden="true" />
+        </button>
+      </div>
+      <CatalogStatus startup={startup} />
+      {empty ? <p className="empty" role="status">未选择平台，请选择平台或清除条件。</p>
+        : visible && (visible.items.length
+          ? <AppList apps={visible.items} open={open} online={!startup.offline} />
+          : <p className="empty" role="status">没有匹配的应用，请调整搜索词或筛选条件。</p>)}
+      {failed ? <Notice retry={retry}>应用列表加载失败</Notice>
+        : loading ? <Loading>正在查询…</Loading>
+        : visible?.has_more && <button className="btn-fluent btn-fill more" onClick={more}>加载更多</button>}
+    </main>
     {overlay === 'platform' && <Dialog title="平台">
       <button className="btn-fluent btn-ghost option" aria-pressed={all}
         onClick={() => setScope({ ...scope, platforms: new Set(PLATFORM_IDS) })}>
@@ -151,5 +153,5 @@ export function DiscoverPage({ ref, initial, startup, open, hidden, overlay, sho
         </button>
       ))}
     </Dialog>}
-  </main>;
+  </>;
 }

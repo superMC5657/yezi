@@ -1,0 +1,1 @@
+[["button","全部平台"],["checkbox","Windows"],["checkbox","macOS"],["checkbox","Linux"],["checkbox","iOS"],["checkbox","Android"],["checkbox","其他"],["heading","平台"],["button","关闭"]]
