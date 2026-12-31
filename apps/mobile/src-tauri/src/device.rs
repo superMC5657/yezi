@@ -17,6 +17,22 @@ async fn read<E>(call: impl Future<Output = Result<DeviceInfo, E>>) -> Option<De
 struct Device(Option<tauri::plugin::PluginHandle<tauri::Wry>>);
 
 #[cfg(target_os = "android")]
+pub(crate) async fn invoke(
+    app: &tauri::AppHandle,
+    command: &'static str,
+    args: serde_json::Value,
+) -> Option<serde_json::Value> {
+    use tauri::Manager;
+    let device = app.state::<Device>();
+    device
+        .0
+        .as_ref()?
+        .run_mobile_plugin_async(command, args)
+        .await
+        .ok()
+}
+
+#[cfg(target_os = "android")]
 pub(crate) fn bridge() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri::Manager;
     tauri::plugin::Builder::new("device")

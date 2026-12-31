@@ -1,0 +1,17 @@
+{
+  "enabled": true,
+  "revision": 17,
+  "installs": [
+    {
+      "attempt_id": "60066ccfc1784326a4b30aa08f74ef04",
+      "install_id": "9931b835cc9913be9aab4edae600e9e9",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "conflict"
+    }
+  ],
+  "installed": []
+}

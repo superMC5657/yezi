@@ -69,7 +69,7 @@ adb install "$env:TEMP/yezi-arm64-debug.apk"
 
 `start_apk_download` 只接受 `request` 内的 `appId`、`selectionKey`、`attemptId`、`previousAttemptId`。核心在登记时核对同一项目的上次尝试标识，首次下载传空值，已被新任务取代的请求不能再次开工。操作标识是 16 个随机字节的小写十六进制串，重试使用新值。`cancel_apk_download` 只接收 `request.attemptId`。事件 `yezi://downloads-changed` 只唤醒当前文档，`apk_downloads` 返回按启动顺序倒排的各项目最近一次尝试，运行时修订号用于丢弃迟到的回执。
 
-核心在 `files/yezi/apk-downloads/<attemptId>/` 写入 `transfer.part`。Kotlin 只读取同目录的 `candidate.apk`，将编译后的清单以唯一资源名隔离，避免读取 WebView 的同名清单。清单展开上限为 8 MiB。核对包名、签名信息、系统与原生库要求并复算摘要后，核心才可发布为 `complete.apk`。SQLite 的 `apk_downloads` 保留当前任务与已用标识。进程重建清理未完成文件并复核完成文件，不自动续传。后续用户确认须在核心调用 `recheck_apk` 重读当前选择并复核私有文件。当前版本不请求安装权限。
+核心在 `files/yezi/apk-downloads/<attemptId>/` 写入 `transfer.part`。核验阶段 Kotlin 只读取同目录的 `candidate.apk`，将编译后的清单以唯一资源名隔离，避免读取 WebView 的同名清单。清单展开上限为 8 MiB。核对包名、签名信息、系统与原生库要求并复算摘要后，核心才可发布为 `complete.apk`。SQLite 的 `apk_downloads` 保留当前任务与已用标识。进程重建清理未完成文件并复核完成文件，不自动续传。
 
 在仓库根执行如下隔离测试。HTTPS 测试需要 PATH 上的 OpenSSL 和本地 Cargo 缓存。归档测试需要先构建移动调试包，并且只在一次性模拟器安装独立测试程序。测试程序会加载 WebView，读取自有归档并报告签名指纹。每次生成使用临时签名，重复执行请使用新的模拟器覆盖层。
 
@@ -84,9 +84,28 @@ adb shell am instrument -w org.yezi.readertest/.ReaderTest
 
 按下方浏览器命令追加 `--downloads` 检查下载视图。实机验证方法与本地 HTTPS 样例见 [Android 05 验收记录](../../.scratch/android-05-download/evidence/README.md)。
 
+## 确认和系统安装
+
+默认安装版在构建时从共享种子的 Android 标识生成有限的包名可见性声明，只对未完成会话的目标包读取版本与签名。没有全量包查询权限。浏览版不声明安装请求权限、目标包名或安装回调接收器。下列命令在 apps/mobile 执行，切换前保存对应 APK。
+
+```powershell
+$env:ORG_GRADLE_PROJECT_yeziInstall = "false"
+pnpm exec tauri android build --debug --apk --target x86_64
+python tests/check_apk.py $apk x86_64 --browse
+Remove-Item Env:ORG_GRADLE_PROJECT_yeziInstall
+pnpm exec tauri android build --debug --apk --target x86_64
+python tests/check_apk.py $apk x86_64
+```
+
+1. 在详情或下载任务里核对应用、包名、版本、发布仓、文件和校验结论。上游没有摘要时须另行勾选风险。用户确认后才读来源授权。API 26 起如未授权，可主动进入[本来源设置](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls())。回来后重读授权与任务，仍需再次确认。API 24–25 由系统安装器执行旧版限制。
+2. `install_apk` 只接收 `request` 内的 `attemptId`、`installId`、`previousInstallId` 和 `allowUnverified`。沿用下载尝试，每次安装另生成 16 字节随机标识。前序指向同一下载的上一次安装，首次传 null。核心调用 `recheck_apk`，复核有效发布仓、选择、归档与设备要求。SQLite 的 `apk_installs` 每个包名只允许一条活动会话，关联落盘后才开始写入。Kotlin 边写入边核对字节数和实测 SHA-256，提交前再检查授权。
+3. [PackageInstaller](https://developer.android.com/reference/android/content/pm/PackageInstaller) 的确认界面由系统负责。应用私有接收器按尝试和会话核对回执，应用未打开时也可保存结果。`apk_installs` 在启动、恢复前台和用户重新查询时读取回执。仅系统成功且包名、版本与签名均匹配时，才在「我的应用」显示该次安装记录。查询受限或系统结果不明时显示待确认，可重新查询，不会重新提交。安装记录独立于下载任务，不能据此判断设备上所有应用的当前状态。
+
+使用隔离模拟器测试自有样本，见 [Android 06 验收记录](../../.scratch/android-06-install/evidence/README.md)。在 src-tauri/gen/android 执行 `./gradlew :app:testUniversalDebugUnitTest` 验证写入与回调边界。在下面的浏览器命令末尾添加 `--installs` 对照确认页。
+
 ## 自动化与边界
 
-根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、目录浏览、图标、本地收藏和私有 APK 下载。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
+根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、目录浏览、图标、本地收藏、私有 APK 下载、安装决策与结果读取。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
 
 以下浏览器对照在仓库根执行，需要 Python Playwright 和 Chromium。脚本拦截请求，只提供本地构建文件与种子固定响应。截图不证明原生安装、系统返回或 Android 联网。
 

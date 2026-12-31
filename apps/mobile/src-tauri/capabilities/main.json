@@ -14,6 +14,10 @@
     "allow-catalog-icon",
     "allow-apk-downloads",
     "allow-start-apk-download",
-    "allow-cancel-apk-download"
+    "allow-cancel-apk-download",
+    "allow-apk-installs",
+    "allow-install-apk",
+    "allow-install-permission",
+    "allow-install-settings"
   ]
 }

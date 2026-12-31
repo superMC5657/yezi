@@ -1,0 +1,93 @@
+package com.yezi.mobile
+
+import android.content.pm.PackageInstaller
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.security.MessageDigest
+import org.junit.Assert.*
+import org.junit.Test
+
+class InstallTransferTest {
+    private val original = ByteArray(512 * 1024 + 43) { it.toByte() }
+    private val hash = MessageDigest.getInstance("SHA-256").digest(original)
+        .joinToString("") { "%02x".format(it) }
+    private val target = InstallTarget("1".repeat(32), "a".repeat(32), "org.yezi.fixture", 15,
+        hash, original.size.toLong())
+
+    private fun copy(bytes: ByteArray, out: OutputStream = ByteArrayOutputStream()) =
+        copyInstall(ByteArrayInputStream(bytes), out, target.size, target.sha256)
+
+    @Test
+    fun exactStagedBytes() {
+        val out = ByteArrayOutputStream()
+        assertTrue(copy(original, out))
+        assertArrayEquals(original, out.toByteArray())
+    }
+
+    @Test
+    fun rejectsReplacementTruncationAndGrowth() {
+        val changed = original.clone().apply { this[lastIndex]++ }
+        assertFalse(copy(changed))
+        assertFalse(copy(original.copyOf(original.lastIndex)))
+        assertFalse(copy(original + 0))
+    }
+
+    @Test(expected = IOException::class)
+    fun failedWriteNeverYieldsAReceipt() {
+        copy(original, object : OutputStream() {
+            override fun write(b: Int) = throw IOException()
+        })
+    }
+
+    @Test
+    fun invalidAttemptCannotSelectAFile() {
+        assertThrows(IllegalArgumentException::class.java) { target.copy(attempt = "../shared") }
+        assertThrows(IllegalArgumentException::class.java) { target.copy(install = "") }
+        assertThrows(IllegalArgumentException::class.java) { target.copy(size = -1) }
+        assertThrows(IllegalArgumentException::class.java) { target.copy(sha256 = "0") }
+    }
+
+    private fun callback(
+        status: Int,
+        previous: String = "submitted",
+        id: String = target.install,
+        session: Int = target.session,
+        name: String? = target.name,
+        verificationFailed: Boolean = false
+    ) = target.callback(previous, id, session, name, status, verificationFailed)
+
+    @Test
+    fun ignoresUnrelatedCallbacks() {
+        val success = PackageInstaller.STATUS_SUCCESS
+        assertNull(callback(success, previous = "writing"))
+        assertNull(callback(success, id = "f".repeat(32)))
+        assertNull(callback(success, name = "org.yezi.other"))
+        assertNull(callback(success, session = 6))
+        assertNull(callback(Int.MIN_VALUE))
+    }
+
+    @Test
+    fun pendingIsDeliveredOnceAndTerminalIsFinal() {
+        val pending = PackageInstaller.STATUS_PENDING_USER_ACTION
+        assertEquals("pending", callback(pending, name = null))
+        assertNull(callback(pending, previous = "pending"))
+        assertEquals("success", callback(PackageInstaller.STATUS_SUCCESS, previous = "pending"))
+        assertNull(callback(PackageInstaller.STATUS_FAILURE_ABORTED, previous = "success"))
+        assertNull(callback(PackageInstaller.STATUS_SUCCESS, previous = "cancelled"))
+        assertNull(callback(pending, previous = "failed"))
+    }
+
+    @Test
+    fun mapsSystemFailures() {
+        assertEquals("cancelled", callback(PackageInstaller.STATUS_FAILURE_ABORTED))
+        assertEquals("denied", callback(PackageInstaller.STATUS_FAILURE_ABORTED, verificationFailed = true))
+        assertEquals("denied", callback(PackageInstaller.STATUS_FAILURE_BLOCKED))
+        assertEquals("conflict", callback(PackageInstaller.STATUS_FAILURE_CONFLICT))
+        assertEquals("no_space", callback(PackageInstaller.STATUS_FAILURE_STORAGE))
+        assertEquals("failed", callback(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE))
+        assertEquals("failed", callback(PackageInstaller.STATUS_FAILURE_INVALID))
+        assertEquals("failed", callback(PackageInstaller.STATUS_FAILURE_TIMEOUT))
+    }
+}

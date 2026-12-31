@@ -67,6 +67,7 @@ beforeEach(() => {
       case 'browse_home': return { featured: [local, other], fallback: false, recent: [] };
       case 'browse_apps': return browse();
       case 'favorite_apps': return favorites();
+      case 'apk_installs': return { enabled: false, revision: 0, installs: [], installed: [] };
       case 'apk_downloads': return { revision: 0, tasks: [] };
       case 'toggle_favorite': return toggle();
       case 'browse_detail': {

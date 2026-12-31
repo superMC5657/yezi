@@ -10,7 +10,15 @@ Status: needs-triage
 
 ## 验收
 
-- [ ] 缺少官方摘要时要求额外确认。包名冲突或文件变化时阻断。
-- [ ] 拒绝授权、设置返回、旋转和重复点击均不自动提交或反复弹窗。
+- [x] 缺少官方摘要时要求额外确认。包名冲突或文件变化时阻断。
+- [x] 拒绝授权、设置返回、旋转和重复点击均不自动提交或反复弹窗。
 
 ## Comments
+
+### 2027-01-01 · 确认与授权通过
+
+固定基线 `7ac3a03e`，被测 `21c12e4b55a173804b1915d02381b367c8308b7c`。Node 24.14.0、pnpm 10.33.0、Vitest 3.2.7、Chromium 141、Tauri CLI 2.11.4、JDK 24.0.2、SDK 36、Android 16 x86_64 模拟器。[工具链、隔离与命令](../evidence/README.md)。
+
+- `pnpm --dir apps/mobile check` 类型检查和 94 项通过，安装 18 项。按[浏览器记录](../evidence/browser/README.md)执行 `render.py --installs`，目视对照 Tauri 深浅主题、横屏和 140% 字号。浏览器仅固定 IPC。
+- `pnpm exec tauri android build --debug --apk --target x86_64` 两种构建和 aarch64 安装版通过。对比 02 同散列 APK 的 `aapt2 dump permissions`，`python tests/check_apk.py <apk> x86_64 --browse` 验证无请求安装权限或安装回调。安装版只增请求权限、私有接收器与 43 个种子包名。[最终 Manifest 与散列](../evidence/build.txt)。曾因共享缓存混入回放内容，废弃两份对照包，强制重编并检查原生库通过。
+- 真实 WebView [缺摘要勾选](../evidence/emulator/final-risk.png)、[拒绝](../evidence/emulator/final-reject.png)、[授权返回](../evidence/emulator/final-returned.png)、[旋转](../evidence/emulator/final-landscape.png)均未自动提交。未勾选的 IPC 被拒，双击后只有一行。[回执](../evidence/emulator/consent.txt)。[同长度换包](../evidence/emulator/changed.png)被清理，[签名冲突](../evidence/emulator/conflict-confirmed.png)未覆盖原包，错包名由核心和固定 HTTPS 验证。未跑 API 24–25、TalkBack 语音或 ARM64 真机，当前无对应隔离设备。

@@ -1,4 +1,4 @@
-"""Render production bundles offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk or --downloads."""
+"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads or --installs."""
 import json
 import os
 import re
@@ -16,6 +16,7 @@ OUTPUT = Path(sys.argv[2])
 OUTPUT.mkdir(exist_ok=True, parents=True)
 APK = "--apk" in sys.argv[3:]
 DOWNLOADS = "--downloads" in sys.argv[3:]
+INSTALLS = "--installs" in sys.argv[3:]
 
 
 def serve(route):
@@ -24,6 +25,14 @@ def serve(route):
     if base:
         path = (base / (url.path.lstrip("/") or "index.html")).resolve()
         if path.is_relative_to(base.resolve()) and path.is_file():
+            if INSTALLS and base == DEMO and path.match("tauri-mock-*.js"):
+                # The demo disables external install links. Feed the same fixed IPC result as
+                # App.deepLinkInstallGuard.test.tsx without changing any rendering code.
+                body, count = re.subn(r'case"handle_deep_link":return [^;]+;',
+                                      'case"handle_deep_link":return {action:"install_app",'
+                                      'payload:{app_id:"localsend/localsend"}};', path.read_text("utf-8"))
+                assert count == 1
+                return route.fulfill(body=body, content_type="text/javascript")
             return route.fulfill(path=path)
     route.abort()
 
@@ -35,6 +44,9 @@ def desktop(browser, theme):
     page.locator(".app-brand-badge").wait_for()
     page.get_by_text("最新", exact=True).first.click()
     page.locator(".app-card").first.wait_for()
+    if INSTALLS:
+        page.evaluate("window.dispatchYeZiDeepLink('yezi://install/localsend/localsend')")
+        page.locator(".modal-layer-confirm .modal-kv").wait_for()
     if APK or DOWNLOADS:
         page.locator(".app-card .app-name").first.click()
         page.get_by_title("查看全部构建资产").click()
@@ -59,12 +71,26 @@ def mobile(browser):
         for row in sorted(seed, key=lambda row: row["id"] != "localsend/localsend")
         if "android" in row.get("platforms", [])
     ][:20]
+    if INSTALLS:
+        apps[0] = {**apps[0], "id": "yezi-test/sample", "name": "叶子安装样例", "description": "隔离测试包"}
     page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True,
                             has_touch=True, locale="zh-CN", color_scheme="light")
     page.route("**/*", serve)
     errors = []
     page.on("pageerror", lambda error: errors.append(error))
-    page.add_init_script("const apps = " + json.dumps(apps) + """
+    page.add_init_script("const apps = " + json.dumps(apps) + "; const enabled = " + json.dumps(INSTALLS) + """
+        let installs = JSON.parse(sessionStorage.getItem("installs")) || {enabled, revision: 0, installs: [], installed: []};
+        window.result = (status, installId = installs.installs[0].install_id) => {
+          const {app_id, package_name, version, attempt_id, facts} = downloads.tasks[0];
+          const row = {app_id, package_name, version, attempt_id, status, install_id: installId, version_code: facts.version_code};
+          installs = {enabled, revision: installs.revision + 1, installs: [row], installed: status === 'installed' ? [row] : []};
+          sessionStorage.setItem("installs", JSON.stringify(installs));
+          window.dispatchEvent(new Event('yezi://downloads-changed'));
+          return installs;
+        };
+        window.requests = [];
+        window.authorized = false;
+        window.opened = 0;
         let generation = 0, saved = [];
         let downloads = JSON.parse(sessionStorage.getItem("downloads")) || {revision: 0, tasks: []};
         window.progress = patch => {
@@ -95,6 +121,18 @@ def mobile(browser):
               }
               case 'catalog_icon': return null;
               case 'apk_downloads': return downloads;
+              case 'apk_installs': return installs;
+              case 'install_permission': return window.authorized;
+              case 'install_settings': window.opened++; return;
+              case 'install_apk': {
+                const {attemptId, previousInstallId, installId, allowUnverified} = args.request;
+                window.requests.push(args.request);
+                if (!window.authorized) throw 'permission_required';
+                if (attemptId !== downloads.tasks[0].attempt_id || previousInstallId !== (installs.installs[0]?.install_id ?? null))
+                  throw 'already_started';
+                if (!allowUnverified && downloads.tasks[0].status === "completed_unverified") throw 'unverified';
+                return result("pending", installId);
+              }
               case 'start_apk_download': {
                 const {appId, selectionKey, attemptId, previousAttemptId} = args.request;
                 if (previousAttemptId !== (downloads.tasks[0]?.attempt_id ?? null)) throw Error('already_started');
@@ -120,7 +158,7 @@ def mobile(browser):
                   window.readOffline = true;
                 }
                 return { app_id: args.appId, release_repo: args.appId, description: '',
-                  version: 'v0.0.0-fixture', released_at: '2026-03-01', changelog: '固定样本 · 局域网文件传输',
+                  version: 'v0.0.0-fixture', released_at: '2026-03-01', changelog: enabled ? '隔离测试包' : '固定样本 · 局域网文件传输',
                   status: 'available', has_apk: !!window.apk, apk: window.apk, is_stale: false, cached_at: 1 };
               case 'device_info':
                 return location.search === '?unknown' ? null :
@@ -142,7 +180,7 @@ def mobile(browser):
         page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
         page.wait_for_function("""() => document.getAnimations().every(
           a => a.effect.getTiming().iterations === Infinity || a.playState === 'finished')""")
-        bad = page.evaluate("""() => [...document.querySelectorAll('button,main,input,nav,[role=dialog]')]
+        bad = page.evaluate("""() => [...document.querySelectorAll('button,main,input,nav,[role=dialog],.modal-body')]
           .filter(el => {
             const r = el.getBoundingClientRect();
             const control = el.matches('button,input');
@@ -179,8 +217,10 @@ def mobile(browser):
     page.goto("https://mobile.test/")
     wait("刷新失败")
     home_content()
-    if APK or DOWNLOADS:
-        if DOWNLOADS:
+    if APK or DOWNLOADS or INSTALLS:
+        if INSTALLS:
+            install_scenarios(page, wait, tap, capture)
+        elif DOWNLOADS:
             download_scenarios(page, wait, tap, capture)
         else:
             apk_scenarios(page, wait, tap, capture)
@@ -287,6 +327,90 @@ def mobile(browser):
     home_content()
     assert not errors, errors
     page.close()
+
+
+def install_scenarios(page, wait, tap, capture):
+    package = "org.yezi.test.sample"
+    apk = dict(revision="fixture", abis=["arm64-v8a"], system_version="16", recommended="arm64",
+               candidates=[dict(key="arm64", name="YeZi-Sample-arm64-v8a.apk", abi="arm64-v8a")],
+               excluded=[], incomplete=False, package_name=package, package_source="official")
+    facts = dict(package_name=package, version_name="2.0", version_code=42, min_sdk=24, device_sdk=36,
+                 system_version="16", native_abis=[], device_abis=["arm64-v8a"], split=False,
+                 signer_sha256=["0123456789abcdef" * 4])
+    page.evaluate("apk => { window.apk = apk }", apk)
+    tap("查看 叶子安装样例 详情")
+    tap("下载并核验")
+    wait("正在下载")
+    page.evaluate("facts => progress({facts, status: 'verified', digest: 'verified',"
+                  " sha256: '9876543210abcdef'.repeat(4)})", facts)
+    tap("安装")
+    capture("confirm")
+    page.go_back()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    page.evaluate("progress({attempt_id:'2'.repeat(32),status:'completed_unverified',digest:'completed_unverified'})")
+    wait("已下载 · 未校验")
+    tap("安装")
+    confirm = page.get_by_role("button", name="确认安装")
+    expect(confirm).to_be_disabled()
+    risk = page.get_by_role("checkbox", name="我了解未校验的风险")
+    page.emulate_media(color_scheme="dark")
+    capture("risk")
+    page.set_viewport_size({"width": 844, "height": 390})
+    risk.tap()
+    capture("landscape")
+    expect(confirm).to_be_enabled()
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.evaluate("document.documentElement.style.setProperty('--font-scale','1.4')")
+    risk.scroll_into_view_if_needed()
+    assert page.locator(".install-target .text-mono").evaluate("el => el.scrollWidth <= el.clientWidth")
+    capture("large")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("document.documentElement.style.removeProperty('--font-scale')")
+    confirm.tap()
+    wait("安装来源授权")
+    capture("permission")
+    tap("打开设置")
+    page.wait_for_function("opened === 1")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    wait("未获得来源授权")
+    expect(confirm).to_be_disabled()
+    risk.tap()
+    confirm.tap()
+    tap("打开设置")
+    page.wait_for_function("opened === 2")
+    page.evaluate("authorized = true; window.dispatchEvent(new Event('focus'))")
+    wait("已获得来源授权")
+    assert page.evaluate("requests.length") == 2
+    risk.tap()
+    confirm.tap()
+    wait("等待你在系统")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    page.evaluate("result('cancelled')")
+    wait("已取消安装")
+    page.get_by_role("main").evaluate("m => m.scrollTop = m.scrollHeight")
+    capture("cancelled")
+    tap("重试安装")
+    expect(confirm).to_be_disabled()
+    risk.tap()
+    confirm.tap()
+    wait("等待你在系统")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    page.evaluate("result('unknown')")
+    tap("返回")
+    tap("我的")
+    tap(re.compile("下载任务"))
+    page.reload()
+    wait("安装结果待确认")
+    tap("重新查询")
+    assert page.evaluate("requests.length") == 0
+    page.emulate_media(color_scheme="light")
+    capture("unknown")
+    page.evaluate("result('installed')")
+    wait("安装成功")
+    capture("installed")
+    tap("返回")
+    expect(page.get_by_role("heading", name="我的应用 1")).to_be_visible()
+    capture("mine")
 
 
 def download_scenarios(page, wait, tap, capture):

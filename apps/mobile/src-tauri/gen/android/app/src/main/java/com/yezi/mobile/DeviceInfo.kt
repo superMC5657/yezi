@@ -1,20 +1,77 @@
 package com.yezi.mobile
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 private val archiveReader = Executors.newSingleThreadExecutor()
+private val installWorker = Executors.newSingleThreadExecutor()
 
 @TauriPlugin
 class DeviceInfo(activity: Activity) : Plugin(activity) {
     private val context = activity.applicationContext
+
+    @Command
+    fun installEnabled(invoke: Invoke) {
+        invoke.resolve(JSObject().apply { put("enabled", BuildConfig.YEZI_INSTALL) })
+    }
+
+    @Command
+    fun installPermission(invoke: Invoke) {
+        try {
+            invoke.resolve(JSObject().apply { put("allowed", context.installAllowed()) })
+        } catch (_: Exception) {
+            invoke.reject("permission_unavailable")
+        }
+    }
+
+    @Command
+    fun installSettings(invoke: Invoke) {
+        try {
+            check(BuildConfig.YEZI_INSTALL && Build.VERSION.SDK_INT >= 26)
+            val uri = Uri.fromParts("package", context.packageName, null)
+            checkNotNull(MainActivity.resumed).startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, uri)
+            )
+            invoke.resolve(JSObject())
+        } catch (_: Exception) {
+            invoke.reject("settings_unavailable")
+        }
+    }
+
+    private fun install(invoke: Invoke, operation: InstallSessions.(InstallTarget) -> JSONObject) {
+        installWorker.execute {
+            try {
+                check(BuildConfig.YEZI_INSTALL)
+                val response = InstallSessions(context).operation(invoke.getArgs().installTarget())
+                invoke.resolve(JSObject(response.toString()))
+            } catch (_: Exception) {
+                invoke.reject("install_unavailable")
+            }
+        }
+    }
+
+    @Command
+    fun createInstall(invoke: Invoke) = install(invoke, InstallSessions::create)
+
+    @Command
+    fun commitInstall(invoke: Invoke) = install(invoke, InstallSessions::commit)
+
+    @Command
+    fun queryInstall(invoke: Invoke) = install(invoke, InstallSessions::query)
+
+    @Command
+    fun abandonInstall(invoke: Invoke) = install(invoke, InstallSessions::abandon)
 
     @Command
     fun inspect(invoke: Invoke) {

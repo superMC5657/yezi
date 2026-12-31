@@ -3,12 +3,13 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(crate) struct Registry {
-    revision: u64,
-    tasks: Vec<Task>,
+    pub(super) revision: u64,
+    pub(super) tasks: Vec<Task>,
+    pub(super) submitting: HashSet<String>,
     running: HashMap<String, watch::Sender<bool>>,
 }
 
-fn root(state: &AppState) -> PathBuf {
+pub(super) fn root(state: &AppState) -> PathBuf {
     state.data_dir.join("apk-downloads")
 }
 
@@ -27,7 +28,7 @@ pub(super) fn discard(dir: &Path) {
     }
 }
 
-fn save(state: &AppState, task: &Task) -> Result<()> {
+pub(super) fn save(state: &AppState, task: &Task) -> Result<()> {
     let json = serde_json::to_string(task).map_err(|_| STORAGE)?;
     state
         .db()
@@ -131,6 +132,7 @@ impl Registry {
         let selected = resolve(state, &app, &req.selection_key, &device)?;
         let task = Task {
             app_id: app,
+            app_name: selected.app_name.clone(),
             attempt_id: id.clone(),
             selection_key: req.selection_key,
             release_repo: selected.repo.clone(),
@@ -297,32 +299,39 @@ impl Registry {
                 save(state, row)?;
                 return Err("file_changed");
             }
-            let selection = resolve(state, &task.app_id, &task.selection_key, &device)?;
-            let bound = match (selection.checksum, selection.asset.sha256) {
-                (ApkChecksum::Available, Some(sha)) => {
-                    task.status == Status::Verified
-                        && task.digest == Digest::Verified
-                        && task
-                            .sha256
-                            .as_ref()
-                            .is_some_and(|actual| sha.eq_ignore_ascii_case(actual))
-                }
-                (ApkChecksum::Absent, None) => {
-                    task.status == Status::CompletedUnverified
-                        && task.digest == Digest::CompletedUnverified
-                }
-                _ => false,
-            };
-            if !bound
-                || selection.package != task.package_name
-                || selection.asset.name != task.file_name
-                || selection.repo != task.release_repo
-                || selection.version != task.version
-            {
-                return Err(STALE);
-            }
-            task.check_facts(&device)?;
+            task.check_selection(state, &device)?;
             Ok(r.snapshot())
         })
+    }
+}
+
+impl Task {
+    pub(super) fn check_selection(&self, state: &AppState, device: &AndroidDevice) -> Result<()> {
+        let selection = resolve(state, &self.app_id, &self.selection_key, device)?;
+        let bound = match (selection.checksum, selection.asset.sha256) {
+            (ApkChecksum::Available, Some(sha)) => {
+                self.status == Status::Verified
+                    && self.digest == Digest::Verified
+                    && self
+                        .sha256
+                        .as_ref()
+                        .is_some_and(|actual| sha.eq_ignore_ascii_case(actual))
+            }
+            (ApkChecksum::Absent, None) => {
+                self.status == Status::CompletedUnverified
+                    && self.digest == Digest::CompletedUnverified
+            }
+            _ => false,
+        };
+        if !bound
+            || selection.package != self.package_name
+            || selection.asset.name != self.file_name
+            || selection.repo != self.release_repo
+            || selection.version != self.version
+        {
+            return Err(STALE);
+        }
+        self.check_facts(device)?;
+        Ok(())
     }
 }

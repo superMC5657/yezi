@@ -13,13 +13,13 @@ pub(crate) struct Cancel {
 }
 
 // Tauri deserializes named arguments separately and ignores extra siblings.
-fn only_request(body: &serde_json::Value) -> bool {
+pub(super) fn only_request(body: &serde_json::Value) -> bool {
     body.as_object()
         .is_some_and(|args| args.len() == 1 && args.contains_key("request"))
 }
 
 #[cfg(target_os = "android")]
-fn validate_envelope(envelope: &tauri::ipc::Request<'_>) -> Reply<()> {
+pub(super) fn validate_envelope(envelope: &tauri::ipc::Request<'_>) -> Reply<()> {
     match envelope.body() {
         tauri::ipc::InvokeBody::Json(body) if only_request(body) => Ok(()),
         _ => Err("invalid_request"),
@@ -27,7 +27,7 @@ fn validate_envelope(envelope: &tauri::ipc::Request<'_>) -> Reply<()> {
 }
 
 #[cfg(target_os = "android")]
-fn notify(app: &tauri::AppHandle) {
+pub(super) fn notify(app: &tauri::AppHandle) {
     use tauri::Manager;
     if let Some(view) = app.get_webview_window("main") {
         let _ = view.eval("window.dispatchEvent(new Event('yezi://downloads-changed'))");

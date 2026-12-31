@@ -1,0 +1,144 @@
+{
+  "app_id": "localsend/localsend",
+  "release_repo": "localsend/localsend",
+  "description": "跨平台的开源局域网文件传输工具，无需互联网，基于安全协议高速传输。",
+  "catalog_version": null,
+  "catalog_released_at": null,
+  "version": "v1.19.1",
+  "released_at": "2026-12-12",
+  "changelog": "Local release replay",
+  "status": "available",
+  "has_apk": true,
+  "apk": {
+    "revision": "23114ead66bbc94a1f32cc4ea34d7e919ba2705425b53c7358b6c11ae39aa742",
+    "system_version": "16",
+    "abis": [
+      "x86_64"
+    ],
+    "candidates": [
+      {
+        "key": "3d79fd5b7dd22a1da63315f11bea859b8681410259e305d70c31077bd3352422",
+        "name": "LocalSend-1.19.1-android-x64.apk",
+        "abi": "x86_64"
+      },
+      {
+        "key": "3608804379c4812852b05b62bb1b923f565ad9f21362b98f61d473410266f723",
+        "name": "LocalSend-1.19.1-android-google-play.apk",
+        "abi": null
+      }
+    ],
+    "excluded": [
+      {
+        "name": "LocalSend-1.19.1-android-arm32v7.apk",
+        "abi": "armeabi-v7a",
+        "reason": "unsupported_abi"
+      },
+      {
+        "name": "LocalSend-1.19.1-android-arm64v8.apk",
+        "abi": "arm64-v8a",
+        "reason": "unsupported_abi"
+      },
+      {
+        "name": "LocalSend-1.19.1-linux-arm-64.deb",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-1.19.1-linux-arm-64.tar.gz",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-1.19.1-linux-x86-64.AppImage",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-1.19.1-linux-x86-64.AppImage.zsync",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-1.19.1-linux-x86-64.deb",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-1.19.1-linux-x86-64.rpm",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-1.19.1-linux-x86-64.tar.gz",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-1.19.1-windows-arm-64.zip",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-1.19.1-windows-x86-64.exe",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-1.19.1-windows-x86-64.zip",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-1.19.1.dmg",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-CLI-1.19.1-linux-arm-64-musl.tar.gz",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-CLI-1.19.1-linux-arm-64.tar.gz",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-CLI-1.19.1-linux-x86-64-musl.tar.gz",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-CLI-1.19.1-linux-x86-64.tar.gz",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-CLI-1.19.1-macos-arm-64.tar.gz",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-CLI-1.19.1-macos-x86-64.tar.gz",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-CLI-1.19.1-windows-arm-64.exe",
+        "abi": null,
+        "reason": "not_apk"
+      },
+      {
+        "name": "LocalSend-CLI-1.19.1-windows-x86-64.exe",
+        "abi": null,
+        "reason": "not_apk"
+      }
+    ],
+    "recommended": "3d79fd5b7dd22a1da63315f11bea859b8681410259e305d70c31077bd3352422",
+    "package_name": "org.localsend.localsend_app",
+    "package_source": "official",
+    "incomplete": false
+  },
+  "is_stale": false,
+  "cached_at": 1798753409
+}

@@ -18,6 +18,7 @@ use std::{
 use tokio::sync::watch;
 use yezi_net::transfer::{self, PrivateError};
 
+pub(super) mod install;
 mod registry;
 pub(crate) use registry::Registry;
 
@@ -62,6 +63,8 @@ enum Digest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Task {
     app_id: String,
+    #[serde(default)]
+    app_name: String,
     attempt_id: String,
     selection_key: String,
     release_repo: String,
@@ -84,6 +87,7 @@ pub struct ApkSnapshot {
 }
 
 struct Selection {
+    app_name: String,
     asset: ReleaseAsset,
     checksum: ApkChecksum,
     package: String,
@@ -131,6 +135,7 @@ fn resolve(state: &AppState, app: &str, key: &str, device: &AndroidDevice) -> Re
         .find(|a| a.name == name)
         .ok_or(STALE)?;
     Ok(Selection {
+        app_name: detail.core.name,
         asset,
         checksum,
         package: choices.package_name.clone().ok_or(STALE)?,

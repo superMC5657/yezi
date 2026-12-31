@@ -1,0 +1,78 @@
+import { createContext, useEffect, useRef, useState } from 'react';
+import { CMD, tauriInvoke } from './commands';
+import { newAttempt, useApkSnapshot } from './useApkSnapshot';
+
+export interface Install {
+  attempt_id: string;
+  install_id: string;
+  app_id: string;
+  app_name?: string;
+  package_name: string;
+  version: string;
+  version_code: number;
+  status: 'preparing' | 'submitted' | 'pending' | 'unknown' | 'installed'
+    | 'cancelled' | 'denied' | 'conflict' | 'no_space' | 'failed' | 'file_changed';
+}
+
+interface Snapshot {
+  enabled: boolean;
+  revision: number;
+  installs: Install[];
+  installed: Install[];
+}
+
+export interface InstallTarget {
+  attemptId: string;
+  previousInstallId: string | null;
+}
+
+function activeInstall(row: Install) {
+  return row.status === 'preparing' || row.status === 'submitted' || row.status === 'pending';
+}
+
+export function unresolved(row: Install) {
+  return activeInstall(row) || row.status === 'unknown';
+}
+
+const read = () => tauriInvoke<Snapshot>(CMD.installs, 12_000);
+
+export function useInstalls(ready: boolean, reloadDownloads: () => void, confirm: (target: InstallTarget) => void) {
+  const { snapshot, accept, readFailed, reload } = useApkSnapshot(ready, read, row => row.installs.some(activeInstall));
+  const submitting = useRef(new Set<string>());
+  const [busy, setBusy] = useState(new Set<string>());
+  const changed = snapshot?.installs.filter(i => i.status === 'file_changed').map(i => i.install_id).join();
+  useEffect(() => {
+    if (changed) reloadDownloads();
+  }, [changed, reloadDownloads]);
+
+  // Android can retire a session before the result reaches the private receiver.
+  const unknown = snapshot?.installs.filter(i => i.status === 'unknown').map(i => i.install_id).join();
+  useEffect(() => {
+    if (!unknown) return;
+    const timers = [1_000, 4_000].map(delay => window.setTimeout(reload, delay));
+    return () => timers.forEach(timer => window.clearTimeout(timer));
+  }, [unknown, reload]);
+
+  async function submit(target: InstallTarget, packageName: string, allowUnverified: boolean) {
+    if (submitting.current.has(packageName)) throw 'already_started';
+    submitting.current.add(packageName);
+    setBusy(new Set(submitting.current));
+    try {
+      const { attemptId, previousInstallId } = target;
+      accept(await tauriInvoke<Snapshot>(CMD.install, null, {
+        request: { attemptId, previousInstallId, installId: newAttempt(), allowUnverified },
+      }));
+    } catch (error) {
+      reload();
+      throw error;
+    } finally {
+      submitting.current.delete(packageName);
+      setBusy(new Set(submitting.current));
+    }
+  }
+
+  const occupied = new Set(snapshot?.installs.filter(unresolved).map(i => i.package_name));
+  return { snapshot, busy, occupied, readFailed, reload, submit, confirm };
+}
+
+export const Installs = createContext<ReturnType<typeof useInstalls> | null>(null);

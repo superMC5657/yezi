@@ -1,0 +1,28 @@
+{
+  "enabled": true,
+  "revision": 1,
+  "installs": [
+    {
+      "attempt_id": "0bf1f60b2def4a6fbc86564df241c85e",
+      "install_id": "1df32ee91958a47696a42f5bcff22df1",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed"
+    }
+  ],
+  "installed": [
+    {
+      "attempt_id": "0bf1f60b2def4a6fbc86564df241c85e",
+      "install_id": "1df32ee91958a47696a42f5bcff22df1",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed"
+    }
+  ]
+}

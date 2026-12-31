@@ -8,6 +8,8 @@ import { useStartup } from './useStartup';
 import { useFavorites } from './useFavorites';
 import { useDownloads } from './useDownloads';
 import { DownloadPage } from './Downloads';
+import { Installs, useInstalls, type InstallTarget } from './useInstalls';
+import { InstallDialog, InstalledApps } from './Installs';
 import { AppList, Dialog, IconRevision, Loading, Notice } from './components';
 import { HomePage } from './HomePage';
 import { DiscoverPage, type DiscoverState, type Filter } from './DiscoverPage';
@@ -26,7 +28,8 @@ interface Route {
   device?: boolean;
   downloads?: boolean;
   app?: CatalogRow;
-  overlay?: 'help' | Filter;
+  overlay?: 'help' | 'install' | Filter;
+  install?: InstallTarget;
 }
 
 function currentRoute(): Route {
@@ -54,6 +57,10 @@ export function App() {
   const downloads = useDownloads(!!startup.snapshot);
   const [route, setRoute] = useState(currentRoute);
   const { tab, device, app, overlay } = route;
+  const installs = useInstalls(!!startup.snapshot, downloads.reload, install => {
+    if (!history.state?.overlay) push({ ...route, overlay: 'install', install });
+  });
+  const target = downloads.tasks?.find(task => task.attempt_id === route.install?.attemptId);
   const subpage = !!(device || app || route.downloads);
   const [discovered, setDiscovered] = useState(tab === 'discover');
   const readDiscover = useRef<() => DiscoverState>(null);
@@ -121,7 +128,7 @@ export function App() {
     push({ tab, downloads: true, app: row ?? { id, name: id, description: '', source: 'unknown' } });
   }
   return (
-    <IconRevision value={startup.catalogRevision}>
+    <IconRevision value={startup.catalogRevision}><Installs value={installs}>
       <div className="app-window">
         <header className="brand-bar" inert={!!overlay}>
           {subpage ? (
@@ -155,6 +162,7 @@ export function App() {
             </span>
             <ChevronRight aria-hidden="true" />
           </button>
+          <InstalledApps apps={startup.snapshot?.apps} open={open} />
           <h3>本地收藏{favorites.apps && <CountBadge value={favorites.apps.length} />}</h3>
           {tab === 'mine' && startup.readFailed && !startup.snapshot && <Notice retry={startup.retry}>无法打开本地目录</Notice>}
           {favorites.readFailed && <Notice retry={favorites.retry}>无法读取收藏</Notice>}
@@ -187,6 +195,10 @@ export function App() {
             ))}
           </nav>
         )}
+        {overlay === 'install' && route.install && (
+          <InstallDialog target={route.install} downloads={downloads}
+            name={app && app.id === target?.app_id ? app.name : startup.snapshot?.apps?.find(item => item.id === target?.app_id)?.name} />
+        )}
         {overlay === 'help' && (
           <Dialog title={topic}>
             {device ? (
@@ -199,6 +211,6 @@ export function App() {
           </Dialog>
         )}
       </div>
-    </IconRevision>
+    </Installs></IconRevision>
   );
 }

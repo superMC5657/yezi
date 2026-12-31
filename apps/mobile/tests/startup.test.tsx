@@ -33,6 +33,7 @@ beforeEach(() => {
       case 'device_info': return device();
       case 'browse_home': return { featured: preview, recent: [], fallback: true };
       case 'favorite_apps': return [];
+      case 'apk_installs': return { enabled: false, revision: 0, installs: [], installed: [] };
       case 'apk_downloads': return { revision: 0, tasks: [] };
       default: throw Error(name);
     }

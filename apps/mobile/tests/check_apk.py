@@ -13,7 +13,8 @@ SHELL = Path(__file__).resolve().parents[1] / "src-tauri"
 PACKAGE = "com.yezi.mobile.debug"
 COMMANDS = {"get_startup_snapshot", "refresh_catalog", "device_info", "browse_home", "browse_apps",
             "favorite_apps", "toggle_favorite", "browse_detail", "catalog_icon",
-            "apk_downloads", "start_apk_download", "cancel_apk_download"}
+            "apk_downloads", "start_apk_download", "cancel_apk_download",
+            "apk_installs", "install_apk", "install_permission", "install_settings"}
 
 
 def require(ok, message):
@@ -54,16 +55,35 @@ def check_acl():
     print("Local main:", sorted(commands))
 
 
-def check_apk(path, abi):
+def check_manifest(path, browse):
     aapt = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0/aapt2"
     badging = subprocess.check_output([aapt, "dump", "badging", path]).decode("utf8")
     require(f"package: name='{PACKAGE}'" in badging and "application-debuggable" in badging,
             "Expected an isolated debug build")
     require("minSdkVersion:'24'" in badging and "targetSdkVersion:'36'" in badging, "Unexpected API level")
     permissions = set(re.findall(r"uses-permission[^:]*: name='([^']+)'", badging))
-    require(permissions == {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
-                           PACKAGE + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}, str(permissions))
+    allowed = {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
+               PACKAGE + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}
+    if not browse:
+        allowed.add("android.permission.REQUEST_INSTALL_PACKAGES")
+    require(permissions == allowed, str(permissions))
+    tree = subprocess.check_output([aapt, "dump", "xmltree", path, "--file", "AndroidManifest.xml"]).decode()
+    blocks = re.split(r"(?m)^\s*E: ", tree)
+    receivers = [b for b in blocks if b.startswith("receiver ") and '"com.yezi.mobile.InstallReceiver"' in b]
+    require(len(receivers) == int(not browse) and all(re.search(r":exported\(\w+\)=false", b) for b in receivers),
+            "Installation callback must be private and only available on installer builds")
+    packages = {re.search(r':name\(\w+\)="([^"]+)"', b).group(1) for b in blocks if b.startswith("package ")}
+    entries = json.loads((SHELL.parents[2] / "assets/data/catalog.json").read_bytes())
+    expected = {name for app in entries for name in app.get("identifiers", {}).get("android", [])
+                if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+", name)}
+    require(packages == (set() if browse else expected) and "E: intent " not in tree,
+            "Visibility must be limited to seed package names on installer builds")
+    print("Installer:", not browse, "named packages:", len(packages), "private callbacks:", len(receivers))
     print(badging.splitlines()[0], sorted(permissions))
+
+
+def check_apk(path, abi, browse):
+    check_manifest(path, browse)
     with ZipFile(path) as archive:
         names = set(archive.namelist())
         require({n for n in names if n.startswith("assets/")} == {"assets/tauri.conf.json"},
@@ -76,6 +96,8 @@ def check_apk(path, abi):
         classes = {cls for name in names if name.endswith(".dex") for cls in dex_classes(archive.read(name))}
         for cls in (b"Landroidx/startup/R$string;", b"Lcom/yezi/mobile/MainActivity;", b"Lcom/yezi/mobile/DeviceInfo;"):
             require(cls in classes, f"Missing class definition: {cls}")
+        if not browse:
+            require(b"Lcom/yezi/mobile/InstallReceiver;" in classes, "Missing installer callback")
         lib = f"lib/{abi}/libyezi_mobile.so"
         require({n for n in names if n.startswith("lib/")} == {lib}, "Unexpected ABI or native library")
         binary = archive.read(lib)
@@ -92,6 +114,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("apk", type=Path)
     parser.add_argument("abi", choices=["arm64-v8a", "x86_64"])
+    parser.add_argument("--browse", action="store_true", help="Expect a build with -PyeziInstall=false")
     args = parser.parse_args()
     check_acl()
-    check_apk(args.apk, args.abi)
+    check_apk(args.apk, args.abi, args.browse)

@@ -52,6 +52,7 @@ beforeEach(() => {
       case 'refresh_catalog': return;
       case 'favorite_apps': return [app];
       case 'browse_detail': return browse();
+      case 'apk_installs': return { enabled: false, revision: 0, installs: [], installed: [] };
       case 'apk_downloads': return read();
       case 'start_apk_download': return start(args as Parameters<typeof start>[0]);
       case 'cancel_apk_download': return cancel();

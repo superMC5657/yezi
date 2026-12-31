@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, Download, LoaderCircle } from 'lucide-react';
 import { DownloadProgressBar } from '../../tauri/src/components/DownloadProgressBar';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { formatBytes } from '../../tauri/src/utils/appHelper';
 import { usableApk, type Detail } from './catalog';
 import { Loading, Notice } from './components';
+import { InstallAction } from './Installs';
+import { Installs, unresolved } from './useInstalls';
 import { active, downloadMessages, type Downloads, type DownloadTask } from './useDownloads';
 
 const statusText: Record<DownloadTask['status'], string> = {
@@ -102,14 +104,19 @@ function TaskRow({ task, downloads, retry, openDetail, stale }: {
         label={'下载 ' + task.file_name} />
     </>}
     {digestText[digest] && reason !== 'file_changed' && <p>{digestText[digest]}</p>}
-    {status === 'completed_unverified' && <p>包名与设备要求相符，安装前需另行确认。</p>}
+    {status === 'completed_unverified' && <p>包名与设备要求相符。</p>}
     {reason && typeof reasons[reason] === 'string' && <p>{reasons[reason]}</p>}
     <Evidence task={task} />
+    <InstallAction task={task} current={retry} downloads={downloads} openDetail={openDetail} />
   </article>;
 }
 
 function ReadError({ downloads }: { downloads: Downloads }) {
-  return downloads.readFailed && <Notice retry={downloads.reload}>无法读取最新下载任务</Notice>;
+  const installs = useContext(Installs)!;
+  return <>
+    {downloads.readFailed && <Notice retry={downloads.reload}>无法读取最新下载任务</Notice>}
+    {installs.readFailed && <Notice retry={installs.reload}>无法读取最新安装结果</Notice>}
+  </>;
 }
 
 export function DownloadPage({ downloads, openDetail }: {
@@ -139,6 +146,9 @@ export function DetailDownload({ downloads, id, detail, choice }: {
   const deviceKnown = apk?.system_version && apk.abis.length > 0;
   const eligible = deviceKnown && apk?.package_name && apk.package_source && key && apk.candidates.some(file => file.key === key);
   const task = downloads.tasks?.find(task => task.app_id === id);
+  const installs = useContext(Installs)!;
+  const installing = task && (installs.busy.has(task.package_name)
+    || installs.snapshot?.installs.some(i => i.attempt_id === task.attempt_id && unresolved(i)));
   const current = !!task && eligible && key === task.selection_key;
   const running = task && active(task);
   const busy = downloads.pending.has(id);
@@ -147,7 +157,7 @@ export function DetailDownload({ downloads, id, detail, choice }: {
   return <>
     <ReadError downloads={downloads} />
     {error && <Notice>{error.message}</Notice>}
-    {eligible && !running && !current && <button className="btn-fluent btn-primary apk-start"
+    {eligible && !running && !current && !installing && <button className="btn-fluent btn-primary apk-start"
       disabled={!downloads.tasks || downloads.readFailed || busy} aria-busy={busy}
       onClick={() => downloads.start(id, key)}>
       {busy ? <LoaderCircle className="icon-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}

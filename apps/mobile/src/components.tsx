@@ -23,7 +23,7 @@ export function Notice({ children, retry, offline }: {
   </div>;
 }
 
-export function Dialog({ title, children }: { title: string; children: ReactNode }) {
+export function Dialog({ title, children, footer }: { title: string; children: ReactNode; footer?: ReactNode }) {
   const back = () => history.back();
   return <ModalShell size="sm" ariaLabel={title} onClose={back}>
     <header className="modal-header">
@@ -33,6 +33,7 @@ export function Dialog({ title, children }: { title: string; children: ReactNode
       </button>
     </header>
     <div className="modal-body">{children}</div>
+    {footer && <div className="modal-footer">{footer}</div>}
   </ModalShell>;
 }
 

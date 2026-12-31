@@ -1,0 +1,62 @@
+REQUEST_INSTALL_PACKAGES: deny; time=+1m6s326ms ago
+revoked-ask 4118 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 YeziFixture-universal.apk  yezi/fixture · v2.5.0  已下载 · 包名与设备要求相符  文
+revoked pid 4118
+mCurrentFocus=Window{54e43e8 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|d777bd091d66efb5c08912a094806e4e|09f274527f40a773583cfa8d6d33097a|0|0
+2|60066ccfc1784326a4b30aa08f74ef04|9931b835cc9913be9aab4edae600e9e9|0|0
+regranted 4118 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 YeziFixture-universal.apk  yezi/fixture · v2.5.0  已下载 · 包名与设备要求相符  文
+regranted pid 4118
+mCurrentFocus=Window{54e43e8 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|d777bd091d66efb5c08912a094806e4e|09f274527f40a773583cfa8d6d33097a|0|0
+2|60066ccfc1784326a4b30aa08f74ef04|9931b835cc9913be9aab4edae600e9e9|0|0
+mCurrentFocus=Window{4870bb6 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+{
+  "enabled": true,
+  "revision": 3,
+  "installs": [
+    {
+      "attempt_id": "60066ccfc1784326a4b30aa08f74ef04",
+      "install_id": "b2ee2893ea3f3b60d373e1f01c35b718",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "pending"
+    }
+  ],
+  "installed": []
+}
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="09f274527f40a773583cfa8d6d33097a">{"attemptId":"d777bd091d66efb5c08912a094806e4e","installId":"09f274527f40a773583cfa8d6d33097a","packageName":"org.yezi.fixture","sessionId":403326853,"sha256":"7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65","size":4202898,"status":"cancelled"}</string>
+    <string name="b2ee2893ea3f3b60d373e1f01c35b718">{"attemptId":"60066ccfc1784326a4b30aa08f74ef04","installId":"b2ee2893ea3f3b60d373e1f01c35b718","packageName":"org.yezi.fixture","sessionId":456741754,"sha256":"7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65","size":4202898,"status":"pending"}</string>
+    <string name="9931b835cc9913be9aab4edae600e9e9">{"attemptId":"60066ccfc1784326a4b30aa08f74ef04","installId":"9931b835cc9913be9aab4edae600e9e9","packageName":"org.yezi.fixture","sessionId":581028588,"sha256":"7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65","size":4202898,"status":"conflict"}</string>
+</map>
+retry pid 4118
+mCurrentFocus=Window{4870bb6 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+1|d777bd091d66efb5c08912a094806e4e|09f274527f40a773583cfa8d6d33097a|0|0
+2|60066ccfc1784326a4b30aa08f74ef04|9931b835cc9913be9aab4edae600e9e9|0|0
+3|60066ccfc1784326a4b30aa08f74ef04|b2ee2893ea3f3b60d373e1f01c35b718|1|0
+mCurrentFocus=Window{4870bb6 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+after-reclaim pid
+mCurrentFocus=Window{4870bb6 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+1|d777bd091d66efb5c08912a094806e4e|09f274527f40a773583cfa8d6d33097a|0|0
+2|60066ccfc1784326a4b30aa08f74ef04|9931b835cc9913be9aab4edae600e9e9|0|0
+3|60066ccfc1784326a4b30aa08f74ef04|b2ee2893ea3f3b60d373e1f01c35b718|1|0
+after-system-confirm pid 4488
+mCurrentFocus=Window{d36d02b u0 com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher}
+1|d777bd091d66efb5c08912a094806e4e|09f274527f40a773583cfa8d6d33097a|0|0
+2|60066ccfc1784326a4b30aa08f74ef04|9931b835cc9913be9aab4edae600e9e9|0|0
+3|60066ccfc1784326a4b30aa08f74ef04|b2ee2893ea3f3b60d373e1f01c35b718|1|0
+package:<test-package>/base.apk
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="09f274527f40a773583cfa8d6d33097a">{"attemptId":"d777bd091d66efb5c08912a094806e4e","installId":"09f274527f40a773583cfa8d6d33097a","packageName":"org.yezi.fixture","sessionId":403326853,"sha256":"7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65","size":4202898,"status":"cancelled"}</string>
+    <string name="b2ee2893ea3f3b60d373e1f01c35b718">{"attemptId":"60066ccfc1784326a4b30aa08f74ef04","installId":"b2ee2893ea3f3b60d373e1f01c35b718","packageName":"org.yezi.fixture","sessionId":456741754,"sha256":"7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65","size":4202898,"status":"success"}</string>
+    <string name="9931b835cc9913be9aab4edae600e9e9">{"attemptId":"60066ccfc1784326a4b30aa08f74ef04","installId":"9931b835cc9913be9aab4edae600e9e9","packageName":"org.yezi.fixture","sessionId":581028588,"sha256":"7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65","size":4202898,"status":"conflict"}</string>
+</map>
+versionCode=25 minSdk=24 targetSdk=36
+    versionName=2.5.0
+    installerPackageName=com.yezi.mobile.debug
+7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65  <test-package>/base.apk

@@ -1,0 +1,237 @@
+import { useContext, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, LoaderCircle, PackageCheck, RefreshCw, Square, SquareCheck } from 'lucide-react';
+import { CountBadge } from '../../tauri/src/components/CountBadge';
+import { CMD, tauriInvoke, type CatalogRow } from './commands';
+import { AppIcon, Dialog, Loading, Notice } from './components';
+import { downloadMessages, type Downloads, type DownloadTask } from './useDownloads';
+import { Installs, unresolved, type Install, type InstallTarget } from './useInstalls';
+
+const statusText: Record<Install['status'], string> = {
+  preparing: '正在复核文件并准备安装…',
+  submitted: '已提交，等待系统返回安装结果。',
+  pending: '等待你在系统安装页确认或取消。',
+  unknown: '安装结果待确认，暂时无法核对系统记录。',
+  installed: '安装成功，包名与版本已核对。',
+  cancelled: '已取消安装。',
+  denied: '系统拒绝安装。请检查来源授权或设备政策。',
+  conflict: '安装包与设备上的应用冲突，请核对包名和签名。',
+  no_space: downloadMessages.no_space,
+  failed: '安装失败，请检查安装包后重试。',
+  file_changed: '本地文件已更改或丢失，需要重新下载。',
+};
+
+function eligible(task: DownloadTask) {
+  return (task.status === 'verified' || task.status === 'completed_unverified')
+    && task.digest === task.status && !!task.facts && !!task.sha256;
+}
+
+export function InstallAction({ task, current, downloads, openDetail }: {
+  task: DownloadTask; current: boolean; downloads: Downloads; openDetail?: () => void;
+}) {
+  const installs = useContext(Installs)!;
+  const { snapshot, readFailed, reload } = installs;
+  if (!snapshot?.enabled) return null;
+  const row = snapshot.installs.find(i => i.attempt_id === task.attempt_id);
+  const pending = row && unresolved(row);
+  const installed = row?.status === 'installed';
+  const changed = row?.status === 'file_changed';
+  const occupied = installs.occupied.has(task.package_name);
+  const busy = installs.busy.has(task.package_name) || downloads.pending.has(task.app_id) || occupied;
+  const disabled = busy || downloads.readFailed || readFailed;
+  const Icon = installed ? CheckCircle2 : pending && row.status !== 'unknown' ? LoaderCircle : AlertTriangle;
+  const show = eligible(task) && current && !pending && !installed;
+  return <>
+    {row && !(changed && task.reason === 'file_changed') && (
+      <p className="task-status" role="status">
+        <Icon aria-hidden="true" className={Icon === LoaderCircle ? 'icon-spin' : undefined} />
+        {statusText[row.status]}
+      </p>
+    )}
+    {pending && <button className="btn-fluent btn-fill apk-start" onClick={reload}>
+      <RefreshCw aria-hidden="true" />重新查询
+    </button>}
+    {show && occupied && <p role="status">此包已有安装任务，请先核对原任务的结果。</p>}
+    {show && changed && <button className="btn-fluent btn-fill apk-start" disabled={disabled}
+      onClick={() => downloads.start(task.app_id, task.selection_key)}>重新下载</button>}
+    {show && !changed && <button className="btn-fluent btn-primary apk-start" disabled={disabled}
+      aria-haspopup="dialog" onClick={() => installs.confirm({
+        attemptId: task.attempt_id, previousInstallId: row?.install_id ?? null,
+      })}>
+      <PackageCheck aria-hidden="true" />{row ? '重试安装' : '安装'}
+    </button>}
+    {show && openDetail && <button className="btn-fluent btn-ghost apk-start" onClick={openDetail}>查看详情</button>}
+  </>;
+}
+
+export function InstalledApps({ apps, open }: { apps?: CatalogRow[] | null; open: (app: CatalogRow) => void }) {
+  const { snapshot, readFailed, reload } = useContext(Installs)!;
+  if (!snapshot?.enabled && !readFailed) return null;
+  return <>
+    <h3>我的应用{snapshot && !readFailed && <CountBadge value={snapshot.installed.length} />}</h3>
+    {readFailed && <Notice retry={reload}>无法读取安装记录</Notice>}
+    {snapshot?.installed.length === 0 && !readFailed && <p className="empty">还没有经叶子确认的安装记录。</p>}
+    <ul>{snapshot?.installed.map(row => {
+      const app = apps?.find(item => item.id === row.app_id)
+        ?? { id: row.app_id, name: row.app_name || row.app_id, source: 'unknown', description: '' };
+      return <li key={row.package_name}>
+        <button className="app-card" onClick={() => open(app)} aria-label={'查看安装记录 ' + app.name + ' 详情'}>
+          <AppIcon app={app} online={false} />
+          <span className="app-meta">
+            <span className="app-name">{app.name}</span>
+            <span className="summary"><bdi>{row.version}</bdi> · <bdi>{row.package_name}</bdi></span>
+          </span>
+        </button>
+      </li>;
+    })}</ul>
+  </>;
+}
+
+function feedback(error: unknown) {
+  switch (error) {
+    case 'already_started': return '这个包已有安装任务，请查看下载任务。';
+    case 'file_changed': return statusText.file_changed;
+    case 'selection_changed': return downloadMessages.selection_changed;
+    case 'unverified': return '需要单独确认未校验的风险。';
+    case 'device_unknown': return '无法读取设备信息，请稍后重试。';
+    case 'storage_failed': return '无法保存安装任务，请检查可用空间。';
+    case 'no_space': return downloadMessages.no_space;
+    case 'unavailable': return '此设备暂时无法请求安装。';
+    default: return '无法确认安装结果，请查看下载任务。';
+  }
+}
+
+export function InstallDialog({ target, name, downloads }: {
+  target: InstallTarget; name?: string; downloads: Downloads;
+}) {
+  const { snapshot, readFailed, submit, reload, busy, occupied } = useContext(Installs)!;
+  const { attemptId, previousInstallId } = target;
+  const task = downloads.tasks?.find(item => item.attempt_id === attemptId);
+  const row = snapshot?.installs.find(item => item.attempt_id === attemptId);
+  const [accepted, setAccepted] = useState(false);
+  const [message, setMessage] = useState('');
+  const [permission, setPermission] = useState<'ask' | 'waiting' | 'checking'>();
+  const pending = useRef(false);
+  const settingsRequest = useRef(0);
+  const closing = useRef(false);
+  const reloadTasks = downloads.reload;
+
+  // A new attempt supersedes this prompt even if its command receipt is delayed.
+  const stale = (downloads.tasks && (!task || !eligible(task)))
+    || (row && (unresolved(row) || row.status === 'installed' || row.status === 'file_changed'))
+    || (snapshot && (!snapshot.enabled || (row?.install_id ?? null) !== previousInstallId));
+  useEffect(() => {
+    if (stale && !closing.current) {
+      closing.current = true;
+      history.back();
+    }
+  }, [stale]);
+
+  async function checkPermission() {
+    if (document.hidden || pending.current) return;
+    // WebView may suspend IPC delivery until after focus is restored.
+    settingsRequest.current++;
+    pending.current = true;
+    setPermission('checking');
+    reloadTasks();
+    reload();
+    try {
+      setMessage(await tauriInvoke<boolean>(CMD.installPermission, 4_000)
+        ? '已获得来源授权，请再次确认安装。' : '未获得来源授权，未提交安装。');
+    } catch {
+      setMessage('无法读取来源授权，未提交安装。');
+    } finally {
+      setPermission(undefined);
+      pending.current = false;
+    }
+  }
+
+  useEffect(() => {
+    if (permission !== 'waiting') return;
+    window.addEventListener('focus', checkPermission);
+    window.addEventListener('pageshow', checkPermission);
+    document.addEventListener('visibilitychange', checkPermission);
+    return () => {
+      window.removeEventListener('focus', checkPermission);
+      window.removeEventListener('pageshow', checkPermission);
+      document.removeEventListener('visibilitychange', checkPermission);
+    };
+  }, [permission]);
+
+  async function settings() {
+    const request = ++settingsRequest.current;
+    setPermission('waiting');
+    try {
+      await tauriInvoke<void>(CMD.installSettings, 4_000);
+    } catch {
+      if (request !== settingsRequest.current) return;
+      setMessage('无法打开系统设置，未提交安装。');
+      setPermission(undefined);
+    }
+  }
+
+  if (stale) return null;
+  if (downloads.readFailed || readFailed || !task?.facts || !snapshot) {
+    return <Dialog title="确认安装">
+      {downloads.readFailed || readFailed
+        ? <Notice retry={() => { reload(); reloadTasks(); }}>无法核对最新任务</Notice>
+        : <Loading>正在读取安装任务…</Loading>}
+    </Dialog>;
+  }
+
+  const { facts, package_name: packageName } = task;
+  const appName = name || task.app_name || task.app_id;
+  const unverified = task.status === 'completed_unverified';
+  const sending = busy.has(packageName);
+  const disabled = sending || (unverified && !accepted) || occupied.has(packageName);
+  async function confirm() {
+    if (disabled || pending.current) return;
+    pending.current = true;
+    setMessage('');
+    setAccepted(false);
+    try {
+      await submit(target, packageName, unverified && accepted);
+    } catch (error) {
+      if (error === 'permission_required') setPermission('ask');
+      else setMessage(feedback(error));
+      reloadTasks();
+    } finally {
+      pending.current = false;
+    }
+  }
+
+  const Mark = accepted ? SquareCheck : Square;
+  return <Dialog title={permission ? '安装来源授权' : '确认安装'} footer={<>
+    <button className="btn-fluent btn-secondary" onClick={() => history.back()}>{sending ? '关闭' : '取消'}</button>
+    {permission === 'ask' ? <button className="btn-fluent btn-primary" onClick={settings}>打开设置</button>
+      : permission ? <button className="btn-fluent btn-fill" disabled={permission === 'checking'}
+        onClick={checkPermission}>检查授权</button>
+        : <button className="btn-fluent btn-primary" disabled={disabled} onClick={confirm}>
+          {sending ? '正在复核…' : '确认安装'}
+        </button>}
+  </>}>
+    {permission ? <p className="modal-lead">
+      叶子需要「允许来自此来源的应用」授权，才能把 APK 交给系统安装。你可以取消。返回后仍需手动确认安装。
+    </p> : <>
+      {message && <p className="modal-lead" role="status">{message}</p>}
+      <dl className="modal-kv install-target">
+        <dt>应用</dt><dd><bdi>{appName}</bdi></dd>
+        {appName !== task.app_id && task.app_id !== task.release_repo && <>
+          <dt>源码仓</dt><dd><bdi>{task.app_id}</bdi></dd>
+        </>}
+        <dt>包名</dt><dd><bdi>{packageName}</bdi></dd>
+        <dt>版本</dt><dd><bdi>{facts.version_name || task.version}</bdi>
+          {Number.isSafeInteger(facts.version_code) && ' #' + facts.version_code}</dd>
+        <dt>发布仓</dt><dd><bdi>{task.release_repo}</bdi> · <bdi>{task.version}</bdi></dd>
+        <dt>文件</dt><dd className="text-mono"><bdi>{task.file_name}</bdi></dd>
+        <dt>校验</dt><dd>{unverified ? '未校验' : 'SHA-256 与官方一致'}</dd>
+      </dl>
+      {unverified && <>
+        <p className="modal-lead">发布方未提供 SHA-256，无法确认文件是否被修改。仅在信任此来源时继续。</p>
+        <button className="btn-fluent btn-ghost option install-risk" role="checkbox" disabled={sending}
+          aria-checked={accepted} onClick={() => setAccepted(!accepted)}>
+          <Mark aria-hidden="true" />我了解未校验的风险
+        </button>
+      </>}
+    </>}
+  </Dialog>;
+}

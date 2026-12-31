@@ -2,6 +2,7 @@ package com.yezi.mobile
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import org.json.JSONArray
@@ -126,6 +127,27 @@ private fun nativeAbis(file: File): Set<String> = ZipFile(file).use { zip ->
 }
 
 @Suppress("DEPRECATION")
+internal fun signerFlags(): Int = if (Build.VERSION.SDK_INT >= 28)
+    PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+
+@Suppress("DEPRECATION")
+internal fun packageFacts(info: PackageInfo?): JSONObject {
+    val modern = Build.VERSION.SDK_INT >= 28
+    val signers = if (modern) info?.signingInfo?.apkContentsSigners else info?.signatures
+    val sha256 = MessageDigest.getInstance("SHA-256")
+    val fingerprints = signers.orEmpty().map {
+        sha256.digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) }
+    }.sorted()
+    val version = if (modern) info?.longVersionCode else info?.versionCode?.toLong()
+    return JSONObject().apply {
+        put("package_name", info?.packageName)
+        put("version_code", version ?: 0L)
+        put("version_name", info?.versionName)
+        put("signer_sha256", JSONArray(fingerprints))
+    }
+}
+
+@Suppress("DEPRECATION")
 internal fun inspectApk(context: Context, attempt: String): JSONObject {
     require(attemptId.matches(attempt))
     val file = File(context.filesDir.canonicalFile, "yezi/apk-downloads/$attempt/candidate.apk")
@@ -134,9 +156,7 @@ internal fun inspectApk(context: Context, attempt: String): JSONObject {
     val path = file.path
     val pm = context.packageManager
     val manifest = manifest(pm, file)
-    val modern = Build.VERSION.SDK_INT >= 28
-    val flags = if (modern) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-    val info = pm.getPackageArchiveInfo(path, flags or PackageManager.GET_META_DATA)
+    val info = pm.getPackageArchiveInfo(path, signerFlags() or PackageManager.GET_META_DATA)
     if (info == null) {
         require(manifest.split || manifest.minSdk > Build.VERSION.SDK_INT)
     } else {
@@ -145,17 +165,8 @@ internal fun inspectApk(context: Context, attempt: String): JSONObject {
     val app = info?.applicationInfo
     val split = manifest.split || !info?.splitNames.isNullOrEmpty() ||
         app?.metaData?.getBoolean("com.android.vending.splits.required") == true
-    val signers = if (modern) info?.signingInfo?.apkContentsSigners else info?.signatures
-    val sha256 = MessageDigest.getInstance("SHA-256")
-    val fingerprints = signers.orEmpty().map {
-        sha256.digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) }
-    }.sorted()
-    val version = if (modern) info?.longVersionCode else info?.versionCode?.toLong()
-    return JSONObject().apply {
+    return packageFacts(info).apply {
         put("package_name", manifest.name)
-        put("version_code", version ?: 0L)
-        put("version_name", info?.versionName)
-        put("signer_sha256", JSONArray(fingerprints))
         put("min_sdk", app?.minSdkVersion ?: manifest.minSdk)
         put("split", split)
         put("native_abis", JSONArray(abis))

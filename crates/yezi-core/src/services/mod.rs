@@ -1,5 +1,8 @@
 pub(crate) mod apk_download;
 mod apk_inspection;
+pub use apk_download::install::{
+    ApkInstaller, InstallReport, InstallSnapshot, InstallTarget, StartInstall,
+};
 pub use apk_download::{ApkSnapshot, StartApk};
 pub use apk_inspection::{ApkBlock, ApkFacts};
 mod catalog_browse;

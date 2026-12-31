@@ -1,0 +1,96 @@
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1007
+WaitTime: 1010
+Complete
+local-search 5176 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 发现 1 清除条件 全部分类 Android  当前离线，显示本地目录  重试 LS LocalSend 跨平台的开源局域网文件传输工具，无
+local-detail 5176 [412, 818, 2.625] [[195.04762268066406, 766, 961, 412, 412]] LS LocalSend  跨平台的开源局域网文件传输工具，无需互联网，基于安全协议高速传输。  收藏 刷新详情  当前离线，显示缓存详情  项目信息
+journey-search 5176 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 发现 1 清除条件 全部分类 Android  当前离线，显示本地目录  重试 YF Yezi Fixture 专用模拟器测试包 首页 发现
+journey-detail 5176 [412, 818, 2.625] [[67.42857360839844, 766, 834, 412, 412]] YF Yezi Fixture  专用模拟器测试包  收藏 刷新详情  当前离线，显示缓存详情  项目信息 源码仓 yezi/fixture 有效发布
+journey-download 5176 [412, 818, 2.625] [[256.76190185546875, 766, 1023, 412, 412]] YF Yezi Fixture  专用模拟器测试包  收藏 刷新详情  当前离线，显示缓存详情  项目信息 源码仓 yezi/fixture 有效发布
+journey-confirm 5176 [412, 818, 2.625] [[256.76190185546875, 766, 1023, 412, 412]] YF Yezi Fixture  专用模拟器测试包  收藏 刷新详情  当前离线，显示缓存详情  项目信息 源码仓 yezi/fixture 有效发布
+journey-return 5176 [412, 818, 2.625] [[256.76190185546875, 766, 1023, 412, 412]] YF Yezi Fixture  专用模拟器测试包  收藏 刷新详情  当前离线，显示缓存详情  项目信息 源码仓 yezi/fixture 有效发布
+manual pid 5176
+mCurrentFocus=Window{eb6b46 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+mCurrentFocus=Window{f6833bc u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+pending pid 5176
+mCurrentFocus=Window{f6833bc u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+1|dd85893136d36e1c4e85f220cc917174|b42b7a3f9ef7fdcad8b2bacf6c5aa6ea|1|0
+journey-success 5176 [412, 818, 2.625] [[222.4761962890625, 766, 989, 412, 412]] YF Yezi Fixture  专用模拟器测试包  收藏 刷新详情  当前离线，显示缓存详情  项目信息 源码仓 yezi/fixture 有效发布
+auto reconciled pid 5176
+mCurrentFocus=Window{eb6b46 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|dd85893136d36e1c4e85f220cc917174|b42b7a3f9ef7fdcad8b2bacf6c5aa6ea|0|1
+package:<test-package>/base.apk
+{
+  "enabled": true,
+  "revision": 8,
+  "installs": [
+    {
+      "attempt_id": "dd85893136d36e1c4e85f220cc917174",
+      "install_id": "b42b7a3f9ef7fdcad8b2bacf6c5aa6ea",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed"
+    }
+  ],
+  "installed": [
+    {
+      "attempt_id": "dd85893136d36e1c4e85f220cc917174",
+      "install_id": "b42b7a3f9ef7fdcad8b2bacf6c5aa6ea",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed"
+    }
+  ]
+}
+journey-mine 5176 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 YF Yezi Fixture v2.5.0 · org.yezi.fixture 本地收藏 0  还没有
+7fa1b7f85298a3e3574e2b3efe69307cae55fe23fedc2df750f6d923907cef65  <test-package>/base.apk
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 855
+WaitTime: 856
+Complete
+journey-restart 5671 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 YF Yezi Fixture v2.5.0 · org.yezi.fixture 本地收藏 0  还没有
+{
+  "enabled": true,
+  "revision": 0,
+  "installs": [
+    {
+      "attempt_id": "dd85893136d36e1c4e85f220cc917174",
+      "install_id": "b42b7a3f9ef7fdcad8b2bacf6c5aa6ea",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed"
+    }
+  ],
+  "installed": [
+    {
+      "attempt_id": "dd85893136d36e1c4e85f220cc917174",
+      "install_id": "b42b7a3f9ef7fdcad8b2bacf6c5aa6ea",
+      "app_id": "yezi/fixture",
+      "app_name": "Yezi Fixture",
+      "package_name": "org.yezi.fixture",
+      "version": "v2.5.0",
+      "version_code": 25,
+      "status": "installed"
+    }
+  ]
+}
+restart pid 5671
+mCurrentFocus=Window{baeb3a3 u0 com.yezi.mobile.debug/com.yezi.mobile.MainActivity}
+1|dd85893136d36e1c4e85f220cc917174|b42b7a3f9ef7fdcad8b2bacf6c5aa6ea|0|1
+package:<test-package>/base.apk

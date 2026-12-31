@@ -1,0 +1,33 @@
+{
+  "app_id": "yezi/fixture",
+  "release_repo": "yezi/fixture",
+  "description": "专用模拟器测试包",
+  "catalog_version": null,
+  "catalog_released_at": null,
+  "version": "v2.5.0",
+  "released_at": "2026-12-31",
+  "changelog": "Local download test",
+  "status": "available",
+  "has_apk": true,
+  "apk": {
+    "revision": "7b7e9bdfce30fb03a4e501700eb61965fb06b300d958956694d5f101f29ccd5d",
+    "system_version": "16",
+    "abis": [
+      "x86_64"
+    ],
+    "candidates": [
+      {
+        "key": "2ee33e65f9766a3cfa18a04600aba0560ee91e972b00a7dedf9cd531aa78bd33",
+        "name": "YeziFixture-universal.apk",
+        "abi": "universal"
+      }
+    ],
+    "excluded": [],
+    "recommended": "2ee33e65f9766a3cfa18a04600aba0560ee91e972b00a7dedf9cd531aa78bd33",
+    "package_name": "org.yezi.fixture",
+    "package_source": "official",
+    "incomplete": false
+  },
+  "is_stale": false,
+  "cached_at": 1798753410
+}

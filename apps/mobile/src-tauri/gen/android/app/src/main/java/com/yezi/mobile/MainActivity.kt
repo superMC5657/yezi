@@ -11,6 +11,21 @@ import androidx.core.view.WindowInsetsCompat
 import kotlin.math.roundToInt
 
 class MainActivity : TauriActivity() {
+    companion object {
+        internal var resumed: MainActivity? = null
+            private set
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = this
+    }
+
+    override fun onPause() {
+        if (resumed === this) resumed = null
+        super.onPause()
+    }
+
     private var browser: WebView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {

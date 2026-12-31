@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -5,6 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("rust")
 }
+
+val installs = providers.gradleProperty("yeziInstall").orElse("true").get().toBooleanStrict()
 
 val tauriProperties = Properties().apply {
     val propFile = file("tauri.properties")
@@ -19,6 +22,7 @@ android {
     sourceSets.getByName("main").res.srcDir("../../../../../../assets/brand/icons/android")
     namespace = "com.yezi.mobile"
     defaultConfig {
+        buildConfigField("boolean", "YEZI_INSTALL", installs.toString())
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.yezi.mobile"
         minSdk = 24
@@ -58,6 +62,43 @@ android {
     }
 }
 
+// Package visibility only covers known Android targets. The runtime still
+// queries one exact package from a bound session, never the inventory.
+abstract class InstallManifest : DefaultTask() {
+    @get:InputFile abstract val catalog: RegularFileProperty
+    @get:OutputFile abstract val manifest: RegularFileProperty
+
+    @TaskAction
+    fun generate() {
+        val entries = JsonSlurper().parse(catalog.get().asFile) as List<*>
+        val names = entries.flatMap {
+            val identifiers = (it as Map<*, *>)["identifiers"] as? Map<*, *>
+            (identifiers?.get("android") as? List<*>)?.filterIsInstance<String>().orEmpty()
+        }.filter { it.matches(Regex("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+")) }
+            .toSortedSet()
+        manifest.get().asFile.writeText("""
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+                <queries>
+                    ${names.joinToString("\n") { "<package android:name=\"$it\" />" }}
+                </queries>
+                <application>
+                    <receiver android:name="com.yezi.mobile.InstallReceiver" android:exported="false" />
+                </application>
+            </manifest>
+        """.trimIndent())
+    }
+}
+
+if (installs) {
+    androidComponents.onVariants { variant ->
+        val task = tasks.register<InstallManifest>("${variant.name}InstallManifest") {
+            catalog.set(layout.projectDirectory.file("../../../../../../assets/data/catalog.json"))
+        }
+        variant.sources.manifests.addGeneratedManifestFile(task, InstallManifest::manifest)
+    }
+}
+
 kotlin {
     compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
 }
@@ -71,6 +112,7 @@ rust {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

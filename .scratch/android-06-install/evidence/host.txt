@@ -1,0 +1,137 @@
+cargo test --locked --offline --workspace --no-fail-fast
+passed, failed, ignored: (2897, 0, 59)
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.23s
+test result: ok. 49 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.13s
+test result: ok. 602 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.83s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test services::apk_download::tests::conflict_and_unavailable_never_reach_archive_reader_or_create_files ... ok
+test services::apk_download::tests::installation::concurrent_start_cannot_replace_the_download_or_create_another_session ... ok
+test services::apk_download::tests::cancel_retry_terminal_fence_and_private_write_failures ... ok
+test services::apk_download::tests::installation::consent_is_separate_from_the_download_and_is_checked_for_every_retry ... ok
+test services::apk_download::tests::private_https_transfer_and_inspection ... ignored, apps/mobile/tests/https_download.py supplies an isolated mirror and CA
+test services::apk_inspection::tests::apk_checks_manifest_and_actual_library_paths ... ok
+test services::apk_inspection::tests::apk_rejects_partial_identity_and_invalid_signers ... ok
+test services::apk_inspection::tests::apk_requires_independent_exact_package_evidence ... ok
+test services::apk_download::tests::installation::lost_creation_reply_and_changed_release_abandon_before_commit ... ok
+test services::apk_download::tests::late_start_cannot_replace_a_newer_terminal_attempt ... ok
+test services::apk_download::tests::private_attempts_reject_unbound_expired_moved_and_unproven_selections ... ok
+test services::apk_download::tests::installation::lost_commit_visibility_and_unrelated_package_are_never_success ... ok
+test services::apk_download::tests::installation::failed_binding_cannot_submit_and_unfinished_creation_recovers_without_replay ... ok
+test services::apk_download::tests::mismatch_survives_late_cancel_but_cannot_replace_a_retry ... ok
+test services::apk_download::tests::restart_discards_uncommitted_files_and_never_replays_an_attempt ... ok
+test services::apk_download::tests::installation::permission_write_and_system_failures_are_distinct_retryable_receipts ... ok
+test services::apk_download::tests::installation::restart_and_late_callbacks_cannot_replay_or_misattribute_success ... ok
+test services::catalog_detail::browse::tests::apk_keys_follow_the_official_mapping_even_with_an_unchanged_release ... ok
+test services::installer_install::unverified_gate_tests::dependency_details_is_a_separate_exact_retry_choice_not_printed_as_text ... ok
+test services::installer_install::unverified_gate_tests::package_process_evidence_keeps_exit_code_while_scrubbing_transport_fields ... ok
+test services::installer_install::unverified_gate_tests::install_app_returns_unverified_checksum_when_manifest_missing ... ok
+test result: ok. 404 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 16.64s
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.45s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+test apk_downloads::tests::only_one_project_can_reserve_a_package_and_a_late_write_cannot_unlock_it ... ok
+test result: ok. 166 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.81s
+test installer::engine::tests::install_lock_registry_blocks_same_id_allows_different_and_releases_on_drop ... ok
+test result: ok. 361 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 6.04s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test modals::tests::install_confirm_dialog_handles_deeplink_and_unverified_gates_with_context ... ok
+test stores::app_store::install::queue::tests::failed_or_abandoned_consent_never_resumes_a_transfer ... ok
+test stores::app_store::install::queue::tests::integrity_failure_beats_late_cancel_and_ordinary_error_at_the_real_callback ... ok
+test stores::app_store::install::queue::tests::same_named_gate_is_not_replayable_and_preserves_explicit_options ... ok
+test stores::app_store::install::queue::tests::split_batch_skips_changed_release_and_continues ... ok
+test stores::download_store::lifecycle_tests::install_success_and_failure_release_active_state ... ok
+test result: ok. 712 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 11.53s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test session::installs::tests::bridge_binds_native_arguments_and_never_turns_a_timeout_into_failure ... ok
+test session::installs::tests::missing_or_ambiguous_receipts_never_imply_success ... ok
+test session::installs::tests::install_accepts_only_the_decision_and_attempt_keys ... ok
+test session::installs::tests::cold_snapshot_never_checks_permission_or_creates_a_session ... ok
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 195 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.43s
+test result: ok. 94 passed; 0 failed; 26 ignored; 0 measured; 0 filtered out; finished in 2.25s
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 92 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 2.04s
+test result: ok. 35 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 4.91s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+https-test
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 39.37s
+127.0.0.1 - - [01/Jan/2027 05:46:49] "GET /https://github.com/localsend/localsend/releases/download/v99/LocalSend-universal.apk HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 05:46:49] "GET /https://github.com/localsend/localsend/releases/download/v99/LocalSend-universal.apk HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 05:46:49] "GET /https://github.com/localsend/localsend/releases/download/v99/LocalSend-universal.apk HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 05:46:49] "GET /https://github.com/localsend/localsend/releases/download/v99/LocalSend-universal.apk HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 05:46:50] "GET /https://github.com/localsend/localsend/releases/download/v99/LocalSend-universal.apk HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 05:46:50] "GET /https://github.com/localsend/localsend/releases/download/v99/LocalSend-universal.apk HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 05:46:50] "GET /https://github.com/localsend/localsend/releases/download/v99/LocalSend-universal.apk HTTP/1.1" 200 -
+test services::apk_download::tests::private_https_transfer_and_inspection ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 408 filtered out; finished in 0.87s
+
+desktop-https
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.80s
+test installer::download::tests::actual_manual_archive_through_trusted_https_mirror ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 363 filtered out; finished in 0.07s
+
+desktop
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 36.59s
+
+clippy
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 22.38s
+
+pnpm
+ ✓ tests/icons.test.tsx (7 tests) 63ms
+ ✓ tests/startup.test.tsx (13 tests) 613ms
+ ✓ tests/installs.test.tsx (18 tests) 1749ms
+ ✓ tests/downloads.test.tsx (26 tests) 1829ms
+ ✓ tests/catalog.test.tsx (30 tests) 4875ms
+ Test Files  5 passed (5)
+      Tests  94 passed (94)
+
+kotlin
+> Task :app:testUniversalDebugUnitTest
+BUILD SUCCESSFUL in 6s
+
+browser
+Chromium 141.0.7390.37
+
+invalidAttemptCannotSelectAFile
+ignoresUnrelatedCallbacks
+rejectsReplacementTruncationAndGrowth
+failedWriteNeverYieldsAReceipt
+mapsSystemFailures
+exactStagedBytes
+pendingIsDeliveredOnceAndTerminalIsFinal
+clippy.exit 0
+desktop-https.exit 0
+desktop.exit 0
+fmt.exit 0
+https-test.exit 0
+pnpm.exit 0
+tree.exit 0
+workspace.exit 0

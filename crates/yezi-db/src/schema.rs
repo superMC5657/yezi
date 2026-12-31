@@ -71,6 +71,18 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS apk_current ON apk_downloads(app_id)
                 WHERE task_json IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS apk_installs (
+                seq INTEGER PRIMARY KEY,
+                attempt_id TEXT NOT NULL REFERENCES apk_downloads(attempt_id),
+                install_id TEXT NOT NULL UNIQUE,
+                package_name TEXT NOT NULL,
+                active INTEGER NOT NULL,
+                installed INTEGER NOT NULL DEFAULT 0,
+                receipt TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS apk_pending_package ON apk_installs(package_name)
+                WHERE active=1;
+            CREATE INDEX IF NOT EXISTS apk_install_attempt ON apk_installs(attempt_id);
             CREATE TABLE IF NOT EXISTS installed_apps (
                 app_id TEXT PRIMARY KEY,
                 app_name TEXT NOT NULL,

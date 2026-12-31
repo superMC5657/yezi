@@ -4,6 +4,8 @@ use serde_json::json;
 use std::time::Duration;
 use tempfile::TempDir;
 
+mod installation;
+
 const APP: &str = "localsend/localsend";
 const NAME: &str = "LocalSend-universal.apk";
 const PACKAGE: &str = "org.localsend.localsend_app";

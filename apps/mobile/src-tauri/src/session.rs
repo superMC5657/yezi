@@ -2,6 +2,7 @@
 
 pub(crate) mod browse;
 pub(crate) mod downloads;
+pub(crate) mod installs;
 
 use serde::Serialize;
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};

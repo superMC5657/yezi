@@ -96,7 +96,8 @@ h1 { font-size: var(--font-lg); }
   border-radius: var(--radius-xs);
   background: var(--bg-fill-control);
   color: var(--text-secondary);
-  font-size: var(--app-icon-badge-font);
+  font-size: min(var(--app-icon-badge-font), calc(var(--icon-frame-size) * .36));
+  white-space: nowrap;
   font-weight: var(--font-weight-semibold);
   letter-spacing: 0.5px;
 }
@@ -112,6 +113,11 @@ dd { text-align: end; color: var(--text-secondary); overflow-wrap: anywhere; }
 
 .modal-header { justify-content: space-between; align-items: center; padding-block: 8px; }
 .modal-body { font-size: var(--font-md); }
+.modal-footer { flex-wrap: wrap; }
+.modal-footer .btn-fluent { padding-inline: 12px; }
+.install-target dd { text-align: start; white-space: normal; }
+.btn-fluent.install-risk { white-space: normal; text-align: start; }
+.install-risk svg { flex: none; }
 
 nav {
   display: flex;
