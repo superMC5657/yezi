@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Package } from 'lucide-react';
+import { getInitials } from './appInitials';
 import { DEFAULT_ICON_SENTINEL } from '../styles/tokens';
 import {
   getCachedIconDataRevision,
@@ -15,6 +16,8 @@ import { getIconPlateTone, iconToneKey, measureIconTone, type IconPlateTone } fr
 import { isReservedAssetOrigin, isResolvedLocalAssetUrl } from '../services/localAssetUrl';
 import { normalizeId } from '../services/normalizeId';
 import { isRealTauriRuntime } from '../services/tauriRuntime';
+
+export { getInitials };
 
 interface AppIconProps {
   icon: string;
@@ -86,19 +89,6 @@ const PackageGlyph: React.FC = () => <Package size="1.1em" strokeWidth={1.5} ari
 /** 首字母缩写；名称没有可读字符时换成 `PackageGlyph`。 */
 function initialsOrGlyph(name: string): React.ReactNode {
   return getInitials(name) ?? <PackageGlyph />;
-}
-
-// 首字母缩写徽章（如 RustDesk -> RD，LocalSend -> LS）；名称没有可读字符时返回 `null`。
-export function getInitials(name: string): string | null {
-  const clean = name.replace(/[^\w\s\u4e00-\u9fa5]/g, '').trim();
-  if (!clean) return null;
-  const words = clean.split(/\s+/);
-  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
-  const camelParts = clean.match(/[A-Z][a-z0-9]*/g);
-  if (camelParts && camelParts.length >= 2) {
-    return (camelParts[0][0] + camelParts[1][0]).toUpperCase();
-  }
-  return clean.slice(0, 2).toUpperCase();
 }
 
 /** 无图时的中性底板：首字母与包裹图标铺在同一块控件灰上，不使用数据里的 `icon_bg` 配色。 */

@@ -18,11 +18,17 @@ export interface DeviceInfo {
   abis: string[];
 }
 
-async function within<T>(request: Promise<T>, ms: number) {
+const CMD = {
+  startup: 'get_startup_snapshot',
+  refresh: 'refresh_catalog',
+  device: 'device_info',
+} as const;
+
+async function tauriInvoke<T>(command: typeof CMD[keyof typeof CMD], ms: number, args?: Record<string, unknown>) {
   let timer: number | undefined;
   try {
     return await Promise.race([
-      request,
+      invoke<T>(command, args),
       new Promise<never>((_, reject) => {
         timer = window.setTimeout(() => reject(new Error('IPC timeout')), ms);
       }),
@@ -33,9 +39,10 @@ async function within<T>(request: Promise<T>, ms: number) {
 }
 
 export const commands = {
-  startup: () => within(invoke<StartupSnapshot>('get_startup_snapshot'), 12_000),
-  refresh: (forceRefresh: boolean) => within(invoke<void>('refresh_catalog', { forceRefresh }), 18_000),
-  device: () => within(invoke<DeviceInfo | null>('device_info'), 4_000),
+  startup: () => tauriInvoke<StartupSnapshot>(CMD.startup, 12_000),
+  refresh: (reason: 'startup' | 'manual' | 'reconnect') => tauriInvoke<void>(CMD.refresh, 18_000,
+    reason === 'reconnect' ? { forceRefresh: false, afterReconnect: true } : { forceRefresh: reason === 'manual' }),
+  device: () => tauriInvoke<DeviceInfo | null>(CMD.device, 4_000),
   listenCatalog(changed: () => void) {
     const event = 'yezi://catalog-changed';
     window.addEventListener(event, changed);

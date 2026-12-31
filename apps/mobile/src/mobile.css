@@ -2,6 +2,7 @@
 @import "../../tauri/src/styles/base.css";
 @import "../../tauri/src/styles/components-page-header.css";
 @import "../../tauri/src/styles/components-count-badge.css";
+@import "../../tauri/src/styles/components-status-tag.css";
 @import "../../tauri/src/styles/components-app-card.css";
 @import "../../tauri/src/styles/components-buttons.css";
 @import "../../tauri/src/styles/components-feedback.css";
@@ -83,10 +84,16 @@ h1 { font-size: var(--font-lg); }
 }
 
 .app-card:hover { background: transparent; }
-.app-icon-frame {
+.app-icon-frame { padding: var(--icon-frame-inset); }
+.app-icon-frame-inner {
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-xs);
   background: var(--bg-fill-control);
-  font-size: var(--font-md);
+  color: var(--text-secondary);
+  font-size: var(--app-icon-badge-font);
   font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.5px;
 }
 
 .app-name { font-size: var(--font-md); }

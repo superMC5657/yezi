@@ -81,6 +81,13 @@ enum Phase {
 #[derive(Default)]
 pub(crate) struct Session(Arc<Mutex<Phase>>);
 
+#[derive(Clone, Copy)]
+enum Refresh {
+    Startup,
+    Reconnect,
+    Manual,
+}
+
 impl Session {
     async fn open(
         &self,
@@ -128,11 +135,11 @@ impl Session {
         .map_err(|_| "startup_failed")?
     }
 
-    // All WebViews share one in-flight request and its terminal status. Only an
-    // explicit retry starts another attempt, even after a WebView was recreated.
+    // Reloads reuse every receipt. Reconnecting can retry a failure without
+    // bypassing the core's daily sync policy or duplicating an active request.
     async fn refresh<F>(
         &self,
-        force: bool,
+        reason: Refresh,
         deadline: Duration,
         sync: impl FnOnce(Arc<CoreRuntime>) -> F,
     ) -> Reply<()>
@@ -144,10 +151,11 @@ impl Session {
             let Phase::Running { core, refresh } = &mut *phase else {
                 return Err(STOPPED);
             };
-            if let Some(rx) = refresh
-                .as_ref()
-                .filter(|rx| !force || rx.borrow().is_none())
-            {
+            if let Some(rx) = refresh.as_ref().filter(|rx| match reason {
+                Refresh::Startup => true,
+                Refresh::Reconnect => !matches!(*rx.borrow(), Some(Err(_))),
+                Refresh::Manual => rx.borrow().is_none(),
+            }) {
                 rx.clone()
             } else {
                 let (tx, rx) = watch::channel(None);
@@ -239,13 +247,19 @@ pub(crate) async fn get_startup_snapshot(
 pub(crate) async fn refresh_catalog(
     session: tauri::State<'_, Session>,
     force_refresh: bool,
+    after_reconnect: Option<bool>,
 ) -> Reply<()> {
+    let reason = if force_refresh {
+        Refresh::Manual
+    } else if after_reconnect == Some(true) {
+        Refresh::Reconnect
+    } else {
+        Refresh::Startup
+    };
     session
-        .refresh(
-            force_refresh,
-            Duration::from_secs(15),
-            move |core| async move { core.catalog().sync_catalog(force_refresh).await },
-        )
+        .refresh(reason, Duration::from_secs(15), move |core| async move {
+            core.catalog().sync_catalog(force_refresh).await
+        })
         .await
 }
 

@@ -23,7 +23,7 @@ function attach(publish: (state: State) => void, previous?: StartupSnapshot) {
   let state: State = { ...initial, snapshot: previous };
   let disposed = false;
   let readId = 0;
-  let syncId = 0;
+  let interrupted = false;
   let deviceId = 0;
   let started = false;
 
@@ -39,16 +39,18 @@ function attach(publish: (state: State) => void, previous?: StartupSnapshot) {
     if (!disposed && id === deviceId) update({ device: result });
   }
 
-  async function refresh(force: boolean) {
+  async function refresh(reason: Parameters<typeof commands.refresh>[0]) {
     if (state.refresh === 'pending') return;
-    const id = ++syncId;
+    interrupted = !navigator.onLine;
     update({ refresh: 'pending' });
     try {
-      await commands.refresh(force);
-      if (disposed || id !== syncId) return;
-      update({ refresh: 'synced' });
+      await commands.refresh(reason);
+      if (!disposed) update({ refresh: navigator.onLine ? 'synced' : 'offline' });
     } catch {
-      if (!disposed && id === syncId) update({ refresh: navigator.onLine ? 'failed' : 'offline' });
+      if (disposed) return;
+      update({ refresh: navigator.onLine ? 'failed' : 'offline' });
+      // Connectivity can return before the interrupted request reports failure.
+      if (interrupted && navigator.onLine) void refresh('reconnect');
     }
   }
 
@@ -60,7 +62,7 @@ function attach(publish: (state: State) => void, previous?: StartupSnapshot) {
       update({ snapshot: mergeSnapshot(state.snapshot, next), readFailed: next.apps == null });
       if (started || next.apps == null) return;
       started = true;
-      if (navigator.onLine) void refresh(false);
+      if (navigator.onLine) void refresh('startup');
       else update({ refresh: 'offline' });
     } catch {
       if (!disposed && readId === id) update({ readFailed: true });
@@ -73,17 +75,18 @@ function attach(publish: (state: State) => void, previous?: StartupSnapshot) {
   }
 
   function offline() {
-    ++syncId;
-    update({ refresh: 'offline' });
+    if (!started) return;
+    if (state.refresh === 'pending') interrupted = true;
+    else update({ refresh: 'offline' });
   }
 
   function online() {
-    if (started && state.refresh === 'offline') void refresh(false);
+    if (started && state.refresh === 'offline') void refresh('reconnect');
   }
 
   function retry() {
-    if (state.readFailed) void read();
-    else void refresh(true);
+    if (!started || state.readFailed) void read();
+    else void refresh('manual');
   }
 
   const unsubscribe = commands.listenCatalog(() => void read());

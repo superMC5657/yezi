@@ -39,8 +39,66 @@ afterEach(() => {
 
 function notify() {
   window.dispatchEvent(new Event('yezi://catalog-changed'));
-
 }
+
+it('keeps loading through an offline event until the first local snapshot arrives', async () => {
+  const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  let finish!: (value: unknown) => void;
+  startup.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<App />);
+  online.mockReturnValue(false);
+  fireEvent(window, new Event('offline'));
+  expect(screen.getByText(/正在读取本地目录/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+  await act(async () => { finish(first); });
+  expect(screen.getByText('LocalSend')).toBeTruthy();
+  expect(screen.getByText(/当前离线/)).toBeTruthy();
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('recovers a failed offline retry on reconnect, even if the reply arrives late', async () => {
+  const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+  let fail!: () => void;
+  refresh.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  render(<App />);
+  await screen.findByText(/当前离线/);
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  online.mockReturnValue(true);
+  fireEvent(window, new Event('online'));
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await act(async () => { fail(); });
+  expect(screen.getByText(/已同步/)).toBeTruthy();
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(call).toHaveBeenLastCalledWith('refresh_catalog', { forceRefresh: false, afterReconnect: true });
+});
+
+it('never reuses a completed offline failure when connectivity returns', async () => {
+  const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+  refresh.mockRejectedValueOnce('offline');
+  render(<App />);
+  await screen.findByText(/当前离线/);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
+  expect(screen.getByText(/当前离线/)).toBeTruthy();
+  online.mockReturnValue(true);
+  fireEvent(window, new Event('online'));
+  await screen.findByText(/已同步/);
+  expect(refresh).toHaveBeenCalledTimes(2);
+  expect(call).toHaveBeenLastCalledWith('refresh_catalog', { forceRefresh: false, afterReconnect: true });
+});
+
+it('uses the shared initials and status tags only for local and unknown origins', async () => {
+  startup.mockResolvedValueOnce({ ...first, apps: [
+    row, { ...row, name: 'VS Code', id: 'a/b', source: 'local' },
+    { ...row, name: '---', id: 'c/d', source: 'unknown' },
+  ] });
+  render(<App />);
+  await screen.findByText('LocalSend');
+  expect(screen.getByText('LS')).toBeTruthy();
+  expect(screen.getByText('VC')).toBeTruthy();
+  expect(screen.getByText('本地收录').className).toBe('status-tag');
+  expect(screen.getByText('来源未知').className).toBe('status-tag');
+  expect(screen.getAllByRole('listitem')[0].querySelector('.status-tag')).toBeNull();
+});
 
 it('keeps unavailable values and accepts authoritative empty lists', () => {
   expect(mergeSnapshot(first, { generation: 2, apps: null })).toEqual({ ...first, generation: 2 });

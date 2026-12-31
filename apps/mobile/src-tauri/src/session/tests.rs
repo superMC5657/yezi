@@ -186,7 +186,7 @@ fn response(failed: bool) -> SyncCatalogResult {
 }
 
 #[tokio::test]
-async fn refresh_joins_in_flight_times_out_and_only_retries_explicitly() {
+async fn reloads_share_receipts_and_reconnect_only_retries_failure() {
     let dir = tempfile::tempdir().unwrap();
     let session = Session::default();
     let notified = Arc::new(AtomicUsize::new(0));
@@ -200,27 +200,39 @@ async fn refresh_joins_in_flight_times_out_and_only_retries_explicitly() {
     let (late, pending) = oneshot::channel();
     let limit = Duration::from_millis(50);
     let duplicate = |_| async { panic!("unexpected second request") };
-    let (first, second) = tokio::join!(
+    let (first, second, reconnect) = tokio::join!(
         biased;
-        session.refresh(false,limit, |_| async move { Ok(pending.await.unwrap()) }),
-        session.refresh(true,limit,duplicate)
+        session.refresh(Refresh::Startup, limit, |_| async move { Ok(pending.await.unwrap()) }),
+        session.refresh(Refresh::Manual, limit, duplicate),
+        session.refresh(Refresh::Reconnect, limit, duplicate)
     );
     assert_eq!(first, Err("refresh_timeout"));
     assert_eq!(second, first);
-    assert_eq!(session.refresh(false, limit, duplicate).await, first);
+    assert_eq!(reconnect, first);
+    assert_eq!(
+        session.refresh(Refresh::Startup, limit, duplicate).await,
+        first
+    );
     assert!(!snapshot(&core).await.unwrap().apps.unwrap().is_empty());
     assert_eq!(
         session
-            .refresh(true, limit, |_| async { Ok(response(true)) })
+            .refresh(Refresh::Manual, limit, |_| async { Ok(response(true)) })
             .await,
         Err("refresh_failed")
     );
     session
-        .refresh(true, limit, |_| async { Ok(response(false)) })
+        .refresh(Refresh::Reconnect, limit, |_| async { Ok(response(false)) })
         .await
         .unwrap();
     assert!(late.send(response(false)).is_err());
-    session.refresh(false, limit, duplicate).await.unwrap();
+    session
+        .refresh(Refresh::Startup, limit, duplicate)
+        .await
+        .unwrap();
+    session
+        .refresh(Refresh::Reconnect, limit, duplicate)
+        .await
+        .unwrap();
     timeout(Duration::from_secs(3), async {
         while notified.load(Ordering::Relaxed) == 0 {
             tokio::task::yield_now().await;
@@ -241,7 +253,7 @@ async fn recreating_a_webview_keeps_the_attempt_and_shutdown_cancels_it() {
     let (finish, pending) = oneshot::channel();
     let deadline = Duration::from_secs(10);
     tokio::select! {
-        _ = session.refresh(false, deadline, |_| async move {
+        _ = session.refresh(Refresh::Startup, deadline, |_| async move {
             started.send(()).unwrap();
             Ok(pending.await.unwrap())
         }) => panic!("first view disappeared before completion"),
@@ -249,7 +261,7 @@ async fn recreating_a_webview_keeps_the_attempt_and_shutdown_cancels_it() {
     }
     let (receipt, drained) = tokio::join!(
         biased;
-        session.refresh(false, deadline, |_| async { panic!("cannot start a second request") }),
+        session.refresh(Refresh::Startup, deadline, |_| async { panic!("cannot start a second request") }),
         session.shutdown(),
     );
     assert!(drained);

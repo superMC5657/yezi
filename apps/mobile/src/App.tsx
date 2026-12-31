@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CircleAlert, House, Info, LoaderCircle, Package, RefreshCw, Smartphone, WifiOff, X } from 'lucide-react';
 import { ModalShell } from '../../tauri/src/components/ModalShell';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
+import { getInitials } from '../../tauri/src/components/appInitials';
 import logo from '../../../assets/brand/app-icon-small.svg';
 import type { CatalogRow } from './commands';
 import { useStartup } from './useStartup';
@@ -9,20 +10,20 @@ import { useStartup } from './useStartup';
 type Startup = ReturnType<typeof useStartup>;
 
 function AppRow({ app }: { app: CatalogRow }) {
-  const clean = app.name.replace(/[^\w\s\u4e00-\u9fa5]/g, '').trim();
-  const words = clean.split(/\s+/);
-  const parts = words.length > 1 ? words : clean.match(/[A-Z][a-z0-9]*/g);
-  const initials = parts && parts.length > 1 ? parts[0][0] + parts[1][0] : clean.slice(0, 2);
   return (
     <li className="app-card">
       <span className="app-icon-frame" aria-hidden="true">
-        {initials.toUpperCase() || <Package size={18} strokeWidth={1.5} />}
+        <span className="app-icon-frame-inner">
+          {getInitials(app.name) ?? <Package size="1.1em" strokeWidth={1.5} />}
+        </span>
       </span>
       <div className="app-meta">
         <span className="app-name">{app.name}</span>
         <span className="summary">{app.description || app.id}</span>
       </div>
-      {app.source !== 'remote' && <span>{app.source === 'local' ? '本地收录' : '来源未知'}</span>}
+      {app.source !== 'remote' && (
+        <span className="status-tag">{app.source === 'local' ? '本地收录' : '来源未知'}</span>
+      )}
     </li>
   );
 }
