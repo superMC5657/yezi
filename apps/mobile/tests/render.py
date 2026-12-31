@@ -250,7 +250,7 @@ def apk_scenarios(page, wait, tap, capture):
         return dict(key=key, name=f"LocalSend-{key}.apk", abi=abi)
 
     def fixture(**changes):
-        data = dict(abis=["arm64-v8a", "armeabi-v7a"], system_version="16",
+        data = dict(revision=json.dumps(changes, sort_keys=True), abis=["arm64-v8a", "armeabi-v7a"], system_version="16",
                     candidates=[package("play-arm64"), package("foss-arm64")],
                     excluded=[dict(name="LocalSend-x64.apk", abi="x86_64", reason="unsupported_abi"),
                               dict(name="LocalSend.aab", abi=None, reason="bundle")],

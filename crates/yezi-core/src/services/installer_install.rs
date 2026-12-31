@@ -328,6 +328,7 @@ mod unverified_gate_tests {
                 page: None,
                 date: None,
                 status: crate::models::ReleaseStatus::Available,
+                asset_count: None,
                 asset_ids: Default::default(),
             }),
             core: crate::models::AppCore {

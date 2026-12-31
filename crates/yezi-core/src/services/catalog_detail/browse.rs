@@ -164,6 +164,7 @@ async fn browse_from(
         .filter(|_| status != BrowseStatus::Empty)
         .map(|device| apk::project(state, &app_id, &release_repo, &detail, device))
         .transpose()?;
+    let has_apk = has_apk.filter(|_| !apk.as_ref().is_some_and(|choices| choices.incomplete));
     Ok(BrowseDetail {
         apk,
         app_id,

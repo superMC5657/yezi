@@ -120,131 +120,176 @@ fn repo_name(app_id: &str) -> String {
     )
 }
 
-/// A missing display row can still carry an exclusion reason in the original
-/// Release inventory. A filename alone cannot establish candidate eligibility.
-pub fn filename_exclusion(name: &str, app_id: &str) -> Option<ApkExclusion> {
-    standalone(name, &repo_name(app_id)).err()
+/// Evidence from one Release, including files omitted from the desktop display.
+pub struct ApkInventory {
+    split_modules: HashSet<String>,
 }
 
-fn standalone(name: &str, repo: &str) -> Result<Option<&'static str>, ApkExclusion> {
-    use ApkExclusion::*;
-    let lower = name.to_ascii_lowercase();
-    if crate::is_checksum_manifest_asset(&lower)
-        || ["checksum", "sha256sum", "sha512sum", "md5sum"]
-            .iter()
-            .any(|s| lower.contains(s))
-        || [
-            ".sha512", ".sha1", ".md5", ".sig", ".asc", ".minisig", ".gpg",
-        ]
-        .iter()
-        .any(|s| lower.ends_with(s))
-    {
-        return Err(Checksum);
-    }
-    if [".aab", ".apks", ".xapk", ".apkm"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-    {
-        return Err(Bundle);
-    }
-    let stem = lower.strip_suffix(".apk").ok_or(NotApk)?;
-    if stem.trim().is_empty()
-        || name.contains(['/', '\\'])
-        || name.contains(char::is_control)
-        || crate::single::has_explicit_source_marker(&lower)
-    {
-        return Err(InvalidAsset);
-    }
-    let stem = words(stem);
-    let has = |tokens: &[&str]| tokens.iter().any(|t| contains_word(&stem, t));
-    if has(&["sha256", "sha512", "sha1", "md5", "sig"]) {
-        return Err(Checksum);
-    }
-    if has(&["split", "splits", "base", "config", "splitconfig"]) || stem.ends_with("-master") {
-        return Err(Split);
-    }
-    if has(&["unsigned", "unaligned"]) {
-        return Err(InvalidAsset);
-    }
-    if has(&["debug", "debuggable", "androidtest", "test", "tests"]) {
-        return Err(Debug);
-    }
-    if vocab::is_companion_asset(&stem, repo)
-        || [
-            "companion",
-            "plugin",
-            "addon",
-            "wear",
-            "wearos",
-            "watch",
-            "perfetto",
-        ]
-        .iter()
-        .any(|t| contains_word(&stem, t) && !contains_word(repo, t))
-    {
-        return Err(Companion);
-    }
-    // Alpine Linux also distributes .apk files.
-    if vocab::detect_explicit_os(&stem).is_some_and(|os| os != DetectedOs::Android)
-        || stem.split('-').any(|token| token.starts_with("alpine"))
-    {
-        return Err(NotApk);
-    }
-    abi_from_words(&stem)
-}
-
-/// Empty ABIs mean the device facts are unavailable. Only an explicit universal
-/// package can then be recommended. Same-tier variants always need a user choice.
-pub fn rank_apks(assets: &[ReleaseAsset], repo: &str, abis: &[String]) -> ApkRanking {
-    let gate = crate::size_gate_for_app(repo, None);
-    let repo = repo_name(repo);
-    let mut names = HashSet::new();
-    let mut duplicates = HashSet::new();
-    for asset in assets {
-        if !names.insert(&asset.name) {
-            duplicates.insert(&asset.name);
-        }
-    }
-    let priority = |abi: Option<&str>| match abi {
-        None => Ok(abis.len() + 1),
-        Some("universal") => Ok(abis.len()),
-        Some(_) if abis.is_empty() => Err(ApkExclusion::DeviceUnknown),
-        Some(abi) => abis
-            .iter()
-            .position(|item| item == abi)
-            .ok_or(ApkExclusion::UnsupportedAbi),
-    };
-    let mut ranked = Vec::new();
-    let mut excluded = Vec::new();
-    for (index, asset) in assets.iter().enumerate() {
-        let eligible = standalone(&asset.name, &repo).and_then(|abi| {
-            if duplicates.contains(&asset.name) || !gate.allows(asset.size_bytes) {
-                return Err(ApkExclusion::InvalidAsset);
+impl ApkInventory {
+    pub fn new<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut split_modules = HashSet::new();
+        for name in names {
+            if let Some(module) = name.to_ascii_lowercase().strip_suffix("-master.apk") {
+                if !module.is_empty() {
+                    split_modules.insert(module.to_owned());
+                }
             }
-            Ok((
-                priority(abi)?,
-                ApkCandidate {
-                    index,
-                    abi: abi.map(str::to_owned),
-                },
-            ))
+        }
+        Self { split_modules }
+    }
+
+    // bundletool uses the same module prefix for the master and its configuration
+    // APKs. A matching ABI suffix alone is common on standalone builds too.
+    fn is_module_split(&self, stem: &str) -> bool {
+        let Some((module, config)) = stem.rsplit_once('-') else {
+            return false;
+        };
+        self.split_modules.contains(module)
+            && (matches!(
+                config,
+                "arm64_v8a"
+                    | "armeabi_v7a"
+                    | "x86"
+                    | "x86_64"
+                    | "riscv64"
+                    | "ldpi"
+                    | "mdpi"
+                    | "tvdpi"
+                    | "hdpi"
+                    | "xhdpi"
+                    | "xxhdpi"
+                    | "xxxhdpi"
+            ) || (config.len() == 2 && config.bytes().all(|b| b.is_ascii_lowercase())))
+    }
+
+    /// A filename alone can explain a missing row, never establish eligibility.
+    pub fn filename_exclusion(&self, name: &str, app_id: &str) -> Option<ApkExclusion> {
+        self.standalone(name, &repo_name(app_id)).err()
+    }
+
+    fn standalone(&self, name: &str, repo: &str) -> Result<Option<&'static str>, ApkExclusion> {
+        use ApkExclusion::*;
+        let lower = name.to_ascii_lowercase();
+        if crate::single::is_checksum_or_signature(&lower)
+            || crate::is_checksum_manifest_asset(&lower)
+            || lower.ends_with(".minisig")
+            || lower.ends_with(".gpg")
+        {
+            return Err(Checksum);
+        }
+        if [".aab", ".apks", ".xapk", ".apkm"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+        {
+            return Err(Bundle);
+        }
+        let stem = lower.strip_suffix(".apk").ok_or(NotApk)?;
+        if stem.trim().is_empty()
+            || name.contains(['/', '\\'])
+            || name.contains(char::is_control)
+            || crate::single::has_explicit_source_marker(&lower)
+        {
+            return Err(InvalidAsset);
+        }
+        if self.is_module_split(stem) {
+            return Err(Split);
+        }
+        let stem = words(stem);
+        let has = |tokens: &[&str]| tokens.iter().any(|t| contains_word(&stem, t));
+        if has(&["sha256", "sha512", "sha1", "md5", "sig"]) {
+            return Err(Checksum);
+        }
+        if has(&["split", "splits", "base", "config", "splitconfig"]) || stem.ends_with("-master") {
+            return Err(Split);
+        }
+        if has(&["unsigned", "unaligned"]) {
+            return Err(InvalidAsset);
+        }
+        if has(&["debug", "debuggable", "androidtest", "test", "tests"]) {
+            return Err(Debug);
+        }
+        if vocab::is_companion_asset(&stem, repo)
+            || [
+                "companion",
+                "plugin",
+                "addon",
+                "wear",
+                "wearos",
+                "watch",
+                "perfetto",
+            ]
+            .iter()
+            .any(|t| contains_word(&stem, t) && !contains_word(repo, t))
+        {
+            return Err(Companion);
+        }
+        // Alpine Linux also distributes .apk files.
+        if vocab::detect_explicit_os(&stem).is_some_and(|os| os != DetectedOs::Android)
+            || stem.split('-').any(|token| token.starts_with("alpine"))
+        {
+            return Err(NotApk);
+        }
+        abi_from_words(&stem)
+    }
+
+    /// Empty ABIs mean the device facts are unavailable. Only an explicit universal
+    /// package can then be recommended. Same-tier variants always need a user choice.
+    pub fn rank_apks(&self, assets: &[ReleaseAsset], repo: &str, abis: &[String]) -> ApkRanking {
+        let gate = crate::size_gate_for_app(repo, None);
+        let repo = repo_name(repo);
+        let mut names = HashSet::new();
+        let mut duplicates = HashSet::new();
+        for asset in assets {
+            if !names.insert(&asset.name) {
+                duplicates.insert(&asset.name);
+            }
+        }
+        let priority = |abi: Option<&str>| match abi {
+            None => Ok(abis.len() + 1),
+            Some("universal") => Ok(abis.len()),
+            Some(_) if abis.is_empty() => Err(ApkExclusion::DeviceUnknown),
+            Some(abi) => abis
+                .iter()
+                .position(|item| item == abi)
+                .ok_or(ApkExclusion::UnsupportedAbi),
+        };
+        let mut ranked = Vec::new();
+        let mut excluded = Vec::new();
+        for (index, asset) in assets.iter().enumerate() {
+            let eligible = self.standalone(&asset.name, &repo).and_then(|abi| {
+                if duplicates.contains(&asset.name) || !gate.allows(asset.size_bytes) {
+                    return Err(ApkExclusion::InvalidAsset);
+                }
+                Ok((
+                    priority(abi)?,
+                    ApkCandidate {
+                        index,
+                        abi: abi.map(str::to_owned),
+                    },
+                ))
+            });
+            match eligible {
+                Ok(item) => ranked.push(item),
+                Err(reason) => excluded.push((index, reason)),
+            }
+        }
+        ranked.sort_by_key(|(tier, item)| (*tier, &assets[item.index].name));
+        excluded.sort_by_key(|(i, _)| (&assets[*i].name, &assets[*i].upstream_id));
+        let recommended = ranked.first().and_then(|(tier, best)| {
+            (best.abi.is_some() && ranked.get(1).is_none_or(|(second, _)| second != tier))
+                .then_some(best.index)
         });
-        match eligible {
-            Ok(item) => ranked.push(item),
-            Err(reason) => excluded.push((index, reason)),
+        ApkRanking {
+            candidates: ranked.into_iter().map(|(_, item)| item).collect(),
+            recommended,
+            excluded,
         }
     }
-    ranked.sort_by_key(|(tier, item)| (*tier, &assets[item.index].name));
-    excluded.sort_by_key(|(i, _)| (&assets[*i].name, &assets[*i].upstream_id));
-    let recommended = ranked.first().and_then(|(tier, best)| {
-        (best.abi.is_some() && ranked.get(1).is_none_or(|(second, _)| second != tier))
-            .then_some(best.index)
-    });
-    ApkRanking {
-        candidates: ranked.into_iter().map(|(_, item)| item).collect(),
-        recommended,
-        excluded,
-    }
+}
+
+/// Use only when the input contains every file in the Release.
+pub fn rank_apks(assets: &[ReleaseAsset], repo: &str, abis: &[String]) -> ApkRanking {
+    ApkInventory::new(assets.iter().map(|a| a.name.as_str())).rank_apks(assets, repo, abis)
 }
 
 #[cfg(test)]

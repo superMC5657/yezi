@@ -224,6 +224,9 @@ pub(crate) fn projection_etag_key(release_endpoint: &str) -> String {
 /// Include only facts that can change bounded manifest/sidecar eligibility.
 pub(crate) fn checksum_host_stamp(host: yezi_assets::TargetHost) -> String {
     use yezi_assets::DetectedArch;
+    if host.os == yezi_assets::DetectedOs::Android {
+        return "v2:android:all-abis".into();
+    }
     format!(
         "v1:{}:{}:{}:{}",
         host.os.as_str(),
@@ -299,8 +302,9 @@ fn reuse_304_cached(
     // A 304 confirms the raw attachments. Reuse their metadata when computing
     // the current classification, even if the saved list has the same names.
     detail.releases = matching_projection(existing, &payload, ProjectionMode::Exact)?;
-    detail.release.as_mut()?.asset_ids =
-        super::update_releases::rest_asset_ids(&payload.assets).unwrap_or_default();
+    let record = detail.release.as_mut()?;
+    record.asset_count = Some(payload.assets.len());
+    record.asset_ids = super::update_releases::rest_asset_ids(&payload.assets).unwrap_or_default();
     super::detail_assets::heal_cached_detail(&mut detail, catalog_item);
     detail.cached_at = Some(crate::github::http::now_secs());
     detail.is_stale = None;
@@ -1126,6 +1130,7 @@ impl CatalogService {
             resolve_effective_descriptions(catalog_item.as_ref(), desc, repo_info.as_ref());
 
         let release = ReleaseRecord {
+            asset_count: Some(release_resp.assets.len()),
             asset_ids: super::update_releases::rest_asset_ids(&release_resp.assets)
                 .unwrap_or_default(),
             repo: release_repo,

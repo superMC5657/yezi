@@ -9,14 +9,14 @@ import { ApkPicker } from './ApkPicker';
 import type { useFavorites } from './useFavorites';
 
 function sameTargets(a: Detail | undefined, b: Detail) {
-  const left = a?.apk?.candidates ?? [];
-  const right = b.apk?.candidates ?? [];
-  return a?.release_repo === b.release_repo && a.version === b.version &&
-    left.length === right.length && left.every(({ key }, index) => key === right[index].key);
+  if (!a || a.release_repo !== b.release_repo || a.version !== b.version || a.status !== b.status) return false;
+  if (!a.apk && !b.apk) return true;
+  return !!a.apk?.revision && a.apk.revision === b.apk?.revision;
 }
 
 function useDetail(id: string, automatic: boolean, offline: boolean, revision?: string) {
   const [detail, setDetail] = useState<Detail>();
+  const [choice, select] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -28,18 +28,24 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
     let current = true;
     setLoading(true);
     setFailed(false);
+    function apply(row?: Detail) {
+      setDetail(row);
+      select(key => key && row?.status === 'available' && !row.is_stale && !row.apk?.incomplete &&
+        row.apk?.candidates.some(file => file.key === key) ? key : undefined);
+    }
     async function read() {
       const local = await catalog.detail(id, 'cached').catch(() => undefined);
       if (!current) return;
       if (local && local.app_id !== id) {
-        setDetail(undefined);
+        apply();
         setFailed(true);
         return;
       }
-      setDetail(local);
-      if (offline || (!automatic && !refresh) || (refresh?.request && !local)) {
+      apply(local);
+      if ((offline && !refresh?.request) || (!automatic && !refresh) || (refresh?.request && !local)) {
         setFailed(!local);
       } else if (refresh || !local || local.is_stale || local.status === 'uncached' || local.status === 'unavailable') {
+        const resumed = !!refresh?.request;
         if (refresh && !refresh.request) {
           refresh.origin = local;
           refresh.request = catalog.detail(id, 'refresh');
@@ -48,15 +54,21 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
         if (!current) return;
         // After a resume, a newer cached target supersedes a delayed refresh receipt.
         if (latest.app_id !== id || (local && latest.release_repo !== local.release_repo) ||
-          (refresh && local && !sameTargets(refresh.origin, local) && !sameTargets(latest, local))) {
+          (resumed && local && !sameTargets(refresh?.origin, local) && !sameTargets(latest, local))) {
+          select(undefined);
           setFailed(true);
           return;
         }
-        setDetail(latest);
+        apply(latest);
         setFailed(latest.status === 'unavailable');
       }
     }
-    read().catch(() => { if (current) setFailed(true); })
+    read().catch(() => {
+      if (current) {
+        select(undefined);
+        setFailed(true);
+      }
+    })
       .finally(() => {
         if (!current) return;
         if (manual.current === refresh) manual.current = null;
@@ -66,14 +78,14 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
   }, [id, automatic, offline, revision, attempt]);
 
   const retry = () => setAttempt(value => value + 1);
-  return { detail, failed, loading, retry, refresh: () => { manual.current = {}; retry(); } };
+  return { detail, failed, loading, choice, select, retry, refresh: () => { manual.current = {}; retry(); } };
 }
 
 export function DetailPage({ app, favorites, automatic, offline, revision }: {
   app: CatalogRow; favorites: ReturnType<typeof useFavorites>; automatic: boolean;
   offline: boolean; revision?: string;
 }) {
-  const { detail, failed, loading, refresh, retry } = useDetail(app.id, automatic, offline, revision);
+  const { detail, failed, loading, choice, select, refresh, retry } = useDetail(app.id, automatic, offline, revision);
   const saved = favorites.apps?.some(row => row.id === app.id);
   const busy = favorites.pending.has(app.id);
   const cached = detail?.cached_at != null;
@@ -99,9 +111,9 @@ export function DetailPage({ app, favorites, automatic, offline, revision }: {
     {favorites.readFailed && <Notice retry={favorites.retry}>无法读取收藏</Notice>}
     {favorites.failed.has(app.id) && <Notice>收藏保存失败，原有状态已保留</Notice>}
     {loading && <Loading>正在读取发布信息…</Loading>}
-    {!loading && offline && (failed
+    {!loading && offline && (failed && !cached
       ? <Notice retry={retry}>当前离线，无法读取缓存详情，显示本地概要</Notice>
-      : <Notice offline>当前离线，{cached ? '显示缓存详情' : '显示本地概要'}</Notice>)}
+      : <Notice offline>当前离线，{failed && '刷新失败，'}{cached ? '显示缓存详情' : '显示本地概要'}</Notice>)}
     {!loading && failed && !offline && <Notice>发布信息请求失败，{cached ? '显示缓存详情' : '显示本地概要'}</Notice>}
     {detail?.is_stale && <p className="caption" role="status">缓存已过期，发布信息可能有变化。</p>}
     {!loading && detail?.status === 'uncached' && !failed &&
@@ -118,7 +130,7 @@ export function DetailPage({ app, favorites, automatic, offline, revision }: {
     {detail?.status === 'empty' && <p className="release-note">尚未发布正式版</p>}
     {detail?.has_apk === false && !detail.apk && detail.status !== 'empty' &&
       <p className="release-note">此版本未找到 APK</p>}
-    <ApkPicker detail={detail} loading={loading} failed={failed} />
+    <ApkPicker choice={choice} select={select} detail={detail} loading={loading} failed={failed} />
     {(detail?.status === 'available' || detail?.changelog) && <>
       <h3>发布说明</h3>
       <p className="changelog">{detail.changelog || '此版本暂无发布说明'}</p>

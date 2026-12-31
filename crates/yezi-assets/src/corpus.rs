@@ -27,22 +27,16 @@ fn root() -> &'static Path {
         .unwrap()
 }
 
-fn replay(check_order: bool) -> String {
+fn samples() -> impl Iterator<Item = Sample> {
     let data = fs::read(root().join("tests/fixtures/release-corpus.json")).unwrap();
     let corpus: Corpus = serde_json::from_slice(&data).unwrap();
     assert!(!corpus.releases.is_empty());
-    let mut lines = String::new();
-    let mut keys = HashSet::new();
-    let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
-    for sample in corpus.releases.into_iter().chain(corpus.feedback) {
-        assert!(keys.insert((sample.app.clone(), sample.tag.clone())));
-        let (_, repo) = sample.app.split_once('/').unwrap();
-        if sample.tag.is_none() {
-            assert_eq!(sample.status.as_deref(), Some("no_stable_release"));
-            assert!(sample.assets.is_empty());
-        }
-        let mut raw: Vec<_> = sample
-            .assets
+    corpus.releases.into_iter().chain(corpus.feedback)
+}
+
+impl Sample {
+    fn raw_assets(&self) -> Vec<RawAsset<'_>> {
+        self.assets
             .iter()
             .map(|(name, size)| RawAsset {
                 upstream_id: None,
@@ -50,7 +44,22 @@ fn replay(check_order: bool) -> String {
                 size_bytes: *size,
                 download_url: "",
             })
-            .collect();
+            .collect()
+    }
+}
+
+fn replay(check_order: bool) -> String {
+    let mut lines = String::new();
+    let mut keys = HashSet::new();
+    let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
+    for sample in samples() {
+        assert!(keys.insert((sample.app.clone(), sample.tag.clone())));
+        let (_, repo) = sample.app.split_once('/').unwrap();
+        if sample.tag.is_none() {
+            assert_eq!(sample.status.as_deref(), Some("no_stable_release"));
+            assert!(sample.assets.is_empty());
+        }
+        let mut raw = sample.raw_assets();
         let analyze = |raw: &[RawAsset<'_>]| {
             analyze_release(raw, &HashMap::new(), repo, host, SizeGate::Strict)
         };
@@ -135,23 +144,13 @@ fn release_corpus_matches_reviewed_decisions() {
 
 #[test]
 fn android_candidates_survive_desktop_cache_order_and_legacy_fields() {
-    let data = fs::read(root().join("tests/fixtures/release-corpus.json")).unwrap();
-    let corpus: Corpus = serde_json::from_slice(&data).unwrap();
     let mut checked_localsend = false;
-    for sample in corpus.releases.into_iter().chain(corpus.feedback) {
+    for sample in samples() {
         if !sample.assets.iter().any(|(name, _)| name.ends_with(".apk")) {
             continue;
         }
-        let raw: Vec<_> = sample
-            .assets
-            .iter()
-            .map(|(name, size)| RawAsset {
-                upstream_id: None,
-                name,
-                download_url: "",
-                size_bytes: *size,
-            })
-            .collect();
+        let raw = sample.raw_assets();
+        let inventory = android::ApkInventory::new(raw.iter().map(|a| a.name));
         let (_, repo) = sample.app.split_once('/').unwrap();
         let host = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);
         let online = analyze_release(&raw, &HashMap::new(), repo, host, SizeGate::Strict).assets;
@@ -170,7 +169,7 @@ fn android_candidates_survive_desktop_cache_order_and_legacy_fields() {
             vec!["x86_64".into(), "x86".into()],
         ] {
             let projection = |rows: &[ReleaseAsset]| {
-                let ranked = android::rank_apks(rows, &sample.app, &abis);
+                let ranked = inventory.rank_apks(rows, &sample.app, &abis);
                 let name = |index: usize| rows[index].name.clone();
                 let candidates: Vec<_> = ranked
                     .candidates

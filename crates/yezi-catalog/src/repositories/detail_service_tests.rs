@@ -88,6 +88,7 @@ fn current_detail(id: &str, owner: &str, repo: &str) -> AppDetail {
         id: Some("1".into()),
         page: None,
         date: None,
+        asset_count: None,
         asset_ids: Default::default(),
         status: crate::models::ReleaseStatus::Available,
     });

@@ -118,6 +118,7 @@ pub(crate) fn project_release(
             id: None,
             date: None,
             page: None,
+            asset_count: None,
             asset_ids: Default::default(),
             status: crate::models::ReleaseStatus::Unavailable,
         });

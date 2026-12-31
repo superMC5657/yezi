@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
-import type { ApkOptions, Detail } from './catalog';
+import type { ApkExclusion, ApkOptions, Detail } from './catalog';
 
-const exclusions: Record<string, string> = {
+const exclusions: Record<ApkExclusion, string> = {
   not_apk: '非 APK 文件',
   bundle: '非独立 APK 格式',
   split: '拆分包，需要其他文件',
@@ -16,6 +16,10 @@ const exclusions: Record<string, string> = {
   invalid_asset: '文件信息无效',
 };
 
+function exclusion(reason: ApkExclusion) {
+  return typeof exclusions[reason] === 'string' ? exclusions[reason] : '无法确认文件信息';
+}
+
 function ExcludedFiles({ files }: { files: ApkOptions['excluded'] }) {
   const [expanded, setExpanded] = useState(false);
   return <>
@@ -26,7 +30,7 @@ function ExcludedFiles({ files }: { files: ApkOptions['excluded'] }) {
     {expanded && <ul className="apk-files">{files.map(({ name, abi, reason }, index) => (
       <li key={index}>
         <bdi>{name}</bdi>
-        <span>{abi && abi + ' · '}{exclusions[reason] ?? '无法确认文件信息'}</span>
+        <span>{abi && abi + ' · '}{exclusion(reason)}</span>
       </li>
     ))}</ul>}
   </>;
@@ -38,21 +42,15 @@ function evidence(abi: string | null) {
   return abi + ' · 匹配设备架构';
 }
 
-export function ApkPicker({ detail, loading, failed }: {
-  detail?: Detail; loading: boolean; failed: boolean;
+export function ApkPicker({ detail, loading, failed, choice, select }: {
+  detail?: Detail; loading: boolean; failed: boolean; choice?: string; select: (key: string) => void;
 }) {
-  const [choice, setChoice] = useState<string>();
   const apk = detail?.apk;
   const usable = !failed && detail?.status === 'available' && !detail.is_stale && apk && !apk.incomplete;
-  // Only Core's current keys can restore a choice. Filenames can be reused across releases.
-  const current = usable && apk.candidates.some(file => file.key === choice);
-  useEffect(() => {
-    if (!loading && !current) setChoice(undefined);
-  }, [loading, current]);
 
   if (loading || !apk) return null;
   if (!usable) return <p className="release-note">无法核实此版本的文件，请刷新详情后重新选择。</p>;
-  const selected = current ? choice : apk.recommended;
+  const selected = choice ?? apk.recommended;
   const { candidates, excluded } = apk;
   return <section className="apk-picker" aria-labelledby="apk-title">
     <h3 id="apk-title">APK 选择<CountBadge value={candidates.length} /></h3>
@@ -61,7 +59,7 @@ export function ApkPicker({ detail, loading, failed }: {
       : '无法读取设备架构，暂不匹配专用包。'}</p>
     {!candidates.length ? (
       <p className="release-note">{detail.has_apk === false ? '此版本未找到 APK' : '此版本没有可选的独立 APK'}
-        {!!excluded.length && '。' + Array.from(new Set(excluded.map(file => exclusions[file.reason]))).join('、')}</p>
+        {!!excluded.length && '。' + Array.from(new Set(excluded.map(file => exclusion(file.reason)))).join('、')}</p>
     ) : <>
       {!apk.recommended && candidates.length > 1 &&
         <p className="caption">同一版本有多个文件，请按文件名和渠道选择。</p>}
@@ -69,7 +67,7 @@ export function ApkPicker({ detail, loading, failed }: {
         {candidates.map(({ key, name, abi }) => (
           <li key={key}>
             <button className="btn-fluent btn-ghost option" aria-pressed={selected === key}
-              onClick={() => setChoice(key)}>
+              onClick={() => select(key)}>
               <span>
                 <bdi>{name}</bdi>
                 <span>{evidence(abi)}{key === apk.recommended && ' · 推荐'}</span>

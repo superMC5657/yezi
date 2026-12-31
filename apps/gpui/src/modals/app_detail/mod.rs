@@ -1519,6 +1519,7 @@ mod tests {
                     .into(),
                 );
                 detail.release = Some(yezi_core::models::ReleaseRecord {
+                    asset_count: None,
                     asset_ids: Default::default(),
                     repo: repo.into(),
                     id: Some("494102258".into()),

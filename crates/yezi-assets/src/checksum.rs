@@ -97,6 +97,17 @@ fn checksum_asset_eligible_impl(
         }
     }
 
+    // Android 详情可在同一进程里为多个设备 ABI 选包，清单不能只取进程架构。
+    if host_os == Some(DetectedOs::Android) {
+        return (
+            true,
+            if has_any_os {
+                "platform_match"
+            } else {
+                "generic"
+            },
+        );
+    }
     let arch_match = detect_arch(lower_name);
     let has_any_arch = arch_match.explicit && arch_match.arch != DetectedArch::Universal;
     if has_any_arch {
@@ -179,10 +190,10 @@ fn detect_checksum_os(lower_name: &str) -> Option<DetectedOs> {
     {
         return Some(DetectedOs::Linux);
     }
-    if contains_word(lower_name, "apk")
-        || contains_word(lower_name, "ios")
-        || contains_word(lower_name, "ipa")
-    {
+    if contains_word(lower_name, "apk") {
+        return Some(DetectedOs::Android);
+    }
+    if contains_word(lower_name, "ios") || contains_word(lower_name, "ipa") {
         return Some(DetectedOs::NonDesktop);
     }
     None
@@ -191,6 +202,32 @@ fn detect_checksum_os(lower_name: &str) -> Option<DetectedOs> {
 #[cfg(test)]
 mod host_facts_tests {
     use super::*;
+    #[test]
+    fn apk_checksums_are_device_independent_and_excluded_on_desktop() {
+        for file in ["tool-arm64.apk.sha256", "tool-android-arm64.apk.sha256"] {
+            for os in [
+                DetectedOs::Android,
+                DetectedOs::Windows,
+                DetectedOs::MacOS,
+                DetectedOs::Linux,
+            ] {
+                let host = TargetHost::new(os, DetectedArch::X86_64);
+                assert_eq!(
+                    checksum_asset_platform_eligible_for_host(file, host).0,
+                    os == DetectedOs::Android
+                );
+            }
+        }
+        assert!(
+            !checksum_asset_platform_eligible_for(
+                "tool-linux-arm64.apk.sha256",
+                "android",
+                "arm64"
+            )
+            .0
+        );
+    }
+
     #[test]
     fn sidecar_follows_confirmed_compatibility_not_host_arch_guess() {
         let windows = TargetHost::new(DetectedOs::Windows, DetectedArch::X86_64);

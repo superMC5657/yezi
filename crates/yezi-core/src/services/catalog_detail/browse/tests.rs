@@ -339,11 +339,13 @@ async fn apk_live_cache_and_refresh_bind_the_same_evidence_without_exposing_cred
         "split_config.arm64_v8a.apk",
         "Tool-debug.apk",
         "Tool-Setup.exe",
+        "feature-master.apk",
+        "feature-arm64_v8a.apk",
     ];
     let api = serve(move |raw| {
         if raw.starts_with("GET /repos/builds/release/releases/latest ") {
             let assets = names.iter().enumerate().map(|(i,name)| json!({
-                "id": 101+i, "node_id":format!("RA_{i}"), "name": name, "size": 45_000_000,
+                "id": 101+i, "node_id":format!("RA_{i}"), "name": name, "size": if *name == "feature-master.apk" { 1000 } else { 45_000_000 },
                 "digest":format!("sha256:{}", "b".repeat(64)),
                 "browser_download_url": format!("https://github.com/builds/release/releases/download/v2/{name}")
             })).collect::<Vec<_>>();
@@ -373,7 +375,7 @@ async fn apk_live_cache_and_refresh_bind_the_same_evidence_without_exposing_cred
     assert!(apk.package_name.is_none());
     assert_eq!(
         apk.excluded.iter().map(|f| f.reason).collect::<Vec<_>>(),
-        ["not_apk", "debug", "bundle", "split"]
+        ["not_apk", "debug", "bundle", "split", "split", "split"]
     );
     let old_key = &apk.candidates[1].key;
     let (name, target) = apk.selection(old_key).unwrap();
@@ -501,6 +503,12 @@ async fn apk_same_name_cannot_transfer_selection_between_projects_releases_asset
     incomplete(|d| d.releases[0].upstream_id = Some("23".into()));
     incomplete(|d| d.releases[0].upstream_id = None);
     incomplete(|d| d.release.as_mut().unwrap().asset_ids.clear());
+    incomplete(|d| {
+        d.releases.clear();
+        let record = d.release.as_mut().unwrap();
+        record.asset_count = None;
+        record.asset_ids.clear();
+    });
     incomplete(|d| d.is_stale = Some(true));
     incomplete(|d| {
         d.release
@@ -565,7 +573,7 @@ async fn apk_keys_follow_the_official_mapping_even_with_an_unchanged_release() {
     };
     let first = "org.example.first";
     publish(first);
-    let api = server(Some("Tool-universal.apk")).await;
+    let api = server(Some("org.misleading.universal.apk")).await;
     let live = browse_from(
         &state,
         APP,
@@ -588,6 +596,57 @@ async fn apk_keys_follow_the_official_mapping_even_with_an_unchanged_release() {
     assert!(new.selection(&key).is_none());
     assert_eq!(new.package_name.as_deref(), Some("org.example.second"));
     assert!(new.recommended.is_some());
+    assert_route_mapping(&state, &new).await;
+    catalog(&state, true);
+    let removed = browse_android_detail(&state, APP, BrowseMode::Cached, Some(device(&["x86_64"])))
+        .await
+        .unwrap()
+        .apk
+        .unwrap();
+    assert!(removed.package_name.is_none());
+    assert!(removed
+        .selection(new.recommended.as_ref().unwrap())
+        .is_none());
+    assert_route_mapping(&state, &removed).await;
+}
+
+async fn assert_route_mapping(state: &AppState, expected: &ApkChoices) {
+    use yezi_model::deeplink::{DeepLinkAction, DeepLinkParser};
+    let feed = json!({"version":1,"items":[{"id":APP,"description":"包名 org.misleading",
+        "maker_note":"org.misleading","discussion_repo":"fixture/forum","discussion_number":1}]})
+    .to_string();
+    state
+        .db()
+        .unwrap()
+        .save_launchpad_feed_cache("https://example.invalid/feed", &feed)
+        .unwrap();
+    let manifest = yezi_model::launchpad_models::parse_manifest(&feed).unwrap();
+    let mut ids = vec![manifest.items[0].id.clone()];
+    for url in [
+        "yezi://app/Acme/Tool",
+        "yezi://launchpad/Acme/Tool",
+        "yezi://install/Acme/Tool",
+        "yezi://collection?ids=Acme/Tool&note=org.misleading",
+    ] {
+        match DeepLinkParser::parse(url).unwrap() {
+            DeepLinkAction::AppDetail { app_id }
+            | DeepLinkAction::LaunchpadApp { app_id }
+            | DeepLinkAction::InstallApp { app_id } => ids.push(app_id),
+            DeepLinkAction::Collection { app_ids, .. } => {
+                assert_eq!(app_ids, [APP]);
+                ids.extend(app_ids);
+            }
+            _ => panic!("expected project link"),
+        }
+    }
+    for id in ids {
+        let row = browse_android_detail(state, &id, BrowseMode::Cached, Some(device(&["x86_64"])))
+            .await
+            .unwrap();
+        assert_eq!(row.app_id, APP);
+        assert_eq!(row.release_repo, "builds/release");
+        assert_eq!(json!(row.apk.unwrap()), json!(expected));
+    }
 }
 
 #[tokio::test]
@@ -643,4 +702,86 @@ async fn apk_late_release_from_previous_repo_cannot_restore_a_choice() {
         .unwrap();
     assert_eq!(local.release_repo, APP);
     assert!(local.apk.is_none());
+}
+
+#[tokio::test]
+async fn apk_ambiguous_inventory_is_not_an_empty_release() {
+    for count in [0, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let first = state(&dir);
+        catalog(&first, true);
+        let api = serve(move |raw| {
+            if raw.starts_with("GET /repos/builds/release/releases/latest ") {
+                let assets = (0..count).map(|i| json!({
+                    "id": i+1, "name":"Tool-arm64.apk","size":45000000,
+                    "browser_download_url":"https://github.com/builds/release/releases/download/v2/Tool-arm64.apk"
+                })).collect::<Vec<_>>();
+                return Reply::ok(json!({"id":7,"tag_name":"v2","assets":assets}).to_string());
+            }
+            Reply::ok("{}")
+        }).await;
+        let live = browse_from(
+            &first,
+            APP,
+            BrowseMode::Refresh,
+            sources(&api),
+            Some(device(&["arm64-v8a"])),
+        )
+        .await
+        .unwrap();
+        drop(first);
+        let reopened = state(&dir);
+        let cached = browse_android_detail(&reopened, APP, BrowseMode::Cached, None)
+            .await
+            .unwrap();
+        for row in [live, cached] {
+            let apk = row.apk.unwrap();
+            assert_eq!(apk.incomplete, count != 0);
+            assert!(apk.candidates.is_empty());
+            assert_eq!(row.has_apk, (count == 0).then_some(false));
+        }
+    }
+}
+
+#[cfg(yezi_desktop)]
+#[tokio::test]
+async fn apk_sidecar_binds_the_device_choice_independently_of_process_architecture() {
+    use crate::installer_e2e_tests::CHECKSUM_HOST_FIXTURE;
+    use yezi_assets::{DetectedArch, DetectedOs, TargetHost};
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(&dir);
+    catalog(&state, true);
+    let manifest = serve(|_| Reply::ok("c".repeat(64))).await;
+    let endpoint = format!("{}/Tool-arm64.apk.sha256", manifest.base);
+    let api = serve(move |raw| {
+        if raw.starts_with("GET /repos/builds/release/releases/latest ") {
+            return Reply::ok(json!({"id":7,"tag_name":"v2","assets":[
+                {"id":1,"name":"Tool-arm64.apk","size":45000000,
+                 "browser_download_url":"https://github.com/builds/release/releases/download/v2/Tool-arm64.apk"},
+                {"id":2,"name":"Tool-arm64.apk.sha256","size":64,"browser_download_url":endpoint}
+            ]}).to_string());
+        }
+        Reply::ok("{}")
+    }).await;
+    let host = TargetHost::new(DetectedOs::Android, DetectedArch::X86_64);
+    for mode in [BrowseMode::Refresh, BrowseMode::Cached] {
+        let apk = CHECKSUM_HOST_FIXTURE
+            .scope(
+                host,
+                browse_from(
+                    &state,
+                    APP,
+                    mode,
+                    sources(&api),
+                    Some(device(&["arm64-v8a"])),
+                ),
+            )
+            .await
+            .unwrap()
+            .apk
+            .unwrap();
+        assert_eq!(manifest.hits(), 1);
+        let (name, target) = apk.selection(apk.recommended.as_ref().unwrap()).unwrap();
+        assert_eq!(target.digests[name], "c".repeat(64));
+    }
 }

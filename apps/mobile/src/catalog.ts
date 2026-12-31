@@ -12,14 +12,18 @@ export interface BrowsePage {
   has_more: boolean;
 }
 
+export type ApkExclusion = 'not_apk' | 'bundle' | 'split' | 'checksum' | 'debug' | 'companion'
+  | 'ambiguous_abi' | 'unsupported_abi' | 'device_unknown' | 'invalid_asset';
+
 export interface ApkOptions {
+  revision: string | null;
   abis: string[];
   system_version: string | null;
   package_name: string | null;
   package_source: 'official' | 'local' | null;
   recommended: string | null;
   candidates: { key: string; name: string; abi: string | null }[];
-  excluded: { name: string; abi: string | null; reason: string }[];
+  excluded: { name: string; abi: string | null; reason: ApkExclusion }[];
   incomplete: boolean;
 }
 

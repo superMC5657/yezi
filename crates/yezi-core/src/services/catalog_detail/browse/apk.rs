@@ -3,7 +3,7 @@ use crate::models::{AppDetail, ReleaseAsset, SharedReleaseTarget};
 use crate::AppResult;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use yezi_assets::android::{apk_abi, filename_exclusion, rank_apks, ApkExclusion};
+use yezi_assets::android::{apk_abi, ApkExclusion, ApkInventory};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct AndroidDevice {
@@ -37,6 +37,8 @@ impl ExcludedFile {
 
 #[derive(Debug, Default, Serialize)]
 pub struct ApkChoices {
+    /// 同一份发布、设备和包名依据的标识，完整空清单也有标识。
+    pub revision: Option<String>,
     pub system_version: Option<String>,
     pub abis: Vec<String>,
     pub candidates: Vec<ApkFile>,
@@ -98,7 +100,9 @@ pub(super) fn project(
     let tag = &detail.core.latest_version;
     let ids = &record.asset_ids;
     let mut upstream = HashSet::new();
-    if !record.repo.eq_ignore_ascii_case(repo)
+    if record.asset_count.is_some_and(|count| count != ids.len())
+        || (ids.is_empty() && record.asset_count.is_none())
+        || !record.repo.eq_ignore_ascii_case(repo)
         || ids
             .values()
             .any(|id| id.trim().is_empty() || !upstream.insert(id))
@@ -112,23 +116,20 @@ pub(super) fn project(
     if names.len() != assets.len() || names.iter().any(|name| !ids.contains_key(*name)) {
         return Ok(result);
     }
+    let inventory = ApkInventory::new(ids.keys().map(String::as_str));
     for name in ids.keys().filter(|name| !names.contains(name)) {
-        let Some(reason) = filename_exclusion(name, app_id) else {
+        let Some(reason) = inventory.filename_exclusion(name, app_id) else {
             return Ok(result);
         };
         result.excluded.push(ExcludedFile::new(name, reason));
     }
-    let ranking = rank_apks(assets, app_id, &result.abis);
+    let ranking = inventory.rank_apks(assets, app_id, &result.abis);
     for (index, reason) in ranking.excluded {
         result
             .excluded
             .push(ExcludedFile::new(&assets[index].name, reason));
     }
     result.excluded.sort_by(|a, b| a.name.cmp(&b.name));
-    if ranking.candidates.is_empty() {
-        result.incomplete = false;
-        return Ok(result);
-    }
 
     let Some(mut target) = super::super::release_target(app_id, record, tag, assets) else {
         return Ok(result);
@@ -183,7 +184,10 @@ pub(super) fn project(
         result.package_name = Some(package.name);
         result.package_source = Some(package.source);
     }
-    result.target = Some(target.into());
+    result.revision = Some(context);
+    if !result.candidates.is_empty() {
+        result.target = Some(target.into());
+    }
     result.incomplete = false;
     Ok(result)
 }

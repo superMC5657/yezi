@@ -124,6 +124,9 @@ pub struct ReleaseAsset {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseRecord {
+    /// 过滤前的附件总数。旧缓存没有该字段时，空索引不能证明没有附件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_count: Option<usize>,
     /// REST 与 GraphQL 共用节点 ID，无节点 ID 的 REST 资产保留数字 ID。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub asset_ids: std::collections::BTreeMap<String, String>,

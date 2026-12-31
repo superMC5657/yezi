@@ -23,7 +23,7 @@ const uncached: Detail = {
 const play = { key: 'play-v1', name: 'app-play-arm64.apk', abi: 'arm64-v8a' };
 const foss = { key: 'foss-v1', name: 'app-foss-arm64.apk', abi: 'arm64-v8a' };
 const options: NonNullable<Detail['apk']> = {
-  candidates: [play, foss], recommended: null, abis: ['arm64-v8a', 'armeabi-v7a'], system_version: '16',
+  revision: 'original', candidates: [play, foss], recommended: null, abis: ['arm64-v8a', 'armeabi-v7a'], system_version: '16',
   package_name: 'example.app', package_source: 'official', incomplete: false,
   excluded: [{ name: 'app-x86.apk', abi: 'x86', reason: 'unsupported_abi' }],
 };
@@ -278,7 +278,7 @@ it.each(['repo', 'version', 'asset', 'device', 'package', 'failure'])(
     const updated = {
       ...variants, release_repo: change === 'repo' ? 'new/repo' : variants.release_repo,
       version: change === 'version' ? 'v2' : variants.version,
-      apk: { ...options, package_name: change === 'package' ? null : options.package_name,
+      apk: { ...options, revision: 'new-target', package_name: change === 'package' ? null : options.package_name,
         abis: change === 'device' ? ['arm64-v8a'] : options.abis,
         candidates: [{ ...play, key: 'new-target' }] },
     };
@@ -447,4 +447,34 @@ it('can retry startup and a failed offline cache read from a restored detail', a
   tap('重试');
   await main().findByText(release.changelog);
   expect(detail.mock.calls).toEqual([[local.id, 'cached'], [local.id, 'cached']]);
+});
+
+it.each(['changed', 'unavailable'])('keeps a pending refresh receipt when going offline: %s', async outcome => {
+  await openVariants();
+  tap(/app-play/);
+  const pending = deferred<Detail>();
+  detail.mockImplementation(async (_, mode) => mode === 'refresh' ? pending.promise : variants);
+  tap('刷新详情');
+  await waitFor(() => expect(detail).toHaveBeenCalledWith(local.id, 'refresh'));
+  await act(async () => { window.dispatchEvent(new Event('offline')); });
+  expect(main().queryByRole('button', { name: /app-play/ })).toBeNull();
+  await act(async () => pending.finish(outcome === 'changed'
+    ? { ...variants, apk: { ...options, candidates: [{ ...play, key: 'new-id' }] } }
+    : { ...variants, status: 'unavailable', is_stale: true }));
+  expect(detail.mock.calls.filter(([, mode]) => mode !== 'cached')).toEqual([[local.id, 'refresh']]);
+  if (outcome === 'changed') expect(button(/app-play/).getAttribute('aria-pressed')).toBe('false');
+  else expect(main().queryByRole('button', { name: /app-play/ })).toBeNull();
+});
+
+it('does not accept a delayed recommendation across different empty inventories', async () => {
+  const empty = { ...variants, apk: { ...options, revision: 'one', candidates: [] } };
+  await openVariants(empty);
+  const pending = deferred<Detail>();
+  detail.mockImplementation(async (_, mode) => mode === 'refresh' ? pending.promise : empty);
+  tap('刷新详情');
+  await waitFor(() => expect(detail).toHaveBeenCalledWith(local.id, 'refresh'));
+  detail.mockResolvedValue({ ...empty, apk: { ...empty.apk, revision: 'two', abis: [] } });
+  await act(async () => { window.dispatchEvent(new Event('orientationchange')); });
+  await act(async () => pending.finish({ ...variants, apk: { ...options, recommended: play.key } }));
+  expect(main().queryByRole('button', { name: /app-play/ })).toBeNull();
 });

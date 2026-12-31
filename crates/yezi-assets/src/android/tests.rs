@@ -212,29 +212,82 @@ fn rejects_invalid_ambiguous_and_non_standalone_artifacts() {
 }
 
 #[test]
+fn feature_splits_require_a_matching_master_in_the_same_release() {
+    let abis = ["arm64-v8a".into()];
+    let mut files = [
+        "feature-arm64_v8a.apk",
+        "feature-master.apk",
+        "feature-x86_64.apk",
+        "feature-xxhdpi.apk",
+        "feature-en.apk",
+    ]
+    .map(asset);
+    for _ in 0..files.len() {
+        let result = rank_apks(&files, "owner/tool", &abis);
+        assert_eq!(result.recommended, None);
+        assert!(result.candidates.is_empty());
+        assert_eq!(result.excluded.len(), files.len());
+        assert!(result
+            .excluded
+            .iter()
+            .all(|(_, r)| *r == ApkExclusion::Split));
+        files.rotate_left(1);
+    }
+    let files = [
+        "feature-arm64_v8a.apk",
+        "other-master.apk",
+        "feature-linux-arm64.deb",
+        "feature-master.apk.sig",
+    ]
+    .map(asset);
+    assert_eq!(rank_apks(&files, "owner/tool", &abis).recommended, Some(0));
+}
+
+#[test]
 fn original_inventory_can_explain_filtered_rows_but_not_select_by_name() {
     use ApkExclusion::*;
+    let inventory = ApkInventory::new([
+        "feature-master.apk",
+        "feature-arm64_v8a.apk",
+        "feature-universal.apk",
+    ]);
     for (name, reason) in [
         ("README.md", NotApk),
         ("latest.yml", NotApk),
         ("SHA256SUMS", Checksum),
         ("Tool.sig", Checksum),
+        ("Tool.apk.asc", Checksum),
+        ("Tool.apk.minisig", Checksum),
+        ("Tool.apk.gpg", Checksum),
+        ("Tool.apk.sha512", Checksum),
+        ("Tool.md5sum", Checksum),
         ("Tool-sha256.apk", Checksum),
         ("Tool.apks", Bundle),
         ("Tool.split.arm64-v8a.apk", Split),
+        ("feature-arm64_v8a.apk", Split),
         ("Tool-helper.apk", Companion),
     ] {
         assert_eq!(
-            filename_exclusion(name, "owner/tool"),
+            inventory.filename_exclusion(name, "owner/tool"),
             Some(reason),
             "{name}"
         );
     }
     assert_eq!(
-        filename_exclusion("Tool-helper.apk", "owner/tool-helper"),
+        inventory.filename_exclusion("Tool-helper.apk", "owner/tool-helper"),
         None
     );
-    assert_eq!(filename_exclusion("Tool-arm64.apk", "owner/tool"), None);
+    assert_eq!(
+        inventory.filename_exclusion("Tool-arm64.apk", "owner/tool"),
+        None
+    );
+    let rows = [
+        asset("feature-arm64_v8a.apk"),
+        asset("feature-universal.apk"),
+    ];
+    let result = inventory.rank_apks(&rows, "owner/tool", &["arm64-v8a".into()]);
+    assert_eq!(result.recommended, Some(1));
+    assert_eq!(result.excluded, [(0, Split)]);
 }
 
 #[test]

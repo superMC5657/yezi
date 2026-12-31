@@ -26,32 +26,32 @@ const NON_BINARY_BARE_NAMES: &[&str] = &[
 
 const BARE_BINARY_SUFFIX_FILLERS: &[&str] = &["unknown", "pc", "apple", "static", "glibc"];
 
-/// 判断文件名是否为排除的校验和、签名或轻量元数据文件。
-pub fn is_excluded_signature_or_text(name_lower: &str) -> bool {
-    const EXCLUDED_SUFFIXES: &[&str] = &[
-        ".sha256",
-        ".sha512",
-        ".sha1",
-        ".md5",
-        ".sig",
-        ".asc",
-        ".txt",
-        ".md",
-        ".json",
-        ".yml",
-        ".yaml",
-        ".xml",
-        ".sbom",
-        ".blockmap",
-        ".zsync",
-    ];
-    if EXCLUDED_SUFFIXES.iter().any(|s| name_lower.ends_with(s)) {
-        return true;
-    }
-    name_lower.contains("checksum")
+pub(crate) fn is_checksum_or_signature(name_lower: &str) -> bool {
+    [".sha256", ".sha512", ".sha1", ".md5", ".sig", ".asc"]
+        .iter()
+        .any(|suffix| name_lower.ends_with(suffix))
+        || name_lower.contains("checksum")
         || name_lower.contains("sha256sum")
         || name_lower.contains("sha512sum")
         || name_lower.contains("md5sum")
+}
+
+/// 判断文件名是否为排除的校验和、签名或轻量元数据文件。
+pub fn is_excluded_signature_or_text(name_lower: &str) -> bool {
+    is_checksum_or_signature(name_lower)
+        || [
+            ".txt",
+            ".md",
+            ".json",
+            ".yml",
+            ".yaml",
+            ".xml",
+            ".sbom",
+            ".blockmap",
+            ".zsync",
+        ]
+        .iter()
+        .any(|suffix| name_lower.ends_with(suffix))
 }
 
 /// 判断文件名是否为 macOS `.app` 打包的 tar 归档（属于二进制分发包，非源码包）。
