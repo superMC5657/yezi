@@ -1,0 +1,258 @@
+use super::*;
+use serde_json::{json, to_value};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::timeout,
+};
+use yezi_core::events::EventHub;
+
+fn sandbox(dir: &Path) -> impl FnOnce() -> Reply<(PathBuf, PathBuf)> + 'static {
+    let root = dir.to_owned();
+    move || Ok((root.clone(), root.join("cache")))
+}
+
+#[test]
+fn unknown_is_omitted_and_an_authoritative_empty_list_is_preserved() {
+    let mut projection = Snapshot {
+        generation: 1,
+        apps: None,
+        host_quotas: None,
+    };
+    assert_eq!(to_value(&projection).unwrap(), json!({"generation":1}));
+    projection.apps = Some(vec![]);
+    projection.host_quotas = Some(vec![]);
+    assert_eq!(
+        to_value(projection).unwrap(),
+        json!({"generation":1,"apps":[],"host_quotas":[]})
+    );
+}
+
+#[tokio::test]
+async fn failed_path_resolution_can_retry_and_cache_loss_preserves_private_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::default();
+    assert!(matches!(
+        session.open(|| Err(NO_STORAGE), || {}).await,
+        Err(NO_STORAGE)
+    ));
+    assert!(matches!(
+        session.open(sandbox(Path::new("relative")), || {}).await,
+        Err(NO_STORAGE)
+    ));
+    let core = session.open(sandbox(dir.path()), || {}).await.unwrap();
+    let first = snapshot(&core).await.unwrap();
+    let rows = first.apps.as_ref().unwrap();
+    assert!(!rows.is_empty() && rows.len() <= PREVIEW_SIZE);
+    let seed = core.catalog().search_apps("", None, None).await.unwrap();
+    for row in rows {
+        let item = &seed.iter().find(|x| x.core.id == row.id).unwrap().core;
+        assert!(item.platforms.iter().any(|p| p == "android"));
+        assert_eq!(item.source.as_deref(), Some(row.source.as_str()));
+        assert_eq!(item.name, row.name);
+    }
+    let id = &rows[0].id;
+    assert!(core.social().add_favorite(id).unwrap());
+    assert_eq!(core.paths.data_dir, dir.path().join("files/yezi"));
+    assert_eq!(core.paths.log_dir, core.paths.data_dir.join("logs"));
+    let cache = dir.path().join("cache/yezi");
+    assert_eq!(core.paths.cache_dir, cache);
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("fixture"), b"cached").unwrap();
+    assert!(session.shutdown().await);
+    drop(core);
+    std::fs::remove_dir_all(&cache).unwrap();
+    assert!(dir.path().join("files/yezi/yezi.db").is_file());
+    let reopened = Session::default();
+    let core = reopened.open(sandbox(dir.path()), || {}).await.unwrap();
+    assert_eq!(core.social().get_favorites().unwrap(), [id.as_str()]);
+    assert!(snapshot(&core)
+        .await
+        .unwrap()
+        .apps
+        .unwrap()
+        .iter()
+        .any(|app| &app.id == id));
+    assert!(reopened.shutdown().await);
+}
+
+#[tokio::test]
+async fn concurrent_webviews_share_one_observer_and_exit_stops_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::default();
+    let (tx, mut received) = mpsc::unbounded_channel();
+    let open = || {
+        let sender = tx.clone();
+        session.open(sandbox(dir.path()), move || sender.send(()).unwrap())
+    };
+    let (a, b) = tokio::join!(open(), open());
+    drop(tx);
+    let core = a.unwrap();
+    assert!(Arc::ptr_eq(&core, &b.unwrap()));
+    let first = snapshot(&core).await.unwrap();
+    assert!(snapshot(&core).await.unwrap().generation > first.generation);
+    core.events.emit(CoreEvent::AffinityUpdated);
+    core.events.emit(CoreEvent::CatalogSynced);
+    assert_eq!(
+        timeout(Duration::from_secs(3), received.recv())
+            .await
+            .unwrap(),
+        Some(())
+    );
+    assert!(session.shutdown().await);
+    core.events.emit(CoreEvent::CatalogSynced);
+    assert_eq!(
+        received.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    );
+    assert!(matches!(
+        session.open(sandbox(dir.path()), || {}).await,
+        Err(STOPPED)
+    ));
+}
+
+#[tokio::test]
+async fn a_stalled_native_path_callback_cannot_initialize_after_retry() {
+    let session = Session::default();
+    let original = tempfile::tempdir().unwrap();
+    let paths = sandbox(original.path());
+    let (release, pending) = oneshot::channel();
+    let (started, ready) = oneshot::channel();
+    tokio::time::pause();
+    let (result, _) = tokio::join!(
+        session.open(
+            move || {
+                started.send(()).unwrap();
+                pending.blocking_recv().unwrap();
+                paths()
+            },
+            || {}
+        ),
+        async {
+            ready.await.unwrap();
+            tokio::time::advance(Duration::from_secs(4)).await;
+        }
+    );
+    tokio::time::resume();
+    assert!(matches!(result, Err(NO_STORAGE)));
+    let retry = tempfile::tempdir().unwrap();
+    let active = session.open(sandbox(retry.path()), || {}).await.unwrap();
+    release.send(()).unwrap();
+    assert!(Arc::ptr_eq(
+        &active,
+        &session.open(sandbox(original.path()), || {}).await.unwrap()
+    ));
+    assert!(session.shutdown().await);
+    assert!(!original.path().join("files").exists());
+}
+
+#[tokio::test]
+async fn a_lagged_stream_invalidates_once_before_continuing_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::default();
+    let core = session.open(sandbox(dir.path()), || {}).await.unwrap();
+    let bus = EventHub::new(1);
+    let stream = CoreEventStream::from_hub(core.clone(), &bus);
+    bus.emit(CoreEvent::CatalogSynced);
+    bus.emit(CoreEvent::AffinityUpdated);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    assert!(core.spawn_observer(observe(stream, move || tx.send(()).unwrap())));
+    assert_eq!(
+        timeout(Duration::from_secs(3), rx.recv()).await.unwrap(),
+        Some(())
+    );
+    bus.emit(CoreEvent::CatalogSynced);
+    assert_eq!(
+        timeout(Duration::from_secs(3), rx.recv()).await.unwrap(),
+        Some(())
+    );
+    assert!(session.shutdown().await);
+    assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
+}
+
+fn response(failed: bool) -> SyncCatalogResult {
+    SyncCatalogResult {
+        updated: !failed,
+        all_failed: failed,
+        failed_sources: usize::from(failed),
+        failures: vec![],
+        graduated: vec![],
+        count: 0,
+        message: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn refresh_joins_in_flight_times_out_and_only_retries_explicitly() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::default();
+    let notified = Arc::new(AtomicUsize::new(0));
+    let count = notified.clone();
+    let core = session
+        .open(sandbox(dir.path()), move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        })
+        .await
+        .unwrap();
+    let (late, pending) = oneshot::channel();
+    let limit = Duration::from_millis(50);
+    let duplicate = |_| async { panic!("unexpected second request") };
+    let (first, second) = tokio::join!(
+        biased;
+        session.refresh(false,limit, |_| async move { Ok(pending.await.unwrap()) }),
+        session.refresh(true,limit,duplicate)
+    );
+    assert_eq!(first, Err("refresh_timeout"));
+    assert_eq!(second, first);
+    assert_eq!(session.refresh(false, limit, duplicate).await, first);
+    assert!(!snapshot(&core).await.unwrap().apps.unwrap().is_empty());
+    assert_eq!(
+        session
+            .refresh(true, limit, |_| async { Ok(response(true)) })
+            .await,
+        Err("refresh_failed")
+    );
+    session
+        .refresh(true, limit, |_| async { Ok(response(false)) })
+        .await
+        .unwrap();
+    assert!(late.send(response(false)).is_err());
+    session.refresh(false, limit, duplicate).await.unwrap();
+    timeout(Duration::from_secs(3), async {
+        while notified.load(Ordering::Relaxed) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(session.shutdown().await);
+    assert_eq!(notified.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn recreating_a_webview_keeps_the_attempt_and_shutdown_cancels_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::default();
+    session.open(sandbox(dir.path()), || {}).await.unwrap();
+    let (started, ready) = oneshot::channel();
+    let (finish, pending) = oneshot::channel();
+    let deadline = Duration::from_secs(10);
+    tokio::select! {
+        _ = session.refresh(false, deadline, |_| async move {
+            started.send(()).unwrap();
+            Ok(pending.await.unwrap())
+        }) => panic!("first view disappeared before completion"),
+        _ = ready => {}
+    }
+    let (receipt, drained) = tokio::join!(
+        biased;
+        session.refresh(false, deadline, |_| async { panic!("cannot start a second request") }),
+        session.shutdown(),
+    );
+    assert!(drained);
+    assert_eq!(receipt, Err(STOPPED));
+    assert!(finish.send(response(false)).is_err());
+}

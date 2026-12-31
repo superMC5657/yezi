@@ -11068,6 +11068,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yezi-mobile"
+version = "0.4.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tempfile",
+ "tokio",
+ "yezi-core",
+]
+
+[[package]]
 name = "yezi-model"
 version = "0.4.3"
 dependencies = [

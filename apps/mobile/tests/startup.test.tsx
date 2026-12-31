@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
+import { App } from '../src/App';
+import { mergeSnapshot } from '../src/useStartup';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+
+const row = { id: 'localsend/localsend', name: 'LocalSend', description: '文件传输', source: 'remote' };
+const first = { generation: 1, apps: [row], host_quotas: [{ host: 'example.test' }] };
+const startup = vi.fn<() => Promise<unknown>>();
+const refresh = vi.fn<() => Promise<void>>();
+const device = vi.fn<() => Promise<unknown>>();
+const call = vi.mocked(invoke);
+const never = () => new Promise<never>(() => {});
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  history.replaceState(null, '');
+  startup.mockResolvedValue(first);
+  refresh.mockResolvedValue(undefined);
+  device.mockResolvedValue({ system_version: '16', abis: ['arm64-v8a', 'armeabi-v7a'] });
+  call.mockImplementation(async name => {
+    switch (name) {
+      case 'get_startup_snapshot': return startup();
+      case 'refresh_catalog': return refresh();
+      case 'device_info': return device();
+      default: throw Error(name);
+    }
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function notify() {
+  window.dispatchEvent(new Event('yezi://catalog-changed'));
+
+}
+
+it('keeps unavailable values and accepts authoritative empty lists', () => {
+  expect(mergeSnapshot(first, { generation: 2, apps: null })).toEqual({ ...first, generation: 2 });
+  const empty = { generation: 3, apps: [], host_quotas: [] };
+  expect(mergeSnapshot(first, empty)).toEqual(empty);
+});
+
+it('recovers after private directory errors and starts network work only after a local snapshot', async () => {
+  startup.mockRejectedValueOnce('private_storage_unavailable');
+  render(<App />);
+  expect(screen.getByText(/正在读取本地目录/)).toBeTruthy();
+  await screen.findByText(/无法打开本地目录/);
+  expect(refresh).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('重试'));
+  await screen.findByText('LocalSend');
+  expect(call).toHaveBeenCalledWith('refresh_catalog', { forceRefresh: false });
+});
+
+it('never blocks the seed on an unknown device or a stalled refresh and ignores a late failure', async () => {
+  vi.useFakeTimers();
+  device.mockImplementationOnce(never);
+  let fail!: () => void;
+  refresh.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  await act(async () => { render(<App />); });
+  expect(screen.getByText('LocalSend')).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(18_001));
+  fireEvent.click(screen.getByText('设备'));
+  expect(screen.getByText(/无法读取设备信息/)).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
+  expect(screen.getByText('arm64-v8a、armeabi-v7a')).toBeTruthy();
+  await act(() => {
+    history.back();
+    return vi.advanceTimersByTimeAsync(20);
+  });
+  expect(screen.getByText(/刷新失败/)).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
+  expect(call).toHaveBeenCalledWith('refresh_catalog', { forceRefresh: true });
+  await act(async () => { fail(); });
+  expect(screen.getByText(/已同步/)).toBeTruthy();
+});
+
+it('reads again on foreground, rotation and invalidation, rejecting stale responses', async () => {
+  render(<App />);
+  await screen.findByText('LocalSend');
+  let finish!: (value: unknown) => void;
+  startup.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ generation: 3, apps: [{ ...row, name: 'LocalSend 新版' }] })
+    .mockResolvedValueOnce({ generation: 4 })
+    .mockResolvedValueOnce({ generation: 5, apps: [] });
+  window.dispatchEvent(new Event('orientationchange'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  await screen.findByText('LocalSend 新版');
+  await act(async () => { finish({ generation: 2, apps: [] }); });
+  await act(async () => { notify(); });
+  expect(screen.getByText('LocalSend 新版')).toBeTruthy();
+  expect(screen.getByText(/未能重新读取/)).toBeTruthy();
+  await act(async () => { notify(); });
+  expect(screen.getByText(/暂无 Android 应用/)).toBeTruthy();
+  expect(startup).toHaveBeenCalledTimes(5);
+  expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+it('retires document listeners and keeps the snapshot through page restoration', async () => {
+  const view = render(<App />);
+  await screen.findByText('LocalSend');
+  window.dispatchEvent(new Event('pagehide'));
+  notify();
+  expect(startup).toHaveBeenCalledTimes(1);
+  startup.mockResolvedValue({ generation: 3 });
+  await act(async () => {
+    window.dispatchEvent(new Event('pageshow'));
+    window.dispatchEvent(new Event('pageshow'));
+  });
+  expect(screen.getByText('LocalSend')).toBeTruthy();
+  await act(async () => { notify(); });
+  expect(startup).toHaveBeenCalledTimes(3);
+  view.unmount();
+  notify();
+  expect(startup).toHaveBeenCalledTimes(3);
+});
+
+it('shows the local catalog offline and retries after connectivity returns', async () => {
+  const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+  render(<App />);
+  await screen.findByText(/当前离线/);
+  expect(screen.getByText('LocalSend')).toBeTruthy();
+  expect(refresh).not.toHaveBeenCalled();
+  online.mockReturnValue(true);
+  window.dispatchEvent(new Event('online'));
+  await screen.findByText(/已同步/);
+});
+
+it('allows browsing when the device bridge rejects a request', async () => {
+  device.mockRejectedValueOnce('unavailable');
+  const view = render(<App />);
+  await screen.findByText('LocalSend');
+  fireEvent.click(screen.getByRole('button', { name: '设备' }));
+  expect(screen.getByText(/无法读取设备信息/)).toBeTruthy();
+  view.unmount();
+  expect(startup).toHaveBeenCalledTimes(1);
+});

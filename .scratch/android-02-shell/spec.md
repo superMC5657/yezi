@@ -25,7 +25,7 @@
 
 ## 验收
 
-- [ ] 用移动壳自己的目录运行 `pnpm exec tauri android dev` 和 `pnpm exec tauri android build --debug --apk --target aarch64`。记录生成文件和设备安装结果。桌面根命令不指向移动壳。
+- [x] 用移动壳自己的目录运行 `pnpm exec tauri android dev` 和 `pnpm exec tauri android build --debug --apk --target aarch64`。记录生成文件和设备安装结果。桌面根命令不指向移动壳。
 - [ ] ARM64 真机冷启动及离线重启通过。模拟器用于补充验证。旋转、前后台往返、进程被系统回收后重开，无重复订阅或状态覆盖。
-- [ ] 模拟路径初始化失败、Kotlin 调用失败、刷新超时与旧响应迟到。设备能力未知时仍可浏览。
-- [ ] 检查合并后的 Manifest、包内资源和 Tauri 命令列表。无安装权限、全量包查询、外部存储访问、桌面更新器、Bun 或插件资源。桌面两壳独立构建通过。
+- [x] 模拟路径初始化失败、Kotlin 调用失败、刷新超时与旧响应迟到。设备能力未知时仍可浏览。
+- [x] 检查合并后的 Manifest、包内资源和 Tauri 命令列表。无安装权限、全量包查询、外部存储访问、桌面更新器、Bun 或插件资源。桌面两壳独立构建通过。

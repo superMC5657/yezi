@@ -1,0 +1,10 @@
+{
+  "identifier": "local-main",
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": [
+    "allow-get-startup-snapshot",
+    "allow-refresh-catalog",
+    "allow-device-info"
+  ]
+}

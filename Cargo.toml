@@ -13,6 +13,7 @@ members = [
     "crates/yezi-core",
     "apps/gpui",
     "apps/tauri/src-tauri",
+    "apps/mobile/src-tauri",
     "xtask",
 ]
 exclude = ["apps/gpui/vendor"]

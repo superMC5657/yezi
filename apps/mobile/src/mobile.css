@@ -1,0 +1,115 @@
+@import "../../tauri/src/styles/tokens.css";
+@import "../../tauri/src/styles/base.css";
+@import "../../tauri/src/styles/components-page-header.css";
+@import "../../tauri/src/styles/components-count-badge.css";
+@import "../../tauri/src/styles/components-app-card.css";
+@import "../../tauri/src/styles/components-buttons.css";
+@import "../../tauri/src/styles/components-feedback.css";
+@import "../../tauri/src/styles/components-modal.css";
+@import "../../tauri/src/styles/utilities-a11y.css";
+
+#root {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.btn-fluent {
+  height: auto;
+  min-height: 44px;
+  max-height: none;
+  font-size: var(--font-md);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.btn-fluent.btn-icon-only { min-width: 44px; }
+.btn-fluent svg { width: 18px; height: 18px; }
+
+main, .brand-bar {
+  width: 100%;
+  max-width: layout(settings-max-width);
+  margin-inline: auto;
+  padding-inline: layout(gutter);
+}
+
+main {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: layout(card-gap);
+  animation: enter 160ms var(--ease-smooth);
+}
+
+@keyframes enter {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+.brand-bar, h1, .notice, dl > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-bar {
+  justify-content: space-between;
+  padding-block: 4px;
+}
+
+h1 { font-size: var(--font-lg); }
+.brand-bar button, .page-header-actions { margin-inline-end: -8px; }
+.page-header { margin: 0 0 8px; min-height: 44px; }
+.caption, .summary { color: var(--text-secondary); }
+.caption { margin-bottom: 12px; }
+
+.notice, dl {
+  background: var(--bg-card);
+  border-radius: var(--radius-xl);
+  font-size: var(--font-md);
+}
+
+.notice {
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  color: var(--text-secondary);
+}
+
+.notice svg { flex: none; width: 18px; stroke-width: 1.5; }
+.notice p { flex: 1; }
+
+.app-card {
+  cursor: auto;
+  padding-inline: 0;
+  min-height: 60px;
+}
+
+.app-card:hover { background: transparent; }
+.app-icon-frame {
+  background: var(--bg-fill-control);
+  font-size: var(--font-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.app-name { font-size: var(--font-md); }
+.summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+dl { padding-inline: 16px; }
+dl > div { padding-block: 16px; justify-content: space-between; }
+dl > div + div { border-top: 1px solid var(--border-subtle); }
+dt { flex: none; font-weight: var(--font-weight-medium); }
+dd { text-align: end; color: var(--text-secondary); overflow-wrap: anywhere; }
+
+.modal-header { justify-content: space-between; align-items: center; padding-block: 8px; }
+.modal-body { font-size: var(--font-md); }
+
+nav {
+  display: flex;
+  gap: 8px;
+  padding: 8px layout(gutter);
+  background: var(--bg-acrylic);
+}
+
+nav .btn-fluent { flex: 1; gap: 8px; }
+nav .btn-fluent[aria-current] {
+  color: var(--color-nav-active);
+  background: var(--bg-nav-active);
+}

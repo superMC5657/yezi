@@ -1,0 +1,71 @@
+# Android 移动壳与设备启动
+
+[应用身份和图标](../adr/0044-android-shell.md) · [共享核心](android-core.md) · [移动入口](../../apps/mobile/src-tauri/src/lib.rs)
+
+## 工具链
+
+Windows 10 x64 MSVC 上验证过以下组合。根目录使用 Node 24.14.0、pnpm 10.33.0、Rust 1.101.0，移动包使用 Tauri CLI 2.11.4、Tauri Rust 与 JS API 2.13.0、React 19。Gradle 包装器为 8.14.3，配合 OpenJDK 24.0.2、AGP 8.13.2、Kotlin 2.3.10、JVM 17 字节码和 NDK r29。系统最低 API 24，编译和目标 API 36。需要支持 ES2020 和容器查询的系统 WebView。设备回归环境为 Android 16、WebView 133。
+
+在新 PowerShell 中将 JAVA_HOME 指向上述 JDK，ANDROID_HOME 指向 SDK，确保能调用 sdkmanager、adb、pnpm 和 cargo。Windows 下需要允许构建进程创建符号链接。Android 工程随仓库提供，直接构建。重新运行 android init 会改写原生定制。
+
+```powershell
+$env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
+$env:NDK_HOME = "$env:ANDROID_HOME\ndk\29.0.14206865"
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "build-tools;35.0.0" "ndk;29.0.14206865"
+rustup target add aarch64-linux-android x86_64-linux-android
+pnpm install --frozen-lockfile
+Set-Location apps/mobile
+pnpm check
+pnpm build
+adb devices -l
+pnpm exec tauri android dev
+```
+
+只连接获准使用的测试设备。调试服务器监听 1421，Windows 上按 TAURI_DEV_HOST 绑定地址，使用可信开发网络。按 Ctrl+C 结束 dev 后再打包。dev 从 Vite 加载，离线验证使用嵌入前端的调试 APK。
+
+模拟器启动时保留开机动画。若 Gradle 已成功但迟迟没有安装，检查 `adb shell getprop init.svc.bootanim`。使用 `-no-boot-anim` 时它可能为空，即使 `sys.boot_completed` 已为 1。移除此参数重新启动，等到返回 `stopped`。可参照 [cargo-mobile2 的模拟器启动等待逻辑](https://github.com/tauri-apps/cargo-mobile2/blob/dev/src/android/device.rs#L200-L225)。
+
+## 构建和安装
+
+每次只运行一个 Android 构建。不同目标共享 Gradle 中间文件和 universal 输出路径。下列命令在 apps/mobile 执行，完成检查后按 ABI 分开保存。Python 3 通过 Android Build Tools 检查最终 Manifest、DEX 类定义、原生库、图标、资源和同次生成的 Tauri 权限。
+
+```powershell
+$apk = "src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk"
+pnpm exec tauri android build --debug --apk --target aarch64
+python tests/check_apk.py $apk arm64-v8a
+& "$env:ANDROID_HOME\build-tools\36.0.0\apksigner.bat" verify --verbose $apk
+Copy-Item $apk "$env:TEMP/yezi-arm64-debug.apk"
+pnpm exec tauri android build --debug --apk --target x86_64
+python tests/check_apk.py $apk x86_64
+Copy-Item $apk "$env:TEMP/yezi-x86_64-debug.apk"
+```
+
+如果构建被打断或 DEX 检查失败，退出并行任务后在 src-tauri/gen/android 下运行 `./gradlew :app:clean`，再从 apps/mobile 重建。Kotlin 的增量缓存不适用于 Windows 跨盘的 Cargo 源码与 Gradle 工程，工程关闭了该缓存。
+
+对全新隔离设备设置 ANDROID_SERIAL，先核对系统属性、测试包是否已存在，再通过 adb install 安装对应 ABI 的包。以下例子使用 ARM64。首次安装不加覆盖参数，设备上已有同名应用时换用干净的测试环境。
+
+```powershell
+adb shell getprop ro.product.model
+adb shell getprop ro.build.version.release
+adb shell getprop ro.product.cpu.abilist
+adb shell pm path com.yezi.mobile.debug
+adb install "$env:TEMP/yezi-arm64-debug.apk"
+```
+
+1. 在隔离设备关闭 Wi-Fi 并打开飞行模式，从启动器点「叶子测试」。载入后应看到本地目录和重试。进入设备页，比对系统版本与 ABI 顺序。
+2. 在设备页打开说明，连续系统返回应依次回到设备页、带原滚动位置的首页、系统。旋转、切换系统深浅色、切入后台再回来，确认系统栏不遮挡操作区。
+3. 在 Android 设置中只清测试包的缓存。用 `adb shell run-as com.yezi.mobile.debug ls -li files/yezi` 比对数据库。回到桌面后用 `adb shell am kill com.yezi.mobile.debug` 回收后台进程，再从图标启动验证持久化。
+4. 恢复联网，观察刷新或主动重试。失败保留已读内容，成功时由核心发送清单变化信号。运行日志位于测试包私有的 files/yezi/logs。主源和镜像的证据分别记录，不从“已同步”推断首跳成功。
+
+## 自动化与边界
+
+根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，本地 main 仅允许 get_startup_snapshot、refresh_catalog 和 device_info。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
+
+以下浏览器对照在仓库根执行，需要 Python Playwright 和 Chromium。脚本拦截请求，只提供本地构建文件与种子固定响应。截图不证明原生安装、系统返回或 Android 联网。
+
+```powershell
+$env:DEMO_OUT_DIR = Join-Path $env:TEMP ("yezi-demo-" + [guid]::NewGuid())
+pnpm --dir apps/tauri build:demo
+pnpm --dir apps/mobile build
+python apps/mobile/tests/render.py $env:DEMO_OUT_DIR .shots/android-shell
+```

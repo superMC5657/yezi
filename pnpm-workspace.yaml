@@ -1,5 +1,6 @@
 packages:
   - apps/tauri
+  - apps/mobile
 
 allowBuilds:
   esbuild: true

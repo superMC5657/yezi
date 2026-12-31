@@ -50,4 +50,4 @@ Tauri 的 `BrandLogo` 直接引用 `assets/brand/app-icon-small.svg`。GPUI 在�
 ## 3. 后果
 
 - 只需维护一份笔画定义，改图标就是改脚本参数再跑一遍。
-- 不再提供 iOS 的 Dark / Tinted 外观和 Android 主题图标的单色蒙版。将来要接入移动端时，需要另写 ADR 补充。
+- 不提供 iOS 的 Dark / Tinted 外观和 Android 主题图标的单色蒙版。Android 启动器沿用绿色标准版和白底，应用内使用小尺寸版，见 [ADR-0044](0044-android-shell.md)。
