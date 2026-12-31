@@ -68,3 +68,22 @@ mod tests {
             .is_none());
     }
 }
+
+#[cfg(target_os = "android")]
+pub(crate) async fn inspect(
+    app: tauri::AppHandle,
+    attempt: String,
+) -> Option<yezi_core::services::ApkFacts> {
+    use tauri::Manager;
+    let device = app.state::<Device>();
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        device
+            .0
+            .as_ref()?
+            .run_mobile_plugin_async("inspect", serde_json::json!({ "attemptId": attempt })),
+    )
+    .await
+    .ok()?
+    .ok()
+}

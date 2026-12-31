@@ -23,7 +23,7 @@ type SessionState<'a> = tauri::State<'a, Session>;
 type SessionState<'a> = &'a Session;
 
 impl Session {
-    async fn running(&self) -> Reply<Arc<CoreRuntime>> {
+    pub(super) async fn running(&self) -> Reply<Arc<CoreRuntime>> {
         match &*self.0.lock().await {
             Phase::Running { core, .. } => Ok(core.clone()),
             _ => Err(STOPPED),

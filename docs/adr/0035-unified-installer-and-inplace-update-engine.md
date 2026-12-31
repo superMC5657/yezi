@@ -18,13 +18,21 @@ YeZi 支持两类生命周期来源迥异的应用：一类是用户在 YeZi 内
 
 ### 1. 单组件收口架构（`crates/yezi-desktop/src/installer/`）
 
-将安装、原位更新、卸载与受控下载的领域模型与全部编排收口为单一业务组件 `crates/yezi-desktop/src/installer/`，外层 `crates/yezi-core/src/services/installer_*.rs` 与 `src-tauri/src/commands.rs` 仅承担参数归一与错误映射，不持有任何安装域分支逻辑：
+桌面端将安装、原位更新、卸载与受控下载的编排收口为单一业务组件 `crates/yezi-desktop/src/installer/`，外层 `crates/yezi-core/src/services/installer_*.rs` 与 `src-tauri/src/commands.rs` 仅承担参数归一与错误映射，不持有任何安装域分支逻辑：
 - **`InstallEngine`（`engine.rs`）**：统一入口 `install_or_update` 与 `uninstall`，维护大小写归一的并发操作互斥锁 `InstallLockRegistry`，并向前端暴露 `mode: "install" | "update" | "auto"`。
 - **规划引擎（`plan.rs`）**：纯函数管线 `inspect_existing_layout` → `select_asset_for_plan` → `resolve_exe_disposition` → `build_install_plan`，决定安装策略、目标作用域与资产形态约束。
 - **原子原位与便携执行（`inplace.rs`、`portable.rs`）**：承接文件级原子替换、归档内单文件精确提取、外部独立目录安全覆盖与自管便携目录清单差分。
 - **二进制结构嗅探（`pe_sniff.rs`）**：纯静态 PE32/PE32+ 解析与 NSIS / Inno Setup / WiX Burn / Squirrel / Velopack / InstallShield / 自解压签名字节探测。
 - **跨平台系统包与束适配（`platform/{mod,windows,macos,linux}.rs`）**：收口 Windows MSI / Setup EXE / MSIX，macOS `.dmg` / `.app` 归档 / `.pkg`，Linux `.deb` / `.rpm` / `.AppImage`。
 - **受控下载与卸载（`download.rs`、`uninstall.rs`、`managed.rs`、`node_pm.rs`）**：复用流式 SHA-256 校验、镜像回退、`unverified-asset-required` 门禁及按 `InstallScope` 分流的卸载语义。
+
+#### 跨平台受控下载
+
+[共享传输层](../../crates/yezi-net/src/transfer.rs)负责解析镜像线路、复用按代理隔离的下载连接池、等待响应头、分块写入、流式 SHA-256 校验及本地文件复核。等待响应和分块时都监听同一次取消信号。进度按时间间隔与末块上报，缺少 Content-Length 时总量未知。镜像只改写文件的传输地址，原始地址和校验清单仍取自有效发布仓的同一条 Release。
+
+桌面 Tauri 和 GPUI 从 `download_bound` 或安装引擎进入 `DownloadSession`，共用上述请求和写入路径。桌面引擎保留安装锁、下载目录、缓存命中、临时文件清理、原子发布、打开目录和安装执行。下载注册表与事件仍按尝试标识记录进度和终态，文件校验与安装完成分开处理。
+
+Android 的 [目录层](../../crates/yezi-catalog/src/github/detail_fetch/checksum/apk.rs)按 APK 核对 Release 声明与官方校验清单，同一文件的多条声明须一致。旧缓存缺少核验依据、清单读取失败或声明冲突时不能按无摘要处理。[核心门面](../../crates/yezi-core/src/services/apk_download.rs)复核选择，按尝试分配私有路径并管理快照、取消、恢复和发布。私有下载只走 HTTPS，按资产声明限制文件大小，摘要不符时销毁临时文件。确实没有预期摘要才记录实测值和 `completed_unverified`。包身份和设备兼容性独立核对，文件完成不代表安装成功。
 
 ### 2. 安装归属域模型（`InstallScope`）与 SQLite Schema v10
 

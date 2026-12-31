@@ -21,6 +21,9 @@ pub fn run() {
             session::browse::toggle_favorite,
             session::browse::browse_detail,
             session::browse::catalog_icon,
+            session::downloads::apk_downloads,
+            session::downloads::start_apk_download,
+            session::downloads::cancel_apk_download,
         ])
         .build(tauri::generate_context!())
         .expect("Android shell")

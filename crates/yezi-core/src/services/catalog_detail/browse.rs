@@ -3,7 +3,7 @@ use crate::models::ReleaseStatus;
 use crate::AppResult;
 use serde::Serialize;
 
-mod apk;
+pub(in crate::services) mod apk;
 mod mapping;
 pub use apk::{AndroidDevice, ApkChoices};
 

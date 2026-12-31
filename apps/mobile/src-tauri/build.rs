@@ -10,6 +10,9 @@ fn main() {
             "toggle_favorite",
             "browse_detail",
             "catalog_icon",
+            "apk_downloads",
+            "start_apk_download",
+            "cancel_apk_download",
         ]);
         tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
             .expect("Android Tauri configuration");

@@ -1,4 +1,5 @@
 pub mod affinity;
+mod apk_downloads;
 pub mod apps;
 pub mod cache;
 pub mod catalog;

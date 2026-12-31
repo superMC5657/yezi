@@ -1,6 +1,6 @@
 use super::downloader_progress::{
-    persist_to_open_file, sha256_of_file_cancellable, should_skip_download, verify_terminal_state,
-    wait_cancelled, DownloadTraceMeta, PersistError, SkipDone,
+    sha256_of_file_cancellable, should_skip_download, verify_terminal_state, DownloadTraceMeta,
+    PersistError, SkipDone,
 };
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use std::time::Instant;
 use yezi_model::models::{DownloadProgressPayload, DownloadTask};
 use yezi_net::events::DownloadProgressEventExt;
 use yezi_net::log_support::{file_base, http_err_reason, short_reason};
+use yezi_net::transfer::{self, RequestError};
 
 /// 主动取消下载的机器可读错误前缀（前后端统一识别，不触发镜像回退或错误弹窗）。
 pub const DOWNLOAD_CANCELLED_MARKER: &str = "download-cancelled:";
@@ -620,65 +621,28 @@ async fn download_with_idle_timeout(
         }
     }
 
-    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
-        return Err(cancelled_download_err(trace_meta, 0, 0, &mut emit));
-    }
-
-    let resp_result = tokio::select! {
-        biased;
-        _ = wait_cancelled(cancel_rx.as_deref_mut()) => {
-            return Err(cancelled_download_err(trace_meta, 0, 0, &mut emit));
+    let resp = match transfer::request(
+        &client,
+        download_url,
+        chunk_timeout,
+        cancel_rx.as_deref_mut(),
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(RequestError::Cancelled) => {
+            return Err(cancelled_download_err(trace_meta, 0, 0, &mut emit))
         }
-        res = tokio::time::timeout(chunk_timeout, client.get(download_url).send()) => match res {
-            Ok(received) => received,
-            Err(_) => {
-                // Only bound the wait up to the response headers. A slow body gets
-                // a fresh idle deadline for each chunk, not this initial deadline.
-                yezi_net::proxy::invalidate_proxy_snapshot();
-                let reason = format!("等待下载响应头超时（{} 秒）", chunk_timeout.as_secs());
-                log_download_fail(trace_meta, &reason);
-                emit(0, 0, 0, yezi_model::models::DownloadState::Error, Some(reason.clone()));
-                return Err(reason.into());
-            }
-        },
-    };
-    if let Err(ref e) = resp_result {
-        // 失败即失效快照：紧随其后的用户重试立即感知代理变化。
-        yezi_net::proxy::note_transport_error(e);
-    }
-    let resp = match resp_result {
-        Ok(r) => {
-            if !r.status().is_success() {
-                let err_msg = format!("下载请求失败，HTTP 状态码: {}", r.status());
-                log_download_fail(trace_meta, &short_reason(&err_msg));
-                emit(
-                    0,
-                    0,
-                    0,
-                    yezi_model::models::DownloadState::Error,
-                    Some(err_msg.clone()),
-                );
-                return Err(err_msg.into());
-            }
-            r
-        }
-        Err(e) => {
-            // reqwest Display 回显完整 URL（含签名 query）：先脱敏再记/再返回。
-            let reason = http_err_reason(&e);
-            let err_msg = if e.is_connect() {
-                format!("无法连接下载服务器: {reason}")
-            } else {
-                format!("发送下载请求失败: {reason}")
-            };
-            log_download_fail(trace_meta, &reason);
+        Err(RequestError::Failed(message)) => {
+            log_download_fail(trace_meta, &short_reason(&message));
             emit(
                 0,
                 0,
                 0,
                 yezi_model::models::DownloadState::Error,
-                Some(err_msg.clone()),
+                Some(message.clone()),
             );
-            return Err(err_msg.into());
+            return Err(message.into());
         }
     };
 
@@ -701,35 +665,21 @@ async fn download_with_idle_timeout(
     };
     let tmp_path = tmp_guard.path().to_path_buf();
 
-    let mut stream = resp.bytes_stream();
-
-    let mut last_emit = Instant::now();
-    let mut last_bytes: u64 = 0;
-
-    let persist_result = persist_to_open_file(
-        &mut stream,
+    let persist_result = transfer::write_response(
+        resp,
         file,
         expected_sha256,
+        None,
         chunk_timeout,
         cancel_rx.as_deref_mut(),
-        |downloaded| {
-            if last_emit.elapsed().as_millis() >= 200
-                || (total_bytes > 0 && downloaded == total_bytes)
-            {
-                let elapsed_secs = last_emit.elapsed().as_secs_f64().max(0.001);
-                let speed = ((downloaded - last_bytes) as f64 / elapsed_secs) as u64;
-
-                emit(
-                    downloaded,
-                    total_bytes,
-                    speed,
-                    yezi_model::models::DownloadState::Downloading,
-                    None,
-                );
-
-                last_emit = Instant::now();
-                last_bytes = downloaded;
-            }
+        |downloaded, total, speed| {
+            emit(
+                downloaded,
+                total,
+                speed,
+                yezi_model::models::DownloadState::Downloading,
+                None,
+            )
         },
     )
     .await;
@@ -758,6 +708,18 @@ async fn download_with_idle_timeout(
                 Some(err_msg.clone()),
             );
             return Err(err_msg.into());
+        }
+        Err(PersistError::WrongSize { downloaded }) => {
+            let message = "下载文件大小不符".to_string();
+            log_download_fail(trace_meta, &message);
+            emit(
+                downloaded,
+                total_bytes,
+                0,
+                yezi_model::models::DownloadState::Error,
+                Some(message.clone()),
+            );
+            return Err(message.into());
         }
         Err(PersistError::Stream { downloaded, source }) => {
             let reason = http_err_reason(&source);

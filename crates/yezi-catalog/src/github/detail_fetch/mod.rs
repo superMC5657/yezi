@@ -221,11 +221,13 @@ pub(crate) fn projection_etag_key(release_endpoint: &str) -> String {
     format!("{release_endpoint}#full-detail-projection")
 }
 
+const APK_CHECKSUM_HOST: &str = "v3:android:apk-checksums";
+
 /// Include only facts that can change bounded manifest/sidecar eligibility.
 pub(crate) fn checksum_host_stamp(host: yezi_assets::TargetHost) -> String {
     use yezi_assets::DetectedArch;
     if host.os == yezi_assets::DetectedOs::Android {
-        return "v2:android:all-abis".into();
+        return APK_CHECKSUM_HOST.into();
     }
     format!(
         "v1:{}:{}:{}:{}",
@@ -271,6 +273,19 @@ fn reuse_304_cached(
     checksum_host: &str,
 ) -> Option<AppDetail> {
     let existing = cached_detail?;
+    if checksum_host == APK_CHECKSUM_HOST
+        && existing
+            .release
+            .as_ref()?
+            .apk_checksums
+            .as_ref()
+            .is_none_or(|m| {
+                m.values()
+                    .any(|value| matches!(value, crate::models::ApkChecksum::Unavailable))
+            })
+    {
+        return None;
+    }
     let raw = prefetch.release_payload.as_deref()?;
     let payload: crate::github::models::GitHubReleaseResponse = serde_json::from_str(raw).ok()?;
     let tag = payload.tag_name.trim();
@@ -1048,7 +1063,7 @@ impl CatalogService {
         let (
             (raw_readme, readme_etag_write, readme_step),
             (probed_hit, icon_step, icon_miss),
-            (mut checksums, chk_step, chk_why),
+            ((mut checksums, chk_step, chk_why), apk_checksums),
         ) = tokio::join!(
             fetch_readme_markdown(ReadmeFetch {
                 client,
@@ -1072,7 +1087,20 @@ impl CatalogService {
                 &icon,
                 prefetch.iconless,
             ),
-            fetch_checksum_table(&checksum_candidates, client, skip_checksum, host)
+            async {
+                if host.os == yezi_assets::DetectedOs::Android {
+                    let (hashes, evidence) =
+                        checksum::fetch_apk_checksums(&release_resp, &release_repo, host).await;
+                    let step = format!("chk:apk({})", hashes.len());
+                    ((hashes, step, None), Some(evidence))
+                } else {
+                    (
+                        fetch_checksum_table(&checksum_candidates, client, skip_checksum, host)
+                            .await,
+                        None,
+                    )
+                }
+            }
         );
         if let Some(w) = readme_etag_write {
             etag_writes.push(w);
@@ -1099,7 +1127,11 @@ impl CatalogService {
         // A change in eligibility is not a new release. Preserve trusted
         // hashes for the exact same assets from the same validator; freshly
         // returned manifests still go through normal digest agreement.
-        if same_asset_projection && !same_checksum_host && release_not_modified {
+        if apk_checksums.is_none()
+            && same_asset_projection
+            && !same_checksum_host
+            && release_not_modified
+        {
             for asset in cached_detail.iter().flat_map(|d| &d.releases) {
                 if let Some(sha) = asset.sha256.as_ref().filter(|_| {
                     asset
@@ -1130,6 +1162,7 @@ impl CatalogService {
             resolve_effective_descriptions(catalog_item.as_ref(), desc, repo_info.as_ref());
 
         let release = ReleaseRecord {
+            apk_checksums,
             asset_count: Some(release_resp.assets.len()),
             asset_ids: super::update_releases::rest_asset_ids(&release_resp.assets)
                 .unwrap_or_default(),

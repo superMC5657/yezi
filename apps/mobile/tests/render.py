@@ -1,4 +1,4 @@
-"""Render production bundles offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk."""
+"""Render production bundles offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk or --downloads."""
 import json
 import os
 import re
@@ -15,6 +15,7 @@ DEMO = Path(sys.argv[1])
 OUTPUT = Path(sys.argv[2])
 OUTPUT.mkdir(exist_ok=True, parents=True)
 APK = "--apk" in sys.argv[3:]
+DOWNLOADS = "--downloads" in sys.argv[3:]
 
 
 def serve(route):
@@ -34,11 +35,17 @@ def desktop(browser, theme):
     page.locator(".app-brand-badge").wait_for()
     page.get_by_text("最新", exact=True).first.click()
     page.locator(".app-card").first.wait_for()
-    if APK:
+    if APK or DOWNLOADS:
         page.locator(".app-card .app-name").first.click()
         page.get_by_title("查看全部构建资产").click()
         page.locator(".asset-list-scroll").wait_for()
-    page.wait_for_timeout(600)
+    if DOWNLOADS:
+        page.locator(".asset-list-scroll").get_by_text("选用", exact=True).first.click()
+        page.get_by_role("button", name="下载", exact=True).click()
+        page.get_by_role("progressbar").first.wait_for()
+        page.wait_for_timeout(300)
+    else:
+        page.wait_for_timeout(600)
     page.screenshot(path=OUTPUT / f"tauri-{theme}.png", animations="disabled")
     page.close()
 
@@ -59,6 +66,13 @@ def mobile(browser):
     page.on("pageerror", lambda error: errors.append(error))
     page.add_init_script("const apps = " + json.dumps(apps) + """
         let generation = 0, saved = [];
+        let downloads = JSON.parse(sessionStorage.getItem("downloads")) || {revision: 0, tasks: []};
+        window.progress = patch => {
+          downloads = {revision: downloads.revision + 1, tasks: [{...downloads.tasks[0], ...patch}]};
+          sessionStorage.setItem("downloads", JSON.stringify(downloads));
+          window.dispatchEvent(new Event('yezi://downloads-changed'));
+          return downloads;
+        };
         window.__TAURI_INTERNALS__ = {
           async invoke(name, args) {
             switch (name) {
@@ -73,6 +87,19 @@ def mobile(browser):
                 return { items, total: items.length, has_more: false };
               }
               case 'catalog_icon': return null;
+              case 'apk_downloads': return downloads;
+              case 'start_apk_download': {
+                const {appId, selectionKey, attemptId} = args.request;
+                const file = window.apk.candidates.find(file => file.key === selectionKey);
+                if (appId !== apps[0].id || !file || !/^[0-9a-f]{32}$/.test(attemptId)) throw Error('selection_changed');
+                return progress({app_id: appId, release_repo: appId, selection_key: file.key, file_name: file.name,
+                  version: 'v0.0.0-fixture', package_name: window.apk.package_name, attempt_id: attemptId,
+                  status: 'downloading', received: 12582912, total: 33554432, digest: 'pending',
+                  sha256: null, reason: null, facts: null});
+              }
+              case 'cancel_apk_download':
+                if (args.request.attemptId !== downloads.tasks[0].attempt_id) throw Error('selection_changed');
+                return progress({status: 'cancelled'});
               case 'favorite_apps': return saved;
               case 'toggle_favorite':
                 saved = saved.length ? [] : apps.filter(a => a.id === args.appId);
@@ -144,8 +171,11 @@ def mobile(browser):
     page.goto("https://mobile.test/")
     wait("刷新失败")
     home_content()
-    if APK:
-        apk_scenarios(page, wait, tap, capture)
+    if APK or DOWNLOADS:
+        if DOWNLOADS:
+            download_scenarios(page, wait, tap, capture)
+        else:
+            apk_scenarios(page, wait, tap, capture)
         assert not errors, errors
         page.close()
         return
@@ -249,6 +279,83 @@ def mobile(browser):
     home_content()
     assert not errors, errors
     page.close()
+
+
+def download_scenarios(page, wait, tap, capture):
+    package = "org.localsend.localsend_app"
+    apk = dict(revision="fixture", abis=["arm64-v8a"], system_version="16", recommended="foss",
+               candidates=[dict(key="foss", name="LocalSend-foss-arm64-v8a.apk", abi="arm64-v8a")],
+               excluded=[], incomplete=False, package_name=package, package_source="official")
+    page.evaluate("apk => { window.apk = apk }", apk)
+    tap("查看 LocalSend 详情")
+    wait("下载并核验")
+    main = page.get_by_role("main")
+    capture("start")
+    tap("下载并核验")
+    wait("12.0 MB / 32.0 MB")
+    expect(page.get_by_role("progressbar")).to_have_attribute("aria-valuenow", "37.5")
+    main.evaluate("m => m.scrollTop = m.scrollHeight")
+    capture("progress")
+    tap("返回")
+    tap("我的")
+    tap(re.compile("下载任务"))
+    wait("正在下载")
+    tap("取消下载")
+    wait("已取消下载")
+    page.reload()
+    wait("已取消下载")
+    capture("cancelled")
+    page.evaluate("apk => { window.apk = apk }", apk)
+    tap("重试下载")
+    wait("正在下载")
+    page.emulate_media(color_scheme="dark")
+    page.set_viewport_size({"width": 844, "height": 390})
+    page.evaluate("progress({total: null})")
+    expect(page.get_by_role("progressbar")).not_to_have_attribute("aria-valuenow", re.compile(".+"))
+    capture("landscape")
+    page.evaluate("progress({status: 'blocked', reason: 'digest_mismatch', digest: 'mismatch', sha256: 'f'.repeat(64)})")
+    wait("文件已删除")
+    capture("mismatch")
+    tap("重试下载")
+    wait("正在下载")
+    facts = dict(package_name=package, version_name="2.0", version_code=42, min_sdk=24, device_sdk=36,
+                 system_version="16", native_abis=[], device_abis=["arm64-v8a"], split=False,
+                 signer_sha256=["0123456789abcdef" * 4])
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("facts => progress({facts, status: 'blocked', digest: 'verified',"
+                  " reason: 'package_mismatch', sha256: '9876543210abcdef'.repeat(4)})",
+                  {**facts, "package_name": "org.example.other"})
+    wait("实际包名与已确认的包名不符")
+    tap("核验详情")
+    capture("identity")
+    tap("重试下载")
+    wait("正在下载")
+    page.evaluate("facts => progress({facts, status: 'completed_unverified', digest: 'completed_unverified',"
+                  " sha256: '9876543210abcdef'.repeat(4)})", facts)
+    wait("上游未提供官方")
+    tap("核验详情")
+    capture("unverified")
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.evaluate("document.documentElement.style.setProperty('--font-scale', '1.4')")
+    page.get_by_text("实际包名", exact=True).evaluate("el => el.parentElement.scrollIntoView()")
+    capture("large")
+    page.evaluate("document.documentElement.style.removeProperty('--font-scale')")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.emulate_media(color_scheme="light")
+    page.reload()
+    wait("已下载 · 未校验")
+    page.evaluate("progress({attempt_id: 'a'.repeat(32), status: 'verified', digest: 'verified'})")
+    wait("与官方一致")
+    tap("核验详情")
+    capture("verified")
+    tap("下载说明")
+    expect(page.get_by_role("dialog")).to_be_visible()
+    page.go_back()
+    wait("与官方一致")
+    expect(page.get_by_role("button", name=re.compile("安装"))).to_have_count(0)
+    expect(page.get_by_text("安装成功")).to_have_count(0)
+    page.go_back()
+    wait("本地收藏")
 
 
 def apk_scenarios(page, wait, tap, capture):

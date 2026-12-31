@@ -1,0 +1,36 @@
+LaunchState: COLD
+progress 3640 62bf901f72ff10301c9e641879b9e90c downloading 737280 pending None
+cancelled 3640 62bf901f72ff10301c9e641879b9e90c cancelled 983040 pending None
+files/yezi/apk-downloads:
+task 3640 f06f85b66795c48ef9b426f596b93323 downloading 1327104 pending None
+files/yezi/apk-downloads:
+f06f85b66795c48ef9b426f596b93323
+files/yezi/apk-downloads/f06f85b66795c48ef9b426f596b93323:
+transfer.part
+LaunchState: COLD
+interrupted 3929 f06f85b66795c48ef9b426f596b93323 interrupted 0 pending None
+files/yezi/apk-downloads:
+mismatch 3929 1e53debb6c07548e7f7fb89be63c2f82 blocked 4202898 mismatch digest_mismatch
+files/yezi/apk-downloads:
+landscape 3929 78e4a4f89c095f574701b54e5cec93c1 downloading 720896 pending None
+LaunchState: HOT
+background 3929 78e4a4f89c095f574701b54e5cec93c1 downloading 2097152 pending None
+verified 3929 78e4a4f89c095f574701b54e5cec93c1 verified 4202898 verified None
+6d30c7473e2a9f69dad130e54c43ed20cef327652c727c604c501f12e512cae7  files/yezi/apk-downloads/78e4a4f89c095f574701b54e5cec93c1/complete.apk
+LaunchState: COLD
+restored 4205 78e4a4f89c095f574701b54e5cec93c1 verified 4202898 verified None
+unverified 4205 5ebdd84a197b4993bd291fe955810bac completed_unverified 4202898 completed_unverified None
+conflict 4205 cabd9ffd02dc4bedb3a4480039be109a blocked 0 conflict digest_conflict
+files/yezi/apk-downloads:
+unavailable 4205 1f8c256c59f145578b29000ec1a984fd blocked 0 unavailable digest_unavailable
+files/yezi/apk-downloads:
+before 4205 f0fe82d3d504418c9a0fe4edcd0bcdb3 verified 4202898 verified None
+LaunchState: COLD
+production 4468 f0fe82d3d504418c9a0fe4edcd0bcdb3 verified 4202898 verified None
+6d30c7473e2a9f69dad130e54c43ed20cef327652c727c604c501f12e512cae7  files/yezi/apk-downloads/f0fe82d3d504418c9a0fe4edcd0bcdb3/complete.apk
+22bfba0850a99e0700aa0fb8f322b16ad026ff9ad8b4c0c0c2d9eccb0c2b7cf9  files/yezi/apk-downloads/f0fe82d3d504418c9a0fe4edcd0bcdb3/complete.apk
+LaunchState: COLD
+changed 4624 f0fe82d3d504418c9a0fe4edcd0bcdb3 blocked 4202898 verified file_changed
+files/yezi/apk-downloads:
+offline 4624 6a3e7221dd81e9128ea080be3652f07a failed 0 pending network_failed
+files/yezi/apk-downloads:

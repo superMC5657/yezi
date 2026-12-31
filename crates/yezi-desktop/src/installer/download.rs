@@ -133,10 +133,7 @@ impl<'a> DownloadSession<'a> {
             guard,
             rx: cancel_rx,
         } = self;
-        let resolved = {
-            let mirror = state.mirror().lock().map_err(|e| e.to_string())?;
-            mirror.rewrite_installer_asset_url_resolved(&asset.download_url)
-        };
+        let resolved = yezi_net::transfer::asset_route(state.mirror(), asset)?;
 
         let res = super::downloader_http::download_with_event_hub(
             hub,

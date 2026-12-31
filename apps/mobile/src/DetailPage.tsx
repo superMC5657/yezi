@@ -6,6 +6,8 @@ import { catalog, usableApk, type Detail } from './catalog';
 import type { CatalogRow } from './commands';
 import { AppIcon, Loading, Notice } from './components';
 import { ApkPicker } from './ApkPicker';
+import { DetailDownload } from './Downloads';
+import type { Downloads } from './useDownloads';
 import type { useFavorites } from './useFavorites';
 
 function sameTargets(a: Detail | undefined, b: Detail) {
@@ -92,8 +94,8 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
   return { detail, failed, loading, choice, select, retry, refresh: () => { manual.current = {}; retry(); } };
 }
 
-export function DetailPage({ app, favorites, automatic, offline, revision }: {
-  app: CatalogRow; favorites: ReturnType<typeof useFavorites>; automatic: boolean;
+export function DetailPage({ app, favorites, downloads, automatic, offline, revision }: {
+  app: CatalogRow; favorites: ReturnType<typeof useFavorites>; downloads: Downloads; automatic: boolean;
   offline: boolean; revision?: string;
 }) {
   const { detail, failed, loading, choice, select, refresh, retry } = useDetail(app.id, automatic, offline, revision);
@@ -142,6 +144,7 @@ export function DetailPage({ app, favorites, automatic, offline, revision }: {
     {detail?.has_apk === false && !detail.apk && detail.status !== 'empty' &&
       <p className="release-note">此版本未找到 APK</p>}
     <ApkPicker choice={choice} select={select} detail={detail} loading={loading} failed={failed} />
+    <DetailDownload downloads={downloads} id={app.id} detail={loading || failed ? undefined : detail} choice={choice} />
     {(detail?.status === 'available' || detail?.changelog) && <>
       <h3>发布说明</h3>
       <p className="changelog">{detail.changelog || '此版本暂无发布说明'}</p>

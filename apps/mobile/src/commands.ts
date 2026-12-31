@@ -31,6 +31,9 @@ export const CMD = {
   toggle: 'toggle_favorite',
   detail: 'browse_detail',
   icon: 'catalog_icon',
+  downloads: 'apk_downloads',
+  startDownload: 'start_apk_download',
+  cancelDownload: 'cancel_apk_download',
 } as const;
 
 export async function tauriInvoke<T>(command: typeof CMD[keyof typeof CMD], ms: number | null, args?: Record<string, unknown>) {

@@ -590,6 +590,7 @@ impl CoreRuntime {
             mirror: Mutex::new(mirror),
             social_clock: Mutex::default(),
             device_login: Mutex::default(),
+            apk_tasks: Mutex::default(),
             github_token: Mutex::new(saved_token.clone()),
             sync_lock: tokio::sync::Mutex::new(()),
             #[cfg(yezi_desktop)]

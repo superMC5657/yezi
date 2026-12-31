@@ -1,75 +1,9 @@
-use futures_util::StreamExt;
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-/// 异步落盘关键路径的执行结果。
-/// 携带调用方记录日志与发送 `yezi://download-progress` 事件所需的全部上下文。
-#[derive(Debug)]
-pub enum PersistError<E> {
-    Create(std::io::Error),
-    Stream {
-        downloaded: u64,
-        source: E,
-    },
-    Timeout {
-        downloaded: u64,
-    },
-    Write {
-        downloaded: u64,
-        source: std::io::Error,
-    },
-    Tampered {
-        downloaded: u64,
-        expected: String,
-        actual: String,
-    },
-    Cancelled {
-        downloaded: u64,
-    },
-}
-
-/// 计算已存在文件的 `(大小, SHA-256 hex)`，供“已下载跳过”校验与回填返回哈希。
-/// 在阻塞线程池中经 `BufReader` 顺序读取，避免逐块异步读调度。
-pub(super) async fn sha256_of_file_cancellable(
-    path: &Path,
-    cancel: Option<tokio::sync::watch::Receiver<bool>>,
-) -> std::io::Result<(u64, String)> {
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        hash_chunks(&path, || cancel.as_ref().is_some_and(|rx| *rx.borrow()))
-    })
-    .await
-    .map_err(std::io::Error::other)?
-}
-
-pub(super) fn sha256_of_file_blocking(path: &Path) -> std::io::Result<(u64, String)> {
-    hash_chunks(path, || false)
-}
-
-fn hash_chunks(path: &Path, cancelled: impl Fn() -> bool) -> std::io::Result<(u64, String)> {
-    use std::io::BufRead;
-    let mut reader = std::io::BufReader::with_capacity(256 * 1024, std::fs::File::open(path)?);
-    let mut hasher = Sha256::new();
-    let mut len: u64 = 0;
-    loop {
-        if cancelled() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "download cancelled",
-            ));
-        }
-        let chunk = reader.fill_buf()?;
-        if chunk.is_empty() {
-            break;
-        }
-        hasher.update(chunk);
-        let n = chunk.len();
-        len += n as u64;
-        reader.consume(n);
-    }
-    Ok((len, hex::encode(hasher.finalize())))
-}
+pub use yezi_net::transfer::PersistError;
+pub(crate) use yezi_net::transfer::{
+    persist_to_open_file, sha256_of_file_blocking, sha256_of_file_cancellable, wait_cancelled,
+};
 
 /// 已下载跳过判定（纯函数）：只认 SHA256——本地存在且大小>0，且与期望哈希一致。
 /// 无期望哈希一律不跳过（由调用方保证只在期望非空时调用）。
@@ -147,22 +81,6 @@ impl<'a> SkipDone<'a> {
     }
 }
 
-pub(crate) async fn wait_cancelled(rx: Option<&mut tokio::sync::watch::Receiver<bool>>) {
-    let Some(rx) = rx else {
-        std::future::pending::<()>().await;
-        return;
-    };
-    loop {
-        if *rx.borrow_and_update() {
-            return;
-        }
-        if rx.changed().await.is_err() {
-            std::future::pending::<()>().await;
-            return;
-        }
-    }
-}
-
 pub async fn persist_stream_to_file<S, B, E>(
     stream: &mut S,
     tmp_path: &Path,
@@ -207,6 +125,7 @@ where
         stream,
         file,
         expected_sha256,
+        None,
         chunk_timeout,
         cancel_rx,
         on_progress,
@@ -218,79 +137,6 @@ where
         temporary.cleanup().await;
     }
     result
-}
-
-pub(super) async fn persist_to_open_file<S, B, E>(
-    stream: &mut S,
-    mut file: tokio::fs::File,
-    expected_sha256: Option<&str>,
-    chunk_timeout: std::time::Duration,
-    mut cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
-    mut on_progress: impl FnMut(u64),
-) -> Result<(u64, String), PersistError<E>>
-where
-    S: futures_util::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    use tokio::io::AsyncWriteExt;
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-    loop {
-        let chunk_opt = tokio::select! {
-            biased;
-            _ = wait_cancelled(cancel_rx.as_deref_mut()) => {
-                drop(file);
-                return Err(PersistError::Cancelled { downloaded });
-            }
-            res = tokio::time::timeout(chunk_timeout, stream.next()) => match res {
-                Ok(Some(Ok(chunk))) => Some(chunk),
-                Ok(Some(Err(e))) => {
-                    drop(file);
-                    return Err(PersistError::Stream {
-                        downloaded,
-                        source: e,
-                    });
-                }
-                Ok(None) => None,
-                Err(_) => {
-                    drop(file);
-                    return Err(PersistError::Timeout { downloaded });
-                }
-            }
-        };
-        let chunk = match chunk_opt {
-            Some(c) => c,
-            None => break,
-        };
-        let bytes = chunk.as_ref();
-        if let Err(e) = file.write_all(bytes).await {
-            return Err(PersistError::Write {
-                downloaded,
-                source: e,
-            });
-        }
-        hasher.update(bytes);
-        downloaded += bytes.len() as u64;
-        on_progress(downloaded);
-    }
-    // Tokio 的最后一笔写入可能仍在后台执行，调用方拿到结果就会重命名并读取文件。
-    if let Err(source) = file.flush().await {
-        drop(file);
-        return Err(PersistError::Write { downloaded, source });
-    }
-    drop(file);
-    let actual_hash = hex::encode(hasher.finalize());
-    if let Some(expected) = expected_sha256 {
-        let exp_clean = expected.trim();
-        if !exp_clean.is_empty() && !yezi_model::verify_sha256_str(&actual_hash, exp_clean) {
-            return Err(PersistError::Tampered {
-                downloaded,
-                expected: exp_clean.to_lowercase(),
-                actual: actual_hash,
-            });
-        }
-    }
-    Ok((downloaded, actual_hash))
 }
 
 #[cfg(test)]

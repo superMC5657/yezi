@@ -1,11 +1,11 @@
 use super::{mapping, AppState};
-use crate::models::{AppDetail, ReleaseAsset, SharedReleaseTarget};
+use crate::models::{AppDetail, SharedReleaseTarget};
 use crate::AppResult;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use yezi_assets::android::{apk_abi, ApkExclusion, ApkInventory};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AndroidDevice {
     pub system_version: String,
     pub abis: Vec<String>,
@@ -60,25 +60,7 @@ impl ApkChoices {
     }
 }
 
-// 同一发布仓可能重复使用文件名。核对原始地址中的发布仓、tag 和文件名，
-// 不从 URL 猜测缺失的发布信息，也不从文件名拼下载地址。
-fn matches_source(asset: &ReleaseAsset, repo: &str, tag: &str) -> bool {
-    let Some(path) = asset.download_url.strip_prefix("https://github.com/") else {
-        return false;
-    };
-    let Some((owner_repo, rest)) = path.split_once("/releases/download/") else {
-        return false;
-    };
-    let Some((raw_tag, file)) = rest.rsplit_once('/') else {
-        return false;
-    };
-    owner_repo.eq_ignore_ascii_case(repo)
-        && !rest.contains(['?', '#'])
-        && urlencoding::decode(raw_tag).is_ok_and(|value| value == tag)
-        && urlencoding::decode(file).is_ok_and(|value| value == asset.name)
-}
-
-pub(super) fn project(
+pub(in crate::services) fn project(
     state: &AppState,
     app_id: &str,
     repo: &str,
@@ -145,7 +127,7 @@ pub(super) fn project(
         let indexed = &ids[&asset.name];
         if !numeric_ids.insert(id)
             || (indexed.bytes().all(|b| b.is_ascii_digit()) && indexed != id)
-            || !matches_source(asset, repo, tag)
+            || !yezi_model::digest::matches_release_url(&asset.download_url, &asset.name, repo, tag)
             || !target
                 .assets
                 .as_ref()
@@ -165,8 +147,14 @@ pub(super) fn project(
     let mapping = mapping::resolve(state, app_id, repo)?;
     target.candidates = Some(ids.clone());
     let context = yezi_model::sha256_digest_hex(
-        &serde_json::to_vec(&(&target, &result.system_version, &result.abis, &mapping))
-            .expect("serializable release evidence"),
+        &serde_json::to_vec(&(
+            &target,
+            &result.system_version,
+            &result.abis,
+            &mapping,
+            &record.apk_checksums,
+        ))
+        .expect("serializable release evidence"),
     );
     for candidate in ranking.candidates {
         let name = assets[candidate.index].name.clone();

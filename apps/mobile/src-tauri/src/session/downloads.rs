@@ -1,0 +1,113 @@
+use super::{Reply, Session};
+use yezi_core::services::{ApkSnapshot, StartApk};
+
+#[cfg(target_os = "android")]
+type SessionState<'a> = tauri::State<'a, Session>;
+#[cfg(not(target_os = "android"))]
+type SessionState<'a> = &'a Session;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Cancel {
+    attempt_id: String,
+}
+
+#[cfg(target_os = "android")]
+fn notify(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(view) = app.get_webview_window("main") {
+        let _ = view.eval("window.dispatchEvent(new Event('yezi://downloads-changed'))");
+    }
+}
+
+#[cfg_attr(target_os = "android", tauri::command)]
+pub(crate) async fn apk_downloads(session: SessionState<'_>) -> Reply<ApkSnapshot> {
+    session.running().await?.apk_downloads().await
+}
+
+#[cfg_attr(target_os = "android", tauri::command)]
+pub(crate) async fn cancel_apk_download(
+    #[cfg(target_os = "android")] app: tauri::AppHandle,
+    session: SessionState<'_>,
+    request: Cancel,
+) -> Reply<ApkSnapshot> {
+    let snapshot = session
+        .running()
+        .await?
+        .cancel_apk_download(request.attempt_id)
+        .await?;
+    #[cfg(target_os = "android")]
+    notify(&app);
+    Ok(snapshot)
+}
+
+#[cfg_attr(target_os = "android", tauri::command)]
+pub(crate) async fn start_apk_download(
+    #[cfg(target_os = "android")] app: tauri::AppHandle,
+    #[cfg(target_os = "android")] envelope: tauri::ipc::Request<'_>,
+    session: SessionState<'_>,
+    request: StartApk,
+) -> Reply<ApkSnapshot> {
+    // Tauri deserializes named arguments separately and ignores extra siblings.
+    #[cfg(target_os = "android")]
+    if !matches!(envelope.body(), tauri::ipc::InvokeBody::Json(body)
+        if body.as_object().is_some_and(|args| args.len() == 1 && args.contains_key("request")))
+    {
+        return Err("invalid_request");
+    }
+    let core = session.running().await?;
+    #[cfg(target_os = "android")]
+    let (device, inspect, changed) = {
+        let reader = app.clone();
+        (
+            crate::device::device_info(app.clone())
+                .await
+                .ok_or("device_unknown")?,
+            move |id| crate::device::inspect(reader, id),
+            move || notify(&app),
+        )
+    };
+    #[cfg(not(target_os = "android"))]
+    let (device, inspect, changed) = (Default::default(), |_| async { None }, || {});
+    core.start_apk_download(request, device, inspect, changed)
+        .await
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+    use serde_json::{from_value, json, to_value};
+
+    #[tokio::test]
+    async fn private_download_commands_deny_external_inputs_and_unbound_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = (dir.path().to_owned(), dir.path().join("cache"));
+        let session = Session::default();
+        assert!(apk_downloads(&session).await.is_err());
+        session.open(move || Ok(paths), || {}).await.unwrap();
+        let id = "a".repeat(32);
+        let request = json!({"appId":"owner/repo", "selectionKey":"b".repeat(64), "attemptId":id});
+        for key in ["url", "path", "sha256", "fileName", "attempt_id"] {
+            let mut forged = request.clone();
+            forged[key] = json!("forged");
+            assert!(from_value::<StartApk>(forged).is_err());
+            assert!(from_value::<Cancel>(json!({"attemptId":id,(key):"forged"})).is_err());
+        }
+        let start = start_apk_download(&session, from_value(request).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(start, "device_unknown");
+        assert!(cancel_apk_download(
+            &session,
+            Cancel {
+                attempt_id: "../escape".into()
+            }
+        )
+        .await
+        .is_err());
+        let snapshot = apk_downloads(&session).await.unwrap();
+        assert_eq!(to_value(snapshot).unwrap()["tasks"], json!([]));
+        assert!(session.shutdown().await);
+        assert!(apk_downloads(&session).await.is_err());
+    }
+}

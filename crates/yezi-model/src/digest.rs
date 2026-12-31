@@ -16,6 +16,26 @@ pub fn verify_sha256_str(actual_hex: &str, expected_hex: &str) -> bool {
     !exp.is_empty() && !act.is_empty() && act.eq_ignore_ascii_case(exp)
 }
 
+/// APK 与其校验清单必须来自同一有效发布仓和 tag。只接受原始 Release 链接，
+/// 用 URL 规范化结果排除路径折叠、反斜杠分隔等会改变 HTTP 请求的写法。
+pub fn matches_release_url(raw: &str, name: &str, repo: &str, tag: &str) -> bool {
+    let Some(path) = raw.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let Some((owner_repo, rest)) = path.split_once("/releases/download/") else {
+        return false;
+    };
+    let Some((raw_tag, file)) = rest.rsplit_once('/') else {
+        return false;
+    };
+    owner_repo.eq_ignore_ascii_case(repo)
+        && !name.contains(['/', '\\'])
+        && !rest.contains(['?', '#'])
+        && url::Url::parse(raw).is_ok_and(|url| url.path().strip_prefix('/') == Some(path))
+        && urlencoding::decode(raw_tag).is_ok_and(|value| value == tag)
+        && urlencoding::decode(file).is_ok_and(|value| value == name)
+}
+
 /// Both shells compare the same public release generation. An unversioned or
 /// unstamped source is insufficient evidence to attach an unsigned receipt.
 pub fn source_token(tag: &str, asset: &crate::models::ReleaseAsset) -> Option<String> {
@@ -46,6 +66,35 @@ pub fn source_token(tag: &str, asset: &crate::models::ReleaseAsset) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_release_url_must_retain_repo_tag_and_filename() {
+        let check = |raw| matches_release_url(raw, "A B.apk", "o/r", "v1/arm");
+        assert!(check(
+            "https://github.com/O/R/releases/download/v1%2Farm/A%20B.apk"
+        ));
+        assert!(!check(
+            "https://github.com/o/r/releases/download/v1%2Farm/A%20B.apk?arg"
+        ));
+        assert!(!check(
+            "https://github.com/o/new/releases/download/v1%2Farm/A%20B.apk"
+        ));
+        assert!(!check(
+            "https://github.com/o/r/releases/download/v1/A%20B.apk"
+        ));
+        assert!(!matches_release_url(
+            "https://github.com/o/r/releases/download/../a.apk",
+            "a.apk",
+            "o/r",
+            ".."
+        ));
+        assert!(!matches_release_url(
+            "https://github.com/o/r/releases/download/v1/sub%2Fa.apk",
+            "sub/a.apk",
+            "o/r",
+            "v1"
+        ));
+    }
 
     #[test]
     fn sha256_digest_and_verify_work_case_insensitively() {

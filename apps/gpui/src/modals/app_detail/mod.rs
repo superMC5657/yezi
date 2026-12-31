@@ -1519,6 +1519,7 @@ mod tests {
                     .into(),
                 );
                 detail.release = Some(yezi_core::models::ReleaseRecord {
+                    apk_checksums: None,
                     asset_count: None,
                     asset_ids: Default::default(),
                     repo: repo.into(),

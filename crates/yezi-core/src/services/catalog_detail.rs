@@ -10,7 +10,7 @@ use crate::models::{
 use crate::repositories::{card_hydrator, detail_service, DetailSources};
 use crate::AppState;
 
-mod browse;
+pub(super) mod browse;
 pub(super) use browse::{browse_android_detail, browse_detail};
 pub use browse::{AndroidDevice, ApkChoices, BrowseDetail, BrowseMode, BrowseStatus};
 
@@ -114,6 +114,7 @@ pub(crate) fn project_release(
         // 旧库离线详情缺少发布凭据，只允许阅读。
         detail.is_stale = Some(true);
         detail.release = Some(crate::models::ReleaseRecord {
+            apk_checksums: None,
             repo: clean_id.to_owned(),
             id: None,
             date: None,

@@ -147,58 +147,55 @@ pub(crate) fn parse_checksum_manifest(
     inferred_target: Option<&str>,
     map: &mut HashMap<String, String>,
 ) {
-    let cleaned = text.trim_start_matches('\u{feff}');
-    for line in cleaned.lines() {
+    visit_checksums(text, inferred_target, |filename, digest| {
+        map.insert(filename, digest);
+    });
+}
+
+/// 返回整个清单是否都能识别。严格模式还需处理重复声明，不能用最后一行覆盖冲突。
+fn visit_checksums(
+    text: &str,
+    inferred_target: Option<&str>,
+    mut visit: impl FnMut(String, String),
+) -> bool {
+    let mut any = false;
+    let mut valid = true;
+    for line in text.trim_start_matches('\u{feff}').lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        // BSD tag 格式：SHA256 (filename) = <64-hex>
-        if let Some(rest) = trimmed
-            .get(..6)
-            .filter(|p| p.eq_ignore_ascii_case("sha256"))
-            .map(|_| trimmed[6..].trim_start())
-        {
-            if let Some(after_open) = rest.strip_prefix('(') {
-                if let Some((raw_name, after_eq)) = after_open.rsplit_once(")=").or_else(|| {
-                    after_open
-                        .rsplit_once(')')
-                        .and_then(|(n, tail)| tail.trim_start().strip_prefix('=').map(|h| (n, h)))
-                }) {
-                    let hash = after_eq.trim();
-                    if is_valid_sha256_hex(hash) {
-                        if let Some(filename) = normalize_checksum_filename(raw_name) {
-                            map.insert(filename, hash.to_ascii_lowercase());
-                        }
-                    }
-                    continue;
-                }
-            }
-        }
-
-        // 标准格式：首个空白前为哈希，其后整段保留空格作为文件名；无空白则按单 token 哈希处理。
-        match trimmed.find(|c: char| c.is_ascii_whitespace()) {
-            Some(ws_idx) => {
-                let hash = &trimmed[..ws_idx];
-                let rest = &trimmed[ws_idx..];
-                if is_valid_sha256_hex(hash) {
-                    if let Some(filename) = normalize_checksum_filename(rest) {
-                        map.insert(filename, hash.to_ascii_lowercase());
-                    }
-                }
-            }
-            None => {
-                if is_valid_sha256_hex(trimmed) {
-                    if let Some(target) = inferred_target {
-                        if let Some(filename) = normalize_checksum_filename(target) {
-                            map.insert(filename, trimmed.to_ascii_lowercase());
-                        }
-                    }
-                }
-            }
+        if let Some((name, digest)) = checksum_line(trimmed, inferred_target) {
+            visit(name, digest.to_ascii_lowercase());
+            any = true;
+        } else {
+            valid = false;
         }
     }
+    valid && any
 }
+
+fn checksum_line<'a>(line: &'a str, inferred_target: Option<&str>) -> Option<(String, &'a str)> {
+    let (name, hash) = if let Some(rest) = line
+        .get(..6)
+        .filter(|p| p.eq_ignore_ascii_case("sha256"))
+        .and_then(|_| line[6..].trim_start().strip_prefix('('))
+    {
+        let (name, tail) = rest.rsplit_once(')')?;
+        (name, tail.trim_start().strip_prefix('=')?.trim())
+    } else if let Some((hash, name)) = line.split_once(|c: char| c.is_ascii_whitespace()) {
+        (name, hash)
+    } else {
+        (inferred_target?, line)
+    };
+    if !is_valid_sha256_hex(hash) {
+        return None;
+    }
+    Some((normalize_checksum_filename(name)?, hash))
+}
+
+mod apk;
+pub(super) use apk::fetch_apk_checksums;
 
 /// 流式拉取单个校验清单，硬上限 `MAX_CHECKSUM_BYTES`（1 MiB）与整段超时约束。
 async fn fetch_single_checksum_manifest(

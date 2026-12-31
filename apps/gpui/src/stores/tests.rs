@@ -1749,6 +1749,7 @@ fn download_and_install_commands_keep_cancellation_and_tamper_separate(cx: &mut 
                 &yezi_core::models::AppDetail {
                     release_target: None,
                     release: Some(yezi_core::models::ReleaseRecord {
+                        apk_checksums: None,
                         repo: id.into(),
                         id: None,
                         page: None,
@@ -1893,6 +1894,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
             &yezi_core::models::AppDetail {
                 release_target: None,
                 release: Some(yezi_core::models::ReleaseRecord {
+                    apk_checksums: None,
                     repo: "acme/unverified".into(),
                     id: None,
                     page: None,
@@ -1928,6 +1930,7 @@ async fn app_store_update_mode_wiring_gate_retry_and_external_pm_protection(
             &yezi_core::models::AppDetail {
                 release_target: None,
                 release: Some(yezi_core::models::ReleaseRecord {
+                    apk_checksums: None,
                     repo: "acme/retry-inst".into(),
                     id: None,
                     page: None,

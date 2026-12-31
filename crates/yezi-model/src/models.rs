@@ -122,8 +122,21 @@ pub struct ReleaseAsset {
     pub actions: Option<ReleaseActions>,
 }
 
+/// APK 的官方 SHA-256 依据。摘要值仍由同名 ReleaseAsset 持有。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApkChecksum {
+    Available,
+    Absent,
+    Conflict,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseRecord {
+    /// 旧缓存未区分无摘要和清单获取失败，必须重新读取发布信息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apk_checksums: Option<std::collections::BTreeMap<String, ApkChecksum>>,
     /// 过滤前的附件总数。旧缓存没有该字段时，空索引不能证明没有附件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_count: Option<usize>,

@@ -256,3 +256,28 @@ button:focus-visible { outline-offset: -1px; }
 .apk-disclosure { width: 100%; justify-content: flex-start; padding-inline: 8px; }
 .apk-disclosure svg { margin-inline-start: auto; transition: transform 160ms var(--ease-smooth); }
 .apk-disclosure[aria-expanded=true] svg { transform: rotate(180deg); }
+
+.download-link .lucide-chevron-right { margin-inline-start: auto; }
+.apk-start { width: 100%; margin-block: 8px; }
+.apk-task {
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  animation: enter 160ms var(--ease-smooth);
+}
+.task-heading, .task-status { display: flex; align-items: center; gap: 8px; }
+.task-heading { justify-content: space-between; }
+.task-heading > div { min-width: 0; user-select: text; }
+.task-heading > div > bdi {
+  color: var(--text-primary);
+  font-weight: var(--font-weight-medium);
+  font-size: var(--font-md);
+}
+.task-status { margin-top: 6px; color: var(--text-primary); }
+.task-status svg { flex: none; width: 16px; height: 16px; stroke-width: 1.5; }
+.task-status .lucide-triangle-alert { color: var(--status-warning); }
+.apk-task .apk-disclosure { margin-top: 4px; }
+.apk-task dl { color: var(--text-primary); animation: enter 160ms var(--ease-smooth); }
+.apk-task dl > div { flex-wrap: wrap; padding-block: 12px; }
+.apk-task dd { text-align: start; }

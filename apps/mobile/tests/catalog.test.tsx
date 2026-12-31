@@ -67,6 +67,7 @@ beforeEach(() => {
       case 'browse_home': return { featured: [local, other], fallback: false, recent: [] };
       case 'browse_apps': return browse();
       case 'favorite_apps': return favorites();
+      case 'apk_downloads': return { revision: 0, tasks: [] };
       case 'toggle_favorite': return toggle();
       case 'browse_detail': {
         const { appId, mode } = args as { appId: string; mode: string };
@@ -216,7 +217,9 @@ it('requires an explicit channel and only keeps it while the current receipt con
   tap(/不可选文件/);
   expect(main().getByText('app-x86.apk')).toBeTruthy();
   expect(main().getByText(/x86 · 设备未报告支持此架构/)).toBeTruthy();
-  expect(main().queryByRole('button', { name: /安装|下载|app-x86/ })).toBeNull();
+  expect(main().queryByRole('button', { name: /安装|app-x86/ })).toBeNull();
+  expect(main().getByRole('button', { name: '下载并核验' })).toBeTruthy();
+  expect(call.mock.calls.some(([name]) => name === 'start_apk_download')).toBe(false);
   expect(screen.queryByRole('link')).toBeNull();
   expect(detail).toHaveBeenCalledTimes(1);
   await act(async () => { window.dispatchEvent(new Event('orientationchange')); });

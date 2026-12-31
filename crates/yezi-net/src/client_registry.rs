@@ -17,6 +17,7 @@ pub enum PoolKind {
     PluginEndpoint,
     TrendDirect,
     Download,
+    SecureDownload,
     SelfUpdate,
     Ping,
 }
@@ -76,7 +77,26 @@ impl HttpClientRegistry {
     }
     #[cfg(feature = "test-support")]
     pub fn install_download_fixture(&self, snap: &ProxySnapshot, extra: &[String], client: Client) {
-        let key = (PoolKind::Download, snap.signature(extra));
+        self.install_fixture(PoolKind::Download, snap, extra, client);
+    }
+    #[cfg(feature = "test-support")]
+    pub fn install_secure_download_fixture(
+        &self,
+        snap: &ProxySnapshot,
+        extra: &[String],
+        client: Client,
+    ) {
+        self.install_fixture(PoolKind::SecureDownload, snap, extra, client);
+    }
+    #[cfg(feature = "test-support")]
+    fn install_fixture(
+        &self,
+        kind: PoolKind,
+        snap: &ProxySnapshot,
+        extra: &[String],
+        client: Client,
+    ) {
+        let key = (kind, snap.signature(extra));
         self.entries
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -139,7 +159,9 @@ fn builder(kind: PoolKind, snap: &ProxySnapshot, extra: &[String]) -> ClientBuil
             .retry(reqwest::retry::never())
             .referer(false),
         PoolKind::TrendDirect => base.user_agent(BROWSER_UA_VALUE),
-        PoolKind::Download => base
+        PoolKind::Download | PoolKind::SecureDownload => base
+            .https_only(kind == PoolKind::SecureDownload)
+            .referer(kind != PoolKind::SecureDownload)
             .user_agent(concat!(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) YeZi/",
                 env!("CARGO_PKG_VERSION")

@@ -47,6 +47,7 @@ pub struct AppState {
     pub mirror: Mutex<MirrorManager>,
     pub(crate) social_clock: Mutex<crate::launchpad::social::SocialClock>,
     pub(crate) device_login: Mutex<services::oauth::DeviceLogin>,
+    apk_tasks: Mutex<Option<services::apk_download::Registry>>,
     pub github_token: Mutex<Option<String>>,
     /// 清单同步串行互斥锁：防止启动后台增量同步与设置页手动同步并发交叉写库。
     pub sync_lock: tokio::sync::Mutex<()>,
@@ -98,6 +99,7 @@ impl AppState {
             mirror: Mutex::new(MirrorManager::new()),
             social_clock: Mutex::default(),
             device_login: Mutex::default(),
+            apk_tasks: Mutex::default(),
             github_token: Mutex::new(None),
             sync_lock: tokio::sync::Mutex::new(()),
             login_notice: Default::default(),

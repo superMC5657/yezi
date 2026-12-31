@@ -1,6 +1,7 @@
 //! One session belongs to the Tauri application. A WebView only owns its IPC listeners.
 
 pub(crate) mod browse;
+pub(crate) mod downloads;
 
 use serde::Serialize;
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};

@@ -1,0 +1,311 @@
+use super::*;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub(crate) struct Registry {
+    revision: u64,
+    tasks: Vec<Task>,
+    running: HashMap<String, watch::Sender<bool>>,
+}
+
+fn root(state: &AppState) -> PathBuf {
+    state.data_dir.join("apk-downloads")
+}
+
+pub(super) fn discard(dir: &Path) {
+    // Never follow links or recursively remove unknown files from storage.
+    if dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        for name in [
+            "transfer.part",
+            "candidate.apk",
+            "complete.apk",
+            "manifest.zip",
+        ] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+fn save(state: &AppState, task: &Task) -> Result<()> {
+    let json = serde_json::to_string(task).map_err(|_| STORAGE)?;
+    state
+        .db()
+        .map_err(|_| STORAGE)?
+        .save_apk_attempt(&task.attempt_id, &json)
+        .map_err(|_| STORAGE)?
+        .then_some(())
+        .ok_or(STORAGE)
+}
+
+impl Registry {
+    pub(super) fn access<T>(state: &AppState, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let mut guard = state.apk_tasks.lock().map_err(|_| STORAGE)?;
+        if guard.is_none() {
+            *guard = Some(Self::recover(state)?);
+        }
+        f(guard.as_mut().expect("initialized registry"))
+    }
+
+    fn recover(state: &AppState) -> Result<Self> {
+        let root = root(state);
+        fs::create_dir_all(&root).map_err(storage_error)?;
+        if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return Err(STORAGE);
+        }
+        let rows = state
+            .db()
+            .map_err(|_| STORAGE)?
+            .current_apk_attempts()
+            .map_err(|_| STORAGE)?;
+        let mut keep = HashSet::new();
+        let mut tasks = Vec::new();
+        for (app, id, json) in rows {
+            let Ok(mut task) = serde_json::from_str::<Task>(&json) else {
+                continue;
+            };
+            if !valid_id(&id) || task.attempt_id != id || task.app_id != app {
+                continue;
+            }
+            if task.active() {
+                task.status = Status::Interrupted;
+                discard(&root.join(&id));
+                save(state, &task)?;
+            } else if task.complete() {
+                let dir = root.join(&id);
+                if dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+                    && task.matches_file(&dir.join("complete.apk"))
+                {
+                    keep.insert(id);
+                } else {
+                    task.fail("file_changed");
+                    discard(&dir);
+                    save(state, &task)?;
+                }
+            }
+            tasks.push(task);
+        }
+        for entry in fs::read_dir(&root).map_err(storage_error)? {
+            let entry = entry.map_err(storage_error)?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().filter(|id| valid_id(id)) else {
+                continue;
+            };
+            if !keep.contains(id) {
+                discard(&entry.path());
+            }
+        }
+        Ok(Self {
+            tasks,
+            ..Self::default()
+        })
+    }
+
+    pub(super) fn snapshot(&self) -> ApkSnapshot {
+        ApkSnapshot {
+            revision: self.revision,
+            tasks: self.tasks.clone(),
+        }
+    }
+
+    pub(super) fn begin(
+        &mut self,
+        state: &Arc<AppState>,
+        req: StartApk,
+        device: AndroidDevice,
+    ) -> Result<(Attempt, Selection, ApkSnapshot)> {
+        let id = req.attempt_id;
+        if !valid_id(&id) || req.selection_key.len() != 64 {
+            return Err(STALE);
+        }
+        let app = super::super::require_app_id(&req.app_id).map_err(|_| STALE)?;
+        if !req.app_id.eq_ignore_ascii_case(&app) {
+            return Err(STALE);
+        }
+        let prev = self.tasks.iter().position(|t| t.app_id == app);
+        if prev.is_some_and(|i| self.tasks[i].active()) {
+            return Err("already_started");
+        }
+        let selected = resolve(state, &app, &req.selection_key, &device)?;
+        let task = Task {
+            app_id: app,
+            attempt_id: id.clone(),
+            selection_key: req.selection_key,
+            release_repo: selected.repo.clone(),
+            version: selected.version.clone(),
+            file_name: selected.asset.name.clone(),
+            package_name: selected.package.clone(),
+            status: Status::Downloading,
+            received: 0,
+            total: None,
+            sha256: None,
+            digest: Digest::Pending,
+            reason: None,
+            facts: None,
+        };
+        let dir = root(state).join(&id);
+        fs::create_dir(&dir).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                "already_started"
+            } else {
+                storage_error(e)
+            }
+        })?;
+        let admitted = (|| {
+            let json = serde_json::to_string(&task).map_err(|_| STORAGE)?;
+            state
+                .db()
+                .map_err(|_| STORAGE)?
+                .begin_apk_attempt(&task.app_id, &id, &json)
+                .map_err(|_| STORAGE)?
+                .then_some(())
+                .ok_or("already_started")
+        })();
+        if let Err(reason) = admitted {
+            discard(&dir);
+            return Err(reason);
+        }
+        if let Some(i) = prev {
+            let old = self.tasks.remove(i);
+            discard(&root(state).join(old.attempt_id));
+        }
+        let (sender, stop) = watch::channel(false);
+        self.running.insert(id, sender);
+        self.tasks.insert(0, task.clone());
+        self.revision += 1;
+        Ok((
+            Attempt {
+                state: state.clone(),
+                task,
+                device,
+                dir,
+                stop,
+            },
+            selected,
+            self.snapshot(),
+        ))
+    }
+
+    fn update(&mut self, id: &str, f: impl FnOnce(&mut Task)) -> bool {
+        let Some(task) = self
+            .tasks
+            .iter_mut()
+            .find(|t| t.attempt_id == id && t.active())
+        else {
+            return false;
+        };
+        f(task);
+        self.revision += 1;
+        true
+    }
+
+    pub(super) fn progress(state: &AppState, id: &str, received: u64, total: u64) -> bool {
+        Self::access(state, |r| {
+            Ok(r.update(id, |task| {
+                if task.status == Status::Downloading {
+                    task.received = received;
+                    task.total = (total > 0).then_some(total);
+                }
+            }))
+        })
+        .unwrap_or(false)
+    }
+
+    pub(super) fn inspecting(state: &AppState, task: &Task) -> bool {
+        Self::access(state, |r| {
+            Ok(r.update(&task.attempt_id, |entry| *entry = task.clone()))
+        })
+        .unwrap_or(false)
+    }
+
+    fn settle(&mut self, state: &AppState, id: &str, apply: impl FnOnce(&mut Task)) {
+        self.running.remove(id);
+        self.update(id, |task| {
+            apply(task);
+            if save(state, task).is_err() {
+                task.fail(STORAGE);
+            }
+            if !task.complete() {
+                discard(&root(state).join(id));
+            }
+        });
+    }
+
+    pub(super) fn finish(state: &AppState, task: &Task) {
+        let _ = Self::access(state, |r| {
+            r.settle(state, &task.attempt_id, |entry| {
+                let (received, total) = (entry.received, entry.total);
+                *entry = task.clone();
+                if entry.received == 0 {
+                    entry.received = received;
+                    entry.total = total;
+                }
+            });
+            Ok(())
+        });
+    }
+
+    pub(super) fn cancel(&mut self, state: &AppState, id: &str) {
+        if let Some(signal) = self.running.get(id) {
+            signal.send_replace(true);
+            self.settle(state, id, |task| task.status = Status::Cancelled);
+        }
+    }
+
+    pub(super) fn recheck(
+        state: &AppState,
+        id: &str,
+        device: AndroidDevice,
+    ) -> Result<ApkSnapshot> {
+        let task = Self::access(state, |r| {
+            r.tasks
+                .iter()
+                .find(|t| t.attempt_id == id && t.complete())
+                .cloned()
+                .ok_or(STALE)
+        })?;
+        let dir = root(state).join(id);
+        let intact = dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && task.matches_file(&dir.join("complete.apk"));
+        Self::access(state, |r| {
+            let row = r
+                .tasks
+                .iter_mut()
+                .find(|t| t.attempt_id == id && t.complete())
+                .ok_or(STALE)?;
+            if !intact {
+                row.fail("file_changed");
+                r.revision += 1;
+                discard(&dir);
+                save(state, row)?;
+                return Err("file_changed");
+            }
+            let selection = resolve(state, &task.app_id, &task.selection_key, &device)?;
+            let bound = match (selection.checksum, selection.asset.sha256) {
+                (ApkChecksum::Available, Some(sha)) => {
+                    task.status == Status::Verified
+                        && task.digest == Digest::Verified
+                        && task
+                            .sha256
+                            .as_ref()
+                            .is_some_and(|actual| sha.eq_ignore_ascii_case(actual))
+                }
+                (ApkChecksum::Absent, None) => {
+                    task.status == Status::CompletedUnverified
+                        && task.digest == Digest::CompletedUnverified
+                }
+                _ => false,
+            };
+            if !bound
+                || selection.package != task.package_name
+                || selection.asset.name != task.file_name
+                || selection.repo != task.release_repo
+                || selection.version != task.version
+            {
+                return Err(STALE);
+            }
+            task.check_facts(&device)?;
+            Ok(r.snapshot())
+        })
+    }
+}

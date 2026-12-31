@@ -11,6 +11,9 @@
     "allow-favorite-apps",
     "allow-toggle-favorite",
     "allow-browse-detail",
-    "allow-catalog-icon"
+    "allow-catalog-icon",
+    "allow-apk-downloads",
+    "allow-start-apk-download",
+    "allow-cancel-apk-download"
   ]
 }

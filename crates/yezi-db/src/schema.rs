@@ -63,6 +63,14 @@ impl Database {
     fn ensure_base_schema(&self) -> Result<()> {
         self.conn.execute_batch(
             r#"
+            CREATE TABLE IF NOT EXISTS apk_downloads (
+                seq INTEGER PRIMARY KEY,
+                attempt_id TEXT NOT NULL UNIQUE,
+                app_id TEXT NOT NULL,
+                task_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS apk_current ON apk_downloads(app_id)
+                WHERE task_json IS NOT NULL;
             CREATE TABLE IF NOT EXISTS installed_apps (
                 app_id TEXT PRIMARY KEY,
                 app_name TEXT NOT NULL,

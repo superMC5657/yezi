@@ -16,6 +16,7 @@ pub mod signals;
 pub mod singleflight;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub mod transfer;
 pub mod z_log;
 
 pub use app_dirs::{

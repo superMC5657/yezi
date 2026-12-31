@@ -63,9 +63,30 @@ adb install "$env:TEMP/yezi-arm64-debug.apk"
 
 详情先读本地，源码仓与有效发布仓由核心分别提供。首页和发现进入时可自动重验过期详情，从我的进入时仅手动刷新联网。收藏绑定源码项目。用隔离目录和固定 Release 响应验证收藏后离线重启、从我的打开缓存详情、取消收藏再重启。没有缓存时仍可阅读目录概要。设备截图和首屏测量方法见 [Android 03 验收记录](../../.scratch/android-03-catalog/evidence/README.md)。
 
+## 前台下载与核验
+
+详情页选择具体 APK，点「下载并核验」。从「我的 → 下载任务」可查看进度、取消或重试。需要同一次发布的完整核验依据和可信包名。缺少记录、选择过期或换仓时刷新详情重新选择。无官方摘要时保存实测值，展示「未校验」。清单读取失败、冲突与摘要不符分别阻止发布。签名证书指纹只描述归档，不能证明签名与已装版本兼容。
+
+`start_apk_download` 只接受 `request` 内的 `appId`、`selectionKey`、`attemptId`。操作标识是 16 个随机字节的小写十六进制串，重试使用新值。`cancel_apk_download` 只接收 `request.attemptId`。事件 `yezi://downloads-changed` 只唤醒当前文档，`apk_downloads` 返回按启动顺序倒排的各项目最近一次尝试，运行时修订号用于丢弃迟到的回执。
+
+核心在 `files/yezi/apk-downloads/<attemptId>/` 写入 `transfer.part`。Kotlin 只读取同目录的 `candidate.apk`，将编译后的清单以唯一资源名隔离，避免读取 WebView 的同名清单。清单展开上限为 8 MiB。核对包名、签名信息、系统与原生库要求并复算摘要后，核心才可发布为 `complete.apk`。SQLite 的 `apk_downloads` 保留当前任务与已用标识。进程重建清理未完成文件并复核完成文件，不自动续传。后续用户确认须在核心调用 `recheck_apk` 重读当前选择并复核私有文件。当前版本不请求安装权限。
+
+在仓库根执行如下隔离测试。HTTPS 测试需要 PATH 上的 OpenSSL 和本地 Cargo 缓存。归档测试需要先构建移动调试包，并且只在一次性模拟器安装独立测试程序。测试程序会加载 WebView，读取自有归档并报告签名指纹。每次生成使用临时签名，重复执行请使用新的模拟器覆盖层。
+
+```powershell
+cargo test --locked -p yezi-core --lib apk_
+python apps/mobile/tests/https_download.py
+$fixtures = Join-Path $env:TEMP ("yezi-reader-" + [guid]::NewGuid())
+python apps/mobile/tests/apk_samples.py $fixtures --mib 4 --classes apps/mobile/src-tauri/gen/android/app/build/tmp/kotlin-classes/universalDebug
+adb install "$fixtures/reader-test.apk"
+adb shell am instrument -w org.yezi.readertest/.ReaderTest
+```
+
+按下方浏览器命令追加 `--downloads` 检查下载视图。实机验证方法与本地 HTTPS 样例见 [Android 05 验收记录](../../.scratch/android-05-download/evidence/README.md)。
+
 ## 自动化与边界
 
-根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、目录浏览、图标和本地收藏。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
+根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、目录浏览、图标、本地收藏和私有 APK 下载。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
 
 以下浏览器对照在仓库根执行，需要 Python Playwright 和 Chromium。脚本拦截请求，只提供本地构建文件与种子固定响应。截图不证明原生安装、系统返回或 Android 联网。
 

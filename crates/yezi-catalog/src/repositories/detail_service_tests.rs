@@ -84,6 +84,7 @@ fn detail(id: &str, owner: &str, repo: &str) -> AppDetail {
 fn current_detail(id: &str, owner: &str, repo: &str) -> AppDetail {
     let mut current = detail(id, owner, repo);
     current.release = Some(crate::models::ReleaseRecord {
+        apk_checksums: None,
         repo: id.into(),
         id: Some("1".into()),
         page: None,

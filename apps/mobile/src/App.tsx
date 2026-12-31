@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, Compass, House, Info, Smartphone, UserRound } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Compass, Download, House, Info, Smartphone, UserRound } from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
 import logo from '../../../assets/brand/app-icon-small.svg';
 import type { CatalogRow } from './commands';
 import { useStartup } from './useStartup';
 import { useFavorites } from './useFavorites';
+import { useDownloads } from './useDownloads';
+import { DownloadPage } from './Downloads';
 import { AppList, Dialog, IconRevision, Loading, Notice } from './components';
 import { HomePage } from './HomePage';
 import { DiscoverPage, type DiscoverState, type Filter } from './DiscoverPage';
@@ -22,6 +24,7 @@ interface Route {
   tab: Tab;
   discover?: DiscoverState;
   device?: boolean;
+  downloads?: boolean;
   app?: CatalogRow;
   overlay?: 'help' | Filter;
 }
@@ -48,9 +51,10 @@ function Device({ device, retryDevice }: ReturnType<typeof useStartup>) {
 export function App() {
   const startup = useStartup();
   const favorites = useFavorites(startup.snapshot);
+  const downloads = useDownloads(!!startup.snapshot);
   const [route, setRoute] = useState(currentRoute);
   const { tab, device, app, overlay } = route;
-  const subpage = !!(device || app);
+  const subpage = !!(device || app || route.downloads);
   const [discovered, setDiscovered] = useState(tab === 'discover');
   const readDiscover = useRef<() => DiscoverState>(null);
   const previous = useRef<HTMLElement>(null);
@@ -77,7 +81,7 @@ export function App() {
       history.replaceState({ ...route, discover }, '');
       next = { ...next, discover };
     }
-    if (!next.overlay && (next.device || next.app) && document.activeElement instanceof HTMLElement) {
+    if (!next.overlay && (next.device || next.app || next.downloads) && document.activeElement instanceof HTMLElement) {
       previous.current = document.activeElement;
     }
     history.pushState(next, '');
@@ -97,7 +101,15 @@ export function App() {
   }
 
   const open = (app: CatalogRow) => push({ tab, app });
-  const topic = device ? '设备信息说明' : '数据来源';
+  const topic = device ? '设备信息说明' : route.downloads ? '下载说明' : '数据来源';
+  function renderSubpage() {
+    if (device) return <Device {...startup} />;
+    if (startup.readFailed && !startup.snapshot) return <Notice retry={startup.retry}>无法打开本地目录</Notice>;
+    if (!app) return <DownloadPage downloads={downloads} />;
+    return <DetailPage key={app.id} app={app} favorites={favorites} downloads={downloads}
+      automatic={tab !== 'mine'} offline={startup.offline}
+      revision={startup.snapshot && startup.catalogRevision + ':' + startup.snapshot.generation} />;
+  }
   return (
     <IconRevision value={startup.catalogRevision}>
       <div className="app-window">
@@ -126,6 +138,11 @@ export function App() {
         )}
         <main aria-label="我的" inert={!!overlay} hidden={subpage || tab !== 'mine'}>
           <PageHeader title="我的" />
+          <button className="btn-fluent btn-ghost option download-link" onClick={() => push({ tab, downloads: true })}>
+            <Download aria-hidden="true" />下载任务
+            {downloads.tasks && <CountBadge value={downloads.tasks.length} />}
+            <ChevronRight aria-hidden="true" />
+          </button>
           <h3>本地收藏{favorites.apps && <CountBadge value={favorites.apps.length} />}</h3>
           {tab === 'mine' && startup.readFailed && !startup.snapshot && <Notice retry={startup.retry}>无法打开本地目录</Notice>}
           {favorites.readFailed && <Notice retry={favorites.retry}>无法读取收藏</Notice>}
@@ -135,13 +152,9 @@ export function App() {
             : !favorites.readFailed && !startup.readFailed && <Loading>正在读取收藏…</Loading>}
         </main>
         {subpage ? (
-          <main ref={detail} inert={!!overlay} tabIndex={-1} aria-label={app?.name || '设备信息'} className="subpage">
-            {app ? startup.readFailed && !startup.snapshot
-              ? <Notice retry={startup.retry}>无法打开本地目录</Notice>
-              : <DetailPage key={app.id} app={app} favorites={favorites} automatic={tab !== 'mine'}
-                  revision={startup.snapshot && startup.catalogRevision + ':' + startup.snapshot.generation}
-                  offline={startup.offline} />
-              : <Device {...startup} />}
+          <main ref={detail} inert={!!overlay} tabIndex={-1}
+            aria-label={app?.name || (route.downloads ? '下载任务' : '设备信息')} className="subpage">
+            {renderSubpage()}
           </main>
         ) : (
           <nav aria-label="主导航" inert={!!overlay}>
@@ -157,6 +170,8 @@ export function App() {
           <Dialog title={topic}>
             {device ? (
               <p>系统版本和支持的处理器架构（ABI）由 Android 提供。架构按系统偏好排序，读取失败不影响浏览。</p>
+            ) : route.downloads ? (
+              <p>每个项目显示最近一次下载。文件保存在叶子的私有目录。核验会核对官方摘要、包名和设备要求。签名证书仅供核对，下载后不会自动安装。</p>
             ) : (
               <p>首页展示精选收录库中的 Android 应用。目录随包提供，联网同步后保存在本机。详情中的版本和说明来自有效发布仓，收藏按源码仓保存在本机。</p>
             )}

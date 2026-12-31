@@ -323,6 +323,7 @@ mod unverified_gate_tests {
         let mut detail = crate::models::AppDetail {
             release_target: None,
             release: Some(crate::models::ReleaseRecord {
+                apk_checksums: None,
                 repo: "acme/unverified".into(),
                 id: None,
                 page: None,
