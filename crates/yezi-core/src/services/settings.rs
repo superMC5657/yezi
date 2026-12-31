@@ -520,6 +520,15 @@ mod setting_gate_tests {
         assert_eq!(state.mirror.lock().unwrap().active_mirror_prefix(), None);
     }
 
+    #[cfg(not(yezi_desktop))]
+    #[test]
+    fn custom_scan_dirs_setting_is_unavailable() {
+        for value in ["[]", "not-json"] {
+            assert!(super::prepared_setting_value("custom_scan_dirs", value).is_err());
+        }
+    }
+
+    #[cfg(yezi_desktop)]
     #[test]
     fn custom_scan_dirs_setting_is_validated_on_save() {
         assert!(validate_setting_value("custom_scan_dirs", r#"["C:\\"]"#).is_err());

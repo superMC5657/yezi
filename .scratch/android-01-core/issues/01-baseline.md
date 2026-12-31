@@ -36,3 +36,11 @@ Status: needs-triage
 
 - `cargo tree --locked -p yezi-core --target aarch64-linux-android -e normal,build` 与 `-e normal,build,dev --features test-isolated-config` 均含 yezi-desktop、yezi-scanner、yezi-plugins。追加检查 `-e features -i reqwest@0.12` 和 `-e features -i libsqlite3-sys`，rusqlite 0.32.1 → libsqlite3-sys 0.30.1 启用 bundled，reqwest 0.12.28 默认 TLS → hyper-tls 0.6.0 / native-tls 0.2.18 → openssl-sys 0.9.118。
 - `cargo check --locked -p yezi-core --lib --target aarch64-linux-android` 首次退出 101，首个失败是 openssl-sys 找不到目标 OpenSSL（`base-arm.txt`）。基线未链接尚不存在的示例，目标构建和最终链接见 01-04。未推送或触发远端 CI，其他宿主平台没有本提交实测。
+
+### 2027-01-01 · 复审核验
+
+固定基线 `aa283a8d7bc1f7f0c7da9003804bf932ea28df84`，交付 `ce576f5c`，第二轮审查对象 `982a1651`。两轮分别用 `git rev-parse`、`git diff --merge-base`、`git log <基线>..HEAD --oneline` 和 `git ls-files --others --exclude-standard` 核对。分别为 5/6 个提交，45/59 个文件，未跟踪均为 0。复核两壳的 prepare、bootstrap_prepared 及 catalog().search_apps 调用链。
+
+- Windows 10 19045 x64 MSVC，rustc 1.101.0 (4fe83d837)、Cargo 1.101.0 (6b5fa4792)，Node 24.14.0、pnpm 10.33.0、Python 3.13.0。用 `rustc -Vv`、`cargo -V`、`rustup target list --installed` 与 SDK source.properties 核对 Platform 36 rev 2、NDK 29.0.14206865、Clang 21.0.0，ARM64 API 24。
+- 只读复核原开发进程的 `baseZ-test*.txt`、`base-pnpm-check.txt`、`base-arm.txt`。Windows 核心、Tauri、GPUI、工作区分别通过 393、44、715、2808，Web 2591 通过。目标首个失败仍为 openssl-sys 0.9.118 缺少目标 OpenSSL。未重复检出或重跑旧提交。交付 `ce576f5c` 的独立 ARM64 干净构建、Windows 核心 398 项和宿主离线样例均通过，追加的目标测试编译失败见 01-02。
+- 复审日志根目录 `Z:\rust_workplace\yezi-01-review-ce576f5c`。Rust 桌面命令清空 ANDROID_HOME、ANDROID_SDK_ROOT、ANDROID_NDK_HOME、NDK_HOME，APPDATA、LOCALAPPDATA、TEMP/TMP 分别指向日志根下的 roaming、local、tmp，使用反斜杠。交叉编译使用单独子进程与 CARGO_TARGET_DIR。本地提交未触发远端 CI。

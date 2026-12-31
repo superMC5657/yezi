@@ -46,7 +46,8 @@ pub struct BootstrapOptions {
     /// 是否在启动期尝试注册共享的 `yezi://` 深链协议。
     #[cfg(yezi_desktop)]
     pub register_protocol: bool,
-    /// 是否在引导第一步初始化全局独立滚动日志器（测试进程多次 bootstrap 时可置 `false` 跳过）。
+    /// 使用内置滚动日志器。桌面在打开数据库前初始化，Android 在数据库与目录初始化
+    /// 成功后绑定私有日志目录。使用外部日志器时关闭此选项。
     pub init_logger: bool,
 }
 

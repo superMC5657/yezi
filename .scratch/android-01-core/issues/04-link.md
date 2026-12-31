@@ -30,3 +30,11 @@ Status: needs-triage
 - 产物 SHA-256 为 `8908d7334e256256ac116948ca2294c2b7643b4d29f3d79d77ea0c0094bb7848`。样例只导入 std 与 yezi_core。默认读本地详情摘要，完整详情由运行参数 `--fetch-detail` 控制，本轮没有请求远端。
 - `cargo tree --locked -p yezi-core --target aarch64-linux-android -e normal,build --prefix none -f "{p} {f}"` 确认 reqwest 0.12.28 开启 rustls-tls-webpki-roots，libsqlite3-sys 0.30.1 启用 bundled，无 native-tls、openssl-sys。桌面 reqwest 特性保持不变。Windows `cargo test --locked -p yezi-net --lib proxy::` 22 通过。设置进程级 OPENSSL_CONF 修复本地工具配置后，`python scripts/test-offline-https-manual-archive.py` 用临时 CA 和回环服务器通过。额外以不同 CA 做反向对照，连接被拒，服务端收到 0 个 HTTP 请求，见同级 `tls-negative.txt`。未修改系统信任库。
 - 设备运行、Android TLS 握手、APK 和签名均未执行。本步只验证目标编译与链接，宿主运行见 01-05。
+
+### 2027-01-01 · 复审通过
+
+`14d56af6fd13ba74f4d0bc0b52ce2f0bef6aa9b3`，Windows 10 x64 MSVC，Rust/Cargo 1.101.0、Python 3.13.0、SDK 36 rev 2、NDK 29.0.14206865、Clang 21.0.0，aarch64-linux-android API 24。按指南设置独立构建目录 `Z:\rust_workplace\yezi-01-review-ce576f5c\final-14d56af6`，`CARGO_BUILD_JOBS=6`，`CARGO_NET_OFFLINE=true`，`python scripts/check-android-core.py` 退出 0。复审根目录 `final-arm.log` 保留命令和 readelf 原文。
+
+- ARM64 库默认及隔离特性检查、模型与资产测试编译、核心测试编译、默认库构建、`cargo build --locked -p yezi-core --target aarch64-linux-android --example android_core_smoke` 各自通过。reqwest 0.12.28 启用 rustls-tls-webpki-roots，libsqlite3-sys 0.30.1 使用 bundled。
+- `aarch64-linux-android/debug/examples/android_core_smoke`，58,577,544 字节，SHA-256 `f369a38d85f818a9e9b187329863e16d76d5727e4a524d69eb2c88350648b4b3`。`llvm-readelf -h -l -d` 显示 ELF64 AArch64、/system/bin/linker64，NEEDED 仅 libdl.so、libm.so、libc.so。`llvm-nm -C --defined-only` 确认启动、快照、搜索、完整详情、收藏、事件、关闭与 SQLite 符号均保留，无桌面历史清理符号。
+- Windows `982a1651` 用 Git for Windows OpenSSL 3.5.5 及其进程级 OPENSSL_CONF 运行 `python scripts/test-offline-https-manual-archive.py`，固定回环镜像 1 项通过。另用开发夹具的本地副本 `python "$logs\tls-negative.py"` 做错误 CA 对照，内部请求按预期失败，服务端 0 个 HTTP 请求，对照退出 0。未修改系统信任库。Android 设备 TLS 握手未执行，不能由链接推断。

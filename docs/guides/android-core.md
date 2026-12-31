@@ -25,7 +25,7 @@ cargo run --locked -p yezi-core --example android_core_smoke -- (Join-Path ([IO.
 python scripts/check-android-core.py
 ```
 
-第二条 Cargo 命令在宿主机离线启动一次。样例接收尚不存在的绝对目录，自行创建数据、缓存和日志子目录。默认从内置种子搜索 LocalSend，检查本地详情、收藏和事件后关闭。仅在显式传入 `--fetch-detail` 时请求远端详情，独立检查不使用此参数。
+第二条 Cargo 命令在宿主机离线启动一次。样例接收尚不存在的绝对目录，创建根目录并注入数据、缓存和日志路径。宿主离线运行关闭后台任务和内置日志，子目录按需创建。Android 启动时逐个创建并验证三个目录。默认从内置种子搜索 LocalSend，检查本地详情、收藏和事件后关闭。仅在显式传入 `--fetch-detail` 时请求远端详情，独立检查不使用此参数。
 
 [检查脚本](../../scripts/check-android-core.py) 只在子进程中设置 `CC_aarch64_linux_android`、`CXX_aarch64_linux_android`、`AR_aarch64_linux_android` 及对应的 Cargo 目标链接器与参数。C/C++ 使用 NDK 的 `aarch64-linux-android24-clang` / `clang++` 包装器和 `llvm-ar`。最终链接直接调用 Clang 并传入 `--target=aarch64-linux-android24`，避免 Windows 命令脚本的长度限制。无需修改全局 Cargo 配置，也不要给 Android 指定宿主机的 `OPENSSL_DIR` 或 SQLite 库。
 

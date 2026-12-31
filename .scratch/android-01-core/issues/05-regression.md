@@ -40,3 +40,28 @@ Status: needs-triage
 **未执行**　Linux 和 macOS 无对应本机环境。本地提交未推送，未触发远端 CI，无本提交的其他平台 CI 结果。其余默认忽略的发行、签名、外部夹具及性能场景未作为本步验收运行。没有产品 UI 改动，两个壳的运行证据为桥接与 headless 测试，未进行设备运行或手机 UI 验收。
 
 移除基线工作树后的独立复验记录在 `recheck.txt`。Tauri 构建、Tauri 测试与工作区测试均退出 0，计数与上表一致。
+
+### 2027-01-01 · 复审通过
+
+固定基线 `aa283a8d`，最终代码 `14d56af6`。Windows 10 19045 x64 MSVC，Rust/Cargo 1.101.0，Node 24.14.0、pnpm 10.33.0，交叉编译和隔离路径见 01-01、01-04。复审日志根 `Z:\rust_workplace\yezi-01-review-ce576f5c`。
+
+- `cargo test --locked -p yezi-core` 中架构守卫 29 项均通过。新增 rfd 负例与 yezi-plugins 一样，由 Android 测试目标间接引入改名的构建依赖，守卫在测试树检出，普通树通过。GPUI 离线夹具经核心门面保留可信来源，通道与私有日志测试复用独立进程夹具。
+- `cargo run --locked -p yezi-core --example android_core_smoke -- <复审日志根>\host-final` 离线运行，输出 `startup 1: localsend/localsend`，退出 0。实际只按需创建 data 子目录。未使用 --fetch-detail。
+- `ce576f5c` 执行 `pnpm install --frozen-lockfile` 首次因重定向 LOCALAPPDATA 后存储路径变化而中止，恢复已有 pnpm 存储路径后通过，未清空 node_modules。隔离进程 `pnpm check` 198 文件、2591 通过、1 跳过，`pnpm build` 通过，见 install2.log、check.log、build.log。两轮无前端代码变更。
+- `14d56af6` 的 `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo build --locked -p yezi-tauri`、`cargo build --locked -p yezi-gpui` 均通过。下表为独立运行计数，日志 final-*.log 与 r2-workspace.log。
+
+| 命令 | 通过 | 失败 | 忽略 |
+| --- | ---: | ---: | ---: |
+| `cargo test --locked -p yezi-core` | 400 | 0 | 7 |
+| `cargo test --locked -p yezi-tauri` | 45 | 0 | 4 |
+| `cargo test --locked -p yezi-gpui` | 716 | 0 | 11 |
+| `cargo test --locked --workspace` | 2819 | 0 | 58 |
+| `cargo test --locked -p yezi-net --lib proxy::` | 22 | 0 | 0 |
+
+逐条比对开发记录 recheck-test_--locked_--workspace.txt 与 r2-workspace.log 的通过用例，后者多 4 项，包含宿主识别、Android 标识、私有日志换目录与写权限恢复。无先前通过用例缺失。
+
+Tauri stable 用 mock WebView 调真实 IPC，GPUI preview 通过 AppStore、AppImportModal 与插件页 headless 测试。两壳各自验证启动快照、LocalSend 搜索、临时便携目录扫描、下载取消、插件启停、滞后恢复和退出。Tauri 保留切换后的重试，GPUI 保留终态任务。
+
+另对 `982a1651` 源码的核心与 GPUI 测试程序和第一轮修复后的 Tauri 测试程序使用与配置摘要一致的 Bun 1.5.0，YEZI_TEST_BUN_EXE 指向本机固定版本，YEZI_TEST_PACKAGES 使用复制到复审目录的两个离线回显包。两壳 `fixed_plugin_packages --ignored --nocapture --test-threads=1` 各 1 项通过（Tauri PID 21812，GPUI PID 27836），核心 `services::plugins::tests::managed:: --ignored --nocapture --test-threads=1` 3 项通过，见 bun-*.log。补测不加到默认计数。
+
+无产品 UI 变更，未运行视觉验收。Linux、macOS 无本机执行环境，禁止推送且未触发 CI，跨系统结论待验证。其余默认忽略场景未执行。设备、APK、Android TLS 握手均未执行。

@@ -247,6 +247,10 @@ fn locale_from_settings_map(map: &std::collections::HashMap<String, String>) -> 
 }
 
 #[cfg(test)]
+#[path = "../../../tests/fixtures/fresh_process.rs"]
+mod fresh_process;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -272,22 +276,9 @@ mod tests {
     fn gpui_shell_defaults_to_preview_channel_while_core_stays_stable() {
         // Process channel is write-once. Read the uninjected default before
         // another test can bootstrap the preview runtime in this process.
-        const CHILD: &str = "YEZI_TEST_FRESH_CHANNEL";
-        if std::env::var_os(CHILD).is_none() {
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "tests::gpui_shell_defaults_to_preview_channel_while_core_stays_stable",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            let output = String::from_utf8_lossy(&result.stdout);
-            assert!(
-                result.status.success() && output.contains("1 passed"),
-                "{output}{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
+        if super::fresh_process::rerun_in_fresh_process(
+            "tests::gpui_shell_defaults_to_preview_channel_while_core_stays_stable",
+        ) {
             return;
         }
         let rt = tokio::runtime::Builder::new_current_thread()

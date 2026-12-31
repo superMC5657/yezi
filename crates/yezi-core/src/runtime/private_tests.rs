@@ -47,6 +47,44 @@ async fn private_directories_never_fall_back_and_failed_initialization_can_retry
     assert!(core.shutdown().await);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn private_paths_reject_existing_directories_without_file_creation_rights() {
+    let root = tempfile::tempdir().unwrap();
+    let opts = options(root.path());
+    let paths = private_paths(&opts).unwrap();
+    for (kind, path) in [
+        ("data", paths.data_dir),
+        ("cache", paths.cache_dir),
+        ("log", paths.log_dir),
+    ] {
+        // WD 只禁止在这个空夹具目录创建文件，保留遍历和移除目录的权限。
+        let acl = |action, rule| {
+            let output = std::process::Command::new("icacls.exe")
+                .arg(&path)
+                .args([action, rule])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        acl("/deny", "*S-1-1-0:(WD)");
+        let denied = std::fs::File::create(path.join("probe"));
+        let result = private_paths(&opts);
+        acl("/remove:d", "*S-1-1-0");
+        assert_eq!(
+            denied.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(
+            matches!(result, Err(BootstrapError::Directory {kind: rejected, path: failed, ..})
+            if rejected == kind && failed == path)
+        );
+        private_paths(&opts).unwrap();
+    }
+    let core = open(opts).unwrap();
+    assert!(core.shutdown().await);
+}
+
 #[tokio::test]
 async fn seed_and_favorites_survive_cache_loss_and_repeated_shutdown() {
     let root = tempfile::tempdir().unwrap();
@@ -141,22 +179,16 @@ async fn private_runtime_recovers_signals_and_cancels_a_queued_catalog_sync() {
     assert!(stream.try_event().is_none());
 }
 
-// 进程日志入口只能安装一次，单独运行以免捕获其他测试的日志。
+#[cfg(yezi_desktop)]
+#[path = "../../../../tests/fixtures/fresh_process.rs"]
+mod fresh_process;
+
 #[cfg(yezi_desktop)]
 #[tokio::test]
 async fn private_logger_reopens_after_failed_bootstrap_and_shutdown() {
-    const CHILD: &str = "YEZI_TEST_PRIVATE_LOGGER";
-    if std::env::var_os(CHILD).is_none() {
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "runtime::private_tests::private_logger_reopens_after_failed_bootstrap_and_shutdown", "--nocapture"])
-            .env(CHILD,"1")
-            .output().unwrap();
-        let stdout = String::from_utf8_lossy(&result.stdout);
-        assert!(
-            result.status.success() && stdout.contains("private logs verified"),
-            "{stdout}{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+    if fresh_process::rerun_in_fresh_process(
+        "runtime::private_tests::private_logger_reopens_after_failed_bootstrap_and_shutdown",
+    ) {
         return;
     }
     let root = tempfile::tempdir().unwrap();
@@ -191,5 +223,4 @@ async fn private_logger_reopens_after_failed_bootstrap_and_shutdown() {
     let b = std::fs::read_to_string(root.path().join("second/yezi.log")).unwrap();
     assert!(a.contains("first-private-log") && !a.contains("second-private-log"));
     assert!(b.contains("second-private-log") && !b.contains("first-private-log"));
-    println!("private logs verified");
 }
