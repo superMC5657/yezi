@@ -40,7 +40,7 @@ def main():
             subprocess.run(["cargo", "test", "--locked", "--offline", "-p", "yezi-core", "--lib",
                             "private_https_transfer_and_inspection", "--", "--ignored", "--test-threads=1"],
                            cwd=Path(__file__).resolve().parents[3], env=env, check=True)
-            assert seen == [PATH] * 6, seen
+            assert seen == [PATH] * 7, seen
         finally:
             server.shutdown()
             thread.join()

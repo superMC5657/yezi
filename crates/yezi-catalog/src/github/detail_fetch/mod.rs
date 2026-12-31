@@ -599,7 +599,7 @@ fn published_sha256(asset: &GitHubAssetResponse) -> Option<&str> {
         .digest
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"))
-        .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|d| yezi_model::digest::is_sha256_hex(d))
 }
 
 fn build_release_assets(

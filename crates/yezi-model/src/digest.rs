@@ -9,6 +9,11 @@ pub fn sha256_digest_hex(data: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// A published SHA-256 or certificate fingerprint must be exactly 32 hex-encoded bytes.
+pub fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// 校验实际 SHA-256 哈希值与期望哈希值是否匹配（大小写不敏感且去除首尾空白）。
 pub fn verify_sha256_str(actual_hex: &str, expected_hex: &str) -> bool {
     let exp = expected_hex.trim();
@@ -100,6 +105,10 @@ mod tests {
     fn sha256_digest_and_verify_work_case_insensitively() {
         let digest = sha256_digest_hex(b"yezi");
         assert_eq!(digest.len(), 64);
+        assert!(is_sha256_hex(&digest.to_uppercase()));
+        for invalid in [&digest[..63], &format!("{digest} "), &"x".repeat(64)] {
+            assert!(!is_sha256_hex(invalid));
+        }
         assert!(verify_sha256_str(
             &digest,
             &format!("  {}  ", digest.to_uppercase())

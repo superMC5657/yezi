@@ -327,6 +327,8 @@ async fn private_https_transfer_and_inspection() {
             );
         })
         .await;
+    let (send_late, late) = tokio::sync::oneshot::channel();
+    let mut delayed = Some(late);
     for (n, check, status) in [
         (1, ApkChecksum::Available, Status::Blocked),
         (2, ApkChecksum::Available, Status::Blocked),
@@ -335,6 +337,36 @@ async fn private_https_transfer_and_inspection() {
         (5, ApkChecksum::Available, Status::Blocked),
         (6, ApkChecksum::Available, Status::Verified),
     ] {
+        if n == 6 {
+            // Hold a real downloaded candidate in the native reader. A cancelled
+            // bridge call may still try to deliver its result after the retry.
+            let req = choose(&rt, 60, &release(check)).await;
+            let id = req.attempt_id.clone();
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let pending = delayed.take().unwrap();
+            rt.start_apk_download(
+                req,
+                device(),
+                move |_| async move {
+                    started.send(()).unwrap();
+                    pending.await.ok()
+                },
+                || {},
+            )
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), ready)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                rt.apk_downloads().await.unwrap().tasks[0].status,
+                Status::Inspecting
+            );
+            let cancelled = rt.cancel_apk_download(id.clone()).await.unwrap();
+            assert_eq!(cancelled.tasks[0].status, Status::Cancelled);
+            assert!(!dir.path().join("apk-downloads").join(id).exists());
+        }
         let req = choose(&rt, n, &release(check)).await;
         let path = dir.path().join("apk-downloads").join(&req.attempt_id);
         let read = path.clone();
@@ -389,6 +421,8 @@ async fn private_https_transfer_and_inspection() {
             rt.recheck_apk(req.attempt_id, device()).await.unwrap();
         }
     }
+    assert!(send_late.send(facts()).is_err());
+    assert_eq!(wait_done(&rt).await.attempt_id, format!("{:032x}", 6));
     assert!(rt.shutdown().await);
     drop(rt);
     let rt = runtime(&dir);

@@ -12,6 +12,20 @@ pub(crate) struct Cancel {
     attempt_id: String,
 }
 
+// Tauri deserializes named arguments separately and ignores extra siblings.
+fn only_request(body: &serde_json::Value) -> bool {
+    body.as_object()
+        .is_some_and(|args| args.len() == 1 && args.contains_key("request"))
+}
+
+#[cfg(target_os = "android")]
+fn validate_envelope(envelope: &tauri::ipc::Request<'_>) -> Reply<()> {
+    match envelope.body() {
+        tauri::ipc::InvokeBody::Json(body) if only_request(body) => Ok(()),
+        _ => Err("invalid_request"),
+    }
+}
+
 #[cfg(target_os = "android")]
 fn notify(app: &tauri::AppHandle) {
     use tauri::Manager;
@@ -28,9 +42,12 @@ pub(crate) async fn apk_downloads(session: SessionState<'_>) -> Reply<ApkSnapsho
 #[cfg_attr(target_os = "android", tauri::command)]
 pub(crate) async fn cancel_apk_download(
     #[cfg(target_os = "android")] app: tauri::AppHandle,
+    #[cfg(target_os = "android")] envelope: tauri::ipc::Request<'_>,
     session: SessionState<'_>,
     request: Cancel,
 ) -> Reply<ApkSnapshot> {
+    #[cfg(target_os = "android")]
+    validate_envelope(&envelope)?;
     let snapshot = session
         .running()
         .await?
@@ -48,13 +65,8 @@ pub(crate) async fn start_apk_download(
     session: SessionState<'_>,
     request: StartApk,
 ) -> Reply<ApkSnapshot> {
-    // Tauri deserializes named arguments separately and ignores extra siblings.
     #[cfg(target_os = "android")]
-    if !matches!(envelope.body(), tauri::ipc::InvokeBody::Json(body)
-        if body.as_object().is_some_and(|args| args.len() == 1 && args.contains_key("request")))
-    {
-        return Err("invalid_request");
-    }
+    validate_envelope(&envelope)?;
     let core = session.running().await?;
     #[cfg(target_os = "android")]
     let (device, inspect, changed) = {
@@ -87,7 +99,12 @@ mod tests {
         session.open(move || Ok(paths), || {}).await.unwrap();
         let id = "a".repeat(32);
         let request = json!({"appId":"owner/repo", "selectionKey":"b".repeat(64), "attemptId":id});
+        assert!(only_request(&json!({"request": request})));
+        assert!(only_request(&json!({"request": {"attemptId": id}})));
         for key in ["url", "path", "sha256", "fileName", "attempt_id"] {
+            for body in [request.clone(), json!({"attemptId":id})] {
+                assert!(!only_request(&json!({"request":body,(key):"forged"})));
+            }
             let mut forged = request.clone();
             forged[key] = json!("forged");
             assert!(from_value::<StartApk>(forged).is_err());

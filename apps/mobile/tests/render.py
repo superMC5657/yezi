@@ -73,6 +73,13 @@ def mobile(browser):
           window.dispatchEvent(new Event('yezi://downloads-changed'));
           return downloads;
         };
+        window.taskList = long => {
+          const task = downloads.tasks[downloads.tasks.length - 1];
+          const rows = long ? apps.slice(1, 14).map(app => ({...task, app_id: app.id, release_repo: app.id,
+            attempt_id: app.id, file_name: app.name + '.apk', digest: 'pending', status: 'interrupted', reason: null})) : [];
+          downloads = {revision: downloads.revision + 1, tasks: [...rows, task]};
+          window.dispatchEvent(new Event('yezi://downloads-changed'));
+        };
         window.__TAURI_INTERNALS__ = {
           async invoke(name, args) {
             switch (name) {
@@ -310,10 +317,20 @@ def download_scenarios(page, wait, tap, capture):
     page.evaluate("progress({status: 'blocked', reason: 'digest_unavailable', digest: 'unavailable'})")
     wait("暂时无法核实")
     capture("unavailable")
+    page.evaluate("taskList(true)")
+    wait("下载已中断")
+    scroll = main.evaluate("el => { el.scrollTop = el.scrollHeight; return el.scrollTop }")
+    assert scroll > 0
     tap("查看详情")
     wait("刷新详情")
+    assert main.evaluate("el => el.scrollTop") == 0
     tap("返回")
     wait("暂时无法核实")
+    assert main.evaluate("el => el.scrollTop") == scroll
+    expect(page.get_by_role("button", name="查看详情")).to_be_focused()
+    capture("list-return")
+    page.evaluate("taskList(false)")
+    expect(page.get_by_text("下载已中断")).to_have_count(0)
     page.evaluate("progress({status: 'cancelled', reason: null, digest: 'pending'})")
     tap("重试下载")
     wait("正在下载")

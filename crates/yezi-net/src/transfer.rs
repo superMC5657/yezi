@@ -306,7 +306,7 @@ async fn receive_private(
     if asset
         .sha256
         .as_deref()
-        .is_some_and(|v| v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .is_some_and(|v| !yezi_model::digest::is_sha256_hex(v))
     {
         return Err(PrivateError::InvalidDigest);
     }

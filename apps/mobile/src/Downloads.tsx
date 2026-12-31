@@ -68,14 +68,14 @@ function Evidence({ task }: { task: DownloadTask }) {
   </>;
 }
 
-function TaskRow({ task, downloads, retry, openDetail }: {
-  task: DownloadTask; downloads: Downloads; retry: boolean; openDetail?: () => void;
+function TaskRow({ task, downloads, retry, openDetail, stale }: {
+  task: DownloadTask; downloads: Downloads; retry: boolean; stale?: boolean; openDetail?: () => void;
 }) {
   const { app_id, status, received, total, digest, reason } = task;
   const busy = downloads.pending.has(app_id);
   const running = active(task);
   const failed = status === 'failed' || status === 'blocked';
-  const refresh = digest === 'unavailable' || digest === 'conflict' || reason === 'selection_changed';
+  const refresh = digest === 'unavailable' || digest === 'conflict' || (openDetail && (reason === 'selection_changed' || stale));
   const retryable = !refresh && retry && (failed || status === 'cancelled' || status === 'interrupted');
   return <article className="apk-task">
     <div className="task-heading">
@@ -117,15 +117,15 @@ export function DownloadPage({ downloads, openDetail }: {
 }) {
   const { tasks, readFailed } = downloads;
   return <>
-    <PageHeader title="下载任务" count={tasks?.length} />
+    <PageHeader title="下载任务" count={readFailed ? undefined : tasks?.length} />
     <ReadError downloads={downloads} />
     {!tasks && !readFailed && <Loading>正在读取下载任务…</Loading>}
     {tasks?.length === 0 && !readFailed && <p className="empty">还没有下载任务，可从应用详情选择 APK。</p>}
     {tasks?.map(task => {
       const error = downloads.error(task.app_id, task, task.selection_key);
       return <div key={task.attempt_id}>
-        <TaskRow task={task} downloads={downloads} retry openDetail={() => openDetail(task.app_id)} />
-        {error && <Notice>{error}</Notice>}
+        <TaskRow task={task} downloads={downloads} retry stale={error?.refresh} openDetail={() => openDetail(task.app_id)} />
+        {error && <Notice>{error.message}</Notice>}
       </div>;
     })}
   </>;
@@ -146,7 +146,7 @@ export function DetailDownload({ downloads, id, detail, choice }: {
   if (!eligible && !task) return null;
   return <>
     <ReadError downloads={downloads} />
-    {error && <Notice>{error}</Notice>}
+    {error && <Notice>{error.message}</Notice>}
     {eligible && !running && !current && <button className="btn-fluent btn-primary apk-start"
       disabled={!downloads.tasks || downloads.readFailed || busy} aria-busy={busy}
       onClick={() => downloads.start(id, key)}>

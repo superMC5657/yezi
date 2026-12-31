@@ -1,0 +1,244 @@
+== reader.log ==
+Yezi03
+OK
+ro.product.model Android SDK built for x86_64
+ro.product.cpu.abilist x86_64
+ro.build.version.sdk 36
+ro.build.version.release 16
+sys.boot_completed 1
+init.svc.bootanim stopped
+Physical size: 1080x2400 Physical density: 420 Current WebView Update Service state
+  Current WebView package (name, version): (com.android.webview, 133.0.6943.137)
+airplane_mode_on=1 Wifi is disabled
+Wifi scanning is only available when wifi is enabled no routes
+old debug 4e9f3cee899bc0e4ec4b698010778c02e6fd4c4eb4991336fdd318de1239f699
+Only fixed LocalSend metadata and no favorites confirmed
+Success
+Performing Streamed Install
+Success
+org.yezi.readertest 0cc73f60b11ebab93b1c43cfec58d769ffe142b15419ca5bb170a39a5f575f55
+INSTRUMENTATION_RESULT: passed=plain,arm,misplaced,truncated,wrong,feature,required,future,unsigned,broken,disguised,path
+INSTRUMENTATION_RESULT: plain={"package_name":"org.localsend.localsend_app","version_code":25,"version_name":"2.5.0","signer_sha256":["7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"],"min_sdk":24,"split":false,"native_abis":[],"device_sdk":36,"device_abis":["x86_64"],"system_version":"16"}
+INSTRUMENTATION_CODE: -1
+== install.log ==
+Performing Streamed Install
+Success
+com.yezi.mobile.debug d6435d8571dd88e3b3f1fb1ca6afde590442a37036796cb737a8c2523087b5eb
+18705
+host-17 tcp:18705 tcp:18705
+== scenario.log ==
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1723
+WaitTime: 1736
+Complete
+== scenario1.log ==
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, intent has been delivered to currently running top-most instance.
+Status: ok
+LaunchState: UNKNOWN (0)
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 0
+WaitTime: 9
+Complete
+available 4fd8ae849b1c9aaa2a305d85c2adcc86f1ef9e505297dd540da3c8eb295fd89f
+outer {
+  "error": "invalid_request"
+}
+forged {
+  "error": "invalid args `request` for command `start_apk_download`: unknown field `url`, expected one of `appId`, `selectionKey`, `attemptId`, `previousAttemptId`"
+}
+alias {
+  "error": "selection_changed"
+}
+[['设备', 888, 68, 44, 44], ['数据来源', 1003, 68, 44, 44], ['清除条件', 955, 194, 80.91071319580078, 44], ['搜索应用', 523, 331, 290.19049072265625, 44], ['清空关键词', 982, 331, 44, 44], ['分类，当前为全部分类', 201, 478, 120.91071319580078, 44], ['平台，当前为 Android', 530, 478, 113.60714721679688, 44], ['重试', 939, 646, 53.220237731933594, 44], ['查看 LocalSend 详情', 541, 835, 380.19049072265625, 60]]
+start 2398 [412, 818, 2.625] [[88.38095092773438, 766, 855, 412, 412]] LS LocalSend  跨平台的开源局域网文件传输工具，无需互联网，基于安全协议高速传输。  收藏 刷新详情  当前离线，显示缓存详情  项目信息
+progress 2398 [412, 818, 2.625] [[183.23809814453125, 766, 950, 412, 412]] LS LocalSend  跨平台的开源局域网文件传输工具，无需互联网，基于安全协议高速传输。  收藏 刷新详情  当前离线，显示缓存详情  项目信息
+progress 2398 ec4439a0fe04c65fbbb6564e10f776bd downloading 917504 pending None
+cancel with extra path {'error': 'invalid_request'} 999424 1179648
+cancelled 2398 [412, 818, 2.625] [[153.90475463867188, 766, 920, 412, 412]] LS LocalSend  跨平台的开源局域网文件传输工具，无需互联网，基于安全协议高速传输。  收藏 刷新详情  当前离线，显示缓存详情  项目信息
+cancelled 2398 ec4439a0fe04c65fbbb6564e10f776bd cancelled 1327104 pending None
+files/yezi/apk-downloads:
+task 2398 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  取消下载  正在下载  832.
+task 2398 a60e1f82b2de1b2b327b7e8127dd0b2e downloading 1097728 pending None
+files/yezi/apk-downloads:
+a60e1f82b2de1b2b327b7e8127dd0b2e
+files/yezi/apk-downloads/a60e1f82b2de1b2b327b7e8127dd0b2e:
+transfer.part
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1170
+WaitTime: 1174
+Complete
+interrupted 2716 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  重试下载  下载已中断
+interrupted 2716 a60e1f82b2de1b2b327b7e8127dd0b2e interrupted 0 pending None
+files/yezi/apk-downloads:
+mismatch 2716 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  重试下载  核验未通过  文件
+mismatch 2716 548128df3cfb8468c77bc0b7d01ae2a5 blocked 4202898 mismatch digest_mismatch
+files/yezi/apk-downloads:
+landscape 2716 [818, 388, 2.625] [[0, 336, 336, 720, 720]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  取消下载  正在下载  416.
+landscape 2716 fab1d9ab9b40729402beb272029e83b1 downloading 655360 pending None
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 123
+WaitTime: 132
+Complete
+background 2716 [818, 388, 2.625] [[0, 336, 336, 720, 720]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  取消下载  正在下载  1.8
+background 2716 fab1d9ab9b40729402beb272029e83b1 downloading 2097152 pending None
+verified 2716 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  已下载 · 包名与设备要求相符
+verified 2716 fab1d9ab9b40729402beb272029e83b1 verified 4202898 verified None
+1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff  files/yezi/apk-downloads/fab1d9ab9b40729402beb272029e83b1/complete.apk
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1143
+WaitTime: 1154
+Complete
+restored 2991 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  已下载 · 包名与设备要求相符
+restored 2991 fab1d9ab9b40729402beb272029e83b1 verified 4202898 verified None
+available 9453e30dc7fef9084134ea22d3374cfc28e8f0912d9accd41018f46cbe386971
+{
+  "revision": 1,
+  "tasks": [
+    {
+      "app_id": "localsend/localsend",
+      "attemp
+unverified 2991 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  已下载 · 未校验  上游未提供
+unverified 2991 4e81f10e13ce432990c56e10e4bd8253 completed_unverified 4202898 completed_unverified None
+available 305c9184005d6350c70e31ea0a223200e54954bf2c99f8b1546459a135bfecd4
+{
+  "revision": 5,
+  "tasks": [
+    {
+      "app_id": "localsend/localsend",
+      "attemp
+conflict 2991 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  查看详情  核验未通过  官方
+conflict 2991 39aa3cfa9ab441b0a82b3e47063a27d4 blocked 0 conflict digest_conflict
+conflict-detail 2991 [412, 818, 2.625] [[168, 766, 935, 412, 412]] LO localsend/localsend  跨平台的开源局域网文件传输工具，无需互联网，基于安全协议高速传输。  收藏 刷新详情  当前离线，显示
+files/yezi/apk-downloads:
+available e301b8103953664b8cabbf1ac12d7744273340aa2128da1acbe872d2bbf72a83
+{
+  "revision": 7,
+  "tasks": [
+    {
+      "app_id": "localsend/localsend",
+      "attemp
+unavailable 2991 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  查看详情  核验未通过  暂时无
+unavailable 2991 be77a0fd0389470da38e11e4f8e2a124 blocked 0 unavailable digest_unavailable
+unavailable-detail 2991 [412, 818, 2.625] [[168, 766, 935, 412, 412]] LO localsend/localsend  跨平台的开源局域网文件传输工具，无需互联网，基于安全协议高速传输。  收藏 刷新详情  当前离线，显示
+files/yezi/apk-downloads:
+available None
+== scenario2.log ==
+available 2200a196fa339b15c945350b36974bbd916dd931a3845714a8cc9ce8d9c93214
+wrong 2991 c28626a15aaa4a3286aa1630e1e79274 blocked 4202898 verified package_mismatch
+wrong package_mismatch
+wrong 2991 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  重试下载  核验未通过  文件
+files/yezi/apk-downloads:
+available b8a9e1ac42c04278c3dca47bf6b3b462b95dbf9f0f6e0e1d656ed63ad8f67ca8
+arm 2991 b9c2b6c4caaf43ed830eb62c43a8fe83 blocked 4223450 verified unsupported_abi
+arm unsupported_abi
+files/yezi/apk-downloads:
+available b5e157ed50380841bef02c3ac6e5a3fa2a6fdaf50c588e6756a85aa015f6283c
+feature 2991 f5c9deeb004b4d27b7193214afb9b2a6 blocked 4202898 verified split_apk
+feature split_apk
+files/yezi/apk-downloads:
+available 4dc9991ea4aad2d98ae604ef6bd60a94088bc3927083c6f473608390009e9419
+required 2991 b1e07354d06040f4aa2eddfb4df63ffc blocked 4202898 verified split_apk
+required split_apk
+files/yezi/apk-downloads:
+available d2834c709422e4815cec37dda48721435f0e8f624aaffe79e5384f6f021bacd4
+future 2991 cf3d35131d2d459481f20e60cd8ffea9 blocked 4202898 verified unsupported_sdk
+future unsupported_sdk
+files/yezi/apk-downloads:
+available f6d99e4cd2e50a980a26cb7a78f4573ec7c0959f5e90bca1db94627790f8f07e
+misplaced 2991 62552090348a4430bb99b477e41dd188 blocked 4223447 verified invalid_apk
+misplaced invalid_apk
+files/yezi/apk-downloads:
+available 53699f4dffb4c7ef17c4f8c4284c1cac12b08a6864516f47e05e6c60a951516b
+truncated 2991 6fd0f71466664084a6764fe6f95e904f blocked 4219354 verified invalid_apk
+truncated invalid_apk
+files/yezi/apk-downloads:
+available 426e057110ba260414b66b8fb39629fd9f25c7e4105e1a99f0f0999864f220ad
+broken 2991 eafb22236b3a417f99754d0edb794695 blocked 2500000 verified invalid_apk
+broken invalid_apk
+files/yezi/apk-downloads:
+available acf76c57b2723722f70d45870c6e906c28eb8dbbe36e4c6501852994c9081190
+unsigned 2991 cb63c79be1c94d1aaf8babfd1b7aadf3 blocked 4195147 verified invalid_apk
+unsigned invalid_apk
+files/yezi/apk-downloads:
+available 7940e1e9f5b5a0298f138af88867a5e7a6546537e8a2f875df8ed7b1e9933efd
+disguised 2991 e4a3c24f7b064f5c8877735ffb8d0426 blocked 2300000 verified invalid_apk
+disguised invalid_apk
+files/yezi/apk-downloads:
+available 4fd8ae849b1c9aaa2a305d85c2adcc86f1ef9e505297dd540da3c8eb295fd89f
+stale selection {
+  "error": "selection_changed"
+}
+late 2991 07b5fb9389cb4b3fa177b93cf49a37de downloading 0 pending None
+== scenario3.log ==
+late-first-finished 2991 07b5fb9389cb4b3fa177b93cf49a37de verified 4202898 verified None
+available 2200a196fa339b15c945350b36974bbd916dd931a3845714a8cc9ce8d9c93214
+before-race 2991 8ee321b7c49446f2a0bc685c1d3bbfbe blocked 4202898 verified package_mismatch
+available 4fd8ae849b1c9aaa2a305d85c2adcc86f1ef9e505297dd540da3c8eb295fd89f
+stale selection {
+  "error": "selection_changed"
+}
+late2 2991 5e1cfc7f98d64f009a410bac65046099 downloading 557056 pending None
+cancel + immediately retry, ms until receipt 121.5
+retry 2991 c4be764c7f904b928feb4735f945f7a7 verified 4202898 verified None
+superseded late start {'error': 'already_started'}
+retry 2991 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  已下载 · 包名与设备要求相符
+after-late 2991 c4be764c7f904b928feb4735f945f7a7 verified 4202898 verified None
+files/yezi/apk-downloads:
+c4be764c7f904b928feb4735f945f7a7
+files/yezi/apk-downloads/c4be764c7f904b928feb4735f945f7a7:
+complete.apk
+1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff  files/yezi/apk-downloads/c4be764c7f904b928feb4735f945f7a7/complete.apk
+Performing Streamed Install
+Success
+unmodified x86_64 055a30f02da4fd126e9673085b896dc33e46cb7e1a7a4f6648885e438d41b680
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 944
+WaitTime: 948
+Complete
+production 3563 c4be764c7f904b928feb4735f945f7a7 verified 4202898 verified None
+production 3563 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  已下载 · 包名与设备要求相符
+files/yezi/apk-downloads:
+c4be764c7f904b928feb4735f945f7a7
+files/yezi/apk-downloads/c4be764c7f904b928feb4735f945f7a7:
+complete.apk
+1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff  files/yezi/apk-downloads/c4be764c7f904b928feb4735f945f7a7/complete.apk
+69f4b37779ee27a97e18822df6d5247a263bf364d168e8379eecc3e6f4b46d6b  files/yezi/apk-downloads/c4be764c7f904b928feb4735f945f7a7/complete.apk
+4202898 files/yezi/apk-downloads/c4be764c7f904b928feb4735f945f7a7/complete.apk
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1178
+WaitTime: 1180
+Complete
+changed 3716 c4be764c7f904b928feb4735f945f7a7 blocked 4202898 verified file_changed
+changed 3716 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  重试下载  核验未通过  本地文
+files/yezi/apk-downloads:
+offline 3716 2b009a7eef9c23f61e7429869f27a2f3 failed 0 pending network_failed
+offline 3716 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  重试下载  下载失败  传输失败
+files/yezi/apk-downloads:
+dark 3716 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  重试下载  下载失败  传输失败
+info 3716 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  重试下载  下载失败  传输失败
+back 3716 [412, 818, 2.625] [[0, 766, 766, 412, 412]] 下载任务 1 LocalSend-universal.apk  localsend/localsend · v99  重试下载  下载失败  传输失败
+mine 3716 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 本地收藏 0  还没有收藏，在应用详情中点击「收藏」即可添加。  首页 发现 我的
+no candidate installed, no reverse

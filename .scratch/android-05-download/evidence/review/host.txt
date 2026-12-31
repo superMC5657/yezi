@@ -1,0 +1,177 @@
+56716e485aac94d7ff78664c4538c55a4295dbf2 / Windows x64
+cargo test --locked --offline --workspace --no-fail-fast
+Delivered named passes: 2883, repeated passes: 2885, absent: 0
+New tests: services::apk_download::tests::late_start_cannot_replace_a_newer_terminal_attempt, services::apk_download::tests::mismatch_survives_late_cancel_but_cannot_replace_a_retry
+
+repeat-ws
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.21s
+test result: ok. 49 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.74s
+test result: ok. 602 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 39.22s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+test services::apk_download::tests::late_start_cannot_replace_a_newer_terminal_attempt ... ok
+test services::apk_inspection::tests::apk_checks_manifest_and_actual_library_paths ... ok
+test services::apk_inspection::tests::apk_rejects_partial_identity_and_invalid_signers ... ok
+test services::apk_inspection::tests::apk_requires_independent_exact_package_evidence ... ok
+test services::apk_download::tests::conflict_and_unavailable_never_reach_archive_reader_or_create_files ... ok
+test services::apk_download::tests::cancel_retry_terminal_fence_and_private_write_failures ... ok
+test services::apk_download::tests::mismatch_survives_late_cancel_but_cannot_replace_a_retry ... ok
+test services::apk_download::tests::private_attempts_reject_unbound_expired_moved_and_unproven_selections ... ok
+test services::apk_download::tests::restart_discards_uncommitted_files_and_never_replays_an_attempt ... ok
+test services::catalog_detail::browse::tests::apk_late_release_from_previous_repo_cannot_restore_a_choice ... ok
+test services::catalog_detail::browse::tests::apk_filtered_split_is_not_reported_as_no_apk ... ok
+test services::catalog_detail::browse::tests::apk_same_name_cannot_transfer_selection_between_projects_releases_assets_or_devices ... ok
+test services::catalog_detail::browse::tests::apk_live_cache_and_refresh_bind_the_same_evidence_without_exposing_credentials ... ok
+test services::catalog_detail::browse::tests::apk_sidecar_binds_the_device_choice_independently_of_process_architecture ... ok
+test services::catalog_detail::browse::tests::apk_checksum_budget_and_choice_keys_are_stable_across_release_order ... ok
+test services::catalog_detail::browse::tests::apk_ambiguous_inventory_is_not_an_empty_release ... ok
+test services::catalog_detail::browse::tests::apk_keys_follow_the_official_mapping_even_with_an_unchanged_release ... ok
+test services::catalog_detail::browse::tests::apk_unlisted_project_keeps_browsing_without_an_install_mapping ... ok
+test result: ok. 397 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 19.90s
+test static_assets_stay_single_source ... ok
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.37s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+test result: ok. 165 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.65s
+test result: ok. 361 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 6.82s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test modals::app_import::tests::desktop_startup_restores_cancellable_download_and_searches_and_scans_offline ... ok
+test stores::app_store::install::queue::tests::header_timeout_feedback_in_both_command_paths_yields_to_a_fresh_download ... ok
+test stores::app_store::install::queue::tests::integrity_failure_beats_late_cancel_and_ordinary_error_at_the_real_callback ... ok
+test result: ok. 712 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 13.14s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test session::downloads::tests::private_download_commands_deny_external_inputs_and_unbound_requests ... ok
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 195 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.96s
+test result: ok. 94 passed; 0 failed; 26 ignored; 0 measured; 0 filtered out; finished in 3.89s
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 92 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 2.87s
+test commands::installer_failure_ipc_preserves_cancellation_stage_and_real_failures ... ok
+test commands::download_snapshot_ipc_serializes_latest_typed_frame_flat_and_per_attempt ... ok
+test event_bridge::icon_event_tests::recovery_bridge_skips_covered_downloads_and_delivers_the_post_cut_retry ... ok
+test result: ok. 35 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 5.73s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+final-shared
+test github::detail_fetch::tests::test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_and_zero_stars ... ok
+test github::detail_fetch::tests::test_normalize_http_homepage_keeps_web_urls_and_rejects_junk ... ok
+test github::detail_fetch::tests::test_is_same_repo_homepage_matches_repo_page_variants_only ... ok
+test github::detail_fetch::checksum::apk::tests::persisted_release_distinguishes_missing_evidence_from_absent_digest ... ok
+test github::detail_fetch::tests::published_release_digest_requires_unique_name_and_agreement_with_manifest ... ok
+test github::detail_fetch::detail_icon_probe_respects_closed_network_budget ... ok
+test github::detail_fetch::tests::test_parse_checksum_manifest_formats_and_hex_validation ... ok
+test github::detail_fetch::tests::test_resolve_detail_stats_homepage_sanitizes_and_keeps_curated_external ... ok
+test github::detail_fetch::tests::test_pick_detail_icon_with_level_preserves_l4_and_dual_l3_l4 ... ok
+test github::detail_fetch::tests::test_resolve_detail_stats_prefers_catalog_concrete_license_over_repo ... ok
+test github::detail_fetch::tests::test_resolve_detail_stats_license_unknown_sentinel ... ok
+test github::detail_fetch::tests::test_checksum_manifest_fetched_from_original_url_never_mirrored ... ok
+test github::detail_fetch::tests::test_checksum_table_sends_clean_download_headers ... ok
+test github::detail_fetch::tests::test_extract_checksums_excludes_binaries_and_fetches_multiple_per_asset_sha256 ... ok
+test github::detail_fetch::tests::checksum_network_fetch_uses_only_the_supplied_native_or_guest_capability ... ok
+test github::detail_fetch::tests::test_extract_checksums_rejects_oversized_manifest_over_1mb ... ok
+test github::detail_fetch::checksum::apk::tests::bad_manifest_or_foreign_repository_never_degrades_to_absent ... ok
+test github::detail_fetch::checksum::apk::tests::independent_aggregate_sidecar_and_api_evidence_must_agree ... ok
+test github::detail_fetch::tests::test_repo_real_description_from_etag_filters_placeholder ... ok
+test github::detail_fetch::checksum::issue34_checksum_manifest_workers_share_the_instance_body_gate ... ok
+test github::detail_fetch::tests::test_checksum_manifest_fetch_via_unified_interface_degrades_to_empty ... ok
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 581 filtered out; finished in 2.02s
+test installer::download::tests::tampered_verdict_survives_late_cancel ... ok
+test installer::download::tests::unverified_asset_is_blocked_unless_explicitly_allowed ... ok
+test installer::download::tests::receipt_source_token_matches_public_wire_fixture_without_exposing_url ... ok
+test installer::download::tests::verified_asset_passes_regardless_of_allow_unverified ... ok
+test installer::downloader_http::tests::download_pool_key_tracks_proxy_signature_and_bypass_hosts ... ok
+test installer::downloader_http::tests::download_registry_cancel_and_aba_guard ... ok
+test installer::downloader_http::tests::cancellation_is_scoped_to_the_command_that_was_clicked ... ok
+test installer::downloader_http::tests::cancel_before_registration_is_consumed_only_by_its_attempt ... ok
+test installer::downloader_http::tests::download_registry_snapshot_preserves_inflight_and_terminal_tasks ... ok
+test installer::downloader_http::tests::external_commit_marks_only_the_exact_inactive_pending_snapshot ... ok
+test installer::download::tests::download_only_cancel_at_release_lookup_finishes_without_fetching_asset ... ok
+test installer::download::tests::download_only_honors_exact_choice_and_never_substitutes_after_removal ... ok
+test installer::downloader_http::tests::only_selected_github_mirror_skips_system_proxy_and_redirect_uses_proxy_again ... ok
+test installer::downloader_http::tests::temp_file_guard_cleans_up_when_future_is_cancelled ... ok
+test installer::downloader_progress::tests::download_persist_cancelled_mid_stream_deletes_temp ... ok
+test installer::download::tests::windows_packaging_family_switch_does_not_emit_os_mismatch_error ... ok
+test installer::downloader_progress::tests::download_persist_hash_mismatch_aborts_and_deletes_temp ... ok
+test installer::downloader_http::tests::temp_file_guard_removes_file_unless_disarmed ... ok
+test installer::downloader_http::tests::cancelling_fully_written_staging_file_prevents_publication ... ok
+test installer::downloader_http::tests::download_with_progress_blocks_tampered_sha256_and_cleans_tmp ... ok
+test installer::downloader_progress::tests::download_skip_existing_file_decision ... ok
+test installer::downloader_progress::tests::verify_terminal_state_without_manifest_is_completed_unverified ... ok
+test installer::downloader_http::tests::download_with_progress_unverified_and_http_error_emit_expected_states ... ok
+test installer::downloader_http::tests::stale_cache_does_not_publish_complete_before_redownload ... ok
+test installer::download::tests::cached_verification_cancellation_blocks_install_handoff ... ok
+test installer::download::tests::file_verdict_ends_only_a_download_not_an_install ... ok
+test installer::downloader_progress::tests::download_persist_stream_error_aborts_and_deletes_temp ... ok
+test installer::downloader_http::tests::download_with_progress_verified_and_local_sha256_skip ... ok
+test installer::downloader_progress::tests::download_persist_matching_hash_ok ... ok
+test installer::downloader_progress::tests::download_persist_writes_bytes_and_reports_hash ... ok
+test installer::downloader_progress::tests::download_persist_waits_for_final_write_before_returning_verified_bytes ... ok
+test installer::downloader_http::tests::download_with_progress_cancel_mid_stream_cleans_tmp_and_emits_cancelled ... ok
+test installer::downloader_http::tests::download_client_does_not_apply_whole_request_timeout ... ok
+test installer::downloader_http::tests::concurrent_staging_names_are_exclusive_and_cleanup_is_scoped ... ok
+test installer::downloader_http::tests::stalled_response_headers_fail_without_an_external_cancel ... ok
+test installer::downloader_http::tests::redirects_slow_chunks_body_idle_and_connect_failure_keep_distinct_outcomes ... ok
+test result: ok. 36 passed; 0 failed; 1 ignored; 0 measured; 327 filtered out; finished in 4.00s
+test digest::tests::original_release_url_must_retain_repo_tag_and_filename ... ok
+test digest::tests::sha256_digest_and_verify_work_case_insensitively ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 60 filtered out; finished in 0.00s
+test transfer::tests::mirror_changes_transport_only_and_private_download_rejects_plaintext ... ok
+test transfer::tests::actual_write_failure_never_returns_a_file_verdict ... ok
+test transfer::tests::cancel_on_last_chunk_then_immediately_retry_does_not_cross_attempts ... ok
+test transfer::tests::redirects_are_followed_and_wrong_or_invalid_digests_cannot_publish ... ok
+test transfer::tests::missing_length_is_valid_only_for_the_exact_published_size_without_a_digest ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 190 filtered out; finished in 0.03s
+
+final-https
+test services::apk_download::tests::private_https_transfer_and_inspection ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 401 filtered out; finished in 2.32s
+
+final-deskhttps
+test installer::download::tests::actual_manual_archive_through_trusted_https_mirror ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 363 filtered out; finished in 0.35s
+
+final-core-split
+test installer_e2e_tests::split_managed_update_and_rustdesk_control_keep_source_ids_after_restart ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 401 filtered out; finished in 0.42s
+
+final-tauri-split
+test commands::shared_data_tests::split_draft_keeps_the_same_release_repo_in_both_issue_paths ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.17s
+
+final-gpui-split
+test stores::app_store::install::queue::tests::split_confirm_displayed_release_in_both_catalog_modes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 722 filtered out; finished in 0.02s
+
+final-mobile
+Test Files  4 passed (4)
+Tests  76 passed (76)
+
+final-web
+Test Files  198 passed (198)
+Tests  2592 passed (2592)

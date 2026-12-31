@@ -1,0 +1,1018 @@
+{
+  "outer": {
+    "error": "invalid_request"
+  },
+  "forged": {
+    "error": "invalid args `request` for command `start_apk_download`: unknown field `url`, expected one of `appId`, `selectionKey`, `attemptId`, `previousAttemptId`"
+  },
+  "alias": {
+    "error": "selection_changed"
+  },
+  "progress": {
+    "revision": 14,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "ec4439a0fe04c65fbbb6564e10f776bd",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "downloading",
+        "received": 917504,
+        "total": 4202898,
+        "sha256": null,
+        "digest": "pending",
+        "reason": null,
+        "facts": null
+      }
+    ]
+  },
+  "bad-cancel": {
+    "before": {
+      "revision": 16,
+      "tasks": [
+        {
+          "app_id": "localsend/localsend",
+          "attempt_id": "ec4439a0fe04c65fbbb6564e10f776bd",
+          "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+          "release_repo": "localsend/localsend",
+          "version": "v99",
+          "file_name": "LocalSend-universal.apk",
+          "package_name": "org.localsend.localsend_app",
+          "status": "downloading",
+          "received": 999424,
+          "total": 4202898,
+          "sha256": null,
+          "digest": "pending",
+          "reason": null,
+          "facts": null
+        }
+      ]
+    },
+    "args": {
+      "request": {
+        "attemptId": "ec4439a0fe04c65fbbb6564e10f776bd"
+      },
+      "path": "../outside"
+    },
+    "result": {
+      "error": "invalid_request"
+    },
+    "after": {
+      "revision": 18,
+      "tasks": [
+        {
+          "app_id": "localsend/localsend",
+          "attempt_id": "ec4439a0fe04c65fbbb6564e10f776bd",
+          "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+          "release_repo": "localsend/localsend",
+          "version": "v99",
+          "file_name": "LocalSend-universal.apk",
+          "package_name": "org.localsend.localsend_app",
+          "status": "downloading",
+          "received": 1179648,
+          "total": 4202898,
+          "sha256": null,
+          "digest": "pending",
+          "reason": null,
+          "facts": null
+        }
+      ]
+    }
+  },
+  "cancelled": {
+    "revision": 22,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "ec4439a0fe04c65fbbb6564e10f776bd",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "cancelled",
+        "received": 1327104,
+        "total": 4202898,
+        "sha256": null,
+        "digest": "pending",
+        "reason": null,
+        "facts": null
+      }
+    ]
+  },
+  "task": {
+    "revision": 39,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "a60e1f82b2de1b2b327b7e8127dd0b2e",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "downloading",
+        "received": 1097728,
+        "total": 4202898,
+        "sha256": null,
+        "digest": "pending",
+        "reason": null,
+        "facts": null
+      }
+    ]
+  },
+  "interrupted": {
+    "revision": 0,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "a60e1f82b2de1b2b327b7e8127dd0b2e",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "interrupted",
+        "received": 0,
+        "total": null,
+        "sha256": null,
+        "digest": "pending",
+        "reason": null,
+        "facts": null
+      }
+    ]
+  },
+  "mismatch": {
+    "revision": 3,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "548128df3cfb8468c77bc0b7d01ae2a5",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "1e650022849b728e61095a5c3af4c89237ca57981de4a5c7a31f58c33c44dc01",
+        "digest": "mismatch",
+        "reason": "digest_mismatch",
+        "facts": null
+      }
+    ]
+  },
+  "landscape": {
+    "revision": 13,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "fab1d9ab9b40729402beb272029e83b1",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "downloading",
+        "received": 655360,
+        "total": 4202898,
+        "sha256": null,
+        "digest": "pending",
+        "reason": null,
+        "facts": null
+      }
+    ]
+  },
+  "background": {
+    "revision": 35,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "fab1d9ab9b40729402beb272029e83b1",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "downloading",
+        "received": 2097152,
+        "total": 4202898,
+        "sha256": null,
+        "digest": "pending",
+        "reason": null,
+        "facts": null
+      }
+    ]
+  },
+  "verified": {
+    "revision": 70,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "fab1d9ab9b40729402beb272029e83b1",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "verified",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff",
+        "digest": "verified",
+        "reason": null,
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "restored": {
+    "revision": 0,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "fab1d9ab9b40729402beb272029e83b1",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "verified",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff",
+        "digest": "verified",
+        "reason": null,
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "unverified": {
+    "revision": 4,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "4e81f10e13ce432990c56e10e4bd8253",
+        "selection_key": "8270f95aa4004cc7369bc7caae86f5c1f814242b1a7142fb8d3659d76187393c",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "completed_unverified",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff",
+        "digest": "completed_unverified",
+        "reason": null,
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "conflict": {
+    "revision": 6,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "39aa3cfa9ab441b0a82b3e47063a27d4",
+        "selection_key": "cf2f4e302cb644657c88c3dccac2231302cfd628fb83f280c2b31893c164ac5f",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 0,
+        "total": null,
+        "sha256": null,
+        "digest": "conflict",
+        "reason": "digest_conflict",
+        "facts": null
+      }
+    ]
+  },
+  "unavailable": {
+    "revision": 8,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "be77a0fd0389470da38e11e4f8e2a124",
+        "selection_key": "cef4dce24a192210482394ff6511c540d55bdbfdfc473b4fb339299d8cdf387d",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 0,
+        "total": null,
+        "sha256": null,
+        "digest": "unavailable",
+        "reason": "digest_unavailable",
+        "facts": null
+      }
+    ]
+  },
+  "wrong": {
+    "revision": 12,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "c28626a15aaa4a3286aa1630e1e79274",
+        "selection_key": "6a9603bf187309e9c66f16d470e28ffa8886ad95508cba0d043d6b1acb24a221",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "da270bc01f777597cd68ba48179e818e639f94484a36fbe9383b66399a90b05e",
+        "digest": "verified",
+        "reason": "package_mismatch",
+        "facts": {
+          "package_name": "org.yezi.other",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "a328c1827dfb3ebe052c349d5d57332d62549baf785b31d1cbf3166b94b94fb4"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "arm": {
+    "revision": 16,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "b9c2b6c4caaf43ed830eb62c43a8fe83",
+        "selection_key": "9aeb2062f29f7ec956aec6944271c0b1765d8c616d8ea9dd907a49213dfeeca7",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4223450,
+        "total": 4223450,
+        "sha256": "ddd81de6af2b7e3ec11662e529aa3fce2b3c58b87fc24e164fd3eb5c423a439b",
+        "digest": "verified",
+        "reason": "unsupported_abi",
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "a328c1827dfb3ebe052c349d5d57332d62549baf785b31d1cbf3166b94b94fb4"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [
+            "arm64-v8a"
+          ],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "feature": {
+    "revision": 20,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "f5c9deeb004b4d27b7193214afb9b2a6",
+        "selection_key": "1120afa2ec4d55d37996e97ada6730ee6c992daf24a1608c3ea8a310e92c3e2a",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "28788c553a861dd8f8032267464c7c13cc876a506ff4693f25840fbf3afbff7c",
+        "digest": "verified",
+        "reason": "split_apk",
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 0,
+          "version_name": null,
+          "signer_sha256": [],
+          "min_sdk": 24,
+          "split": true,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "required": {
+    "revision": 24,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "b1e07354d06040f4aa2eddfb4df63ffc",
+        "selection_key": "0ad3dc50c4cd0d53cb575e96aeca72188459a0e00f7b5dd5eb1121c6c7ac607f",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "9ea5b73b472ef19317c70acb483d275d451dd82c523067dabbcf658b8ecebbb4",
+        "digest": "verified",
+        "reason": "split_apk",
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "a328c1827dfb3ebe052c349d5d57332d62549baf785b31d1cbf3166b94b94fb4"
+          ],
+          "min_sdk": 24,
+          "split": true,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "future": {
+    "revision": 28,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "cf3d35131d2d459481f20e60cd8ffea9",
+        "selection_key": "3bec1ed6db511bd15a46f6c97ceff689a3c1a91ec29051b7c1c0ed9427fd40cf",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "c65c90f84554c911530fd8a2c5dd054c7023ea7f7c17d07586ed29f8b7d47432",
+        "digest": "verified",
+        "reason": "unsupported_sdk",
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 0,
+          "version_name": null,
+          "signer_sha256": [],
+          "min_sdk": 37,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "misplaced": {
+    "revision": 32,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "62552090348a4430bb99b477e41dd188",
+        "selection_key": "b8358a6035ad568fa78e38495cd7f4a8dd30e0964ab071750e4503a18f763289",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4223447,
+        "total": 4223447,
+        "sha256": "ada5a23164435fd3b5daf02cadee06734472823622931ed3a948bb161587b9ea",
+        "digest": "verified",
+        "reason": "invalid_apk",
+        "facts": null
+      }
+    ]
+  },
+  "truncated": {
+    "revision": 36,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "6fd0f71466664084a6764fe6f95e904f",
+        "selection_key": "c63008f17908976df073232f1e196f6f5d2fe46386aa290568e640950512781a",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4219354,
+        "total": 4219354,
+        "sha256": "281756c71b00ba32deed689e7db587b7a1772208a77c2b413a46d1d03dbbfbad",
+        "digest": "verified",
+        "reason": "invalid_apk",
+        "facts": null
+      }
+    ]
+  },
+  "broken": {
+    "revision": 40,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "eafb22236b3a417f99754d0edb794695",
+        "selection_key": "d26a08b6bfaf26266379b8fe883f4fc00f8749bf3d9fb85aa718a3e3ee6ad9fd",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 2500000,
+        "total": 2500000,
+        "sha256": "f65ad651c351b803635bf21577473dedafd0a4c38b6d31fba4e4ecb499701383",
+        "digest": "verified",
+        "reason": "invalid_apk",
+        "facts": null
+      }
+    ]
+  },
+  "unsigned": {
+    "revision": 44,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "cb63c79be1c94d1aaf8babfd1b7aadf3",
+        "selection_key": "e2d294f85a26929b4332307a3533c9b5e356c6bb6dacb4218e1fcf823250b644",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4195147,
+        "total": 4195147,
+        "sha256": "c5de57f5d3ca7a93b8272d5485a085badaa1c5d6592ba8b7deb98c8b1e3fabbc",
+        "digest": "verified",
+        "reason": "invalid_apk",
+        "facts": null
+      }
+    ]
+  },
+  "disguised": {
+    "revision": 48,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "e4a3c24f7b064f5c8877735ffb8d0426",
+        "selection_key": "c244f1dc2fb142d9eb7e31e3aae36a4ee1002b14b9eef5ab3946219f22dd9505",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 2300000,
+        "total": 2300000,
+        "sha256": "a70dc3210dfa03cc1c730ed7b71b237a7a2dcbaa7b333f5870015ba3b9bc1bab",
+        "digest": "verified",
+        "reason": "invalid_apk",
+        "facts": null
+      }
+    ]
+  },
+  "late": {
+    "revision": 49,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "07b5fb9389cb4b3fa177b93cf49a37de",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "downloading",
+        "received": 0,
+        "total": null,
+        "sha256": null,
+        "digest": "pending",
+        "reason": null,
+        "facts": null
+      }
+    ]
+  },
+  "late-first-finished": {
+    "revision": 53,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "07b5fb9389cb4b3fa177b93cf49a37de",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "verified",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff",
+        "digest": "verified",
+        "reason": null,
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "before-race": {
+    "revision": 57,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "8ee321b7c49446f2a0bc685c1d3bbfbe",
+        "selection_key": "6a9603bf187309e9c66f16d470e28ffa8886ad95508cba0d043d6b1acb24a221",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "da270bc01f777597cd68ba48179e818e639f94484a36fbe9383b66399a90b05e",
+        "digest": "verified",
+        "reason": "package_mismatch",
+        "facts": {
+          "package_name": "org.yezi.other",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "a328c1827dfb3ebe052c349d5d57332d62549baf785b31d1cbf3166b94b94fb4"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "stale": {
+    "error": "selection_changed"
+  },
+  "late2": {
+    "revision": 60,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "5e1cfc7f98d64f009a410bac65046099",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "downloading",
+        "received": 557056,
+        "total": 4202898,
+        "sha256": null,
+        "digest": "pending",
+        "reason": null,
+        "facts": null
+      }
+    ]
+  },
+  "race": {
+    "stop": {
+      "revision": 61,
+      "tasks": [
+        {
+          "app_id": "localsend/localsend",
+          "attempt_id": "5e1cfc7f98d64f009a410bac65046099",
+          "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+          "release_repo": "localsend/localsend",
+          "version": "v99",
+          "file_name": "LocalSend-universal.apk",
+          "package_name": "org.localsend.localsend_app",
+          "status": "cancelled",
+          "received": 557056,
+          "total": 4202898,
+          "sha256": null,
+          "digest": "pending",
+          "reason": null,
+          "facts": null
+        }
+      ]
+    },
+    "retry": {
+      "revision": 62,
+      "tasks": [
+        {
+          "app_id": "localsend/localsend",
+          "attempt_id": "c4be764c7f904b928feb4735f945f7a7",
+          "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+          "release_repo": "localsend/localsend",
+          "version": "v99",
+          "file_name": "LocalSend-universal.apk",
+          "package_name": "org.localsend.localsend_app",
+          "status": "downloading",
+          "received": 0,
+          "total": null,
+          "sha256": null,
+          "digest": "pending",
+          "reason": null,
+          "facts": null
+        }
+      ]
+    },
+    "ms": 121.5
+  },
+  "retry": {
+    "revision": 65,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "c4be764c7f904b928feb4735f945f7a7",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "verified",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff",
+        "digest": "verified",
+        "reason": null,
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "superseded": {
+    "request": {
+      "appId": "localsend/localsend",
+      "selectionKey": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+      "previousAttemptId": "5e1cfc7f98d64f009a410bac65046099",
+      "attemptId": "0b93d27bfe17418caeffe3fa51c022e8"
+    },
+    "lateStart": {
+      "error": "already_started"
+    },
+    "lateCancel": {
+      "revision": 65,
+      "tasks": [
+        {
+          "app_id": "localsend/localsend",
+          "attempt_id": "c4be764c7f904b928feb4735f945f7a7",
+          "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+          "release_repo": "localsend/localsend",
+          "version": "v99",
+          "file_name": "LocalSend-universal.apk",
+          "package_name": "org.localsend.localsend_app",
+          "status": "verified",
+          "received": 4202898,
+          "total": 4202898,
+          "sha256": "1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff",
+          "digest": "verified",
+          "reason": null,
+          "facts": {
+            "package_name": "org.localsend.localsend_app",
+            "version_code": 25,
+            "version_name": "2.5.0",
+            "signer_sha256": [
+              "7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"
+            ],
+            "min_sdk": 24,
+            "split": false,
+            "native_abis": [],
+            "device_sdk": 36,
+            "device_abis": [
+              "x86_64"
+            ],
+            "system_version": "16"
+          }
+        }
+      ]
+    }
+  },
+  "after-late": {
+    "revision": 65,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "c4be764c7f904b928feb4735f945f7a7",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "verified",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff",
+        "digest": "verified",
+        "reason": null,
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "production": {
+    "revision": 0,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "c4be764c7f904b928feb4735f945f7a7",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "verified",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff",
+        "digest": "verified",
+        "reason": null,
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "changed": {
+    "revision": 0,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "c4be764c7f904b928feb4735f945f7a7",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "blocked",
+        "received": 4202898,
+        "total": 4202898,
+        "sha256": "1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff",
+        "digest": "verified",
+        "reason": "file_changed",
+        "facts": {
+          "package_name": "org.localsend.localsend_app",
+          "version_code": 25,
+          "version_name": "2.5.0",
+          "signer_sha256": [
+            "7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"
+          ],
+          "min_sdk": 24,
+          "split": false,
+          "native_abis": [],
+          "device_sdk": 36,
+          "device_abis": [
+            "x86_64"
+          ],
+          "system_version": "16"
+        }
+      }
+    ]
+  },
+  "offline": {
+    "revision": 2,
+    "tasks": [
+      {
+        "app_id": "localsend/localsend",
+        "attempt_id": "2b009a7eef9c23f61e7429869f27a2f3",
+        "selection_key": "6b7274aaa6f09c48c79730b78826829bbfd286be384b16752552cfdb580a39e4",
+        "release_repo": "localsend/localsend",
+        "version": "v99",
+        "file_name": "LocalSend-universal.apk",
+        "package_name": "org.localsend.localsend_app",
+        "status": "failed",
+        "received": 0,
+        "total": null,
+        "sha256": null,
+        "digest": "pending",
+        "reason": "network_failed",
+        "facts": null
+      }
+    ]
+  }
+}

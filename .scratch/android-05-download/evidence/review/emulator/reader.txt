@@ -1,0 +1,5 @@
+INSTRUMENTATION_RESULT: passed=plain,arm,misplaced,truncated,wrong,feature,required,future,unsigned,broken,disguised,path
+
+INSTRUMENTATION_RESULT: plain={"package_name":"org.localsend.localsend_app","version_code":25,"version_name":"2.5.0","signer_sha256":["7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85"],"min_sdk":24,"split":false,"native_abis":[],"device_sdk":36,"device_abis":["x86_64"],"system_version":"16"}
+
+INSTRUMENTATION_CODE: -1

@@ -70,7 +70,7 @@ function feedback(error: unknown) {
   }
 }
 
-interface Failure { previous?: string; selection?: string; message: string }
+interface Failure { previous?: string; selection?: string; message: string; refresh: boolean }
 
 export function useDownloads(ready: boolean) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -156,7 +156,10 @@ export function useDownloads(ready: boolean) {
     try {
       accept(await action(previous));
     } catch (error) {
-      setErrors(current => new Map(current).set(id, { previous, selection, message: feedback(error) }));
+      setErrors(current => new Map(current).set(id, {
+        previous, selection, message: feedback(error),
+        refresh: error === 'selection_changed' || error === 'digest_unavailable',
+      }));
       reload.current?.();
     } finally {
       writing.current.delete(id);
@@ -172,7 +175,7 @@ export function useDownloads(ready: boolean) {
     error(id: string, task?: DownloadTask, selection?: string | null) {
       const failure = errors.get(id);
       if (!failure || failure.previous !== task?.attempt_id) return;
-      if (failure.selection ? failure.selection === selection : task && active(task)) return failure.message;
+      if (failure.selection ? failure.selection === selection : task && active(task)) return failure;
     },
     start: (id: string, key: string) => write(id, previous => api.start(id, key, previous), key),
     cancel: (task: DownloadTask) => write(task.app_id, () => api.cancel(task.attempt_id)),

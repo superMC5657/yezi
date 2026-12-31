@@ -1,0 +1,71 @@
+== x86_64.check.log ==
+Local main: ['apk_downloads', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/x86_64/libyezi_mobile.so 82780080 bytes, 6394 classes, adaptive and five legacy icons
+SHA-256 055a30f02da4fd126e9673085b896dc33e46cb7e1a7a4f6648885e438d41b680
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+zipalign -c -P 16 4 passed
+
+== aarch64.check.log ==
+Local main: ['apk_downloads', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/arm64-v8a/libyezi_mobile.so 83836880 bytes, 6394 classes, adaptive and five legacy icons
+SHA-256 bff8875bafea31b9e542d53846812181bb5495e4efdb2415becfe826a9870a27
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+zipalign -c -P 16 4 passed
+
+== replay.check.log ==
+Local main: ['apk_downloads', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'refresh_catalog', 'start_apk_download', 'toggle_favorite']
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/x86_64/libyezi_mobile.so 82795424 bytes, 6394 classes, adaptive and five legacy icons
+SHA-256 d6435d8571dd88e3b3f1fb1ca6afde590442a37036796cb737a8c2523087b5eb
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+zipalign -c -P 16 4 passed
+
+signer_sha256 7567b7156b9ebfed004cc835e7020ead7679a0ce0794cb4d041cfabcdca1ad85
+arm.apk 29086 7a446e5dfb985344f495acbfe12894505ffdaae61d4abb1a70fac9a6429110e5
+broken.apk 256 0e4f0e1ec3121a5dfa4a660bb22c0b01be84767438f72dddbf44b72cd09761b3
+disguised.apk 23 0d2c853f4f126497ed9eab940ed97add519910f7aece483178c2c9fcc2eb0085
+feature.apk 8534 8c59db6e26a89084b48031020b01097d3d6675a94c4dc89779bf3a74e7ff44cf
+future.apk 8534 a172dde8bdaa4113c1bcedab6aaa523b706887aa6bff9af3700db55472f75cd5
+misplaced.apk 29083 6a29cb69abeeb37012c0a4ef5d43c922844f34f3f2b3667d98b6c11f90c014bd
+plain.apk 4202898 1b8fae7cf9825a70a6153fc7e4acb09caa57d2a473e30792fc83fb77606997ff
+reader-test.apk 6792330 0cc73f60b11ebab93b1c43cfec58d769ffe142b15419ca5bb170a39a5f575f55
+required.apk 8534 89dd4c4e1b7481ae8d916fdb7d7914308bd49b59b016590f1858b1c0ee737f85
+truncated.apk 24990 74f9173b6793da71d7ed38f684992261c9d0f4834a0ebfdf3c314777707e7e6e
+unsigned.apk 739 76bf212548d4c254ab1650210502141cde571631620e7e7310ed53f3d5af1d18
+wrong.apk 8534 d7e0a18a150fa0ec5aa9bbeb98d4cecf8d664f28a18e0a274719412ca7be05b9
+
+== HTTPS, larger rejection samples ==
+signer_sha256 a328c1827dfb3ebe052c349d5d57332d62549baf785b31d1cbf3166b94b94fb4
+arm.apk 4223450 ddd81de6af2b7e3ec11662e529aa3fce2b3c58b87fc24e164fd3eb5c423a439b
+broken.apk 2500000 f65ad651c351b803635bf21577473dedafd0a4c38b6d31fba4e4ecb499701383
+disguised.apk 2300000 a70dc3210dfa03cc1c730ed7b71b237a7a2dcbaa7b333f5870015ba3b9bc1bab
+feature.apk 4202898 28788c553a861dd8f8032267464c7c13cc876a506ff4693f25840fbf3afbff7c
+future.apk 4202898 c65c90f84554c911530fd8a2c5dd054c7023ea7f7c17d07586ed29f8b7d47432
+misplaced.apk 4223447 ada5a23164435fd3b5daf02cadee06734472823622931ed3a948bb161587b9ea
+required.apk 4202898 9ea5b73b472ef19317c70acb483d275d451dd82c523067dabbcf658b8ecebbb4
+truncated.apk 4219354 281756c71b00ba32deed689e7db587b7a1772208a77c2b413a46d1d03dbbfbad
+unsigned.apk 4195147 c5de57f5d3ca7a93b8272d5485a085badaa1c5d6592ba8b7deb98c8b1e3fabbc
+wrong.apk 4202898 da270bc01f777597cd68ba48179e818e639f94484a36fbe9383b66399a90b05e

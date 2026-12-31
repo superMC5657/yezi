@@ -1,0 +1,91 @@
+== https.log ==
+78660.595 api.github.com /repos/localsend/localsend/releases/latest78660.604 slow api.github.com /repos/localsend/localsend
+ slow
+78660.65 api.github.com /repos/localsend/localsend/readme slow
+78671.71 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk slow
+78679.795 slow peer closed
+78680.575 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk slow
+78688.941 slow peer closed
+78697.717 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk mismatch
+78700.942 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk slow
+78735.716 api.github.com78735.721 /repos/localsend/localsend/releases/latest  api.github.comabsent
+/repos/localsend/localsend absent
+78735.75 api.github.com /repos/localsend/localsend/readme absent
+78736.1 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk absent
+78738.682 api.github.com /repos/localsend/localsend/releases/latest conflict
+78738.686 api.github.com /repos/localsend/localsend conflict
+78738.701 api.github.com /repos/localsend/localsend/readme conflict
+78738.709 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk.sha256 conflict
+78745.963 api.github.com /repos/localsend/localsend/releases/latest unavailable
+78745.969 api.github.com /repos/localsend/localsend unavailable
+78745.983 api.github.com /repos/localsend/localsend/readme unavailable
+78745.991 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk.sha256 unavailable
+78753.261 api.github.com /repos/localsend/localsend/releases/latest wrong
+78753.267 api.github.com /repos/localsend/localsend wrong
+78753.278 api.github.com /repos/localsend/localsend/readme wrong
+78768.979 api.github.com /repos/localsend/localsend/releases/latest wrong
+78768.983 api.github.com /repos/localsend/localsend wrong
+78768.994 api.github.com /repos/localsend/localsend/readme wrong
+78780.712 api.github.com /repos/localsend/localsend/releases/latest wrong
+78780.717 api.github.com /repos/localsend/localsend wrong
+78780.731 api.github.com /repos/localsend/localsend/readme wrong
+78786.263 api.github.com /repos/localsend/localsend/releases/latest wrong
+78786.268 api.github.com /repos/localsend/localsend wrong
+78786.281 api.github.com /repos/localsend/localsend/readme wrong
+78786.611 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk wrong
+78789.728 api.github.com /repos/localsend/localsend/releases/latest arm
+78789.732 api.github.com /repos/localsend/localsend arm
+78789.746 api.github.com /repos/localsend/localsend/readme arm
+78790.117 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk arm
+78791.131 api.github.com /repos/localsend/localsend/releases/latest feature
+78791.136 api.github.com /repos/localsend/localsend feature
+78791.156 api.github.com /repos/localsend/localsend/readme feature
+78791.502 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk feature
+78792.511 api.github.com /repos/localsend/localsend/releases/latest required
+78792.516 api.github.com /repos/localsend/localsend required
+78792.531 api.github.com /repos/localsend/localsend/readme required
+78792.869 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk required
+78793.863 api.github.com /repos/localsend/localsend/releases/latest future
+78793.867 api.github.com /repos/localsend/localsend future
+78793.881 api.github.com /repos/localsend/localsend/readme future
+78794.217 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk future
+78795.182 api.github.com /repos/localsend/localsend/releases/latest misplaced
+78795.188 api.github.com /repos/localsend/localsend misplaced
+78795.202 api.github.com /repos/localsend/localsend/readme misplaced
+78795.551 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk misplaced
+78796.578 api.github.com /repos/localsend/localsend/releases/latest truncated
+78796.583 api.github.com /repos/localsend/localsend truncated
+78796.597 api.github.com /repos/localsend/localsend/readme truncated
+78796.948 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk truncated
+78797.947 api.github.com /repos/localsend/localsend/releases/latest broken
+78797.954 api.github.com /repos/localsend/localsend broken
+78797.973 api.github.com /repos/localsend/localsend/readme broken
+78798.313 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk broken
+78799.314 api.github.com /repos/localsend/localsend/releases/latest unsigned
+78799.318 api.github.com /repos/localsend/localsend unsigned
+78799.333 api.github.com /repos/localsend/localsend/readme unsigned
+78799.682 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk unsigned
+78800.679 api.github.com /repos/localsend/localsend/releases/latest disguised
+78800.685 api.github.com /repos/localsend/localsend disguised
+78800.698 api.github.com /repos/localsend/localsend/readme disguised
+78801.05 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk disguised
+78802.08 api.github.com /repos/localsend/localsend/releases/latest late
+78802.086 api.github.com /repos/localsend/localsend late
+78802.101 api.github.com /repos/localsend/localsend/readme late
+78802.745 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk late
+78802.748 pause old body after first 64 KiB
+78807.749 resume old body
+
+== https2.log ==
+78824.631 api.github.com78824.637  /repos/localsend/localsend/releases/latest wrongapi.github.com
+ /repos/localsend/localsend wrong
+78824.679 api.github.com /repos/localsend/localsend/readme wrong
+78825.05 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk wrong
+78826.013 api.github.com78826.019 /repos/localsend/localsend/releases/latest  lateapi.github.com
+ /repos/localsend/localsend late
+78826.061 api.github.com /repos/localsend/localsend/readme late
+78826.73 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk late
+78827.237 pause old body after first 576 KiB
+78829.159 github.com /localsend/localsend/releases/download/v99/LocalSend-universal.apk normal
+78832.246 resume old body
+78832.247 late peer closed

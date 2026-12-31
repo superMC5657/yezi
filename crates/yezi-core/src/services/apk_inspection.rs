@@ -80,7 +80,7 @@ impl ApkFacts {
             || self
                 .signer_sha256
                 .iter()
-                .any(|digest| digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()))
+                .any(|digest| !yezi_model::digest::is_sha256_hex(digest))
         {
             return Err(SignatureUnknown);
         }

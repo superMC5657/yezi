@@ -85,10 +85,6 @@ pub(crate) async fn fill_release_checksums(
     (step, why)
 }
 
-fn is_valid_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// 归一名校验清单中的文件名：剥 `*` 二进制标记、外层引号、`./`/`.\\` 及任意目录前缀，保留文件名内空格。
 fn normalize_checksum_filename(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -188,7 +184,7 @@ fn checksum_line<'a>(line: &'a str, inferred_target: Option<&str>) -> Option<(St
     } else {
         (inferred_target?, line)
     };
-    if !is_valid_sha256_hex(hash) {
+    if !yezi_model::digest::is_sha256_hex(hash) {
         return None;
     }
     Some((normalize_checksum_filename(name)?, hash))

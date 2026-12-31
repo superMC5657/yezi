@@ -136,7 +136,7 @@ pub(in crate::services) fn project(
             return Ok(result);
         }
         if let Some(sha) = &asset.sha256 {
-            if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !yezi_model::digest::is_sha256_hex(sha) {
                 return Ok(result);
             }
             target

@@ -59,6 +59,7 @@ export function App() {
   const readDiscover = useRef<() => DiscoverState>(null);
   const previous = useRef<HTMLElement>(null);
   const detail = useRef<HTMLElement>(null);
+  const taskTrigger = useRef<HTMLElement>(null);
 
   useEffect(() => {
     function restore() { setRoute(currentRoute()); }
@@ -67,12 +68,15 @@ export function App() {
   }, []);
 
   useLayoutEffect(() => {
-    if (subpage) detail.current?.focus({ preventScroll: true });
+    if (!app && route.downloads && taskTrigger.current?.isConnected) {
+      taskTrigger.current.focus({ preventScroll: true });
+      taskTrigger.current = null;
+    } else if (subpage) detail.current?.focus({ preventScroll: true });
     else if (previous.current) {
       previous.current.focus({ preventScroll: true });
       previous.current = null;
     }
-  }, [subpage]);
+  }, [subpage, app?.id, route.downloads]);
 
   function push(next: Route) {
     if (tab === 'discover' && !subpage && readDiscover.current) {
@@ -81,7 +85,7 @@ export function App() {
       history.replaceState({ ...route, discover }, '');
       next = { ...next, discover };
     }
-    if (!next.overlay && (next.device || next.app || next.downloads) && document.activeElement instanceof HTMLElement) {
+    if (!subpage && !next.overlay && (next.device || next.app || next.downloads) && document.activeElement instanceof HTMLElement) {
       previous.current = document.activeElement;
     }
     history.pushState(next, '');
@@ -101,18 +105,20 @@ export function App() {
   }
 
   const open = (app: CatalogRow) => push({ tab, app });
-  const topic = device ? '设备信息说明' : route.downloads ? '下载说明' : '数据来源';
+  const topic = device ? '设备信息说明' : route.downloads && !app ? '下载说明' : '数据来源';
   function renderSubpage() {
     if (device) return <Device {...startup} />;
     if (startup.readFailed && !startup.snapshot) return <Notice retry={startup.retry}>无法打开本地目录</Notice>;
-    if (!app) return <DownloadPage downloads={downloads} openDetail={id => {
-      const row = startup.snapshot?.apps?.find(item => item.id === id);
-      // The startup preview is paged. Load other projects by their source ID.
-      open(row ?? { id, name: id, description: '', source: 'unknown' });
-    }} />;
+    if (!app) return null;
     return <DetailPage key={app.id} app={app} favorites={favorites} downloads={downloads}
       automatic={tab !== 'mine'} offline={startup.offline}
       revision={startup.snapshot && startup.catalogRevision + ':' + startup.snapshot.generation} />;
+  }
+  function openTaskDetail(id: string) {
+    if (document.activeElement instanceof HTMLElement) taskTrigger.current = document.activeElement;
+    const row = startup.snapshot?.apps?.find(item => item.id === id);
+    // The startup preview is paged. Load other projects by their source ID.
+    push({ tab, downloads: true, app: row ?? { id, name: id, description: '', source: 'unknown' } });
   }
   return (
     <IconRevision value={startup.catalogRevision}>
@@ -143,8 +149,10 @@ export function App() {
         <main aria-label="我的" inert={!!overlay} hidden={subpage || tab !== 'mine'}>
           <PageHeader title="我的" />
           <button className="btn-fluent btn-ghost option download-link" onClick={() => push({ tab, downloads: true })}>
-            <Download aria-hidden="true" />下载任务
-            {downloads.tasks && <CountBadge value={downloads.tasks.length} />}
+            <Download aria-hidden="true" />
+            <span className="count-label">下载任务
+              {downloads.tasks && !downloads.readFailed && <CountBadge value={downloads.tasks.length} hideZero />}
+            </span>
             <ChevronRight aria-hidden="true" />
           </button>
           <h3>本地收藏{favorites.apps && <CountBadge value={favorites.apps.length} />}</h3>
@@ -155,12 +163,21 @@ export function App() {
             : <p className="empty">还没有收藏，在应用详情中点击「收藏」即可添加。</p>)
             : !favorites.readFailed && !startup.readFailed && <Loading>正在读取收藏…</Loading>}
         </main>
-        {subpage ? (
+        {route.downloads && (
+          <main ref={!app ? detail : undefined} inert={!!overlay || !!app} hidden={!!app}
+            tabIndex={-1} aria-label="下载任务" className="subpage">
+            {startup.readFailed && !startup.snapshot
+              ? <Notice retry={startup.retry}>无法打开本地目录</Notice>
+              : <DownloadPage downloads={downloads} openDetail={openTaskDetail} />}
+          </main>
+        )}
+        {(app || device) && (
           <main ref={detail} inert={!!overlay} tabIndex={-1}
-            aria-label={app?.name || (route.downloads ? '下载任务' : '设备信息')} className="subpage">
+            aria-label={app?.name || '设备信息'} className="subpage">
             {renderSubpage()}
           </main>
-        ) : (
+        )}
+        {!subpage && (
           <nav aria-label="主导航" inert={!!overlay}>
             {tabs.map(({ id, Icon, name }) => (
               <button key={id} className="btn-fluent btn-ghost" aria-current={tab === id ? 'page' : undefined}
@@ -174,7 +191,7 @@ export function App() {
           <Dialog title={topic}>
             {device ? (
               <p>系统版本和支持的处理器架构（ABI）由 Android 提供。架构按系统偏好排序，读取失败不影响浏览。</p>
-            ) : route.downloads ? (
+            ) : route.downloads && !app ? (
               <p>每个项目显示最近一次下载。文件保存在叶子的私有目录。核验会核对官方摘要、包名和设备要求。签名证书仅供核对，下载后不会自动安装。</p>
             ) : (
               <p>首页展示精选收录库中的 Android 应用。目录随包提供，联网同步后保存在本机。详情中的版本和说明来自有效发布仓，收藏按源码仓保存在本机。</p>

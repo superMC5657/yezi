@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { App } from '../src/App';
@@ -175,6 +175,65 @@ it('retains the last task on read failure and recovers on resume without applyin
   await screen.findByText(/还没有下载任务/);
   await signal();
   expect(screen.queryByText(/设备可用空间不足/)).toBeNull();
+});
+
+it('hides a zero or failed task count at the entry and only shows a confirmed zero in the title', async () => {
+  history.replaceState({ tab: 'mine' }, '');
+  render(<App />);
+  await screen.findByRole('button', { name: '查看 Sample 详情' });
+  click('下载任务');
+  await screen.findByRole('heading', { name: '下载任务 0' });
+  read.mockResolvedValueOnce(reply(1, verified)).mockRejectedValueOnce(Error('unreadable'));
+  await signal();
+  await screen.findByRole('heading', { name: '下载任务 1' });
+  await signal();
+  await screen.findByRole('heading', { name: '下载任务' });
+  click('返回');
+  await screen.findByRole('button', { name: '下载任务' });
+});
+
+it.each(['expired_at_finish', 'expired_on_retry'])('reopens a fresh identical selection after %s', async scenario => {
+  history.replaceState({ tab: 'mine', downloads: true }, '');
+  const expired: DownloadTask = scenario === 'expired_at_finish'
+    ? { ...task, status: 'blocked', reason: 'selection_changed' } : { ...task, status: 'interrupted' };
+  read.mockResolvedValue(reply(1, expired));
+  render(<App />);
+  if (scenario === 'expired_on_retry') {
+    start.mockRejectedValueOnce('selection_changed');
+    fireEvent.click(await screen.findByText('重试下载'));
+  }
+  fireEvent.click(await screen.findByText('查看详情'));
+  await screen.findByText('刷新详情');
+  click('刷新详情');
+  await screen.findByText('重试下载');
+  start.mockResolvedValueOnce(reply(2, { ...task, attempt_id: '2'.repeat(32) }));
+  click('重试下载');
+  await within(screen.getByRole('main', { name: app.name })).findByText('正在下载');
+  expect(start.mock.calls[start.mock.calls.length - 1]?.[0].request).toMatchObject({ selectionKey: file.key, previousAttemptId: task.attempt_id });
+});
+
+it('restores the scrolled task list and focus after looking up an unavailable digest', async () => {
+  history.replaceState({ tab: 'mine' }, '');
+  const earlier = Array.from({ length: 24 }, (_, i) => ({ ...verified, app_id: 'other/' + i, attempt_id: String(i) }));
+  read.mockResolvedValue(reply(1, ...earlier, { ...task, status: 'blocked', digest: 'unavailable' }));
+  render(<App />);
+  const entry = await screen.findByRole('button', { name: '下载任务 25' });
+  entry.focus();
+  click('下载任务 25');
+  const list = await screen.findByRole('main', { name: '下载任务' });
+  list.scrollTop = 900;
+  const trigger = screen.getByRole('button', { name: '查看详情' });
+  trigger.focus();
+  fireEvent.click(trigger);
+  const detail = await screen.findByRole('main', { name: app.name });
+  expect(detail.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(detail);
+  detail.scrollTop = 100;
+  click('返回');
+  expect((await screen.findByRole('main', { name: '下载任务' })).scrollTop).toBe(900);
+  expect(document.activeElement).toBe(trigger);
+  click('返回');
+  await waitFor(() => expect(document.activeElement).toBe(entry));
 });
 
 it('ignores a delayed failed read after a successful cancellation snapshot', async () => {
