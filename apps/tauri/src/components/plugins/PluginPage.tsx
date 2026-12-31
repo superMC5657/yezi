@@ -71,6 +71,11 @@ export function PluginPage() {
   function connect() {
     if (snapshot?.connect) navigate(snapshot.connect);
   }
+  function go(next: Tab) {
+    settle();
+    setQuery('');
+    setTab(next);
+  }
   const pageError = library.errorOf('');
   const alerts = <>
     {snapshot?.bundle_error && <span className="plugin-paused" role="alert">{t('plugins.bundle_error')}</span>}
@@ -86,11 +91,14 @@ export function PluginPage() {
       {alerts}
       <PluginDetail id={selected} snapshot={snapshot} library={library} back={back} connect={connect} />
     </> : <>
-      <PageHeader title={t('plugins.title')} actions={snapshot?.development &&
-        <SettingsIconButton label={t('plugins.tools')} onClick={() => showTools(true)}><CodeXml aria-hidden /></SettingsIconButton>} />
+      <PageHeader title={t('plugins.title')} actions={snapshot && <>
+        <Tabs snapshot={snapshot} tab={tab} go={go} />
+        {snapshot.development && <SettingsIconButton label={t('plugins.tools')} onClick={() => showTools(true)}>
+          <CodeXml aria-hidden /></SettingsIconButton>}
+      </>} />
       {alerts}
-      {snapshot && <Library {...{ snapshot, library, found, tab, query, filter, setFilter, connect }} open={navigate} search={setQuery}
-        go={next => { settle(); setQuery(''); setTab(next); }} diagnose={() => showTools(true)} />}
+      {snapshot && <Library {...{ snapshot, library, found, tab, query, filter, setFilter, connect, go }} open={navigate} search={setQuery}
+        diagnose={() => showTools(true)} />}
       {!snapshot && !library.failed && <span className="plugin-note" role="status">{t('plugins.busy')}</span>}
     </>}
     {tools && snapshot && <ToolsDialog snapshot={snapshot} busy={library.busy}
@@ -99,48 +107,51 @@ export function PluginPage() {
   </div>;
 }
 
+function Tabs({ snapshot: { shelves, updates }, tab, go }: { snapshot: Snapshot; tab: Tab; go: (tab: Tab) => void }) {
+  const { t } = useTranslation();
+  const dot = (shelf: Tab) => shelves[shelf].some(id => updates.includes(id))
+    && <i className="plugin-dot" role="img" aria-label={t('plugins.has_updates')} title={t('plugins.has_updates')} />;
+  return <SegmentedControl<Tab> size="compact" ariaLabel={t('plugins.title')} value={tab} onChange={go} options={[
+    { value: 'builtin', label: <>{t('plugins.builtin')}{dot('builtin')}</> },
+    { value: 'discover', label: t('plugins.discover') },
+    { value: 'installed', label: <>
+      <CountLabel label={t('plugins.installed')} count={shelves.installed.length} active={tab === 'installed'} />{dot('installed')}</> },
+  ]} />;
+}
+
 function Library({ snapshot, library, found: { result, loading }, tab, query, filter, setFilter, search, go, open, connect, diagnose }: {
   snapshot: Snapshot; library: ReturnType<typeof useLibrary>; found: ReturnType<typeof usePluginSearch>; tab: Tab; query: string;
   filter: Filter; setFilter: (filter: Filter) => void;
   search: (value: string) => void; go: (tab: Tab) => void; open: (id: string) => void; connect: () => void; diagnose: () => void;
 }) {
   const { t } = useTranslation();
-  const { shelves, updates, market } = snapshot;
+  const { shelves, market, runtime: { state } } = snapshot;
   const [samples, showSamples] = useState(false);
   const opened = market.state !== 'unconfigured';
   const searchable = tab !== 'builtin' && shelves[tab].length > 0;
-  const updated = (shelf: Tab) => shelves[shelf].some(id => updates.includes(id));
-  const label = (shelf: Tab, text: string) => updated(shelf)
-    ? <>{text}<i className="plugin-dot" role="img" aria-label={t('plugins.has_updates')} title={t('plugins.has_updates')} /></> : text;
-  const rows = (ids: string[]) => <div className="plugin-list">{ids.map(id =>
+  // A failed runtime stops every plugin, so it moves above the list and stays there while it is being repaired.
+  const [raised, raise] = useState(state === 'failed');
+  if (state !== 'preparing' && raised !== (state === 'failed')) raise(!raised);
+  const rows = (ids: string[]) => <div className="card-grid card-grid-wide">{ids.map(id =>
     <PluginRow key={id} {...{ id, snapshot, library, open, connect }} />)}</div>;
   const install = (primary = false) => <button className={primary ? 'btn-fluent btn-primary' : btn} disabled={library.busy}
     onClick={() => snapshot.sample_files?.length ? showSamples(true) : library.pick(false)}><Plus aria-hidden />{t('plugins.preview')}</button>;
   const trust = <p className="plugin-foot"><ShieldAlert size={14} strokeWidth={1.6} aria-hidden />{t('plugins.trust_footer')}</p>;
-  const runtime = <RuntimePanel library={library} runtime={snapshot.runtime}
+  const runtime = <RuntimePanel key={String(raised)} raised={raised} library={library} runtime={snapshot.runtime}
     diagnostics={!snapshot.development && snapshot.diagnostics.length ? diagnose : undefined} />;
   const chat = shelves.builtin.filter(id => providesChat(entryOf(snapshot, id).pkg));
   const features = shelves.builtin.filter(id => !chat.includes(id));
   const found = result ? result.shelves[tab].filter(id => shelves[tab].includes(id)) : [];
   return <>
-    <div className="plugin-toolbar">
-      <SegmentedControl<Tab> size="compact" ariaLabel={t('plugins.title')} value={tab} onChange={go} options={[
-        { value: 'builtin', label: label('builtin', t('plugins.builtin')) },
-        { value: 'discover', label: t('plugins.discover') },
-        { value: 'installed', label: <>
-          <CountLabel label={t('plugins.installed')} count={shelves.installed.length} active={tab === 'installed'} />
-          {label('installed', '')}</> },
-      ]} />
-      {searchable && <div className="plugin-toolbar-actions">
-        <SearchBox query={query} onChange={search} placeholder={t('plugins.market_search')} clearLabel={t('plugins.market_clear')} />
-        {install()}
-      </div>}
-    </div>
+    {raised && tab !== 'discover' && runtime}
+    {searchable && <div className="plugin-toolbar">
+      <SearchBox query={query} onChange={search} placeholder={t('plugins.market_search')} clearLabel={t('plugins.market_clear')} />
+      {install()}
+    </div>}
     {tab === 'builtin' && <>
-      <p className="plugin-note">{t('plugins.builtin_hint')}</p>
       {features.length > 0 && <section className="plugin-section"><h3>{t('plugins.group_features')}</h3>{rows(features)}</section>}
       {chat.length > 0 && <section className="plugin-section"><h3>{t('plugins.group_ai')}<small>{t('plugins.group_ai_hint')}</small></h3>{rows(chat)}</section>}
-      {runtime}
+      {!raised && runtime}
     </>}
     {tab === 'discover' && <>
       <MarketStatus market={market} busy={library.busy} reload={library.refresh} />
@@ -155,7 +166,7 @@ function Library({ snapshot, library, found: { result, loading }, tab, query, fi
           ? <button className="btn-fluent btn-primary" onClick={() => go('discover')}>{t('plugins.go_discover')}</button> : install(true)} />
         : <><Results loading={loading} result={result}>{() => found.length ? rows(found)
           : <div className="plugin-empty" role="status">{t('plugins.market_empty')}</div>}</Results>{trust}</>}
-      {runtime}
+      {!raised && runtime}
     </>}
     {samples && <Samples files={snapshot.sample_files ?? []} close={() => showSamples(false)}
       pick={id => { showSamples(false); library.pick(false, id); }} />}

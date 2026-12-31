@@ -207,16 +207,20 @@ export function createPluginDemo(fixture?: Package, discovery: Offer[] = []) {
         return ['demo/chat', 'demo/fast'].map(value => ({ value, label: value }));
       case 'configure_endpoint':
       case 'configure':
+        if (a.action === 'configure' && p.package.manifest.permissions.endpoint && 'endpoint' in a.settings) throw 'invalid_setting';
         if (a.action === 'configure_endpoint') {
           if (p.generation !== a.generation) throw 'stale';
           if (p.has_api_key && a.apiKey === undefined && a.settings.endpoint !== p.settings.endpoint) throw 'replace_key';
           if (a.apiKey !== undefined) p.has_api_key = !!a.apiKey;
         }
-        if (p.package.manifest.api === 1 && !['Text', 'Markdown'].includes(a.settings.format)) throw 'invalid_setting';
+        if (p.package.manifest.api === 1 && a.settings.format !== undefined && !['Text', 'Markdown'].includes(a.settings.format)) throw 'invalid_setting';
         if (p.package.manifest.provides?.includes('ai.chat') && a.settings['ai.default'] === 'true') {
           for (const item of Object.values(state.plugins)) delete item.settings['ai.default'];
         }
-        p.settings = { ...a.settings };
+        p.settings = { ...p.settings, ...a.settings };
+        for (const field of p.package.manifest.settings) {
+          if (p.package.manifest.api === 2 && field.kind === 'dynamic' && !p.settings[field.id]) delete p.settings[field.id];
+        }
         p.needs_configuration = missing(p.package, p.settings);
         break;
       case 'clean': state.runtime.state = 'missing'; state.runtime.disk = 0; return changed();

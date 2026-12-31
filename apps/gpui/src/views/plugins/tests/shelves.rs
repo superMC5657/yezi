@@ -293,6 +293,49 @@ fn the_switch_installs_a_bundled_plugin_and_opens_its_settings(cx: &mut TestAppC
     );
     assert!(vcx.debug_bounds("test-models").is_some());
 
+    let type_model = |vcx: &mut VisualTestContext, text: &str| {
+        let field = panel.read_with(vcx, |p, _| {
+            let Page::Editor(edit) = &p.page else {
+                panic!("no settings")
+            };
+            edit.fields["model"].clone()
+        });
+        vcx.update(|window, cx| {
+            field.update(cx, |f, cx| f.replace_all(text.to_owned(), window, cx))
+        });
+    };
+    let leave_with = |vcx: &mut VisualTestContext, text: &str| {
+        type_model(vcx, text);
+        click(vcx, "plugin-back");
+        wait_until(vcx, |cx| !panel.read(cx).saves.running());
+        sync(vcx);
+    };
+    leave_with(&mut vcx, "typed");
+    assert_eq!(
+        core.plugins.snapshot().plugins[id].settings["model"],
+        "typed",
+        "leaving saves what was typed"
+    );
+    let open = format!("plugin-open-{id}");
+    click(&mut vcx, &open);
+    type_model(&mut vcx, "elsewhere");
+    store.update(&mut vcx, |s, cx| s.navigate(ViewType::Home, cx));
+    wait_until(&vcx, |cx| !panel.read(cx).saves.running());
+    assert_eq!(
+        core.plugins.snapshot().plugins[id].settings["model"],
+        "elsewhere",
+        "so does moving to another page"
+    );
+    store.update(&mut vcx, |s, cx| s.navigate(ViewType::Plugins, cx));
+    sync(&mut vcx);
+    leave_with(&mut vcx, &"m".repeat(1025));
+    assert!(
+        vcx.debug_bounds("plugin-operation-error").is_some(),
+        "the list says that the change was not saved"
+    );
+    click(&mut vcx, &open);
+    assert!(vcx.debug_bounds("plugin-operation-error").is_none());
+
     click(&mut vcx, "remove");
     assert!(
         vcx.debug_bounds("plugin-purge").is_none(),

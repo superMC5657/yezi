@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Cpu } from 'lucide-react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { pluginAction, type Snapshot } from '../../services/api/plugins';
 import { mib, Runtime } from './shared';
@@ -8,18 +8,17 @@ import type { Library } from './useLibrary';
 const btn = 'btn-fluent btn-secondary btn-compact';
 const ghost = 'btn-fluent btn-ghost btn-compact';
 
-/** The shared Bun runtime, collapsed to one line until the user needs it. */
-export function RuntimePanel({ library, runtime, diagnostics }: {
-  library: Library; runtime: Snapshot['runtime']; diagnostics?: () => void;
+/** The shared Bun runtime: one quiet line until the user needs it, or an alert with its repair when `raised`. */
+export function RuntimePanel({ library, runtime, raised, diagnostics }: {
+  raised: boolean; library: Library; runtime: Snapshot['runtime']; diagnostics?: () => void;
 }) {
   const { t } = useTranslation();
-  const [expanded, expand] = useState(false);
+  const [expanded, expand] = useState(raised);
   const { busy, job, refresh } = library;
-  return <section className="plugin-runtime">
+  return <section className="plugin-runtime" data-raised={raised || undefined}>
     <button className="plugin-runtime-toggle" aria-expanded={expanded} onClick={() => expand(!expanded)}>
-      <Cpu size={16} strokeWidth={1.5} aria-hidden />
       <span>{t('plugins.environment')}</span>
-      <small data-state={runtime.state}><i className="status-dot" aria-hidden />{t(`plugins.${runtime.state}`)}</small>
+      <span data-state={runtime.state}>{t(`plugins.${runtime.state}`)}</span>
       {expanded ? <ChevronUp size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}
     </button>
     <Runtime runtime={runtime} compact={!expanded} error={job.runtimeError} />

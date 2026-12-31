@@ -478,6 +478,57 @@ async fn disabling_a_busy_provider_cancels_delivery_and_keeps_the_consumer_usabl
     s.shutdown().await;
 }
 
+#[tokio::test]
+async fn one_changed_setting_keeps_the_others_and_repeating_it_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = chat_service(dir.path());
+    let direct = bundled(&s, "openai").await;
+    let magpie = bundled(&s, "magpie").await;
+    let set = |id: &str, key: &str, value: &str| {
+        s.dispatch(Action::Configure {
+            id: id.into(),
+            settings: Map::from([(key.into(), value.into())]),
+        })
+    };
+    let item = |id: &str| s.snapshot().plugins[id].clone();
+    s.dispatch(Action::ConfigureEndpoint {
+        id: direct.clone(),
+        generation: item(&direct).generation,
+        settings: Map::from([("endpoint".into(), "https://example.org/v1".into())]),
+        api_key: None,
+    })
+    .await
+    .unwrap();
+    let endpoint = item(&direct).settings["endpoint"].clone();
+    assert_eq!(item(&direct).needs_configuration, ["model"]);
+    set(&direct, "model", " custom/model ").await.unwrap();
+    set(&direct, "ai.default", "true").await.unwrap();
+    let saved = item(&direct);
+    assert_eq!(saved.settings["endpoint"], endpoint);
+    assert_eq!(saved.settings["model"], "custom/model");
+    assert_eq!(saved.settings["ai.default"], "true");
+    assert!(saved.needs_configuration.is_empty());
+
+    let revision = s.revision();
+    set(&direct, "model", "custom/model").await.unwrap();
+    assert_eq!(item(&direct).generation, saved.generation);
+    assert_eq!(s.revision(), revision);
+    assert!(matches!(
+        set(&direct, "endpoint", "https://second.example/v1").await,
+        Err(Error::InvalidSetting)
+    ));
+
+    set(&magpie, "model", "alpha").await.unwrap();
+    set(&magpie, "ai.default", "true").await.unwrap();
+    assert_eq!(item(&magpie).settings["model"], "alpha");
+    assert!(!item(&direct).settings.contains_key("ai.default"));
+    set(&magpie, "model", "").await.unwrap();
+    assert!(!item(&magpie).settings.contains_key("model"));
+    assert_eq!(item(&magpie).needs_configuration, ["model"]);
+    assert_eq!(item(&magpie).settings["ai.default"], "true");
+    assert!(s.snapshot().runtime.pid.is_none());
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn endpoint_keys_stay_private_across_restart_and_cannot_follow_a_url_change() {

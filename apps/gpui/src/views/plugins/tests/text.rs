@@ -290,8 +290,8 @@ fn setup_opens_over_the_text_and_returns_to_the_command(cx: &mut TestAppContext)
     dialog.read_with(&vcx, |d, _| {
         assert!(matches!(&d.page, Page::Editor(e) if e.id == "sample.two"));
     });
-    vcx.simulate_keystrokes("escape");
-    draw(&mut vcx);
+    assert!(vcx.debug_bounds("save").is_none());
+    click(&mut vcx, "done");
     assert!(stage.host.read_with(&vcx, |h, _| h.stack().is_empty()));
     vcx.update(|window, cx| {
         assert!(stage.commands.read(cx).button.is_focused(window));

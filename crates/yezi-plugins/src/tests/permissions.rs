@@ -576,7 +576,7 @@ async fn review_new_option_list_invalidates_unsaved_value_and_optional_can_be_cl
     let mut m: Value = serde_json::from_str(CONTENT_V2).unwrap();
     m["settings"][0]["required"] = json!(false);
     let script = r#"let count=0;export default {commands:{echo:({settings})=>({type:"text",content:"route" in settings?"found":"absent"}),changes(){}},
-        options:{route(){return ++count===1?[{value:"A",label:"A"},{value:"B",label:"B"}]:[]}}}"#;
+        options:{route(){return ++count%3!==2?[{value:"A",label:"A"},{value:"B",label:"B"}]:[]}}}"#;
     fs::write(&path, package(&m.to_string(), script, None)).unwrap();
     let id = install(&s, &path, true).await;
     for _ in 0..2 {
@@ -592,7 +592,7 @@ async fn review_new_option_list_invalidates_unsaved_value_and_optional_can_be_cl
         ));
         s.dispatch(Action::Configure {
             id: id.clone(),
-            settings: Settings::new(),
+            settings: Map::from([("route".into(), "".into())]),
         })
         .await
         .unwrap();
@@ -600,8 +600,48 @@ async fn review_new_option_list_invalidates_unsaved_value_and_optional_can_be_cl
         assert!(
             matches!(s.dispatch(Action::Run{permit:p.permit,access:Access::Once}).await,Ok(Reply::Output(v)) if v["content"]=="absent")
         );
+        s.dispatch(options(&id)).await.unwrap();
         configure(&s, &id, "A").await;
     }
+    s.shutdown().await;
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses the pinned Bun executable"]
+async fn a_rejected_choice_survives_other_changes_until_the_list_offers_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    provision(dir.path());
+    let s = service(dir.path());
+    let path = dir.path().join("draft.zip");
+    let mut m: Value = serde_json::from_str(CONTENT_V2).unwrap();
+    m["settings"][1] = json!({"id":"label","kind":"text","title":"Label"});
+    let list = dir.path().join("offered");
+    let script = r#"export default {preflight(){},commands:{echo(){},changes(){}},
+        options:{async route(){return await Bun.file(LIST).exists()?[{value:"A",label:"A"}]:[]}}}"#
+        .replace("LIST", &json!(list).to_string());
+    fs::write(&path, package(&m.to_string(), &script, None)).unwrap();
+    let id = install(&s, &path, true).await;
+    configure(&s, &id, "A").await;
+    s.dispatch(options(&id)).await.unwrap();
+    assert_eq!(s.snapshot().plugins[&id].needs_configuration, ["route"]);
+    s.dispatch(Action::Configure {
+        id: id.clone(),
+        settings: Map::from([("label".into(), "changed".into())]),
+    })
+    .await
+    .unwrap();
+    let item = s.snapshot().plugins[&id].clone();
+    assert_eq!(item.needs_configuration, ["route"]);
+    assert_eq!(
+        (&*item.settings["route"], &*item.settings["label"]),
+        ("A", "changed")
+    );
+    fs::write(&list, "").unwrap();
+    s.dispatch(options(&id)).await.unwrap();
+    let ready = s.snapshot().plugins[&id].clone();
+    assert!(ready.needs_configuration.is_empty());
+    assert_eq!(ready.generation, item.generation);
     s.shutdown().await;
 }
 

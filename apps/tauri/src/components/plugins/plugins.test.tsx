@@ -10,12 +10,14 @@ import { ChangelogDrawer } from '../../views/InstalledView/ChangelogDrawer';
 import { AppActionsContext } from '../../app/AppContext';
 import { PluginCommands } from './Commands';
 import { PluginPage } from './PluginPage';
+import { forget } from './useLibrary';
 import { InstallReview } from './UpgradeReview';
 
 type Action = api.Action;
 const source = { appId: 'test/repo', language: 'zh-CN', kind: 'readme', text: 'secret-marker' } as const;
 const id = 'example.preview';
 const command = '示例插件 · 示例';
+const direct = 'dev.yezi.openai';
 let demo: ReturnType<typeof createPluginDemo>;
 let actions: Action[];
 let dispatch: (action: Action) => unknown;
@@ -53,10 +55,20 @@ async function toggle(name: string) {
 async function openTab(name: string) {
   fireEvent.click(await screen.findByRole('tab', { name: new RegExp(name) }));
 }
+/** Text fields save when they lose focus. */
+async function fill(label: string, value: string) {
+  const field = await screen.findByLabelText<HTMLInputElement>(label);
+  await waitFor(() => expect(field.disabled).toBe(false));
+  fireEvent.change(field, { target: { value } });
+  fireEvent.blur(field);
+  return field;
+}
 const snapshot = () => demo.dispatch({ action: 'snapshot' }) as api.Snapshot;
 
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
+  forget(id);
+  forget(direct);
   demo = createPluginDemo();
   actions = [];
   listeners = new Set();
@@ -137,7 +149,7 @@ it('loads dynamic options on demand, updates active commands and preserves grant
   await click('信任并安装');
   await togglePlugin(false);
   expect(await screen.findByRole('button', { name: command })).toBeTruthy();
-  await click('设置 · 示例插件');
+  await click('查看 示例插件');
   let first = true;
   dispatch = a => {
     if (a.action === 'options' && first) { first = false; throw 'download'; }
@@ -150,7 +162,6 @@ it('loads dynamic options on demand, updates active commands and preserves grant
   await screen.findByRole('option', { name: 'Markdown' });
   expect(actions.find(a => a.action === 'options')).not.toHaveProperty('reference');
   fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Markdown' } });
-  await click('保存');
   await waitFor(() => expect(snapshot().plugins[id].settings.format).toBe('Markdown'));
   expect(await screen.findByText('已保存')).toBeTruthy();
   await togglePlugin(true);
@@ -282,7 +293,7 @@ it('shows migrated settings and offers a purge retry only after the initial oper
   expect(screen.getAllByText(/格式 · Markdown/)).toHaveLength(2);
   expect(document.querySelector('.modal-fill-height')).toBeTruthy();
   await click('取消');
-  await click('设置 · 示例插件');
+  await click('查看 示例插件');
   await click('卸载');
   fireEvent.click(screen.getByRole('checkbox'));
   const pending = deferred<void>();
@@ -508,8 +519,10 @@ it('opens v2 settings from a command, keeps duplicate labels distinct and sends 
   expect(routes.value).toBe('');
   fireEvent.change(routes, { target: { value: 'group/B' } });
   fireEvent.click(screen.getByRole('switch', { name: '紧凑' }));
-  await click('保存');
-  expect(actions).toContainEqual({ action: 'configure', id, settings: { route: 'group/B', compact: 'true' } });
+  await waitFor(() => expect(actions.filter(a => a.action === 'configure')).toEqual([
+    { action: 'configure', id, settings: { route: 'group/B' } }, { action: 'configure', id, settings: { compact: 'true' } }]));
+  await click('完成');
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('renders trusted names and nulls in a native table with inert values and a copy action', async () => {
@@ -603,12 +616,11 @@ it('can clear an unavailable optional dynamic setting after an empty response', 
   dispatch = a => a.action === 'snapshot' ? state : a.action === 'options' ? [] : null;
   render(<PluginPage />);
   await openTab('已安装');
-  await click('设置 · 示例插件');
+  await click('查看 示例插件');
   await click('读取选项');
   expect(await screen.findByText('暂无可用选项')).toBeTruthy();
   await click('清除选择');
-  await click('保存');
-  expect(actions).toContainEqual({ action: 'configure', id, settings: {} });
+  await waitFor(() => expect(actions).toContainEqual({ action: 'configure', id, settings: { format: '' } }));
 });
 
 it('shares derived v1 capabilities and reports a busy queue once', async () => {
@@ -624,7 +636,7 @@ it('shares derived v1 capabilities and reports a busy queue once', async () => {
   };
   render(<PluginPage />);
   await openTab('已安装');
-  await click('设置 · 示例插件');
+  await click('查看 示例插件');
   await click('插件详情');
   expect(await screen.findByText(/network.https/)).toBeTruthy();
   await click('读取选项');
@@ -635,7 +647,7 @@ it('keeps identity and editable controls visible while secondary package details
   seed();
   render(<PluginPage />);
   await openTab('已安装');
-  await click('设置 · 示例插件');
+  await click('查看 示例插件');
   expect(await screen.findByRole('heading', { name: '示例插件' })).toBeTruthy();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByText('每次运行时询问')).toBeTruthy();
@@ -687,13 +699,12 @@ it('turns on built-in plugins with one switch, guides configuration and never in
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(actions.filter(a => a.action !== 'snapshot')).toEqual([{ action: 'enable', id: 'dev.yezi.magpie', enabled: true }]);
   expect(select.value).toBe('');
-  expect(button('保存').disabled).toBe(true);
+  expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
   expect(screen.getByText('本机的 Magpie 127.0.0.1，再由它转发')).toBeTruthy();
   expect(snapshot().runtime.state).toBe('missing');
   await click('读取选项');
   await screen.findByRole('option', { name: 'Demo · demo/B' });
   fireEvent.change(select, { target: { value: 'demo/B' } });
-  await click('保存');
   expect(await screen.findByText('已保存')).toBeTruthy();
   await click('插件');
   await openTab('已安装');
@@ -702,7 +713,7 @@ it('turns on built-in plugins with one switch, guides configuration and never in
   await openTab('内置');
   await toggle('要点提炼');
   await screen.findByRole('switch', { name: '要点提炼', checked: true });
-  await click('设置 · 要点提炼');
+  await click('查看 要点提炼');
   expect(await screen.findByRole('combobox', { name: 'AI 对话提供方' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: '卸载' })).toBeNull();
   expect(snapshot().plugins[demoOffers[2].package.manifest.id].settings.model).toBe('demo/B');
@@ -715,7 +726,7 @@ it('clears a built-in plugin back to off after a confirmation and forgets its se
   demo.dispatch({ action: 'configure_endpoint', id: key, generation: snapshot().plugins[key].generation,
     settings: { endpoint: 'https://example.org/v1', model: 'kept' }, apiKey: 'fixture' });
   render(<PluginPage />);
-  await click('设置 · OpenAI 兼容服务');
+  await click('查看 OpenAI 兼容服务');
   await click('清除设置和数据');
   expect(document.activeElement).toBe(button('取消'));
   expect(actions.some(a => a.action === 'remove')).toBe(false);
@@ -777,15 +788,14 @@ it('localizes the package purpose and enum labels while keeping stable setting v
   render(<PluginPage />);
   expect(await screen.findByText(/Translate READMEs and release notes/)).toBeTruthy();
   await toggle('Translate');
-  await click('Settings · Translate');
+  await click('View Translate');
   const target = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Target language' });
   expect(target.selectedOptions[0].textContent).toBe('Follow app language');
   expect(target.value).toBe('auto');
   fireEvent.change(target, { target: { value: 'zh-CN' } });
   expect(target.selectedOptions[0].textContent).toBe('Simplified Chinese');
   expect(screen.queryByRole('combobox', { name: 'Model or route group' })).toBeNull();
-  await click('Save');
-  expect(actions.find(a => a.action === 'configure')).toMatchObject({ settings: { target: 'zh-CN' } });
+  await waitFor(() => expect(actions).toContainEqual({ action: 'configure', id: 'dev.yezi.translate', settings: { target: 'zh-CN' } }));
 });
 
 it('waits for the committed registration before guiding setup', async () => {
@@ -958,7 +968,7 @@ it('keeps a download running across pages, lets it be cancelled and never opens 
   expect(button('更新 · 基础翻译').disabled).toBe(true);
   await click('取消下载');
   expect(actions).toContainEqual({ action: 'cancel', request: request.request });
-  await click('设置 · 基础翻译');
+  await click('查看 基础翻译');
   await act(async () => late.resolve({ id: key, token: 'late', package: data.discovery[0].package, settings: {} }));
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(button('清除设置和数据')).toBeTruthy();
@@ -1005,7 +1015,7 @@ it.each(['expired', 'offline', 'history'] as const)('keeps installed management 
   await openTab('内置');
   expect(screen.getByText(/已撤销/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: '恢复' })).toBeNull();
-  await click('设置 · 基础翻译');
+  await click('查看 基础翻译');
   expect(button('清除设置和数据')).toBeTruthy();
   expect(actions.every(a => a.action === 'snapshot')).toBe(true);
 });
@@ -1149,7 +1159,7 @@ it('keeps market replacement explicit through delayed commit, disable, rollback,
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   await toggle('基础翻译');
   await screen.findByRole('switch', { name: '基础翻译', checked: false });
-  await click('设置 · 基础翻译');
+  await click('查看 基础翻译');
   await click('回退 · v1.1.0');
   expect(actions.some(a => a.action === 'rollback')).toBe(false);
   await click('确认');
@@ -1176,7 +1186,7 @@ it('withdraws an open rollback when only the previous release is revoked', async
   data.discovery[0].action = 'installed';
   dispatch = () => structuredClone(data);
   render(<PluginPage />);
-  await click('设置 · 基础翻译');
+  await click('查看 基础翻译');
   await click('回退 · v1.1.0');
   expect(button('确认')).toBeTruthy();
   await act(async () => {
@@ -1197,62 +1207,232 @@ async function openDirectSettings() {
   await toggle('OpenAI 兼容服务');
   return screen.findByLabelText<HTMLInputElement>('API 密钥');
 }
-/** Saving mounts the committed generation with a fresh form. */
-async function saveSettings() {
-  await click('保存');
-  await screen.findByText('已保存');
-}
+const probes = () => actions.filter(a => a.action === 'probe_models');
 
-it.each([false, true])('retains a replacement key on failed save with prior key %s', async saved => {
-  let key = await openDirectSettings();
-  if (saved) {
-    fireEvent.change(key, { target: { value: 'fixture-original' } });
-    fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'first' } });
-    await saveSettings();
-    key = await screen.findByLabelText<HTMLInputElement>('API 密钥');
-  }
-  const model = screen.getByLabelText('模型 ID');
-  fireEvent.change(key, { target: { value: 'fixture-replacement' } });
-  fireEvent.change(model, { target: { value: 'm'.repeat(1025) } });
+it('keeps a rejected address and key in the form, then connects with the corrected address', async () => {
+  const key = await openDirectSettings();
+  const endpoint = screen.getByLabelText<HTMLInputElement>('API 地址');
+  fireEvent.change(endpoint, { target: { value: 'http://example.org/v1' } });
+  fireEvent.change(key, { target: { value: 'fixture-key' } });
+  fireEvent.blur(key);
+  expect(actions.some(a => a.action === 'configure_endpoint')).toBe(false);
   dispatch = a => {
-    if (a.action === 'configure_endpoint' && a.settings.model.length > 1024) throw 'invalid_setting';
+    if (a.action === 'configure_endpoint' && a.settings.endpoint.startsWith('http:')) throw 'invalid_endpoint';
     return demo.dispatch(a);
   };
-  await click('保存');
-  await screen.findByRole('alert');
-  expect(key.value).toBe('fixture-replacement');
-  fireEvent.change(model, { target: { value: 'corrected' } });
-  await click('测试连接并获取模型');
+  await click('连接');
+  expect((await screen.findByRole('alert')).closest('.plugin-section')).toBeTruthy();
+  expect([endpoint.value, key.value]).toEqual(['http://example.org/v1', 'fixture-key']);
+  expect(probes()).toHaveLength(0);
+  fireEvent.change(endpoint, { target: { value: 'https://example.org/v1' } });
+  await click('连接');
   await screen.findByLabelText('可用模型');
-  expect(actions.find(a => a.action === 'probe_models')?.apiKey).toBe('fixture-replacement');
-  await click('保存');
-  await waitFor(() => expect(snapshot().plugins['dev.yezi.openai'].settings.model).toBe('corrected'));
-  expect(actions.filter(a => a.action === 'configure_endpoint').slice(-1)[0]?.apiKey).toBe('fixture-replacement');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(actions.filter(a => a.action === 'configure_endpoint').slice(-1)[0])
+    .toMatchObject({ settings: { endpoint: 'https://example.org/v1' }, apiKey: 'fixture-key' });
+  expect(probes()).toMatchObject([{ endpoint: 'https://example.org/v1' }]);
+  expect(probes()[0]).not.toHaveProperty('apiKey');
+  expect(key.value).toBe('');
 });
 
-it('discards the replacement on clear, keeps the saved key when unchecked and cancels a pending probe on save', async () => {
+it('keeps text that could not be saved and explains it on the row after leaving', async () => {
+  await openDirectSettings();
+  dispatch = a => {
+    if (a.action === 'configure' && a.settings.model?.length > 1024) throw 'invalid_setting';
+    return demo.dispatch(a);
+  };
+  const model = await fill('模型 ID', 'm'.repeat(1025));
+  await screen.findByRole('alert');
+  expect(model.value).toHaveLength(1025);
+  await fill('模型 ID', 'corrected');
+  await waitFor(() => expect(snapshot().plugins[direct].settings.model).toBe('corrected'));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  const late = deferred<void>();
+  dispatch = async a => {
+    if (a.action !== 'configure') return demo.dispatch(a);
+    await late.promise;
+    throw 'storage';
+  };
+  await fill('模型 ID', 'lost');
+  await click('插件');
+  await act(async () => late.resolve());
+  expect((await screen.findByRole('alert')).closest('.plugin-row')?.textContent).toContain('OpenAI 兼容服务');
+  expect(snapshot().plugins[direct].settings.model).toBe('corrected');
+});
+
+const long = 'm'.repeat(1025);
+/** The core refuses this text at once, so the reason is there before the next click. */
+function refuseLongModels() {
+  dispatch = a => {
+    if (a.action === 'configure' && (a.settings.model?.length ?? 0) > 1024) throw 'invalid_setting';
+    return demo.dispatch(a);
+  };
+}
+
+it.each(['row', 'view'] as const)('still explains a change that was refused before leaving the %s', async leaving => {
+  await openDirectSettings();
+  refuseLongModels();
+  await fill('模型 ID', long);
+  await screen.findByRole('alert');
+  if (leaving === 'row') await click('插件');
+  else { cleanup(); render(<PluginPage />); }
+  expect((await screen.findByRole('alert')).closest('.plugin-row')?.textContent).toContain('OpenAI 兼容服务');
+  await click('查看 OpenAI 兼容服务');
+  expect((await screen.findByLabelText<HTMLInputElement>('模型 ID')).value).toBe('');
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('keeps the reason for one setting while another one is saved', async () => {
+  await openDirectSettings();
+  refuseLongModels();
+  const model = await fill('模型 ID', long);
+  await screen.findByRole('alert');
+  fireEvent.click(screen.getByRole('switch', { name: '设为默认 AI 对话提供方' }));
+  await screen.findByText('已保存');
+  expect(snapshot().plugins[direct].settings['ai.default']).toBe('true');
+  expect(screen.getByRole('alert')).toBeTruthy();
+  expect(model.value).toBe(long);
+});
+
+it('keeps text that was sent with Enter when leaving the field before the save fails', async () => {
+  await openDirectSettings();
+  const late = deferred<void>();
+  dispatch = async a => {
+    if (a.action !== 'configure') return demo.dispatch(a);
+    await late.promise;
+    throw 'storage';
+  };
+  const model = await screen.findByLabelText<HTMLInputElement>('模型 ID');
+  fireEvent.change(model, { target: { value: 'typed' } });
+  fireEvent.keyDown(model, { key: 'Enter' });
+  await act(async () => {});
+  fireEvent.blur(model);
+  await act(async () => late.resolve());
+  await screen.findByRole('alert');
+  expect(model.value).toBe('typed');
+  expect(actions.filter(a => a.action === 'configure')).toHaveLength(1);
+});
+
+it('drops typed text on Escape and restores what is saved', async () => {
   const key = await openDirectSettings();
-  fireEvent.change(key, { target: { value: 'fixture-original' } });
-  fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'first' } });
-  await saveSettings();
-  const input = await screen.findByLabelText<HTMLInputElement>('API 密钥');
-  fireEvent.change(input, { target: { value: 'fixture-replacement' } });
-  const clear = screen.getByRole('switch', { name: '清除已保存的密钥' });
-  fireEvent.click(clear);
-  fireEvent.click(clear);
-  expect(input.value).toBe('');
-  const pending = deferred<api.Choice[]>();
-  dispatch = a => a.action === 'probe_models' ? pending.promise : demo.dispatch(a);
-  await click('测试连接并获取模型');
-  await screen.findByText('正在测试连接…');
-  fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'manual' } });
-  await click('保存');
-  await waitFor(() => expect(snapshot().plugins['dev.yezi.openai'].settings.model).toBe('manual'));
-  expect(actions.filter(a => a.action === 'configure_endpoint').slice(-1)[0]?.apiKey).toBeUndefined();
-  expect(actions).toContainEqual({ action: 'cancel', request: actions.find(a => a.action === 'probe_models')?.request });
-  await act(async () => pending.resolve(['stale']));
-  expect(await screen.findByLabelText('模型 ID')).toHaveProperty('value', 'manual');
-  expect(screen.queryByLabelText('可用模型')).toBeNull();
+  const model = await fill('模型 ID', 'kept');
+  await waitFor(() => expect(snapshot().plugins[direct].settings.model).toBe('kept'));
+  await screen.findByText('已保存');
+  refuseLongModels();
+  await fill('模型 ID', long);
+  await screen.findByRole('alert');
+  fireEvent.keyDown(model, { key: 'Escape', isComposing: true });
+  expect(model.value).toBe(long);
+  fireEvent.keyDown(model, { key: 'Escape' });
+  expect(model.value).toBe('kept');
+  expect(screen.queryByRole('alert')).toBeNull();
+  const sent = actions.filter(a => a.action.startsWith('configure')).length;
+  const endpoint = screen.getByLabelText<HTMLInputElement>('API 地址');
+  const before = endpoint.value;
+  fireEvent.change(endpoint, { target: { value: 'https://second.example/v1' } });
+  fireEvent.change(key, { target: { value: 'fixture-key' } });
+  for (const field of [endpoint, key, model]) {
+    fireEvent.keyDown(field, { key: 'Escape' });
+    fireEvent.blur(field);
+  }
+  expect([endpoint.value, key.value]).toEqual([before, '']);
+  await act(async () => {});
+  expect(actions.filter(a => a.action.startsWith('configure'))).toHaveLength(sent);
+});
+
+it('keeps a newly typed address when the saved key is cleared for it', async () => {
+  const key = await openDirectSettings();
+  fireEvent.change(key, { target: { value: 'fixture-key' } });
+  await click('连接');
+  await screen.findByLabelText('可用模型');
+  const endpoint = screen.getByLabelText<HTMLInputElement>('API 地址');
+  fireEvent.change(endpoint, { target: { value: 'https://second.example/v1' } });
+  await click('连接');
+  await screen.findByRole('alert');
+  await click('清除已保存的密钥');
+  await waitFor(() => expect(snapshot().plugins[direct].has_api_key).toBe(false));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(endpoint.value).toBe('https://second.example/v1');
+});
+
+it('says that a change stopped the models from loading', async () => {
+  await openDirectSettings();
+  const pending = deferred<void>();
+  dispatch = async a => {
+    if (a.action === 'configure') pending.resolve();
+    if (a.action !== 'probe_models') return demo.dispatch(a);
+    await pending.promise;
+    throw 'cancelled';
+  };
+  await click('连接');
+  await waitFor(() => expect(probes()).toHaveLength(1));
+  await fill('模型 ID', 'manual');
+  expect(await screen.findByText(/读取已中断/)).toBeTruthy();
+  expect(snapshot().plugins[direct].settings.model).toBe('manual');
+});
+
+async function openTextSetup() {
+  seed();
+  const state = snapshot();
+  const p = state.plugins[id];
+  p.package.manifest.api = 2;
+  p.package.manifest.settings = [{ id: 'label', title: '标签', kind: 'text', required: true, default: '', options: [] }];
+  p.settings = { label: '' };
+  p.needs_configuration = ['label'];
+  const late = deferred<void>();
+  dispatch = async a => {
+    if (a.action === 'snapshot') return state;
+    if (a.action !== 'configure') return null;
+    await late.promise;
+    throw 'storage';
+  };
+  render(<PluginCommands {...source} />);
+  await click(command);
+  return late;
+}
+
+it.each(['完成', '关闭插件管理'])('waits for the last change when the dialog closes with %s and shows once why it was refused', async close => {
+  const late = await openTextSetup();
+  const field = await fill('标签', 'typed');
+  const leave = () => fireEvent.click(close === '完成' ? button('完成') : document.querySelector('.modal-close-btn')!);
+  leave();
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  await act(async () => late.resolve());
+  expect((await screen.findByRole('alert')).textContent).toContain('storage');
+  expect(field.value).toBe('typed');
+  leave();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('closes the dialog on Escape without saving what is typed', async () => {
+  await openTextSetup();
+  const field = await screen.findByLabelText('标签');
+  act(() => field.focus());
+  fireEvent.change(field, { target: { value: 'typed' } });
+  fireEvent.keyDown(field, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(actions.some(a => a.action === 'configure')).toBe(false);
+});
+
+it('saves changes one at a time and connects with the generation they produced', async () => {
+  const key = await openDirectSettings();
+  const first = deferred<void>();
+  dispatch = async a => {
+    if (a.action === 'configure' && a.settings.model) await first.promise;
+    return demo.dispatch(a);
+  };
+  await fill('模型 ID', 'first');
+  fireEvent.click(screen.getByRole('switch', { name: '设为默认 AI 对话提供方' }));
+  expect(screen.getByRole('switch', { name: '设为默认 AI 对话提供方', checked: true })).toBeTruthy();
+  fireEvent.change(key, { target: { value: 'fixture-key' } });
+  await click('连接');
+  expect(actions.filter(a => a.action.startsWith('configure'))).toHaveLength(1);
+  await act(async () => first.resolve());
+  await screen.findByLabelText('可用模型');
+  expect(actions.filter(a => a.action.startsWith('configure')).map(a => 'settings' in a && Object.keys(a.settings)))
+    .toEqual([['model'], ['ai.default'], ['endpoint']]);
+  expect(probes()[0]).toMatchObject({ generation: snapshot().plugins[direct].generation });
+  expect(snapshot().plugins[direct].settings).toMatchObject({ model: 'first', 'ai.default': 'true' });
 });
 
 it('highlights the new chat dependency separately from command routes', () => {
@@ -1267,37 +1447,37 @@ it('highlights the new chat dependency separately from command routes', () => {
   expect(row?.textContent).toContain(i18n.t('plugins.chat_transfer'));
 });
 
-it('offers models for the draft without overwriting a manual ID or saving credentials', async () => {
+it('offers models after connecting and applies a picked or typed one at once', async () => {
   const key = await openDirectSettings();
-  const model = screen.getByLabelText<HTMLInputElement>('模型 ID');
-  const endpoint = screen.getByLabelText('API 地址');
-  fireEvent.change(endpoint, { target: { value: 'https://example.org/custom/v1' } });
+  const model = await fill('模型 ID', 'manual');
+  await waitFor(() => expect(snapshot().plugins[direct].settings.model).toBe('manual'));
+  expect(button('获取模型')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('API 地址'), { target: { value: 'https://example.org/custom/v1' } });
   fireEvent.change(key, { target: { value: 'draft-key' } });
-  fireEvent.change(model, { target: { value: 'manual' } });
-  expect(actions.some(a => a.action === 'probe_models')).toBe(false);
-  await click('测试连接并获取模型');
+  expect(probes()).toHaveLength(0);
+  await click('连接');
   const list = await screen.findByLabelText('可用模型');
-  expect(actions.find(a => a.action === 'probe_models')).toMatchObject({
-    endpoint: 'https://example.org/custom/v1', apiKey: 'draft-key',
-  });
-  expect(snapshot().plugins['dev.yezi.openai'].has_api_key).toBeFalsy();
+  expect(snapshot().plugins[direct]).toMatchObject({ has_api_key: true, settings: { endpoint: 'https://example.org/custom/v1' } });
   expect(model.value).toBe('manual');
   fireEvent.change(list, { target: { value: 'demo/fast' } });
-  expect(model.value).toBe('demo/fast');
-  fireEvent.change(model, { target: { value: 'private/alias' } });
+  expect(screen.getByLabelText('模型 ID')).toHaveProperty('value', 'demo/fast');
+  await waitFor(() => expect(snapshot().plugins[direct].settings.model).toBe('demo/fast'));
+  await fill('模型 ID', 'private/alias');
+  await waitFor(() => expect(snapshot().plugins[direct].settings.model).toBe('private/alias'));
   expect(list).toHaveProperty('value', '');
-  fireEvent.change(endpoint, { target: { value: 'https://example.org/v2' } });
+  fireEvent.change(screen.getByLabelText('API 地址'), { target: { value: 'https://example.org/v2' } });
   expect(screen.queryByLabelText('可用模型')).toBeNull();
-  await click('保存');
-  await waitFor(() => expect(snapshot().plugins['dev.yezi.openai'].settings.model).toBe('private/alias'));
+  await click('连接');
+  expect((await screen.findByRole('alert')).textContent).toContain('请重新输入或清除已保存的密钥');
 });
 
 it('discards delayed model results after key changes and allows manual setup on failure', async () => {
   const key = await openDirectSettings();
   const pending = deferred<api.Choice[]>();
   dispatch = a => a.action === 'probe_models' ? pending.promise : demo.dispatch(a);
-  await click('测试连接并获取模型');
+  await click('连接');
   await screen.findByText('正在测试连接…');
+  await waitFor(() => expect(probes()).toHaveLength(1));
   fireEvent.change(key, { target: { value: 'new-key' } });
   await act(async () => pending.resolve([{ value: 'late', label: 'late' }]));
   expect(actions.some(a => a.action === 'cancel')).toBe(true);
@@ -1306,30 +1486,47 @@ it('discards delayed model results after key changes and allows manual setup on 
     if (a.action === 'probe_models') throw 'models_unavailable';
     return demo.dispatch(a);
   };
-  await click('测试连接并获取模型');
+  await click('连接');
   await screen.findByText(/服务未提供可用的模型列表/);
-  fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'manual' } });
-  await click('保存');
-  await waitFor(() => expect(snapshot().plugins['dev.yezi.openai'].settings.model).toBe('manual'));
+  await fill('模型 ID', 'manual');
+  await waitFor(() => expect(snapshot().plugins[direct].settings.model).toBe('manual'));
 });
 
 it('configures a direct provider with a write-only key and clears it independently of the model', async () => {
   const key = await openDirectSettings();
   expect(key.type).toBe('password');
-  expect(button('保存').disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('API 地址'), { target: { value: 'https://example.org/v1' } });
-  fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: 'custom/chat' } });
   fireEvent.change(key, { target: { value: 'fake-key-for-test' } });
-  await click('保存');
-  const action = actions.find(a => a.action === 'configure_endpoint')!;
-  expect(action.apiKey).toBe('fake-key-for-test');
-  expect(action.settings).toEqual({ endpoint: 'https://example.org/v1', model: 'custom/chat' });
-  expect(JSON.stringify(snapshot())).not.toContain('fake-key-for-test');
+  await click('连接');
   await screen.findByText('已保存');
-  expect((await screen.findByLabelText<HTMLInputElement>('API 密钥')).value).toBe('');
-  fireEvent.click(screen.getByRole('switch', { name: '清除已保存的密钥' }));
-  await click('保存');
-  await waitFor(() => expect(snapshot().plugins['dev.yezi.openai'].has_api_key).toBe(false));
-  expect(snapshot().plugins['dev.yezi.openai'].settings.model).toBe('custom/chat');
+  await fill('模型 ID', 'custom/chat');
+  await waitFor(() => expect(snapshot().plugins[direct].settings).toMatchObject({ endpoint: 'https://example.org/v1', model: 'custom/chat' }));
+  expect(actions.find(a => a.action === 'configure_endpoint')?.apiKey).toBe('fake-key-for-test');
+  expect(JSON.stringify(snapshot())).not.toContain('fake-key-for-test');
+  expect(key.value).toBe('');
+  await click('清除已保存的密钥');
+  await waitFor(() => expect(snapshot().plugins[direct].has_api_key).toBe(false));
+  expect(screen.queryByRole('button', { name: '清除已保存的密钥' })).toBeNull();
+  expect(snapshot().plugins[direct].settings.model).toBe('custom/chat');
   expect(actions.some(a => a.action === 'run' || a.action === 'options')).toBe(false);
+});
+
+it('moves a failed runtime above the plugins and keeps it there while it is repaired', async () => {
+  demo = createPluginDemo(undefined, demoOffers);
+  const data = snapshot();
+  Object.assign(data.runtime, { state: 'failed', error: 'download' });
+  dispatch = () => structuredClone(data);
+  render(<PluginPage />);
+  const alert = await screen.findByRole('alert');
+  const panel = () => document.querySelector('.plugin-runtime')!;
+  const first = () => document.querySelector('.plugin-section')!.compareDocumentPosition(panel()) === Node.DOCUMENT_POSITION_PRECEDING;
+  expect(panel().contains(alert)).toBe(true);
+  expect(first()).toBe(true);
+  expect(button('修复')).toBeTruthy();
+  await act(async () => { data.runtime.state = 'preparing'; data.revision++; publish(); });
+  expect(await screen.findByRole('progressbar')).toBeTruthy();
+  expect(first()).toBe(true);
+  await act(async () => { data.runtime.state = 'ready'; data.revision++; publish(); });
+  await waitFor(() => expect(first()).toBe(false));
+  expect(screen.getByRole('button', { name: /插件运行环境/ }).getAttribute('aria-expanded')).toBe('false');
 });

@@ -21,11 +21,11 @@ $files = @('crates/yezi-plugins/host/host.js', 'config/yezi.toml', 'packages/plu
     'packages/plugin-sdk/src/index.ts', 'packages/plugin-sdk/tools/manifest.ts', $env:YEZI_TEST_BUN_EXE)
 # Pin the executable fixtures reviewed for this test user.
 $reference = [ordered]@{
-    'index.json'    = '737df6453935abe5095a683669f5e59ba8e1132fd918da19c53d143682d39f28'
+    'index.json'    = 'a5ffdf6356061d5a56a53035962c902f116c2cfd3f210c6113f8bb2ac123f784'
     'translate.zip' = 'b55b8dd40ac21e699095e3493a8a487a13c916e5208a3ef979d71f0bca13a281'
     'digest.zip'    = 'eb645ad5d74a3da15fbc1cbe8dc1dfcd7536d2d3262adf5084a84a9276c26133'
     'magpie.zip'    = 'b0be6f1f4fec9a1f6653afa109e60b7adc42ea7b5929a682dd1f0aaee96e88a6'
-    'openai.zip'    = '56aeec892885527cd8e5a9b22b87676c142fab3a22e8826b77bb96a71cf126b7'
+    'openai.zip'    = '7082830b38cd01eb64f5170aa01e5afdcf3f385becbf552164f3a5e2d8a0e3a2'
     'selection.zip' = '7cf40e04721ddae30721d7a15c2843288befb790579a467fd4d8163cd9aaa715'
     'licenses.zip'  = 'c7ebbf3275230fd3a19622980c13b8710d82585269ff4722a7f39571c35fdd8a'
     'content.zip'   = '66be0efc67076519eb4d894d8bdb198daca0670dfa20deed45917e380e0b5c1a'

@@ -2,7 +2,6 @@
 //! package waiting for confirmation.
 use super::*;
 use crate::{stores::ViewType, views::ViewShell};
-use gpui_component::input::InputEvent;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Filter {
@@ -52,7 +51,6 @@ pub(super) struct Library {
     pub detail: Option<String>,
     pub confirm: Option<Confirm>,
     pub purge: bool,
-    pub saved: bool,
     pub back_focus: FocusHandle,
     pub review: Option<Review>,
     pub downloads: BTreeMap<String, Download>,
@@ -62,12 +60,12 @@ pub(super) struct Library {
     /// The plugin that the last action was about. Empty for the page itself.
     target: String,
     list_scroll: f32,
+    on_screen: bool,
 }
 
 impl Library {
     pub(super) fn begin(&mut self, action: &Action) {
         self.failure = None;
-        self.saved = false;
         self.target = match action {
             Action::Enable { id, .. }
             | Action::Configure { id, .. }
@@ -115,7 +113,6 @@ impl PluginPanel {
             detail: None,
             confirm: None,
             purge: false,
-            saved: false,
             back_focus,
             review: None,
             downloads: BTreeMap::new(),
@@ -123,6 +120,7 @@ impl PluginPanel {
             failure: None,
             target: String::new(),
             list_scroll: 0.,
+            on_screen: false,
         });
         panel
     }
@@ -150,9 +148,13 @@ impl PluginPanel {
             library.review = None;
             self.error = None;
         }
+        let left = std::mem::replace(&mut library.on_screen, visible) && !visible;
         if !visible {
             self.settle();
             self.stop_reading(cx);
+        }
+        if left {
+            self.flush(cx);
         }
         if let Some(s) = &snapshot {
             self.follow(s, cx);
@@ -174,9 +176,15 @@ impl PluginPanel {
             }
         }
         if let Some((id, generation)) = &self.generation {
-            if s.plugins.get(id).map(|p| &p.generation) != Some(generation) {
+            let shown = s.plugins.get(id);
+            let saving = shown.is_some() && self.saves.running();
+            if !saving && shown.map(|p| &p.generation) != Some(generation) {
                 self.stop_reading(cx);
-                self.page = Page::List;
+                let same = matches!(&self.page, Page::Editor(e) if shown
+                    .is_some_and(|p| !p.purge_pending && p.package.digest == e.digest));
+                if !same {
+                    self.page = Page::List;
+                }
                 self.generation = None;
                 if let Some(library) = &mut self.library {
                     library.confirm = None;
@@ -221,7 +229,6 @@ impl PluginPanel {
             library.target.clear();
             library.confirm = None;
             library.purge = false;
-            library.saved = false;
         }
     }
 
@@ -238,6 +245,7 @@ impl PluginPanel {
 
     pub(super) fn open_detail(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.settle();
+        self.flush(cx);
         self.stop_reading(cx);
         let shell = ViewShell::try_global(cx);
         let top = shell.as_ref().map_or(0., |s| s.read(cx).current_scroll_y());
@@ -260,6 +268,7 @@ impl PluginPanel {
 
     pub(super) fn close_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settle();
+        self.flush(cx);
         self.stop_reading(cx);
         self.page = Page::List;
         self.generation = None;
@@ -290,8 +299,15 @@ impl PluginPanel {
         };
         let current = s.plugins.get(&id).filter(|p| !p.purge_pending);
         let shown = matches!(&self.page, Page::Editor(e) if e.id == id)
-            && self.generation.as_ref().map(|(_, g)| g) == current.map(|p| &p.generation);
+            && (self.saves.running()
+                || self.generation.as_ref().map(|(_, g)| g) == current.map(|p| &p.generation));
         match current {
+            Some(p)
+                if !shown
+                    && matches!(&self.page, Page::Editor(e) if e.id == id && e.digest == p.package.digest) =>
+            {
+                self.renew(p, window, cx)
+            }
             Some(_) if !shown => {
                 let error = self.error;
                 self.edit(id, window, cx);

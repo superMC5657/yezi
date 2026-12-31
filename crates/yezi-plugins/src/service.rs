@@ -104,7 +104,7 @@ impl State {
             .filter(|f| f.kind == SettingKind::Dynamic)
         {
             let key = &field.id;
-            let Some(value) = settings.get(key) else {
+            let Some(value) = settings.get(key).filter(|v| !v.trim().is_empty()) else {
                 continue;
             };
             let known = self.choices.get(id).and_then(|options| options.get(key));
@@ -478,10 +478,13 @@ impl Plugins {
         let mut sequence = None;
         let mut deadline = None;
         let mut purge = false;
-        let configuring = matches!(
-            &action,
-            Action::Configure { .. } | Action::ConfigureEndpoint { .. }
-        );
+        let changes = match &action {
+            Action::Configure { settings, .. } | Action::ConfigureEndpoint { settings, .. } => {
+                Some(settings.clone())
+            }
+            _ => None,
+        };
+        let configuring = changes.is_some();
         let activating = matches!(
             &action,
             Action::Install { .. } | Action::Enable { enabled: true, .. }
@@ -568,6 +571,7 @@ impl Plugins {
                     return Err(Error::Storage);
                 }
                 let remove = matches!(other, Action::Remove { .. });
+                let saved = item.clone();
                 match other {
                     Action::Enable { enabled, .. } => {
                         if enabled {
@@ -605,7 +609,10 @@ impl Plugins {
                         endpoint::configure(&mut item, settings, api_key)?;
                     }
                     Action::Configure { settings, .. } => {
-                        if item.package.manifest.permissions.endpoint.is_some() {
+                        // An address is only saved together with a decision about its key.
+                        if item.package.manifest.permissions.endpoint.is_some()
+                            && settings.contains_key("endpoint")
+                        {
                             return Err(Error::InvalidSetting);
                         }
                         item.apply_settings(settings)?;
@@ -622,6 +629,13 @@ impl Plugins {
                     Action::Revoke { .. } => (),
                     _ => return Err(Error::Protocol),
                 }
+                if configuring
+                    && item.settings == saved.settings
+                    && item.protected_key == saved.protected_key
+                    && item.needs_configuration == saved.needs_configuration
+                {
+                    return Ok(Reply::Done);
+                }
                 item.grants.clear();
                 item.generation = nonce();
                 (id, (!remove).then_some(item))
@@ -635,12 +649,8 @@ impl Plugins {
         }
         let (gate, old) = {
             let mut s = self.lock();
-            if let Some(next) = next.as_ref().filter(|_| configuring) {
-                s.check_choices(
-                    &id,
-                    s.registry.get(&id).ok_or(Error::Disabled)?,
-                    &next.settings,
-                )?;
+            if let Some(changes) = &changes {
+                s.check_choices(&id, s.registry.get(&id).ok_or(Error::Disabled)?, changes)?;
             }
             s.changing = Some(id.clone());
             s.cancel(Some(&id));
@@ -924,6 +934,19 @@ impl Plugins {
                     .get(name)
                     .is_none_or(|saved| values.contains(saved))
                 {
+                    // The provider offers the saved value again, so it no longer needs a new choice.
+                    let accepted = item.settings.contains_key(name)
+                        && s.registry
+                            .get_mut(id)
+                            .filter(|a| a.generation == item.generation)
+                            .is_some_and(|a| {
+                                let before = a.needs_configuration.len();
+                                a.needs_configuration.retain(|key| key != name);
+                                a.needs_configuration.len() != before
+                            });
+                    if accepted {
+                        self.revoke_saved(s);
+                    }
                     return result;
                 }
                 vec![name.into()]

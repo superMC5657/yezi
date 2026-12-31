@@ -10,12 +10,13 @@ Status: resolved
 - 新建 `views/plugins`，首次访问时创建。数据取自 `AppStore::plugins`，不另建快照。
 - 从 `PluginDialog` 拆出列表、编辑、安装预览、市场任务与运行环境状态，页面和弹窗共用同一套请求归属与取消逻辑。弹窗只保留运行命令、应用选择，以及从应用详情进入的配置。
 - `OpenModal::Plugins` 不再表示管理页。清理 `modal_host.rs` 中对应的尺寸登记和分支。
-- 列表用现有的行与开关组件，发现页用 `CardGrid` 与 `CardSize::Wide`，数量用 `CountBadge` 与 `CountLabel`。
+- 三个标签都用 `CardGrid` 与 `CardSize::Wide`，开关用现有组件，数量用 `CountBadge` 与 `CountLabel`。
 - 删除 `views/settings/data_backup.rs` 中的插件行和搜索关键词。
 
 ## 验收
 
 - 标签归属、更新数量、缺少配置时的去向与 Tauri 一致，断言共用 Core 的结果。
+- 设置改动即时保存。切换页面、返回或关闭弹窗前先保存已输入的文字，按 Esc 放弃。
 - 切换页面不取消下载，关闭窗口仍按现有方式等待已提交的安装。
 - 视图往返时恢复标签、搜索与滚动位置。离屏时不因插件修订号变化而重绘。
 - 覆盖键盘焦点、Esc、中英文、深浅色、100% 至 150% 缩放和侧边栏折叠。

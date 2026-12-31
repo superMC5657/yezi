@@ -275,7 +275,7 @@ impl PluginPanel {
                     shell = shell
                         .icon(page::tile(&page::entry(s, &e.id), false, false, theme))
                         .subtitle(subtitle)
-                        .footer(self.editor_footer(p, e, &s.market, l, cx));
+                        .footer(self.editor_footer(l, cx));
                     if let Some(reason) = s.market.installed.get(&e.id) {
                         body = body.child(market::restriction(reason.reason, l, theme));
                     }
@@ -284,9 +284,11 @@ impl PluginPanel {
             let can_go_back = self.setup != Some(PluginSetup::Plugin(self.editing().into()));
             if matches!(self.page, Page::Editor(_)) && !self.busy && can_go_back {
                 shell = shell.header_extra(
-                    action(cx, "back", tr(l, "back"), |this, cx| this.reset(cx))
-                        .ghost()
-                        .icon(YeziIcon::ArrowLeft),
+                    action(cx, "back", tr(l, "back"), |this, cx| {
+                        this.leave(Exit::Back, cx)
+                    })
+                    .ghost()
+                    .icon(YeziIcon::ArrowLeft),
                 );
             }
             if s.storage_error {
@@ -358,7 +360,7 @@ impl PluginPanel {
                     Page::Editor(e) => s
                         .plugins
                         .get(&e.id)
-                        .map(|p| self.editor(p, e, s.runtime.state, l, cx))
+                        .map(|p| self.editor(p, e, s, l, cx))
                         .unwrap_or_else(v_flex),
                     Page::Output(output) => v_flex()
                         .gap_2()

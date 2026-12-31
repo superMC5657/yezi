@@ -655,6 +655,10 @@ impl ModalHost {
             Some(ModalViewInstance::Plugins(dialog)) if dialog.read(cx).in_catalog() => {
                 dialog.update(cx, |dialog, cx| dialog.back_in_catalog(escape, cx));
             }
+            // 点遮罩离开时保存还在输入的设置，Esc 则放弃。
+            Some(ModalViewInstance::Plugins(dialog)) if !escape => {
+                dialog.update(cx, |dialog, cx| dialog.close(cx));
+            }
             // Esc 和遮罩与「取消」一致，避免遗留等待校验的下载任务。
             Some(ModalViewInstance::InstallConfirm(dialog)) => {
                 dialog.update(cx, |dialog, cx| dialog.trigger_cancel(window, cx));

@@ -140,7 +140,7 @@ fn live_market_search_update_progress_and_revoked_controls(cx: &mut TestAppConte
     shelf(&mut vcx, &dialog, Shelf::Installed);
     assert!(vcx.debug_bounds("market-restricted").is_some());
     assert!(vcx.debug_bounds("resume").is_none());
-    assert!(vcx.debug_bounds("plugin-settings-sample.one").is_some());
+    assert!(vcx.debug_bounds("plugin-open-sample.one").is_some());
     store.update(&mut vcx, |s, cx| {
         let data = Arc::make_mut(s.plugins.as_mut().unwrap());
         let item = data.plugins.get_mut("sample.one").unwrap();
@@ -152,7 +152,7 @@ fn live_market_search_update_progress_and_revoked_controls(cx: &mut TestAppConte
         cx.notify();
     });
     draw(&mut vcx);
-    click(&mut vcx, "plugin-settings-sample.one");
+    click(&mut vcx, "plugin-open-sample.one");
     click(&mut vcx, "rollback");
     assert!(vcx.debug_bounds("rollback-now").is_some());
     store.update(&mut vcx, |s, cx| {
@@ -323,14 +323,14 @@ fn fixed_market_packages(cx: &mut TestAppContext) {
             Action::Rollback { id } => {
                 leave(&mut vcx);
                 shelf(&mut vcx, &dialog, Shelf::Installed);
-                click(&mut vcx, &format!("plugin-settings-{id}"));
+                click(&mut vcx, &format!("plugin-open-{id}"));
                 click(&mut vcx, "rollback");
                 click(&mut vcx, "rollback-now");
             }
             Action::Remove { id, purge: true } => {
                 leave(&mut vcx);
                 shelf(&mut vcx, &dialog, Shelf::Installed);
-                click(&mut vcx, &format!("plugin-settings-{id}"));
+                click(&mut vcx, &format!("plugin-open-{id}"));
                 click(&mut vcx, "remove");
                 click(&mut vcx, "plugin-purge");
                 click(&mut vcx, "remove-now");

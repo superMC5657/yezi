@@ -1,53 +1,18 @@
+//! The settings of one plugin, shared by its page and the settings dialog.
 use super::management::secondary;
+use super::page::section;
 use super::*;
 use crate::components::{
-    settings_row::{settings_note, settings_section, SettingsField, SettingsRow, SettingsSelect},
+    settings_row::{settings_note, SettingsField, SettingsRow, SettingsSelect, INSET},
     status_icon,
 };
-
-impl Editor {
-    fn api_key(&self, cx: &App) -> Option<yezi_core::services::plugins::ApiKey> {
-        if self.clear_key {
-            return Some(String::new().into());
-        }
-        let key = self.key_field.as_ref()?.read(cx).value().to_string();
-        (!key.is_empty()).then(|| key.into())
-    }
-
-    fn values(&self, cx: &App) -> Settings {
-        let mut settings = self.settings.clone();
-        for (key, field) in &self.fields {
-            settings.insert(key.clone(), field.read(cx).value().to_string());
-        }
-        settings
-    }
-
-    pub(super) fn changed(&self, p: &Installed, cx: &App) -> bool {
-        self.api_key(cx).is_some() || self.values(cx) != p.settings
-    }
-
-    fn valid(&self, p: &Installed, cx: &App) -> bool {
-        let m = &p.package.manifest;
-        let draft = self.values(cx);
-        m.api == 1
-            || m.settings.iter().all(|s| {
-                let value = draft.get(&s.id).map(String::as_str).unwrap_or_default();
-                (!s.required || !value.trim().is_empty())
-                    && (value.is_empty()
-                        || self
-                            .options
-                            .get(&s.id)
-                            .is_none_or(|choices| choices.iter().any(|v| v.value == value)))
-            })
-    }
-}
 
 impl PluginPanel {
     pub(super) fn editor(
         &self,
         p: &Installed,
         e: &Editor,
-        runtime: RuntimeState,
+        s: &Snapshot,
         l: Locale,
         cx: &Context<Self>,
     ) -> gpui::Div {
@@ -60,14 +25,12 @@ impl PluginPanel {
         if p.provider_missing {
             body = body.child(secondary(theme, tr(l, "provider_required")));
         }
-        if let Some(rows) = self.settings_rows(p, e, runtime, l, cx) {
-            body = body.child(settings_section(
-                "plugin-preferences",
-                tr(l, "preferences"),
-                false,
-                theme,
-                rows,
-            ));
+        body = body.children(self.unsaved(&e.id, l, theme));
+        if let Some(rows) = self.settings_rows(p, e, s, l, cx) {
+            body = body.child(
+                section(tr(l, "preferences"), self.saved_note(e, l), theme)
+                    .child(div().mx(px(-INSET)).child(rows)),
+            );
         }
         let scope = if m.provides_chat() {
             tr(l, "chat_provider")
@@ -136,7 +99,7 @@ impl PluginPanel {
         }
         body.child(permissions)
             .child(
-                h_flex().child(
+                h_flex().ml(theme.space(-8.)).child(
                     action(cx, "plugin-details", tr(l, "plugin_details"), |this, _| {
                         this.expanded_details = !this.expanded_details
                     })
@@ -162,7 +125,7 @@ impl PluginPanel {
         &self,
         p: &Installed,
         e: &Editor,
-        runtime: RuntimeState,
+        snapshot: &Snapshot,
         l: Locale,
         cx: &Context<Self>,
     ) -> Option<gpui::Div> {
@@ -171,6 +134,8 @@ impl PluginPanel {
             return None;
         }
         let theme = YeziTheme::global(cx);
+        let blocked = snapshot.market.installed.get(&e.id);
+        let busy = self.busy || blocked.is_some_and(|r| r.blocked);
         let mut rows = v_flex().w_full();
         let discover = m.permissions.models_path.is_some();
         for (i, s) in p.provider_choice.iter().chain(&m.settings).enumerate() {
@@ -190,13 +155,10 @@ impl PluginPanel {
                     "plugin-toggle",
                     title,
                     value == "true",
-                    self.busy,
+                    busy,
                     theme,
                     cx.listener(move |this, checked: &bool, _, cx| {
-                        if let Page::Editor(edit) = &mut this.page {
-                            edit.settings.insert(key.clone(), checked.to_string());
-                        }
-                        cx.notify();
+                        this.commit(&key, checked.to_string(), cx)
                     }),
                 )));
             } else if let Some(field) = e.fields.get(&s.id) {
@@ -209,7 +171,10 @@ impl PluginPanel {
                             "no_secret"
                         },
                     ))
-                    .control(SettingsField::new(field, title).disabled(self.busy));
+                    .control(SettingsField::new(field, title).disabled(busy));
+                if s.required && field.read(cx).value().trim().is_empty() {
+                    row = row.status(settings_note(tr(l, "required"), theme));
+                }
             } else {
                 let fixed: Vec<_> = s.options.iter().map(|v| Choice::plain(v)).collect();
                 let loaded = e.options.get(&s.id);
@@ -250,14 +215,11 @@ impl PluginPanel {
                         })
                         .collect(),
                     cx.listener(move |this, next: &String, _, cx| {
-                        if let Page::Editor(edit) = &mut this.page {
-                            edit.settings.insert(key.clone(), next.clone());
-                        }
-                        cx.notify();
+                        this.commit(&key, next.clone(), cx)
                     }),
                 )
                 .placeholder(placeholder)
-                .disabled(self.busy || values.is_empty());
+                .disabled(busy || values.is_empty());
                 row = row.control(scope.max_w(theme.space(220.)).min_w_0().child(select));
                 if dynamic {
                     if m.api == 2 && !s.required && !value.is_empty() {
@@ -268,14 +230,9 @@ impl PluginPanel {
                                 YeziIcon::X,
                                 tr(l, "clear_choice"),
                             )
-                            .disabled(self.busy)
+                            .disabled(busy)
                             .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Page::Editor(edit) = &mut this.page {
-                                        edit.settings.remove(&key);
-                                    }
-                                    cx.notify();
-                                },
+                                move |this, _, _, cx| this.commit(&key, String::new(), cx),
                             )),
                         );
                     }
@@ -299,7 +256,7 @@ impl PluginPanel {
                             },
                         )
                         .icon(YeziIcon::RefreshCw)
-                        .disabled(self.busy || !p.can_read_options(runtime)),
+                        .disabled(busy || !p.can_read_options(snapshot.runtime.state)),
                     );
                 }
             }
@@ -307,40 +264,25 @@ impl PluginPanel {
         }
         if let Some(field) = &e.key_field {
             let title = tr(l, "api_key");
-            rows = rows.child(
-                SettingsRow::new(title.clone())
-                    .hint(tr(
-                        l,
-                        if p.has_api_key {
-                            "key_saved"
-                        } else {
-                            "key_optional"
-                        },
-                    ))
-                    .control(SettingsField::new(field, title).disabled(self.busy || e.clear_key)),
-            );
+            let hint = if p.has_api_key {
+                "key_saved"
+            } else {
+                "key_optional"
+            };
+            let mut row = SettingsRow::new(title.clone())
+                .hint(tr(l, hint))
+                .control(SettingsField::new(field, title).disabled(busy));
             if p.has_api_key {
-                let label = tr(l, "clear_key");
-                rows = rows.child(SettingsRow::new(label.clone()).control(settings_switch(
-                    "plugin-clear-key",
-                    label,
-                    e.clear_key,
-                    self.busy,
-                    theme,
-                    cx.listener(|this, checked: &bool, window, cx| {
-                        if let Page::Editor(edit) = &mut this.page {
-                            edit.clear_key = *checked;
-                            if let Some(key) = &edit.key_field {
-                                key.update(cx, |state, cx| state.set_value("", window, cx));
-                            }
-                        }
-                        this.invalidate_models(cx);
-                    }),
-                )));
+                row = row.icon_button(
+                    ActionButton::icon_only("plugin-clear-key", YeziIcon::X, tr(l, "clear_key"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.clear_key(window, cx))),
+                );
             }
+            rows = rows.child(row);
         }
         if discover {
-            rows = self.model_rows(rows, p, e, l, cx);
+            rows = self.model_rows(rows, p, e, busy, l, cx);
         }
         Some(rows)
     }
@@ -350,6 +292,7 @@ impl PluginPanel {
         mut rows: gpui::Div,
         p: &Installed,
         e: &Editor,
+        busy: bool,
         l: Locale,
         cx: &Context<Self>,
     ) -> gpui::Div {
@@ -362,12 +305,6 @@ impl PluginPanel {
         let theme = YeziTheme::global(cx);
         let models = e.options.get(MODEL_LIST);
         let enabled = p.enabled && p.paused.is_none();
-        let can_probe = enabled
-            && !self.busy
-            && e.fields
-                .get("endpoint")
-                .is_some_and(|f| !f.read(cx).value().trim().is_empty());
-        let generation = p.generation.clone();
         let mut probe = SettingsRow::new(tr(l, "provider_connection")).hint(tr(l, "probe_hint"));
         let note = if !enabled {
             Some("probe_enable")
@@ -383,7 +320,11 @@ impl PluginPanel {
             })
         };
         if let Some(error) = self.probe_error {
-            probe = probe.status(settings_note(tr(l, error_key(error)), theme));
+            let key = match error {
+                Error::Cancelled => "probe_interrupted",
+                error => error_key(error),
+            };
+            probe = probe.status(settings_note(tr(l, key), theme));
         } else if let Some(key) = note {
             probe = probe.status(settings_note(tr(l, key), theme));
         }
@@ -392,25 +333,24 @@ impl PluginPanel {
                 this.invalidate_models(cx)
             })
         } else {
-            action(cx, "test-models", tr(l, "probe_models"), move |this, cx| {
-                if let Page::Editor(edit) = &this.page {
-                    let Some(endpoint) = edit.fields.get("endpoint") else {
-                        return;
-                    };
-                    this.submit(
-                        Action::ProbeModels {
-                            id: edit.id.clone(),
-                            generation: generation.clone(),
-                            request: request_id(),
-                            endpoint: endpoint.read(cx).value().to_string(),
-                            api_key: edit.api_key(cx),
-                        },
-                        cx,
-                    );
-                }
-            })
-            .disabled(!can_probe)
-            .icon(YeziIcon::RefreshCw)
+            // Connecting saves the address and the key first. Afterwards only the list is read.
+            let relinks = e.relinks(cx);
+            let connect = relinks || e.value("model").is_empty();
+            let label = tr(l, if connect { "link" } else { "fetch_models" });
+            ActionButton::new("test-models", label)
+                .map(|button| {
+                    if connect {
+                        button.primary()
+                    } else {
+                        button.icon(YeziIcon::RefreshCw)
+                    }
+                })
+                .disabled(
+                    busy || self.saves.linking()
+                        || e.address(cx).is_empty()
+                        || !(relinks || enabled),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.link(window, cx)))
         };
         rows = rows.child(probe.control(control));
         if let Some(list) = models.filter(|list| !list.is_empty()) {
@@ -434,11 +374,12 @@ impl PluginPanel {
                         if let Some(field) = edit.fields.get("model") {
                             field.update(cx, |state, cx| state.set_value(next.clone(), window, cx));
                         }
+                        this.commit("model", next.clone(), cx);
                     }
                 }),
             )
             .placeholder(tr(l, "choose"))
-            .disabled(self.busy);
+            .disabled(busy);
             rows = rows.child(
                 SettingsRow::new(title)
                     .control(div().max_w(theme.space(220.)).min_w_0().child(select)),
@@ -448,73 +389,47 @@ impl PluginPanel {
         rows.child(
             SettingsRow::new(title.clone())
                 .hint(tr(l, "manual_model"))
-                .control(SettingsField::new(field, title).disabled(self.busy)),
+                .control(SettingsField::new(field, title).disabled(busy)),
         )
     }
 
-    pub(super) fn editor_footer(
-        &self,
-        p: &Installed,
-        e: &Editor,
-        market: &yezi_core::services::plugins::MarketInfo,
-        l: Locale,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
-        let mut buttons = h_flex().gap_2().w_full().flex_wrap();
-        buttons = buttons.child(div().flex_1());
-        if !self.busy || self.can_cancel() {
-            buttons = buttons.child(
-                action(cx, "cancel", t(l, "common.cancel"), |this, cx| {
-                    if this.busy {
+    pub(super) fn editor_footer(&self, l: Locale, cx: &Context<Self>) -> gpui::Div {
+        h_flex()
+            .gap_2()
+            .w_full()
+            .justify_end()
+            .when(self.can_cancel(), |row| {
+                row.child(
+                    action(cx, "cancel", t(l, "common.cancel"), |this, cx| {
                         this.cancel_operation(cx)
+                    })
+                    .in_dialog(),
+                )
+            })
+            .child(
+                action(cx, "done", tr(l, "done"), |this, cx| {
+                    let exit = if this.in_catalog() {
+                        Exit::Back
                     } else {
-                        this.reset(cx)
-                    }
+                        Exit::Close
+                    };
+                    this.leave(exit, cx);
                 })
-                .in_dialog(),
-            );
-        }
-        buttons.children(self.save_button(p, e, market, l, cx))
+                .primary()
+                .in_dialog()
+                .disabled(self.busy),
+            )
     }
 
-    pub(super) fn save_button(
-        &self,
-        p: &Installed,
-        e: &Editor,
-        market: &yezi_core::services::plugins::MarketInfo,
-        l: Locale,
-        cx: &Context<Self>,
-    ) -> Option<ActionButton> {
-        if p.provider_choice.is_none() && p.package.manifest.settings.is_empty() {
-            return None;
-        }
-        let generation = p.generation.clone();
-        Some(
-            action(cx, "save", t(l, "common.save"), move |this, cx| {
-                if let Page::Editor(edit) = &this.page {
-                    let id = edit.id.clone();
-                    let settings = edit.values(cx);
-                    let action = if edit.key_field.is_some() {
-                        let api_key = edit.api_key(cx);
-                        Action::ConfigureEndpoint {
-                            id,
-                            settings,
-                            generation: generation.clone(),
-                            api_key,
-                        }
-                    } else {
-                        Action::Configure { id, settings }
-                    };
-                    this.submit(action, cx);
-                }
-            })
-            .primary()
-            .in_dialog()
-            .disabled(
-                self.busy
-                    || !e.valid(p, cx)
-                    || market.installed.get(&e.id).is_some_and(|r| r.blocked),
-            ),
-        )
+    /// Why the last change to this plugin's settings was not saved.
+    pub(super) fn unsaved(&self, id: &str, l: Locale, theme: &YeziTheme) -> Option<gpui::Div> {
+        let error = self.saves.error(id)?;
+        Some(confirmation::problem(error, false, l, theme))
+    }
+
+    /// Says briefly that a change was saved. Settings apply at once, so there is no button to
+    /// confirm them.
+    pub(super) fn saved_note(&self, e: &Editor, l: Locale) -> Option<String> {
+        self.saves.just_saved(&e.id).then(|| tr(l, "saved"))
     }
 }

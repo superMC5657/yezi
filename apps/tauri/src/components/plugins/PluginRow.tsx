@@ -1,7 +1,5 @@
-import { Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { Snapshot } from '../../services/api/plugins';
-import { SettingsIconButton } from '../SettingsRow';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { PluginGlyph } from './Glyph';
 import { MarketReason } from './Market';
@@ -59,28 +57,25 @@ export function PluginRow({ id, snapshot, library, open, connect }: {
   const entry = entryOf(snapshot, id);
   const { plugin, offer, notice, pkg, builtin } = entry;
   const label = pkg ? name(pkg, i18n.language) : notice ? noticeName(notice, i18n.language) : id;
-  const status = usePluginStatus({ entry, snapshot, library });
+  const current = usePluginStatus({ entry, snapshot, library });
+  const unsaved = library.unsaved(id);
+  const status = unsaved ? <PluginError error={unsaved} /> : current;
   const version = offer?.action === 'update' && plugin
     ? `v${plugin.package.manifest.version} → v${offer.package.manifest.version}` : '';
   const places = pkg && [...new Set(pkg.manifest.commands.map(c => t(commandLabels(c).page)))].join(i18n.language.startsWith('en') ? ', ' : '、');
   const line = version || (builtin ? summaryOf(entry, i18n.language)
     : pkg && [pkg.manifest.publisher, 'v' + pkg.manifest.version, places || t(`plugins.${pkg.source}`)].filter(Boolean).join(' · '));
   return <div className="plugin-row" data-off={!plugin?.enabled || undefined}>
-    <button type="button" className="plugin-row-open" data-plugin={id} disabled={!pkg}
-      aria-label={t('plugins.open_detail', { name: label })} onClick={() => open(id)}>
-      <PluginGlyph icon={offer?.icon} tone={plugin?.tone ?? offer?.tone} />
-      <span className="plugin-identity">
-        <strong title={label}>{label}</strong>
-        {!status && line && <small title={line}>{line}</small>}
-      </span>
-    </button>
-    {status && <div className="plugin-row-status">{status}</div>}
-    {plugin?.settings['ai.default'] === 'true' && <span className="status-tag">{t('plugins.default_tag')}</span>}
+    <PluginGlyph icon={offer?.icon} tone={plugin?.tone ?? offer?.tone} />
+    <div className="plugin-identity">
+      <strong><button type="button" className="plugin-card-open" data-plugin={id} disabled={!pkg} title={label}
+        aria-label={t('plugins.open_detail', { name: label })} onClick={() => open(id)}>{label}</button>
+        {plugin?.settings['ai.default'] === 'true' && <span className="status-tag">{t('plugins.default_tag')}</span>}</strong>
+      {status ? <div className="plugin-row-status">{status}</div> : line && <p title={line}>{line}</p>}
+    </div>
     {connect && plugin?.enabled && plugin.provider_missing && !plugin.needs_configuration?.length &&
       <button className={btn} onClick={connect}>{t('plugins.connect')}</button>}
     <UpdateButton entry={entry} library={library} />
-    {plugin && !plugin.purge_pending && <SettingsIconButton label={t('plugins.settings') + ' · ' + label}
-      onClick={() => open(id)}><Settings2 aria-hidden /></SettingsIconButton>}
     <PluginSwitch entry={entry} snapshot={snapshot} library={library} />
   </div>;
 }

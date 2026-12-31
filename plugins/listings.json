@@ -29,7 +29,8 @@
     "summary_en": "Use your own API URL, key and model for translation and summaries.",
     "history": [
       "bd8269df723b4d7ab76afcd66735eb01444facbd05edcae5941b41c8b2a471da",
-      "96c0a8e60ed03685967fe9d726ffee607d0c1456f9364dbec8e949d0a9096177"
+      "96c0a8e60ed03685967fe9d726ffee607d0c1456f9364dbec8e949d0a9096177",
+      "56aeec892885527cd8e5a9b22b87676c142fab3a22e8826b77bb96a71cf126b7"
     ]
   }
 }

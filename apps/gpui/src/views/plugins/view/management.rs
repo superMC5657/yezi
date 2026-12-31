@@ -159,13 +159,22 @@ impl PluginPanel {
         );
     }
 
+    /// A failed runtime stops every plugin, so its panel moves above the list, opens, and stays
+    /// there while it is being repaired.
+    pub(super) fn follow_runtime(&mut self, state: RuntimeState) {
+        let raised = state == RuntimeState::Failed
+            || (self.runtime_raised && state == RuntimeState::Preparing);
+        if raised != self.runtime_raised {
+            self.runtime_raised = raised;
+            self.runtime_expanded = raised;
+        }
+    }
+
+    /// The shared Bun runtime: one quiet line until the user needs it, or an alert when raised.
     pub(super) fn runtime_panel(&self, s: &Snapshot, l: Locale, cx: &Context<Self>) -> gpui::Div {
         let theme = YeziTheme::global(cx);
         let r = &s.runtime;
-        let color = match r.state {
-            RuntimeState::Failed => theme.palette.status_warning,
-            _ => theme.palette.text_tertiary,
-        };
+        let raised = self.runtime_raised;
         let status = tr(l, r.state.as_str());
         let arrow = if self.runtime_expanded {
             YeziIcon::ChevronUp
@@ -173,7 +182,7 @@ impl PluginPanel {
             YeziIcon::ChevronDown
         };
         let focus = theme.palette.focus_ring;
-        let hover = theme.palette.bg_fill_control;
+        let hover = theme.palette.text_primary;
         let summary = h_flex()
             .id("runtime-toggle")
             .debug_selector(|| "plugin-runtime-toggle".into())
@@ -187,23 +196,25 @@ impl PluginPanel {
             .focus_visible(move |style| style.border_color(focus))
             .rounded(theme.radii.sm)
             .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .w_full()
-            .py(theme.space(5.))
-            .px(theme.space(4.))
-            .gap_2()
-            .text_size(theme.typography.base)
-            .text_color(theme.palette.text_secondary)
-            .child(status_icon(YeziIcon::Cpu, theme.space(16.), None))
+            .hover(move |style| style.text_color(hover))
+            .ml(theme.space(-6.))
+            .py(theme.space(2.))
+            .px(theme.space(6.))
+            .gap(theme.space(6.))
+            .text_size(if raised {
+                theme.typography.base
+            } else {
+                theme.typography.sm
+            })
+            .text_color(theme.palette.text_tertiary)
+            .child(tr(l, "environment"))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(theme.palette.text_primary)
-                    .child(tr(l, "environment")),
+                    .when(r.state == RuntimeState::Failed, |v| {
+                        v.text_color(theme.palette.status_warning)
+                    })
+                    .child(status),
             )
-            .child(div().size(theme.space(7.)).rounded_full().bg(color))
-            .child(status)
             .child(status_icon(arrow, theme.space(14.), None))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.runtime_expanded = !this.runtime_expanded;
@@ -212,12 +223,16 @@ impl PluginPanel {
             }));
         let mut footer = v_flex()
             .w_full()
+            .items_start()
             .gap_2()
-            .px(theme.space(12.))
-            .py(theme.space(8.))
-            .rounded(theme.radii.xl)
-            .bg(theme.palette.bg_card)
             .text_size(theme.typography.base)
+            .when(raised, |panel| {
+                panel
+                    .px(theme.space(16.))
+                    .py(theme.space(12.))
+                    .rounded(theme.radii.lg)
+                    .bg(theme.palette.bg_fill_control)
+            })
             .child(summary);
         if self.runtime_expanded {
             footer = footer.child(runtime_details(s, l, self.maintenance_error, cx));

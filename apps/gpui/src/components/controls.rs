@@ -313,7 +313,7 @@ impl RenderOnce for ActionButton {
             if self.copied {
                 copy_icon(true, icon, px(13.0), cx).into_any_element()
             } else if let Some(color) = self.tile {
-                icon_tile(icon, color, theme.space(18.0), px(12.0))
+                icon_tile(icon, Some(color), theme.space(18.0), px(12.0), theme).into_any_element()
             } else {
                 status_icon(icon, px(13.0), self.icon_color)
             }
@@ -372,21 +372,30 @@ impl RenderOnce for ActionButton {
     }
 }
 
-/// 插件图标：白色图形放在标识色的圆角方块上。
+/// 插件图标：标识色的图形放在同色淡底的圆角方块上。没有标识色时整块为灰色，用于停用的插件。
 pub(crate) fn icon_tile(
     icon: YeziIcon,
-    color: gpui::Hsla,
+    tone: Option<gpui::Hsla>,
     side: gpui::Pixels,
     glyph: gpui::Pixels,
-) -> AnyElement {
+    theme: &YeziTheme,
+) -> gpui::Div {
+    let palette = &theme.palette;
+    let (bg, color) = match tone {
+        // 图形往正文色靠一点，深浅主题下都看得清
+        Some(tone) => (
+            tone.opacity(0.17),
+            tone.blend(palette.text_primary.opacity(0.25)),
+        ),
+        None => (palette.bg_fill_control, palette.text_tertiary),
+    };
     h_flex()
         .flex_shrink_0()
         .justify_center()
         .size(side)
         .rounded(side * 0.26)
-        .bg(color)
-        .child(status_icon(icon, glyph, Some(gpui::white())))
-        .into_any_element()
+        .bg(bg)
+        .child(status_icon(icon, glyph, Some(color)))
 }
 
 /// 与 [`ActionButton`] 填充外观一致的菜单触发按钮；菜单组件只接受组件库的按钮。

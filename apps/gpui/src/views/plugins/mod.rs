@@ -8,6 +8,8 @@ use library::Library;
 mod result;
 mod review;
 pub use review::PluginReview;
+mod saving;
+use saving::{Exit, Saves};
 mod text;
 pub(crate) use text::{TextCommands, TextSource};
 #[cfg(all(test, debug_assertions))]
@@ -27,7 +29,11 @@ use crate::{
 use gpui::{
     div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, SharedString, Window,
 };
-use gpui_component::{h_flex, input::InputState, v_flex};
+use gpui_component::{
+    h_flex,
+    input::{InputEvent, InputState},
+    v_flex,
+};
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicU64, Ordering},
@@ -88,8 +94,10 @@ const MODEL_LIST: &str = "ai.models";
 
 struct Editor {
     key_field: Option<Entity<InputState>>,
-    clear_key: bool,
     id: String,
+    /// The package this form belongs to.
+    digest: String,
+    /// What the form shows: the saved settings and the changes that are being saved.
     settings: Settings,
     fields: BTreeMap<String, Entity<InputState>>,
     options: BTreeMap<String, Vec<Choice>>,
@@ -115,7 +123,10 @@ pub struct PluginPanel {
     probing: bool,
     probe_error: Option<Error>,
     runtime_expanded: bool,
+    /// The runtime has failed and is not repaired yet.
+    runtime_raised: bool,
     expanded_details: bool,
+    saves: Saves,
     guide_setup: Option<Setup>,
     maintenance_error: Option<Error>,
     enable_on_install: bool,
@@ -165,13 +176,14 @@ impl PluginPanel {
                 this.verify(cx);
             }
             if let (Some((id, generation)), Some(snap)) = (&this.generation, snapshot) {
+                let saving = this.saves.running();
                 if !snap
                     .plugins
                     .get(id)
-                    .is_some_and(|p| p.enabled && &p.generation == generation)
+                    .is_some_and(|p| p.enabled && (saving || &p.generation == generation))
                 {
                     if matches!(this.setup, Some(PluginSetup::Plugin(_))) {
-                        this.close(cx);
+                        this.shut(cx);
                     } else {
                         this.reset(cx);
                     }
@@ -210,7 +222,9 @@ impl PluginPanel {
             probing: false,
             probe_error: None,
             runtime_expanded: false,
+            runtime_raised: false,
             expanded_details: false,
+            saves: Default::default(),
             guide_setup: None,
             maintenance_error: None,
             enable_on_install: false,
@@ -284,6 +298,7 @@ impl PluginPanel {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.dismiss_child(cx);
         self.cancel(cx);
+        self.saves.stay();
         self.page = Page::List;
         if let Some(session) = self.catalog.as_mut() {
             session.picker = None;
@@ -295,7 +310,12 @@ impl PluginPanel {
         cx.notify();
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    /// Closes the dialog after saving text that is still being typed. Only Esc drops that text.
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        self.leave(Exit::Close, cx);
+    }
+
+    fn shut(&mut self, cx: &mut Context<Self>) {
         self.cancel(cx);
         let Some(modal) = self.modal() else {
             return;
@@ -318,7 +338,7 @@ impl PluginPanel {
         }
     }
 
-    fn submit(&mut self, action: Action, cx: &mut Context<Self>) {
+    fn submit(&mut self, mut action: Action, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -335,10 +355,7 @@ impl PluginPanel {
         self.maintenance_error = None;
         let maintenance = matches!(action, Action::Repair { .. } | Action::Clean);
         let service = global.core.plugins.clone();
-        let configuring = matches!(
-            &action,
-            Action::Configure { .. } | Action::ConfigureEndpoint { .. }
-        );
+        let saves = self.saves.settled();
         if let Some(library) = &mut self.library {
             library.begin(&action);
         }
@@ -357,7 +374,8 @@ impl PluginPanel {
                 self.request = Some(request.clone());
                 option = Some(key.clone());
             }
-            Action::Remove { .. } => {
+            Action::Remove { id, .. } => {
+                self.saves.forget(id, None);
                 self.generation = None;
                 self.page = Page::List;
             }
@@ -377,7 +395,15 @@ impl PluginPanel {
         cx.notify();
         spawn_core(
             cx,
-            async move { service.dispatch(action).await },
+            async move {
+                saves.await;
+                if let Action::ProbeModels { id, generation, .. } = &mut action {
+                    if let Some(p) = service.snapshot().plugins.get(id) {
+                        generation.clone_from(&p.generation);
+                    }
+                }
+                service.dispatch(action).await
+            },
             move |this, res, cx| {
                 if !this.accepts(epoch, cx) {
                     return;
@@ -387,17 +413,10 @@ impl PluginPanel {
                 if maintenance {
                     this.finish_maintenance(res);
                 } else {
-                    let saved = configuring && res.is_ok();
                     let command = matches!(this.page, Page::Permission(_)) && this.in_catalog();
                     this.receive(res, option);
                     if command {
                         this.arm_result_timer(cx);
-                    }
-                    if let Some(library) = &mut this.library {
-                        library.saved = saved;
-                    }
-                    if saved && matches!(this.setup, Some(PluginSetup::Plugin(_))) {
-                        this.close(cx);
                     }
                     this.sync_review(cx);
                 }
@@ -423,7 +442,8 @@ impl PluginPanel {
         if let Some(key) = option {
             self.request = None;
             if let Page::Editor(editor) = &mut self.page {
-                let error = if key == MODEL_LIST {
+                let models = key == MODEL_LIST;
+                let error = if models {
                     &mut self.probe_error
                 } else {
                     &mut self.error
@@ -437,7 +457,9 @@ impl PluginPanel {
                         editor.options.insert(key, choices);
                         Ok(())
                     })
-                    .err();
+                    .err()
+                    // A save made while reading ends the read. Only the model list says so.
+                    .filter(|error| models || *error != Error::Cancelled);
             }
             return;
         }
@@ -469,7 +491,7 @@ impl PluginPanel {
                 }
             }
             Ok(Reply::Setup(commit)) => {
-                self.page = Page::List;
+                self.show_list();
                 if let Some(library) = &mut self.library {
                     library.installed();
                 }
@@ -478,7 +500,7 @@ impl PluginPanel {
                 }
             }
             Ok(Reply::Done) => {
-                self.page = Page::List;
+                self.show_list();
                 // A plugin without required settings is installed without a setup step.
                 if let Some(library) = &mut self.library {
                     library.installed();
@@ -530,6 +552,13 @@ impl PluginPanel {
         .detach();
     }
 
+    /// The detail page keeps its form, because it may hold text that is not saved yet.
+    fn show_list(&mut self) {
+        if self.library.is_none() || !matches!(self.page, Page::Editor(_)) {
+            self.page = Page::List;
+        }
+    }
+
     /// The plugin whose form is open, or an empty ID.
     fn editing(&self) -> &str {
         match &self.page {
@@ -556,6 +585,10 @@ impl PluginPanel {
         let Some(p) = snapshot.plugins.get(&id) else {
             return;
         };
+        // Reopened while a save is running, the form starts with the new value.
+        let mut settings = p.settings.clone();
+        settings.extend(self.saves.unfinished(&id));
+        self.saves.forget(&id, None);
         let fields: BTreeMap<_, _> = p
             .package
             .manifest
@@ -565,14 +598,15 @@ impl PluginPanel {
             .map(|s| {
                 let field = cx.new(|cx| {
                     let mut state = InputState::new(window, cx);
-                    state.set_value(
-                        p.settings.get(&s.id).cloned().unwrap_or_default(),
-                        window,
-                        cx,
-                    );
+                    state.set_value(settings.get(&s.id).cloned().unwrap_or_default(), window, cx);
                     state
                 });
                 cx.observe(&field, |_, _, cx| cx.notify()).detach();
+                let key = s.id.clone();
+                cx.subscribe_in(&field, window, move |this, input, event, window, cx| {
+                    this.follow_text(&key, input, event, window, cx)
+                })
+                .detach();
                 (s.id.clone(), field)
             })
             .collect();
@@ -585,33 +619,21 @@ impl PluginPanel {
             .permissions
             .endpoint
             .as_ref()
-            .map(|_| cx.new(|cx| InputState::new(window, cx).masked(true)));
-        if p.package.manifest.permissions.models_path.is_some() {
-            for field in fields.get("endpoint").into_iter().chain(key_field.as_ref()) {
-                cx.subscribe_in(
-                    field,
-                    window,
-                    |this, input, event: &gpui_component::input::InputEvent, _, cx| {
-                        if !matches!(event, gpui_component::input::InputEvent::Change) {
-                            return;
-                        }
-                        if let Page::Editor(edit) = &this.page {
-                            if edit.fields.get("endpoint") == Some(input)
-                                || edit.key_field.as_ref() == Some(input)
-                            {
-                                this.invalidate_models(cx);
-                            }
-                        }
-                    },
-                )
-                .detach();
-            }
+            .map(|_| cx.new(|cx| saving::key_field(p.has_api_key, window, cx)));
+        if let Some(field) = &key_field {
+            cx.observe(field, |_, _, cx| cx.notify()).detach();
+            cx.subscribe_in(field, window, |this, input, event, window, cx| {
+                if matches!(&this.page, Page::Editor(e) if e.key_field.as_ref() == Some(input)) {
+                    this.follow_link(event, window, cx);
+                }
+            })
+            .detach();
         }
         self.page = Page::Editor(Editor {
             key_field,
-            clear_key: false,
             id,
-            settings: p.settings.clone(),
+            digest: p.package.digest.clone(),
+            settings,
             fields,
             options: BTreeMap::new(),
         });

@@ -23,21 +23,23 @@ export function Manager({ close, initialId }: { close: () => void; initialId?: s
   const id = initialId ?? chosen;
   const entry = snapshot && id ? entryOf(snapshot, id) : undefined;
   const back = () => { library.settle(); choose(''); };
+  const leave = chosen ? back : close;
   const pkg = entry?.pkg;
   const label = pkg && name(pkg, i18n.language);
   const heading = label ?? t('plugins.group_ai');
   const providers = !snapshot || id ? [] : [...snapshot.shelves.builtin, ...snapshot.shelves.installed]
     .filter(key => providesChat(entryOf(snapshot, key).pkg));
   return <>
-    <ModalShell layer="top" size="md" onClose={busy ? () => {} : chosen ? back : close} ariaLabel={heading}>
+    <ModalShell layer="top" size="md" onClose={busy ? () => {} : () => library.finish(id, leave)}
+      onEscape={busy ? () => {} : leave} ariaLabel={heading}>
       <ModalHeader title={label ? <span className="plugin-heading-name" title={label}>{label}</span> : heading}
         icon={pkg && <PluginGlyph size="lg" icon={entry.offer?.icon} tone={entry.plugin?.tone ?? entry.offer?.tone} />}
         subtitle={pkg && [pkg.manifest.publisher, 'v' + pkg.manifest.version, t(`plugins.${pkg.source}`)].filter(Boolean).join('  ·  ')}
-        closeLabel={t('plugins.close')} onClose={close} closeDisabled={busy}
-        actions={chosen && <button className="btn-fluent btn-ghost btn-compact" disabled={busy} onClick={back}>
+        closeLabel={t('plugins.close')} onClose={() => library.finish(id, close)} closeDisabled={busy}
+        actions={chosen && <button className="btn-fluent btn-ghost btn-compact" disabled={busy} onClick={() => library.finish(id, back)}>
           <ArrowLeft aria-hidden />{t('plugins.back')}</button>} />
       {snapshot && entry ? entry.plugin?.enabled && !entry.plugin.purge_pending
-        ? <Editor key={entry.plugin.generation} {...{ id, snapshot, library, close }} selected={entry.plugin} />
+        ? <Editor key={`${id}:${entry.plugin.package.digest}`} {...{ id, snapshot, library, close }} selected={entry.plugin} />
         : <TurnOn {...{ library, id }} />
         : <div className="modal-body plugin-body">
           {snapshot && <><span className="plugin-note">{t('plugins.provider_required')}</span>

@@ -216,7 +216,8 @@ impl PluginPanel {
 
     pub(crate) fn back_in_catalog(&mut self, escape: bool, cx: &mut Context<Self>) {
         match self.page {
-            Page::List => self.close(cx),
+            Page::List => self.shut(cx),
+            Page::Editor(_) if !escape => self.leave(Exit::Back, cx),
             Page::Permission(_) if escape => self.edit_selection(cx),
             _ => self.reset(cx),
         }

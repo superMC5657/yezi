@@ -6,7 +6,7 @@
 <title>原型 · 插件露出</title>
 <!-- 一次性原型：回答「插件放到主界面后长什么样」。数据写死，状态只在内存，不接后端。 -->
 <style>
-/* 中性灰三层沿用 yezi tokens.css（与 Vetta 黑白主题同源）；彩色只给插件图标与推荐横幅 */
+/* 中性灰三层沿用 yezi tokens.css；彩色只给插件图标与推荐横幅（横幅见 issues/07） */
 :root{
   --canvas:#0F0F0F;--side:#181818;--card:#1D1D1D;--card-h:#262626;--fly:#2A2A2A;
   --fill:rgba(255,255,255,.06);--fill-h:rgba(255,255,255,.10);--hover:rgba(255,255,255,.05);
@@ -19,6 +19,8 @@
   --ease:cubic-bezier(.16,1,.3,1);
   --sans:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
   --mono:ui-monospace,"Cascadia Code",Consolas,Menlo,monospace;
+  --stage:rgba(255,255,255,.027);
+  --tone-0:#0093D0;--tone-1:#00A166;--tone-2:#5F80E0;--tone-3:#B47900;--tone-4:#956ED2;--tone-5:#C65B93;--tone-6:#D15C56;--tone-7:#00A0A2;
   color-scheme:dark;
 }
 [data-theme=light]{
@@ -30,6 +32,7 @@
   --ok:#1F7A4D;--ok-bg:rgba(31,122,77,.09);--warn:#96610F;--warn-bg:rgba(183,121,31,.1);--bad:#C93C37;
   --focus:#767676;--tile:#FFF;--hero-a:.42;
   --pop:0 12px 32px -8px rgba(0,0,0,.18),0 0 0 1px rgba(0,0,0,.08);
+  --stage:rgba(0,0,0,.02);
   color-scheme:light;
 }
 *{box-sizing:border-box}
@@ -90,20 +93,20 @@ svg{display:block;flex:none}
 .sw[aria-checked=true]{background:#5E6AD2}.sw[aria-checked=true]::after{transform:translateX(14px)}
 .sel{height:28px;padding:0 8px;border:0;border-radius:6px;background:var(--fill);font-size:12px;font-weight:510}
 .sel option{background:var(--fly)}
-.ver{display:inline-flex;align-items:center;gap:3px;color:var(--ok);font-size:12px}
+.ver{display:inline-flex;align-items:center;gap:3px;color:var(--t2);font-size:12px;font-weight:510}
 .tag{font-size:11px;line-height:18px;padding:0 6px;border-radius:4px;background:var(--fill);color:var(--t2);flex:none}
 .t2{color:var(--t2)}.t3{color:var(--t3)}.s12{font-size:12px}
 .warn{color:var(--warn)}
 
-/* 插件图标：等亮度等饱和，只换色相（取自 Vetta 设置图标的做法） */
-.tile{--h:268;display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:26%;background:oklch(.62 .15 var(--h));color:#fff}
+/* 插件图标：淡底配同色图形，用颜色标识插件本身；停用后只留灰色 */
+.tile{--tone:var(--t3);display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:26%;background:color-mix(in srgb,var(--tone) 17%,transparent);color:color-mix(in oklab,var(--tone) 75%,var(--t1))}
 .tile svg{width:52%;height:52%}
-.tile.nav-t{width:18px;height:18px;margin-left:-1px;margin-right:-1px}
+.tile.nav-t{width:18px;height:18px}
 .tile.nav-t svg{width:12px;height:12px;stroke-width:2}
-.off .tile{filter:grayscale(1);opacity:.55}
+.off .tile{background:var(--fill);color:var(--t3)}
 
 /* 市场 */
-.head{display:flex;align-items:center;gap:12px;min-height:30px}
+.head{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;min-height:30px;flex-wrap:wrap}
 .head h1{font-size:22px;line-height:30px;letter-spacing:-.018em}
 .picks{display:grid;grid-template-columns:1.75fr 1fr;gap:16px}
 .hero{container-type:inline-size;border-radius:12px;background:var(--card);overflow:hidden;min-width:0}
@@ -112,8 +115,7 @@ svg{display:block;flex:none}
   radial-gradient(circle at 36% 50%,hsl(0 0% 100%/.16),transparent 55%),
   linear-gradient(135deg,hsl(var(--g) 85% 58%/var(--hero-a)),hsl(calc(var(--g) + 45) 85% 55%/.28) 55%,hsl(calc(var(--g) + 90) 80% 50%/.1))}
 .ring{position:absolute;left:36%;top:50%;border-radius:50%;border:1px solid color-mix(in srgb,var(--t1) 14%,transparent);transform:translate(-50%,-50%)}
-.star{position:absolute;border-radius:26%;background:var(--tile);display:grid;place-items:center;box-shadow:0 10px 24px -6px rgba(0,0,0,.35),0 0 0 1px var(--line);color:oklch(.7 .15 var(--h))}
-[data-theme=light] .star{color:oklch(.55 .17 var(--h))}
+.star{position:absolute;border-radius:26%;background:var(--tile);display:grid;place-items:center;box-shadow:0 10px 24px -6px rgba(0,0,0,.35),0 0 0 1px var(--line);color:color-mix(in oklab,var(--tone) 75%,var(--t1))}
 .star svg{width:50%;height:50%}
 .star.big{box-shadow:0 10px 24px -6px rgba(0,0,0,.4),0 0 0 4px color-mix(in srgb,var(--t1) 12%,transparent)}
 .say{padding:20px 24px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:6px;min-width:0}
@@ -129,13 +131,13 @@ svg{display:block;flex:none}
 .line{display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border-radius:8px;min-width:0}
 button.line:hover{background:var(--card-h)}
 .line .tile{width:30px;height:30px}
-.line b,.pc b,.item b{font-weight:590}
+.line b,.pc b{font-weight:590}
 .line .who{flex:1;min-width:0;line-height:1.4}
 .line .who>*{display:block}
-.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.head .find{width:240px}
-.sec{display:flex;flex-direction:column;gap:12px}
-.sec>h3{font-size:14px;display:flex;align-items:baseline;gap:8px}
+.tools{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.tools .find{width:240px}
+.sec{display:flex;flex-direction:column;gap:8px;min-width:0}
+.sec>h3{font-size:12px;font-weight:510;color:var(--t2);display:flex;align-items:baseline;gap:8px}
 .sec>h3 span{font-size:12px;font-weight:400;color:var(--t3)}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .pc{position:relative;display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:4px 12px;align-content:start;padding:14px 16px;border-radius:12px;background:var(--card);transition:background .15s var(--ease)}
@@ -147,37 +149,57 @@ button.line:hover{background:var(--card-h)}
 .pc .meta{grid-column:2/4;display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
 .name{display:flex;align-items:center;gap:6px;min-width:0}
 .trust{display:flex;align-items:center;gap:8px;color:var(--t3);font-size:12px}
-.trust .btn:first-of-type{margin-left:auto}
 .empty{padding:48px 0;text-align:center;color:var(--t3)}
 
 /* 内置与已安装 */
-.item{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;min-width:0}
-.item:hover{background:var(--hover)}
-.list{border-radius:12px;background:var(--card);padding:4px}
-.item{padding:10px 12px;border-radius:8px}.item:hover{background:var(--card-h)}
-.item .openrow{flex:1;min-width:0;display:flex;align-items:center;gap:12px;border-radius:6px}
-.back{display:inline-flex;align-items:center;gap:4px;align-self:flex-start;margin:0 0 -8px -8px}.back svg{transform:rotate(180deg)}
+.item{position:relative;display:flex;align-items:center;gap:14px;min-height:72px;padding:14px 16px;border-radius:12px;background:var(--card);min-width:0;transition:background .15s var(--ease)}
+.item:hover{background:var(--card-h)}
+.item .open{flex:1;min-width:0}
+.item .open::after{content:"";position:absolute;inset:0;border-radius:12px}
+.item .open:focus-visible{box-shadow:none!important}.item:has(.open:focus-visible){box-shadow:0 0 0 1px var(--focus)}
+.item>.btn,.item>.sw{position:relative;z-index:1}
+.item strong{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:590;line-height:20px}
+.item small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:2px;font-size:12px;line-height:18px;color:var(--t2)}
+.item small.warn{color:var(--warn)}
+.env{display:flex;flex-direction:column;align-items:flex-start;gap:8px;font-size:12px;color:var(--t2)}
+.env>button{display:inline-flex;align-items:center;gap:6px;margin-left:-6px;padding:3px 6px;border-radius:6px;color:var(--t3)}
+.env>button:hover{color:var(--t1)}
+.env.up{padding:12px 16px;border-radius:8px;background:var(--fill);font-size:13px}
+.acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.turn{transform:rotate(90deg)}.turn.up{transform:rotate(-90deg)}
 
-/* 插件页 */
+/* 插件页：单栏，与设置页同宽 */
+.detail{width:100%;max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:28px}
+.back{display:inline-flex;align-items:center;gap:4px;align-self:flex-start;margin:0 0 -16px -8px}.back svg{transform:rotate(180deg)}
 .phead{display:flex;align-items:center;gap:16px}
 .phead .tile{width:56px;height:56px}
 .phead h1{font-size:22px;line-height:1.3;letter-spacing:-.018em}
-.two{display:grid;grid-template-columns:minmax(0,1fr) 264px;gap:32px;align-items:start}
-.stack{display:flex;flex-direction:column;gap:28px;min-width:0}
-.demo{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:20px;border-radius:12px;background:linear-gradient(135deg,hsl(var(--g) 85% 58%/calc(var(--hero-a)*.6)),hsl(calc(var(--g) + 45) 85% 55%/.12) 70%),var(--card)}
-.paper{border-radius:8px;background:var(--card);padding:14px 16px;font-size:12px;line-height:1.65;box-shadow:0 8px 20px -10px rgba(0,0,0,.4);min-width:0}
-.paper h4{margin:0 0 4px;font-size:13px;font-weight:590}
-.paper small{display:block;color:var(--t3);font-size:11px;margin-bottom:6px}
-.paper.src{color:var(--t2)}
-.paper ul{margin:0;padding-left:16px}.paper li+li{margin-top:4px}
+.phead .meta{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--t2)}
+.lead{margin-top:-12px;font-size:14px;line-height:1.65;color:var(--t2)}
+.banner{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px;padding:10px 16px;border-radius:8px;background:var(--fill);color:var(--warn)}
+.demo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);padding:8px;border-radius:12px;background:var(--stage);line-height:1.7}
+.demo>div{padding:12px 14px;min-width:0}
+.demo>.src{font-size:12px;color:var(--t2)}
+.demo>.out{border-radius:8px;background:var(--card)}
+.demo small{display:block;margin-bottom:4px;font-size:12px;color:var(--t3)}
+.demo ul{margin:0;padding-left:16px}.demo li+li{margin-top:4px}
 .box{border-radius:12px;background:var(--card)}
 .set{display:flex;align-items:center;gap:12px;min-height:48px;padding:8px 16px;position:relative}
 .set+.set::before{content:"";position:absolute;left:16px;right:16px;top:0;border-top:1px solid var(--line)}
-.facts{display:flex;flex-direction:column;gap:14px;font-size:12px}
-.facts dt{color:var(--t3)}.facts dd{margin:1px 0 0;color:var(--t1)}
-.facts dl{margin:0;display:contents}
+.set .k{flex:1 1 30%;min-width:0}.set .k small{display:block;font-size:12px;color:var(--t3)}
+.set .c{flex:1 1 52%;min-width:0;display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.field{height:32px;flex:1;min-width:0;padding:0 10px;border:0;border-radius:6px;background:var(--fill)}
+.set .sel{height:32px;max-width:100%;font-size:13px;font-weight:400}
+.fact{display:flex;align-items:baseline;gap:16px;padding:11px 16px}
+.fact+.fact{border-top:1px solid var(--line)}
+.fact>span:first-child{flex:0 0 30%;color:var(--t2)}.fact>span:nth-child(2){flex:1;min-width:0}
+.fact .btn{align-self:center}
+.end{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:-12px -8px 0}
+.end .btn{color:var(--t3);font-weight:400}.end .btn:hover{color:var(--t1)}
+.tech{margin:-16px 0 0;padding:12px 16px;border-radius:8px;background:var(--fill);display:grid;grid-template-columns:auto 1fr;gap:4px 18px;font-size:12px}
+.tech dt{color:var(--t2)}.tech dd{margin:0}
+.btn.d{background:var(--bad);color:#fff}
 table{border-collapse:collapse;width:100%;font-size:12px}td,th{text-align:left;padding:6px 10px 6px 0;border-top:1px solid var(--line);font-weight:400;vertical-align:top}tr:first-child>*{border-top:0;font-weight:590}th{color:var(--t3)}
-.field{height:28px;width:260px;padding:0 10px;border:0;border-radius:6px;background:var(--fill);font-size:12px}
 
 /* 精选（只作入口，不在讨论范围） */
 .apps{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
@@ -195,7 +217,6 @@ table{border-collapse:collapse;width:100%;font-size:12px}td,th{text-align:left;p
 .rh h3{font-size:13px}
 .plugb{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 10px 0 5px;border-radius:6px;background:var(--fill);font-size:12px;font-weight:510}
 .plugb:hover,.plugb[aria-pressed=true]{background:var(--fill-h)}
-.plugb .tile{width:18px;height:18px}.plugb .tile svg{stroke-width:2;width:12px;height:12px}
 .ask{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:8px;background:var(--fill);margin-bottom:14px;animation:drop .16s var(--ease)}
 .res{border-radius:8px;background:var(--fill);padding:14px 16px;margin-bottom:16px;animation:drop .16s var(--ease)}
 .res header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
@@ -210,8 +231,9 @@ table{border-collapse:collapse;width:100%;font-size:12px}td,th{text-align:left;p
 
 @container main (max-width:875px){
   .picks{grid-template-columns:1fr}
-  .grid{grid-template-columns:1fr}.two{grid-template-columns:1fr}.apps{grid-template-columns:1fr 1fr}
+  .grid{grid-template-columns:1fr}.apps{grid-template-columns:1fr 1fr}
 }
+@container main (max-width:560px){.demo{grid-template-columns:1fr}}
 
 /* 原型控制条，不属于设计 */
 .proto{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:50;display:flex;align-items:center;gap:4px;padding:5px;border-radius:12px;background:#F5D547;color:#1b1700;box-shadow:0 8px 28px rgba(0,0,0,.4);font-size:12px;white-space:nowrap}
@@ -254,29 +276,37 @@ const SPROUT='<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"
 const RM='README', CL='更新日志', AD='应用对比', AI='AI 服务';
 /* demo:true 的条目是为了看列表变长后的样子编的，目前不存在 */
 const P={
- translate:{n:'基础翻译',i:'lang',h:232,v:'1.1.0',by:'YeZi',ok:1,at:[RM,CL],ai:1,s:'在简体中文和英语之间翻译 README 与更新日志，保留代码和链接。',hero:'英文 README，直接读中文',btn:'翻译',sets:[['目标语言',['跟随界面','简体中文','英语']]]},
- digest:{n:'要点提炼',i:'list',h:160,v:'1.1.0',old:'1.0.0',by:'YeZi',ok:1,at:[RM,CL],ai:1,s:'快速了解应用用途、使用限制和升级前需要做的事。',hero:'先看三条要点，再决定装不装',btn:'提炼要点',sets:[]},
- openai:{n:'OpenAI 兼容服务',i:'plug',h:268,v:'1.1.1',by:'YeZi',ok:1,at:[AI],net:1,s:'使用自己的 API 地址、密钥和模型，为翻译与要点提炼提供 AI 对话。'},
- magpie:{n:'Magpie',i:'bird',h:80,v:'1.0.1',by:'YeZi',ok:1,at:[AI],net:1,s:'连接本机 Magpie，为翻译和要点提炼等插件提供 AI 对话。'},
- compare:{n:'应用对比',i:'columns',h:45,v:'0.1.0',by:'SDK 样例',at:[AD],demo:1,s:'选 2 到 4 个应用，并排查看许可证、最新版本和支持的平台。',hero:'几个应用，一张表看完',btn:'对比',sets:[]},
- licenses:{n:'许可证分组',i:'scale',h:350,v:'0.1.0',by:'SDK 样例',at:[AD],demo:1,s:'把选中的应用按许可证归类，方便挑出能商用的。',sets:[]},
- breaking:{n:'不兼容变更',i:'alert',h:25,v:'0.3.2',old:'0.3.1',by:'示例作者',at:[CL],demo:1,s:'从更新日志里挑出不兼容变更和需要手动处理的步骤。',sets:[]},
- cmds:{n:'安装命令',i:'term',h:205,v:'0.2.0',by:'示例作者',at:[RM],demo:1,s:'找出 README 里各个系统的安装命令，集中列在一起。',sets:[]},
- toc:{n:'README 目录',i:'toc',h:135,v:'1.0.4',by:'示例作者',at:[RM],demo:1,s:'为长 README 生成标题目录，按层级展开。',sets:[]},
- sorter:{n:'日志归类',i:'layers',h:300,v:'0.5.0',by:'示例作者',at:[CL],demo:1,s:'把更新日志重新排成新增、修复和变更三组。',sets:[]},
- plats:{n:'平台覆盖',i:'monitor',h:185,v:'0.1.1',by:'示例作者',at:[AD],demo:1,s:'比较几个应用分别支持哪些系统和架构。',sets:[]},
+ translate:{n:'基础翻译',i:'lang',c:0,h:232,v:'1.1.0',by:'YeZi',ok:1,at:[RM,CL],ai:1,s:'在简体中文和英语之间翻译 README 与更新日志，保留代码和链接。',hero:'英文 README，直接读中文',btn:'翻译',sets:[['target','目标语言',['跟随界面','简体中文','英语']]]},
+ digest:{n:'要点提炼',i:'list',c:1,h:160,v:'1.1.0',old:'1.0.0',by:'YeZi',ok:1,at:[RM,CL],ai:1,s:'快速了解应用用途、使用限制和升级前需要做的事。',hero:'先看三条要点，再决定装不装',btn:'提炼要点',sets:[]},
+ openai:{n:'OpenAI 兼容服务',i:'plug',c:2,h:268,v:'1.1.1',by:'YeZi',ok:1,at:[AI],net:1,s:'使用自己的 API 地址、密钥和模型，为翻译与要点提炼提供 AI 对话。'},
+ magpie:{n:'Magpie',i:'bird',c:3,h:80,v:'1.0.1',by:'YeZi',ok:1,at:[AI],net:1,s:'连接本机 Magpie，为翻译和要点提炼等插件提供 AI 对话。'},
+ compare:{n:'应用对比',i:'columns',c:4,h:45,v:'0.1.0',by:'SDK 样例',at:[AD],demo:1,s:'选 2 到 4 个应用，并排查看许可证、最新版本和支持的平台。',hero:'几个应用，一张表看完',btn:'对比',sets:[]},
+ licenses:{n:'许可证分组',i:'scale',c:5,h:350,v:'0.1.0',by:'SDK 样例',at:[AD],demo:1,s:'把选中的应用按许可证归类，方便挑出能商用的。',sets:[]},
+ breaking:{n:'不兼容变更',i:'alert',c:6,h:25,v:'0.3.2',old:'0.3.1',by:'示例作者',at:[CL],demo:1,s:'从更新日志里挑出不兼容变更和需要手动处理的步骤。',sets:[]},
+ cmds:{n:'安装命令',i:'term',c:2,h:205,v:'0.2.0',by:'示例作者',at:[RM],demo:1,s:'找出 README 里各个系统的安装命令，集中列在一起。',sets:[]},
+ toc:{n:'README 目录',i:'toc',c:1,h:135,v:'1.0.4',by:'示例作者',at:[RM],demo:1,s:'为长 README 生成标题目录，按层级展开。',sets:[]},
+ sorter:{n:'日志归类',i:'layers',c:5,h:300,v:'0.5.0',by:'示例作者',at:[CL],demo:1,s:'把更新日志重新排成新增、修复和变更三组。',sets:[]},
+ plats:{n:'平台覆盖',i:'monitor',c:7,h:185,v:'0.1.1',by:'示例作者',at:[AD],demo:1,s:'比较几个应用分别支持哪些系统和架构。',sets:[]},
 };
 const APPS=[['localsend','LocalSend','localsend','跨平台的局域网文件传输工具，不需要联网。','#0284c7,#0369a1'],['rustdesk','RustDesk','rustdesk','开箱即用的远程桌面客户端，端到端加密。','#f97316,#ea580c'],['zed','Zed Editor','zed-industries','用 Rust 编写的高性能代码编辑器。','#8b5cf6,#6d28d9'],['powertoys','PowerToys','microsoft','Windows 系统增强工具集。','#0284c7,#1e40af'],['bruno','Bruno','usebruno','离线优先的 API 调试客户端，纯文本存储。','#d97706,#b45309'],['obs','OBS Studio','obsproject','视频录制和直播推流软件。','#475569,#1e293b'],['ghostty','Ghostty','ghostty-org','GPU 加速的原生界面终端。','#2563eb,#1d4ed8'],['motrix','Motrix','agalwood','支持多种协议的下载工具。','#fb7185,#e11d48']];
 const STATES={first:{l:'首次使用',on:[]},now:{l:'现在',on:['translate','digest','openai']},market:{l:'市场上线后',on:['translate','digest','openai','compare','cmds','breaking']}};
-const S={state:'market',view:'plugins',tab:'builtin',kind:'全部',q:'',app:null,run:null,theme:'dark'};
+const S={state:'market',view:'plugins',tab:'builtin',kind:'全部',q:'',app:null,run:null,theme:'dark',broken:false};
+const MODELS=['示例模型 A','示例模型 B'];
 const built=k=>!!P[k].ok; // 随客户端附带的官方插件，用开关启用，不需要先安装
-function load(k){S.state=k;S.inst=new Set(STATES[k].on);S.on=new Set(STATES[k].on);S.up=new Set(k==='first'?[]:k==='now'?['digest']:['digest','breaking'])}
+function load(k){S.state=k;S.inst=new Set(STATES[k].on);S.on=new Set(STATES[k].on);S.up=new Set(k==='first'?[]:k==='now'?['digest']:['digest','breaking']);
+ S.def='openai';S.prev={};S.grants={};S.set={openai:{endpoint:'https://api.openai.com/v1',key:k!=='first',model:k==='first'?'':MODELS[0]}};leave()}
+// 离开详情时丢弃没有连接的地址与密钥，以及展开和确认状态
+function leave(){S.draft={};S.models=null;S.note=S.tech=S.ask=S.env=false}
 const all=()=>Object.keys(P).filter(k=>!built(k)&&S.state==='market');
-const prov=k=>P[k].at[0]===AI, ready=()=>[...S.on].some(prov);
-const tile=(k,c='')=>`<span class="tile ${c}" style="--h:${P[k].h}">${ic(P[k].i,20,1.7)}</span>`;
+const prov=k=>P[k].at[0]===AI, unset=k=>k==='openai'&&S.on.has(k)&&!S.set.openai.model, ready=()=>[...S.on].some(k=>prov(k)&&!unset(k));
+const service=()=>S.on.has(S.def)&&!unset(S.def)?S.def:['openai','magpie'].find(k=>S.on.has(k)&&!unset(k));
+const tile=(k,c='')=>`<span class="tile ${c}" style="--tone:var(--tone-${P[k].c})">${ic(P[k].i,20,1.7)}</span>`;
 const sw=(k)=>`<button class="sw" role="switch" aria-checked="${S.on.has(k)}" aria-label="启用 ${P[k].n}" data-do="toggle" data-k="${k}"></button>`;
 const official=k=>P[k].ok?`<span class="ver" title="由 YeZi 发布">${ic('badge',14,1.7)}官方</span>`:'';
-const needs=k=>P[k].ai&&!ready();
+const needs=k=>P[k].ai&&S.on.has(k)&&!ready();
+const esc=v=>String(v).replace(/[&<>"]/g,c=>`&#${c.charCodeAt()};`);
+const chev=up=>ic('chev',14).replace('<svg','<svg class="turn'+(up?' up':'')+'"');
+const GO='<button class="btn s sm" data-do="nav" data-k="openai">去接入</button>';
 
 function side(){
  const n=(id,l,i,b='')=>`<button class="nav ${S.view===id?'on':''}" data-do="nav" data-k="${id}">${ic(i)}<span class="grow">${l}</span>${b}</button>`;
@@ -289,55 +319,77 @@ function side(){
 }
 function hero(k){
  const pool=[k,...all().filter(x=>x!==k)], L=[[36,50,84,-6],[70,25,52,8],[80,70,58,-8],[10,20,38,-10],[56,80,38,10],[10,82,34,6]];
- return `<section class="hero" style="--g:${P[k].h}" aria-label="推荐"><div class="hero-in"><div class="sky" aria-hidden="true">${[136,210,290].map((d,i)=>`<span class="ring" style="width:${d}px;height:${d}px;opacity:${1-i*.28}"></span>`).join('')}${L.slice(0,Math.min(6,pool.length)).map(([x,y,s,r],i)=>`<span class="star ${i?'':'big'}" style="--h:${P[pool[i]].h};left:${x}%;top:${y}%;width:${s}px;height:${s}px;transform:translate(-50%,-50%) rotate(${r}deg)">${ic(P[pool[i]].i,20,1.7)}</span>`).join('')}</div>
+ return `<section class="hero" style="--g:${P[k].h}" aria-label="推荐"><div class="hero-in"><div class="sky" aria-hidden="true">${[136,210,290].map((d,i)=>`<span class="ring" style="width:${d}px;height:${d}px;opacity:${1-i*.28}"></span>`).join('')}${L.slice(0,Math.min(6,pool.length)).map(([x,y,s,r],i)=>`<span class="star ${i?'':'big'}" style="--tone:var(--tone-${P[pool[i]].c});left:${x}%;top:${y}%;width:${s}px;height:${s}px;transform:translate(-50%,-50%) rotate(${r}deg)">${ic(P[pool[i]].i,20,1.7)}</span>`).join('')}</div>
  <div class="say"><span class="t3 s12">${P[k].n}</span><h2>${P[k].hero}</h2><p>${P[k].s}</p><div class="row">${S.inst.has(k)?`<button class="btn p" data-do="try">找个应用试试</button>`:`<button class="btn p" data-do="install" data-k="${k}">安装</button>`}<button class="btn s" data-do="nav" data-k="${k}">详情</button></div></div></div></section>`;
 }
 const fresh=()=>`<section class="panel"><h3>上新</h3>${['breaking','toc','sorter','plats'].map(k=>`<button class="line" data-do="nav" data-k="${k}">${tile(k)}<span class="who"><b class="cut">${P[k].n}</b><span class="t3 s12 cut">${P[k].at.join('、')}</span></span></button>`).join('')}</section>`;
 function card(k){const p=P[k];return `<article class="pc">${tile(k)}<div style="min-width:0"><div class="name"><button class="open cut" data-do="nav" data-k="${k}"><b>${p.n}</b></button>${official(k)}</div><div class="t3 s12 cut">${p.by} · v${p.v}</div></div>
  <div class="act">${S.up.has(k)?`<button class="btn s sm" data-do="update" data-k="${k}">更新</button>`:S.inst.has(k)?`<span class="btn g sm" style="pointer-events:none">${ic('check',13,2)}已安装</span>`:`<button class="btn s sm" data-do="install" data-k="${k}">安装</button>`}</div>
  <p class="sum">${p.s}</p><div class="meta">${p.at.map(a=>`<span class="tag">${a}</span>`).join('')}${p.ai?'<span class="tag">需要 AI 服务</span>':''}${p.net?'<span class="tag">可能收费</span>':''}</div></article>`}
-function row(k){const p=P[k],on=S.on.has(k);
- const st=needs(k)&&on?'<span class="warn">需要先接入 AI 服务</span>':S.up.has(k)?`v${p.old} → <span style="color:var(--t1)">v${p.v}</span>`:built(k)?p.s:`${p.by} · v${p.v} · ${p.at.join('、')}`;
- return `<div class="item ${on?'':'off'}"><button class="openrow" data-do="nav" data-k="${k}" aria-label="打开 ${p.n}">${tile(k)}<span class="grow"><b class="cut" style="display:block">${p.n}</b><span class="t3 s12 cut" style="display:block">${st}</span></span></button>
- ${needs(k)&&on?`<button class="btn s sm" data-do="nav" data-k="openai">去接入</button>`:''}${S.up.has(k)?`<button class="btn s sm" data-do="update" data-k="${k}">更新</button>`:''}${prov(k)&&on&&k==='openai'?'<span class="tag">默认</span>':''}<button class="ico" aria-label="设置 ${p.n}" title="设置" data-do="nav" data-k="${k}">${ic('gear',15)}</button>${sw(k)}</div>`}
-const group=(t,s,l)=>l.length?`<section class="sec"><h3>${t}<span>${s}</span></h3><div class="list">${l.map(row).join('')}</div></section>`:'';
+function row(k){const p=P[k],on=S.on.has(k),bad=needs(k)?'需要先接入 AI 服务':unset(k)?'待配置':'';
+ const line=bad||(S.up.has(k)?`v${p.old} → v${p.v}`:built(k)?p.s:`${p.by} · v${p.v} · ${p.at.join('、')}`);
+ return `<div class="item ${on?'':'off'}">${tile(k)}<button class="open" data-do="nav" data-k="${k}" aria-label="打开 ${p.n}"><strong><span class="cut">${p.n}</span>${on&&S.def===k?'<span class="tag">默认</span>':''}</strong><small class="${bad?'warn':''}">${line}</small></button>
+ ${needs(k)?GO:''}${S.up.has(k)?`<button class="btn s sm" data-do="update" data-k="${k}">更新</button>`:''}${sw(k)}</div>`}
+const rows=l=>`<div class="grid">${l.map(row).join('')}</div>`;
+const group=(t,s,l)=>`<section class="sec"><h3>${t}<span>${s}</span></h3>${rows(l)}</section>`;
 const FILE=`<button class="btn s sm" data-do="toast" data-k="这里会选择本地 ZIP，先预览再安装">${ic('plus',14)}从文件安装</button>`;
+/* 平时是页尾一行小字；准备失败时移到列表上方并展开 */
+const env=up=>`<section class="env ${up?'up':''}"><button data-do="env" aria-expanded="${up||S.env}">插件运行环境 <span class="${up?'warn':''}">${up?'准备失败':'已就绪'}</span>${chev(up||S.env)}</button>${up?'<span class="warn">下载失败，请检查网络后重试或修复 Bun。</span>':''}${up||S.env?`<div class="acts"><button class="btn s sm" data-do="repair">修复</button><button class="btn s sm" data-do="toast" data-k="这里会先确认再清理">清理运行环境</button></div>`:''}</section>`;
 function market(){
  const inst=[...S.inst].filter(k=>!built(k)),hit=k=>!S.q||(P[k].n+P[k].s).toLowerCase().includes(S.q.toLowerCase());
  const upd=t=>[...S.up].some(k=>built(k)===(t==='builtin'));
  const tabs=[['builtin','内置'],['discover','发现'],['installed','已安装',inst.length]];
- const head=`<header class="head"><h1>插件</h1><div class="segs" role="tablist">${tabs.map(([k,l,c])=>`<button role="tab" aria-selected="${S.tab===k}" class="${S.tab===k?'on':''}" data-do="tab" data-k="${k}">${l}${c?`<span class="badge">${c}</span>`:''}${k!=='discover'&&upd(k)?'<span class="dot" style="background:#5E6AD2" title="有更新"></span>':''}</button>`).join('')}</div><span class="grow"></span>${S.tab!=='builtin'&&(S.tab==='discover'?all():inst).length?`<label class="find">${ic('search',14)}<input id="q" value="${S.q}" placeholder="搜索插件" aria-label="搜索插件"></label>${FILE}`:''}</header>`;
- const trust=`<footer class="trust">${ic('shield',14)}<span>插件能访问你的文件和网络，只安装信任的来源。</span><button class="btn g sm" data-do="toast" data-k="这里会打开 SDK 指南">编写插件</button></footer>`;
- if(S.tab==='builtin')return head+`<p class="t2" style="margin-top:-8px">YeZi 自带的插件，打开开关就能用。关闭后，它的按钮会从应用详情里消失，其他功能不受影响。</p>`+group('功能','',['translate','digest'])+group('AI 服务','翻译和提炼要用到其中一个',['openai','magpie']);
- if(S.tab==='installed'){const l=inst.filter(hit);return head+(l.length?`<div class="list">${l.map(row).join('')}</div>`+trust:`<div class="empty"><p style="margin-bottom:12px">${inst.length?'没有匹配的插件':'还没有安装其他插件'}</p>${inst.length?'':S.state==='market'?'<button class="btn p" data-do="tab" data-k="discover">去发现</button>':FILE}</div>`)}
- const ks=all();if(!ks.length)return head+`<div class="empty"><p style="margin-bottom:12px">插件市场还没有开放，可以先用内置插件</p>${FILE}</div>`;
- const kinds=['全部',RM,CL,AD],show=k=>hit(k)&&(S.kind==='全部'||P[k].at.includes(S.kind));
- const secs=[['读懂一个应用','用在应用详情的 README 和更新日志',ks.filter(k=>P[k].at[0]!==AD)],['挑选和比较','在应用详情里选几个应用一起看',ks.filter(k=>P[k].at[0]===AD)]].map(([t,s,l])=>[t,s,l.filter(show)]).filter(x=>x[2].length);
- return head+(S.q||S.kind!=='全部'?'':`<div class="picks">${hero('compare')}${fresh()}</div>`)+
- `<div class="tools"><div class="segs">${kinds.map(k=>`<button class="${S.kind===k?'on':''}" aria-pressed="${S.kind===k}" data-do="kind" data-k="${k}">${k}<span class="badge">${k==='全部'?ks.length:ks.filter(x=>P[x].at.includes(k)).length}</span></button>`).join('')}</div></div>`+
- (secs.map(([t,s,l])=>`<section class="sec"><h3>${t}<span>${s}</span></h3><div class="grid">${l.map(card).join('')}</div></section>`).join('')||'<div class="empty">没有匹配的插件</div>')+trust;
+ const head=`<header class="head"><h1>插件</h1><div class="segs" role="tablist">${tabs.map(([k,l,c])=>`<button role="tab" aria-selected="${S.tab===k}" class="${S.tab===k?'on':''}" data-do="tab" data-k="${k}">${l}${c==null?'':`<span class="badge">${c}</span>`}${k!=='discover'&&upd(k)?'<span class="dot" style="background:#5E6AD2" title="有更新"></span>':''}</button>`).join('')}</div></header>`+(S.broken&&S.tab!=='discover'?env(1):'');
+ const tools=`<div class="tools"><label class="find">${ic('search',14)}<input id="q" value="${esc(S.q)}" placeholder="搜索插件或发布者" aria-label="搜索插件或发布者"></label>${FILE}</div>`;
+ const trust=`<footer class="trust">${ic('shield',14)}<span>插件能访问你的文件和网络，只安装信任的来源。</span></footer>`,foot=S.broken?'':env();
+ if(S.tab==='builtin')return head+group('功能','',['translate','digest'])+group('AI 服务','翻译和提炼要用到其中一个',['magpie','openai'])+foot;
+ if(S.tab==='installed'){const l=inst.filter(hit);return head+(inst.length?tools+(l.length?rows(l):'<div class="empty">没有匹配的插件</div>')+trust:`<div class="empty"><p style="margin-bottom:12px">还没有安装其他插件</p>${S.state==='market'?'<button class="btn p" data-do="tab" data-k="discover">去发现</button>':FILE}</div>`)+foot}
+ const ks=all();if(!ks.length)return head+`<div class="empty"><p>插件市场还没有开放</p><p style="margin-bottom:12px">可以先用内置插件，或从本地 ZIP 文件安装。</p>${FILE}</div>`;
+ const of=k=>k==='全部'?ks:ks.filter(x=>P[x].at.includes(k)),l=of(S.kind).filter(hit);
+ return head+tools+`<div class="trust" style="justify-content:space-between;margin:-12px 0">${`<span class="acts">${ic('shield',14)}已验证</span>`}<button class="btn g sm" data-do="toast" data-k="这里会重新获取并验证市场索引">刷新市场</button></div>`+(S.q||S.kind!=='全部'?'':`<div class="picks">${hero('compare')}${fresh()}</div>`)+
+ `<div class="segs" style="align-self:flex-start">${['全部',RM,CL,AD,AI].map(k=>`<button class="${S.kind===k?'on':''}" aria-pressed="${S.kind===k}" data-do="kind" data-k="${k}">${k}<span class="badge">${of(k).length}</span></button>`).join('')}</div>`+
+ (l.length?`<div class="grid">${l.map(card).join('')}</div>`:'<div class="empty">没有匹配的插件</div>')+trust;
 }
-const EN='<h4>LocalSend</h4>Share files and messages with nearby devices over your local network. No internet connection or external servers needed.',ZH='<h4>LocalSend</h4>通过局域网与附近的设备共享文件和消息，不需要联网，也不依赖外部服务器。';
+const EN='Share files and messages with nearby devices over your local network. No internet connection or external servers needed.',ZH='通过局域网与附近的设备共享文件和消息，不需要联网，也不依赖外部服务器。';
 const TABLE='<table><tr><th></th><td>LocalSend</td><td>RustDesk</td></tr><tr><th>许可证</th><td>Apache-2.0</td><td>AGPL-3.0</td></tr><tr><th>桌面平台</th><td>Windows、macOS、Linux</td><td>Windows、macOS、Linux</td></tr></table>';
 const POINTS='<ul><li>在同一局域网内互传文件和文字，不经过外部服务器。</li><li>传输经 HTTPS 加密，证书在每台设备上即时生成。</li><li>应用不会自动更新，建议从应用商店或包管理器安装。</li></ul>';
+const pick=(k,l,o)=>`<select class="sel" data-set="${k}" aria-label="${l}">${o.map(x=>`<option ${(S.set[S.view]?.[k]??'')===x?'selected':''}>${x}</option>`).join('')}</select>`;
+const set=(l,c,h='')=>`<div class="set"><span class="k">${l}${h?`<small>${h}</small>`:''}</span><span class="c">${c}</span></div>`;
+const relink=()=>'key' in S.draft&&!!S.draft.key||(S.draft.endpoint??S.set.openai.endpoint)!==S.set.openai.endpoint;
+function fields(k){
+ const p=P[k],on=S.on.has(k),o=S.set.openai,names=['magpie','openai'].filter(x=>S.on.has(x)).map(x=>P[x].n);
+ const def=()=>set('设为默认 AI 对话提供方',`<button class="sw" role="switch" aria-checked="${S.def===k}" aria-label="设为默认 AI 对话提供方" data-do="def" data-k="${k}"></button>`);
+ if(k==='magpie')return def()+set('模型或路由组',pick('model','模型或路由组',['默认路由组','本机模型'])+'<button class="btn s sm" data-do="toast" data-k="这里会从本机 Magpie 读取列表">读取选项</button>');
+ if(k==='openai')return def()+set('API 地址',`<input class="field" data-draft="endpoint" aria-label="API 地址" spellcheck="false" value="${esc(S.draft.endpoint??o.endpoint)}">`,'填写含版本路径的基础地址或完整接口地址。')
+  +set('API 密钥',`<input class="field" data-draft="key" aria-label="API 密钥" type="password" autocomplete="new-password" placeholder="${o.key?'••••••••':''}" value="${esc(S.draft.key??'')}">${o.key?`<button class="ico" data-do="clearkey" aria-label="清除已保存的密钥" title="清除已保存的密钥">${ic('x',14)}</button>`:''}`,o.key?'已保存。留空保留原密钥，输入新值可替换。':'可留空。只在服务要求认证时填写。')
+  +set('服务连接',relink()||!o.model?`<button class="btn p" data-do="link" ${on||relink()?'':'disabled'}>连接</button>`:`<button class="btn s" data-do="link" ${on?'':'disabled'}>获取模型</button>`,!on?'打开开关后可以连接。':S.models?'连接成功，已获取模型列表。':'只读取模型列表，不发送正文或调用对话。')
+  +(S.models?set('可用模型',pick('model','可用模型',[...(MODELS.includes(o.model)?[]:['请选择']),...MODELS])):'')
+  +set('模型 ID',`<input class="field" data-text="model" aria-label="模型 ID" spellcheck="false" value="${esc(o.model)}">`,'从列表选择，或手动输入模型 ID。');
+ return (p.ai?set('AI 对话提供方',pick('provider','AI 对话提供方',['跟随默认提供方',...names])):'')+(p.sets||[]).map(([id,l,o])=>set(l,pick(id,l,o))).join('');
+}
 function plugin(k){
- const p=P[k],i=built(k)||S.inst.has(k),pv=prov(k);
- const out=k==='digest'?POINTS:p.at[0]===AD?TABLE:ZH;
- const demo=!['translate','digest','compare'].includes(k)?'':`<div class="demo" style="--g:${p.h}">${p.at[0]===AD?`<div class="paper" style="grid-column:1/-1"><small>对比结果</small>${out}</div>`:`<div class="paper src"><small>原文</small>${EN}</div><div class="paper"><small>${k==='digest'?'要点':'译文'}</small>${out}</div>`}</div>`;
- const where=pv?'':`<section class="sec"><h3>在哪里用</h3><div class="box">${p.at.map(a=>`<div class="set"><span class="grow">${a===AD?'应用详情，标题旁':`应用详情，${a}${a===RM?' ':''}上方`}</span>${S.on.has(k)?`<button class="btn s sm" data-do="try">找个应用试试</button>`:''}</div>`).join('')}</div></section>`;
- const rows=[...(p.ai?[`<div class="set"><span class="grow">AI 服务</span>${ready()?`<select class="sel" aria-label="AI 服务"><option>跟随默认（${S.on.has('openai')?'OpenAI 兼容服务':'Magpie'}）</option><option>Magpie</option></select>`:`<span class="warn s12">还没有接入</span><button class="btn s sm" data-do="nav" data-k="openai">去接入</button>`}</div>`]:[]),...(p.sets||[]).map(([l,o])=>`<div class="set"><span class="grow">${l}</span><select class="sel" aria-label="${l}">${o.map(x=>`<option>${x}</option>`)}</select></div>`),
- ...(k==='openai'?[`<div class="set"><span class="grow">API 地址</span><input class="field" aria-label="API 地址" value="https://api.openai.com/v1"></div>`,`<div class="set"><span class="grow">API 密钥</span><input class="field" aria-label="API 密钥" type="password" value="sk-prototype-only"></div>`,`<div class="set"><span class="grow">模型</span><button class="btn g sm" data-do="toast" data-k="这里会测试连接并读取模型列表">测试连接并获取模型</button><input class="field" aria-label="模型" placeholder="选择或填写模型 ID"></div>`]:[]),
- ...(k==='magpie'?[`<div class="set"><span class="grow">模型或路由组</span><button class="btn s sm" data-do="toast" data-k="这里会从本机 Magpie 读取列表">读取列表</button></div>`]:[]),
- ];
- return `<button class="btn g sm back" data-do="back">${ic('chev',14)}插件</button><header class="phead">${tile(k)}<div class="grow"><div class="name"><h1 class="cut">${p.n}</h1>${official(k)}</div><div class="t2">${p.s}</div></div>${i?`<span class="s12 t2">${S.on.has(k)?'已启用':'已停用'}</span>${sw(k)}`:`<button class="btn p" data-do="install" data-k="${k}">安装</button>`}</header>
- <div class="two"><div class="stack">${demo}${where}${i&&rows.length?`<section class="sec"><h3>设置</h3><div class="box">${rows.join('')}</div></section>`:''}</div>
- <aside class="facts"><dl><div><dt>内容会发到哪里</dt><dd>${p.ai?'你选的 AI 服务，每次运行前会先确认':pv?(k==='openai'?'你填写的 API 地址':'本机 Magpie，再由它转发'):'只在本机处理'}</dd></div><div><dt>费用</dt><dd>${p.ai||pv?'由 AI 服务商决定':'无'}</dd></div><div><dt>能读取</dt><dd>${pv?'功能插件交给它的文本':p.at[0]===AD?'你选中的应用的公开信息':'当前打开的'+p.at.map(a=>a===RM?' README ':a).join('或')}</dd></div><div><dt>发布者</dt><dd>${p.by}</dd></div><div><dt>版本</dt><dd>v${p.v}</dd></div></dl>${i&&!built(k)?`<div><button class="btn g sm bad" style="margin-left:-8px" data-do="remove" data-k="${k}">移除插件</button></div>`:''}</aside></div>`;
+ const p=P[k],i=S.inst.has(k),pv=prov(k),f=built(k)||i?fields(k):'';
+ const demo=!['translate','digest','compare'].includes(k)?'':`<div class="demo" role="img" aria-label="效果示例">${p.at[0]===AD?`<div class="out" style="grid-column:1/-1"><small>对比结果</small>${TABLE}</div>`:`<div class="src"><small>原文</small>${EN}</div><div class="out"><small>${k==='digest'?'要点':'译文'}</small>${k==='digest'?POINTS:ZH}</div>`}</div>`;
+ const at={[RM]:'应用详情的 README 上方',[CL]:'「我的应用」的更新日志上方',[AD]:'应用详情的标题旁'};
+ const fact=(l,v,b='')=>`<div class="fact"><span>${l}</span><span>${v}</span>${b}</div>`;
+ const removal=built(k)?'清除设置和数据':'卸载',grant=S.grants[k];
+ const end=S.ask==='rollback'?`<section class="sec"><h3>回退</h3><div>将换回 v${S.prev[k]}，设置会保留。</div><div class="acts"><button class="btn s" data-do="ask2">取消</button><button class="btn d" data-do="rollback" data-k="${k}">确认</button></div></section>`
+  :S.ask?`<section class="sec"><h3>${removal}</h3><div>${built(k)?'将关闭这个插件，并删除它保存的设置、密钥和私有数据。此操作无法撤销。':'卸载会清除信任和正文授权。'}</div><div class="acts"><button class="btn s" data-do="ask2">取消</button><button class="btn d" data-do="remove" data-k="${k}">${built(k)?'确认清除':'确认'}</button></div></section>`
+  :`<div class="end"><button class="btn g sm" data-do="tech" aria-expanded="${S.tech}">插件详情${chev(S.tech)}</button>${i?`<span class="acts">${S.prev[k]?`<button class="btn g sm" data-do="ask2" data-k="rollback">回退 · v${S.prev[k]}</button>`:''}<button class="btn g sm" data-do="ask2" data-k="remove">${removal}</button></span>`:''}</div>${S.tech?`<dl class="tech"><dt>插件 ID</dt><dd>${built(k)?'dev.yezi.':'example.'}${k}</dd><dt>来源</dt><dd>${built(k)?'随附包':'签名市场'}</dd><dt>插件 API</dt><dd>v2</dd></dl>`:''}`;
+ return `<div class="detail"><button class="btn g sm back" data-do="back">${ic('chev',14)}插件</button>
+ <header class="phead ${(built(k)||i)&&!S.on.has(k)?'off':''}">${tile(k)}<div class="grow"><h1 class="cut">${p.n}</h1><div class="meta">${p.ok?official(k)+'<span>·</span>':''}<span>${p.by} · v${S.up.has(k)?p.old:p.v}</span></div></div>${S.up.has(k)?`<button class="btn s sm" data-do="update" data-k="${k}">更新</button>`:''}${built(k)||i?sw(k):`<button class="btn p" data-do="install" data-k="${k}">安装</button>`}</header>
+ <p class="lead">${p.s}</p>
+ ${needs(k)?`<div class="banner">需要先接入 AI 服务${GO}</div>`:unset(k)?'<div class="banner">待配置</div>':''}
+ ${pv?'':`<div class="sec">${demo}<p class="s12 t2">按钮在${p.at.map(a=>at[a]).join('，以及')}。</p></div>`}
+ ${!f?'':i?`<section class="sec"><h3>设置<span id="note" role="status">${S.note?'已保存':''}</span></h3><div class="box">${f}</div></section>`:'<section class="sec"><h3>设置</h3><p class="s12 t2">打开开关后可以填写设置。</p></section>'}
+ <section class="sec"><h3>数据与权限</h3><div class="box">${fact('内容会发到哪里',p.ai?'你选的 AI 服务，每次运行前会先确认':k==='openai'?'你填写的 API 地址':k==='magpie'?'本机的 Magpie，再由它转发':'没有声明外部服务')}${fact('能读取',pv?'功能插件交给它的文本':p.at[0]===AD?'你选中的应用的公开信息':'当前打开的 '+p.at.join('、'))}${fact('费用',p.ai||k==='openai'?'由 AI 服务商决定':k==='magpie'?'可能产生费用':'没有声明费用')}${i&&!pv?fact('读取前确认',grant?`README · ${grant}`:'每次运行时询问',grant?`<button class="btn s sm" data-do="revoke" data-k="${k}">撤销授权</button>`:''):''}</div></section>
+ ${end}</div>`;
 }
 const home=()=>`<header class="head"><h1>精选</h1></header><div class="apps">${APPS.map(a=>`<button class="appc" data-do="app" data-k="${a[0]}"><span class="ai" style="background:linear-gradient(135deg,${a[4]})">${a[1][0]}</span><span><b style="font-weight:590">${a[1]}</b><br><span class="t3 s12">${a[2]}</span></span><p>${a[3]}</p></button>`).join('')}</div>`;
 function detail(){
- if(!S.app)return '';const a=APPS.find(x=>x[0]===S.app),r=S.run,act=[...S.on].filter(k=>P[k].btn&&P[k].at.includes(RM)),cmp=S.on.has('compare');
- const b=k=>`<button class="plugb" aria-pressed="${r?.k===k}" data-do="ask" data-k="${k}">${tile(k)}${P[k].btn}</button>`;
- const ask=r?.s==='ask'?(P[r.k].ai&&!ready()?`<div class="ask"><span class="grow">${P[r.k].n}需要先接入一个 AI 服务。</span><button class="btn p sm" data-do="nav" data-k="openai">去接入</button></div>`:`<div class="ask" role="group" aria-label="运行确认">${tile(r.k)}<div class="grow"><b style="font-weight:590">${P[r.k].ai?`把这篇 README 发给 ${S.on.has('openai')?'OpenAI 兼容服务':'Magpie'}？`:'和 RustDesk 对比？'}</b><div class="t3 s12">${P[r.k].ai?(S.on.has('openai')?'api.openai.com，':'经本机网关转发，')+'可能产生费用':'只读取两个应用的公开信息，不联网'}</div></div><select class="sel" aria-label="允许范围"><option>仅这次</option><option>本次会话</option><option>始终允许</option></select><button class="btn g sm" data-do="stop">取消</button><button class="btn p sm" data-do="run">运行</button></div>`):r?.s==='busy'?`<div class="ask" role="status"><span class="spin"></span><span class="grow">正在${P[r.k].btn}…</span><button class="btn g sm" data-do="stop">取消</button></div>`:'';
+ if(!S.app)return '';const a=APPS.find(x=>x[0]===S.app),r=S.run,act=Object.keys(P).filter(k=>S.on.has(k)&&P[k].btn&&P[k].at.includes(RM)),cmp=S.on.has('compare');
+ const b=k=>`<button class="plugb" aria-pressed="${r?.k===k}" data-do="ask" data-k="${k}">${tile(k,'nav-t')}${P[k].btn}</button>`;
+ const ask=r?.s==='ask'?(P[r.k].ai&&!ready()?`<div class="ask"><span class="grow">${P[r.k].n}需要先接入一个 AI 服务。</span><button class="btn p sm" data-do="nav" data-k="openai">去接入</button></div>`:`<div class="ask" role="group" aria-label="运行确认">${tile(r.k)}<div class="grow"><b style="font-weight:590">${P[r.k].ai?`把这篇 README 发给 ${P[service()].n}？`:'和 RustDesk 对比？'}</b><div class="t3 s12">${P[r.k].ai?(service()==='openai'?esc(S.set.openai.endpoint.replace(/^https?:\/\//,'').split('/')[0])+'，':'经本机网关转发，')+'可能产生费用':'只读取两个应用的公开信息，不联网'}</div></div><select class="sel" id="scope" aria-label="允许范围"><option>仅这次</option><option>本次会话</option><option>始终允许</option></select><button class="btn g sm" data-do="stop">取消</button><button class="btn p sm" data-do="run">运行</button></div>`):r?.s==='busy'?`<div class="ask" role="status"><span class="spin"></span><span class="grow">正在${P[r.k].btn}…</span><button class="btn g sm" data-do="stop">取消</button></div>`:'';
  const done=r?.s==='done',tr=done&&r.k==='translate';
  const res=done&&!tr?`<div class="res"><header>${tile(r.k,'nav-t')}<b class="grow" style="font-weight:590">${r.k==='digest'?'要点':'对比结果'}</b><button class="ico" title="复制" aria-label="复制" data-do="toast" data-k="已复制">${ic('copy',14)}</button><button class="ico" title="收起" aria-label="收起" data-do="stop">${ic('x',14)}</button></header>${r.k==='digest'?`<div style="line-height:1.8">${POINTS.replace('<ul>','<ul style="margin:0;padding-left:18px">')}</div>`:TABLE}</div>`:'';
  const zh=tr&&r.show!=='src';
@@ -346,33 +398,51 @@ function detail(){
  <div class="md">${zh?`<h2>关于</h2>LocalSend 是一款免费的开源应用，可以通过局域网与附近的设备安全地共享文件和消息，不需要联网。<h2>工作原理</h2>LocalSend 使用安全的通信协议，设备之间通过 REST API 通信。所有数据都经 HTTPS 发送，TLS/SSL 证书在每台设备上即时生成。<h2>安装</h2><pre>winget install LocalSend.LocalSend</pre>建议从应用商店或包管理器安装，因为应用本身不会自动更新。`:`<h2>About</h2>LocalSend is a free, open-source app that allows you to securely share files and messages with nearby devices over your local network without needing an internet connection.<h2>How it Works</h2>LocalSend uses a secure communication protocol that allows devices to communicate with each other using a REST API. All data is sent over HTTPS, and the TLS/SSL certificate is generated on the fly on each device.<h2>Installation</h2><pre>winget install LocalSend.LocalSend</pre>It is recommended to download the app from an app store or a package manager because the app does not have an auto-update.`}</div></div></div></div>`;
 }
 function draw(keep){
+ const el=document.activeElement,key=['set','draft','text','do'].find(x=>el?.dataset?.[x]),same=e=>e.dataset[key]===el.dataset[key]&&e.dataset.k===el.dataset.k,caret=el?.selectionStart;
  document.documentElement.dataset.theme=S.theme;
  const y=page.scrollTop;side_.innerHTML=side();
  page.innerHTML=`<div class="col">${S.view==='home'?home():S.view==='plugins'?market():plugin(S.view)}</div>`;page.scrollTop=keep?y:0;
  over.innerHTML=detail();
+ if(keep&&key){const e=[...document.querySelectorAll(`[data-${key}]`)].find(same);e?.focus({preventScroll:true});if(caret!=null&&e?.matches?.('input'))e.setSelectionRange(caret,caret)}
  const on=(c)=>c?'class="on"':'';
  const t=x=>S.view==='plugins'&&S.tab===x&&!S.app;
- proto.innerHTML=`${[['builtin','内置'],['discover','发现'],['installed','已安装']].map(([k,l])=>`<button data-do="scene" data-k="${k}" ${on(t(k))}>${l}</button>`).join('')}<button data-do="scene" data-k="translate" ${on(P[S.view]&&!S.app)}>插件页</button><button data-do="scene" data-k="app" ${on(S.app)}>应用详情</button><i></i>${Object.entries(STATES).map(([k,v])=>`<button data-do="state" data-k="${k}" ${on(S.state===k)}>${v.l}</button>`).join('')}<i></i><button data-do="theme">${S.theme==='dark'?'浅色':'深色'}</button>`;
+ proto.innerHTML=`${[['builtin','内置'],['discover','发现'],['installed','已安装']].map(([k,l])=>`<button data-do="scene" data-k="${k}" ${on(t(k))}>${l}</button>`).join('')}<button data-do="scene" data-k="translate" ${on(P[S.view]&&!prov(S.view)&&!S.app)}>功能详情</button><button data-do="scene" data-k="openai" ${on(P[S.view]&&prov(S.view)&&!S.app)}>服务设置</button><button data-do="scene" data-k="app" ${on(S.app)}>应用详情</button><i></i>${Object.entries(STATES).map(([k,v])=>`<button data-do="state" data-k="${k}" ${on(S.state===k)}>${v.l}</button>`).join('')}<i></i><button data-do="broken" ${on(S.broken)}>运行环境故障</button><button data-do="theme">${S.theme==='dark'?'浅色':'深色'}</button>`;
  history.replaceState(0,'','#'+[S.app?'app':S.view==='plugins'?S.tab:S.view,S.state,S.theme,S.app&&S.run?.s==='done'?S.run.k:''].filter(Boolean).join('/'));
 }
 const side_=document.getElementById('side');let timer;
 function toast(t){document.querySelector('.toast')?.remove();const e=document.createElement('div');e.className='toast';e.role='status';e.textContent=t;document.body.append(e);setTimeout(()=>e.remove(),2200)}
-function scene(k){S.app=S.run=null;S.q='';if(k==='app'){S.view='home';S.app='localsend'}else if(P[k]||k==='home')S.view=k;else{S.view='plugins';S.tab=['discover','installed'].includes(k)?k:'builtin'}}
+function scene(k){leave();S.app=S.run=null;S.q='';if(k==='app'){S.view='home';S.app='localsend'}else if(P[k]||k==='home')S.view=k;else{S.view='plugins';S.tab=['discover','installed'].includes(k)?k:'builtin'}}
+// 设置改了就生效。有变化时清除该插件的授权；改的是 AI 服务时，用到它的功能插件一起清除
+let fade;
+function save(k,v){
+ const o=S.set[k]??={},same=Object.keys(v).every(x=>o[x]===v[x]);Object.assign(o,v);
+ if(!same)for(const x in S.grants)if(x===k||prov(k)&&P[x].ai)delete S.grants[x];
+ S.note=true;clearTimeout(fade);fade=setTimeout(()=>{S.note=false;const n=document.getElementById('note');if(n)n.textContent=''},1800);
+}
 const DO={
- nav(k){if(k==='x')return toast('这一页不在这次原型里');S.app=S.run=null;S.view=k;draw()},back(k){S.app=S.run=null;S.view='plugins';if(k)S.tab=k;draw()},
+ env(){S.env=!S.env;draw(1)},repair(){S.broken=false;S.env=false;draw(1);toast('插件运行环境已就绪')},broken(){S.broken=!S.broken;draw(1)},
+ tech(){S.tech=!S.tech;draw(1)},ask2(k){S.ask=k;draw(1)},revoke(k){delete S.grants[k];draw(1)},
+ def(k){S.def=S.def===k?'':k;save(k,{def:S.def});draw(1)},
+ clearkey(){save('openai',{key:false});S.models=null;delete S.draft.key;draw(1)},
+ link(){const d=S.draft;if(relink())save('openai',{endpoint:(d.endpoint??S.set.openai.endpoint).trim(),key:S.set.openai.key||!!d.key});S.draft={};if(S.on.has('openai'))S.models=MODELS;draw(1)},
+ rollback(k){S.up.add(k);delete S.prev[k];S.ask=false;draw(1);toast(`${P[k].n} 已回退到 v${P[k].old}`)},
+ nav(k){if(k==='x')return toast('这一页不在这次原型里');leave();S.app=S.run=null;S.view=k;draw()},back(k){leave();S.app=S.run=null;S.view='plugins';if(k)S.tab=k;draw()},
  tab(k){S.tab=k;S.q='';draw()},kind(k){S.kind=k;draw(1)},
  install(k){S.inst.add(k);S.on.add(k);draw(1);toast(`已安装 ${P[k].n}`)},
- remove(k){S.inst.delete(k);S.on.delete(k);S.up.delete(k);S.view='plugins';S.tab='installed';draw();toast(`已移除 ${P[k].n}`)},
- update(k){S.up.delete(k);draw(1);toast(`${P[k].n} 已更新到 v${P[k].v}`)},
- toggle(k){S.on.has(k)?S.on.delete(k):(S.on.add(k),S.inst.add(k));draw(1)},
+ remove(k){S.inst.delete(k);S.on.delete(k);delete S.grants[k];delete S.prev[k];leave();if(built(k)){S.set[k]=k==='openai'?{endpoint:'https://api.openai.com/v1',key:false,model:''}:{};draw();toast('已清除设置和数据')}else{S.up.delete(k);S.view='plugins';S.tab='installed';draw();toast(`已卸载 ${P[k].n}`)}},
+ update(k){S.up.delete(k);S.prev[k]=P[k].old;draw(1);toast(`${P[k].n} 已更新到 v${P[k].v}`)},
+ toggle(k){S.on.has(k)?S.on.delete(k):(S.on.add(k),S.inst.add(k));if(unset(k)&&S.view!==k)return DO.nav(k);draw(1)},
  app(k){S.app=k;S.run=null;draw(1)},try(){S.view='home';S.app='localsend';S.run=null;draw()},
- close(){clearTimeout(timer);S.app=S.run=null;draw(1)},ask(k){clearTimeout(timer);S.run={k,s:'ask'};draw(1)},stop(){clearTimeout(timer);S.run=null;draw(1)},
- run(){S.run.s='busy';draw(1);timer=setTimeout(()=>{S.run.s='done';draw(1)},900)},show(k){S.run.show=k;draw(1)},
+ close(){clearTimeout(timer);S.app=S.run=null;draw(1)},ask(k){clearTimeout(timer);S.run={k,s:'ask'};if(S.grants[k]&&!(P[k].ai&&!ready()))return DO.run();draw(1)},stop(){clearTimeout(timer);S.run=null;draw(1)},
+ run(){const w=document.getElementById('scope')?.value;if(w&&w!=='仅这次')S.grants[S.run.k]=w;S.run.s='busy';draw(1);timer=setTimeout(()=>{S.run.s='done';draw(1)},900)},show(k){S.run.show=k;draw(1)},
  toast,theme(){S.theme=S.theme==='dark'?'light':'dark';draw(1)},state(k){load(k);S.run=null;S.kind='全部';S.q='';if(P[S.view]?.demo&&k!=='market')S.view='plugins';draw()},scene(k){scene(k);draw()}
 };
 document.addEventListener('click',e=>{const b=e.target.closest('[data-do]');if(!b||(b.classList.contains('veil')&&e.target!==b))return;DO[b.dataset.do](b.dataset.k)});
 document.addEventListener('input',e=>{if(e.target.id!=='q')return;S.q=e.target.value;draw(1);const q=document.getElementById('q');q.focus();q.setSelectionRange(S.q.length,S.q.length)});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.app)DO.close()});
+document.addEventListener('input',e=>{const k=e.target.dataset?.draft;if(!k)return;S.draft[k]=e.target.value;S.models=null;draw(1)});
+// 文字在离开或按回车时保存，下拉立即保存。只改动提示，避免打断紧接着的点击
+document.addEventListener('change',e=>{const d=e.target.dataset,k=d?.set||d?.text;if(!k)return;save(S.view,{[k]:e.target.value.trim()});if(d.set)return draw(1);document.getElementById('note').textContent='已保存';setTimeout(()=>draw(1),250)});
+document.addEventListener('keydown',e=>{const d=e.target.dataset||{};if(e.key==='Enter'&&d.draft)return DO.link();if(e.key!=='Escape')return;if(d.draft||d.text){if(d.draft)delete S.draft[d.draft];e.target.value=S.set.openai[d.text]??'';return draw(1)}if(S.app)DO.close()});
 {const[a,b,c,d]=location.hash.slice(1).split('/');load(STATES[b]?b:'market');if(c)S.theme=c;scene(a||'builtin');if(S.app&&d)S.run={k:d,s:'done'};draw()}
 </script>
 </body>

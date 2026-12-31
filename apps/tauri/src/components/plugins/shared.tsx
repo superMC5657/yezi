@@ -8,17 +8,20 @@ import './plugins.css';
 
 export function useSnapshot() {
   const [snapshot, set] = useState<Snapshot>();
+  const newest = useRef<Snapshot>(undefined);
   const [failed, fail] = useState(false);
   const latest = useRef(0);
+  /** Returns the newest snapshot, or the last known one when reading fails. */
   const refresh = useCallback(async () => {
     const request = ++latest.current;
     try {
       const next = await pluginAction<Snapshot>({ action: 'snapshot' });
-      set(current => !current || next.revision >= current.revision ? next : current);
+      if (!newest.current || next.revision >= newest.current.revision) set(newest.current = next);
       if (request === latest.current) fail(false);
     } catch {
       if (request === latest.current) fail(true);
     }
+    return newest.current;
   }, []);
   useEffect(() => {
     let active = true;
@@ -26,7 +29,7 @@ export function useSnapshot() {
     void listener.then(() => { if (active) void refresh(); });
     return () => { active = false; void listener.then(stop => stop?.()); };
   }, [refresh]);
-  return { snapshot, failed, refresh };
+  return { snapshot, newest, failed, refresh };
 }
 
 // A new request gets a fresh owner even when the plugin and command are unchanged.

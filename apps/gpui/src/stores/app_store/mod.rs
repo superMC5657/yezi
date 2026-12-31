@@ -288,17 +288,23 @@ impl AppStore {
         }
         if let Some(global) = YeziGlobal::try_global(cx) {
             let plugins = global.core.plugins.clone();
-            spawn_core(cx, async move { plugins.snapshot() }, |store, next, cx| {
-                if store
-                    .plugins
-                    .as_ref()
-                    .is_none_or(|p| next.revision > p.revision)
-                {
-                    store.plugins = Some(Arc::new(next));
-                    cx.notify();
-                }
-            })
-            .detach();
+            spawn_core(cx, async move { plugins.snapshot() }, Self::show_plugins).detach();
+        }
+    }
+
+    /// Takes over a plugin snapshot unless a newer one is already shown.
+    pub(crate) fn show_plugins(
+        &mut self,
+        next: yezi_core::services::plugins::Snapshot,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .plugins
+            .as_ref()
+            .is_none_or(|p| next.revision > p.revision)
+        {
+            self.plugins = Some(Arc::new(next));
+            cx.notify();
         }
     }
 

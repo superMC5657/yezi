@@ -57,8 +57,8 @@ export default definePlugin({
 ### 直连 OpenAI 兼容服务
 
 1. 在「插件」页启用 [OpenAI 兼容服务](../../plugins/openai/)，再启用基础翻译或要点提炼。单独使用这个提供方无需安装 Magpie。
-2. 填写服务商的 API 基础地址（如 `https://api.openai.com/v1`）和 API 密钥。支持 [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 的非流式文本接口。服务商有自定义前缀时请保留。保存时补全 `/chat/completions`，已填写完整地址时只保留一份后缀。免认证服务可留空密钥。
-3. 点击「测试连接并获取模型」，从下拉列表选择模型，或直接手填模型 ID 后保存。测试只向同一基础地址发起一次 [GET /models](https://developers.openai.com/api/reference/resources/models/methods/list)，保留自定义路径前缀。它不会保存草稿、发送正文或调用对话。返回的模型可能不支持对话，列表为空或服务不支持查询时也可以手填。
+2. 填写服务商的 API 基础地址（如 `https://api.openai.com/v1`）和 API 密钥。支持 [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 的非流式文本接口。服务商有自定义前缀时请保留。连接时补全 `/chat/completions`，已填写完整地址时只保留一份后缀。免认证服务可留空密钥。
+3. 点击「连接」。地址和密钥一起保存，然后读取模型列表。从下拉列表选择模型，或直接手填模型 ID，改完自动保存。之后可以点「获取模型」重新读取。读取只向同一基础地址发起一次 [GET /models](https://developers.openai.com/api/reference/resources/models/methods/list)，保留自定义路径前缀，不发送正文，也不调用对话。返回的模型可能不支持对话，列表为空或服务不支持查询时也可以手填。
 4. 远程地址只接受 HTTPS。`127.0.0.1`、`localhost` 和 `[::1]` 也可以用 HTTP。地址不能带用户名、密码、查询参数或片段。仅修改模型时，密钥留空保留原值。更换地址时请重填或明确清除旧密钥。升级、回退、卸载会清除密钥。
 5. 若启用了多个提供方，可在此勾选默认项，或在翻译、提炼设置中选择。运行前核对完整地址和模型。服务方会收到提示词和待处理文本，可能转发内容或收费。
 
@@ -149,7 +149,7 @@ SDK 本身的测试和双包故障样例复现步骤见 [SDK README](../../packa
 
 [基础翻译](../../plugins/translate/)和[要点提炼](../../plugins/digest/)通过公开 v2 接口调用 AI 对话。正文上限为 UTF-8 的 48 KiB，超限时不截断或分块。翻译用 [Lezer Markdown](https://github.com/lezer-parser/markdown) 保护文档结构。模型回答仍需对照原文核实。
 
-[Magpie 提供方](../../plugins/magpie/)要求本机 Magpie 服务正在运行。在「插件」页启用提供方，主动读取选项，选择模型或路由组并保存。翻译和提炼可以共用这项设置。升级功能包时请在提供方中重新选择模型。插件不会合并不同功能包保存的模型，也不会自动安装提供方。
+[Magpie 提供方](../../plugins/magpie/)要求本机 Magpie 服务正在运行。在「插件」页启用提供方，主动读取选项，选择模型或路由组，选好即生效。翻译和提炼可以共用这项设置。升级功能包时请在提供方中重新选择模型。插件不会合并不同功能包保存的模型，也不会自动安装提供方。
 
 提供方按 [Magpie 集成说明](https://github.com/yetone/magpie/blob/main/docs/integrating.md) 读取本机端口，在同一条连接上核对服务与模型，最多提交一次推理。提供方使用 `magpie-yezi` 读取选项，记录核验过的端口。翻译与提炼的预检和推理分别沿用 `magpie-yezi-translate` 与 `magpie-yezi-digest`，其他调用使用 `magpie-yezi`。端口或模型变化后需要重新选择和授权。上游凭据由 Magpie 管理。服务可能将内容转发给外部模型并产生费用。
 

@@ -50,9 +50,6 @@ pub(super) fn configure(
     let path = m.permissions.endpoint.as_deref().ok_or(Error::Denied)?;
     let raw = settings.get("endpoint").ok_or(Error::InvalidEndpoint)?;
     let url = address(raw.trim(), path)?;
-    if let Some(model) = settings.get_mut("model") {
-        *model = model.trim().to_owned();
-    }
     if key.is_none()
         && item.protected_key.is_some()
         && item.settings.get("endpoint").map(String::as_str) != Some(url.as_str())

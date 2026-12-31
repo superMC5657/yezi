@@ -227,7 +227,7 @@ fn macos_and_linux_bundles_share_deeplinks_with_separate_channel_identities() {
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(plugins.len(), 3);
+    assert_eq!(plugins.len(), 5);
     for f in &plugins {
         assert_eq!(
             std::fs::read(app_dir.join("Contents/Resources/plugins").join(f)).unwrap(),
@@ -792,7 +792,7 @@ fn installer_lists_only_verified_plugin_resources_and_rejects_tampering() {
     let gen = crate::bundle::nsis_plugin_files(&root, dir.path()).unwrap();
     let include = std::fs::read_to_string(gen).unwrap();
     let files = crate::bundle::plugin_files::read(&root).unwrap();
-    assert_eq!(files.len(), 3);
+    assert_eq!(files.len(), 5);
     for (name, expected) in &files {
         assert!(include.contains(&format!("File \"${{PLUGIN_STAGING}}\\{name}\"")));
         assert!(include.contains(&format!("Delete \"$INSTDIR\\plugins\\{name}\"")));

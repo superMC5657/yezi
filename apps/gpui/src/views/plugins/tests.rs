@@ -1,5 +1,6 @@
 use super::*;
 mod market;
+mod saving;
 mod shelves;
 mod text;
 use crate::{
@@ -210,8 +211,8 @@ fn plugin_page_places_actions_and_runtime_in_separate_regions(cx: &mut TestAppCo
     let choose = vcx.debug_bounds("choose").unwrap();
     let footer = vcx.debug_bounds("plugin-runtime-toggle").unwrap();
     assert!(
-        choose.bottom() < footer.top() && (choose.center().x - footer.center().x).abs() < px(3.),
-        "{choose:?} {footer:?}"
+        choose.bottom() < footer.top() && footer.right() < choose.center().x,
+        "one short line below the page: {choose:?} {footer:?}"
     );
     assert!(vcx.debug_bounds("plugin-runtime-details").is_none());
     assert!(vcx.debug_bounds("development").is_none());
@@ -265,7 +266,17 @@ fn plugin_page_places_actions_and_runtime_in_separate_regions(cx: &mut TestAppCo
     dialog.update(&mut vcx, |d, cx| d.reset(cx));
     draw(&mut vcx);
     assert!(vcx.debug_bounds("plugin-runtime-error").is_some());
+    let alert = vcx.debug_bounds("plugin-runtime-toggle").unwrap();
+    let choose = vcx.debug_bounds("choose").unwrap();
+    assert!(alert.bottom() < choose.top(), "a failure moves to the top");
+    runtime(&mut vcx, RuntimeState::Preparing);
+    let alert = vcx.debug_bounds("plugin-runtime-toggle").unwrap();
+    assert!(alert.bottom() < vcx.debug_bounds("choose").unwrap().top());
     runtime(&mut vcx, RuntimeState::Ready);
+    let line = vcx.debug_bounds("plugin-runtime-toggle").unwrap();
+    assert!(line.top() > vcx.debug_bounds("choose").unwrap().bottom());
+    assert!(vcx.debug_bounds("clean").is_none());
+    click(&mut vcx, "plugin-runtime-toggle");
     click(&mut vcx, "clean");
     click(&mut vcx, "plugin-tools");
     assert!(vcx.debug_bounds("development").is_some());
@@ -314,11 +325,17 @@ fn plugin_page_places_actions_and_runtime_in_separate_regions(cx: &mut TestAppCo
     assert!(vcx.debug_bounds("plugin-paused").is_some());
     assert!(vcx.debug_bounds("plugin-switch").is_none());
     assert!(vcx.debug_bounds("resume").is_some());
-    click(&mut vcx, "plugin-settings-sample.one");
+    click(&mut vcx, "plugin-open-sample.one");
     let load = vcx.debug_bounds("load-route").unwrap();
-    let save = vcx.debug_bounds("save").unwrap();
+    let facts = vcx.debug_bounds("plugin-facts").unwrap();
     let remove = vcx.debug_bounds("remove").unwrap();
-    assert!(load.bottom() < save.top() && save.bottom() < remove.top());
+    assert!(load.bottom() < facts.top() && facts.bottom() < remove.top());
+    let details = vcx.debug_bounds("plugin-details").unwrap();
+    assert!(details.right() < remove.left(), "one row at the end");
+    assert!(
+        vcx.debug_bounds("save").is_none(),
+        "settings apply as they change"
+    );
     assert!(vcx.debug_bounds("plugin-technical").is_none());
     assert!(vcx.debug_bounds("revoke").is_none());
     click(&mut vcx, "plugin-details");
@@ -351,7 +368,7 @@ fn plugin_dialog_discards_late_results_and_follows_the_generation(cx: &mut TestA
             settings: example().settings,
             fields: Default::default(),
             key_field: None,
-            clear_key: false,
+            digest: "abc".into(),
             options: Default::default(),
         })
     };
@@ -436,7 +453,7 @@ fn plugin_options_keep_previous_settings_on_failure(cx: &mut TestAppContext) {
                 settings: example().settings,
                 fields: Default::default(),
                 key_field: None,
-                clear_key: false,
+                digest: "abc".into(),
                 options: Default::default(),
             });
             d.receive(Err(Error::Execution), Some("route".into()));
@@ -550,30 +567,68 @@ fn direct_editor_retries_credentials_and_discards_cancelled_model_lists(cx: &mut
         });
         draw(vcx);
     };
+    let enter = |vcx: &mut VisualTestContext, field: &Entity<InputState>| {
+        vcx.update(|window, cx| window.focus(&field.read(cx).focus_handle(cx), cx));
+        draw(vcx);
+        vcx.simulate_keystrokes("enter");
+    };
+    let settle = |vcx: &mut VisualTestContext| {
+        wait_until(vcx, |cx| !dialog.read(cx).saves.running());
+        draw(vcx);
+    };
     fill(&mut vcx, &key, "fixture-discard");
     click(&mut vcx, "plugin-clear-key");
-    click(&mut vcx, "plugin-clear-key");
+    settle(&mut vcx);
     assert!(key.read_with(&vcx, |s, _| s.value().is_empty()));
+    assert!(vcx.debug_bounds("plugin-clear-key").is_none());
+    assert!(!core.plugins.snapshot().plugins[id].has_api_key);
     fill(&mut vcx, &key, "fixture-draft");
     click(&mut vcx, "test-models");
     wait_until(&vcx, |_| waiting.try_recv().is_ok());
+    draw(&mut vcx);
+    assert!(
+        key.read_with(&vcx, |s, _| s.value().is_empty()),
+        "connecting saves the key before it reads the models"
+    );
+    assert!(core.plugins.snapshot().plugins[id].has_api_key);
+    assert!(
+        dialog.read_with(&vcx, |d, cx| {
+            matches!(&d.page, Page::Editor(e) if !e.relinks(cx) && e.address(cx) == e.value("endpoint"))
+        }),
+        "the completed address is not a new change"
+    );
     let epoch = dialog.read_with(&vcx, |d, _| d.epoch);
     fill(&mut vcx, &key, "fixture-replacement");
     assert!(dialog.read_with(&vcx, |d, cx| !d.probing && !d.accepts(epoch, cx)));
     release.send(()).unwrap();
-    fill(&mut vcx, &model, &"m".repeat(1025));
-    click(&mut vcx, "save");
-    wait_until(&vcx, |cx| !dialog.read(cx).busy);
+    let long = "m".repeat(1025);
+    fill(&mut vcx, &model, &long);
+    enter(&mut vcx, &model);
+    settle(&mut vcx);
     assert_eq!(
-        dialog.read_with(&vcx, |d, _| d.error),
+        dialog.read_with(&vcx, |d, _| d.saves.error(id)),
         Some(Error::InvalidSetting)
+    );
+    assert!(vcx.debug_bounds("plugin-operation-error").is_some());
+    assert_eq!(model.read_with(&vcx, |s, _| s.value().to_string()), long);
+    assert_eq!(
+        core.plugins.snapshot().plugins[id].settings["model"],
+        "original"
     );
     assert_eq!(
         key.read_with(&vcx, |s, _| s.value().to_string()),
         "fixture-replacement"
     );
     fill(&mut vcx, &model, "manual");
+    enter(&mut vcx, &model);
+    settle(&mut vcx);
+    assert!(vcx.debug_bounds("plugin-operation-error").is_none());
+    assert_eq!(
+        core.plugins.snapshot().plugins[id].settings["model"],
+        "manual"
+    );
     click(&mut vcx, "test-models");
+    settle(&mut vcx);
     wait_until(&vcx, |cx| !dialog.read(cx).probing);
     draw(&mut vcx);
     assert_eq!(
@@ -586,8 +641,11 @@ fn direct_editor_retries_credentials_and_discards_cancelled_model_lists(cx: &mut
         model.read_with(&vcx, |s, _| s.value().to_string()),
         "listed"
     );
-    click(&mut vcx, "save");
-    wait_until(&vcx, |cx| !dialog.read(cx).busy);
+    settle(&mut vcx);
+    assert!(
+        vcx.debug_bounds("provider-models").is_some(),
+        "the list stays open for another choice"
+    );
     let saved = &core.plugins.snapshot().plugins[id];
     assert_eq!(saved.settings["model"], "listed");
     call(Action::ProbeModels {
@@ -690,7 +748,7 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
                     settings: Default::default(),
                     fields: Default::default(),
                     key_field: None,
-                    clear_key: false,
+                    digest: "abc".into(),
                     options: Default::default(),
                 });
             })
@@ -740,7 +798,7 @@ fn fixed_plugin_packages(cx: &mut TestAppContext) {
                     settings: Default::default(),
                     fields: Default::default(),
                     key_field: None,
-                    clear_key: false,
+                    digest: "abc".into(),
                     options: Default::default(),
                 })
             })
@@ -903,7 +961,7 @@ fn exercise_distribution(
                     settings: core.plugins.snapshot().plugins[&id].settings.clone(),
                     fields: Default::default(),
                     key_field: None,
-                    clear_key: false,
+                    digest: "abc".into(),
                     options: Default::default(),
                 });
             })
@@ -1083,7 +1141,7 @@ fn plugin_v2_options_keep_ids_independent_from_labels(cx: &mut TestAppContext) {
                 settings: Settings::new(),
                 fields: Default::default(),
                 key_field: None,
-                clear_key: false,
+                digest: "abc".into(),
                 options: Default::default(),
             });
             d.receive(
@@ -1187,7 +1245,6 @@ fn bundled_plugin_is_one_builtin_entry_and_does_not_start_runtime(cx: &mut TestA
     let dialog = panel;
     assert!(vcx.debug_bounds("bundled-sample.one").is_none());
     assert!(vcx.debug_bounds("plugin-switch").is_some());
-    assert!(vcx.debug_bounds("plugin-settings-sample.one").is_none());
     click(&mut vcx, "segment-item-2");
     assert!(vcx.debug_bounds("plugin-open-sample.one").is_none());
     assert!(vcx.debug_bounds("choose").is_some());
@@ -1224,7 +1281,7 @@ fn bundled_plugin_is_one_builtin_entry_and_does_not_start_runtime(cx: &mut TestA
     assert!(vcx.debug_bounds("plugin-official").is_some());
     click(&mut vcx, "plugin-back");
     click(&mut vcx, "segment-item-0");
-    assert!(vcx.debug_bounds("plugin-settings-sample.one").is_some());
+    assert!(vcx.debug_bounds("plugin-open-sample.one").is_some());
     assert!(vcx.debug_bounds("bundled-sample.one").is_none());
     dialog.update(&mut vcx, |d, cx| {
         use yezi_core::services::plugins::{Change, Field, ResultType};

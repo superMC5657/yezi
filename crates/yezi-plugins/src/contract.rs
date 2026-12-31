@@ -478,13 +478,39 @@ impl Installed {
             paused: None,
         }
     }
-    pub(crate) fn apply_settings(&mut self, settings: Settings) -> Result<()> {
-        let effective = self.package.manifest.migrate(&settings);
-        if settings.iter().any(|(k, v)| effective.get(k) != Some(v)) {
+    /// Replaces only the listed values. An empty dynamic value clears that setting.
+    pub(crate) fn apply_settings(&mut self, mut changes: Settings) -> Result<()> {
+        let manifest = &self.package.manifest;
+        let mut settings = self.settings.clone();
+        if manifest.permissions.endpoint.is_some() {
+            if let Some(model) = changes.get_mut("model") {
+                *model = model.trim().to_owned();
+            }
+        }
+        for field in &manifest.settings {
+            if manifest.api == 2
+                && field.kind == SettingKind::Dynamic
+                && changes.get(&field.id).is_some_and(|v| v.trim().is_empty())
+            {
+                changes.remove(&field.id);
+                settings.remove(&field.id);
+                self.needs_configuration.retain(|key| key != &field.id);
+            }
+        }
+        settings.extend(changes.clone());
+        let effective = manifest.migrate(&settings);
+        if changes.iter().any(|(k, v)| effective.get(k) != Some(v)) {
             return Err(Error::InvalidSetting);
         }
         self.settings = effective;
-        self.needs_configuration.clear();
+        // A value the provider rejected stays rejected until that value changes.
+        let rejected = std::mem::take(&mut self.needs_configuration);
+        self.check_settings();
+        for key in rejected {
+            if !changes.contains_key(&key) && !self.needs_configuration.contains(&key) {
+                self.needs_configuration.push(key);
+            }
+        }
         Ok(())
     }
     pub(crate) fn check_settings(&mut self) {
@@ -932,6 +958,7 @@ pub enum Action {
         #[serde(rename = "apiKey", default, skip_serializing)]
         api_key: Option<ApiKey>,
     },
+    /// Saves the address and its key together with any other listed settings.
     ConfigureEndpoint {
         id: String,
         generation: String,
@@ -939,6 +966,7 @@ pub enum Action {
         #[serde(rename = "apiKey", default, skip_serializing)]
         api_key: Option<ApiKey>,
     },
+    /// Saves the listed settings and keeps the others.
     Configure {
         id: String,
         settings: Settings,
