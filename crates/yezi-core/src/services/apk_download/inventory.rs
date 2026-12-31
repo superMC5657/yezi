@@ -177,16 +177,18 @@ impl Managed {
         &mut self,
         state: &AppState,
         report: Result<PackageReport>,
-        pending: Option<(u64, bool)>,
+        pending: Option<install::PendingVersion>,
     ) -> Result<bool> {
         let mut changed = false;
         let status = match report.and_then(|r| r.visible(&self.package_name)) {
             Ok(f) if same_signers(&self.signer_sha256, &f.signer_sha256) => {
                 // A matching target still needs a successful system receipt.
-                if pending == Some((f.version_code, false)) {
+                if pending == Some(install::PendingVersion::Waiting(f.version_code)) {
                     return Ok(false);
                 }
-                if pending == Some((f.version_code, true)) && self.version_code != f.version_code {
+                if pending == Some(install::PendingVersion::Unknown(f.version_code))
+                    && self.version_code != f.version_code
+                {
                     Visibility::Restricted
                 } else {
                     if f.version_code != self.version_code || f.version_name != self.version_name {
@@ -202,7 +204,6 @@ impl Managed {
             }
             Ok(_) | Err("signature") => Visibility::Conflict,
             Err("not_installed") => Visibility::Removed,
-            Err(_) if self.visibility == Visibility::Removed => Visibility::Removed,
             Err(_) => Visibility::Restricted,
         };
         if changed || self.visibility != status {
@@ -372,16 +373,8 @@ impl CoreRuntime {
         attempt: String,
         system: &impl ApkInstaller,
     ) -> Result<PackageReport> {
-        let id = attempt.clone();
         let package = self
-            .install_access(move |_, r| {
-                Ok(r.tasks
-                    .iter()
-                    .find(|t| t.attempt_id == id && t.complete())
-                    .ok_or(STALE)?
-                    .package_name
-                    .clone())
-            })
+            .install_access(move |_, r| Ok(r.completed_task(&attempt)?.package_name.clone()))
             .await?;
         system.package(&package).await
     }
@@ -393,17 +386,13 @@ impl CoreRuntime {
     ) -> Result<InstallPreview> {
         let report = self.package_for_attempt(attempt.clone(), system).await?;
         self.install_access(move |s, r| {
-            let task = r
-                .tasks
-                .iter()
-                .find(|t| t.attempt_id == attempt && t.complete())
-                .ok_or(STALE)?;
+            let task = r.completed_task(&attempt)?;
             preview(s, task, report)
         })
         .await
     }
 
-    pub(super) async fn reconcile_inventory(&self, system: &impl ApkInstaller) -> Result<()> {
+    pub(super) async fn reconcile_inventory(&self, system: &impl ApkInstaller) -> Result<u64> {
         let (generation, rows) = self
             .install_access(|s, r| {
                 r.observation += 1;
@@ -411,7 +400,7 @@ impl CoreRuntime {
             })
             .await?;
         if rows.is_empty() {
-            return Ok(());
+            return Ok(generation);
         }
         let mut observations = Vec::new();
         for row in rows {
@@ -419,7 +408,7 @@ impl CoreRuntime {
         }
         self.install_access(move |s, r| {
             if r.observation != generation {
-                return Ok(());
+                return Ok(generation);
             }
             let mut current = managed(s)?;
             let pending = install::pending_versions(s)?;
@@ -430,7 +419,7 @@ impl CoreRuntime {
                     }
                 }
             }
-            Ok(())
+            Ok(generation)
         })
         .await
     }

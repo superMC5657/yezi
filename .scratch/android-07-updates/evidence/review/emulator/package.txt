@@ -1,0 +1,147 @@
+visibility
+no routes or reverse mappings
+x86_64 12f813d14d4ab268b9f49fd442a055bd0b6594b938db1d0b327d160be178295a Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1829
+WaitTime: 1833
+Complete
+07-restricted PID 3574 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 查询受限，保留上次记录 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-restricted revision 1 current [('installed', 26)] managed [{'id': '5ff0bf98be8bc4325869c9893f8c8d4d', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'restricted', 'version': 'v2.6.0', 'release_id': '736', 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+replay add3ce7a81cc4716d7f32ae2d61f8133b3753941e0ec96e367236f095787fe16 Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1826
+WaitTime: 1831
+Complete
+07-restored PID 3720 YeZi 我的 下载任务 1 我的应用 1 检查更新 当前离线，显示上次检查结果 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+disabled ['检查更新']
+snap 07-restored revision 1 current [('installed', 26)] managed [{'id': '6b92f002a2d8f09d02e5e7521b09355c', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.6.0', 'release_id': '736', 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+same actual hash 1c3194773ef205de8f9fe371f2bb971a7a76e3e26022294cc202292844a8fd8b
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(2050188861, 'success'), (1218355047, 'cancelled'), (1593584798, 'success')]
+
+remove
+no routes or reverse mappings
+07-cancel-manage PID 3720 YeZi 我的 下载任务 1 我的应用 1 检查更新 当前离线，显示上次检查结果 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的 管理应用 应用 Yezi Fixture 源码仓 yezi/fixture 发布仓 yezi/fixture 包名 org.yezi.fixture 版本 2.5.0 #26 来源 叶子安装 签名 SHA-256 9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc 打开应用 卸载应用 取消关联
+disabled ['检查更新']
+07-cancel-uninstall PID 3720 YeZi 我的 下载任务 1 我的应用 1 检查更新 当前离线，显示上次检查结果 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的 卸载应用 请在系统中确认卸载。取消后仍会保留安装记录。 应用 Yezi Fixture 源码仓 yezi/fixture 发布仓 yezi/fixture 包名 org.yezi.fixture 版本 2.5.0 #26 来源 叶子安装 签名 SHA-256 9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc 取消 前往系统卸载
+disabled ['检查更新']
+mCurrentFocus=Window{ad01ed2 u0 com.android.packageinstaller/com.android.packageinstaller.UninstallerActivity}
+07-kept PID 3720 YeZi 我的 下载任务 1 我的应用 1 检查更新 当前离线，显示上次检查结果 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+disabled ['检查更新']
+snap 07-kept revision 1 current [('installed', 26)] managed [{'id': '6b92f002a2d8f09d02e5e7521b09355c', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.6.0', 'release_id': '736', 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+07-unlink PID 3720 YeZi 我的 下载任务 1 我的应用 1 检查更新 当前离线，显示上次检查结果 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的 取消关联 只移除本机的管理记录，应用和收藏会保留。 应用 Yezi Fixture 源码仓 yezi/fixture 发布仓 yezi/fixture 包名 org.yezi.fixture 版本 2.5.0 #26 来源 叶子安装 签名 SHA-256 9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc 取消 确认取消关联
+disabled ['检查更新']
+07-unlinked PID 3720 Yezi Fixture 已取消关联 YeZi 我的 下载任务 1 我的应用 0 安装应用后，或在项目详情中关联已装应用，即可在这里检查更新。 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-unlinked revision 2 current [('installed', 26)] managed []
+after unlink 1c3194773ef205de8f9fe371f2bb971a7a76e3e26022294cc202292844a8fd8b yezi/fixture
+07-unlink-redownload PID 3720 下载任务 1 YeziFixture-universal.apk yezi/fixture · v2.6.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 如需再次安装，请重新下载并核验。 重新下载查看详情
+07-link PID 3720 YF Yezi Fixture 专用模拟器测试包 取消收藏 刷新详情 关联已装应用 当前离线，显示缓存详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixture 支持平台 Android 版本 v2.6.0 发布时间 2026-12-31 APK 选择 1 设备架构（按优先顺序）x86_64 YeziFixture-universal.apk universal · 通用包 · 推荐 已选 官方目录包名 · org.yezi.fixture 下载结果 YeziFixture-universal.apk yezi/fixture · v2.6.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 如需再次安装，请重新下载并核验。 重新下载 发布说明 Local download test 关联已装应用 请确认设备上的应用来自这个项目。关联仅保存在本机。 应用 Yezi Fixture 源码仓 yezi/fixture 发布仓 yezi/fixture 包名 org.yezi.fixture 版本 2.5.0 #26 签名 SHA-256 9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc 取消 确认关联
+disabled ['刷新详情']
+07-linked PID 3720 YeZi 我的 下载任务 1 我的应用 1 检查更新 当前离线，显示上次检查结果 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+disabled ['检查更新']
+snap 07-linked revision 3 current [('installed', 26)] managed [{'id': '9823beaf63e0c71e8125b2f94a6e2ebd', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'confirmed', 'version': '', 'release_id': None, 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+07-manage PID 3720 YeZi 我的 下载任务 1 我的应用 1 检查更新 当前离线，显示上次检查结果 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的 管理应用 应用 Yezi Fixture 源码仓 yezi/fixture 发布仓 yezi/fixture 包名 org.yezi.fixture 版本 2.5.0 #26 来源 手动关联 签名 SHA-256 9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc 打开应用 卸载应用 取消关联
+disabled ['检查更新']
+07-uninstall PID 3720 YeZi 我的 下载任务 1 我的应用 1 检查更新 当前离线，显示上次检查结果 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的 卸载应用 请在系统中确认卸载。取消后仍会保留安装记录。 应用 Yezi Fixture 源码仓 yezi/fixture 发布仓 yezi/fixture 包名 org.yezi.fixture 版本 2.5.0 #26 来源 手动关联 签名 SHA-256 9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc 取消 前往系统卸载
+disabled ['检查更新']
+mCurrentFocus=Window{8ec5b8f u0 com.android.packageinstaller/com.android.packageinstaller.UninstallerActivity}
+07-removed PID 3720 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 已移除 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-removed revision 4 current [('installed', 26)] managed [{'id': '7f7da777433c503d581403ced2740745', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'removed', 'version': '', 'release_id': None, 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(2050188861, 'success'), (1218355047, 'cancelled'), (1593584798, 'success')]
+07-removed-redownload PID 3720 下载任务 1 YeziFixture-universal.apk yezi/fixture · v2.6.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 如需再次安装，请重新下载并核验。 重新下载查看详情
+HTTPS connected host-17 tcp:18706 tcp:18706
+redownload online event true
+07-redownloaded PID 3720 下载任务 1 YeziFixture-universal.apk yezi/fixture · v2.6.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 安装查看详情
+previous/new download attempts, selection, status and SHA-256 2c9b0d21c1667a11460f5aa918a07f2b 83ab2537fd5f712341c7b4570a894d4b ee8a512873b11f61abf6402c7d9e581afbf6dc65f9132e353c3999afc79cbbc2 ee8a512873b11f61abf6402c7d9e581afbf6dc65f9132e353c3999afc79cbbc2 verified 1c3194773ef205de8f9fe371f2bb971a7a76e3e26022294cc202292844a8fd8b
+HTTPS disconnected, no IPv4 routes, no IPv6 default route, airplane mode=1
+manual external reinstall #26 for negative tests
+Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 172
+WaitTime: 195
+Complete
+07-external26 PID 3720 YeZi 我的 下载任务 1 我的应用 1 检查更新 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-external26 revision 9 current [] managed [{'id': 'd0530088ffa851b2f94b373362ca0e69', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'confirmed', 'version': '', 'release_id': None, 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+
+external
+no routes or reverse mappings
+remove #26 test fixture Success
+external installation while Yezi is in background
+Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 156
+WaitTime: 168
+Complete
+07-external PID 3720 YeZi 我的 下载任务 1 我的应用 1 检查更新 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-external revision 26 current [] managed [{'id': '5f19487c7f94a3e6cd846d1e1387ceb6', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'confirmed', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+external removal while Yezi is in background
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 197
+WaitTime: 277
+Complete
+07-external-removed PID 3720 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 已移除 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-external-removed revision 27 current [] managed [{'id': '1af43e05ab6028e51577e26369ad7a84', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'removed', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(2050188861, 'success'), (1218355047, 'cancelled'), (1593584798, 'success')]
+
+theme
+no routes or reverse mappings
+install other signer externally Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 162
+WaitTime: 169
+Complete
+07-conflict PID 3720 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 身份不符，保留上次记录 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-conflict revision 28 current [] managed [{'id': '53713b26c7afa963abb32f815403992f', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'conflict', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+identity mismatch 79a4e1aae85d99fb1e1f99e35023d40ee551083fba97d7533f9e2371bf67c362
+07-dark PID 3720 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 身份不符，保留上次记录 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的 管理应用 身份不符，保留上次记录 应用 Yezi Fixture 源码仓 yezi/fixture 发布仓 yezi/fixture 包名 org.yezi.fixture 版本 2.5.0 #25 来源 手动关联 签名 SHA-256 9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc 取消关联
+07-landscape PID 3720 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 身份不符，保留上次记录 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的 管理应用 身份不符，保留上次记录 应用 Yezi Fixture 源码仓 yezi/fixture 发布仓 yezi/fixture 包名 org.yezi.fixture 版本 2.5.0 #25 来源 手动关联 签名 SHA-256 9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc 取消关联
+07-landscape-back PID 3720 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 身份不符，保留上次记录 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+remove own conflicting sample Success
+07-rechecked PID 3720 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 已移除 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+browse 02f31d16be9c661fa558f274f858d9b55b932a115a2da1dbe90139fa3751fbf1 Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 844
+WaitTime: 851
+Complete
+07-browse PID 4955 YeZi 我的 下载任务 1 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-browse revision 0 current [] managed []
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(2050188861, 'success'), (1218355047, 'cancelled'), (1593584798, 'success')]

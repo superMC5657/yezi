@@ -176,11 +176,7 @@ impl Receipt {
         request: StartInstall,
         report: PackageReport,
     ) -> Result<Self> {
-        let task = r
-            .tasks
-            .iter()
-            .find(|t| t.attempt_id == request.attempt_id && t.complete())
-            .ok_or(STALE)?;
+        let task = r.completed_task(&request.attempt_id)?;
         if task.status == Status::CompletedUnverified && !request.allow_unverified {
             return Err("unverified");
         }
@@ -371,17 +367,25 @@ pub(super) fn idle(state: &AppState, app: &str, package: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingVersion {
+    Waiting(u64),
+    Unknown(u64),
+}
+
 pub(super) fn pending_versions(
     state: &AppState,
-) -> Result<std::collections::HashMap<String, (u64, bool)>> {
+) -> Result<std::collections::HashMap<String, PendingVersion>> {
     Ok(receipts(state)?
         .into_iter()
         .filter(|r| r.item.status.active())
         .map(|r| {
-            (
-                r.item.package_name,
-                (r.item.version_code, r.item.status == Phase::Unknown),
-            )
+            let version = if r.item.status == Phase::Unknown {
+                PendingVersion::Unknown(r.item.version_code)
+            } else {
+                PendingVersion::Waiting(r.item.version_code)
+            };
+            (r.item.package_name, version)
         })
         .collect())
 }
@@ -411,14 +415,20 @@ pub(super) fn snapshot(state: &AppState, r: &mut Registry) -> Result<InstallSnap
         if r.tasks.iter().any(|t| t.attempt_id == item.attempt_id) {
             // The receipt remains terminal. A changed device requires a fresh attempt.
             item.can_redownload = item.status == Phase::Installed
-                && installed.iter().any(|app| {
-                    app.package_name == item.package_name
-                        && app.app_id == item.app_id
-                        && (app.visibility == inventory::Visibility::Removed
-                            || (app.visibility == inventory::Visibility::Confirmed
-                                && app.version_code < item.version_code
-                                && inventory::same_signers(&app.signer_sha256, &row.signer_sha256)))
-                });
+                && installed
+                    .iter()
+                    .find(|app| app.package_name == item.package_name || app.app_id == item.app_id)
+                    .is_none_or(|app| {
+                        app.package_name == item.package_name
+                            && app.app_id == item.app_id
+                            && (app.visibility == inventory::Visibility::Removed
+                                || (app.visibility == inventory::Visibility::Confirmed
+                                    && app.version_code < item.version_code
+                                    && inventory::same_signers(
+                                        &app.signer_sha256,
+                                        &row.signer_sha256,
+                                    )))
+                    });
             installs.push(item);
         }
     }
@@ -510,11 +520,7 @@ impl CoreRuntime {
         let initial_device = device.clone();
         let saved = self
             .install_access(move |state, r| {
-                let task = r
-                    .tasks
-                    .iter()
-                    .find(|t| t.attempt_id == bound.item.attempt_id && t.complete())
-                    .ok_or(STALE)?;
+                let task = r.completed_task(&bound.item.attempt_id)?;
                 bound.release_id = Some(
                     task.check_selection(state, &initial_device)
                         .map_err(|_| STALE)?,
@@ -546,11 +552,7 @@ impl CoreRuntime {
         let release = row.release_id.clone();
         if let Err(reason) = self
             .install_access(move |state, r| {
-                let task = r
-                    .tasks
-                    .iter()
-                    .find(|task| task.attempt_id == attempt && task.complete())
-                    .ok_or(STALE)?;
+                let task = r.completed_task(&attempt)?;
                 let current = task.check_selection(state, &device).map_err(|_| STALE)?;
                 (Some(current) == release).then_some(()).ok_or(STALE)
             })
@@ -563,9 +565,12 @@ impl CoreRuntime {
     }
 
     pub async fn apk_installs(&self, installer: impl ApkInstaller) -> Result<InstallSnapshot> {
-        self.reconcile_inventory(&installer).await?;
+        let generation = self.reconcile_inventory(&installer).await?;
         let pending = self
-            .install_access(|state, r| {
+            .install_access(move |state, r| {
+                if generation != r.observation {
+                    return Ok(Vec::new());
+                }
                 Ok(receipts(state)?
                     .into_iter()
                     .filter(|row| {
@@ -589,6 +594,10 @@ impl CoreRuntime {
             observations.push((row.item.install_id, row.item.status, next));
         }
         self.install_access(move |state, r| {
+            // An unchanged Unknown phase can span multiple external package changes.
+            if generation != r.observation {
+                return snapshot(state, r);
+            }
             for mut row in receipts(state)? {
                 if let Some((_, _, next)) = observations
                     .iter()

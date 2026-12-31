@@ -1,0 +1,537 @@
+Android 07 / dev-android / 920eea82344fbd2b12f377c72dae4f4113c98a05
+Isolated Windows x64. Excerpts, not additive.
+
+R1 regression reproduction on ccb00915 (new tests, corrected fixture lock lifetime)
+test services::apk_download::tests::installation::a_late_package_preview_cannot_replace_the_new_prompt ... FAILED
+test services::apk_download::tests::installation::release_changed_during_copy_abandons_the_written_session ... FAILED
+test services::apk_download::tests::installation::a_successful_receipt_allows_a_new_download_only_after_removal_or_rollback ... FAILED
+test services::apk_download::tests::installation::unknown_upgrade_does_not_mask_external_removal_or_claim_success ... FAILED
+test services::apk_download::updates::tests::rate_limit_preserves_last_tag_and_reports_why_it_is_not_confirmed ... FAILED
+test services::apk_download::updates::tests::offline_snapshot_rechecks_frozen_skipped_and_changed_package_mapping ... FAILED
+test result: FAILED. 26 passed; 6 failed; 1 ignored; 0 measured; 395 filtered out; finished in 1.81s
+Tests  3 failed | 47 passed (50)
+R1 verification dda4e0bf
+test result: ok. 32 passed; 0 failed; 1 ignored; 0 measured; 395 filtered out; finished in 1.73s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.18s
+Tests  126 passed (126)
+workspace passed/failed/ignored (2918, 0, 59)
+
+R2 regression reproduction on dda4e0bf (new tests)
+test services::apk_download::tests::installation::a_filtered_miss_after_removal_is_restricted_until_a_new_observation ... FAILED
+test services::apk_download::tests::installation::a_late_success_cannot_replace_a_newer_external_version_while_unknown ... FAILED
+test services::apk_download::tests::installation::unlinked_after_removal_keeps_a_fresh_download_path_without_reusing_consent ... FAILED
+test result: FAILED. 16 passed; 3 failed; 0 ignored; 0 measured; 412 filtered out; finished in 2.11s
+
+Final verification
+format 0 2027-01-01T06:49:13.6416077+08:00
+tree 0 2027-01-01T06:49:15.7226173+08:00
+corpus 0 2027-01-01T06:49:16.2681105+08:00
+ws 0 2027-01-01T06:52:04.4852484+08:00
+desktop 0 2027-01-01T06:53:11.2922265+08:00
+clippy 0 2027-01-01T06:53:31.5295320+08:00
+check 0 2027-01-01T06:54:02.4259031+08:00
+install 0 2027-01-01T06:54:06.6514629+08:00
+transfer 0 2027-01-01T06:54:30.4599640+08:00
+https 0 2027-01-01T06:54:33.2186221+08:00
+archive 0 2027-01-01T06:54:35.0351914+08:00
+tree search: no yezi-plugins, yezi-desktop, yezi-scanner, gpui, openssl-sys, rfd
+....
+----------------------------------------------------------------------
+Ran 4 tests in 0.003s
+
+OK
+
+cargo test --locked --offline --workspace --no-fail-fast
+workspace passed/failed/ignored (2921, 0, 59)
+passed test names missing from round 1: 0
+xtask Running unittests src\main.rs   test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+xtask Running tests\bump.rs   test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.64s
+yezi-assets Running unittests src\lib.rs   test result: ok. 49 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.30s
+yezi-catalog Running unittests src\lib.rs   test result: ok. 602 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.48s
+yezi-catalog Running tests\catalog_working_directory.rs   test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+yezi-core Running unittests src\lib.rs   test result: ok. 426 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 18.69s
+yezi-core Running tests\architecture_guards.rs   test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.70s
+yezi-core Running tests\domain27_detail_order.rs   test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+yezi-core Running tests\plugin_distribution.rs   test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+yezi-core Running tests\tauri_upgrade_bridge.rs   test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+yezi-db Running unittests src\lib.rs   test result: ok. 166 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.82s
+yezi-desktop Running unittests src\lib.rs   test result: ok. 361 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 6.56s
+yezi-gpui Running unittests src\main.rs   test result: ok. 712 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 10.64s
+yezi-gpui Running tests\wheel_glide.rs   test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+yezi-mobile Running unittests src\lib.rs   test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.98s
+yezi-model Running unittests src\lib.rs   test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+yezi-model Running tests\launchpad_discussions.rs   test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+yezi-model Running tests\launchpad_projects.rs   test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+yezi-model Running tests\shared_fixtures.rs   test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+yezi-net Running unittests src\lib.rs   test result: ok. 195 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.41s
+yezi-plugins Running unittests src\lib.rs   test result: ok. 94 passed; 0 failed; 26 ignored; 0 measured; 0 filtered out; finished in 3.50s
+yezi-plugins Running tests\execution_modes.rs   test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+yezi-recommend Running unittests src\lib.rs   test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+yezi-scanner Running unittests src\lib.rs   test result: ok. 92 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 3.04s
+yezi-tauri Running unittests src\lib.rs   test result: ok. 35 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 4.84s
+yezi-tauri Running tests\blocking_facade_commands.rs   test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+yezi-tauri Running tests\client_update_ipc.rs   test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+yezi-tauri Running tests\detail_asset_order_ipc.rs   test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+yezi-tauri Running tests\latest_catalog_page_ipc.rs   test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+yezi-tauri Running tests\native_readme.rs   test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+yezi-tauri Running tests\readme_ipc.rs   test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+yezi-tauri Running tests\startup_ipc.rs   test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+test installer_e2e_tests::split_managed_update_and_rustdesk_control_keep_source_ids_after_restart ... ok
+test runtime::tests::finished_install_is_terminal_and_not_revived_by_resync ... ok
+test runtime::tests::lagged_subscriber_resync_snapshot_preserves_inflight_and_terminal_downloads ... ok
+test services::apk_download::tests::installation::lost_creation_reply_and_changed_release_abandon_before_commit ... ok
+test services::apk_download::updates::tests::changed_release_source_requires_review_and_does_not_reuse_previous_tag ... ok
+test services::catalog_detail::browse::tests::apk_late_release_from_previous_repo_cannot_restore_a_choice ... ok
+test services::catalog_detail::browse::mapping::tests::android_mapping_rejects_conflicts_malformed_names_extras_and_mirrors ... ok
+test services::catalog_detail::browse::tests::apk_keys_follow_the_official_mapping_even_with_an_unchanged_release ... ok
+test app_runtime::tests::core_event_pump_triggers_resync_snapshot_on_lagged ... ok
+test stores::app_store::async_io_tests::cached_update_finish_yields_to_ui_and_a_late_read_cannot_overwrite_a_live_result ... ok
+test stores::app_store::install::queue::tests::split_batch_skips_changed_release_and_continues ... ok
+test stores::download_store::lifecycle_tests::command_receipt_owns_completion_across_verification_resync_and_retry ... ok
+test stores::tests::lagged_core_event_pump_preserves_terminal_downloads_in_app_store ... ok
+test session::tests::a_lagged_stream_invalidates_once_before_continuing_live ... ok
+test event_bridge::icon_event_tests::plugin_events_send_only_revision_and_recover_after_lag ... ok
+test event_bridge::icon_event_tests::recovery_cancelled_icon_worker_fails_the_command_but_preserves_event_payloads ... ok
+test commands::shared_data_tests::split_draft_keeps_the_same_release_repo_in_both_issue_paths ... ok
+test event_bridge::icon_event_tests::recovery_bridge_skips_covered_downloads_and_delivers_the_post_cut_retry ... ok
+
+check.log
+test services::updates_check::batch_tests::login_during_anonymous_watch_cannot_send_remaining_requests_with_new_token ... ok
+test services::apk_download::updates::tests::old_inventory_finishing_last_does_not_trigger_a_second_batch ... ok
+test services::updates_check::batch_tests::clearing_skip_while_query_runs_recomputes_report_and_snapshot ... ok
+test services::updates_check::batch_tests::failed_request_for_replaced_installation_does_not_count_against_current_install ... ok
+test services::updates_check::batch_tests::logout_removes_graphql_only_private_releases_and_installed_fallbacks ... ok
+test services::apk_download::updates::tests::partial_failure_and_no_candidate_keep_last_trusted_tag_and_never_fetch_files ... ok
+test services::apk_download::updates::tests::changed_release_source_requires_review_and_does_not_reuse_previous_tag ... ok
+test services::apk_download::updates::tests::offline_snapshot_rechecks_frozen_skipped_and_changed_package_mapping ... ok
+test services::apk_download::updates::tests::rules_etag_restart_and_query_limits_apply_before_and_after_http ... ok
+test services::apk_download::updates::tests::a_rule_changed_in_flight_takes_effect_before_publication ... ok
+test services::updates_check::batch_tests::anonymous_manual_checks_share_rest_validator_and_automatic_checks_stay_offline ... ok
+test services::apk_download::updates::tests::authenticated_release_queries_use_only_repository_coordinates_and_complete_assets ... ok
+test services::apk_download::updates::tests::rate_limit_preserves_last_tag_and_reports_why_it_is_not_confirmed ... ok
+test services::apk_download::updates::tests::superseded_batch_and_replaced_installation_cannot_write_old_results ... ok
+test services::apk_download::updates::tests::a_republished_tag_is_a_review_hint_and_never_a_version_code ... ok
+test services::updates_check::batch_tests::manual_watch_batches_only_eligible_apps_and_honors_recent_release_window ... ok
+test services::updates_check::batch_tests::nonempty_rollback_invalidates_skipped_update_before_rule_recovery ... ok
+test services::updates_check::batch_tests::manual_inventory_batches_and_offline_checks_read_only_confirmed_rows ... ok
+test services::updates_check::watch_first_seen_tests::recent_release_notifies_old_release_baselines ... ok
+test services::updates_check::watch_first_seen_tests::unknown_publish_time_defers_offline_and_baselines_online ... ok
+test services::updates_check::batch_tests::offline_watch_uses_confirmed_publish_time_but_never_an_npm_version ... ok
+test services::updates_check::batch_tests::partial_errors_and_late_credentials_never_replace_authoritative_checks ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_frozen_rejects_garbage ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_hidden_rejects_garbage ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_frozen_stores_canonical_for_mixed_case_and_url_form ... ok
+test services::updates_check::batch_tests::watched_only_graphql_tag_survives_offline_without_replaying_catalog_baseline ... ok
+test services::updates_check::batch_tests::withdrawn_pending_item_stays_retired_during_daily_throttle ... ok
+test services::updates_check::batch_tests::watch_limit_stops_later_batches_and_unwatch_discards_delayed_release ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_skip_version_rejects_garbage ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_hidden_stores_canonical_for_mixed_case_and_url_form ... ok
+test services::updates_check::batch_tests::withdrawn_watch_does_not_replay_cached_version_or_a_placeholder ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_skip_version_stores_canonical_for_mixed_case_and_url_form ... ok
+test services::updates_check::inventory_tests::forced_check_preserves_known_update_when_remote_only_has_local_fallbacks ... ok
+test services::updates_check::batch_tests::rebuild_comparison_uses_installed_name_alongside_full_candidate_snapshot ... ok
+test services::updates_check::inventory_tests::committed_report_takes_ownership_of_the_checked_release ... ok
+test services::updates_check::batch_tests::split_updates_keep_the_application_key_and_release_node_across_rest_graphql_and_cache ... ok
+test services::updates_check::batch_tests::split_watch_retries_unknown_404_and_withdraws_only_on_readable_empty_list ... ok
+test services::updates_check::inventory_tests::lifecycle_guard_offline_npm_cannot_offer_unconfirmed_tags ... ok
+test services::updates_check::inventory_tests::lifecycle_guard_stale_npm_batch_skips_without_success_history ... ok
+test services::updates_check::inventory_tests::offline_projection_hides_missing_packages_and_rejects_late_results ... ok
+test services::updates_check::batch_tests::quota_after_success_keeps_first_page_and_reports_unconfirmed_repositories ... ok
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 390 filtered out; finished in 1.94s
+
+install.log
+test services::apk_download::tests::installation::long_version_codes_are_exact_in_both_directions ... ok
+test services::apk_download::tests::installation::a_late_package_preview_cannot_replace_the_new_prompt ... ok
+test services::apk_download::tests::installation::a_filtered_miss_after_removal_is_restricted_until_a_new_observation ... ok
+test services::apk_download::tests::installation::link_is_explicit_revalidated_and_cannot_be_replayed_after_unlink ... ok
+test services::apk_download::tests::installation::release_changed_during_copy_abandons_the_written_session ... ok
+test services::apk_download::tests::installation::lost_commit_visibility_and_unrelated_package_are_never_success ... ok
+test services::apk_download::tests::installation::a_late_success_cannot_replace_a_newer_external_version_while_unknown ... ok
+test services::apk_download::tests::conflict_and_unavailable_never_reach_archive_reader_or_create_files ... ok
+test services::apk_download::tests::installation::consent_is_separate_from_the_download_and_is_checked_for_every_retry ... ok
+test services::apk_download::tests::private_https_transfer_and_inspection ... ignored, apps/mobile/tests/https_download.py supplies an isolated mirror and CA
+test services::apk_download::tests::installation::binding_does_not_report_submission_while_native_copy_is_running ... ok
+test services::apk_download::tests::installation::lost_creation_reply_and_changed_release_abandon_before_commit ... ok
+test services::apk_download::tests::installation::a_successful_receipt_allows_a_new_download_only_after_removal_or_rollback ... ok
+test services::apk_download::tests::cancel_retry_terminal_fence_and_private_write_failures ... ok
+test services::apk_download::tests::installation::concurrent_start_cannot_replace_the_download_or_create_another_session ... ok
+test services::apk_download::tests::installation::restricted_and_late_observations_preserve_evidence_until_confirmed_removed ... ok
+test services::apk_download::tests::installation::restart_and_late_callbacks_cannot_replay_or_misattribute_success ... ok
+test services::apk_download::tests::installation::failed_binding_cannot_submit_and_unfinished_creation_recovers_without_replay ... ok
+test services::apk_download::tests::installation::permission_write_and_system_failures_are_distinct_retryable_receipts ... ok
+test services::apk_download::tests::late_start_cannot_replace_a_newer_terminal_attempt ... ok
+test services::apk_download::tests::private_attempts_reject_unbound_expired_moved_and_unproven_selections ... ok
+test services::apk_download::tests::installation::unknown_upgrade_does_not_mask_external_removal_or_claim_success ... ok
+test services::apk_download::updates::tests::a_republished_tag_is_a_review_hint_and_never_a_version_code ... ok
+test services::apk_download::updates::tests::a_rule_changed_in_flight_takes_effect_before_publication ... ok
+test services::apk_download::tests::mismatch_survives_late_cancel_but_cannot_replace_a_retry ... ok
+test services::apk_download::updates::tests::authenticated_release_queries_use_only_repository_coordinates_and_complete_assets ... ok
+test services::apk_download::updates::tests::changed_release_source_requires_review_and_does_not_reuse_previous_tag ... ok
+test services::apk_download::updates::tests::offline_snapshot_rechecks_frozen_skipped_and_changed_package_mapping ... ok
+test services::apk_download::tests::restart_discards_uncommitted_files_and_never_replays_an_attempt ... ok
+test services::apk_download::updates::tests::old_inventory_finishing_last_does_not_trigger_a_second_batch ... ok
+test services::apk_download::tests::installation::unlinked_after_removal_keeps_a_fresh_download_path_without_reusing_consent ... ok
+test services::apk_download::updates::tests::rate_limit_preserves_last_tag_and_reports_why_it_is_not_confirmed ... ok
+test services::apk_download::updates::tests::superseded_batch_and_replaced_installation_cannot_write_old_results ... ok
+test services::apk_download::updates::tests::rules_etag_restart_and_query_limits_apply_before_and_after_http ... ok
+test services::apk_download::updates::tests::partial_failure_and_no_candidate_keep_last_trusted_tag_and_never_fetch_files ... ok
+test services::apk_download::tests::installation::updates_require_a_verified_link_matching_signers_and_a_higher_code ... ok
+test result: ok. 35 passed; 0 failed; 1 ignored; 0 measured; 395 filtered out; finished in 2.07s
+test session::installs::tests::install_accepts_only_the_decision_and_attempt_keys ... ok
+test session::installs::tests::bridge_binds_native_arguments_and_never_turns_a_timeout_into_failure ... ok
+test session::installs::tests::missing_or_ambiguous_receipts_never_imply_success ... ok
+test session::installs::tests::a_slow_device_query_cannot_restart_a_superseded_check ... ok
+test session::installs::tests::cold_snapshot_never_checks_permission_or_creates_a_session ... ok
+test session::installs::tests::management_only_forwards_the_bound_package_and_fails_closed ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.19s
+
+transfer.log
+test github::asset_fetch::tests::dynamic_urls_are_not_candidates ... ok
+test github::asset_fetch::tests::cache_stem_is_stable_and_sharded ... ok
+test github::asset_fetch::tests::dynamic_proxy_candidate_accepts_dotted_badges_and_rejects_blocked_exts ... ok
+test github::asset_fetch::tests::magic_accepts_whitelist_rejects_html ... ok
+test github::asset_fetch::tests::normalize_keeps_direct_url ... ok
+test github::asset_fetch::tests::whitelist_gates_candidates ... ok
+test github::asset_fetch::tests::a_badge_budget_never_evicts_another_catalogs_file ... ok
+test github::asset_fetch::tests::extensionless_non_image_is_rejected_with_single_get ... ok
+test github::asset_fetch::tests::dynamic_asset_cache_enforces_ttl_entry_byte_bounds_and_purge ... ok
+test github::asset_fetch::tests::concurrent_requests_share_one_download_and_then_use_cache ... ok
+test github::catalog_service::persistence_tests::extra_manifest_rejects_invalid_coordinates_and_non_osi_licenses_as_a_unit ... ok
+test github::asset_fetch::tests::deferred_startup_cleanup_keeps_the_badge_already_served_to_the_first_view ... ok
+test github::asset_fetch::tests::concurrent_persist_asset_bytes_uses_unique_part_files_without_collision ... ok
+test github::asset_fetch::tests::fetch_returns_local_path_on_store_and_cache_hit ... ok
+test github::catalog_service::persistence_tests::cached_manifest_validator_does_not_parse_items_json ... ok
+test github::catalog_service::persistence_tests::backfill_platforms_updates_empty_db_and_memory_and_keeps_populated ... ok
+test github::asset_fetch::tests::quota_slow_deletion_does_not_hold_db_and_failed_file_is_retried_below_quota ... ok
+test github::catalog_service::persistence_tests::manifest_requires_canonical_release_dates_for_lexical_sorting ... ok
+test github::asset_fetch::tests::dynamic_proxy_supports_dotted_repo_and_version_badges ... ok
+test github::catalog_service::persistence_tests::mirror_without_any_eligible_items_is_not_a_usable_snapshot ... ok
+test github::catalog_service::persistence_tests::full_reload_reports_corruption_preserves_projection_and_can_retry ... ok
+test github::catalog_service::persistence_tests::apply_remote_manifest_failure_rolls_back_and_keeps_memory ... ok
+test github::catalog_service::persistence_tests::apply_remote_manifest_overwrites_retires_backfills_purges_and_refreshes_memory ... ok
+test github::asset_fetch::tests::shared_db_records_asset_and_serves_hits_without_network ... ok
+test github::catalog_service::persistence_tests::initialize_from_db_loads_overlay_backfills_flags_and_purges_cards ... ok
+test github::catalog_service::persistence_tests::collect_local_app_syncs_memory_flags_icon_slot_and_purges_card ... ok
+test github::catalog_service::persistence_tests::editor_create_is_exclusive_even_for_archived_rows_and_edits_keep_scan_metadata ... ok
+test github::catalog_service::persistence_tests::invalid_update_or_late_failure_rolls_back_sources_flags_and_graduation ... ok
+test github::catalog_service::persistence_tests::changed_and_removed_source_discard_derived_metadata_but_keep_repo_data_and_icon_pins ... ok
+test github::catalog_service::persistence_tests::legacy_local_seed_cannot_keep_shadowing_the_official_catalog ... ok
+test github::catalog_service::persistence_tests::public_catalog_originals_ignore_extras_local_writes_and_inactive_sources ... ok
+test github::catalog_service::persistence_tests::concurrent_local_writers_and_delayed_publication_keep_the_latest_revision ... ok
+test github::catalog_service::persistence_tests::projection_read_failure_rolls_back_new_snapshot_without_publishing ... ok
+test github::catalog_service::persistence_tests::revert_and_delete_leave_catalog_and_clear_icon_slot ... ok
+test github::catalog_service::persistence_tests::six_local_mutations_advance_db_and_index_revision_once_each ... ok
+test github::catalog_service::persistence_tests::release_source_revision_tracks_same_tag_switches_and_restart ... ok
+test github::catalog_service::persistence_tests::mark_submitted_and_withdraw_keep_entry_in_library ... ok
+test github::catalog_service::tests::test_build_affinity_profile_matches_slice_build ... ok
+test github::catalog_service::persistence_tests::local_library_rolls_back_status_icon_flags_and_index_when_purge_fails ... ok
+test github::catalog_service::persistence_tests::racing_creators_only_persist_the_winner ... ok
+test github::catalog_service::tests::test_canonical_app_id ... ok
+test github::catalog_service::tests::test_collected_overlay_joins_catalog_interface ... ok
+test github::catalog_service::tests::test_collected_overlay_status_gate ... ok
+test github::catalog_service::tests::test_derived_cache_lifecycle ... ok
+test github::catalog_service::tests::test_detail_and_platform_writeback_hit_both_buckets ... ok
+test github::catalog_service::tests::test_find_similar_apps_cataloged_external_hidden_and_clamping ... ok
+test github::catalog_service::tests::test_get_catalog_item_matches_id_only ... ok
+test github::catalog_service::tests::test_get_repo_coordinates ... ok
+test github::catalog_service::tests::test_index_keeps_first_row_and_remote_priority ... ok
+test github::catalog_service::tests::test_is_default_catalog_source ... ok
+test github::catalog_service::tests::test_merge_catalog_overlay_remote_first ... ok
+test github::catalog_service::tests::test_merged_summaries_filtered_matches_full_projection ... ok
+test github::catalog_service::tests::test_merged_summaries_stamps_every_row ... ok
+test github::catalog_service::tests::test_search_score_alternatives_priority_and_single_char_description_gate ... ok
+test github::catalog_service::tests::test_search_with_overlay_finds_local ... ok
+test github::catalog_service::tests::test_search_branches_keep_order_and_stamps ... ok
+test github::catalog_service::tests::test_mixed_case_bucket_ids_and_owner_count ... ok
+test github::catalog_service::tests::test_stamp_summary_source_rules ... ok
+test github::catalog_service::tests::test_top_by_repo_name_uses_merged_view ... ok
+test github::detail_assets::tests::test_is_checksum_manifest_asset_excludes_binaries_archives_and_sigs ... ok
+test github::detail_assets::tests::test_checksum_platform_filter_respects_runtime_os_and_arch ... ok
+test github::detail_assets::tests::test_is_valid_installer_asset_filters ... ok
+test github::catalog_service::persistence_tests::save_custom_draft_rejects_invalid_and_forces_unverified ... ok
+test github::catalog_service::persistence_tests::ordered_snapshots_survive_restart_and_reveal_shadowed_rows_without_refetch ... ok
+test github::detail_assets::tests::test_platforms_from_assets_derives_valid_platforms ... ok
+test github::detail_assets::tests::test_platforms_from_assets_empty_on_source_and_invalid ... ok
+test github::detail_assets::tests::test_platforms_with_catalog_priority_prefers_nonempty_catalog_and_falls_back_when_empty ... ok
+test github::detail_fetch::checksum::apk::tests::persisted_release_distinguishes_missing_evidence_from_absent_digest ... ok
+test github::detail_fetch::detail_icon_probe_respects_closed_network_budget ... ok
+test github::detail_fetch::checksum::apk::tests::bad_manifest_or_foreign_repository_never_degrades_to_absent ... ok
+test github::detail_fetch::checksum::apk::tests::independent_aggregate_sidecar_and_api_evidence_must_agree ... ok
+test github::detail_fetch::tests::published_release_digest_requires_unique_name_and_agreement_with_manifest ... ok
+test github::detail_fetch::tests::checksum_network_fetch_uses_only_the_supplied_native_or_guest_capability ... ok
+test github::detail_fetch::tests::test_checksum_manifest_fetched_from_original_url_never_mirrored ... ok
+test github::detail_fetch::tests::test_checksum_table_sends_clean_download_headers ... ok
+test github::detail_fetch::tests::test_extract_checksums_excludes_binaries_and_fetches_multiple_per_asset_sha256 ... ok
+test github::detail_fetch::tests::test_heal_cached_detail_fixes_maccy_stale_and_304_preserves_concrete_license_and_zero_stars ... ok
+test github::detail_fetch::tests::test_is_same_repo_homepage_matches_repo_page_variants_only ... ok
+test github::detail_fetch::tests::test_extract_checksums_rejects_oversized_manifest_over_1mb ... ok
+test github::detail_fetch::tests::test_normalize_http_homepage_keeps_web_urls_and_rejects_junk ... ok
+test github::detail_fetch::tests::test_parse_checksum_manifest_formats_and_hex_validation ... ok
+test github::detail_fetch::tests::test_pick_detail_icon_with_level_preserves_l4_and_dual_l3_l4 ... ok
+test github::detail_fetch::tests::test_resolve_detail_stats_homepage_sanitizes_and_keeps_curated_external ... ok
+test github::detail_fetch::tests::test_resolve_detail_stats_license_unknown_sentinel ... ok
+test github::detail_fetch::tests::test_resolve_detail_stats_prefers_catalog_concrete_license_over_repo ... ok
+test github::developer_profile::developer_profile_tests::test_profile_enriches_catalog_metadata_and_merges_missing_cataloged_items ... ok
+test github::developer_profile::developer_profile_tests::test_profile_fetch_honors_304_from_cache ... ok
+test github::catalog_service::persistence_tests::stale_editor_cannot_overwrite_collected_submitted_or_archived_rows ... ok
+test github::catalog_service::persistence_tests::untrusted_source_never_retires_or_shadows_local_library_or_supplies_scanner_metadata ... ok
+test github::developer_profile::developer_profile_tests::test_profile_fetch_rejects_invalid_developer_handles_without_network ... ok
+test github::developer_profile::developer_profile_tests::test_profile_fetch_sends_if_none_match ... ok
+test github::developer_profile::developer_profile_tests::test_profile_marks_organization_accounts ... ok
+test github::catalog_service::persistence_tests::save_custom_draft_on_active_library_entry_purges_repo_card ... ok
+test github::developer_profile::developer_profile_tests::test_profile_offline_fallback_does_not_fabricate_followers_or_bio ... ok
+test github::developer_profile::developer_profile_tests::test_profile_marks_repos_truncated_against_public_repos ... ok
+test github::catalog_service::tests::test_sync_collected_from_db_feeds_merged_catalog_only ... ok
+test github::developer_profile::developer_profile_tests::test_profile_maps_all_github_account_roles ... ok
+test github::developer_starred_tests::tests::fetch_page_404_never_falls_back ... ok
+test github::developer_starred_tests::tests::fetch_page_etag_roundtrip_and_full_page_304_keeps_has_more ... ok
+test github::developer_starred_tests::tests::fetch_page_maps_404_to_user_hint ... ok
+test github::catalog_service::persistence_tests::split_graduation_keeps_installation_watch_and_rule_but_invalidates_old_targets ... ok
+test github::developer_starred_tests::tests::fetch_page_skips_etag_without_usable_payload ... ok
+test github::developer_starred_tests::tests::link_header_next_detection ... ok
+test github::developer_starred_tests::tests::fetch_page_single_request_for_named_user ... ok
+test github::developer_starred_tests::tests::page_url_clamps_page_and_size ... ok
+test github::developer_starred_tests::tests::parse_starred_payloads_unwraps_star_json_and_bare_repo ... ok
+test github::developer_starred_tests::tests::payloads_keep_order_and_skip_malformed ... ok
+test github::developer_starred_tests::tests::page_url_targets_self_or_named_user ... ok
+test github::discussions::tests::comment_body_limits ... ok
+test github::discussions::tests::comment_node_ids_are_validated ... ok
+test github::discussions::tests::add_comment_on_locked_discussion_is_refused ... ok
+test github::discussions::tests::comment_upvote_uses_native_upvote_without_reaction_fallback ... ok
+test github::discussions::tests::direct_thumbs_up_on_native_topic_is_not_a_vote ... ok
+test github::discussions::tests::graphql_comments_total_includes_nested_replies_when_unpaginated ... ok
+test github::discussions::tests::forbidden_upvote_falls_back_to_thumbs_up_reaction ... ok
+test github::discussions::tests::graphql_error_mapping ... ok
+test github::discussions::tests::graphql_discussion_with_nested_replies_parses ... ok
+test github::discussions::tests::locked_discussion_disables_commenting_and_reaction_count_used_without_upvote ... ok
+test github::discussions::tests::low_quota_skips_optional_tally_and_preserves_the_detail ... ok
+test github::catalog_service::persistence_tests::mirrored_official_snapshot_cannot_replace_graduate_or_supply_trusted_metadata ... ok
+test github::discussions::tests::paginated_tally_rejects_overlap_size_drift_and_stale_or_over_budget_work ... ok
+test github::catalog_service::persistence_tests::local_transport_under_official_url_does_not_grant_official_privileges ... ok
+test github::detail_fetch::tests::test_repo_real_description_from_etag_filters_placeholder ... ok
+test github::discussions::tests::rest_discussion_groups_flat_replies_under_parent_comment ... ok
+test github::discussions::tests::rest_discussion_parses_read_only ... ok
+test github::discussions::tests::repo_coordinates_are_strictly_validated ... ok
+test github::discussions::tests::preflight_without_subject_uses_reaction_when_upvote_unavailable ... ok
+test github::discussions::tests::vote_receipts_require_the_requested_subject_and_explicit_count_and_viewer ... ok
+test github::discussions::tests::vote_results_parse_for_both_modes ... ok
+test github::discussions::tests::unprocessable_upvote_with_subject_falls_back_to_thumbs_up_reaction ... ok
+test github::http::tests::test_fallback_summary_confirmed_icon_semantics ... ok
+test github::discussions::tests::toggle_reaction_validates_subject_and_content_and_parses_groups ... ok
+test github::catalog_service::persistence_tests::split_release_requires_trusted_manifest_even_after_official_withdrawal ... ok
+test github::http::tests::test_fallback_summary_platforms_empty_no_windows_stamp ... ok
+test github::http::tests::test_guess_category_via_topics ... ok
+test github::http::tests::test_guess_category_all_10_kinds ... ok
+test github::http::tests::test_guess_category_fallback_to_dev ... ok
+test github::list_page::tests::cursor_history_is_bounded_and_stale_fallback_preserves_rows ... ok
+test github::list_page::tests::starred_target_selects_matching_variables_query_and_connection ... ok
+test github::list_page::tests::late_list_pages_and_failed_probes_do_not_replace_newer_checkpoints ... ok
+test github::markdown::logo_extraction_tests::skips_badges_and_non_logo_images ... ok
+test github::markdown::logo_extraction_tests::extracts_logo_from_centered_html_linked_html_and_markdown ... ok
+test github::markdown::logo_extraction_tests::rewrite_readme_images_preserves_centered_logo_container ... ok
+test github::metrics::tests::board_traffic_does_not_count_as_search_first_page ... ok
+test github::metrics::tests::metrics_keep_a_bounded_latency_window_per_scene_and_instance ... ok
+test github::readme_document::tests::destination_rewrites_preserve_titles_code_and_footnotes ... ok
+test github::metrics::tests::conditional_get_reports_actual_statuses_without_resource_identifiers ... ok
+test github::readme_document::tests::document_handles_html_anchors_and_theme_suffixes ... ok
+test github::readme_document::tests::explicit_names_are_reserved_across_the_entire_document ... ok
+test github::readme_document::tests::headings_links_emoji_and_code ... ok
+test github::readme_document::tests::links_and_images_can_share_a_reference_without_changing_each_other ... ok
+test github::readme_document::tests::html_text_only_and_theme_candidates ... ok
+test github::readme_document::tests::fetch_preserves_docs_and_theme_selection_is_reversible ... ok
+test github::readme_document::tests::picture_candidates_keep_data_payloads_and_attribute_entities ... ok
+test github::readme_fetch::pending_download_is_single_use_and_scoped_to_current_refresh ... ok
+test github::readme_fetch::tests::insert_bounded_purges_expired_then_evicts_oldest ... ok
+test github::catalog_service::tests::test_sync_collected_from_db_includes_submitted ... ok
+test github::readme_fetch::tests::readme_variants_memo_respects_ttl_min_written_at_and_invalidate ... ok
+test github::readme_document::tests::repeated_definitions_are_bounded_for_both_renderers ... ok
+test github::readme_parse::tests::test_classify_readme_lang_mapping ... ok
+test github::readme_fetch::tests::oversized_root_listing_is_rejected ... ok
+test github::readme_parse::tests::test_select_readme_candidates_bare_plus_explicit_en_maps_bare_to_zh ... ok
+test github::readme_fetch::tests::test_fetch_readme_variants_preserves_centered_logo_container ... ok
+test github::readme_parse::tests::test_select_readme_candidates_empty_and_single ... ok
+test github::readme_fetch::tests::test_fetch_readme_variants_contents_happy_path ... ok
+test github::readme_parse::tests::test_select_readme_candidates_prefers_simplified_chinese_over_traditional ... ok
+test github::readme_parse::tests::test_select_readme_candidates_root_only_dedup_sorted ... ok
+test github::refresh::tests::refresh_contract_for_each_entry_point ... ok
+test github::catalog_service::persistence_tests::only_valid_source_snapshots_enable_conditional_fetch_or_official_seed ... ok
+test github::readme_fetch::tests::test_fetch_readme_variants_trees_fallback_root_only ... ok
+test github::release_fetch::tests::deep_failed_reuses_stale_row_with_desc_patch ... ok
+test github::release_fetch::tests::deep_fresh_parses_release_assets ... ok
+test github::release_fetch::tests::deep_failed_payload_repo_empty_and_synth_shapes ... ok
+test github::release_fetch::tests::deep_not_modified_restores_payload_or_errors ... ok
+test github::release_fetch::tests::shallow_failed_corrupt_payload_is_tolerant ... ok
+test github::release_fetch::tests::shallow_failed_prefers_payload_then_row_then_catalog ... ok
+test github::release_fetch::tests::shallow_fresh_parse_error_reports_parse ... ok
+test github::release_fetch::tests::shallow_fresh_resolves_tag_body_and_save_intent ... ok
+test github::release_fetch::tests::shallow_fresh_without_etag_has_no_save ... ok
+test github::release_fetch::tests::shallow_not_modified_corrupt_payload_is_terminal_for_lite ... ok
+test github::release_fetch::tests::shallow_not_modified_row_and_catalog_chain ... ok
+test github::release_fetch::tests::shallow_not_modified_restores_payload_and_touches ... ok
+test github::repo_batch::tests::balanced_platform_tail_reduces_peak_aliases_without_more_groups ... ok
+test github::discussions::tests::anonymous_rate_limited_without_cache_returns_shell ... ok
+test github::list_page::tests::deep_pages_reuse_nearest_checkpoint_for_search_and_stars ... ok
+test github::repo_batch::tests::aliases_without_a_verdict_show_old_data_and_leave_the_rest_alone ... ok
+test github::detail_fetch::checksum::issue34_checksum_manifest_workers_share_the_instance_body_gate ... ok
+test github::repo_batch::tests::anonymous_repos_never_reach_graphql ... ok
+test github::repo_batch::tests::filtered_search_nodes_retain_remote_pagination ... ok
+test github::repo_batch::tests::graphql_headers_do_not_replace_the_rest_quota ... ok
+test github::repo_batch::tests::failed_or_limited_batch_shows_old_data_without_another_request ... ok
+test github::repo_batch::tests::late_rate_limit_does_not_block_same_token_relogin ... ok
+test github::repo_batch::tests::latest_release_files_settle_platforms_with_the_same_request ... ok
+test github::repo_batch::tests::full_board_is_queried_in_groups_and_one_failed_group_stays_alone ... ok
+test github::repo_batch::tests::logged_in_repos_with_an_etag_join_the_same_request ... ok
+test github::repo_batch::tests::latest_signed_in_page_beats_older_rest_fallback ... ok
+test github::repo_batch::tests::missing_repo_fails_alone_without_a_second_request ... ok
+test github::repo_batch::tests::private_nodes_and_empty_repositories_keep_rest_semantics ... ok
+test github::repo_batch::tests::logged_in_cold_repos_share_one_graphql_request_and_match_rest_cards ... ok
+test github::repo_batch::tests::partial_starred_nodes_preserve_usable_repositories ... ok
+test github::repo_batch::tests::optional_node_error_keeps_repository_but_connection_error_rejects_page ... ok
+test github::repo_batch::tests::rest_cooldown_is_shared_after_dequeue_and_keeps_cached_rows_stale ... ok
+test github::developer_starred_tests::tests::slice_self_starred_from_affinity_cache_slices_pages_and_computes_has_more ... ok
+test github::repo_batch::tests::logged_in_lists_use_scoped_cursors_and_preserve_private_metadata ... ok
+test github::release_fetch::tests::apply_release_cache_effects_saves_etag_and_touches_without_error ... ok
+test github::repo_batch::tests::signed_in_list_failure_only_uses_stale_payloads ... ok
+test github::repo_batch::tests::unauthorized_batch_reports_expiry_once_and_sends_nothing_else ... ok
+test github::repo_batch::tests::waiting_for_a_shared_slot_observes_a_late_rate_limit ... ok
+test github::repo_batch::tests::search_denial_never_restores_an_old_page ... ok
+test github::repo_batch::tests::stale_list_pages_never_cross_accounts_or_logout ... ok
+test github::search::tests::repo_fetch_keeps_pre_confirmed_icon_without_probe ... ok
+test github::search::tests::search_endpoint_skips_empty_and_direct_page_two ... ok
+test github::repo_batch::tests::rest_rate_limit_stops_queued_anonymous_requests ... ok
+test github::discussions::tests::invalid_discussion_payloads_do_not_send_or_replace_validators ... ok
+test github::search::tests::keyword_search_uses_etag_and_recovers_on_304 ... ok
+test github::search::tests::repo_fetch_without_probe_returns_blank_icon_and_single_request ... ok
+test github::tests::catalog_mirror_fallback::primary_404_does_not_fall_back ... ok
+test github::release_fetch::tests::apply_release_cache_effects_expires_mismatch_and_touches_match ... ok
+test github::tests::catalog_mirror_fallback::primary_502_falls_back_to_mirror_and_validates ... ok
+test github::tests::catalog_mirror_fallback::primary_success_is_direct ... ok
+test github::repo_batch::tests::list_cursor_never_crosses_credentials_and_cold_resume_skips_nodes ... ok
+test github::tests::test_catalog_load_and_search ... ok
+test github::tests::test_catalog_identifiers_and_fallback ... ok
+test github::tests::test_clean_image_url_rejects_local_paths ... ok
+test github::tests::test_extract_logo_from_readme ... ok
+test github::tests::test_extract_skips_local_path_logo ... ok
+test github::tests::local_manifest_digest_distinguishes_rewrites_and_rejects_oversized_files ... ok
+test github::tests::catalog_mirror_fallback::search_alternatives_hits_and_ranks_above_description_match ... ok
+test github::tests::test_catalog_platforms_loading_and_mapping ... ok
+test github::tests::test_rewrite_readme_images ... ok
+test github::update_releases::tests::global_limit_never_turns_an_unresolved_alias_into_withdrawal ... ok
+test github::update_releases::tests::reject_incomplete_asset_pages_and_ignore_ambiguous_or_invalid_digests ... ok
+test github::tests::test_fetch_starred_page_empty_username_err ... ok
+test github::tests::test_fetch_remote_catalog_local_file ... ok
+test github::catalog_service::persistence_tests::same_url_trust_transition_discards_only_the_stale_catalog_overlay ... ok
+test github::repo_batch::tests::timed_out_batch_respects_the_budget_and_shows_old_data ... ok
+test github::search::tests::keyword_search_stale_fallback_without_token_strips_private_repos ... ok
+test github::tests::test_fetch_developer_profile_fallback ... ok
+test github::detail_fetch::tests::test_checksum_manifest_fetch_via_unified_interface_degrades_to_empty ... ok
+test github::developer_starred_tests::tests::fetch_page_falls_back_to_cached_payload_on_5xx ... ok
+test github::search::tests::keyword_search_falls_back_to_cached_payload_or_errors ... ok
+test github::tests::catalog_mirror_fallback::custom_source_never_uses_mirror ... ok
+test github::tests::catalog_mirror_fallback::primary_connection_refused_falls_back_to_mirror ... ok
+test github::asset_fetch::tests::dynamic_urls_use_ephemeral_proxy_without_db_or_persistent_cache_and_failed_error ... ok
+test github::tests::catalog_mirror_fallback::mirror_empty_or_invalid_ids_rejected ... ok
+test github::tests::catalog_mirror_fallback::mirror_never_conditional_and_304_rejected ... ok
+test github::discussions::tests::anonymous_failure_reuses_cached_payload_as_stale ... ok
+test result: ok. 247 passed; 0 failed; 0 ignored; 0 measured; 355 filtered out; finished in 8.38s
+test installer::download::tests::actual_manual_archive_through_trusted_https_mirror ... ignored, script provisions an isolated HTTPS mirror, CA and ephemeral port
+test installer::download::tests::tampered_verdict_survives_late_cancel ... ok
+test installer::download::tests::unverified_asset_is_blocked_unless_explicitly_allowed ... ok
+test installer::download::tests::verified_asset_passes_regardless_of_allow_unverified ... ok
+test installer::downloader_http::tests::download_pool_key_tracks_proxy_signature_and_bypass_hosts ... ok
+test installer::download::tests::receipt_source_token_matches_public_wire_fixture_without_exposing_url ... ok
+test installer::downloader_http::tests::download_registry_cancel_and_aba_guard ... ok
+test installer::downloader_http::tests::download_registry_snapshot_preserves_inflight_and_terminal_tasks ... ok
+test installer::downloader_http::tests::cancel_before_registration_is_consumed_only_by_its_attempt ... ok
+test installer::downloader_http::tests::cancellation_is_scoped_to_the_command_that_was_clicked ... ok
+test installer::downloader_http::tests::external_commit_marks_only_the_exact_inactive_pending_snapshot ... ok
+test installer::download::tests::download_only_cancel_at_release_lookup_finishes_without_fetching_asset ... ok
+test installer::download::tests::download_only_honors_exact_choice_and_never_substitutes_after_removal ... ok
+test installer::downloader_http::tests::only_selected_github_mirror_skips_system_proxy_and_redirect_uses_proxy_again ... ok
+test installer::downloader_http::tests::temp_file_guard_cleans_up_when_future_is_cancelled ... ok
+test installer::downloader_progress::tests::download_persist_cancelled_mid_stream_deletes_temp ... ok
+test installer::downloader_http::tests::temp_file_guard_removes_file_unless_disarmed ... ok
+test installer::download::tests::windows_packaging_family_switch_does_not_emit_os_mismatch_error ... ok
+test installer::downloader_http::tests::cancelling_fully_written_staging_file_prevents_publication ... ok
+test installer::downloader_http::tests::download_with_progress_blocks_tampered_sha256_and_cleans_tmp ... ok
+test installer::downloader_progress::tests::download_skip_existing_file_decision ... ok
+test installer::downloader_progress::tests::verify_terminal_state_without_manifest_is_completed_unverified ... ok
+test installer::downloader_progress::tests::download_persist_hash_mismatch_aborts_and_deletes_temp ... ok
+test installer::downloader_http::tests::stale_cache_does_not_publish_complete_before_redownload ... ok
+test installer::downloader_http::tests::download_with_progress_unverified_and_http_error_emit_expected_states ... ok
+test installer::downloader_http::tests::download_with_progress_verified_and_local_sha256_skip ... ok
+test installer::downloader_progress::tests::download_persist_stream_error_aborts_and_deletes_temp ... ok
+test installer::downloader_progress::tests::download_persist_matching_hash_ok ... ok
+test installer::download::tests::cached_verification_cancellation_blocks_install_handoff ... ok
+test installer::downloader_progress::tests::download_persist_writes_bytes_and_reports_hash ... ok
+test installer::downloader_progress::tests::download_persist_waits_for_final_write_before_returning_verified_bytes ... ok
+test installer::downloader_http::tests::download_with_progress_cancel_mid_stream_cleans_tmp_and_emits_cancelled ... ok
+test installer::download::tests::file_verdict_ends_only_a_download_not_an_install ... ok
+test installer::downloader_http::tests::download_client_does_not_apply_whole_request_timeout ... ok
+test installer::downloader_http::tests::concurrent_staging_names_are_exclusive_and_cleanup_is_scoped ... ok
+test installer::downloader_http::tests::stalled_response_headers_fail_without_an_external_cancel ... ok
+test installer::downloader_http::tests::redirects_slow_chunks_body_idle_and_connect_failure_keep_distinct_outcomes ... ok
+test result: ok. 36 passed; 0 failed; 1 ignored; 0 measured; 327 filtered out; finished in 4.00s
+test digest::tests::original_release_url_must_retain_repo_tag_and_filename ... ok
+test digest::tests::sha256_digest_and_verify_work_case_insensitively ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 60 filtered out; finished in 0.00s
+test transfer::tests::mirror_changes_transport_only_and_private_download_rejects_plaintext ... ok
+test transfer::tests::actual_write_failure_never_returns_a_file_verdict ... ok
+test transfer::tests::cancel_on_last_chunk_then_immediately_retry_does_not_cross_attempts ... ok
+test transfer::tests::redirects_are_followed_and_wrong_or_invalid_digests_cannot_publish ... ok
+test transfer::tests::missing_length_is_valid_only_for_the_exact_published_size_without_a_digest ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 190 filtered out; finished in 0.02s
+
+https.log
+test services::apk_download::tests::private_https_transfer_and_inspection ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 430 filtered out; finished in 0.91s
+
+archive.log
+test installer::download::tests::actual_manual_archive_through_trusted_https_mirror ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 363 filtered out; finished in 0.08s
+
+final-core-split.log
+test installer_e2e_tests::split_managed_update_and_rustdesk_control_keep_source_ids_after_restart ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 430 filtered out; finished in 0.41s
+
+final-gpui-split.log
+test stores::app_store::install::queue::tests::split_confirm_displayed_release_in_both_catalog_modes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 722 filtered out; finished in 0.02s
+
+final-tauri-split.log
+test commands::shared_data_tests::split_draft_keeps_the_same_release_repo_in_both_issue_paths ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.19s
+
+pnpm --dir apps/mobile check
+✓ tests/icons.test.tsx (7 tests) 63ms
+✓ tests/startup.test.tsx (13 tests) 665ms
+✓ tests/updates.test.tsx (13 tests) 2058ms
+✓ tests/downloads.test.tsx (26 tests) 2638ms
+✓ tests/installs.test.tsx (39 tests) 4940ms
+✓ tests/catalog.test.tsx (30 tests) 7004ms
+Test Files  6 passed (6)
+Tests  128 passed (128)
+pnpm --dir apps/tauri check
+✓ src/views/InstalledView.test.tsx (48 tests) 5315ms
+✓ src/views/PendingView.pr.test.tsx (19 tests) 1984ms
+✓ src/components/AppDetailModal/AppDetailModal.selection.test.tsx (15 tests) 1497ms
+✓ src/components/countDisplay.test.ts (4 tests) 787ms
+✓ src/views/InstalledView/DownloadTaskRow.test.tsx (8 tests) 364ms
+✓ src/views/noDirectInvoke.test.ts (7 tests) 250ms
+✓ src/views/InstalledView.loadError.test.tsx (3 tests) 220ms
+✓ src/app/hooks/useUpdatesState.test.tsx (27 tests) 228ms
+✓ src/services/api/ipcArgsNaming.test.ts (18 tests) 55ms
+✓ src/styles/layout.test.ts (110 tests) 135ms
+Test Files  198 passed (198)
+Tests  2592 passed (2592)
+Vite builds
+mobile-build.log ✓ built in 3.53s
+demo.log ✓ built in 4.61s
+tauri-build.log ✓ built in 5.89s
+Browser (script exit codes)
+updates 0 2027-01-01T06:50:12.0977374+08:00
+installs 0 2027-01-01T06:50:23.0985379+08:00
+downloads 0 2027-01-01T06:50:34.4799543+08:00
+apk 0 2027-01-01T06:50:43.2076361+08:00
+catalog 0 2027-01-01T06:50:58.2624115+08:00

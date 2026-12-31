@@ -47,7 +47,7 @@ export function InstallAction({ task, current, downloads, openDetail }: {
     {row && !(changed && task.reason === 'file_changed') && (
       <p className="task-status" role="status">
         <Icon aria-hidden="true" className={Icon === LoaderCircle ? 'icon-spin' : undefined} />
-        {redownload ? '设备上的应用已变更，需重新下载并核验。' : statusText[row.status]}
+        {redownload ? '如需再次安装，请重新下载并核验。' : statusText[row.status]}
       </p>
     )}
     {pending && <button className="btn-fluent btn-fill apk-start" onClick={reload}>

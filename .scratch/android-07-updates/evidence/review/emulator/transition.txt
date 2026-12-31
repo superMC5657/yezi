@@ -1,0 +1,77 @@
+transition
+no routes or reverse mappings
+replay add3ce7a81cc4716d7f32ae2d61f8133b3753941e0ec96e367236f095787fe16 Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1182
+WaitTime: 1191
+Complete
+07-hidden-start PID 5137 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 已移除 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-hidden-start revision 0 current [] managed [{'id': '422b4fb09973bbc8d929e41b52950ce6', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'removed', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+pm path, favorites <empty> yezi/fixture
+x86_64 12f813d14d4ab268b9f49fd442a055bd0b6594b938db1d0b327d160be178295a Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 871
+WaitTime: 874
+Complete
+07-hidden-restricted PID 5296 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 查询受限，保留上次记录 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-hidden-restricted revision 1 current [] managed [{'id': '409247aa4a12d3b532eda78f199a57f9', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'restricted', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+pm path, favorites <empty> yezi/fixture
+replay add3ce7a81cc4716d7f32ae2d61f8133b3753941e0ec96e367236f095787fe16 Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1286
+WaitTime: 1291
+Complete
+07-hidden-return PID 5452 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 已移除 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-hidden-return revision 1 current [] managed [{'id': '0deb0ba12f78ff9160d220ad345e2965', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'removed', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+pm path, favorites <empty> yezi/fixture
+external #25 install Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 170
+WaitTime: 175
+Complete
+07-hidden-confirmed PID 5452 YeZi 我的 下载任务 1 我的应用 1 检查更新 当前离线，显示上次检查结果 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+disabled ['检查更新']
+snap 07-hidden-confirmed revision 2 current [] managed [{'id': '66b217d91a612367c8a255add872a880', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'confirmed', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+pm path, favorites package:/data/app/~~KusLSYm-nGPxX7p1qshxAg==/org.yezi.fixture-f6zJPcj7ceGty8csnKtplw==/base.apk yezi/fixture
+actual 07c4ec9dc8b224b77c4b05181fd16d1be8ad5af7a718d4e4a2047243839ac26e
+remove test sample Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 173
+WaitTime: 192
+Complete
+07-hidden-final PID 5452 YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 已移除 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-hidden-final revision 3 current [] managed [{'id': 'c41388915940abbeabf1bf5a252a50d0', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'removed', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+pm path, favorites <empty> yezi/fixture
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(2050188861, 'success'), (1218355047, 'cancelled'), (1593584798, 'success')]
+no routes or reverse mappings
+
+teardown
+No route, forward, reverse or sample installation remaining.
+Loopback stopped. Temporary private key removed.
+OK: killing emulator, bye bye
+OK
+List of devices attached
+Emulator shutdown check done.

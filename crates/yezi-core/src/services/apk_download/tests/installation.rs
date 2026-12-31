@@ -856,3 +856,108 @@ async fn release_changed_during_copy_abandons_the_written_session() {
     assert_eq!(tokio::join!(start, refresh).0.unwrap_err(), STALE);
     wait(&abandoned).await;
 }
+
+#[tokio::test]
+async fn unlinked_after_removal_keeps_a_fresh_download_path_without_reusing_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    complete(&rt, ApkChecksum::Available).await;
+    rt.start_apk_install(request(2, None), device(), bridge(&rt))
+        .await
+        .unwrap();
+    observe(&rt, report(2, "success")).await;
+    let removed = to_value(rt.apk_installs(bridge(&rt)).await.unwrap()).unwrap();
+    let row = &removed["installed"][0];
+    assert_eq!(row["visibility"], "removed");
+    rt.manage_apk(
+        action(row["id"].as_str().unwrap(), "unlink"),
+        &Bridge::default(),
+    )
+    .await
+    .unwrap();
+    assert!(rt.shutdown().await);
+    drop(rt);
+    let rt = runtime(&dir);
+    let data = to_value(rt.apk_installs(bridge(&rt)).await.unwrap()).unwrap();
+    assert_eq!(data["installed"], json!([]));
+    assert_eq!(data["installs"][0]["can_redownload"], true);
+    assert_eq!(
+        rt.start_apk_install(request(3, Some(2)), device(), bridge(&rt))
+            .await
+            .unwrap_err(),
+        "already_started"
+    );
+    let again = choose(&rt, 4, &release(ApkChecksum::Available)).await;
+    begin(&rt, again).unwrap().finish(Err("network_failed"));
+    assert!(inventory::managed(&rt.state).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_late_success_cannot_replace_a_newer_external_version_while_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    complete(&rt, ApkChecksum::Available).await;
+    link(&rt).await;
+    let mut req = request(2, None);
+    req.preview_id = rt
+        .preview_apk_install(req.attempt_id.clone(), &visible(24))
+        .await
+        .unwrap()
+        .id;
+    rt.start_apk_install(
+        req,
+        device(),
+        Bridge {
+            state: Some(rt.state.clone()),
+            ..visible(24)
+        },
+    )
+    .await
+    .unwrap();
+    observe(&rt, report(2, "unknown")).await;
+    let gate = Arc::new((Notify::new(), Notify::new()));
+    let old = rt.apk_installs(Bridge {
+        gate: Some(gate.clone()),
+        query: Some(report(2, "success")),
+        ..visible(25)
+    });
+    let newer = async {
+        wait(&gate.0).await;
+        let latest = rt
+            .apk_installs(Bridge {
+                query: Some(report(2, "unknown")),
+                ..visible(26)
+            })
+            .await
+            .unwrap();
+        gate.1.notify_one();
+        to_value(latest).unwrap()
+    };
+    let (late, latest) = tokio::join!(old, newer);
+    assert_eq!(latest["installed"][0]["version_code"], 26);
+    assert_eq!(latest["installs"][0]["status"], "unknown");
+    assert_eq!(to_value(late.unwrap()).unwrap(), latest);
+}
+
+#[tokio::test]
+async fn a_filtered_miss_after_removal_is_restricted_until_a_new_observation() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    link(&rt).await;
+    for (system, expected) in [
+        (bridge(&rt), "removed"),
+        (
+            Bridge {
+                package: Some(json!({"status":"unknown"})),
+                ..Default::default()
+            },
+            "restricted",
+        ),
+        (visible(24), "confirmed"),
+    ] {
+        let snapshot = to_value(rt.apk_installs(system).await.unwrap()).unwrap();
+        let row = &snapshot["installed"][0];
+        assert_eq!(row["visibility"], expected);
+        assert_eq!(row["version_code"], 24);
+    }
+}

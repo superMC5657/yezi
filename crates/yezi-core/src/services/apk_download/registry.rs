@@ -44,6 +44,17 @@ pub(super) fn save(state: &AppState, task: &Task) -> Result<()> {
 }
 
 impl Registry {
+    fn completed_index(&self, attempt: &str) -> Result<usize> {
+        self.tasks
+            .iter()
+            .position(|task| task.attempt_id == attempt && task.complete())
+            .ok_or(STALE)
+    }
+
+    pub(super) fn completed_task(&self, attempt: &str) -> Result<&Task> {
+        Ok(&self.tasks[self.completed_index(attempt)?])
+    }
+
     pub(super) fn access<T>(state: &AppState, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let mut guard = state.apk_tasks.lock().map_err(|_| STORAGE)?;
         if guard.is_none() {
@@ -281,21 +292,12 @@ impl Registry {
         id: &str,
         device: AndroidDevice,
     ) -> Result<ApkSnapshot> {
-        let task = Self::access(state, |r| {
-            r.tasks
-                .iter()
-                .find(|t| t.attempt_id == id && t.complete())
-                .cloned()
-                .ok_or(STALE)
-        })?;
+        let task = Self::access(state, |r| r.completed_task(id).cloned())?;
         let dir = root(state).join(id);
         let intact = task.matches_complete_file(&dir);
         Self::access(state, |r| {
-            let row = r
-                .tasks
-                .iter_mut()
-                .find(|t| t.attempt_id == id && t.complete())
-                .ok_or(STALE)?;
+            let index = r.completed_index(id)?;
+            let row = &mut r.tasks[index];
             if !intact {
                 row.fail("file_changed");
                 r.revision += 1;

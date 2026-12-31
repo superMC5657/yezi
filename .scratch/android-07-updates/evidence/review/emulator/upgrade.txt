@@ -1,0 +1,62 @@
+offline
+HTTPS disconnected, no IPv4 routes, no IPv6 default route, airplane mode=1
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1538
+WaitTime: 1558
+Complete
+07-offline PID 2926 YeZi 我的 下载任务 1 我的应用 1 检查更新 当前离线，显示上次检查结果 YF Yezi Fixture 2.5.0 #25 → v2.6.0 发现新版本，待核对 更新 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+disabled ['检查更新', '更新']
+snap 07-offline revision 0 current [('installed', 25)] managed [{'id': '97c7f419f1cc880dfb5ffa724946e476', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.5.0', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': {'status': 'found', 'version': 'v2.6.0', 'release_repo': 'yezi/fixture'}}]
+07-cached PID 2926 YF Yezi Fixture 专用模拟器测试包 取消收藏 刷新详情 当前离线，显示缓存详情 缓存已过期，发布信息可能有变化。 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixture 版本 v2.5.0 发布时间 2026-12-31 无法核实此版本的文件，请刷新详情后重新选择。 上次下载 YeziFixture-universal.apk yezi/fixture · v2.5.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 安装成功，包名与版本已核对。 发布说明 Local download test
+disabled ['刷新详情']
+offline restart, check tap, cached detail: no GET; downloads still 1
+HTTPS connected host-17 tcp:18706 tcp:18706
+isolated online signal true
+07-failed PID 2926 YeZi 我的 下载任务 1 我的应用 1 检查更新 未确认 1 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 检查失败，上次为 v2.6.0 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-failed revision 1 current [('installed', 25)] managed [{'id': '97c7f419f1cc880dfb5ffa724946e476', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.5.0', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': {'status': 'failed', 'version': 'v2.6.0', 'release_repo': 'yezi/fixture'}}]
+failed check requests ['127.0.0.1 - - [01/Jan/2027 06:51:21] code 503, message Service Unavailable', '127.0.0.1 - - [01/Jan/2027 06:51:21] "GET /repos/yezi/fixture/releases/latest HTTP/1.1" 503 -']
+07-check-retry PID 2926 YeZi 我的 下载任务 1 我的应用 1 检查更新 YF Yezi Fixture 2.5.0 #25 → v2.6.0 发现新版本，待核对 更新 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-check-retry revision 2 current [('installed', 25)] managed [{'id': '97c7f419f1cc880dfb5ffa724946e476', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.5.0', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': {'status': 'found', 'version': 'v2.6.0', 'release_repo': 'yezi/fixture'}}]
+retried, downloads still 1
+
+paired
+real check_apk_updates IPC settle order [['old #25', 26104.5, {'status': 'found', 'version': 'v2.6.0', 'release_repo': 'yezi/fixture'}], ['new #26', 26166.899999999907, {'status': 'found', 'version': 'v2.6.0', 'release_repo': 'yezi/fixture'}]]
+Harness expected the old IPC to finish last. The old HTTP response was cancelled before it could be written.
+Traceback (most recent call last):
+File "paired.py", line 7, in <module>
+assert [r[0] for r in responses]==['new #26','old #25']
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError
+07-late PID 2926 YeZi 我的 下载任务 1 我的应用 1 检查更新 YF Yezi Fixture 2.5.0 #25 → v2.6.0 发现新版本，待核对 更新 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-late revision 3 current [('installed', 25)] managed [{'id': '97c7f419f1cc880dfb5ffa724946e476', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.5.0', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': {'status': 'found', 'version': 'v2.6.0', 'release_repo': 'yezi/fixture'}}]
+after delayed HTTP 25, downloads still 1
+
+upgrade
+07-detail PID 2926 YF Yezi Fixture 专用模拟器测试包 取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixture 版本 v2.6.0 发布时间 2026-12-31 APK 选择 1 设备架构（按优先顺序）x86_64 YeziFixture-universal.apk universal · 通用包 · 推荐 已选 官方目录包名 · org.yezi.fixture 下载并核验 上次下载 YeziFixture-universal.apk yezi/fixture · v2.5.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 安装成功，包名与版本已核对。 发布说明 Local download test
+07-download PID 2926 YF Yezi Fixture 专用模拟器测试包 取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixture 版本 v2.6.0 发布时间 2026-12-31 APK 选择 1 设备架构（按优先顺序）x86_64 YeziFixture-universal.apk universal · 通用包 · 推荐 已选 官方目录包名 · org.yezi.fixture 下载结果 YeziFixture-universal.apk yezi/fixture · v2.6.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 安装 发布说明 Local download test
+HTTPS disconnected, no IPv4 routes, no IPv6 default route, airplane mode=1
+07-confirm PID 2926 YF Yezi Fixture 专用模拟器测试包 取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixture 版本 v2.6.0 发布时间 2026-12-31 APK 选择 1 设备架构（按优先顺序）x86_64 YeziFixture-universal.apk universal · 通用包 · 推荐 已选 官方目录包名 · org.yezi.fixture 下载结果 YeziFixture-universal.apk yezi/fixture · v2.6.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 安装 发布说明 Local download test 确认更新 应用 Yezi Fixture 包名 org.yezi.fixture 已安装 2.5.0 #25 目标版本 2.5.0 #26 发布仓 yezi/fixture · v2.6.0 文件 YeziFixture-universal.apk 校验 SHA-256 与官方一致 取消 确认更新
+mCurrentFocus=Window{587ee5a u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+seq,active,installed ['1|0|1', '2|1|0']
+favorites yezi/fixture
+sessions [(2050188861, 'success'), (1218355047, 'pending')]
+07-cancel PID 2926 YF Yezi Fixture 专用模拟器测试包 取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixture 版本 v2.6.0 发布时间 2026-12-31 APK 选择 1 设备架构（按优先顺序）x86_64 YeziFixture-universal.apk universal · 通用包 · 推荐 已选 官方目录包名 · org.yezi.fixture 下载结果 YeziFixture-universal.apk yezi/fixture · v2.6.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 已取消安装。 重试安装 发布说明 Local download test
+snap 07-cancel revision 11 current [('cancelled', 26)] managed [{'id': '97c7f419f1cc880dfb5ffa724946e476', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.5.0', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': {'status': 'found', 'version': 'v2.6.0', 'release_repo': 'yezi/fixture'}}]
+07-cancel-scrolled PID 2926 YF Yezi Fixture 专用模拟器测试包 取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixture 版本 v2.6.0 发布时间 2026-12-31 APK 选择 1 设备架构（按优先顺序）x86_64 YeziFixture-universal.apk universal · 通用包 · 推荐 已选 官方目录包名 · org.yezi.fixture 下载结果 YeziFixture-universal.apk yezi/fixture · v2.6.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 已取消安装。 重试安装 发布说明 Local download test
+07-retry PID 2926 YF Yezi Fixture 专用模拟器测试包 取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixture 版本 v2.6.0 发布时间 2026-12-31 APK 选择 1 设备架构（按优先顺序）x86_64 YeziFixture-universal.apk universal · 通用包 · 推荐 已选 官方目录包名 · org.yezi.fixture 下载结果 YeziFixture-universal.apk yezi/fixture · v2.6.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 已取消安装。 重试安装 发布说明 Local download test 确认更新 应用 Yezi Fixture 包名 org.yezi.fixture 已安装 2.5.0 #25 目标版本 2.5.0 #26 发布仓 yezi/fixture · v2.6.0 文件 YeziFixture-universal.apk 校验 SHA-256 与官方一致 取消 确认更新
+mCurrentFocus=Window{e4a6ae9 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+seq,active,installed ['1|0|1', '2|0|0', '3|1|0']
+favorites yezi/fixture
+sessions [(2050188861, 'success'), (1218355047, 'cancelled'), (1593584798, 'pending')]
+07-success PID 2926 YF Yezi Fixture 专用模拟器测试包 取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixture 版本 v2.6.0 发布时间 2026-12-31 APK 选择 1 设备架构（按优先顺序）x86_64 YeziFixture-universal.apk universal · 通用包 · 推荐 已选 官方目录包名 · org.yezi.fixture 下载结果 YeziFixture-universal.apk yezi/fixture · v2.6.0 已下载 · 包名与设备要求相符 文件 SHA-256 与官方一致 核验详情 安装成功，包名与版本已核对。 发布说明 Local download test
+07-upgraded PID 2926 YeZi 我的 下载任务 1 我的应用 1 检查更新 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-upgraded revision 16 current [('installed', 26)] managed [{'id': 'ed456ca548df1d040955c748b3431706', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.6.0', 'release_id': '736', 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['9875b0436b80d23b5bde366014776d9f6c9186bdc882216aa98a2b6d06352cfc'], 'update': None}]
+actual 1c3194773ef205de8f9fe371f2bb971a7a76e3e26022294cc202292844a8fd8b
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(2050188861, 'success'), (1218355047, 'cancelled'), (1593584798, 'success')]
+mCurrentFocus=Window{5aeb3ee u0 org.yezi.fixture/org.yezi.sample.Fixture}

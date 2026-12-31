@@ -71,6 +71,7 @@ beforeEach(() => {
         },
       };
       case 'apk_downloads': return downloads();
+      case 'start_apk_download': return { revision: 2, tasks: [{ ...task, attempt_id: 'f'.repeat(32), status: 'downloading' }] };
       case 'apk_installs': return read();
       case 'preview_apk_install': return previewInstall();
       case 'install_apk': return submit(args as Parameters<typeof submit>[0]);
@@ -515,16 +516,19 @@ it('invalidates an open update and clears source consent when an external instal
   expect(submit).not.toHaveBeenCalled();
 });
 
-it.each([true, false])('starts a fresh download after confirmed removal from tasks or detail (tasks=%s)', async tasks => {
-  if (!tasks) history.replaceState({ tab: 'mine', app }, '');
-  const past = snapshot(1, 'installed');
-  past.installed[0].visibility = 'removed';
-  read.mockResolvedValue({ ...past, installs: [{ ...past.installs[0], can_redownload: true }] });
-  render(<App />);
-  fireEvent.click(await screen.findByRole('button', { name: '重新下载' }));
-  expect(invoke).toHaveBeenCalledWith('start_apk_download', { request: expect.objectContaining({
-    previousAttemptId: task.attempt_id, selectionKey: task.selection_key, appId: app.id,
-  }) });
-  expect(submit).not.toHaveBeenCalled();
-  expect(screen.queryByText(/安装成功/)).toBeNull();
-});
+it.each([[true, true], [true, false], [false, true], [false, false]])(
+  'starts a fresh download after removal (tasks=%s, unlinked=%s)', async (tasks, unlinked) => {
+    if (!tasks) history.replaceState({ tab: 'mine', app }, '');
+    const past = snapshot(1, 'installed');
+    past.installed[0].visibility = 'removed';
+    if (unlinked) past.installed = [];
+    read.mockResolvedValue({ ...past, installs: [{ ...past.installs[0], can_redownload: true }] });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新下载' }));
+    expect(invoke).toHaveBeenCalledWith('start_apk_download', { request: expect.objectContaining({
+      previousAttemptId: task.attempt_id, selectionKey: task.selection_key, appId: app.id,
+    }) });
+    await screen.findByRole('button', { name: '取消下载' });
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.queryByText(/安装成功/)).toBeNull();
+  });

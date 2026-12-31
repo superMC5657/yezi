@@ -1,0 +1,9 @@
+No route, forward, reverse or sample installation remaining.
+Loopback stopped. Temporary private key removed.
+OK: killing emulator, bye bye
+
+OK
+
+List of devices attached
+
+Emulator shutdown check done.
