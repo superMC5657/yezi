@@ -1,4 +1,4 @@
-"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads or --installs."""
+"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads, --installs or --updates."""
 import json
 import os
 import re
@@ -17,6 +17,7 @@ OUTPUT.mkdir(exist_ok=True, parents=True)
 APK = "--apk" in sys.argv[3:]
 DOWNLOADS = "--downloads" in sys.argv[3:]
 INSTALLS = "--installs" in sys.argv[3:]
+UPDATES = "--updates" in sys.argv[3:]
 
 
 def serve(route):
@@ -42,8 +43,8 @@ def desktop(browser, theme):
     page.route("**/*", serve)
     page.goto(f"https://desktop.test/?theme={theme}&lang=zh")
     page.locator(".app-brand-badge").wait_for()
-    page.get_by_text("最新", exact=True).first.click()
-    page.locator(".app-card").first.wait_for()
+    page.get_by_text("我的应用" if UPDATES else "最新", exact=True).first.click()
+    page.locator(".installed-actions-group" if UPDATES else ".app-card").first.wait_for()
     if INSTALLS:
         page.evaluate("window.dispatchYeZiDeepLink('yezi://install/localsend/localsend')")
         page.locator(".modal-layer-confirm .modal-kv").wait_for()
@@ -71,19 +72,21 @@ def mobile(browser):
         for row in sorted(seed, key=lambda row: row["id"] != "localsend/localsend")
         if "android" in row.get("platforms", [])
     ][:20]
-    if INSTALLS:
+    if INSTALLS or UPDATES:
         apps[0] = {**apps[0], "id": "yezi-test/sample", "name": "叶子安装样例", "description": "隔离测试包"}
     page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True,
                             has_touch=True, locale="zh-CN", color_scheme="light")
     page.route("**/*", serve)
     errors = []
     page.on("pageerror", lambda error: errors.append(error))
-    page.add_init_script("const apps = " + json.dumps(apps) + "; const enabled = " + json.dumps(INSTALLS) + """
+    page.add_init_script("const apps = " + json.dumps(apps) + "; const enabled = " + json.dumps(INSTALLS or UPDATES) + """
         let installs = JSON.parse(sessionStorage.getItem("installs")) || {enabled, revision: 0, installs: [], installed: []};
         window.result = (status, installId = installs.installs[0].install_id) => {
           const {app_id, package_name, version, attempt_id, facts} = downloads.tasks[0];
           const row = {app_id, package_name, version, attempt_id, status, install_id: installId, version_code: facts.version_code, version_name: facts.version_name};
-          installs = {enabled, revision: installs.revision + 1, installs: [row], installed: status === 'installed' ? [row] : []};
+          const managed = {...row, id: installId, release_repo: app_id, origin: 'yezi', visibility: 'confirmed',
+            signer_sha256: facts.signer_sha256};
+          installs = {enabled, revision: installs.revision + 1, installs: [row], installed: status === 'installed' ? [managed] : installs.installed};
           sessionStorage.setItem("installs", JSON.stringify(installs));
           window.dispatchEvent(new Event('yezi://downloads-changed'));
           return installs;
@@ -122,6 +125,25 @@ def mobile(browser):
               case 'catalog_icon': return null;
               case 'apk_downloads': return downloads;
               case 'apk_installs': return installs;
+              case 'preview_apk_install': {
+                const previous = installs.installed.find(row => row.app_id === downloads.tasks[0].app_id) ?? null;
+                return {id: 'review', previous, source_changed: !!previous && previous.release_repo !== downloads.tasks[0].release_repo};
+              }
+              case 'preview_apk_link': return window.link;
+              case 'manage_apk': {
+                const {id, action, appId} = args.request;
+                if (id !== window.link.id || appId !== window.link.app_id) throw 'stale';
+                if (action === 'link') installs.installed = [window.link];
+                if (action === 'unlink') installs.installed = [];
+                installs.revision++;
+                window.lastAction = action;
+                return;
+              }
+              case 'check_apk_updates':
+                if (Object.keys(args || {}).length || downloads.tasks.length) throw 'unexpected';
+                installs.installed = window.checked;
+                installs.revision++;
+                return;
               case 'install_permission': return window.authorized;
               case 'install_settings': window.opened++; return;
               case 'install_apk': {
@@ -131,6 +153,8 @@ def mobile(browser):
                 const {attemptId, previousInstallId, installId, allowUnverified} = args.request;
                 window.requests.push(args.request);
                 if (!window.authorized) throw 'permission_required';
+                if (args.request.previewId !== 'review') throw 'stale';
+                if (window.link && !args.request.allowSourceChange) throw 'source_changed';
                 if (attemptId !== downloads.tasks[0].attempt_id || previousInstallId !== (installs.installs[0]?.install_id ?? null))
                   throw 'already_started';
                 if (!allowUnverified && downloads.tasks[0].status === "completed_unverified") throw 'unverified';
@@ -141,8 +165,8 @@ def mobile(browser):
                 if (previousAttemptId !== (downloads.tasks[0]?.attempt_id ?? null)) throw Error('already_started');
                 const file = window.apk.candidates.find(file => file.key === selectionKey);
                 if (appId !== apps[0].id || !file || !/^[0-9a-f]{32}$/.test(attemptId)) throw Error('selection_changed');
-                return progress({app_id: appId, release_repo: appId, selection_key: file.key, file_name: file.name,
-                  version: 'v0.0.0-fixture', package_name: window.apk.package_name, attempt_id: attemptId,
+                return progress({app_id: appId, release_repo: window.repo || appId, selection_key: file.key, file_name: file.name,
+                  version: window.version || 'v0.0.0-fixture', package_name: window.apk.package_name, attempt_id: attemptId,
                   status: 'downloading', received: 12582912, total: 33554432, digest: 'pending',
                   sha256: null, reason: null, facts: null});
               }
@@ -160,8 +184,8 @@ def mobile(browser):
                 if (window.finishRefresh && args.mode === 'cached' && !navigator.onLine) {
                   window.readOffline = true;
                 }
-                return { app_id: args.appId, release_repo: args.appId, description: '',
-                  version: 'v0.0.0-fixture', released_at: '2026-03-01', changelog: enabled ? '隔离测试包' : '固定样本 · 局域网文件传输',
+                return { app_id: args.appId, release_repo: window.repo || args.appId, description: '',
+                  version: window.version || 'v0.0.0-fixture', released_at: '2026-03-01', changelog: enabled ? '隔离测试包' : '固定样本 · 局域网文件传输',
                   status: 'available', has_apk: !!window.apk, apk: window.apk, is_stale: false, cached_at: 1 };
               case 'device_info':
                 return location.search === '?unknown' ? null :
@@ -220,8 +244,10 @@ def mobile(browser):
     page.goto("https://mobile.test/")
     wait("刷新失败")
     home_content()
-    if APK or DOWNLOADS or INSTALLS:
-        if INSTALLS:
+    if APK or DOWNLOADS or INSTALLS or UPDATES:
+        if UPDATES:
+            update_scenarios(page, wait, tap, capture)
+        elif INSTALLS:
             install_scenarios(page, wait, tap, capture)
         elif DOWNLOADS:
             download_scenarios(page, wait, tap, capture)
@@ -330,6 +356,96 @@ def mobile(browser):
     home_content()
     assert not errors, errors
     page.close()
+
+
+def update_scenarios(page, wait, tap, capture):
+    package = "org.yezi.test.sample"
+    apk = dict(revision="fixture", abis=["arm64-v8a"], system_version="16", recommended="arm64",
+               candidates=[dict(key="arm64", name="YeZi-Sample-arm64-v8a.apk", abi="arm64-v8a")],
+               excluded=[], incomplete=False, package_name=package, package_source="official")
+    link = dict(id="fixture", app_id="yezi-test/sample", release_repo="yezi-test/archives", package_name=package,
+                version_name="2.0", version_code=41, signer_sha256=["0123456789abcdef" * 4],
+                origin="manual", visibility="confirmed")
+    checked = [
+        {**link, "update": dict(status="found", version="v2.1", release_repo=link["release_repo"])},
+        *[{**link, "id": name, "app_id": "yezi-test/" + name, "app_name": name,
+           "package_name": "org.yezi.test." + name.lower(), "visibility": state, "update": update}
+          for name, state, update in [
+              ("Leaf Notes", "confirmed", dict(status="failed", version="v2.0", release_repo="yezi-test/notes")),
+              ("Leaf Camera", "restricted", None), ("Leaf Mail", "removed", None),
+          ]],
+    ]
+    facts = dict(package_name=package, version_name="2.0", version_code=42, min_sdk=24, device_sdk=36,
+                 system_version="16", native_abis=[], device_abis=["arm64-v8a"], split=False,
+                 signer_sha256=link["signer_sha256"])
+    page.evaluate("data => Object.assign(window, data)", dict(apk=apk, link=link, checked=checked, repo=link["release_repo"],
+                                                              version="v2.1", authorized=True))
+    tap("查看 叶子安装样例 详情")
+    tap("收藏")
+    tap("关联已装应用")
+    wait("确认关联")
+    capture("link")
+    page.go_back()
+    assert page.evaluate("!window.lastAction")
+    tap("关联已装应用")
+    tap("确认关联")
+    page.wait_for_function("window.lastAction === 'link'")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    tap("关闭通知")
+    tap("返回")
+    tap("我的")
+    tap("检查更新")
+    wait("发现新版本，待核对")
+    assert page.evaluate("!sessionStorage.getItem('downloads') && !requests.length")
+    capture("light")
+    page.emulate_media(color_scheme="dark")
+    capture("dark")
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.evaluate("document.documentElement.style.setProperty('--font-scale','1.4')")
+    capture("large")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.evaluate("document.documentElement.style.removeProperty('--font-scale')")
+    tap("管理 叶子安装样例")
+    wait("打开应用")
+    capture("manage")
+    tap("卸载应用")
+    wait("前往系统卸载")
+    capture("uninstall")
+    page.go_back()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    assert page.evaluate("window.lastAction === 'link'")
+    # The catalog switches release repositories between discovery and selection.
+    page.evaluate("window.repo = window.link.app_id")
+    tap("更新")
+    tap("下载并核验")
+    wait("正在下载")
+    page.evaluate("facts => progress({facts, status: 'verified', digest: 'verified',"
+                  " sha256: '9876543210abcdef'.repeat(4)})", facts)
+    tap("安装")
+    confirm = page.get_by_role("button", name="确认更新")
+    expect(confirm).to_be_disabled()
+    capture("update")
+    page.set_viewport_size({"width": 844, "height": 390})
+    page.get_by_role("checkbox").tap()
+    expect(confirm).to_be_enabled()
+    capture("landscape")
+    confirm.tap()
+    wait("等待你在系统")
+    page.evaluate("result('cancelled')")
+    wait("已取消安装")
+    tap("重试安装")
+    expect(confirm).to_be_disabled()
+    assert page.evaluate("requests.length === 1 && JSON.parse(sessionStorage.getItem('installs')).installed[0].version_code === 41")
+    page.go_back()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    tap("返回")
+    wait("发现新版本，待核对")
+    tap("管理 叶子安装样例")
+    tap("取消关联")
+    tap("确认取消关联")
+    page.wait_for_function("window.lastAction === 'unlink'")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.get_by_role("button", name="查看 叶子安装样例 详情")).to_have_count(1)
 
 
 def install_scenarios(page, wait, tap, capture):

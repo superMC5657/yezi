@@ -83,6 +83,10 @@ impl Database {
             CREATE UNIQUE INDEX IF NOT EXISTS apk_pending_package ON apk_installs(package_name)
                 WHERE active=1;
             CREATE INDEX IF NOT EXISTS apk_install_attempt ON apk_installs(attempt_id);
+            CREATE TABLE IF NOT EXISTS apk_inventory (
+                package_name TEXT PRIMARY KEY,
+                evidence TEXT
+            );
             CREATE TABLE IF NOT EXISTS installed_apps (
                 app_id TEXT PRIMARY KEY,
                 app_name TEXT NOT NULL,

@@ -5,7 +5,7 @@ use crate::installer::managed::{
 use crate::installer::{engine::ExternalEvidenceReader, rpm_deployment::RpmReleaseProof};
 use crate::models::{SharedUpdateItem, UpdateItem, UpdateRule, WatchUpdatedPayload, WatchedApp};
 use crate::repositories::detail_service::{
-    self, LightweightRelease, UpdateBatch, UpdateKind, UpdateTarget, BATCH_SIZE,
+    self, release_checks, LightweightRelease, UpdateBatch, UpdateKind, UpdateTarget, BATCH_SIZE,
 };
 use crate::repositories::DetailSources;
 use crate::AppState;
@@ -154,39 +154,6 @@ async fn latest_version_for_app(
         build_changed: changed,
         published_at: rel.published_at,
     })
-}
-
-/// 两个检查入口共用分批、按仓库匹配响应和有界并发。无需发布日志的 npm 包不触发额外请求。
-async fn release_checks<'a, T: Send + 'a>(
-    state: &'a AppState,
-    sources: DetailSources<'a>,
-    batch: &'a mut UpdateBatch,
-    items: Vec<T>,
-    target: for<'b> fn(&'b T) -> Option<UpdateTarget<'b>>,
-) -> crate::AppResult<(
-    &'a UpdateBatch,
-    impl futures_util::Stream<Item = (T, Option<Result<LightweightRelease, String>>)> + 'a,
-)> {
-    let targets: Vec<_> = items.iter().filter_map(target).collect();
-    let mut replies = batch
-        .fetch(state, sources.github_api_base, &targets)
-        .await?;
-    let batch = &*batch;
-    Ok((
-        batch,
-        stream::iter(items)
-            .map(move |item| {
-                let requested = target(&item).map(|t| (t.id.to_owned(), replies.remove(t.id)));
-                async move {
-                    let result = match requested {
-                        Some((id, reply)) => Some(batch.resolve(state, sources, &id, reply).await),
-                        None => None,
-                    };
-                    (item, result)
-                }
-            })
-            .buffer_unordered(6),
-    ))
 }
 
 /// 读取全量更新规则并按 `app_id` 建表；读取失败必须中止，避免已冻结/已隐藏/已跳过应用误报或误发提醒。

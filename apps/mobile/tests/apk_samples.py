@@ -5,6 +5,10 @@ Run from the repository root after building the mobile debug APK:
 Install only <new-dir>/reader-test.apk on a disposable emulator. Then run:
   adb shell am instrument -w org.yezi.readertest/.ReaderTest
 The test application targets itself, requires no permissions and installs no samples.
+
+For a disposable upgrade test, use --updates instead of --classes. This produces
+five launchable, permission-free APKs with one display version. Build them in
+one run so the compatible variants share a temporary signing key.
 """
 import argparse
 import hashlib
@@ -44,34 +48,71 @@ def reader(classes, tmp):
         mobile / "Manifest.class", std)
 
 
-def generate(options, tmp):
-    package = options.package
-    out = options.output.resolve()
-    out.mkdir(parents=True, exist_ok=False)
-    key = tmp / "sample.p12"
+def sample_key(key):
     run(JAVA / "keytool", "-genkeypair", "-keyalg", "RSA", "-keystore", key,
         "-storepass", "sample", "-alias", "sample", "-dname", "CN=Yezi Archive Test")
     cert = subprocess.check_output([JAVA / "keytool", "-exportcert", "-keystore", key,
                                     "-storepass", "sample", "-alias", "sample"])
     digest = hashlib.sha256(cert).hexdigest()
-    print("signer_sha256", digest)
-    source = tmp / "sample.c"
-    source.write_text("int sample(void) { return 25; }")
-    library = tmp / "libsample.so"
-    run(CLANG, "--target=aarch64-linux-android24", "-shared", "-fPIC", source, "-o", library)
+    print(key.stem, "signer_sha256", digest)
+    return digest
 
-    def build(name, identity=package, *, extra="", minimum=24, signed=True, runner=False):
+
+def launcher(tmp):
+    source = tmp / "Fixture.java"
+    source.write_text("""package org.yezi.sample;
+public final class Fixture extends android.app.Activity {
+    @Override protected void onCreate(android.os.Bundle state) {
+        super.onCreate(state);
+        android.widget.TextView view = new android.widget.TextView(this);
+        view.setGravity(android.view.Gravity.CENTER);
+        view.setTextSize(24);
+        try {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            view.setText(info.packageName + "\\n" + info.versionName + " #" + info.versionCode);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+        setContentView(view);
+    }
+}""")
+    run(JAVA / "javac", "--release", "8", "-classpath", ANDROID, "-d", tmp, source)
+    run(TOOLS / ("d8.bat" if WIN else "d8"), "--lib", ANDROID, "--min-api", "24",
+        "--output", tmp, tmp / "org/yezi/sample/Fixture.class")
+
+
+def generate(options, tmp):
+    package = options.package
+    out = options.output.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    key = tmp / "sample.p12"
+    digest = sample_key(key)
+
+    def build(name, identity=package, *, extra="", minimum=24, signed=True, runner=False, code=25, signer=key):
         manifest = tmp / "AndroidManifest.xml"
         test = ('<instrumentation android:name=".ReaderTest" android:targetPackage="org.yezi.readertest"/>'
                 if runner else "")
+        application = f'<application android:hasCode="{str(runner).lower()}"/>'
+        if options.updates:
+            application = """<application android:label="Yezi Fixture" android:allowBackup="false">
+                <activity android:name="org.yezi.sample.Fixture" android:exported="true">
+                    <intent-filter>
+                        <action android:name="android.intent.action.MAIN"/>
+                        <category android:name="android.intent.category.LAUNCHER"/>
+                    </intent-filter>
+                </activity>
+            </application>"""
         manifest.write_text(f"""<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-            package="{identity}" android:versionCode="25" android:versionName="2.5.0" {extra}>
+            package="{identity}" android:versionCode="{code}" android:versionName="2.5.0" {extra}>
             <uses-sdk android:minSdkVersion="{minimum}" android:targetSdkVersion="{max(minimum, 36)}"/>
-            <application android:hasCode="{str(runner).lower()}"/>{test}</manifest>""")
+            {application}{test}</manifest>""")
         raw = tmp / "raw.apk"
         run(TOOLS / "aapt2", "link", "-I", ANDROID, "--manifest", manifest, "-o", raw)
         with ZipFile(raw, "a") as archive:
-            if runner:
+            if options.updates:
+                archive.write(tmp / "classes.dex", "classes.dex")
+                archive.writestr("assets/payload", bytes(max(4, options.mib) * 1024 * 1024))
+            elif runner:
                 archive.write(tmp / "classes.dex", "classes.dex")
                 for sample in out.glob("*.apk"):
                     archive.write(sample, "assets/" + sample.name)
@@ -88,12 +129,26 @@ def generate(options, tmp):
         if signed:
             aligned = tmp / "aligned.apk"
             run(TOOLS / "zipalign", "-f", "-P", "16", "4", raw, aligned)
-            run(TOOLS / ("apksigner.bat" if WIN else "apksigner"), "sign", "--ks", key,
+            run(TOOLS / ("apksigner.bat" if WIN else "apksigner"), "sign", "--ks", signer,
                 "--ks-pass", "pass:sample", "--min-sdk-version", "24", "--v4-signing-enabled", "false",
                 "--out", dest, aligned)
         else:
             dest.write_bytes(raw.read_bytes())
 
+    if options.updates:
+        launcher(tmp)
+        conflict = tmp / "conflict.p12"
+        sample_key(conflict)
+        for code in (24, 25, 26):
+            build(str(code), code=code)
+        build("conflict", code=27, signer=conflict)
+        build("variant", "org.yezi.other", code=27)
+        return
+
+    source = tmp / "sample.c"
+    source.write_text("int sample(void) { return 25; }")
+    library = tmp / "libsample.so"
+    run(CLANG, "--target=aarch64-linux-android24", "-shared", "-fPIC", source, "-o", library)
     build("plain")
     build("arm")
     build("misplaced")
@@ -108,8 +163,6 @@ def generate(options, tmp):
     if options.classes:
         reader(options.classes, tmp)
         build("reader-test", "org.yezi.readertest", runner=True)
-    for path in sorted(out.glob("*.apk")):
-        print(path.name, path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())
 
 
 if __name__ == "__main__":
@@ -117,9 +170,13 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--package", default="org.yezi.fixture")
     parser.add_argument("--mib", type=int, default=0)
-    parser.add_argument("--classes", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--classes", type=Path)
+    mode.add_argument("--updates", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z]\w*(\.[a-zA-Z]\w*)+", args.package):
         parser.error("invalid package name")
     with tempfile.TemporaryDirectory() as directory:
         generate(args, Path(directory))
+    for path in sorted(args.output.glob("*.apk")):
+        print(path.name, path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())

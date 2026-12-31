@@ -28,6 +28,10 @@ pub fn run() {
             session::installs::install_apk,
             session::installs::install_permission,
             session::installs::install_settings,
+            session::installs::preview_apk_install,
+            session::installs::preview_apk_link,
+            session::installs::manage_apk,
+            session::installs::check_apk_updates,
         ])
         .build(tauri::generate_context!())
         .expect("Android shell")

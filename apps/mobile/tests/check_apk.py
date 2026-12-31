@@ -14,7 +14,8 @@ PACKAGE = "com.yezi.mobile.debug"
 COMMANDS = {"get_startup_snapshot", "refresh_catalog", "device_info", "browse_home", "browse_apps",
             "favorite_apps", "toggle_favorite", "browse_detail", "catalog_icon",
             "apk_downloads", "start_apk_download", "cancel_apk_download",
-            "apk_installs", "install_apk", "install_permission", "install_settings"}
+            "apk_installs", "install_apk", "install_permission", "install_settings",
+            "preview_apk_install", "preview_apk_link", "manage_apk", "check_apk_updates"}
 
 
 def require(ok, message):
@@ -66,6 +67,7 @@ def check_manifest(path, browse):
                PACKAGE + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}
     if not browse:
         allowed.add("android.permission.REQUEST_INSTALL_PACKAGES")
+        allowed.add("android.permission.REQUEST_DELETE_PACKAGES")
     require(permissions == allowed, str(permissions))
     tree = subprocess.check_output([aapt, "dump", "xmltree", path, "--file", "AndroidManifest.xml"]).decode()
     blocks = re.split(r"(?m)^\s*E: ", tree)

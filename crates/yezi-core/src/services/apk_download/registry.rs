@@ -3,6 +3,9 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(crate) struct Registry {
+    pub(super) check_generation: watch::Sender<u64>,
+    pub(super) link_preview: Option<inventory::Managed>,
+    pub(super) observation: u64,
     pub(super) revision: u64,
     pub(super) tasks: Vec<Task>,
     pub(super) submitting: HashSet<String>,
@@ -306,7 +309,11 @@ impl Registry {
 }
 
 impl Task {
-    pub(super) fn check_selection(&self, state: &AppState, device: &AndroidDevice) -> Result<()> {
+    pub(super) fn check_selection(
+        &self,
+        state: &AppState,
+        device: &AndroidDevice,
+    ) -> Result<String> {
         let selection = resolve(state, &self.app_id, &self.selection_key, device)?;
         let bound = match (selection.checksum, selection.asset.sha256) {
             (ApkChecksum::Available, Some(sha)) => {
@@ -332,6 +339,6 @@ impl Task {
             return Err(STALE);
         }
         self.check_facts(device)?;
-        Ok(())
+        Ok(selection.release_id)
     }
 }

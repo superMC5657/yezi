@@ -232,6 +232,46 @@ impl ApkInventory {
         abi_from_words(&stem)
     }
 
+    // Device admission is shared by lightweight release checks and the full picker.
+    fn candidate(
+        &self,
+        name: &str,
+        valid_asset: bool,
+        repo: &str,
+        abis: &[String],
+    ) -> Result<(usize, Option<&'static str>), ApkExclusion> {
+        let abi = self.standalone(name, repo)?;
+        if !valid_asset {
+            return Err(ApkExclusion::InvalidAsset);
+        }
+        let tier = match abi {
+            None => Ok(abis.len() + 1),
+            Some("universal") => Ok(abis.len()),
+            Some(_) if abis.is_empty() => Err(ApkExclusion::DeviceUnknown),
+            Some(abi) => abis
+                .iter()
+                .position(|item| item == abi)
+                .ok_or(ApkExclusion::UnsupportedAbi),
+        }?;
+        Ok((tier, abi))
+    }
+
+    /// Metadata alone can suggest a release to review. It never produces a selection key.
+    pub fn has_candidate(
+        assets: &std::collections::BTreeMap<String, u64>,
+        app_id: &str,
+        abis: &[String],
+    ) -> bool {
+        let inventory = Self::new(assets.keys().map(String::as_str));
+        let gate = crate::size_gate_for_app(app_id, None);
+        let repo = repo_name(app_id);
+        assets.iter().any(|(name, &size)| {
+            inventory
+                .candidate(name, gate.allows(size), &repo, abis)
+                .is_ok()
+        })
+    }
+
     /// Empty ABIs mean the device facts are unavailable. Only an explicit universal
     /// package can then be recommended. Same-tier variants always need a user choice.
     pub fn rank_apks(&self, assets: &[ReleaseAsset], repo: &str, abis: &[String]) -> ApkRanking {
@@ -244,30 +284,25 @@ impl ApkInventory {
                 duplicates.insert(&asset.name);
             }
         }
-        let priority = |abi: Option<&str>| match abi {
-            None => Ok(abis.len() + 1),
-            Some("universal") => Ok(abis.len()),
-            Some(_) if abis.is_empty() => Err(ApkExclusion::DeviceUnknown),
-            Some(abi) => abis
-                .iter()
-                .position(|item| item == abi)
-                .ok_or(ApkExclusion::UnsupportedAbi),
-        };
         let mut ranked = Vec::new();
         let mut excluded = Vec::new();
         for (index, asset) in assets.iter().enumerate() {
-            let eligible = self.standalone(&asset.name, &repo).and_then(|abi| {
-                if duplicates.contains(&asset.name) || !gate.allows(asset.size_bytes) {
-                    return Err(ApkExclusion::InvalidAsset);
-                }
-                Ok((
-                    priority(abi)?,
-                    ApkCandidate {
-                        index,
-                        abi: abi.map(str::to_owned),
-                    },
-                ))
-            });
+            let eligible = self
+                .candidate(
+                    &asset.name,
+                    !duplicates.contains(&asset.name) && gate.allows(asset.size_bytes),
+                    &repo,
+                    abis,
+                )
+                .map(|(tier, abi)| {
+                    (
+                        tier,
+                        ApkCandidate {
+                            index,
+                            abi: abi.map(str::to_owned),
+                        },
+                    )
+                });
             match eligible {
                 Ok(item) => ranked.push(item),
                 Err(reason) => excluded.push((index, reason)),

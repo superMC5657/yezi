@@ -1,0 +1,52 @@
+initial
+Yezi03
+OK
+ro.product.model Android SDK built for x86_64
+ro.product.cpu.abilist x86_64
+ro.build.version.sdk 36
+ro.build.version.release 16
+sys.boot_completed 1
+init.svc.bootanim stopped
+Physical size: 1080x2400
+Physical density: 420
+Night mode: no
+Current WebView Update Service state
+  Current WebView package (name, version): (com.android.webview, 133.0.6943.137)
+airplane_mode_on=1 Wifi is disabled
+Wifi scanning is only available when wifi is enabled no routes
+previous controlled debug SHA-256 4e9f3cee899bc0e4ec4b698010778c02e6fd4c4eb4991336fdd318de1239f699
+Isolated overlay contains only fixed LocalSend metadata, no favorites and no fixture
+uninstall prior controlled debug Success
+18706
+host-17 tcp:18706 tcp:18706
+
+before
+no routes or reverse mappings
+remove preliminary test shell Success
+baseline 2cc40e710314723a154eb421626c6f4b2adceaee760a0d89512497b34a2fcaba Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1704
+WaitTime: 1720
+Complete
+HTTPS connected host-17 tcp:18706 tcp:18706
+first release v2.5.0
+[['设备', 888, 68, 44, 44], ['数据来源', 1003, 68, 44, 44], ['清除条件', 955, 194, 80.91071319580078, 44], ['搜索应用', 523, 331, 290.19049072265625, 44], ['清空关键词', 982, 331, 44, 44], ['分类，当前为全部分类', 201, 478, 120.91071319580078, 44], ['平台，当前为 Android', 530, 478, 113.60714721679688, 44], ['重试', 939, 646, 53.220237731933594, 44], ['查看 Yezi Fixture 详情', 541, 835, 380.19049072265625, 60]]
+06-download 3340 [412, 818, 2.625] [[256.76190185546875, 766, 1023, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情  当前离线，显示缓存详情  项目信息 源码仓 yezi/fixture 有效
+HTTPS disconnected, no IPv4 routes, no IPv6 default route, airplane mode=1
+06-confirm 3340 [412, 818, 2.625] [[256.76190185546875, 766, 1023, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情  当前离线，显示缓存详情  项目信息 源码仓 yezi/fixture 有效
+06-consent 3340 [412, 818, 2.625] [[256.76190185546875, 766, 1023, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情  当前离线，显示缓存详情  项目信息 源码仓 yezi/fixture 有效
+mCurrentFocus=Window{67532cd u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+seq,active,installed ['1|1|0']
+favorites yezi/fixture
+sessions [(902140054, 'pending')]
+mCurrentFocus=Window{67532cd u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+pid before 3340 after 3700
+seq,active,installed ['1|1|0']
+favorites yezi/fixture
+sessions [(902140054, 'success')]
+actual apk 04d7b7c9f3914de6222972735b2a365fc4a44ac1b4d15cf00ea025af1f227bc5
+receipt [{'attemptId': 'd7cd70239fcd5f1b3ca8b75da9d0392b', 'installId': '6a037eddb3e10fa95caa7cc7a1125c80', 'packageName': 'org.yezi.fixture', 'sessionId': 902140054, 'sha256': '04d7b7c9f3914de6222972735b2a365fc4a44ac1b4d15cf00ea025af1f227bc5', 'size': 4207051, 'status': 'success'}]

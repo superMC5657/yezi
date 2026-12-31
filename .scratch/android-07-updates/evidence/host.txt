@@ -1,0 +1,180 @@
+0a4b7c917e2b3181ff64707bb79b42d5c9f82e47
+test=0
+clippy=0
+build=0
+fmt=0
+mobile=0
+tauri=0
+tls=0
+corpus=0
+tree=0
+archive=0
+cargo test --locked --offline --workspace --no-fail-fast
+passed 2911 / failed 0 / ignored 59
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.16s
+test result: ok. 49 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.09s
+test result: ok. 602 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.77s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+test runtime::tests::lagged_subscriber_resync_snapshot_preserves_inflight_and_terminal_downloads ... ok
+test services::apk_download::tests::installation::long_version_codes_are_exact_in_both_directions ... ok
+test services::apk_download::tests::installation::binding_does_not_report_submission_while_native_copy_is_running ... ok
+test services::apk_download::tests::installation::concurrent_start_cannot_replace_the_download_or_create_another_session ... ok
+test services::apk_download::tests::installation::link_is_explicit_revalidated_and_cannot_be_replayed_after_unlink ... ok
+test services::apk_download::tests::installation::restricted_and_late_observations_preserve_evidence_until_confirmed_removed ... ok
+test services::apk_download::tests::installation::lost_commit_visibility_and_unrelated_package_are_never_success ... ok
+test services::apk_download::tests::installation::consent_is_separate_from_the_download_and_is_checked_for_every_retry ... ok
+test services::apk_download::tests::installation::lost_creation_reply_and_changed_release_abandon_before_commit ... ok
+test services::apk_download::tests::installation::failed_binding_cannot_submit_and_unfinished_creation_recovers_without_replay ... ok
+test services::apk_download::tests::installation::permission_write_and_system_failures_are_distinct_retryable_receipts ... ok
+test services::apk_download::tests::installation::updates_require_a_verified_link_matching_signers_and_a_higher_code ... ok
+test services::apk_download::updates::tests::a_republished_tag_is_a_review_hint_and_never_a_version_code ... ok
+test services::apk_download::tests::installation::restart_and_late_callbacks_cannot_replay_or_misattribute_success ... ok
+test services::apk_download::updates::tests::authenticated_release_queries_use_only_repository_coordinates_and_complete_assets ... ok
+test services::apk_download::updates::tests::a_rule_changed_in_flight_takes_effect_before_publication ... ok
+test services::apk_download::updates::tests::changed_release_source_requires_review_and_does_not_reuse_previous_tag ... ok
+test services::apk_download::updates::tests::old_inventory_finishing_last_does_not_trigger_a_second_batch ... ok
+test services::apk_download::updates::tests::partial_failure_and_no_candidate_keep_last_trusted_tag_and_never_fetch_files ... ok
+test services::apk_download::updates::tests::superseded_batch_and_replaced_installation_cannot_write_old_results ... ok
+test services::apk_download::updates::tests::rules_etag_restart_and_query_limits_apply_before_and_after_http ... ok
+test services::catalog_detail::browse::mapping::tests::android_mapping_local_requires_explicit_confirmation_for_this_library_revision ... ok
+test services::catalog_detail::browse::mapping::tests::android_mapping_rejects_conflicts_malformed_names_extras_and_mirrors ... ok
+test services::catalog_detail::browse::mapping::tests::android_mapping_seed_and_official_source_follow_the_active_repository ... ok
+test services::updates_check::batch_tests::logout_removes_graphql_only_private_releases_and_installed_fallbacks ... ok
+test services::updates_check::batch_tests::failed_request_for_replaced_installation_does_not_count_against_current_install ... ok
+test services::updates_check::batch_tests::login_during_anonymous_watch_cannot_send_remaining_requests_with_new_token ... ok
+test services::updates_check::batch_tests::nonempty_rollback_invalidates_skipped_update_before_rule_recovery ... ok
+test services::updates_check::batch_tests::manual_watch_batches_only_eligible_apps_and_honors_recent_release_window ... ok
+test services::updates_check::batch_tests::clearing_skip_while_query_runs_recomputes_report_and_snapshot ... ok
+test services::updates_check::batch_tests::anonymous_manual_checks_share_rest_validator_and_automatic_checks_stay_offline ... ok
+test services::updates_check::batch_tests::offline_watch_uses_confirmed_publish_time_but_never_an_npm_version ... ok
+test services::updates_check::batch_tests::manual_inventory_batches_and_offline_checks_read_only_confirmed_rows ... ok
+test services::updates_check::batch_tests::partial_errors_and_late_credentials_never_replace_authoritative_checks ... ok
+test services::updates_check::batch_tests::watched_only_graphql_tag_survives_offline_without_replaying_catalog_baseline ... ok
+test services::updates_check::batch_tests::withdrawn_pending_item_stays_retired_during_daily_throttle ... ok
+test services::updates_check::watch_first_seen_tests::recent_release_notifies_old_release_baselines ... ok
+test services::updates_check::watch_first_seen_tests::unknown_publish_time_defers_offline_and_baselines_online ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_frozen_rejects_garbage ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_frozen_stores_canonical_for_mixed_case_and_url_form ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_hidden_rejects_garbage ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_hidden_stores_canonical_for_mixed_case_and_url_form ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_skip_version_rejects_garbage ... ok
+test services::updates_check::batch_tests::split_watch_retries_unknown_404_and_withdraws_only_on_readable_empty_list ... ok
+test services::updates_rules::update_rule_inbound_normalization_tests::set_app_skip_version_stores_canonical_for_mixed_case_and_url_form ... ok
+test services::updates_check::batch_tests::split_updates_keep_the_application_key_and_release_node_across_rest_graphql_and_cache ... ok
+test services::updates_check::inventory_tests::forced_check_preserves_known_update_when_remote_only_has_local_fallbacks ... ok
+test services::updates_check::batch_tests::watch_limit_stops_later_batches_and_unwatch_discards_delayed_release ... ok
+test services::updates_check::batch_tests::withdrawn_watch_does_not_replay_cached_version_or_a_placeholder ... ok
+test services::updates_check::batch_tests::rebuild_comparison_uses_installed_name_alongside_full_candidate_snapshot ... ok
+test services::updates_check::inventory_tests::committed_report_takes_ownership_of_the_checked_release ... ok
+test services::updates_check::batch_tests::quota_after_success_keeps_first_page_and_reports_unconfirmed_repositories ... ok
+test services::updates_check::inventory_tests::lifecycle_guard_offline_npm_cannot_offer_unconfirmed_tags ... ok
+test services::updates_check::inventory_tests::lifecycle_guard_stale_npm_batch_skips_without_success_history ... ok
+test services::updates_check::inventory_tests::offline_projection_hides_missing_packages_and_rejects_late_results ... ok
+test result: ok. 417 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 23.88s
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.65s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+test result: ok. 166 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.04s
+test result: ok. 361 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 8.21s
+test app_runtime::tests::core_event_pump_keeps_command_completion_between_batches ... ok
+test app_runtime::tests::core_event_pump_batches_ordered_backlog_and_yields_to_foreground ... ok
+test app_runtime::tests::core_event_pump_keeps_verdict_before_installing_snapshot ... ok
+test app_runtime::tests::core_event_pump_triggers_resync_snapshot_on_lagged ... ok
+test app_runtime::tests::core_event_pump_commits_prefix_before_mid_batch_lag ... ok
+test app_runtime::tests::core_event_pump_counts_listener_time_towards_batch_budget ... ok
+test stores::tests::core_event_pump_mixed_batch_matches_individual_updates ... ok
+test stores::tests::lagged_core_event_pump_preserves_terminal_downloads_in_app_store ... ok
+test result: ok. 712 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 17.42s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test session::installs::tests::bridge_binds_native_arguments_and_never_turns_a_timeout_into_failure ... ok
+test session::installs::tests::install_accepts_only_the_decision_and_attempt_keys ... ok
+test session::installs::tests::missing_or_ambiguous_receipts_never_imply_success ... ok
+test session::installs::tests::cold_snapshot_never_checks_permission_or_creates_a_session ... ok
+test session::installs::tests::management_only_forwards_the_bound_package_and_fails_closed ... ok
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 195 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.79s
+test result: ok. 94 passed; 0 failed; 26 ignored; 0 measured; 0 filtered out; finished in 3.89s
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 92 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 2.47s
+test event_bridge::tests::wire_snapshot_preserves_unknown_versus_confirmed_empty ... ok
+test event_bridge::icon_event_tests::native_quota_bridge_keeps_fifty_legacy_frames_and_replaces_after_a_missed_clear ... ok
+test event_bridge::icon_event_tests::recovery_cancelled_icon_worker_fails_the_command_but_preserves_event_payloads ... ok
+test event_bridge::icon_event_tests::plugin_events_send_only_revision_and_recover_after_lag ... ok
+test event_bridge::icon_event_tests::recovery_bridge_skips_covered_downloads_and_delivers_the_post_cut_retry ... ok
+test event_bridge::icon_event_tests::update_icon_adaptation_only_detaches_for_changed_icons ... ok
+test event_bridge::icon_event_tests::icon_ready_verified_bridge_emits_local_url_while_legacy_does_not ... ok
+test result: ok. 35 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 5.26s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+mobile
+ ✓ tests/icons.test.tsx (7 tests) 62ms
+ ✓ tests/startup.test.tsx (13 tests) 1140ms
+ ✓ tests/updates.test.tsx (12 tests) 2222ms
+ ✓ tests/downloads.test.tsx (26 tests) 2676ms
+ ✓ tests/installs.test.tsx (35 tests) 4327ms
+ ✓ tests/catalog.test.tsx (30 tests) 5821ms
+ Test Files  6 passed (6)
+      Tests  123 passed (123)
+   Duration  17.52s (transform 1.70s, setup 0ms, collect 24.48s, tests 16.25s, environment 38.38s, prepare 1.63s)
+
+tauri
+ ✓ src/views/InstalledView.test.tsx (48 tests) 5597ms
+ ✓ src/components/countDisplay.test.ts (4 tests) 1176ms
+ ✓ src/views/InstalledView/DownloadTaskRow.test.tsx (8 tests) 345ms
+ ✓ src/views/noDirectInvoke.test.ts (7 tests) 263ms
+ ✓ src/views/InstalledView.loadError.test.tsx (3 tests) 233ms
+ ✓ src/services/api/ipcArgsNaming.test.ts (18 tests) 70ms
+ ✓ src/styles/layout.test.ts (110 tests) 139ms
+ Test Files  198 passed (198)
+      Tests  2591 passed | 1 skipped (2592)
+   Duration  51.60s (transform 41.18s, setup 21.71s, collect 148.40s, tests 189.46s, environment 261.00s, prepare 46.10s)
+
+final-core-split
+test installer_e2e_tests::split_managed_update_and_rustdesk_control_keep_source_ids_after_restart ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 421 filtered out; finished in 0.45s
+
+final-tauri-split
+test commands::shared_data_tests::split_draft_keeps_the_same_release_repo_in_both_issue_paths ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.16s
+
+final-gpui-split
+test stores::app_store::install::queue::tests::split_confirm_displayed_release_in_both_catalog_modes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 722 filtered out; finished in 0.01s
+
+https
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 36.25s
+test services::apk_download::tests::private_https_transfer_and_inspection ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 421 filtered out; finished in 0.84s
+
+archive
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.79s
+test installer::download::tests::actual_manual_archive_through_trusted_https_mirror ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 363 filtered out; finished in 0.07s
+
+corpus
+Ran 4 tests in 0.003s
+OK
+
+desktop
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 47.96s
+
+clippy
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 40.72s
+cargo tree --locked --offline -p yezi-mobile --target aarch64-linux-android -e normal,build
+yezi-mobile v0.4.3 (Z:\rust_workplace\yezi\apps\mobile\src-tauri)
+yezi-plugins: 0
+yezi-scanner: 0
+yezi-desktop: 0
+gpui: 0
+rfd: 0
+openssl-sys: 0

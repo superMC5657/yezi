@@ -9,7 +9,8 @@ import { useFavorites } from './useFavorites';
 import { useDownloads } from './useDownloads';
 import { DownloadPage } from './Downloads';
 import { Installs, useInstalls, type InstallTarget } from './useInstalls';
-import { InstallDialog, InstalledApps, InstallNotices } from './Installs';
+import { InstallDialog, InstallNotices } from './Installs';
+import { InstalledApps, ManagementDialog, type ManagementTarget } from './InstalledApps';
 import { AppList, Dialog, IconRevision, Loading, Notice } from './components';
 import { HomePage } from './HomePage';
 import { DiscoverPage, type DiscoverState, type Filter } from './DiscoverPage';
@@ -28,8 +29,9 @@ interface Route {
   device?: boolean;
   downloads?: boolean;
   app?: CatalogRow;
-  overlay?: 'help' | 'install' | Filter;
+  overlay?: 'help' | 'install' | 'manage' | Filter;
   install?: InstallTarget;
+  management?: ManagementTarget;
 }
 
 function currentRoute(): Route {
@@ -67,6 +69,9 @@ export function App() {
   const previous = useRef<HTMLElement>(null);
   const detail = useRef<HTMLElement>(null);
   const taskTrigger = useRef<HTMLElement>(null);
+  // An explicit update opens a live release. A restored route reads local data only.
+  const refreshApp = useRef<string>(undefined);
+  useLayoutEffect(() => { refreshApp.current = undefined; }, [app?.id]);
 
   useEffect(() => {
     function restore() { setRoute(currentRoute()); }
@@ -112,12 +117,14 @@ export function App() {
   }
 
   const open = (app: CatalogRow) => push({ tab, app });
+  const manage = (management: ManagementTarget) => push({ ...route, overlay: 'manage', management });
   const topic = device ? '设备信息说明' : route.downloads && !app ? '下载说明' : '数据来源';
   function renderSubpage() {
     if (device) return <Device {...startup} />;
     if (startup.readFailed && !startup.snapshot) return <Notice retry={startup.retry}>无法打开本地目录</Notice>;
     if (!app) return null;
     return <DetailPage key={app.id} app={app} favorites={favorites} downloads={downloads}
+      manage={manage} refreshOnOpen={refreshApp.current === app.id}
       automatic={tab !== 'mine'} offline={startup.offline}
       revision={startup.snapshot && startup.catalogRevision + ':' + startup.snapshot.generation} />;
   }
@@ -164,7 +171,8 @@ export function App() {
             </span>
             <ChevronRight aria-hidden="true" />
           </button>
-          <InstalledApps apps={startup.snapshot?.apps} open={open} />
+          <InstalledApps apps={startup.snapshot?.apps} open={open} manage={manage} offline={startup.offline}
+            update={app => { refreshApp.current = app.id; open(app); }} />
           <h3>本地收藏{favorites.apps && <CountBadge value={favorites.apps.length} />}</h3>
           {tab === 'mine' && startup.readFailed && !startup.snapshot && <Notice retry={startup.retry}>无法打开本地目录</Notice>}
           {favorites.readFailed && <Notice retry={favorites.retry}>无法读取收藏</Notice>}
@@ -197,6 +205,7 @@ export function App() {
             ))}
           </nav>
         )}
+        {overlay === 'manage' && route.management && <ManagementDialog target={route.management} />}
         {overlay === 'install' && route.install && (
           <InstallDialog target={route.install} downloads={downloads}
             name={app && app.id === target?.app_id ? app.name : startup.snapshot?.apps?.find(item => item.id === target?.app_id)?.name} />

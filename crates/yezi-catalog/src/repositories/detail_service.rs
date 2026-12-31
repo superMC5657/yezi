@@ -27,7 +27,7 @@ use crate::{CatalogHost, RequestCredential};
 use std::collections::HashMap;
 
 mod updates;
-pub use updates::{UpdateBatch, UpdateKind, UpdateTarget, BATCH_SIZE};
+pub use updates::{release_checks, UpdateBatch, UpdateKind, UpdateTarget, BATCH_SIZE};
 
 /// 远端数据源注入点：生产取 `Default`；测试把 GitHub API 基址指向本地 mock，
 /// 并以 mock adapter 替换多源 `ForgeProvider`（缓存键恒为 `api.github.com` 形态）。
@@ -47,6 +47,8 @@ impl<'a> DetailSources<'a> {
 /// 轻量 Release 投影：最新 tag、说明与发布时间（Unix 秒，未知为 `None`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LightweightRelease {
+    /// Present only for release queries that require device compatibility checks.
+    pub asset_sizes: std::collections::BTreeMap<String, u64>,
     pub target: Option<crate::models::SharedReleaseTarget>,
     pub release_id: Option<String>,
     pub tag: String,
@@ -2321,6 +2323,7 @@ async fn resolve_release(
             let _ = db.expire_app_detail_if_version_differs(clean_id, &info.tag_name);
         }
         return Ok(LightweightRelease {
+            asset_sizes: Default::default(),
             target: None,
             release_id: None,
             tag: info.tag_name,
@@ -2333,7 +2336,7 @@ async fn resolve_release(
     }
     let release = Scene::Updates
         .track(github_latest_release_lightweight(
-            state, sources, clean_id, session,
+            state, sources, clean_id, kind, session,
         ))
         .await?;
     if !release.remote_confirmed {
@@ -2348,6 +2351,7 @@ fn local_latest_release(
     kind: UpdateKind,
 ) -> Option<LightweightRelease> {
     let release = |tag: String, body: String| LightweightRelease {
+        asset_sizes: Default::default(),
         target: None,
         release_id: None,
         tag,
@@ -2437,6 +2441,7 @@ async fn github_latest_release_lightweight(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     clean_id: &str,
+    kind: UpdateKind,
     session: Option<(&RequestCredential, &BatchStop)>,
 ) -> Result<LightweightRelease, String> {
     let version = state.catalog().projection_version();
@@ -2450,6 +2455,7 @@ async fn github_latest_release_lightweight(
                 .and_then(|db| db.get_app_detail(clean_id, None).ok().flatten());
             return match row {
                 Some(fallback) => Ok(LightweightRelease {
+                    asset_sizes: Default::default(),
                     target: None,
                     release_id: None,
                     tag: fallback.core.latest_version,
@@ -2565,6 +2571,14 @@ async fn github_latest_release_lightweight(
                     }
                     .into()
                 }),
+                asset_sizes: if matches!(kind, UpdateKind::Android) {
+                    rel.assets
+                        .into_iter()
+                        .map(|asset| (asset.name, asset.size))
+                        .collect()
+                } else {
+                    Default::default()
+                },
                 release_id: row.release_id,
                 tag: rel.tag,
                 body: rel.body,

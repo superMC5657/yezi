@@ -16,11 +16,38 @@ export interface Install {
     | 'cancelled' | 'denied' | 'conflict' | 'no_space' | 'failed' | 'file_changed';
 }
 
+export interface PackageInfo {
+  id: string;
+  app_id: string;
+  package_name: string;
+  version_code: number | string;
+  version_name?: string | null;
+  release_repo: string;
+  signer_sha256: string[];
+}
+
+export interface ManagedApp extends PackageInfo {
+  app_name?: string;
+  origin: 'yezi' | 'manual';
+  visibility: 'confirmed' | 'removed' | 'restricted' | 'conflict';
+  update?: {
+    status: 'found' | 'failed' | 'no_candidate' | 'current' | 'frozen' | 'skipped' | 'source_changed';
+    version: string | null;
+    release_repo: string;
+  } | null;
+}
+
+export interface InstallPreview {
+  id: string;
+  previous: ManagedApp | null;
+  source_changed: boolean;
+}
+
 interface Snapshot {
   enabled: boolean;
   revision: number;
   installs: Install[];
-  installed: Install[];
+  installed: ManagedApp[];
 }
 
 export interface InstallTarget {
@@ -66,14 +93,15 @@ export function useInstalls(ready: boolean, downloads: Downloads, confirm: (targ
     return () => timers.forEach(timer => window.clearTimeout(timer));
   }, [unknown, reload]);
 
-  async function submit(target: InstallTarget, packageName: string, allowUnverified: boolean) {
+  async function submit(target: InstallTarget, packageName: string, allowUnverified: boolean,
+    previewId: string, allowSourceChange: boolean) {
     if (submitting.current.has(packageName)) throw 'already_started';
     submitting.current.add(packageName);
     setBusy(new Set(submitting.current));
     try {
       const { attemptId, previousInstallId } = target;
       accept(await tauriInvoke<Snapshot>(CMD.install, null, {
-        request: { attemptId, previousInstallId, installId: newAttempt(), allowUnverified },
+        request: { attemptId, previousInstallId, installId: newAttempt(), allowUnverified, previewId, allowSourceChange },
       }));
     } catch (error) {
       reload();

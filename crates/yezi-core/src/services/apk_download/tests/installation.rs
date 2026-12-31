@@ -15,6 +15,8 @@ fn request(n: u32, previous: Option<u32>) -> StartInstall {
         install_id: format!("{n:032x}"),
         previous_install_id: previous.map(|v| format!("{v:032x}")),
         allow_unverified: false,
+        allow_source_change: false,
+        preview_id: format!("{:032x}", 1),
     }
 }
 
@@ -38,6 +40,9 @@ async fn complete(rt: &CoreRuntime, check: ApkChecksum) -> PathBuf {
 #[derive(Default)]
 struct Bridge {
     state: Option<Arc<AppState>>,
+    package: Option<Value>,
+    package_gate: Option<Arc<(Notify, Notify)>>,
+    action: Option<bool>,
     failure: Option<&'static str>,
     query: Option<Value>,
     gate: Option<Arc<(Notify, Notify)>>,
@@ -61,9 +66,40 @@ fn report(n: u32, status: &str) -> Value {
 }
 
 impl ApkInstaller for Bridge {
+    async fn package(&self, name: &str) -> Result<inventory::PackageReport> {
+        assert_eq!(name, PACKAGE);
+        if let Some((start, resume)) = self.package_gate.as_deref() {
+            start.notify_one();
+            wait(resume).await;
+        }
+        let default = if self.state.is_some() {
+            json!({"status":"absent"})
+        } else {
+            json!({"status":"visible","installed":facts()})
+        };
+        Ok(serde_json::from_value(self.package.clone().unwrap_or(default)).unwrap())
+    }
+
+    async fn launch(&self, target: inventory::ActionTarget, uninstall: bool) -> Result<()> {
+        assert_eq!(self.action, Some(uninstall));
+        assert_eq!(
+            to_value(target).unwrap(),
+            json!({"packageName":PACKAGE,"versionCode":"24","signerSha256":["a".repeat(64)]})
+        );
+        Ok(())
+    }
+
     async fn create(&self, target: InstallTarget) -> Result<i32> {
         assert!(self.state.is_some(), "unexpected session creation");
         assert!(target.session_id.is_none());
+        if let Some(package) = &self.package {
+            assert_eq!(
+                target.expected.as_ref().unwrap().version_code,
+                package["installed"]["version_code"].to_string()
+            );
+        } else {
+            assert!(target.expected.is_none());
+        }
         assert_eq!(target.package_name, PACKAGE);
         if let Some((start, resume)) = self.gate.as_deref() {
             start.notify_one();
@@ -483,4 +519,195 @@ async fn binding_does_not_report_submission_while_native_copy_is_running() {
     };
     let snapshot = to_value(tokio::join!(install, resume).0.unwrap()).unwrap();
     assert_eq!(snapshot["installs"][0]["status"], "submitted");
+}
+
+fn visible(code: u64) -> Bridge {
+    let mut installed = facts();
+    installed.version_code = code;
+    Bridge {
+        package: Some(json!({"status":"visible","installed":installed})),
+        ..Default::default()
+    }
+}
+
+fn action(id: &str, name: &str) -> inventory::ManageApk {
+    serde_json::from_value(json!({"appId":APP,"action":name,"id":id})).unwrap()
+}
+
+async fn link(rt: &CoreRuntime) -> inventory::Managed {
+    let preview = rt.preview_apk_link(APP.into(), &visible(24)).await.unwrap();
+    assert!(inventory::managed(&rt.state).unwrap().is_empty());
+    rt.manage_apk(action(&preview.id, "link"), &visible(24))
+        .await
+        .unwrap();
+    preview
+}
+
+#[tokio::test]
+async fn link_is_explicit_revalidated_and_cannot_be_replayed_after_unlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    rt.state.db().unwrap().toggle_favorite(APP, true).unwrap();
+    let first = rt
+        .preview_apk_link(APP.to_uppercase(), &visible(24))
+        .await
+        .unwrap();
+    assert_eq!(
+        rt.manage_apk(action(&first.id, "link"), &visible(25)).await,
+        Err("stale")
+    );
+    let linked = link(&rt).await;
+    assert_eq!(linked.origin, "manual");
+    assert!(linked.version.is_empty());
+    assert_eq!(
+        rt.preview_apk_link(APP.into(), &visible(24))
+            .await
+            .unwrap_err(),
+        "conflict"
+    );
+    for (name, uninstall) in [("open", false), ("uninstall", true)] {
+        let system = Bridge {
+            action: Some(uninstall),
+            ..visible(24)
+        };
+        rt.manage_apk(action(&linked.id, name), &system)
+            .await
+            .unwrap();
+        assert_eq!(inventory::managed(&rt.state).unwrap()[0].version_code, 24);
+    }
+    rt.manage_apk(action(&linked.id, "unlink"), &Bridge::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        rt.manage_apk(action(&linked.id, "link"), &visible(24))
+            .await,
+        Err("stale")
+    );
+    assert_eq!(
+        rt.manage_apk(action(&linked.id, "uninstall"), &visible(24))
+            .await,
+        Err("stale")
+    );
+    assert_eq!(rt.state.db().unwrap().get_favorites().unwrap(), [APP]);
+    assert!(inventory::managed(&rt.state).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn restricted_and_late_observations_preserve_evidence_until_confirmed_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    link(&rt).await;
+    let missing = |status| Bridge {
+        package: Some(json!({"status":status})),
+        ..Default::default()
+    };
+    let restricted = to_value(rt.apk_installs(missing("unknown")).await.unwrap()).unwrap();
+    let row = &restricted["installed"][0];
+    assert_eq!(row["visibility"], "restricted");
+    assert_eq!(row["version_code"], 24);
+    assert_eq!(row["signer_sha256"], json!(facts().signer_sha256));
+    let gate = Arc::new((Notify::new(), Notify::new()));
+    let delayed = rt.apk_installs(Bridge {
+        package_gate: Some(gate.clone()),
+        ..missing("absent")
+    });
+    let newer = async {
+        wait(&gate.0).await;
+        rt.apk_installs(visible(26)).await.unwrap();
+        gate.1.notify_one();
+    };
+    let result = to_value(tokio::join!(delayed, newer).0.unwrap()).unwrap();
+    assert_eq!(result["installed"][0]["visibility"], "confirmed");
+    assert_eq!(result["installed"][0]["version_code"], 26);
+    let mut impostor = visible(27);
+    impostor.package.as_mut().unwrap()["installed"]["signer_sha256"] = json!(["b".repeat(64)]);
+    rt.apk_installs(impostor).await.unwrap();
+    let conflict = inventory::managed(&rt.state).unwrap().remove(0);
+    assert_eq!(conflict.visibility, "conflict");
+    assert_eq!(conflict.version_code, 26);
+    rt.apk_installs(missing("absent")).await.unwrap();
+    assert_eq!(
+        inventory::managed(&rt.state).unwrap()[0].visibility,
+        "removed"
+    );
+}
+
+#[tokio::test]
+async fn updates_require_a_verified_link_matching_signers_and_a_higher_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    complete(&rt, ApkChecksum::Available).await;
+    let attempt = request(2, None).attempt_id;
+    let preview = |system| {
+        let id = attempt.clone();
+        let rt = &rt;
+        async move { rt.preview_apk_install(id, &system).await }
+    };
+    assert_eq!(preview(visible(24)).await.unwrap_err(), "unlinked");
+    let mut linked = link(&rt).await;
+    for (code, error) in [(25, "same_version"), (26, "downgrade")] {
+        rt.apk_installs(visible(code)).await.unwrap();
+        assert_eq!(preview(visible(code)).await.unwrap_err(), error);
+    }
+    for signers in [vec![], vec!["b".repeat(64)], vec!["a".repeat(64); 2]] {
+        let mut other = visible(24);
+        other.package.as_mut().unwrap()["installed"]["signer_sha256"] = json!(signers);
+        assert_eq!(preview(other).await.unwrap_err(), "signature");
+    }
+    linked.release_repo = "previous/repo".into();
+    inventory::save(&rt.state, &linked).unwrap();
+    let before = preview(visible(24)).await.unwrap();
+    assert!(before.source_changed);
+    let mut req = request(2, None);
+    req.preview_id = before.id;
+    let upgrade = || Bridge {
+        state: Some(rt.state.clone()),
+        ..visible(24)
+    };
+    assert_eq!(
+        rt.start_apk_install(req.clone(), device(), upgrade())
+            .await
+            .unwrap_err(),
+        "source_changed"
+    );
+    req.allow_source_change = true;
+    assert_eq!(
+        rt.start_apk_install(req.clone(), device(), visible(26))
+            .await
+            .unwrap_err(),
+        "stale"
+    );
+    rt.start_apk_install(req.clone(), device(), upgrade())
+        .await
+        .unwrap();
+    let cancelled = observe(&rt, report(2, "cancelled")).await;
+    assert_eq!(cancelled["installed"][0]["version_code"], 24);
+    req.previous_install_id = Some(req.install_id);
+    req.install_id = format!("{:032x}", 3);
+    rt.start_apk_install(req, device(), upgrade())
+        .await
+        .unwrap();
+    let done = observe(&rt, report(3, "success")).await;
+    assert_eq!(done["installed"].as_array().unwrap().len(), 1);
+    let row = &done["installed"][0];
+    assert_eq!(row["version_code"], 25);
+    assert_eq!(row["version_name"], "2.5.0");
+    assert_eq!(row["release_repo"], APP);
+    assert_eq!(row["release_id"], "241");
+    assert_eq!(row["origin"], "yezi");
+    assert_eq!(observe(&rt, report(2, "cancelled")).await, done);
+    // Old successful receipts migrate once, even if the user then opts out.
+    rt.state
+        .db()
+        .unwrap()
+        .exec_write("DELETE FROM apk_inventory", [])
+        .unwrap();
+    let migrated = inventory::managed(&rt.state).unwrap().remove(0);
+    rt.manage_apk(action(&migrated.id, "unlink"), &Bridge::default())
+        .await
+        .unwrap();
+    assert!(rt.shutdown().await);
+    drop(rt);
+    let rt = runtime(&dir);
+    assert!(inventory::managed(&rt.state).unwrap().is_empty());
 }

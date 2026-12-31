@@ -2,11 +2,11 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { X, AlertTriangle, CheckCircle2, LoaderCircle, PackageCheck, RefreshCw, Square, SquareCheck } from 'lucide-react';
 import { notifyToast, useToasts } from '../../tauri/src/useToasts';
 import { NoticeIcon } from '../../tauri/src/components/NoticeIcon';
-import { CountBadge } from '../../tauri/src/components/CountBadge';
-import { CMD, tauriInvoke, type CatalogRow } from './commands';
-import { AppIcon, Dialog, Loading, Notice } from './components';
+import { CMD, tauriInvoke } from './commands';
+import { Dialog, Loading, Notice } from './components';
 import { downloadMessages, packageVersionCode, type Downloads, type DownloadTask } from './useDownloads';
-import { Installs, unresolved, type Install, type InstallTarget } from './useInstalls';
+import { Installs, unresolved, type Install, type InstallPreview, type InstallTarget } from './useInstalls';
+import { managementMessage, packageVersion, usePreview } from './management';
 
 const statusText: Record<Install['status'], string> = {
   preparing: '正在复核文件并准备安装…',
@@ -65,29 +65,6 @@ export function InstallAction({ task, current, downloads, openDetail }: {
   </>;
 }
 
-export function InstalledApps({ apps, open }: { apps?: CatalogRow[] | null; open: (app: CatalogRow) => void }) {
-  const { snapshot, readFailed, reload } = useContext(Installs)!;
-  if (!snapshot?.enabled && !readFailed) return null;
-  return <>
-    <h3>我的应用{snapshot && !readFailed && <CountBadge value={snapshot.installed.length} />}</h3>
-    {readFailed && <Notice retry={reload}>无法读取安装记录</Notice>}
-    {snapshot?.installed.length === 0 && !readFailed && <p className="empty">还没有经叶子确认的安装记录。</p>}
-    <ul>{snapshot?.installed.map(row => {
-      const app = apps?.find(item => item.id === row.app_id)
-        ?? { id: row.app_id, name: row.app_name || row.app_id, source: 'unknown', description: '' };
-      return <li key={row.package_name}>
-        <button className="app-card" onClick={() => open(app)} aria-label={'查看安装记录 ' + app.name + ' 详情'}>
-          <AppIcon app={app} online={false} />
-          <span className="app-meta">
-            <span className="app-name">{app.name}</span>
-            <span className="summary"><bdi>{[row.version_name, packageVersionCode(row.version_code)].filter(Boolean).join(' ')}</bdi> · <bdi>{row.package_name}</bdi></span>
-          </span>
-        </button>
-      </li>;
-    })}</ul>
-  </>;
-}
-
 export function InstallNotices() {
   const { toasts, handleDismissToast, holdToasts } = useToasts();
   return <div className="toast-container" aria-live="polite">
@@ -120,7 +97,7 @@ function feedback(error: unknown) {
     case 'storage_failed': return '无法保存安装任务，请检查可用空间。';
     case 'no_space': return downloadMessages.no_space;
     case 'unavailable': return '此设备暂时无法请求安装。';
-    default: return '无法确认安装结果，请查看下载任务。';
+    default: return managementMessage(error) ?? '无法确认安装结果，请查看下载任务。';
   }
 }
 
@@ -132,6 +109,7 @@ export function InstallDialog({ target, name, downloads }: {
   const task = downloads.tasks?.find(item => item.attempt_id === attemptId);
   const row = snapshot?.installs.find(item => item.attempt_id === attemptId);
   const [accepted, setAccepted] = useState(false);
+  const [sourceAccepted, setSourceAccepted] = useState(false);
   const [message, setMessage] = useState('');
   const [permission, setPermission] = useState<'ask' | 'waiting' | 'checking'>();
   const pending = useRef(false);
@@ -149,6 +127,9 @@ export function InstallDialog({ target, name, downloads }: {
   const stale = (downloads.tasks && (!task || !eligible(task)))
     || (row && (unresolved(row) || row.status === 'installed' || row.status === 'file_changed'))
     || (snapshot && (!snapshot.enabled || (row?.install_id ?? null) !== previousInstallId));
+  const { preview, error, retry } = usePreview<InstallPreview>(
+    !stale && snapshot?.enabled && task ? attemptId : undefined, previewInstall,
+  );
   useEffect(() => {
     if (stale && !closing.current) {
       closing.current = true;
@@ -162,6 +143,7 @@ export function InstallDialog({ target, name, downloads }: {
     const request = ++settingsRequest.current;
     pending.current = true;
     setPermission('checking');
+    retry();
     reloadTasks();
     reload();
     try {
@@ -228,19 +210,34 @@ export function InstallDialog({ target, name, downloads }: {
         : <Loading>正在读取安装任务…</Loading>}
     </Dialog>;
   }
+  if (!preview) return <Dialog title="确认安装">
+    {error ? <Notice retry={retry}>{error}</Notice> : <Loading>正在核对设备上的应用…</Loading>}
+  </Dialog>;
 
   const { facts, package_name: packageName } = task;
+  const { previous, id, source_changed: changed } = preview;
+  const associated = snapshot.installed.find(item => item.package_name === packageName && item.visibility !== 'removed');
+  if (associated?.id !== previous?.id) return <Dialog title="确认安装">
+    <Notice retry={() => {
+      setAccepted(false);
+      setSourceAccepted(false);
+      reload();
+      retry();
+    }}>设备上的应用已变更，请重新核对。</Notice>
+  </Dialog>;
+  const title = previous ? '确认更新' : '确认安装';
   const appName = name || task.app_name || task.app_id;
   const unverified = task.status === 'completed_unverified';
   const sending = busy.has(packageName);
-  const disabled = sending || (unverified && !accepted) || occupied.has(packageName);
+  const disabled = sending || (unverified && !accepted) || (changed && !sourceAccepted) || occupied.has(packageName);
   async function confirm() {
     if (disabled || pending.current) return;
     pending.current = true;
     setMessage('');
     setAccepted(false);
+    setSourceAccepted(false);
     try {
-      await submit(target, packageName, unverified && accepted);
+      await submit(target, packageName, unverified && accepted, id, changed && sourceAccepted);
     } catch (error) {
       reloadTasks();
       if (!current(target) || closing.current) return;
@@ -254,13 +251,14 @@ export function InstallDialog({ target, name, downloads }: {
   }
 
   const Mark = accepted ? SquareCheck : Square;
-  return <Dialog title={permission ? '安装来源授权' : '确认安装'} footer={<>
+  const SourceMark = sourceAccepted ? SquareCheck : Square;
+  return <Dialog title={permission ? '安装来源授权' : title} footer={<>
     <button className="btn-fluent btn-secondary" onClick={() => history.back()}>{sending ? '关闭' : '取消'}</button>
     {permission === 'ask' ? <button className="btn-fluent btn-primary" onClick={settings}>打开设置</button>
       : permission ? <button className="btn-fluent btn-fill" disabled={permission === 'checking'}
         onClick={checkPermission}>检查授权</button>
         : <button className="btn-fluent btn-primary" disabled={disabled} onClick={confirm}>
-          {sending ? '正在复核…' : '确认安装'}
+          {sending ? '正在复核…' : title}
         </button>}
   </>}>
     {permission ? <p className="modal-lead">
@@ -273,12 +271,18 @@ export function InstallDialog({ target, name, downloads }: {
           <dt>源码仓</dt><dd><bdi>{task.app_id}</bdi></dd>
         </>}
         <dt>包名</dt><dd><bdi>{packageName}</bdi></dd>
-        <dt>版本</dt><dd>{facts.version_name && <bdi>{facts.version_name} </bdi>}
+        {previous && <><dt>已安装</dt><dd><bdi>{packageVersion(previous)}</bdi></dd></>}
+        <dt>{previous ? '目标版本' : '版本'}</dt><dd>{facts.version_name && <bdi>{facts.version_name} </bdi>}
           {packageVersionCode(facts.version_code)}</dd>
+        {previous && changed && <><dt>原发布仓</dt><dd><bdi>{previous.release_repo}</bdi></dd></>}
         <dt>发布仓</dt><dd><bdi>{task.release_repo}</bdi> · <bdi>{task.version}</bdi></dd>
         <dt>文件</dt><dd className="text-mono"><bdi>{task.file_name}</bdi></dd>
         <dt>校验</dt><dd>{unverified ? '未校验' : 'SHA-256 与官方一致'}</dd>
       </dl>
+      {changed && <button className="btn-fluent btn-ghost option install-risk" role="checkbox" disabled={sending}
+        aria-checked={sourceAccepted} onClick={() => setSourceAccepted(!sourceAccepted)}>
+        <SourceMark aria-hidden="true" />发布仓已变更，我信任新的发布仓
+      </button>}
       {unverified && <>
         <p className="modal-lead">发布方未提供 SHA-256，无法确认文件是否被修改。仅在信任此来源时继续。</p>
         <button className="btn-fluent btn-ghost option install-risk" role="checkbox" disabled={sending}
@@ -288,4 +292,8 @@ export function InstallDialog({ target, name, downloads }: {
       </>}
     </>}
   </Dialog>;
+}
+
+function previewInstall(attemptId: string) {
+  return tauriInvoke<InstallPreview>(CMD.previewInstall, 12_000, { attemptId });
 }

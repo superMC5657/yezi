@@ -75,6 +75,16 @@ pub fn is_version_newer(current: &str, latest: &str) -> bool {
     }
 }
 
+/// Hidden entries stay eligible for the rule-management view.
+pub fn update_allowed(tag: &str, rule: Option<&crate::models::UpdateRule>) -> bool {
+    !rule.is_some_and(|r| {
+        r.is_frozen
+            || r.skipped_version.as_deref().is_some_and(|s| {
+                s.trim().trim_start_matches('v') == tag.trim().trim_start_matches('v')
+            })
+    })
+}
+
 /// 判断 `installed_apps.install_method` 是否属于 Node 全局包管理器（npm / pnpm / yarn / bun）。
 pub fn is_node_pm_install_method(method: &str) -> bool {
     let m = method.trim();

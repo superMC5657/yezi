@@ -73,7 +73,7 @@ function useResults(scope: Conditions, revision: StartupSnapshot['apps'], initia
 export function DiscoverPage({ ref, initial, startup, open, hidden, overlay, showFilter }: {
   ref: Ref<() => DiscoverState>; initial?: DiscoverState;
   startup: ReturnType<typeof useStartup>; open: OpenApp; hidden: boolean;
-  overlay?: Filter | 'help' | 'install'; showFilter: (filter: Filter) => void;
+  overlay?: Filter | 'help' | 'install' | 'manage'; showFilter: (filter: Filter) => void;
 }) {
   const list = useRef<HTMLElement>(null);
   const [scope, setScope] = useState<Conditions>(() => initial

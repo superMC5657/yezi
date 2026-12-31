@@ -2,7 +2,7 @@
 //! download into a system request. The native bridge supplies observations.
 use super::super::apk_inspection::version_code;
 use super::*;
-use std::collections::HashSet;
+use inventory::{ActionTarget, Expected, Managed, PackageReport};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -11,6 +11,8 @@ pub struct StartInstall {
     pub install_id: String,
     pub previous_install_id: Option<String>,
     pub allow_unverified: bool,
+    pub preview_id: String,
+    pub allow_source_change: bool,
 }
 
 /// Native-only request. Never accept a path, digest or session ID from the UI.
@@ -23,9 +25,16 @@ pub struct InstallTarget {
     pub session_id: Option<i32>,
     pub sha256: String,
     pub size: u64,
+    pub expected: Option<Expected>,
 }
 
 pub trait ApkInstaller: Send + Sync + 'static {
+    fn package(&self, name: &str) -> impl Future<Output = Result<PackageReport>> + Send;
+    fn launch(
+        &self,
+        target: ActionTarget,
+        uninstall: bool,
+    ) -> impl Future<Output = Result<()>> + Send;
     fn create(&self, target: InstallTarget) -> impl Future<Output = Result<i32>> + Send;
     fn commit(&self, target: InstallTarget) -> impl Future<Output = Result<()>> + Send;
     fn query(&self, target: InstallTarget) -> impl Future<Output = Result<InstallReport>> + Send;
@@ -43,11 +52,12 @@ pub struct InstallReport {
 }
 
 #[derive(Debug, Deserialize)]
-struct ObservedPackage {
-    package_name: String,
-    version_code: u64,
-    version_name: Option<String>,
-    signer_sha256: Vec<String>,
+pub(super) struct ObservedPackage {
+    pub(super) package_name: String,
+    #[serde(with = "version_code")]
+    pub(super) version_code: u64,
+    pub(super) version_name: Option<String>,
+    pub(super) signer_sha256: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -115,14 +125,7 @@ struct Install {
 pub struct InstallSnapshot {
     revision: u64,
     installs: Vec<Install>,
-    installed: Vec<Installed>,
-}
-
-#[derive(Debug, Serialize)]
-struct Installed {
-    #[serde(flatten)]
-    item: Install,
-    version_name: Option<String>,
+    installed: Vec<Managed>,
 }
 
 // A confirmed row is also the durable association with the source project.
@@ -138,10 +141,38 @@ struct Receipt {
     signer_sha256: Vec<String>,
     #[serde(default = "yezi_net::z_log::new_trace_id")]
     trace: String,
+    #[serde(default)]
+    expected: Option<Expected>,
+    #[serde(default)]
+    release_id: Option<String>,
 }
 
 impl Receipt {
-    fn reserve(state: &AppState, r: &mut Registry, request: StartInstall) -> Result<Self> {
+    fn managed(&self) -> Managed {
+        let item = &self.item;
+        Managed {
+            id: item.install_id.clone(),
+            app_id: item.app_id.clone(),
+            app_name: item.app_name.clone(),
+            package_name: item.package_name.clone(),
+            release_repo: self.release_repo.clone(),
+            origin: "yezi".into(),
+            visibility: "confirmed".into(),
+            version: item.version.clone(),
+            release_id: self.release_id.clone(),
+            version_code: item.version_code,
+            version_name: self.version_name.clone(),
+            signer_sha256: self.signer_sha256.clone(),
+            update: None,
+        }
+    }
+
+    fn reserve(
+        state: &AppState,
+        r: &mut Registry,
+        request: StartInstall,
+        report: PackageReport,
+    ) -> Result<Self> {
         let task = r
             .tasks
             .iter()
@@ -151,7 +182,29 @@ impl Receipt {
             return Err("unverified");
         }
         let facts = task.facts.as_ref().ok_or(STALE)?;
+        let prior = receipts(state)?
+            .into_iter()
+            .find(|p| p.item.attempt_id == request.attempt_id);
+        if prior.as_ref().map(|p| &p.item.install_id) != request.previous_install_id.as_ref()
+            || prior.is_some_and(|p| {
+                p.item.status.active()
+                    || p.item.status == Phase::Installed
+                    || p.item.install_id == request.install_id
+            })
+        {
+            return Err("already_started");
+        }
+        let preview = inventory::preview(state, task, report)?;
+        if request.preview_id != preview.id {
+            return Err("stale");
+        }
+        if preview.source_changed && !request.allow_source_change {
+            return Err("source_changed");
+        }
+        let previous = preview.previous.as_ref();
         let row = Self {
+            expected: previous.map(Managed::expected),
+            release_id: None,
             item: Install {
                 attempt_id: request.attempt_id,
                 install_id: request.install_id,
@@ -170,13 +223,6 @@ impl Receipt {
             signer_sha256: facts.signer_sha256.clone(),
             trace: yezi_net::z_log::new_trace_id(),
         };
-        if receipts(state)?.iter().any(|prior| {
-            prior.item.status == Phase::Installed
-                && prior.item.package_name == row.item.package_name
-                && prior.item.app_id != row.item.app_id
-        }) {
-            return Err(STALE);
-        }
         if !state
             .db()
             .map_err(|_| STORAGE)?
@@ -212,6 +258,7 @@ impl Receipt {
             session_id: self.session_id,
             sha256: self.sha256.clone(),
             size: self.size,
+            expected: self.expected.clone(),
         }
     }
 
@@ -240,17 +287,28 @@ impl Receipt {
 
     fn persist(&self, state: &AppState, r: &mut Registry) -> Result<()> {
         let next = self.item.status;
-        if !state
-            .db()
-            .map_err(|_| STORAGE)?
-            .save_apk_install(
-                &self.item.install_id,
-                &serde_json::to_string(self).map_err(|_| STORAGE)?,
-                next.active(),
-                next == Phase::Installed,
-            )
-            .map_err(|_| STORAGE)?
-        {
+        let db = state.db().map_err(|_| STORAGE)?;
+        let evidence = if next == Phase::Installed {
+            Some(serde_json::to_string(&self.managed()).map_err(|_| STORAGE)?)
+        } else {
+            None
+        };
+        let body = serde_json::to_string(self).map_err(|_| STORAGE)?;
+        let changed = db
+            .with_immediate_transaction(|| {
+                let changed = db.save_apk_install(
+                    &self.item.install_id,
+                    &body,
+                    next.active(),
+                    next == Phase::Installed,
+                )?;
+                if let (true, Some(json)) = (changed, evidence) {
+                    db.set_apk_inventory(&self.item.package_name, Some(&json))?;
+                }
+                Ok(changed)
+            })
+            .map_err(|_| STORAGE)?;
+        if !changed {
             return Err(STALE);
         }
         r.revision += 1;
@@ -277,14 +335,7 @@ impl Receipt {
                     actual.package_name == item.package_name
                         && actual.version_code == item.version_code
                         && actual.version_name == self.version_name
-                        && !actual.signer_sha256.is_empty()
-                        && actual.signer_sha256.len() == self.signer_sha256.len()
-                        && self.signer_sha256.iter().all(|sig| {
-                            actual
-                                .signer_sha256
-                                .iter()
-                                .any(|s| s.eq_ignore_ascii_case(sig))
-                        })
+                        && inventory::same_signers(&actual.signer_sha256, &self.signer_sha256)
                 }) {
                     Phase::Installed
                 } else {
@@ -294,6 +345,26 @@ impl Receipt {
             other => Phase::failure(other),
         }
     }
+}
+
+pub(super) fn legacy(body: &str) -> Result<Managed> {
+    let row: Receipt = serde_json::from_str(body).map_err(|_| STORAGE)?;
+    if row.item.status != Phase::Installed {
+        return Err(STORAGE);
+    }
+    Ok(row.managed())
+}
+
+pub(super) fn idle(state: &AppState, app: &str, package: &str) -> Result<()> {
+    if state
+        .db()
+        .map_err(|_| STORAGE)?
+        .active_apk_install(app, package)
+        .map_err(|_| STORAGE)?
+    {
+        return Err("already_started");
+    }
+    Ok(())
 }
 
 fn receipts(state: &AppState) -> Result<Vec<Receipt>> {
@@ -307,18 +378,31 @@ fn receipts(state: &AppState) -> Result<Vec<Receipt>> {
         .collect()
 }
 
-fn snapshot(state: &AppState, r: &Registry) -> Result<InstallSnapshot> {
+fn snapshot(state: &AppState, r: &mut Registry) -> Result<InstallSnapshot> {
     let mut installs = Vec::new();
-    let mut installed = Vec::new();
-    let mut seen = HashSet::new();
+    let mut installed = inventory::managed(state)?;
+    {
+        let db = state.db().map_err(|_| STORAGE)?;
+        for row in &mut installed {
+            if let Some(check) = &mut row.update {
+                let repo = db.release_source(&row.app_id).map_err(|_| STORAGE)?;
+                if repo != check.release_repo
+                    || (repo != row.release_repo && check.status != "source_changed")
+                {
+                    check.status = "source_changed".into();
+                    check.release_repo = repo;
+                    db.set_apk_inventory(
+                        &row.package_name,
+                        Some(&serde_json::to_string(row).map_err(|_| STORAGE)?),
+                    )
+                    .map_err(|_| STORAGE)?;
+                    r.revision += 1;
+                }
+            }
+        }
+    }
     for row in receipts(state)? {
         let item = row.item;
-        if item.status == Phase::Installed && seen.insert(item.package_name.clone()) {
-            installed.push(Installed {
-                item: item.clone(),
-                version_name: row.version_name,
-            });
-        }
         if r.tasks.iter().any(|t| t.attempt_id == item.attempt_id) {
             installs.push(item);
         }
@@ -331,7 +415,7 @@ fn snapshot(state: &AppState, r: &Registry) -> Result<InstallSnapshot> {
 }
 
 impl CoreRuntime {
-    async fn install_access<T: Send + 'static>(
+    pub(super) async fn install_access<T: Send + 'static>(
         &self,
         f: impl FnOnce(&AppState, &mut Registry) -> Result<T> + Send + 'static,
     ) -> Result<T> {
@@ -357,8 +441,11 @@ impl CoreRuntime {
             .spawn(&self.tokio, async move {
                 core.recheck_apk(request.attempt_id.clone(), device.clone())
                     .await?;
+                let report = core
+                    .package_for_attempt(request.attempt_id.clone(), &installer)
+                    .await?;
                 let mut row = core
-                    .install_access(move |s, r| Receipt::reserve(s, r, request))
+                    .install_access(move |s, r| Receipt::reserve(s, r, request, report))
                     .await?;
                 let outcome = core.submit_apk(&mut row, device, &installer).await;
                 core.install_access(move |state, r| {
@@ -404,7 +491,7 @@ impl CoreRuntime {
             }
         };
         row.session_id = Some(session);
-        let bound = row.clone();
+        let mut bound = row.clone();
         let saved = self
             .install_access(move |state, r| {
                 let task = r
@@ -412,20 +499,25 @@ impl CoreRuntime {
                     .iter()
                     .find(|t| t.attempt_id == bound.item.attempt_id && t.complete())
                     .ok_or(STALE)?;
-                task.check_selection(state, &device).map_err(|_| STALE)?;
+                bound.release_id = Some(task.check_selection(state, &device).map_err(|_| STALE)?);
                 // Commit can hand off control before the bridge returns. A durable
                 // binding must already exist when the first callback arrives.
-                bound.persist(state, r)
+                bound.persist(state, r)?;
+                Ok(bound.release_id)
             })
             .await;
-        if let Err(reason) = saved {
-            installer.abandon(row.target()).await;
-            return Err(reason);
+        match saved {
+            Ok(release_id) => row.release_id = release_id,
+            Err(reason) => {
+                installer.abandon(row.target()).await;
+                return Err(reason);
+            }
         }
         installer.commit(row.target()).await
     }
 
     pub async fn apk_installs(&self, installer: impl ApkInstaller) -> Result<InstallSnapshot> {
+        self.reconcile_inventory(&installer).await?;
         let pending = self
             .install_access(|state, r| {
                 Ok(receipts(state)?

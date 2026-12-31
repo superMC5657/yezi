@@ -18,6 +18,10 @@
     "allow-apk-installs",
     "allow-install-apk",
     "allow-install-permission",
-    "allow-install-settings"
+    "allow-install-settings",
+    "allow-preview-apk-install",
+    "allow-preview-apk-link",
+    "allow-manage-apk",
+    "allow-check-apk-updates"
   ]
 }

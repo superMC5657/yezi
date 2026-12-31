@@ -28,7 +28,8 @@ internal data class InstallTarget(
     val name: String,
     val session: Int,
     val sha256: String,
-    val size: Long
+    val size: Long,
+    val expected: PackageIdentity? = null
 ) {
     init {
         val id = Regex("[0-9a-f]{32}")

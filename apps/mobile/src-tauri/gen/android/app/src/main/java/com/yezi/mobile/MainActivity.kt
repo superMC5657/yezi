@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.View
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -27,6 +28,12 @@ class MainActivity : TauriActivity() {
     }
 
     private var browser: WebView? = null
+
+    // The system result only wakes the snapshot reader. Success, cancellation
+    // and an interrupted request all need a fresh observation of the package.
+    internal val uninstaller = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        browser?.evaluateJavascript("window.dispatchEvent(new Event('yezi://downloads-changed'))", null)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()

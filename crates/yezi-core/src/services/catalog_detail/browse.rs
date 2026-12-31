@@ -4,7 +4,7 @@ use crate::AppResult;
 use serde::Serialize;
 
 pub(in crate::services) mod apk;
-mod mapping;
+pub(in crate::services) mod mapping;
 pub use apk::{AndroidDevice, ApkChoices};
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ import type { CatalogRow } from './commands';
 import { AppIcon, Loading, Notice } from './components';
 import { ApkPicker } from './ApkPicker';
 import { DetailDownload } from './Downloads';
+import { LinkButton, type ManagementTarget } from './InstalledApps';
 import type { Downloads } from './useDownloads';
 import type { useFavorites } from './useFavorites';
 
@@ -16,14 +17,14 @@ function sameTargets(a: Detail | undefined, b: Detail) {
   return !!a.apk?.revision && a.apk.revision === b.apk?.revision;
 }
 
-function useDetail(id: string, automatic: boolean, offline: boolean, revision?: string) {
+function useDetail(id: string, automatic: boolean, offline: boolean, refreshOnOpen: boolean, revision?: string) {
   const [detail, setDetail] = useState<Detail>();
   const [choice, select] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   // A new snapshot may arrive while the user is waiting for a refresh receipt.
-  const manual = useRef<{ request?: Promise<Detail>; origin?: Detail } | null>(null);
+  const manual = useRef<{ request?: Promise<Detail>; origin?: Detail } | null>(refreshOnOpen ? {} : null);
   useLayoutEffect(() => {
     if (revision === undefined) return;
     const refresh = manual.current;
@@ -94,11 +95,12 @@ function useDetail(id: string, automatic: boolean, offline: boolean, revision?: 
   return { detail, failed, loading, choice, select, retry, refresh: () => { manual.current = {}; retry(); } };
 }
 
-export function DetailPage({ app, favorites, downloads, automatic, offline, revision }: {
+export function DetailPage({ app, favorites, downloads, automatic, offline, revision, refreshOnOpen, manage }: {
   app: CatalogRow; favorites: ReturnType<typeof useFavorites>; downloads: Downloads; automatic: boolean;
+  refreshOnOpen: boolean; manage: (target: ManagementTarget) => void;
   offline: boolean; revision?: string;
 }) {
-  const { detail, failed, loading, choice, select, refresh, retry } = useDetail(app.id, automatic, offline, revision);
+  const { detail, failed, loading, choice, select, refresh, retry } = useDetail(app.id, automatic, offline, refreshOnOpen, revision);
   const saved = favorites.apps?.some(row => row.id === app.id);
   const busy = favorites.pending.has(app.id);
   const cached = detail?.cached_at != null;
@@ -120,6 +122,7 @@ export function DetailPage({ app, favorites, downloads, automatic, offline, revi
       <button className="btn-fluent btn-ghost" onClick={refresh} aria-busy={loading} disabled={loading || offline}>
         <RefreshCw className={loading ? 'icon-spin' : undefined} aria-hidden="true" />刷新详情
       </button>
+      <LinkButton app={app} manage={manage} />
     </div>
     {favorites.readFailed && <Notice retry={favorites.retry}>无法读取收藏</Notice>}
     {favorites.failed.has(app.id) && <Notice>收藏保存失败，原有状态已保留</Notice>}

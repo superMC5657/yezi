@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import type { DownloadTask } from '../src/useDownloads';
-import type { Install } from '../src/useInstalls';
+import type { Install, InstallPreview, ManagedApp } from '../src/useInstalls';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
@@ -26,13 +26,16 @@ const row: Install = {
 
 function snapshot(revision: number, status?: Install['status'], install_id = row.install_id) {
   const installs = status ? [{ ...row, status, install_id }] : [];
-  return { enabled: true, revision, installs, installed: status === 'installed' ? installs : [] };
+  const installed: ManagedApp[] = status === 'installed' ? [{ ...row, id: install_id,
+    visibility: 'confirmed', origin: 'yezi', release_repo: task.release_repo, signer_sha256: task.facts!.signer_sha256 }] : [];
+  return { enabled: true, revision, installs, installed };
 }
 
 const downloads = vi.fn<() => Promise<{revision: number; tasks: DownloadTask[]}>>();
 const read = vi.fn<() => Promise<ReturnType<typeof snapshot>>>();
 const submit = vi.fn<(args: {request: {installId: string}}) => Promise<ReturnType<typeof snapshot>>>();
 const permission = vi.fn<() => Promise<boolean>>();
+const previewInstall = vi.fn<() => Promise<InstallPreview>>();
 const settings = vi.fn<() => Promise<void>>();
 const button = (name: string) => screen.getByRole('button', { name });
 const click = (name: string) => fireEvent.click(button(name));
@@ -50,6 +53,7 @@ beforeEach(() => {
   history.pushState({ tab: 'mine', downloads: true }, '');
   downloads.mockResolvedValue({ revision: 1, tasks: [task] });
   read.mockResolvedValue(snapshot(1));
+  previewInstall.mockResolvedValue({ id: 'preview', previous: null, source_changed: false });
   settings.mockResolvedValue();
   vi.mocked(invoke).mockImplementation(async (name, args) => {
     switch (name) {
@@ -68,6 +72,7 @@ beforeEach(() => {
       };
       case 'apk_downloads': return downloads();
       case 'apk_installs': return read();
+      case 'preview_apk_install': return previewInstall();
       case 'install_apk': return submit(args as Parameters<typeof submit>[0]);
       case 'install_permission': return permission();
       case 'install_settings': return settings();
@@ -84,6 +89,7 @@ afterEach(() => {
 async function prompt() {
   render(<App />);
   fireEvent.click(await screen.findByRole('button', { name: '安装' }));
+  await screen.findByRole('button', { name: '确认安装' });
   return within(screen.getByRole('dialog', { name: '确认安装' }));
 }
 
@@ -102,7 +108,7 @@ it('binds the displayed APK, only submits on explicit consent and ignores double
   expect(submit).toHaveBeenCalledTimes(1);
   expect(submit).toHaveBeenCalledWith({ request: {
     attemptId: task.attempt_id, installId: expect.stringMatching(/^[a-f0-9]{32}$/),
-    previousInstallId: null, allowUnverified: false,
+    previousInstallId: null, allowUnverified: false, allowSourceChange: false, previewId: 'preview',
   } });
   const { installId } = submit.mock.calls[0][0].request;
   read.mockResolvedValue(snapshot(4, 'installed', installId));
@@ -127,6 +133,7 @@ it('requires separate consent for an absent digest and resets it on dismissal an
   await dismissed();
   expect(submit).not.toHaveBeenCalled();
   click('安装');
+  await screen.findByRole('button', { name: '确认安装' });
   for (let count = 1; count <= 2; count++) {
     expect(button('确认安装').hasAttribute('disabled')).toBe(true);
     fireEvent.click(screen.getByRole('checkbox'));
@@ -161,6 +168,7 @@ it('never replays settings or submits after cancel, failure, or a delayed IPC re
   await dismissed();
   expect(settings).not.toHaveBeenCalled();
   click('安装');
+  await screen.findByRole('button', { name: '确认安装' });
   click('确认安装');
   fireEvent.click(await screen.findByText('打开设置'));
   await screen.findByText(/无法打开系统设置/);
@@ -199,6 +207,7 @@ it('keeps the current task available after switching assets while a system decis
   await screen.findByText('下载并核验');
   fireEvent.click(screen.getByRole('button', { name: /sample.apk/ }));
   click('重试安装');
+  await screen.findByRole('button', { name: '确认安装' });
   expect(screen.getByRole('dialog').textContent).toContain(task.file_name);
   expect(submit).not.toHaveBeenCalled();
 });
@@ -222,6 +231,7 @@ it.each([
   render(<App />);
   await screen.findByText(message);
   click('重试安装');
+  await screen.findByRole('button', { name: '确认安装' });
   expect(submit).not.toHaveBeenCalled();
   click('确认安装');
   await dismissed();
@@ -388,6 +398,7 @@ it('preserves the app name from a completed task outside the startup preview thr
   fireEvent.click(await screen.findByRole('button', { name: '查看详情' }));
   const detail = await screen.findByRole('main', { name: 'Offline Sample' });
   fireEvent.click(await within(detail).findByRole('button', { name: '安装' }));
+  await screen.findByRole('button', { name: '确认安装' });
   const dialog = within(screen.getByRole('dialog'));
   expect(dialog.getByText('Offline Sample')).toBeTruthy();
   expect(dialog.getByText(app.id)).toBeTruthy();
@@ -423,4 +434,83 @@ it('discards a late rejection once the confirmed download is replaced', async ()
   await act(async () => fail());
   expect(screen.queryByText(/无法读取设备信息/)).toBeNull();
   expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['same_version', /版本码与已安装的应用相同/],
+  ['downgrade', /无法降级/],
+  ['signature', /无法确认签名兼容/],
+  ['unlinked', /请先在项目详情中关联/],
+  ['not_visible', /系统限制了包查询/],
+  ['conflict', /对应关系不明确/],
+] as const)('prevents confirmation when the core reports %s before submission', async (error, message) => {
+  previewInstall.mockRejectedValue(error);
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: '安装' }));
+  await screen.findByText(message);
+  expect(invoke).toHaveBeenCalledWith('preview_apk_install', { attemptId: task.attempt_id });
+  expect(screen.queryByRole('button', { name: /确认安装|确认更新|卸载/ })).toBeNull();
+  expect(submit).not.toHaveBeenCalled();
+  expect(permission).not.toHaveBeenCalled();
+});
+
+it('keeps source change consent distinct from digest risk and binds both to the latest preview', async () => {
+  const previous: ManagedApp = {
+    ...row, id: 'old', version_code: 41, origin: 'manual', visibility: 'confirmed',
+    release_repo: 'test/old', signer_sha256: task.facts!.signer_sha256,
+  };
+  previewInstall.mockResolvedValueOnce({ id: 'review1', previous, source_changed: true })
+    .mockResolvedValue({ id: 'review2', previous, source_changed: true });
+  read.mockResolvedValue({ ...snapshot(1), installed: [previous] });
+  downloads.mockResolvedValue({ revision: 1, tasks: [unverified] });
+  submit.mockRejectedValueOnce('permission_required').mockResolvedValue(snapshot(2, 'pending'));
+  permission.mockResolvedValue(true);
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: '安装' }));
+  const update = await screen.findByRole('button', { name: '确认更新' });
+  expect(screen.getByText('test/old')).toBeTruthy();
+  expect(within(screen.getByRole('dialog')).getByText('2.0 #41')).toBeTruthy();
+  expect(screen.getByText(/#42/)).toBeTruthy();
+  expect(update.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', { name: /未校验/ }));
+  expect(update.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', { name: /发布仓/ }));
+  fireEvent.click(update);
+  fireEvent.click(await screen.findByText('打开设置'));
+  await signal('visibilitychange', document);
+  await screen.findByText(/已获得来源授权/);
+  expect(button('确认更新').hasAttribute('disabled')).toBe(true);
+  for (const check of screen.getAllByRole('checkbox')) {
+    expect(check.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(check);
+  }
+  click('确认更新');
+  await dismissed();
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(submit).toHaveBeenLastCalledWith({ request: expect.objectContaining({
+    attemptId: task.attempt_id, previewId: 'review2', allowSourceChange: true, allowUnverified: true,
+  }) });
+});
+
+it('invalidates an open update and clears source consent when an external install changes the package', async () => {
+  const previous: ManagedApp = {
+    ...row, id: 'old', version_code: 40, origin: 'manual', visibility: 'confirmed',
+    release_repo: 'test/old', signer_sha256: task.facts!.signer_sha256,
+  };
+  const changed = { ...previous, version_code: 41, id: 'changed' };
+  previewInstall.mockResolvedValueOnce({ id: 'first', previous, source_changed: true })
+    .mockResolvedValue({ id: 'latest', previous: changed, source_changed: true });
+  read.mockResolvedValue({ ...snapshot(1), installed: [previous] });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: '安装' }));
+  fireEvent.click(await screen.findByRole('checkbox'));
+  expect(button('确认更新').hasAttribute('disabled')).toBe(false);
+  read.mockResolvedValue({ ...snapshot(2), installed: [changed] });
+  await signal('visibilitychange', document);
+  await screen.findByText(/设备上的应用已变更/);
+  expect(screen.queryByRole('button', { name: '确认更新' })).toBeNull();
+  click('重试');
+  await within(screen.getByRole('dialog')).findByText('2.0 #41');
+  expect(button('确认更新').hasAttribute('disabled')).toBe(true);
+  expect(submit).not.toHaveBeenCalled();
 });

@@ -1,0 +1,72 @@
+python -B apps/mobile/tests/apk_samples.py Z:\yz07\samples --updates
+sample signer_sha256 5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147
+conflict signer_sha256 b645b2b9995bdb011b1c66bf042e192d0a74a6b987077dd0a9a53bf39516660b
+24.apk 4207051 c8b8c46a9b6b1a7195d2a3e927a1db9a5dd6ac97050cf41f696d097517d3bf21
+25.apk 4207051 04d7b7c9f3914de6222972735b2a365fc4a44ac1b4d15cf00ea025af1f227bc5
+26.apk 4207051 cf0842e639d29c4c93edbccf00bccd0ea59645ac174ea21208d459d2514fe911
+conflict.apk 4207051 b31ee6a14d288df91ba4d354f20744d073e87334bbdae7fdfa0055a4c1f5ddbe
+variant.apk 4207051 4f6dd8902016d6d7e079153efd0c37f89b401bbce975cfbcb89102aea8176861
+Android Build Tools 36.0.0, OpenJDK 24.0.2
+aapt2 dump badging + dump permissions; apksigner.bat verify --verbose --print-certs; zipalign -c -P 16 4
+
+ 24.apk
+package: name='org.yezi.fixture' versionCode='24' versionName='2.5.0' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+minSdkVersion:'24'
+targetSdkVersion:'36'
+launchable-activity: name='org.yezi.sample.Fixture'  label='' icon=''
+permissions: none
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Number of signers: 1
+Signer #1 certificate SHA-256 digest: 5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147
+
+ 25.apk
+package: name='org.yezi.fixture' versionCode='25' versionName='2.5.0' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+minSdkVersion:'24'
+targetSdkVersion:'36'
+launchable-activity: name='org.yezi.sample.Fixture'  label='' icon=''
+permissions: none
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Number of signers: 1
+Signer #1 certificate SHA-256 digest: 5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147
+
+ 26.apk
+package: name='org.yezi.fixture' versionCode='26' versionName='2.5.0' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+minSdkVersion:'24'
+targetSdkVersion:'36'
+launchable-activity: name='org.yezi.sample.Fixture'  label='' icon=''
+permissions: none
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Number of signers: 1
+Signer #1 certificate SHA-256 digest: 5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147
+
+ conflict.apk
+package: name='org.yezi.fixture' versionCode='27' versionName='2.5.0' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+minSdkVersion:'24'
+targetSdkVersion:'36'
+launchable-activity: name='org.yezi.sample.Fixture'  label='' icon=''
+permissions: none
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Number of signers: 1
+Signer #1 certificate SHA-256 digest: b645b2b9995bdb011b1c66bf042e192d0a74a6b987077dd0a9a53bf39516660b
+
+ variant.apk
+package: name='org.yezi.other' versionCode='27' versionName='2.5.0' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+minSdkVersion:'24'
+targetSdkVersion:'36'
+launchable-activity: name='org.yezi.sample.Fixture'  label='' icon=''
+permissions: none
+Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Number of signers: 1
+Signer #1 certificate SHA-256 digest: 5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147
+
+PASS 5 launchable APKs, single certificate per APK, only conflict differs

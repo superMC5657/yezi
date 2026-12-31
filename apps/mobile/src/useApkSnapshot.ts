@@ -46,12 +46,14 @@ export function useApkSnapshot<Snapshot extends { revision: number }>(
     function pause() {
       disposed = true;
       window.removeEventListener('yezi://downloads-changed', read);
+      window.removeEventListener('yezi://catalog-changed', read);
       window.removeEventListener('orientationchange', read);
       document.removeEventListener('visibilitychange', read);
     }
     function resume() {
       disposed = false;
       window.addEventListener('yezi://downloads-changed', read);
+      window.addEventListener('yezi://catalog-changed', read);
       window.addEventListener('orientationchange', read);
       document.addEventListener('visibilitychange', read);
       void read();

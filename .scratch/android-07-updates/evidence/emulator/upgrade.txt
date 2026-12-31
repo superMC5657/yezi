@@ -1,0 +1,52 @@
+after
+no routes or reverse mappings
+replay afe02961317a9b0ff7a456bbbd19c2807357e58ca6e4caf6a3ea6b98e9683c49 Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 1802
+WaitTime: 1813
+Complete
+07-recovered 3818 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新  当前离线，显示上次检查结果  YF Yezi Fixture 2.5.0 #25 · org.
+snap 07-recovered revision 1 current [('installed', 25)] managed [{'id': '6a037eddb3e10fa95caa7cc7a1125c80', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.5.0', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+seq,active,installed ['1|0|1']
+favorites yezi/fixture
+sessions [(902140054, 'success')]
+snap 07-repeated revision 1 current [('installed', 25)] managed [{'id': '6a037eddb3e10fa95caa7cc7a1125c80', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.5.0', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+actual 04d7b7c9f3914de6222972735b2a365fc4a44ac1b4d15cf00ea025af1f227bc5
+check from My Apps, isolated online event
+HTTPS connected host-17 tcp:18706 tcp:18706
+true
+07-found 3818 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新 YF Yezi Fixture 2.5.0 #25 → v2.6.0 发现新版本，待核对 更新
+snap 07-found revision 2 current [('installed', 25)] managed [{'id': '6a037eddb3e10fa95caa7cc7a1125c80', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.5.0', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': {'status': 'found', 'version': 'v2.6.0', 'release_repo': 'yezi/fixture'}}]
+all requests during check: ['127.0.0.1 - - [01/Jan/2027 06:27:39] "GET /repos/yezi/fixture/releases/latest HTTP/1.1" 200 -']
+downloads still 1
+07-detail 3818 [412, 818, 2.625] [[184.76190185546875, 766, 951, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixtu
+07-download 3818 [412, 818, 2.625] [[151.23809814453125, 766, 918, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixtu
+HTTPS disconnected, no IPv4 routes, no IPv6 default route, airplane mode=1
+07-confirm 3818 [412, 818, 2.625] [[151.23809814453125, 766, 918, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixtu
+mCurrentFocus=Window{14342d u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+seq,active,installed ['1|0|1', '2|1|0']
+favorites yezi/fixture
+sessions [(902140054, 'success'), (497953115, 'pending')]
+07-cancel 3818 [412, 818, 2.625] [[0, 766, 943, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixtu
+snap 07-cancel revision 11 current [('cancelled', 26)] managed [{'id': '6a037eddb3e10fa95caa7cc7a1125c80', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.5.0', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': {'status': 'found', 'version': 'v2.6.0', 'release_repo': 'yezi/fixture'}}]
+Retry button below viewport. Scrolled before continuing.
+
+retry
+07-cancel-scrolled 3818 [412, 818, 2.625] [[176.76190185546875, 766, 943, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixtu
+07-retry 3818 [412, 818, 2.625] [[176.76190185546875, 766, 943, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixtu
+mCurrentFocus=Window{670bcb8 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+seq,active,installed ['1|0|1', '2|0|0', '3|1|0']
+favorites yezi/fixture
+sessions [(878489566, 'pending'), (902140054, 'success'), (497953115, 'cancelled')]
+07-success 3818 [412, 818, 2.625] [[116.57142639160156, 766, 883, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情 项目信息 源码仓 yezi/fixture 有效发布仓 yezi/fixtu
+07-upgraded 3818 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 本地收
+snap 07-upgraded revision 16 current [('installed', 26)] managed [{'id': '548201af4c8087c494793633df23c51f', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.6.0', 'release_id': '736', 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+actual cf0842e639d29c4c93edbccf00bccd0ea59645ac174ea21208d459d2514fe911
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(878489566, 'success'), (902140054, 'success'), (497953115, 'cancelled')]
+mCurrentFocus=Window{112dc77 u0 org.yezi.fixture/org.yezi.sample.Fixture}

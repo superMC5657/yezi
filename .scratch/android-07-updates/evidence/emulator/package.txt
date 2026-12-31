@@ -1,0 +1,126 @@
+visibility
+no routes or reverse mappings
+x86_64 c3843a49e522015ae2db56dc444dd2ccafb70d4a87e5c12378f57e2a74bfde5c Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 972
+WaitTime: 977
+Complete
+07-restricted 4837 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 查询受
+snap 07-restricted revision 1 current [] managed [{'id': '37f28365153a93aa52f2a2ae34748277', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'restricted', 'version': 'v2.6.0', 'release_id': '736', 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+replay afe02961317a9b0ff7a456bbbd19c2807357e58ca6e4caf6a3ea6b98e9683c49 Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 868
+WaitTime: 870
+Complete
+07-restored 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新  当前离线，显示上次检查结果  YF Yezi Fixture 2.5.0 #26 · org.
+snap 07-restored revision 1 current [] managed [{'id': '0ca5c8dccd41f57c76426fc02604985a', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.6.0', 'release_id': '736', 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+same actual hash cf0842e639d29c4c93edbccf00bccd0ea59645ac174ea21208d459d2514fe911
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(878489566, 'success'), (902140054, 'success'), (497953115, 'cancelled')]
+
+remove
+no routes or reverse mappings
+07-manage 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新  当前离线，显示上次检查结果  YF Yezi Fixture 2.5.0 #26 · org.
+07-uninstall 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新  当前离线，显示上次检查结果  YF Yezi Fixture 2.5.0 #26 · org.
+mCurrentFocus=Window{5347c8f u0 com.android.packageinstaller/com.android.packageinstaller.UninstallerActivity}
+07-kept 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新  当前离线，显示上次检查结果  YF Yezi Fixture 2.5.0 #26 · org.
+snap 07-kept revision 1 current [] managed [{'id': '0ca5c8dccd41f57c76426fc02604985a', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'yezi', 'visibility': 'confirmed', 'version': 'v2.6.0', 'release_id': '736', 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+07-unlink 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新  当前离线，显示上次检查结果  YF Yezi Fixture 2.5.0 #26 · org.
+07-unlinked 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] Yezi Fixture 已取消关联 YeZi 我的 下载任务 1 我的应用 0  安装应用后，或在项目详情中关联已装应用，即可在这里检查更新。  本
+snap 07-unlinked revision 2 current [] managed []
+after unlink cf0842e639d29c4c93edbccf00bccd0ea59645ac174ea21208d459d2514fe911 yezi/fixture
+07-link 4997 [412, 818, 2.625] [[0, 766, 986, 412, 412]] YF Yezi Fixture  专用模拟器测试包  取消收藏 刷新详情 关联已装应用  当前离线，显示缓存详情  项目信息 源码仓 yezi/fix
+07-linked 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新  当前离线，显示上次检查结果  YF Yezi Fixture 2.5.0 #26 · org.
+snap 07-linked revision 3 current [] managed [{'id': '246ff4c95464b54aa138e000a34d362a', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'confirmed', 'version': '', 'release_id': None, 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+07-manage 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新  当前离线，显示上次检查结果  YF Yezi Fixture 2.5.0 #26 · org.
+07-uninstall 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新  当前离线，显示上次检查结果  YF Yezi Fixture 2.5.0 #26 · org.
+mCurrentFocus=Window{4c3eb79 u0 com.android.packageinstaller/com.android.packageinstaller.UninstallerActivity}
+07-removed 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #26 · org.yezi.fixture 已移除
+snap 07-removed revision 4 current [] managed [{'id': 'b521177b967358edaee6dc6393d0486d', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'removed', 'version': '', 'release_id': None, 'version_code': 26, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(878489566, 'success'), (902140054, 'success'), (497953115, 'cancelled')]
+external installation while Yezi is in background
+Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 224
+WaitTime: 229
+Complete
+07-external 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 检查更新  当前离线，显示上次检查结果  YF Yezi Fixture 2.5.0 #25 · org.
+snap 07-external revision 5 current [] managed [{'id': '13bbdf4b1e16d8900cbecf289b8001db', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'confirmed', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+external removal while Yezi is in background
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 179
+WaitTime: 206
+Complete
+07-external-removed 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 已移除
+snap 07-external-removed revision 6 current [] managed [{'id': '14e2798d034f231bc6fa6c51682e7fc1', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'removed', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(878489566, 'success'), (902140054, 'success'), (497953115, 'cancelled')]
+
+theme
+no routes or reverse mappings
+install other signer externally Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 148
+WaitTime: 151
+Complete
+07-conflict 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 身份不
+snap 07-conflict revision 7 current [] managed [{'id': 'a11fd30626bc3e4bcc15c98b2171eaa5', 'app_id': 'yezi/fixture', 'app_name': 'Yezi Fixture', 'package_name': 'org.yezi.fixture', 'release_repo': 'yezi/fixture', 'origin': 'manual', 'visibility': 'conflict', 'version': '', 'release_id': None, 'version_code': 25, 'version_name': '2.5.0', 'signer_sha256': ['5385dd50b72beaa3604109d29d42724e41db5cfa05576921fb741e3d51a4a147'], 'update': None}]
+identity mismatch b31ee6a14d288df91ba4d354f20744d073e87334bbdae7fdfa0055a4c1f5ddbe
+07-dark 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 身份不
+07-landscape 4997 [818, 388, 2.625] [[0, 272, 344, 818, 818]] YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 身份不
+07-landscape-back 4997 [818, 388, 2.625] [[0, 272, 344, 818, 818]] YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 身份不
+remove own conflicting sample Success
+07-rechecked 4997 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 我的应用 1 重新核对 YF Yezi Fixture 2.5.0 #25 · org.yezi.fixture 已移除
+browse 7e0947f61656a33bd7ee8bca2eb6a2d0cb4a666aea0c0693bb569a30ba46fe49 Performing Streamed Install
+Success
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 871
+WaitTime: 876
+Complete
+07-browse 5824 [412, 818, 2.625] [[0, 702, 702, 412, 412]] YeZi 我的 下载任务 1 本地收藏 1 YF Yezi Fixture 专用模拟器测试包 首页 发现 我的
+snap 07-browse revision 0 current [] managed []
+seq,active,installed ['1|0|1', '2|0|0', '3|0|1']
+favorites yezi/fixture
+sessions [(878489566, 'success'), (902140054, 'success'), (497953115, 'cancelled')]
+
+teardown
+No reverse or forward mappings
+OK: killing emulator, bye bye
+OK
+List of devices attached
+emulator-5578          device product:sdk_phone64_x86_64 model:Android_SDK_built_for_x86_64 device:emu64x transport_id:12
+Emulator present=True
+Server present=False
+Private key present=False
+List of devices attached
+Emulator present=False

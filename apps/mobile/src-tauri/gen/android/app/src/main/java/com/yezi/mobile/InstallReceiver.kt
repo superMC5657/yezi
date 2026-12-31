@@ -10,7 +10,8 @@ import java.io.File
 
 internal fun JSONObject.installTarget() = InstallTarget(
     getString("attemptId"), getString("installId"), getString("packageName"),
-    optInt("sessionId", -1), getString("sha256"), getLong("size")
+    optInt("sessionId", -1), getString("sha256"), getLong("size"),
+    if (isNull("expected")) null else getJSONObject("expected").expectedIdentity()
 )
 
 // A manifest receiver may run before the WebView or even the Rust runtime.
@@ -43,6 +44,7 @@ internal class InstallInbox(context: Context) : InstallReceipts() {
             put("sessionId", target.session)
             put("sha256", target.sha256)
             put("size", target.size)
+            put("expected", target.expected?.toJson())
             put("status", status)
         }
         check(dir.mkdirs() || dir.isDirectory)

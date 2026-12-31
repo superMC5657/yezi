@@ -17,6 +17,10 @@ fn main() {
             "install_apk",
             "install_permission",
             "install_settings",
+            "preview_apk_install",
+            "preview_apk_link",
+            "manage_apk",
+            "check_apk_updates",
         ]);
         tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
             .expect("Android Tauri configuration");

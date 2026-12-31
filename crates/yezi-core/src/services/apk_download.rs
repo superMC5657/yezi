@@ -19,7 +19,9 @@ use tokio::sync::watch;
 use yezi_net::transfer::{self, PrivateError};
 
 pub(super) mod install;
+pub(super) mod inventory;
 mod registry;
+mod updates;
 pub(crate) use registry::Registry;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -87,6 +89,7 @@ pub struct ApkSnapshot {
 }
 
 struct Selection {
+    release_id: String,
     app_name: String,
     asset: ReleaseAsset,
     checksum: ApkChecksum,
@@ -135,6 +138,7 @@ fn resolve(state: &AppState, app: &str, key: &str, device: &AndroidDevice) -> Re
         .find(|a| a.name == name)
         .ok_or(STALE)?;
     Ok(Selection {
+        release_id: target.id.clone(),
         app_name: detail.core.name,
         asset,
         checksum,

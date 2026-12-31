@@ -274,6 +274,19 @@ button:focus-visible { outline-offset: -1px; }
 .apk-disclosure[aria-expanded=true] svg { transform: rotate(180deg); }
 
 .download-link .lucide-chevron-right { margin-inline-start: auto; }
+.managed-heading, .managed-row { display: flex; align-items: center; }
+.managed-heading { justify-content: space-between; margin-top: 8px; flex-wrap: wrap; }
+.managed-heading h3 { margin: 8px 0; }
+.managed-heading .btn-fluent { padding-inline: 8px; }
+.managed-row .app-card { flex: 1; }
+.managed-row .btn-fill { padding-inline: 10px; }
+.managed-status {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  font-size: var(--font-sm);
+}
+.release-version { color: var(--brand-primary); }
 .apk-start { width: 100%; margin-block: 8px; }
 .apk-task {
   padding-block: 8px;

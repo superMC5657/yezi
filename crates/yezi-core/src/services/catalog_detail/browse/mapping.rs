@@ -10,7 +10,7 @@ pub enum PackageSource {
 }
 
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
-pub(super) struct PackageMapping {
+pub(in crate::services) struct PackageMapping {
     pub name: String,
     pub source: PackageSource,
 }
@@ -66,7 +66,7 @@ fn checked_local(
         })
 }
 
-pub(super) fn resolve(
+pub(in crate::services) fn resolve(
     state: &AppState,
     app_id: &str,
     release_repo: &str,

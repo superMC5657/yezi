@@ -90,6 +90,44 @@ impl Database {
         .map(|count| count == 1)
     }
 
+    pub fn active_apk_install(&self, app: &str, package: &str) -> Result<bool> {
+        self.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM apk_installs JOIN apk_downloads USING(attempt_id)
+             WHERE active=1 AND (app_id=?1 OR package_name=?2))",
+            [app, package],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn apk_inventory_token(&self) -> Result<String> {
+        self.conn()
+            .query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))
+    }
+
+    /// NULL is a deliberate unlink. Only import the latest confirmed session
+    /// when no inventory entry exists, including on databases from older builds.
+    pub fn apk_inventory(&self) -> Result<Vec<(String, bool)>> {
+        self.query_vec(
+            "SELECT evidence, 0 FROM apk_inventory WHERE evidence IS NOT NULL
+             UNION ALL
+             SELECT receipt, 1 FROM apk_installs AS i
+             WHERE installed=1 AND receipt IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM apk_inventory WHERE package_name=i.package_name)
+               AND seq=(SELECT MAX(seq) FROM apk_installs WHERE installed=1 AND package_name=i.package_name)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    pub fn set_apk_inventory(&self, package: &str, evidence: Option<&str>) -> Result<()> {
+        self.exec_write(
+            "INSERT INTO apk_inventory(package_name, evidence) VALUES (?1,?2)
+             ON CONFLICT(package_name) DO UPDATE SET evidence=excluded.evidence",
+            params![package, evidence],
+        )?;
+        Ok(())
+    }
+
     /// Confirmed package evidence survives replacement of the download.
     pub fn apk_install_receipts(&self) -> Result<Vec<String>> {
         self.query_vec(

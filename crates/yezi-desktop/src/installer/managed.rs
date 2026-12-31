@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use yezi_db::Database;
 use yezi_model::models::{InstalledApp, UpdateRule, VersionSource};
 
-pub use yezi_model::is_version_newer;
+pub use yezi_model::{is_version_newer, version::update_allowed};
 
 /// 判断是否应提示此更新（应用冻结与跳过版本规则；隐藏应用仍保留以便规则管理跳过版本）。
 pub fn should_include_update(
@@ -29,15 +29,6 @@ pub fn has_available_update(
 ) -> bool {
     update_allowed(latest, rule)
         && build_changed.unwrap_or_else(|| is_version_newer(current, latest))
-}
-
-pub fn update_allowed(tag: &str, rule: Option<&UpdateRule>) -> bool {
-    !rule.is_some_and(|r| {
-        r.is_frozen
-            || r.skipped_version.as_deref().is_some_and(|s| {
-                s.trim().trim_start_matches('v') == tag.trim().trim_start_matches('v')
-            })
-    })
 }
 
 /// 用上次查到的远端版本按给定本地版本与当前规则重算判定行；无判定行或版本未知时删行，等下次检查。

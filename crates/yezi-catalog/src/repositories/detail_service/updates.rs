@@ -5,6 +5,7 @@ use crate::github::{
     graphql::GqlError,
     update_releases::{self, Repository},
 };
+use futures_util::stream::{self, StreamExt};
 use std::sync::{Mutex, MutexGuard};
 
 pub struct UpdateTarget<'a> {
@@ -213,4 +214,37 @@ impl UpdateBatch {
         }
         Ok(replies)
     }
+}
+
+/// Split requests by repository and bound REST concurrency across update surfaces.
+pub async fn release_checks<'a, T: Send + 'a>(
+    state: &'a dyn CatalogHost,
+    sources: DetailSources<'a>,
+    batch: &'a mut UpdateBatch,
+    items: Vec<T>,
+    target: for<'b> fn(&'b T) -> Option<UpdateTarget<'b>>,
+) -> crate::AppResult<(
+    &'a UpdateBatch,
+    impl futures_util::Stream<Item = (T, Option<Result<LightweightRelease, String>>)> + 'a,
+)> {
+    let targets: Vec<_> = items.iter().filter_map(target).collect();
+    let mut replies = batch
+        .fetch(state, sources.github_api_base, &targets)
+        .await?;
+    let batch = &*batch;
+    Ok((
+        batch,
+        stream::iter(items)
+            .map(move |item| {
+                let requested = target(&item).map(|t| (t.id.to_owned(), replies.remove(t.id)));
+                async move {
+                    let result = match requested {
+                        Some((id, reply)) => Some(batch.resolve(state, sources, &id, reply).await),
+                        None => None,
+                    };
+                    (item, result)
+                }
+            })
+            .buffer_unordered(6),
+    ))
 }

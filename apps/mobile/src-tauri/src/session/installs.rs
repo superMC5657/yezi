@@ -5,7 +5,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{future::Future, time::Duration};
 use yezi_core::services::{
-    ApkInstaller, InstallReport, InstallSnapshot, InstallTarget, StartInstall,
+    ActionTarget, ApkInstaller, InstallReport, InstallSnapshot, InstallTarget, PackageReport,
+    StartInstall,
 };
 
 const UNKNOWN: &str = "unavailable";
@@ -95,6 +96,27 @@ impl<T: Transport> Android<T> {
 }
 
 impl<T: Transport> ApkInstaller for Android<T> {
+    async fn package(&self, name: &str) -> Reply<PackageReport> {
+        self.call("queryPackage", json!({"packageName":name})).await
+    }
+
+    async fn launch(&self, target: ActionTarget, uninstall: bool) -> Reply<()> {
+        #[derive(Deserialize)]
+        struct Started {
+            started: bool,
+        }
+        let cmd = if uninstall {
+            "uninstallPackage"
+        } else {
+            "openPackage"
+        };
+        self.call::<Started>(cmd, target)
+            .await?
+            .started
+            .then_some(())
+            .ok_or(UNKNOWN)
+    }
+
     async fn create(&self, target: InstallTarget) -> Reply<i32> {
         match self.call("createInstall", target).await? {
             Created::Session { session_id } if session_id >= 0 => Ok(session_id),
@@ -178,6 +200,74 @@ pub(crate) async fn install_apk(
     })
 }
 
+#[cfg(target_os = "android")]
+async fn management(app: tauri::AppHandle) -> Reply<Android<tauri::AppHandle>> {
+    let android = Android(app);
+    android.enabled().await?.then_some(android).ok_or(UNKNOWN)
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command(rename_all = "camelCase")]
+pub(crate) async fn preview_apk_link(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    app_id: String,
+) -> Reply<yezi_core::services::Managed> {
+    session
+        .running()
+        .await?
+        .preview_apk_link(app_id, &management(app).await?)
+        .await
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command(rename_all = "camelCase")]
+pub(crate) async fn preview_apk_install(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    attempt_id: String,
+) -> Reply<yezi_core::services::InstallPreview> {
+    session
+        .running()
+        .await?
+        .preview_apk_install(attempt_id, &management(app).await?)
+        .await
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub(crate) async fn manage_apk(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+    envelope: tauri::ipc::Request<'_>,
+    request: yezi_core::services::ManageApk,
+) -> Reply<()> {
+    super::downloads::validate_envelope(&envelope)?;
+    session
+        .running()
+        .await?
+        .manage_apk(request, &management(app.clone()).await?)
+        .await?;
+    super::downloads::notify(&app);
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub(crate) async fn check_apk_updates(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+) -> Reply<()> {
+    let core = session.running().await?;
+    let android = management(app.clone()).await?;
+    let device = crate::device::device_info(app.clone())
+        .await
+        .ok_or("device_unknown")?;
+    let result = core.check_apk_updates(device, android).await;
+    super::downloads::notify(&app);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,11 +286,75 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn management_only_forwards_the_bound_package_and_fails_closed() {
+        use yezi_core::services::ManageApk;
+        struct Packages;
+        impl Transport for Packages {
+            async fn invoke(&self, method: &'static str, args: Value) -> Option<Value> {
+                match method {
+                    "installEnabled" => Some(json!({"enabled":true})),
+                    "queryPackage" => {
+                        assert_eq!(args, json!({"packageName":"org.localsend.localsend_app"}));
+                        Some(json!({"status":"visible","installed":{
+                            "package_name":args["packageName"],"version_code":24,
+                            "version_name":"1","signer_sha256":["a".repeat(64)]
+                        }}))
+                    }
+                    "openPackage" | "uninstallPackage" => {
+                        assert_eq!(
+                            args,
+                            json!({"packageName":"org.localsend.localsend_app","versionCode":"24","signerSha256":["a".repeat(64)]})
+                        );
+                        Some(json!({"started":method=="openPackage"}))
+                    }
+                    _ => panic!("unexpected interaction {method}"),
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let paths = (dir.path().to_owned(), dir.path().join("cache"));
+        let session = Session::default();
+        session.open(move || Ok(paths), || {}).await.unwrap();
+        let core = session.running().await.unwrap();
+        let android = Android(Packages);
+        let id = "localsend/localsend";
+        let preview =
+            serde_json::to_value(core.preview_apk_link(id.into(), &android).await.unwrap())
+                .unwrap();
+        let request = |action| json!({"appId":id,"id":preview["id"],"action":action});
+        for key in [
+            "packageName",
+            "signerSha256",
+            "versionCode",
+            "intent",
+            "app_id",
+        ] {
+            let mut forged = request("link");
+            forged[key] = json!(true);
+            assert!(from_value::<ManageApk>(forged).is_err());
+        }
+        for (action, expected) in [
+            ("link", Ok(())),
+            ("open", Ok(())),
+            ("uninstall", Err(UNKNOWN)),
+            ("unlink", Ok(())),
+            ("open", Err("stale")),
+        ] {
+            assert_eq!(
+                core.manage_apk(from_value(request(action)).unwrap(), &android)
+                    .await,
+                expected
+            );
+        }
+        assert!(session.shutdown().await);
+    }
+
     #[test]
     fn install_accepts_only_the_decision_and_attempt_keys() {
         let request = json!({
             "attemptId":"b".repeat(32), "installId":"a".repeat(32),
-            "previousInstallId":null, "allowUnverified":false
+            "previousInstallId":null, "allowUnverified":false, "previewId":"b".repeat(32), "allowSourceChange":false
         });
         assert!(from_value::<StartInstall>(request.clone()).is_ok());
         for key in [
@@ -266,6 +420,7 @@ mod tests {
             package_name: "org.yezi.fixture".into(),
             sha256: "c".repeat(64),
             size: 2048,
+            expected: None,
             session_id: None,
         };
         target.session_id = Some(android.create(target.clone()).await.unwrap());

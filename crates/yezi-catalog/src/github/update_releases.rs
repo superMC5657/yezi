@@ -46,6 +46,7 @@ pub const BATCH_SIZE: usize = 50;
 #[derive(Clone, Copy)]
 pub enum UpdateKind {
     Installed,
+    Android,
     Watched,
 }
 
@@ -80,7 +81,9 @@ pub(crate) async fn fetch(
         api_base: api_base.unwrap_or(super::GITHUB_API_BASE),
         token: auth.token().ok_or(GqlError::Unauthorized)?,
     };
-    let fields = if kind.needs_changelog() {
+    let fields = if matches!(kind, UpdateKind::Android) {
+        "isPrivate latestRelease { id tagName publishedAt releaseAssets(first:100) { pageInfo { hasNextPage } nodes { id name size digest } } }"
+    } else if kind.needs_changelog() {
         "isPrivate latestRelease { id tagName publishedAt description releaseAssets(first:100) { pageInfo { hasNextPage } nodes { id name digest } } }"
     } else {
         "isPrivate latestRelease { id tagName publishedAt }"
@@ -184,7 +187,7 @@ fn parse_release(
     }
     let target = release["id"]
         .as_str()
-        .filter(|_| kind.needs_changelog())
+        .filter(|_| !matches!(kind, UpdateKind::Watched))
         .map(|id| {
             let assets = &release["releaseAssets"];
             let candidates = assets["nodes"]
@@ -213,7 +216,17 @@ fn parse_release(
             }
             .into()
         });
+    let asset_sizes = if matches!(kind, UpdateKind::Android) {
+        release["releaseAssets"]["nodes"]
+            .as_array()?
+            .iter()
+            .map(|n| Some((n["name"].as_str()?.to_owned(), n["size"].as_u64()?)))
+            .collect::<Option<_>>()?
+    } else {
+        Default::default()
+    };
     Some(LightweightRelease {
+        asset_sizes,
         target,
         release_id: release["id"].as_str().map(str::to_owned),
         tag: tag.to_owned(),

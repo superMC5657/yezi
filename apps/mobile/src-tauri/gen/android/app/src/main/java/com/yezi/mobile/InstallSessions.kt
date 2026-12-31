@@ -36,6 +36,7 @@ internal class InstallSessions(private val context: Context) {
         val result = JSONObject()
         require(target.session < 0 && inbox.read(target.install) == null)
         if (!context.installAllowed()) return result.put("error", "permission_required")
+        if (!context.observePackage(target.name).matches(target.expected)) return result.put("error", "conflict")
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(target.name)
             setSize(target.size)
@@ -79,6 +80,7 @@ internal class InstallSessions(private val context: Context) {
                     !context.installAllowed() -> "denied"
                     !stage(target, session) -> "file_changed"
                     !context.installAllowed() -> "denied"
+                    !context.observePackage(target.name).matches(target.expected) -> "conflict"
                     else -> {
                         val callback = Intent(context, InstallReceiver::class.java).setAction(target.install)
                         val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
@@ -118,7 +120,8 @@ internal class InstallSessions(private val context: Context) {
             }
         } else if (binding != null && binding.second == "writing") {
             val bound = binding.first
-            require(target == bound || target == bound.copy(session = -1))
+            val original = target.copy(expected = bound.expected)
+            require(original == bound || original == bound.copy(session = -1))
             writing.remove(target.install)
             runCatching { installer.abandonSession(bound.session) }
             inbox.save(bound, "failed")
@@ -136,7 +139,9 @@ internal class InstallSessions(private val context: Context) {
             put("status", "unknown")
         }
         val (bound, status) = inbox.read(target.install) ?: return result
-        if (bound != target) return result
+        // Recovery may only have the original 06 identifiers. The expected
+        // prior version is an authorization constraint on create/commit.
+        if (bound != target.copy(expected = bound.expected)) return result
         when {
             status == "writing" -> {
                 // Core excludes ongoing submissions. On this serial worker a
@@ -153,7 +158,7 @@ internal class InstallSessions(private val context: Context) {
                     val observed = liveSessionStatus(status, sealed)
                     if (observed == "failed") {
                         installer.abandonSession(target.session)
-                        if (!inbox.advance(target, status, observed)) return result
+                        if (!inbox.advance(bound, status, observed)) return result
                     }
                     result.put("status", observed)
                 }

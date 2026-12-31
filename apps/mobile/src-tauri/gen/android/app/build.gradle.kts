@@ -9,6 +9,18 @@ plugins {
 
 val installs = providers.gradleProperty("yeziInstall").orElse("true").get().toBooleanStrict()
 
+// A miss is ambiguous on Android 11+ unless this exact package is declared.
+// Generate both sides of the visibility check from the same validated names.
+val visiblePackages = if (!installs) emptyList() else {
+    val seed = file("../../../../../../assets/data/catalog.json")
+    val entries = JsonSlurper().parse(seed) as List<*>
+    entries.flatMap {
+        val identifiers = (it as Map<*, *>)["identifiers"] as? Map<*, *>
+        (identifiers?.get("android") as? List<*>)?.filterIsInstance<String>().orEmpty()
+    }.filter { it.matches(Regex("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+")) }
+        .distinct().sorted()
+}
+
 val tauriProperties = Properties().apply {
     val propFile = file("tauri.properties")
     if (propFile.exists()) {
@@ -23,6 +35,7 @@ android {
     namespace = "com.yezi.mobile"
     defaultConfig {
         buildConfigField("boolean", "YEZI_INSTALL", installs.toString())
+        buildConfigField("String", "YEZI_QUERIES", "\"" + visiblePackages.joinToString(",") + "\"")
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.yezi.mobile"
         minSdk = 24
@@ -62,23 +75,17 @@ android {
     }
 }
 
-// Package visibility only covers known Android targets. The runtime still
-// queries one exact package from a bound session, never the inventory.
 abstract class InstallManifest : DefaultTask() {
-    @get:InputFile abstract val catalog: RegularFileProperty
+    @get:Input abstract val packages: ListProperty<String>
     @get:OutputFile abstract val manifest: RegularFileProperty
 
     @TaskAction
     fun generate() {
-        val entries = JsonSlurper().parse(catalog.get().asFile) as List<*>
-        val names = entries.flatMap {
-            val identifiers = (it as Map<*, *>)["identifiers"] as? Map<*, *>
-            (identifiers?.get("android") as? List<*>)?.filterIsInstance<String>().orEmpty()
-        }.filter { it.matches(Regex("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+")) }
-            .toSortedSet()
+        val names = packages.get()
         manifest.get().asFile.writeText("""
             <manifest xmlns:android="http://schemas.android.com/apk/res/android">
                 <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+                <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
                 <queries>
                     ${names.joinToString("\n") { "<package android:name=\"$it\" />" }}
                 </queries>
@@ -93,7 +100,7 @@ abstract class InstallManifest : DefaultTask() {
 if (installs) {
     androidComponents.onVariants { variant ->
         val task = tasks.register<InstallManifest>("${variant.name}InstallManifest") {
-            catalog.set(layout.projectDirectory.file("../../../../../../assets/data/catalog.json"))
+            packages.set(visiblePackages)
         }
         variant.sources.manifests.addGeneratedManifestFile(task, InstallManifest::manifest)
     }

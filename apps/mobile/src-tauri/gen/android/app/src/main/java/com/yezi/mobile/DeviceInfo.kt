@@ -74,6 +74,35 @@ class DeviceInfo(activity: Activity) : Plugin(activity) {
     fun abandonInstall(invoke: Invoke) = install(invoke, InstallSessions::abandon)
 
     @Command
+    fun queryPackage(invoke: Invoke) {
+        installWorker.execute {
+            try {
+                val observation = context.observePackage(invoke.getArgs().getString("packageName"))
+                invoke.resolve(JSObject(observation.toJson().toString()))
+            } catch (_: Exception) {
+                invoke.reject("package_unavailable")
+            }
+        }
+    }
+
+    private fun start(invoke: Invoke, uninstall: Boolean) {
+        val started = try {
+            val args = invoke.getArgs()
+            checkNotNull(MainActivity.resumed).startPackage(args.getString("packageName"), args.expectedIdentity(), uninstall)
+            true
+        } catch (_: Exception) {
+            false
+        }
+        invoke.resolve(JSObject().apply { put("started", started) })
+    }
+
+    @Command
+    fun openPackage(invoke: Invoke) = start(invoke, false)
+
+    @Command
+    fun uninstallPackage(invoke: Invoke) = start(invoke, true)
+
+    @Command
     fun inspect(invoke: Invoke) {
         val attempt = invoke.getArgs().getString("attemptId")
         archiveReader.execute {
