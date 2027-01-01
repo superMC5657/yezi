@@ -42,7 +42,10 @@ class DeviceInfo(activity: Activity) : Plugin(activity) {
     fun readCatalogDocument(invoke: Invoke) = window.catalogDocuments.read(invoke)
 
     @Command
-    fun releaseCatalogDocument(invoke: Invoke) = window.catalogDocuments.release(invoke)
+    fun rollbackCatalogDocument(invoke: Invoke) = window.catalogDocuments.release(invoke, rollback = true)
+
+    @Command
+    fun releaseCatalogDocument(invoke: Invoke) = window.catalogDocuments.release(invoke, rollback = false)
 
     @Command
     fun applyTheme(invoke: Invoke) {

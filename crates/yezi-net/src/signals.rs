@@ -102,6 +102,13 @@ impl QuotaAttempt {
         Self { authority }
     }
 
+    /// A retry may switch transports, but must keep the original credential authority.
+    pub(crate) fn bind_android_route(&mut self, epoch: u64) {
+        if let Some(authority) = &mut self.authority {
+            authority.network_epoch = epoch;
+        }
+    }
+
     /// Reserve an order for an actual transport attempt, including retries.
     pub fn order(&self) -> u64 {
         self.authority

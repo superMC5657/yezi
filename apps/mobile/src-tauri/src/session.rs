@@ -179,7 +179,7 @@ impl Session {
         &self,
         reason: Refresh,
         deadline: Duration,
-        sync: impl FnOnce(Arc<CoreRuntime>) -> F,
+        sync: impl FnOnce(Arc<CoreRuntime>, u64) -> F,
     ) -> Reply<SyncReport>
     where
         F: Future<Output = AppResult<SyncCatalogResult>> + Send + 'static,
@@ -221,7 +221,7 @@ impl Session {
                 rx.clone()
             } else {
                 let (tx, rx) = watch::channel(None);
-                let request = sync(core.clone());
+                let request = sync(core.clone(), revision);
                 if !core.spawn_observer(async move {
                     let outcome = match tokio::time::timeout(deadline, request).await {
                         Err(_) => Err("refresh_timeout"),
@@ -326,15 +326,20 @@ pub(crate) async fn refresh_catalog(
     reason: Refresh,
 ) -> Reply<SyncReport> {
     session
-        .refresh(reason, Duration::from_secs(15), move |core| async move {
-            core.catalog()
-                .sync_with_documents(
-                    matches!(reason, Refresh::Manual),
-                    matches!(reason, Refresh::Documents),
-                    &move |key| Box::pin(sources::read_document(app.clone(), key)),
-                )
-                .await
-        })
+        .refresh(
+            reason,
+            Duration::from_secs(15),
+            move |core, revision| async move {
+                core.catalog()
+                    .sync_with_documents(
+                        revision,
+                        matches!(reason, Refresh::Manual),
+                        matches!(reason, Refresh::Documents),
+                        &move |key| Box::pin(sources::read_document(app.clone(), key)),
+                    )
+                    .await
+            },
+        )
         .await
 }
 

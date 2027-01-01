@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useDocumentEffect } from './useDocumentEffect';
 import { ChevronDown, ChevronUp, RefreshCw, RotateCcw, X, Zap } from 'lucide-react';
 import { SettingsIconButton, SettingsRow } from '../../tauri/src/components/SettingsRow';
 import { CMD, tauriInvoke } from './commands';
@@ -94,7 +95,7 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
     }
   }, [cancelTest]);
 
-  useEffect(() => {
+  useDocumentEffect(() => {
     function reconnect() {
       cancelTest();
       void load();
@@ -112,9 +113,11 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
     window.addEventListener('online', reconnect);
     window.addEventListener('offline', reconnect);
     document.addEventListener('visibilitychange', resume);
-    void load();
+    setSaving(false);
+    reconnect();
     return () => {
       read.current++;
+      editGeneration.current++;
       measurement.current++;
       window.removeEventListener('yezi://settings-changed', imported);
       window.removeEventListener(change, load);
@@ -189,6 +192,7 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
 
   const mirror = shared('settings', 'proxy_title');
   const quota = shared('settings', 'quota_title');
+  const slow = typeof feedback === 'number' && feedback >= 400;
   const Chevron = open ? ChevronUp : ChevronDown;
   return <>
     <SettingsRow title={proxy}>
@@ -210,8 +214,8 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
         </SettingsIconButton>
       </div>
       {typeof feedback === 'number' && <span role="status" className="settings-row-note"
-        style={{ color: feedback >= 400 ? 'var(--status-warning)' : 'var(--status-success)' }}>
-        {feedback} ms · {shared('settings', feedback >= 400 ? 'test_latency_slow' : 'test_latency_ok')}
+        style={{ color: slow ? 'var(--status-warning)' : 'var(--status-success)' }}>
+        {feedback} ms · {shared('settings', slow ? 'test_latency_slow' : 'test_latency_ok')}
       </span>}
       {feedback === 'saved' && <span className="settings-row-note" role="status">{shared('settings', 'proxy_saved')}</span>}
       {feedback === 'invalid' && <span className="settings-row-note" role="alert">

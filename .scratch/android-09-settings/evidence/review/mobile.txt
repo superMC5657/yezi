@@ -1,0 +1,33 @@
+ ✓ tests/appearance.test.tsx (8 tests) 43ms
+ ✓ tests/icons.test.tsx (7 tests) 64ms
+ ✓ tests/network.test.tsx (8 tests) 566ms
+ ✓ tests/catalogSources.test.tsx (15 tests) 1008ms
+ ✓ tests/startup.test.tsx (13 tests) 809ms
+ ✓ tests/language.test.tsx (6 tests) 1436ms
+ ✓ tests/updates.test.tsx (13 tests) 1847ms
+ ✓ tests/downloads.test.tsx (26 tests) 2211ms
+ ✓ tests/installs.test.tsx (44 tests) 4646ms
+ ✓ tests/catalog.test.tsx (30 tests) 5362ms
+ Test Files  10 passed (10)
+      Tests  170 passed (170)
+   Duration  9.53s (transform 1.95s, setup 0ms, collect 12.72s, tests 17.99s, environment 19.97s, prepare 2.30s)
+ ✓ src/styles/layout.test.ts (110 tests) 200ms
+ ✓ src/views/noDirectInvoke.test.ts (7 tests) 297ms
+ ✓ src/services/api/ipcArgsNaming.test.ts (18 tests) 105ms
+ ✓ src/components/countDisplay.test.ts (4 tests) 695ms
+ ✓ src/views/SettingsView/sections/UninstallHistoryRow.test.tsx (14 tests) 1233ms
+ ✓ src/views/SettingsView.test.tsx (31 tests) 4966ms
+ Test Files  6 passed (6)
+      Tests  184 passed (184)
+   Duration  9.23s (transform 1.32s, setup 703ms, collect 3.87s, tests 7.50s, environment 8.82s, prepare 1.91s)
+.......
+----------------------------------------------------------------------
+Ran 7 tests in 0.041s
+
+OK
+render-apk 9 captures, Chromium 141.0.7390.37
+render-base 15 captures, Chromium 141.0.7390.37
+render-downloads 13 captures, Chromium 141.0.7390.37
+render-installs 12 captures, Chromium 141.0.7390.37
+render-settings 14 captures, Chromium 141.0.7390.37
+render-updates 11 captures, Chromium 141.0.7390.37

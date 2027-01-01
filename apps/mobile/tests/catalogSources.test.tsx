@@ -213,3 +213,43 @@ it.each(['before', 'after', 'current', 'failure'])('syncs the newly saved list o
   expect(refresh).toHaveBeenCalledTimes(order === 'current' ? 1 : 2);
   if (order !== 'current') expect(refresh).toHaveBeenLastCalledWith({ reason: 'manual' });
 });
+
+it('counts the rendered draft rows and restores the saved count on cancel', async () => {
+  read.mockResolvedValue({ revision: 1, primary: 'official', sources: [url] });
+  await expand();
+  const badge = () => document.querySelector('.count-badge')?.textContent;
+  expect(badge()).toBe('1');
+  click('移除第 1 个额外源');
+  expect(badge()).toBeUndefined();
+  click('取消');
+  expect(badge()).toBe('1');
+  click('添加源');
+  expect(badge()).toBe('2');
+  click('取消');
+  expect(badge()).toBe('1');
+});
+
+it.each([true, false])('checks a newly saved document offline after old reconnect succeeds=%s', async success => {
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  let commit!: () => void;
+  let receive!: () => void;
+  save.mockImplementationOnce(() => new Promise(resolve => {
+    commit = () => resolve({ revision: 2, primary: 'official', sources: [documentKey] });
+  }));
+  refresh.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    receive = () => success ? resolve(synced) : reject('offline');
+  })).mockResolvedValue({ ...synced, source_revision: 2, documents_only: true });
+  await expand();
+  click('选择文档');
+  await screen.findByText(/本地文档/);
+  click('保存并同步');
+  click('确认保存');
+  online.mockReturnValue(true);
+  fireEvent(window, new Event('online'));
+  await act(async () => commit());
+  online.mockReturnValue(false);
+  fireEvent(window, new Event('offline'));
+  await act(async () => receive());
+  await screen.findByText(/离线，仅同步本地文档/);
+  expect(refresh.mock.calls).toEqual([[{ reason: 'reconnect' }], [{ reason: 'documents' }]]);
+});

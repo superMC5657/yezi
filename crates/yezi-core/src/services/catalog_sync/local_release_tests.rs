@@ -57,6 +57,7 @@ async fn catalog_notification_and_startup_token_precede_slow_local_releases() {
     let result = timeout(
         limit,
         api.sync_documents_from(
+            api.catalog_sources().unwrap().revision,
             false,
             false,
             &|_| panic!("unexpected document"),

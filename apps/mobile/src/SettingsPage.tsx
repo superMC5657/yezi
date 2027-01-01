@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { useDocumentEffect } from './useDocumentEffect';
 import { Check, ChevronDown, Moon, Smartphone, Sun } from 'lucide-react';
 import { SettingsRow } from '../../tauri/src/components/SettingsRow';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
@@ -35,7 +36,8 @@ function useAnchor() {
   const last = useRef<Group>(undefined);
   const writes = useRef(Promise.resolve());
   const [failed, setFailed] = useState(false);
-  useEffect(() => {
+  useDocumentEffect(() => {
+    if (last.current) return () => {};
     let current = true;
     void tauriInvoke<Group | null>(CMD.settingsAnchor, 3000, { anchor: null }).then(anchor => {
       if (!current || last.current || !anchor) return;

@@ -222,10 +222,10 @@ async fn reloads_share_receipts_and_reconnect_only_retries_failure() {
         .unwrap();
     let (late, pending) = oneshot::channel();
     let limit = Duration::from_millis(50);
-    let duplicate = |_| async { panic!("unexpected second request") };
+    let duplicate = |_, _| async { panic!("unexpected second request") };
     let (first, second, reconnect) = tokio::join!(
         biased;
-        session.refresh(Refresh::Startup, limit, |_| async move { Ok(pending.await.unwrap()) }),
+        session.refresh(Refresh::Startup, limit, |_, _| async move { Ok(pending.await.unwrap()) }),
         session.refresh(Refresh::Manual, limit, duplicate),
         session.refresh(Refresh::Reconnect, limit, duplicate)
     );
@@ -243,14 +243,14 @@ async fn reloads_share_receipts_and_reconnect_only_retries_failure() {
     assert!(!snapshot(&core).await.unwrap().apps.unwrap().is_empty());
     assert!(
         session
-            .refresh(Refresh::Manual, limit, |_| async { Ok(response(true)) })
+            .refresh(Refresh::Manual, limit, |_, _| async { Ok(response(true)) })
             .await
             .unwrap()
             .result
             .all_failed
     );
     session
-        .refresh(Refresh::Reconnect, limit, |core| async move {
+        .refresh(Refresh::Reconnect, limit, |core, _| async move {
             core.catalog().notify_catalog_synced(true);
             Ok(response(false))
         })
@@ -277,6 +277,52 @@ async fn reloads_share_receipts_and_reconnect_only_retries_failure() {
 }
 
 #[tokio::test]
+async fn queued_refresh_never_fetches_a_new_document_under_an_old_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::default();
+    let core = session.open(sandbox(dir.path()), || {}).await.unwrap();
+    let revision = core.catalog().catalog_sources().unwrap().revision;
+    let deadline = Duration::from_secs(3);
+    let (scheduled, ready) = oneshot::channel();
+    let (commit, committed) = oneshot::channel();
+    let (old, saved) = tokio::join!(
+        session.refresh(Refresh::Documents, deadline, |core, expected| async move {
+            scheduled.send(expected).unwrap();
+            committed.await.unwrap();
+            core.catalog()
+                .sync_with_documents(expected, false, true, &|_| {
+                    panic!("the queued request must not read the new document")
+                })
+                .await
+        }),
+        async {
+            assert_eq!(ready.await.unwrap(), revision);
+            let key = format!("document:{}", "a".repeat(64));
+            let saved = core
+                .catalog()
+                .save_document_sources(revision, vec![key], true)
+                .unwrap();
+            commit.send(()).unwrap();
+            saved
+        }
+    );
+    assert_eq!(old.unwrap_err(), "refresh_failed");
+    let fresh = session
+        .refresh(Refresh::Documents, deadline, |core, expected| async move {
+            core.catalog()
+                .sync_with_documents(expected, true, true, &|_| {
+                    Box::pin(async { Some(b"[]".to_vec()) })
+                })
+                .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(fresh.source_revision, saved.revision);
+    assert!(fresh.result.updated && !fresh.result.all_failed);
+    assert!(session.shutdown().await);
+}
+
+#[tokio::test]
 async fn reconnect_and_reloaded_webviews_never_join_a_pending_documents_only_read() {
     let dir = tempfile::tempdir().unwrap();
     let session = Session::default();
@@ -285,14 +331,14 @@ async fn reconnect_and_reloaded_webviews_never_join_a_pending_documents_only_rea
     let (start, started) = oneshot::channel();
     let (finish, pending) = oneshot::channel();
     let (local, online) = tokio::join!(
-        session.refresh(Refresh::Documents, deadline, |_| async move {
+        session.refresh(Refresh::Documents, deadline, |_, _| async move {
             start.send(()).unwrap();
             Ok(pending.await.unwrap())
         }),
         async {
             started.await.unwrap();
             let online = session
-                .refresh(Refresh::Reconnect, deadline, |_| async {
+                .refresh(Refresh::Reconnect, deadline, |_, _| async {
                     Ok(response(false))
                 })
                 .await
@@ -306,7 +352,7 @@ async fn reconnect_and_reloaded_webviews_never_join_a_pending_documents_only_rea
     assert!(!online.documents_only && !online.result.all_failed);
     for reason in [Refresh::Startup, Refresh::Reconnect] {
         let reused = session
-            .refresh(reason, deadline, |_| async { panic!("already synced") })
+            .refresh(reason, deadline, |_, _| async { panic!("already synced") })
             .await
             .unwrap();
         assert!(!reused.documents_only && !reused.result.all_failed);
@@ -323,7 +369,7 @@ async fn recreating_a_webview_keeps_the_attempt_and_shutdown_cancels_it() {
     let (finish, pending) = oneshot::channel();
     let deadline = Duration::from_secs(10);
     tokio::select! {
-        _ = session.refresh(Refresh::Startup, deadline, |_| async move {
+        _ = session.refresh(Refresh::Startup, deadline, |_, _| async move {
             started.send(()).unwrap();
             Ok(pending.await.unwrap())
         }) => panic!("first view disappeared before completion"),
@@ -331,7 +377,7 @@ async fn recreating_a_webview_keeps_the_attempt_and_shutdown_cancels_it() {
     }
     let (receipt, drained) = tokio::join!(
         biased;
-        session.refresh(Refresh::Startup, deadline, |_| async { panic!("cannot start a second request") }),
+        session.refresh(Refresh::Startup, deadline, |_, _| async { panic!("cannot start a second request") }),
         session.shutdown(),
     );
     assert!(drained);

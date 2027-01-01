@@ -79,7 +79,8 @@ async fn stalled_sources_do_not_discard_completed_documents_or_change_priority()
         })
     };
     let started = tokio::time::Instant::now();
-    let result = sync_sources(&state, true, &config, true, Some(&read))
+    let revision = source_revision(&state.db().unwrap()).unwrap();
+    let result = sync_sources(&state, true, &config, true, Some((revision, &read)))
         .await
         .unwrap();
     assert!(started.elapsed() < Duration::from_secs(15));
@@ -96,6 +97,31 @@ async fn stalled_sources_do_not_discard_completed_documents_or_change_priority()
 }
 
 #[tokio::test]
+async fn reconnect_queued_before_a_save_does_not_issue_a_duplicate_request() {
+    let remote = serve(|_| Reply::ok(serde_json::json!([item("new", "New")]).to_string())).await;
+    let config = without_primary();
+    let state = restart(Database::open_in_memory().unwrap(), &config);
+    let stale = source_revision(&state.db().unwrap()).unwrap();
+    let read = |_: String| -> futures_util::future::BoxFuture<'static, Option<Vec<u8>>> {
+        panic!("only the fixture server should be used")
+    };
+    let reconnect = sync_sources(&state, false, &config, false, Some((stale, &read)));
+    let current = {
+        let db = state.db().unwrap();
+        write_extras(&db, &[&remote.base]);
+        bump_revision(&db).unwrap();
+        source_revision(&db).unwrap()
+    };
+    assert!(reconnect.await.is_err());
+    assert_eq!(remote.hits(), 0);
+    let result = sync_sources(&state, true, &config, false, Some((current, &read)))
+        .await
+        .unwrap();
+    assert!(result.updated && !result.all_failed);
+    assert_eq!(remote.hits(), 1);
+}
+
+#[tokio::test]
 async fn offline_document_checks_preserve_an_existing_full_sync_cycle() {
     let remote =
         serve(|_| Reply::ok(serde_json::json!([item("remote", "Remote")]).to_string())).await;
@@ -109,7 +135,8 @@ async fn offline_document_checks_preserve_an_existing_full_sync_cycle() {
     let doc = |_: String| -> futures_util::future::BoxFuture<'static, Option<Vec<u8>>> {
         Box::pin(async { Some(serde_json::to_vec(&[item("doc", "Local")]).unwrap()) })
     };
-    let check = |force, local| sync_sources(&state, force, &config, local, Some(&doc));
+    let revision = source_revision(&state.db().unwrap()).unwrap();
+    let check = |force, local| sync_sources(&state, force, &config, local, Some((revision, &doc)));
     assert!(check(false, false).await.unwrap().updated);
     assert!(check(true, true).await.unwrap().updated);
     assert!(!check(false, false).await.unwrap().updated);
@@ -716,7 +743,7 @@ async fn document_grants_share_validation_cache_rollback_and_offline_projection(
     };
     let good = serde_json::to_vec(&[item("sample", "Sample")]).unwrap();
     let result = api
-        .sync_with_documents(true, true, &reader(Some(good)))
+        .sync_with_documents(saved.revision, true, true, &reader(Some(good)))
         .await
         .unwrap();
     assert!(result.updated && result.failed_sources == 0);
@@ -741,7 +768,7 @@ async fn document_grants_share_validation_cache_rollback_and_offline_projection(
         (Some(serde_json::to_vec(&[closed]).unwrap()), "license"),
     ] {
         let report = api
-            .sync_with_documents(true, true, &reader(bytes))
+            .sync_with_documents(saved.revision, true, true, &reader(bytes))
             .await
             .unwrap();
         assert!(report.all_failed);
@@ -762,7 +789,7 @@ async fn document_grants_share_validation_cache_rollback_and_offline_projection(
         )
         .unwrap();
     assert!(api
-        .sync_with_documents(true, true, &reader(Some(b"[]".to_vec())))
+        .sync_with_documents(saved.revision, true, true, &reader(Some(b"[]".to_vec())))
         .await
         .is_err());
     assert!(state.catalog.get_catalog_item("acme/sample").is_some());

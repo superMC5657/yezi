@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
+import { useDocumentEffect } from './useDocumentEffect';
 import { ChevronDown, ChevronUp, FileJson, RefreshCw, X } from 'lucide-react';
 import { SettingsIconButton, SettingsRow } from '../../tauri/src/components/SettingsRow';
 import { catalogSourcesApi as api, type CatalogList, type SyncReport } from './catalogSourcesApi';
 import { shared, t } from './i18n';
+import { commands } from './commands';
 import type { useStartup } from './useStartup';
 
 type Startup = ReturnType<typeof useStartup>;
@@ -92,22 +94,28 @@ export function CatalogSources({ startup }: { startup: Startup }) {
     }
   }
 
-  useEffect(() => {
-    if (!ready) return;
+  useDocumentEffect(() => {
+    if (!ready) return () => {};
     function imported() {
       action.current++;
       setPicking(false);
       setSaving(false);
       setOfflineSaved(false);
+      edit();
       void load();
     }
+    setPicking(false);
+    setSaving(false);
+    const unsubscribe = commands.listenCatalog(load);
     void load();
     window.addEventListener('yezi://settings-changed', imported);
     return () => {
       readId.current++;
+      action.current++;
+      unsubscribe();
       window.removeEventListener('yezi://settings-changed', imported);
     };
-  }, [ready, startup.catalogRevision]);
+  }, [ready]);
 
   function edit(next?: Row[]) {
     setError(undefined);
@@ -161,7 +169,7 @@ export function CatalogSources({ startup }: { startup: Startup }) {
       if (id !== action.current) return;
       if (reason === 'sources_changed') {
         await load();
-        setError('stale');
+        if (id === action.current) setError('stale');
       } else setError(reason === 'document_unavailable' ? 'pick' : 'save');
     } finally {
       if (id === action.current) setSaving(false);
@@ -170,7 +178,7 @@ export function CatalogSources({ startup }: { startup: Startup }) {
 
   const Chevron = open ? ChevronUp : ChevronDown;
   const syncLabel = shared('settings', startup.refresh === 'pending' ? 'catalog_syncing' : 'catalog_sync_now');
-  return <SettingsRow title={shared('settings', 'catalog_sync_title')} count={sources?.length}
+  return <SettingsRow title={shared('settings', 'catalog_sync_title')} count={rows.length}
     status={startup.refresh === 'pending' ? <span className="settings-row-note" role="status">{syncLabel}</span>
       : !open && startup.refresh === 'failed' && <span className="settings-row-note">{shared('settings', 'catalog_sync_failed')}</span>}
     details={open && <>

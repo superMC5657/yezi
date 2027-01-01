@@ -1,0 +1,69 @@
+test github::detail_fetch::tests::test_checksum_manifest_fetched_from_original_url_never_mirrored ... ok
+test oauth::tests::android_system_proxy_receives_unmodified_device_and_api_requests ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 601 filtered out; finished in 0.01s
+test services::catalog_sync::local_release_tests::catalog_notification_and_startup_token_precede_slow_local_releases ... ok
+test services::catalog_detail::browse::tests::catalog_ttl_never_turns_asset_reads_into_network_requests ... ok
+test services::catalog_sync::multisource_tests::concurrent_forced_syncs_share_one_upstream_wave_but_not_the_next_refresh ... ok
+test services::catalog_sync::multisource_tests::corrupt_snapshot_forces_unconditional_request_then_repairs_validator ... ok
+test services::catalog_sync::multisource_tests::failures_identify_the_source_not_its_url_and_leave_other_sources_available ... ok
+test services::catalog_sync::multisource_tests::disabling_primary_in_another_instance_rejects_late_and_future_fetches ... ok
+test services::catalog_sync::multisource_tests::offline_document_checks_preserve_an_existing_full_sync_cycle ... ok
+test services::catalog_sync::multisource_tests::primary_status_exposes_no_address ... ok
+test services::catalog_sync::multisource_tests::reconnect_queued_before_a_save_does_not_issue_a_duplicate_request ... ok
+test services::catalog_sync::multisource_tests::primary_and_extras_merge_in_order_with_source_specific_cache_and_failure_isolation ... ok
+test services::catalog_sync::multisource_tests::damaged_extra_list_is_paused_recoverable_and_not_exported_as_empty ... ok
+test services::catalog_sync::multisource_tests::second_database_connection_cannot_reactivate_a_removed_feed ... ok
+test services::catalog_sync::multisource_tests::stalled_sources_do_not_discard_completed_documents_or_change_priority ... ok
+test services::catalog_sync::multisource_tests::removed_while_fetching_discards_late_results_even_after_readding ... ok
+test services::catalog_sync::multisource_tests::disable_primary_and_remove_every_extra_is_an_empty_catalog_not_a_reset ... ok
+test services::catalog_sync::multisource_tests::document_grants_share_validation_cache_rollback_and_offline_projection ... ok
+test services::catalog_sync::multisource_tests::unsolicited_304_is_not_success_without_a_snapshot ... ok
+test services::catalog_sync::multisource_tests::upgrade_retries_full_sync_until_success_then_skips_the_same_day ... ok
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 401 filtered out; finished in 2.13s
+test session::network::tests::native_watch_retries_failures_and_timeouts_with_one_observer ... ok
+test session::appearance::tests::settings_survive_reopen_and_navigation_is_not_a_business_setting ... ok
+test session::network::tests::mirror_settings_survive_restart_without_leaking_or_modifying_the_system_proxy ... ok
+test session::sources::tests::saves_only_confirmed_sources_and_old_ack_does_not_clear_new_notification ... ok
+test session::tests::reconnect_and_reloaded_webviews_never_join_a_pending_documents_only_read ... ok
+test session::tests::queued_refresh_never_fetches_a_new_document_under_an_old_receipt ... ok
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.53s
+test proxy::android::tests::invalid_and_pac_are_distinct_from_direct_and_do_not_echo_credentials ... ok
+test proxy::android::tests::previous_network_or_account_cannot_publish_late_quota_observations ... ok
+test proxy::android::tests::first_route_and_reopened_sessions_ignore_unscoped_quota_writes ... ok
+test proxy::android::tests::reused_api_clients_and_retries_bind_quotas_to_the_current_android_route ... ok
+test proxy::android::tests::native_changes_retire_pools_and_only_the_mirror_host_bypasses ... ok
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 162 filtered out; finished in 2.25s
+
+workspace-final.log
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.80s
+test result: ok. 49 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.36s
+test result: ok. 603 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.08s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 434 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 28.34s
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.78s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+test result: ok. 166 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.08s
+test result: ok. 361 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 6.37s
+test result: ok. 712 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 10.28s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 199 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 2.44s
+test result: ok. 94 passed; 0 failed; 26 ignored; 0 measured; 0 filtered out; finished in 2.84s
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test result: ok. 92 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 2.15s
+test result: ok. 35 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 4.55s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s

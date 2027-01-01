@@ -139,13 +139,15 @@ pub(crate) async fn save_catalog_sources(
     let mut retained = Vec::new();
     #[cfg(target_os = "android")]
     for key in &added {
+        // A timed-out Android invocation can still retain the grant. The native
+        // grant queue processes its rollback after the original request.
+        retained.push(key.as_str());
         if !grant(&app, "retainCatalogDocument", key).await {
             for other in retained {
-                grant(&app, "releaseCatalogDocument", other).await;
+                grant(&app, "rollbackCatalogDocument", other).await;
             }
             return Err("document_unavailable");
         }
-        retained.push(key.as_str());
     }
     let saved = session
         .local(move |core| {
@@ -168,7 +170,7 @@ pub(crate) async fn save_catalog_sources(
         }
         Err(_) => {
             for key in retained {
-                grant(&app, "releaseCatalogDocument", key).await;
+                grant(&app, "rollbackCatalogDocument", key).await;
             }
         }
     }
@@ -216,7 +218,7 @@ mod tests {
             .refresh(
                 Refresh::Startup,
                 Duration::from_secs(2),
-                |core| async move {
+                |core, _| async move {
                     core.catalog().notify_catalog_synced(true);
                     Ok(SyncCatalogResult {
                         updated: true,
@@ -237,7 +239,7 @@ mod tests {
             .save_setting("catalog_source_urls", "[]")
             .unwrap();
         let second = session
-            .refresh(Refresh::Startup, Duration::from_secs(2), |_| async {
+            .refresh(Refresh::Startup, Duration::from_secs(2), |_, _| async {
                 Ok(SyncCatalogResult {
                     updated: false,
                     all_failed: false,

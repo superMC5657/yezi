@@ -248,8 +248,8 @@ impl HttpExecutor {
         }
     }
 
-    /// Keep the supplied first transport (including callers' test fixtures), but
-    /// rebuild using the original pool and bypass on proxy changes.
+    /// Use the supplied transport until a native Android route is available.
+    /// The caller may have held the client across several requests.
     pub async fn get_with_client(
         spec: HttpRequestSpec<'_>,
         initial: &Client,
@@ -307,12 +307,24 @@ impl HttpExecutor {
                 crate::signals::AuthAttempt::for_headers(None, &headers),
             )
         });
-        let quota = spec
+        let mut quota = spec
             .observe_host_quota
             .map(|host| crate::signals::QuotaAttempt::for_headers(None, host, &headers));
+        let net = crate::context::NetContext::current();
         let mut retries = 0;
         let mut client = initial.clone();
         let result = loop {
+            // A network change may arrive between detail requests or during backoff.
+            // Use the same observation for the pool and the response's quota authority.
+            if let Some((epoch, snapshot)) = net.proxy.android_snapshot() {
+                client = match Self::client_with_snapshot(spec, &snapshot) {
+                    Ok(client) => client,
+                    Err(error) => break Err(error),
+                };
+                if let Some(attempt) = &mut quota {
+                    attempt.bind_android_route(epoch);
+                }
+            }
             let backoff = match spec.retry_policy {
                 D7Policy::Get => RETRY_BACKOFF.get(retries as usize).copied(),
                 D7Policy::Never => None,

@@ -33,9 +33,43 @@ internal fun copyDocument(input: InputStream, output: OutputStream, limit: Int =
     }
 }
 
+// The system grants temporary read access on selection. A rejected draft can
+// retry while that access lasts, without holding a persistent grant.
+internal class CatalogGrants<T : Any>(
+    private val persisted: (String) -> T?,
+    private val take: (T) -> Unit,
+    private val revoke: (T) -> Unit,
+) {
+    private val picked = linkedMapOf<String, T>()
+
+    fun remember(key: String, value: T) {
+        synchronized(picked) {
+            picked.remove(key)
+            picked[key] = value
+            if (picked.size > 32) picked.remove(picked.keys.first())
+        }
+    }
+
+    fun retain(key: String) {
+        if (persisted(key) != null) return
+        val uri = synchronized(picked) { checkNotNull(picked[key]) }
+        take(uri)
+        check(persisted(key) == uri)
+    }
+
+    fun release(key: String, rollback: Boolean) {
+        if (!rollback) synchronized(picked) { picked.remove(key) }
+        persisted(key)?.let(revoke)
+    }
+}
+
 internal class CatalogDocuments(private val activity: MainActivity) {
     private val resolver get() = activity.contentResolver
-    private val picked = linkedMapOf<String, Uri>()
+    private val selections = CatalogGrants(
+        ::persisted,
+        { resolver.takePersistableUriPermission(it, READ) },
+        { resolver.releasePersistableUriPermission(it, READ) },
+    )
     private var pending: Invoke? = null
     private val picker = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val invoke = pending ?: return@registerForActivityResult
@@ -46,10 +80,7 @@ internal class CatalogDocuments(private val activity: MainActivity) {
             invoke.reject("document_unavailable")
         } else {
             val key = catalogDocumentKey(uri.toString())
-            synchronized(picked) {
-                picked[key] = uri
-                if (picked.size > 32) picked.remove(picked.keys.first())
-            }
+            selections.remember(key, uri)
             invoke.resolve(JSObject().apply { put("key", key) })
         }
     }
@@ -84,17 +115,10 @@ internal class CatalogDocuments(private val activity: MainActivity) {
         }
     }
 
-    fun retain(invoke: Invoke) = grant(invoke) { key ->
-        if (persisted(key) == null) {
-            val uri = synchronized(picked) { checkNotNull(picked[key]) }
-            resolver.takePersistableUriPermission(uri, READ)
-            check(persisted(key) == uri)
-        }
-    }
+    fun retain(invoke: Invoke) = grant(invoke, selections::retain)
 
-    fun release(invoke: Invoke) = grant(invoke) { key ->
-        persisted(key)?.let { resolver.releasePersistableUriPermission(it, READ) }
-        synchronized(picked) { picked.remove(key) }
+    fun release(invoke: Invoke, rollback: Boolean) = grant(invoke) { key ->
+        selections.release(key, rollback)
     }
 
     fun read(invoke: Invoke) {

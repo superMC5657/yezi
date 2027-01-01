@@ -108,6 +108,13 @@ impl AndroidProxy {
 }
 
 impl ProxyMonitor {
+    pub(crate) fn android_snapshot(&self) -> Option<(u64, ProxySnapshot)> {
+        lock_cache(&self.cache)
+            .android
+            .as_ref()
+            .map(|route| (route.epoch, route.snapshot.clone()))
+    }
+
     pub(crate) fn android_route(&self) -> (u64, AndroidProxyStatus) {
         lock_cache(&self.cache)
             .android
@@ -158,6 +165,7 @@ mod tests {
     use crate::{
         client_registry::{configured_for, PoolKind},
         events::EventHub,
+        executor::{HttpExecutor, HttpRequestSpec},
         mirror::MirrorManager,
         signals::QuotaAttempt,
         test_support::{serve, Reply},
@@ -179,6 +187,13 @@ mod tests {
             port,
             exclusions: vec!["*.intranet.example".into()],
         }
+    }
+
+    fn loopback_proxy(base: &str) -> AndroidProxy {
+        manual(
+            "127.0.0.1",
+            reqwest::Url::parse(base).unwrap().port().unwrap(),
+        )
     }
 
     #[test]
@@ -208,10 +223,8 @@ mod tests {
         let second = serve(|_| Reply::ok("second")).await;
         let mirror = serve(|_| Reply::ok("mirror")).await;
         let signals = RuntimeSignals::with_hub(Arc::new(EventHub::default()));
-        let switch = |seq, base: &str| {
-            let port = reqwest::Url::parse(base).unwrap().port().unwrap();
-            signals.update_android_network(facts(seq, manual("127.0.0.1", port)))
-        };
+        let switch =
+            |seq, base: &str| signals.update_android_network(facts(seq, loopback_proxy(base)));
         let route = || signals.net().proxy.snapshot();
         let net = signals.net();
         let get = |kind, url| async move {
@@ -275,16 +288,23 @@ mod tests {
             .resolve("github.invalid", crate::test_support::dead_addr())
             .build()
             .unwrap();
-        use crate::executor::{HttpExecutor, HttpRequestSpec};
-        let recovered = signals
-            .scope(HttpExecutor::get_with_client(
+        // Start on the injected, unreachable transport. Register the native
+        // route after its first poll, so recovery requires an actual D7 retry.
+        let joining = RuntimeSignals::with_hub(Arc::default());
+        let headers = Default::default();
+        let (recovered, ()) = tokio::join!(
+            biased;
+            joining.scope(HttpExecutor::get_with_client(
                 HttpRequestSpec::api_get(),
                 &old,
                 github,
-                &Default::default(),
+                &headers,
                 |_| {},
-            ))
-            .await;
+            )),
+            async {
+                assert!(joining.update_android_network(facts(1, loopback_proxy(&second.base))));
+            }
+        );
         assert_eq!(recovered.retries, 1);
         assert_eq!(recovered.result.unwrap().body, b"second");
         assert!(switch(4, &first.base));
@@ -297,6 +317,85 @@ mod tests {
             ..facts(6, AndroidProxy::Direct)
         }));
         assert_ne!(route().signature(&[]), first_direct);
+    }
+
+    #[tokio::test]
+    async fn reused_api_clients_and_retries_bind_quotas_to_the_current_android_route() {
+        let first = serve(|request| {
+            let reply = if request.contains("/retry ") {
+                Reply::status("503 Service Unavailable")
+            } else {
+                Reply::ok("old")
+            };
+            reply
+                .header("x-ratelimit-limit", "60")
+                .header("x-ratelimit-remaining", "2")
+        })
+        .await;
+        let second = serve(|_| {
+            Reply::ok("new")
+                .header("x-ratelimit-limit", "60")
+                .header("x-ratelimit-remaining", "41")
+        })
+        .await;
+        let signals = RuntimeSignals::with_hub(Arc::default());
+        let switch = |seq, base: &str| {
+            assert!(signals.update_android_network(facts(seq, loopback_proxy(base))))
+        };
+        let remaining = || signals.quota_snapshot(|| None).unwrap()[0].rate_limit_remaining;
+        let spec = HttpRequestSpec {
+            observe_host_quota: Some("github.com"),
+            ..HttpRequestSpec::api_get()
+        };
+        switch(1, &first.base);
+        let client = configured_for(signals.net(), spec.pool, &[]).unwrap();
+        let headers = Default::default();
+        let release = signals
+            .scope(HttpExecutor::get_with_client(
+                spec,
+                &client,
+                "http://github.invalid/release",
+                &headers,
+                |_| {},
+            ))
+            .await;
+        assert_eq!(release.result.unwrap().body, b"old");
+        assert_eq!(remaining(), Some(2));
+
+        // A detail lookup retains the API client between release and README.
+        switch(2, &second.base);
+        let readme = signals
+            .scope(HttpExecutor::get_with_client(
+                spec,
+                &client,
+                "http://github.invalid/readme",
+                &headers,
+                |_| {},
+            ))
+            .await;
+        assert_eq!(readme.retries, 0);
+        assert_eq!(readme.result.unwrap().body, b"new");
+        assert_eq!(remaining(), Some(41));
+        assert_eq!((first.hits(), second.hits()), (1, 1));
+
+        switch(3, &first.base);
+        let retry = signals
+            .scope(HttpExecutor::get_with_client(
+                spec,
+                &client,
+                "http://github.invalid/retry",
+                &headers,
+                |response| {
+                    if response.status().as_u16() == 503 {
+                        switch(4, &second.base);
+                    }
+                },
+            ))
+            .await;
+        assert_eq!(retry.retries, 1);
+        assert_eq!(retry.result.unwrap().body, b"new");
+        assert_eq!(remaining(), Some(41));
+        assert_eq!((first.hits(), second.hits()), (2, 2));
     }
 
     #[test]

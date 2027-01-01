@@ -101,11 +101,13 @@ impl super::CatalogFacade {
 
     pub async fn sync_with_documents(
         &self,
+        revision: u64,
         force: bool,
         documents_only: bool,
         read: &CatalogDocumentReader,
     ) -> crate::AppResult<SyncCatalogResult> {
         self.sync_documents_from(
+            revision,
             force,
             documents_only,
             read,
@@ -117,6 +119,7 @@ impl super::CatalogFacade {
 
     async fn sync_documents_from(
         &self,
+        revision: u64,
         force: bool,
         documents_only: bool,
         read: &CatalogDocumentReader,
@@ -130,7 +133,7 @@ impl super::CatalogFacade {
                 force || documents_only,
                 config,
                 documents_only,
-                Some(read),
+                Some((revision, read)),
             )))
             .await?;
         let startup = !force && !documents_only;
@@ -495,19 +498,24 @@ async fn sync_sources(
     force: bool,
     config: &crate::config::CatalogConfig,
     documents_only: bool,
-    read: Option<&CatalogDocumentReader>,
+    documents: Option<(u64, &CatalogDocumentReader)>,
 ) -> crate::AppResult<SyncCatalogResult> {
     // Settings may hold the mirror mutex while saving to SQLite. Never acquire
     // it while holding the DB mutex; the singleflight owns this frozen choice.
     let mirror = active_sync_mirror(state);
     let key = {
         let db = state.db()?;
+        // A source edit can overtake a queued mobile refresh before it joins a flight.
+        let revision = source_revision(&db)?;
+        if documents.is_some_and(|(expected, _)| expected != revision) {
+            return Err("收录清单设置已更改，已取消旧同步请求".into());
+        }
         CatalogSyncKey {
             force,
             documents_only,
             primary: primary_source(config),
             extras: super::settings::catalog_extras(&db)?,
-            revision: source_revision(&db)?,
+            revision,
             cycle_day: catalog_sync_cycle_day(utc_now()),
             mirror,
         }
@@ -516,6 +524,7 @@ async fn sync_sources(
         .signals
         .request_flights()
         .get::<CatalogSyncFlight, CatalogSyncKey, crate::AppResult<SyncCatalogResult>>();
+    let read = documents.map(|(_, read)| read);
     (*flights
         .run(key.clone(), || sync_once(state, key, read))
         .await)

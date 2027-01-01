@@ -18,18 +18,12 @@ export function t(zh: string, en: string): string {
   return language === 'en-US' ? en : zh;
 }
 
-const dictionaries = {
-  'zh-CN': {
-    common: zh.common, settings: zh.settings, categories: zh.categories, nav: zh.nav,
-    groups: zh.nav.groups, items: zh.nav.items, latest: zh.latest, titlebar: zh.titlebar,
-    installed: zh.installed, app: zh.app, detail: zh.detail, install_confirm: zh.install_confirm,
-  },
-  'en-US': {
-    common: en.common, settings: en.settings, categories: en.categories, nav: en.nav,
-    groups: en.nav.groups, items: en.nav.items, latest: en.latest, titlebar: en.titlebar,
-    installed: en.installed, app: en.app, detail: en.detail, install_confirm: en.install_confirm,
-  },
-};
+function dictionary({ common, settings, categories, nav, latest, titlebar, installed, app, detail, install_confirm }: typeof zh | typeof en) {
+  return { common, settings, categories, nav, groups: nav.groups, items: nav.items, latest, titlebar,
+    installed, app, detail, install_confirm };
+}
+
+const dictionaries = { 'zh-CN': dictionary(zh), 'en-US': dictionary(en) };
 
 type Dictionary = typeof dictionaries[Language];
 type TextKey<T> = { [K in keyof T]: T[K] extends string ? K : never }[keyof T];

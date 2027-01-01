@@ -27,3 +27,10 @@ Status: needs-triage
 - Tauri commands 和 GPUI network_account 共用 network 门面。移动只传镜像选择，Kotlin 传默认网络与系统代理状态。API 36 飞行模式通过两条 adb reverse 接本机固定 502，无上游转发。保存 direct 后测速仍经代理，切端口后第二个代理收到 [CONNECT](../evidence/proxy.txt)，撤销后[显示未配置](../evidence/device/36-no-proxy.png)。失败不改镜像。UID 日志可见测试镜像域名，未命中凭据模式。
 - [Rust 工作区节选](../evidence/rust.txt)。`cargo test --locked --offline -p yezi-net --lib -- proxy:: mirror:: signals::request_auth --skip test_proxy_ping` 36/36。`cargo test --locked --offline -p yezi-catalog --lib -- android_system_proxy checksum_manifest_fetched_from_original_url` 2/2。含换网退役连接池、GET 重试、镜像豁免、非 GitHub、登录/API 和原始校验清单。移动会话覆盖拒绝 HTTP、IP、凭据和重开。Gradle 原生单测 17/17。
 - `pnpm --dir apps/mobile check` 157/157，其中网络 8。固定响应覆盖旧测速、换号/导入后旧回执和[各资源配额](../evidence/browser/mobile-quotas-dark.png)。实际网络漫游和账号切换未跑，使用核心事件和固定身份验证。主动过滤公网测速，ARM64 真机受阻。
+
+### 2027-01-01 · 两轮评审复验
+
+基线 6f2ce716，开发交付 abf2e30b，修复 77a45c71、f5d4f6e1。Windows x64、Rust 1.101.0、pnpm 10.33.0、Tauri CLI 2.11.4、JDK 24.0.2、NDK 29、adb 37。详见[固定提交、两轴发现、命令和未跑项](../evidence/review/README.md)。
+
+- 隔离验收通过。最终包 API 36 飞行模式，`adb reverse` 接本机两个固定 502，不转发。直连测速的[两个代理端口](../evidence/review/proxy.txt)均收到 CONNECT，[撤销生效](../evidence/review/device/36-final-proxyoff.png)。保存镜像后离线测速失败，回收重开[仍保留镜像](../evidence/review/device/36-final-anchor.png)。1092 行测试 UID 日志未命中凭据模式。Android 无法确认上次网络身份，冷启动配额先显示未知。
+- `cargo test --locked --offline --workspace -- --skip test_proxy_ping` 2940 通过、0 失败，59 忽略，1 公网项过滤。[定向测试](../evidence/review/rust.txt)含存活旧代理、503 重试、登录与 API、校验清单、非 GitHub、跨网络与账号旧配额、原生监听注册失败重试。`pnpm --dir apps/mobile check` 170/170，含网络 8，[配额](../evidence/review/browser/mobile-quotas-dark.png)使用固定响应。ARM64 真机受阻，实际漫游及换号未跑。

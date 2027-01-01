@@ -33,7 +33,7 @@ function attach(publish: (state: State) => void, previous?: State) {
   let disposed = false;
   let readId = 0;
   let refreshId = 0;
-  let savedRevision: number | undefined;
+  let pendingSave: { revision: number; hasDocuments: boolean } | undefined;
   let reconnectPending = previous?.offline === true && navigator.onLine;
   let deviceId = 0;
   let started = false;
@@ -52,24 +52,24 @@ function attach(publish: (state: State) => void, previous?: State) {
 
   async function refresh(reason: Parameters<typeof commands.refresh>[0]) {
     if (state.refresh === 'pending') return;
-    savedRevision = undefined;
     const id = ++refreshId;
     reconnectPending = false;
     update({ refresh: 'pending', report: undefined });
+    let report: SyncReport | null | undefined;
     try {
-      const report = await commands.refresh(reason);
-      if (disposed || refreshId !== id) return;
-      const failed = report?.all_failed || report?.failed_sources || report?.failures.length;
-      update({ refresh: failed ? 'failed' : 'synced', report: report ?? undefined });
-      if (savedRevision !== undefined && report?.source_revision !== savedRevision && !state.offline) {
-        void refresh('manual');
-      } else if ((failed || report?.documents_only) && reconnectPending && !state.offline) void refresh('reconnect');
+      report = (await commands.refresh(reason)) ?? null;
     } catch {
-      if (disposed || refreshId !== id) return;
-      update({ refresh: 'failed' });
-      // Connectivity can return before the interrupted request reports failure.
-      if (savedRevision !== undefined && !state.offline) void refresh('manual');
-      else if (reconnectPending && !state.offline) void refresh('reconnect');
+      report = undefined;
+    }
+    if (disposed || refreshId !== id) return;
+    const failed = report === undefined || report?.all_failed || report?.failed_sources || report?.failures.length;
+    update({ refresh: failed ? 'failed' : 'synced', report: report ?? undefined });
+    const saved = pendingSave;
+    pendingSave = undefined;
+    if (saved && report?.source_revision !== saved.revision) {
+      afterSave(saved.revision, saved.hasDocuments);
+    } else if ((failed || report?.documents_only) && reconnectPending && !state.offline) {
+      void refresh('reconnect');
     }
   }
 
@@ -118,7 +118,7 @@ function attach(publish: (state: State) => void, previous?: State) {
   function afterSave(revision: number, hasDocuments: boolean) {
     if (disposed || (state.offline && !hasDocuments)) return false;
     if (state.refresh === 'pending') {
-      savedRevision = revision;
+      pendingSave = { revision, hasDocuments };
     } else if (state.report?.source_revision !== revision) {
       void refresh(state.offline ? 'documents' : 'manual');
     }
@@ -128,7 +128,7 @@ function attach(publish: (state: State) => void, previous?: State) {
   function imported() {
     commands.settingsImported();
     refreshId++;
-    savedRevision = undefined;
+    pendingSave = undefined;
     update({ refresh: 'local', report: undefined });
     void read();
   }

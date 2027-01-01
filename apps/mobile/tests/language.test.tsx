@@ -191,3 +191,32 @@ it('falls back to the original catalog text when the English field is missing or
   expect(description(app)).toBe(app.description);
   expect(shared('settings', 'theme_light')).toBe('明亮');
 });
+
+it('suspends settings IPC on pagehide and renews subscriptions once on pageshow', async () => {
+  history.replaceState({ tab: 'mine', settings: true }, '');
+  render(<App />);
+  await screen.findByText('None');
+  let finish!: () => void;
+  network.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ generation: '2', proxy: 'system', active_mirror: 'direct', quotas: [] });
+  }));
+  const send = (name: string) => window.dispatchEvent(new Event(name));
+  await act(async () => { send('yezi://network-changed'); });
+  send('pagehide');
+  vi.mocked(invoke).mockClear();
+  await act(async () => {
+    send('yezi://theme-changed');
+    send('yezi://network-changed');
+    send('yezi://catalog-changed');
+    send('yezi://settings-changed');
+    finish();
+  });
+  expect(invoke).not.toHaveBeenCalled();
+  expect(screen.getByText('None')).toBeTruthy();
+  await act(async () => { send('pageshow'); send('pageshow'); });
+  for (const name of ['apply_theme', 'network_settings', 'get_startup_snapshot', 'catalog_sources']) {
+    expect(calls(name), name).toHaveLength(1);
+  }
+  await act(async () => { send('yezi://network-changed'); });
+  expect(calls('network_settings')).toHaveLength(2);
+});

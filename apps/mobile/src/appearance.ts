@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { useDocumentEffect } from './useDocumentEffect';
 import { appZoomFactor } from '../../tauri/src/utils/density';
 import { commands, CMD, tauriInvoke } from './commands';
 import { setLanguage } from './i18n';
@@ -9,7 +10,7 @@ export type Appearance = Record<AppearanceKey, { value: string; options: string[
 type Writes = Partial<Record<AppearanceKey, Promise<void>>>;
 
 function useTheme(theme?: string) {
-  useLayoutEffect(() => {
+  useDocumentEffect(() => {
     const root = document.documentElement;
     const scheme = window.matchMedia?.('(prefers-color-scheme: dark)');
     let request = 0;
@@ -44,14 +45,17 @@ export function useAppearance(snapshot?: Appearance) {
   const pending = useRef<Writes>({});
   const [errors, setErrors] = useState<Partial<Record<AppearanceKey, boolean>>>({});
 
-  useLayoutEffect(() => {
+  useDocumentEffect(() => {
     const reset = () => {
       pending.current = {};
       setErrors({});
       setDisplay(confirmed.current);
     };
     window.addEventListener('yezi://settings-changed', reset);
-    return () => window.removeEventListener('yezi://settings-changed', reset);
+    return () => {
+      pending.current = {};
+      window.removeEventListener('yezi://settings-changed', reset);
+    };
   }, []);
 
   useLayoutEffect(() => {
