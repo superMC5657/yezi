@@ -13,7 +13,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 const local = { id: 'localsend/localsend', name: 'LocalSend', description: '文件传输', source: 'remote' };
 const other = { ...local, id: 'org/other', name: 'Other' };
 const listing = (items: CatalogRow[], total = items.length): BrowsePage => ({
-  items, total, has_more: items.length < total, matched: total, platform_counts: { android: total },
+  items, total, has_more: items.length < total, matched: total, unconfirmed: 0, platform_counts: { android: total },
 });
 const page = listing([local]);
 const asked = (query: string, category: string, platforms: string[], page: number) => ['browse_apps',

@@ -694,6 +694,7 @@ mod tests {
                         sid: "list".into(),
                         has_more: false,
                         is_stale: stale,
+                        stale_reason: None,
                         private_ids: vec![],
                         confirmed_other_ids: if confirmed { vec![id.into()] } else { vec![] },
                     },
@@ -788,6 +789,7 @@ mod tests {
                 sid: "mixed".into(),
                 has_more: false,
                 is_stale: false,
+                stale_reason: None,
                 private_ids: vec!["Org/Secret".into()],
                 confirmed_other_ids: vec![],
             };
@@ -893,6 +895,7 @@ mod tests {
                     sid: "filtered".into(),
                     has_more: true,
                     is_stale: false,
+                    stale_reason: None,
                     private_ids: Vec::new(),
                     confirmed_other_ids: Vec::new(),
                 },

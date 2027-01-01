@@ -41,10 +41,7 @@ impl LatestTimeWindow {
         match self {
             Self::Days7 => LatestWindow::Days7,
             Self::Days30 => LatestWindow::Days30,
-            Self::Days90 => LatestWindow::Range {
-                min_days: Some(30),
-                max_days: Some(90),
-            },
+            Self::Days90 => LatestWindow::DAYS_90,
             Self::Released => LatestWindow::RecentReleases,
         }
     }

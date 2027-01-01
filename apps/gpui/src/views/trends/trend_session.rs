@@ -657,11 +657,13 @@ mod tests {
         let fresh_resp = TrendBoardResponse {
             repos: vec![sample_repo("new/repo", 500, Some(50))],
             status: TrendBoardStatus::Ok,
-            error_kind: None,
+            // 旧榜附带失败原因时仍按旧榜展示，不进入错误态。
+            error_kind: Some(TrendErrorKind::RateLimited),
             stale: true,
-            cached_at: None,
+            cached_at: Some(1),
         };
         assert!(session.apply_board_response(gen2, &key2, fresh_resp));
+        assert!(session.error_kind.is_none());
         assert_eq!(session.repos.len(), 1);
         assert_eq!(session.repos[0].id, "new/repo");
         assert!(session.stale);
@@ -717,7 +719,7 @@ mod issue24_cache_tests {
             ("healthy", 300),
         ] {
             let mut cache = TrendBoardCache::default();
-            cache.write(key, TrendBoardResponse::empty(), base);
+            cache.write(key, TrendBoardResponse::ok(Vec::new(), false), base);
             let just_before = base + Duration::from_secs(ttl - 1);
             assert!(cache.read(key, just_before).is_some());
             cache.write(key, TrendBoardResponse::ok(Vec::new(), true), just_before);
@@ -727,10 +729,18 @@ mod issue24_cache_tests {
 
         let mut cache = TrendBoardCache::default();
         for i in 0..BOARD_CACHE_CAPACITY {
-            cache.write(&format!("daily|{i}"), TrendBoardResponse::empty(), base);
+            cache.write(
+                &format!("daily|{i}"),
+                TrendBoardResponse::ok(Vec::new(), false),
+                base,
+            );
         }
         assert!(cache.read("daily|0", base).is_some());
-        cache.write("daily|last", TrendBoardResponse::empty(), base);
+        cache.write(
+            "daily|last",
+            TrendBoardResponse::ok(Vec::new(), false),
+            base,
+        );
         assert_eq!(cache.entries.len(), BOARD_CACHE_CAPACITY);
         assert!(cache.read("daily|1", base).is_none());
         assert!(cache.read("daily|0", base).is_some());

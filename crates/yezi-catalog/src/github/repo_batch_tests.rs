@@ -295,7 +295,7 @@ async fn aliases_without_a_verdict_show_old_data_and_leave_the_rest_alone() {
     };
     let out = fetch(&srv, Some(TOKEN), vec![cold("one"), cold("saml"), partial]).await;
     assert_eq!(names(&out), [Some("one"), None, Some("partial")]);
-    assert!(matches!(out[1], Err(RepoFetchError::Unavailable)));
+    assert!(matches!(out[1], Err(RepoFetchError::Failed(_))));
     let stale = |i: usize| out[i].as_ref().unwrap().is_stale;
     assert!(!stale(0) && stale(2));
     assert_eq!(traffic(&srv), (1, vec![]));
@@ -390,6 +390,7 @@ async fn failed_or_limited_batch_shows_old_data_without_another_request() {
         || Reply::status("403 Forbidden").body(r#"{"message":"Resource not accessible"}"#),
         || Reply::ok("not json"),
         || Reply::ok(r#"{"data":null,"errors":[{"message":"Something went wrong"}]}"#),
+        // 以下五种是限流。
         || Reply::status("429 Too Many Requests"),
         || Reply::status("403 Forbidden").header("Retry-After", "60"),
         || Reply::status("403 Forbidden").header("X-RateLimit-Remaining", "0"),
@@ -399,7 +400,7 @@ async fn failed_or_limited_batch_shows_old_data_without_another_request() {
         },
         || Reply::ok(r#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#),
     ];
-    for reply in replies {
+    for (at, reply) in replies.into_iter().enumerate() {
         let srv = mock(reply).await;
         let known = RepoFetchRequest {
             cached_payload: Some(rest_body("known").to_string()),
@@ -408,6 +409,13 @@ async fn failed_or_limited_batch_shows_old_data_without_another_request() {
         let out = fetch(&srv, Some(TOKEN), vec![cold("one"), known]).await;
         assert_eq!(names(&out), [None, Some("known")]);
         assert!(out[1].as_ref().unwrap().is_stale);
+        let reason = if at < 4 {
+            TrendErrorKind::Unavailable
+        } else {
+            TrendErrorKind::RateLimited
+        };
+        assert!(matches!(out[0], Err(RepoFetchError::Failed(kind)) if kind == reason));
+        assert_eq!(out[1].as_ref().unwrap().failure, Some(reason));
         assert_eq!(traffic(&srv), (1, vec![]));
     }
 }
@@ -422,7 +430,7 @@ fn private_nodes_and_empty_repositories_keep_rest_semantics() {
     private["description"] = Value::Null;
     let mut replies = read_repo_replies::<RepoNode>(&json!({"data": {"r0": private}}), 2);
     // 响应缺少的别名没有结论。
-    assert!(matches!(replies.pop(), Some(RepoReply::Unavailable)));
+    assert!(matches!(replies.pop(), Some(RepoReply::Unavailable(_))));
     let Some(RepoReply::Found(node)) = replies.pop() else {
         panic!("missing repository")
     };
@@ -446,6 +454,9 @@ async fn rest_rate_limit_stops_queued_anonymous_requests() {
     )
     .await;
     assert_eq!(out.len(), 30);
+    // 没有发出的请求同样注明限流。
+    let limited = RepoFetchError::Failed(TrendErrorKind::RateLimited);
+    assert!(out.iter().all(|row| row.as_ref().err() == Some(&limited)));
     assert!(srv.hits() <= REPO_CONCURRENCY);
 }
 

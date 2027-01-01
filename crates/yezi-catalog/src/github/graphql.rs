@@ -1,5 +1,6 @@
 //! GitHub GraphQL 共用的认证、限额和传输层。
 use crate::request_scope::CredentialKey;
+use crate::trends::models::TrendErrorKind;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -23,6 +24,11 @@ pub enum GqlError {
     /// 分类未开投票或 `UNPROCESSABLE`：顶帖回退 Reaction。
     UpvoteUnavailable(String),
     InsufficientScopes,
+    /// 请求没有得到完整响应。
+    Transport {
+        message: String,
+        timeout: bool,
+    },
     Other(String),
 }
 
@@ -35,6 +41,16 @@ pub(super) fn permission_error(error: &Value) -> Option<GqlError> {
 }
 
 impl GqlError {
+    /// 供界面区分提示的失败原因。
+    pub(crate) fn kind(&self) -> TrendErrorKind {
+        match self {
+            Self::RateLimited => TrendErrorKind::RateLimited,
+            Self::Transport { timeout: true, .. } => TrendErrorKind::Timeout,
+            Self::Transport { .. } => TrendErrorKind::Network,
+            _ => TrendErrorKind::Unavailable,
+        }
+    }
+
     pub fn into_message(self) -> String {
         match self {
             GqlError::Unauthorized => "GitHub 授权已失效 (401)，请重新登录".to_string(),
@@ -47,7 +63,7 @@ impl GqlError {
             GqlError::HttpStatus(status) => {
                 format!("GitHub GraphQL 接口返回 HTTP 状态码: {status}")
             }
-            GqlError::Other(m) => m,
+            GqlError::Transport { message, .. } | GqlError::Other(message) => message,
         }
     }
 }
@@ -229,7 +245,10 @@ async fn send_payload(
         if limited || !can_page {
             GqlError::RateLimited
         } else {
-            GqlError::Other(format!("请求 GitHub GraphQL 接口失败: {e}"))
+            GqlError::Transport {
+                timeout: e.is_timeout(),
+                message: format!("请求 GitHub GraphQL 接口失败: {e}"),
+            }
         }
     })?;
     let status = resp.status().as_u16();

@@ -221,9 +221,12 @@ async fn post_star_list_graphql(
 ) -> Result<Result<serde_json::Value, AddToListOutcome>, String> {
     let val = match crate::github::graphql::post_payload(ctx, payload, "star-list").await {
         Ok((body, _)) => body,
-        Err(crate::github::graphql::GqlError::Other(reason)) => {
-            return Err(format!("{op_label}: {reason}"))
-        }
+        Err(
+            crate::github::graphql::GqlError::Other(reason)
+            | crate::github::graphql::GqlError::Transport {
+                message: reason, ..
+            },
+        ) => return Err(format!("{op_label}: {reason}")),
         Err(err) => {
             return Ok(Err(AddToListOutcome::Failed(format!(
                 "{op_label}: {}",

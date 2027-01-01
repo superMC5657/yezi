@@ -781,6 +781,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stars_gained_names_the_period_of_each_board() {
+        let label = |board| format_stars_gained(Locale::ZhCn, board, Some(7)).unwrap();
+        for board in [
+            TrendBoardId::Daily,
+            TrendBoardId::Rising,
+            TrendBoardId::Healthy,
+        ] {
+            assert!(label(board).contains("今日"));
+        }
+        for board in [TrendBoardId::Weekly, TrendBoardId::New] {
+            assert!(label(board).contains("本周"));
+        }
+        assert!(label(TrendBoardId::Monthly).contains("本月"));
+    }
+
     #[gpui::test]
     fn trends_view_renders_stale_and_error_banners_and_resets_filter(
         cx: &mut gpui::TestAppContext,

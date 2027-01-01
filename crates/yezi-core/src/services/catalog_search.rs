@@ -1,10 +1,13 @@
+use super::{classify_online_error, OnlineSearchErrorKind};
 use crate::github::metrics::{Sample, Scene};
+pub use crate::github::repo_batch::RepoFetchError;
 use crate::github::search::RepoCacheWrite;
 use crate::icons::{IconFetchCtx, IconLane, RepoCoord};
 use crate::models::{AppCore, AppSummary};
 use crate::repositories::card_hydrator::{
     self, CardWrite, LocalHitSource, RemoteRow, TrendRepoRevalidation,
 };
+use crate::trends::models::TrendErrorKind;
 use crate::AppState;
 
 /// 在线搜索回包：行 + 后端拍板的 search_id 回声。
@@ -19,6 +22,9 @@ pub struct OnlineSearchResult {
     /// 搜索或单仓直查联网失败、回退旧载荷时为 `true`；前端据此不把这批行当新鲜结果写入列表缓存。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_stale: bool,
+    /// 回退旧载荷时本次请求的失败原因。
+    #[serde(skip)]
+    pub stale_reason: Option<OnlineSearchErrorKind>,
     /// 本页 `repo_card_cache` 已确认无可安装资产（平台为空）的未收录行规范 id。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub confirmed_other_ids: Vec<String>,
@@ -39,6 +45,7 @@ impl OnlineSearchResult {
             rows,
             sid,
             is_stale: false,
+            stale_reason: None,
             confirmed_other_ids: Vec::new(),
             private_ids: Vec::new(),
         }
@@ -52,7 +59,8 @@ struct DirectLookupHit {
     confirmed_other: bool,
     is_private: bool,
     needs_icon_stream: bool,
-    is_stale: bool,
+    /// 回退旧载荷时本次请求的失败原因。
+    failure: Option<TrendErrorKind>,
 }
 
 /// 派生搜索结果后台流式图标探测（`Search` 通道世代推进后协作取消）。
@@ -141,38 +149,37 @@ async fn direct_github_lookup(
         )
     };
     let from_repo_card = matches!(&local_hit, Some((_, LocalHitSource::RepoCard)));
-    let (item, cache_write, touched_url, is_stale_hit, remote_private, raw_license) =
-        match local_hit {
-            Some((hit, _)) => {
-                Scene::Repo.record(Sample::Local);
-                (hit, None, None, false, None, None)
-            }
-            None => {
-                let out = state
-                    .catalog
-                    .fetch_online_repo_with_etag_outcome(
-                        &target.owner,
-                        &target.repo,
-                        token,
-                        Some(pre_confirmed.clone().unwrap_or_default()),
-                        cached_etag,
-                        cached_payload.clone(),
-                        false,
-                        api_base,
-                    )
-                    .await
-                    .ok()?;
-                (
-                    out.item,
-                    out.cache_write,
-                    out.touched_url,
-                    out.is_stale,
-                    Some(!out.is_explicitly_public),
-                    out.raw_license,
+    let (item, cache_write, touched_url, failure, remote_private, raw_license) = match local_hit {
+        Some((hit, _)) => {
+            Scene::Repo.record(Sample::Local);
+            (hit, None, None, None, None, None)
+        }
+        None => {
+            let out = state
+                .catalog
+                .fetch_online_repo_with_etag_outcome(
+                    &target.owner,
+                    &target.repo,
+                    token,
+                    Some(pre_confirmed.clone().unwrap_or_default()),
+                    cached_etag,
+                    cached_payload.clone(),
+                    false,
+                    api_base,
                 )
-            }
-        };
-    if is_stale_hit {
+                .await
+                .ok()?;
+            (
+                out.item,
+                out.cache_write,
+                out.touched_url,
+                out.failure,
+                Some(!out.is_explicitly_public),
+                out.raw_license,
+            )
+        }
+    };
+    if failure.is_some() {
         Scene::Repo.record(Sample::Stale);
     }
     let payload_private = remote_private.or_else(|| {
@@ -180,7 +187,7 @@ async fn direct_github_lookup(
             .as_deref()
             .and_then(crate::github::search::repo_json_is_private)
     });
-    let card = if from_repo_card || is_stale_hit {
+    let card = if from_repo_card || failure.is_some() {
         CardWrite::Skip
     } else {
         CardWrite::Upsert {
@@ -227,7 +234,7 @@ async fn direct_github_lookup(
         confirmed_other: hydrated.confirmed_other,
         is_private: payload_private.unwrap_or(card_private),
         needs_icon_stream,
-        is_stale: is_stale_hit,
+        failure,
     })
 }
 
@@ -458,7 +465,8 @@ async fn search_apps_online_inner(
                 }
                 let id = hit.item.core.id.to_lowercase();
                 let mut result = rows_only(vec![hit.item], &auth);
-                result.is_stale = hit.is_stale;
+                result.is_stale = hit.failure.is_some();
+                result.stale_reason = hit.failure.map(Into::into);
                 if hit.confirmed_other {
                     result.confirmed_other_ids.push(id.clone());
                 }
@@ -638,6 +646,7 @@ async fn search_apps_online_inner(
         rows: filtered_results,
         sid: actual_search_id.clone(),
         is_stale: search_stale,
+        stale_reason: fetched.stale_reason.as_deref().map(classify_online_error),
     })
 }
 
@@ -699,6 +708,7 @@ pub struct TrendEnrichedCard {
 struct EnrichFetchOutcome {
     item: Option<AppSummary>,
     revalidation: Option<TrendRepoRevalidation>,
+    failure: Option<RepoFetchError>,
 }
 
 impl EnrichFetchOutcome {
@@ -722,6 +732,7 @@ impl EnrichFetchOutcome {
         Self {
             item: Some(out.item),
             revalidation,
+            failure: None,
         }
     }
 }
@@ -756,12 +767,10 @@ async fn fetch_enrich_batch(
         .zip(contexts)
         .map(|(result, (conditional, fallback_detail))| match result {
             Ok(out) => EnrichFetchOutcome::from_repo_response(out, conditional),
-            Err(crate::github::repo_batch::RepoFetchError::NotFound) => {
-                EnrichFetchOutcome::default()
-            }
-            Err(_) => EnrichFetchOutcome {
-                item: fallback_detail,
+            Err(failure) => EnrichFetchOutcome {
+                item: fallback_detail.filter(|_| failure != RepoFetchError::NotFound),
                 revalidation: None,
+                failure: Some(failure),
             },
         })
         .collect()
@@ -775,17 +784,20 @@ fn normalize_trend_board_name(board: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
+/// 一个仓库的充实结果。没有富卡时给出原因。
+pub type TrendCardResult = Result<TrendEnrichedCard, RepoFetchError>;
+
 /// 批量丰富趋势榜未收录仓库卡片，并在后台流式补齐缺失图标（每次调用推进趋势通道世代 `IconLane::Trend`）。
-/// 最多处理前 40 项，单仓失败返回 `None` 以保持位置对齐。
+/// 最多处理前 40 项，单仓失败在原位置给出原因。
 ///
 /// `board` 是前端传入的榜单名，仅归一化后作为 `IconFetchCtx::Trend` 标签回传；
 /// 它不限于 `TrendBoardId`，未知值不能被拒绝，因此保持字符串。
-pub async fn enrich_trend_repos(
+pub async fn enrich_trend_cards(
     state: &AppState,
     repos: Vec<TrendEnrichRequest>,
     board: Option<String>,
     force_refresh: bool,
-) -> crate::AppResult<Vec<Option<TrendEnrichedCard>>> {
+) -> crate::AppResult<Vec<TrendCardResult>> {
     let timeout_each = crate::config::api_timeout_or(std::time::Duration::from_secs(10));
     state
         .scope(enrich_trend_repos_inner(
@@ -825,7 +837,8 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
     is_force: bool,
     fetch: impl FnOnce(Option<String>, Vec<EnrichBatchJob>) -> F,
     spawn_icons: impl FnOnce(String, u64, Vec<RepoCoord>, Option<String>),
-) -> crate::AppResult<Vec<Option<TrendEnrichedCard>>> {
+) -> crate::AppResult<Vec<TrendCardResult>> {
+    const MISSED: RepoFetchError = RepoFetchError::Failed(TrendErrorKind::Unavailable);
     let enrich_start = std::time::Instant::now();
     let board_name = normalize_trend_board_name(board.as_deref());
     let current_gen = state.catalog.context.icon_lanes.advance(IconLane::Trend);
@@ -833,13 +846,13 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
     let requested = slots.len();
     let targets: Vec<RepoCoord> = slots.iter().flatten().cloned().collect();
     if targets.is_empty() {
-        return Ok(vec![None; requested]);
+        return Ok(vec![Err(MISSED); requested]);
     }
     let launch_token = crate::services::resolve_active_github_token(state);
     let launch_oauth = trend_oauth_token_present(state);
     let catalog = &state.catalog;
     let pre = card_hydrator::preload(state, &targets, true, |_| {}).await;
-    let mut results = vec![None; targets.len()];
+    let mut results = vec![Err(MISSED); targets.len()];
     let mut remote_indices = Vec::new();
     let mut batch_jobs = Vec::new();
     let mut icon_coords = Vec::new();
@@ -881,7 +894,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
                 };
                 if let Some(updated_at) = updated_at {
                     Scene::Trends.record(Sample::Local);
-                    results[idx] = Some(TrendEnrichedCard {
+                    results[idx] = Ok(TrendEnrichedCard {
                         confirmed_other: pre.confirmed_other(&hit),
                         assets_incomplete: false,
                         summary: hit,
@@ -920,6 +933,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
     let revalidated_at = crate::now_secs();
     for (idx, outcome) in remote_indices.into_iter().zip(remote_results) {
         let Some(summary) = outcome.item else {
+            results[idx] = Err(outcome.failure.unwrap_or(MISSED));
             continue;
         };
         if let Some(revalidation) = outcome.revalidation {
@@ -927,7 +941,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
             rows.push((summary, revalidation));
         } else {
             Scene::Trends.record(Sample::Stale);
-            results[idx] = Some(TrendEnrichedCard {
+            results[idx] = Ok(TrendEnrichedCard {
                 confirmed_other: false,
                 assets_incomplete: false,
                 summary: pre.last_known_card(&targets[idx]).unwrap_or(summary),
@@ -944,7 +958,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
             if !row.had_confirmed_icon && !catalog.is_cataloged(&coord.id) {
                 icon_coords.push(coord.clone());
             }
-            results[idx] = Some(TrendEnrichedCard {
+            results[idx] = Ok(TrendEnrichedCard {
                 confirmed_other: row.confirmed_other,
                 assets_incomplete: row.assets_incomplete,
                 summary: row.summary,
@@ -963,7 +977,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
         spawn_icons(board_name.clone(), current_gen, icon_coords, icon_token);
     }
 
-    let hits = results.iter().filter(|r| r.is_some()).count();
+    let hits = results.iter().filter(|r| r.is_ok()).count();
     let missed = requested.saturating_sub(hits);
     if missed > 0 {
         let mut ev =
@@ -975,11 +989,12 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
             .dev("force", is_force);
         ev.warn();
     }
-    // 按入参位置回填：非法坐标槽位保持 `None`。
+    // 按入参位置回填，非法坐标没有对应结果。
     let mut valid_results = results.into_iter();
     Ok(slots
         .iter()
-        .map(|slot| slot.as_ref().and_then(|_| valid_results.next().flatten()))
+        .map(|slot| slot.as_ref().and_then(|_| valid_results.next()))
+        .map(|result| result.unwrap_or(Err(MISSED)))
         .collect())
 }
 
@@ -1045,6 +1060,7 @@ mod tests {
                             cache_write: None,
                             touched_url,
                             is_stale: false,
+                            failure: None,
                             is_explicitly_public: repo_payload_is_public(public),
                         },
                         conditional,
@@ -1146,6 +1162,7 @@ mod tests {
                                 }),
                                 touched_url: None,
                                 is_stale: false,
+                                failure: None,
                                 is_explicitly_public: repo_payload_is_public(payload),
                             },
                             None,
@@ -1158,7 +1175,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(rows.iter().all(Option::is_none));
+        assert!(rows.iter().all(Result::is_err));
         let db = state.db().unwrap();
         for repo in ["known", "late-private", "unverified"] {
             assert!(db.get_repo_card(&format!("acme/{repo}")).unwrap().is_none());
@@ -1210,6 +1227,7 @@ mod tests {
                         cache_write: None,
                         touched_url: Some(url.clone()),
                         is_stale: false,
+                        failure: None,
                         is_explicitly_public: true,
                     },
                     conditional,
@@ -1219,7 +1237,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(rows[0].is_none());
+        assert!(rows[0].is_err());
         let db = state.db().unwrap();
         let final_entry = &db
             .get_etag_entries_batch(std::slice::from_ref(&url))
@@ -1276,6 +1294,7 @@ mod tests {
                             cache_write: None,
                             touched_url: None,
                             is_stale: false,
+                            failure: None,
                             is_explicitly_public: true,
                         },
                         None,
@@ -1291,7 +1310,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(rows[0].is_some());
+            assert!(rows[0].is_ok());
         }
     }
 
@@ -1332,7 +1351,7 @@ mod tests {
         srv: &crate::test_support::TestServer,
         repos: &[&str],
         force: bool,
-    ) -> (Vec<Option<TrendEnrichedCard>>, Vec<String>) {
+    ) -> (Vec<TrendCardResult>, Vec<String>) {
         let icons = std::cell::RefCell::new(Vec::new());
         let budget = std::time::Duration::from_secs(5);
         let rows = state
@@ -1464,7 +1483,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert!(hit.is_stale);
+        assert!(hit.failure.is_some());
         assert!(state
             .db()
             .unwrap()
@@ -1582,7 +1601,8 @@ mod tests {
         let tagged = rows[0].as_ref().unwrap();
         assert_eq!(tagged.summary.core.description, "Batch");
         assert_eq!(tagged.updated_at, 0);
-        assert!(rows[1].is_none());
+        let failed = RepoFetchError::Failed(TrendErrorKind::Unavailable);
+        assert_eq!(rows[1].as_ref().err(), Some(&failed));
         assert_eq!(down.hits(), 1);
     }
 
@@ -1749,6 +1769,6 @@ mod tests {
         })
         .await;
         let (rows, _) = enrich_against(&state, &gone, &["stale"], false).await;
-        assert!(rows[0].is_none());
+        assert!(rows[0].is_err());
     }
 }

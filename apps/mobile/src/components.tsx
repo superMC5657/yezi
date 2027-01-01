@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { CircleAlert, LoaderCircle, Package, WifiOff, X } from 'lucide-react';
 import { ModalShell } from '../../tauri/src/components/ModalShell';
 import { getInitials } from '../../tauri/src/components/appInitials';
@@ -106,12 +106,13 @@ export function AppIcon({ app, online, size = 'md' }: {
 }
 
 function summary(app: CatalogRow) {
-  // An uncataloged repository without a card has nothing but its name.
-  return app.cataloged === false && !app.description ? shared('trends', 'no_desc') : description(app);
+  if (app.cataloged !== false || app.description) return description(app);
+  // Without its card nobody knows whether the repository has a description.
+  return app.needs_card ? '' : shared('trends', 'no_desc');
 }
 
 const FORGES: Record<string, string> = {
-  github: 'GitHub', gitlab: 'GitLab', gitee: 'Gitee', codeberg: 'Codeberg', gitea: 'Gitea', forgejo: 'Forgejo',
+  github: 'GitHub', gitlab: 'GitLab', codeberg: 'Codeberg', gitea: 'Gitea',
 };
 
 export function forgeName(app: CatalogRow) {
@@ -129,22 +130,25 @@ export function AppList({ apps, open, online, recent, featured, note, label }: {
   /** One more line under the summary, such as the star gain or why the app matched. */
   note?: (app: CatalogRow) => ReactNode; label?: string;
 }) {
+  const scope = useId();
   return <ul aria-label={label} className={featured ? 'card-grid card-grid-compact featured-card-grid' : undefined}>{apps.map(app => {
     const tag = sourceTag(app);
     const extra = note?.(app);
+    const text = recent && app.released_at
+      ? [app.released_at, app.latest_version].filter(Boolean).join(' · ') : summary(app);
+    // The label hides the content of the button, so the facts next to the name are read as its description.
+    const facts = { note: `${scope}note-${app.id}`, tag: `${scope}tag-${app.id}` };
     return (
       <li key={app.id}>
         <button className="app-card" onClick={() => open(app)} aria-label={t(`查看 ${app.name} 详情`, `View details for ${app.name}`)}
-          aria-describedby={extra ? 'note-' + app.id : undefined}>
+          aria-describedby={[extra && facts.note, tag && facts.tag].filter(Boolean).join(' ') || undefined}>
           <AppIcon app={app} online={online} />
           <span className="app-meta">
             <span className="app-name">{app.name}</span>
-            <span className="summary">{recent && app.released_at
-              ? [app.released_at, app.latest_version].filter(Boolean).join(' · ')
-              : summary(app)}</span>
-            {extra && <span className="row-note" id={'note-' + app.id}>{extra}</span>}
+            {text && <span className="summary">{text}</span>}
+            {extra && <span className="row-note" id={facts.note}>{extra}</span>}
           </span>
-          {tag && <span className="status-tag">{tag}</span>}
+          {tag && <span className="status-tag" id={facts.tag}>{tag}</span>}
         </button>
       </li>
     );

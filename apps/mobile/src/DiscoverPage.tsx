@@ -1,5 +1,5 @@
 import {
-  useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref,
+  useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject,
 } from 'react';
 import {
   ArrowDownUp, CalendarRange, ChevronDown, CodeXml, ListFilter, MonitorSmartphone, RefreshCw, Search, TrendingUp, X,
@@ -7,10 +7,10 @@ import {
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { SegmentedControl } from '../../tauri/src/components/SegmentedControl';
 import { PLATFORM_IDS, type PlatformId } from '../../tauri/src/lib/platformFilter';
-import { formatStars } from './format';
+import { formatStars } from '../../tauri/src/utils/formatStars';
 import type { Capabilities, CatalogRow } from './commands';
 import {
-  addCounts, countPlatforms, inPlatforms, type Board, type LocalFilter, type TrendRow, type Window,
+  categoryOf, inPlatforms, platformTotals, unconfirmed, type Board, type LocalFilter, type TrendBoard, type TrendRow, type Window,
 } from './discover';
 import { AppList, forgeName, Loading, Notice, type OpenApp } from './components';
 import { CatalogStatus } from './HomePage';
@@ -18,8 +18,10 @@ import {
   CategoryDialog, LanguageDialog, BoardDialog, PlatformDialog, SortDialog, WindowDialog,
   boardName, categoryName, sortName, windowName, type Sort,
 } from './DiscoverDialogs';
-import { OnlineResults, SearchHistory, TrendStatus, UnknownPlatforms } from './DiscoverSections';
-import { useCategories, useLocal, useOnlineSearch, usePlatforms, useSearchHistory, useTrends } from './useDiscover';
+import { cardReason, OnlineResults, SearchHistory, TrendStatus, UnknownPlatforms } from './DiscoverSections';
+import {
+  useAccountEpoch, useCategories, useLocal, useOnlineSearch, usePlatforms, useSearchHistory, useTrends,
+} from './useDiscover';
 import type { useStartup } from './useStartup';
 import { fill, t, shared, platformLabel } from './i18n';
 
@@ -30,6 +32,14 @@ type View = typeof VIEWS[number];
 /** Search covers the current view and gives it back unchanged. */
 type Mode = View | 'search';
 
+/** What each mode can be narrowed by, in the order its chips appear. */
+const CHIPS: Record<Mode, readonly Filter[]> = {
+  catalog: ['category', 'platform', 'sort'],
+  latest: ['window', 'platform', 'sort'],
+  trends: ['board', 'language', 'category', 'platform'],
+  search: ['category', 'platform', 'sort'],
+};
+
 interface Position {
   key: string;
   page: number;
@@ -39,14 +49,13 @@ interface Position {
 interface Conditions {
   view: View;
   query: string;
-  category: string;
+  categories: Partial<Record<Mode, string>>;
   /** Unset follows the runtime platform. An explicit empty list matches nothing. */
   platforms?: PlatformId[];
   sorts: Partial<Record<Mode, Sort>>;
   window: Window;
   board?: Board;
   language: string;
-  trendCategory: string;
 }
 
 export interface DiscoverState extends Partial<Conditions> {
@@ -55,17 +64,21 @@ export interface DiscoverState extends Partial<Conditions> {
 }
 
 const INITIAL: Conditions = {
-  view: 'catalog', query: '', category: '', sorts: {}, window: 'days30', language: '', trendCategory: '',
+  view: 'catalog', query: '', categories: {}, sorts: {}, window: 'days30', language: '',
 };
 
 const defaultSort = (mode: Mode): Sort => mode === 'latest' ? 'date_desc' : 'default';
+
+/** Search starts in the category it was opened from. Changing it there leaves the list below alone. */
+const categoryIn = ({ categories, view }: Conditions, mode: Mode) =>
+  categories[mode] ?? (mode === 'search' && view === 'catalog' ? categories.catalog : undefined) ?? '';
 
 function localFilter(scope: Conditions, mode: Mode, platforms: PlatformId[]): LocalFilter | undefined {
   if (mode === 'trends') return;
   const [sort, direction] = (scope.sorts[mode] ?? defaultSort(mode)).split('_') as [LocalFilter['sort'], string?];
   return {
     query: mode === 'search' ? scope.query.trim() : '',
-    category: mode === 'latest' ? '' : scope.category,
+    category: categoryIn(scope, mode),
     platforms, sort, ascending: direction === 'asc',
     ...mode === 'latest' && { window: scope.window },
   };
@@ -85,10 +98,8 @@ function Empty({ text, children }: { text: string; children?: ReactNode }) {
   </div>;
 }
 
-function gained(board: Board, count: number) {
-  const key = board === 'daily' || board === 'rising' || board === 'healthy' ? 'stars_gained_today'
-    : board === 'weekly' ? 'stars_gained_week' : 'stars_gained_month';
-  return fill(shared('trends', key), { count: formatStars(count) });
+function gained(period: TrendBoard['growth_period'], count: number) {
+  return fill(shared('trends', `stars_gained_${period}`), { count: formatStars(count) });
 }
 
 function platformNote(app: CatalogRow, looking: boolean) {
@@ -96,15 +107,16 @@ function platformNote(app: CatalogRow, looking: boolean) {
   return app.platforms?.length ? app.platforms.map(platformLabel).join(t('、', ', ')) : t('无安装包', 'No packages');
 }
 
-export function DiscoverPage({ ref, initial, platform, searching, showSearch, startup, open, hidden, overlay, showFilter }: {
+export function DiscoverPage({ ref, initial, platform, searching, searchButton, startup, open, hidden, overlay, showFilter }: {
   ref: Ref<() => DiscoverState>; initial?: DiscoverState;
-  platform?: Capabilities['platform']; searching: boolean; showSearch: () => void;
+  platform?: Capabilities['platform']; searching: boolean;
+  /** Opens and closes search from the title bar. Focus goes back to it. */
+  searchButton: RefObject<HTMLButtonElement | null>;
   startup: ReturnType<typeof useStartup>; open: OpenApp; hidden: boolean;
   overlay?: string; showFilter: (filter: Filter) => void;
 }) {
   const list = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
   const [scope, setScope] = useState<Conditions>(() => ({
     ...INITIAL, ...initial, query: searching ? initial?.query ?? '' : '',
   }));
@@ -114,35 +126,39 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
   const platforms = useMemo(() => PLATFORM_IDS.filter(id => selected.has(id)), [selected]);
   const revision = startup.snapshot?.apps;
   const online = !startup.offline;
+  const account = useAccountEpoch();
+  const category = categoryIn(scope, mode);
 
   const filter = platform && localFilter(scope, mode, platforms);
   // Empty until the runtime platform is known, so no position is taken for a guess.
   const here = !platform ? '' : mode === 'trends'
-    ? JSON.stringify([scope.board, scope.language, scope.trendCategory, platforms]) : JSON.stringify(filter);
+    ? JSON.stringify([scope.board, scope.language, category, platforms]) : JSON.stringify(filter);
   const saved = positions.current[mode];
   const local = useLocal(filter, revision, saved && saved.key === here ? saved.page : 1);
   const query = searching ? scope.query.trim() : '';
-  const web = useOnlineSearch(query, searching && !!platform, initial?.onlinePages ?? 0);
+  const web = useOnlineSearch({
+    query, active: searching && !!platform, restorePages: initial?.onlinePages ?? 0,
+    catalog: startup.catalogRevision, account,
+  });
   const choose = useCallback((board: Board) => setScope(value => ({ ...value, board: value.board ?? board })), []);
   const trends = useTrends({
     board: scope.board, language: scope.language, active: mode === 'trends' && !hidden && !!platform,
-    offline: !online, choose,
+    offline: !online, catalog: startup.catalogRevision, choose,
   });
   const history = useSearchHistory(searching && !!platform);
 
   // Look up platforms only for repositories whose card has arrived.
   const remote = mode === 'trends' ? trends.rows : mode === 'search' ? web.visible?.items : undefined;
   const source = useMemo(() => remote ?? [], [remote]);
-  const localRows = local.visible?.items;
+  const localRows = local.totals?.items;
   const lookup = useMemo(() => [...localRows ?? [], ...source].filter(row => !(row as TrendRow).needs_card), [localRows, source]);
-  const facts = usePlatforms(lookup, online && !hidden && !!platform, !online, startup.catalogRevision);
+  const facts = usePlatforms(lookup, online && !hidden && !!platform, !online, startup.catalogRevision + ':' + account);
   const merged = source.map(facts.merge);
-  const inCategory = (row: CatalogRow) => mode !== 'trends' || !scope.trendCategory
-    || (row.cataloged === false ? 'uncataloged' : row.category) === scope.trendCategory;
-  const shown = merged.filter(row => inPlatforms(row, selected) && inCategory(row));
-  const unconfirmed = merged.filter(row => row.platform_state === 'unknown').length;
-  const counts = addCounts(local.visible?.platform_counts ?? {}, countPlatforms(merged));
-  const total = (local.visible?.matched ?? 0) + merged.length;
+  const ranked = merged.filter(row => mode !== 'trends' || !category || categoryOf(row) === category);
+  const shown = ranked.filter(row => inPlatforms(row, selected));
+  // The core has filtered the rows it knows. A platform found later may still take one out.
+  const localShown = local.visible?.items.filter(row => !unconfirmed(row) || inPlatforms(facts.merge(row), selected)).map(facts.merge) ?? [];
+  const localTotal = local.visible && local.visible.total - local.visible.items.length + localShown.length;
   const totals = useCategories(platforms, overlay === 'category' && mode !== 'trends' && !query, revision);
 
   // Positions are per view and only valid for the filters they were taken with.
@@ -182,11 +198,13 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
     previousSearch.current = searching;
     if (searching) input.current?.focus();
     else {
-      // Closing search drops only the keyword. Explicit platform changes, including none, remain.
-      setScope(value => ({ ...value, query: '' }));
-      trigger.current?.focus({ preventScroll: true });
+      // Closing search drops only its own conditions. Explicit platform changes, including none, remain.
+      setScope(value => ({
+        ...value, query: '', categories: { ...value.categories, search: undefined }, sorts: { ...value.sorts, search: undefined },
+      }));
+      searchButton.current?.focus({ preventScroll: true });
     }
-  }, [searching]);
+  }, [searching, searchButton]);
 
   const onlinePages = web.visible?.page ?? 0;
   const state = useCallback((): DiscoverState => ({ ...scope, positions: remember(), onlinePages }), [scope, remember, onlinePages]);
@@ -213,15 +231,14 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
 
   const sort = scope.sorts[mode] ?? defaultSort(mode);
   const setSort = (next: Sort) => change({ sorts: { ...scope.sorts, [mode]: next } });
-  const category = mode === 'trends' ? scope.trendCategory : scope.category;
+  const setCategory = (id: string) => ({ categories: { ...scope.categories, [mode]: id } });
   const followsRuntime = platforms.length === 1 && selected.has(platform);
-  const cleared = followsRuntime && !scope.query && (mode === 'latest' || !category)
-    && (mode === 'trends' ? !scope.language : sort === defaultSort(mode));
+  const cleared = followsRuntime && !scope.query && !category && sort === defaultSort(mode)
+    && !(CHIPS[mode].includes('language') && scope.language);
   // Only the filters of this view are reset. The view itself and its board or period stay.
   const reset = () => change({
-    platforms: undefined, query: '',
-    ...mode === 'trends' ? { language: '', trendCategory: '' }
-      : { sorts: { ...scope.sorts, [mode]: undefined }, ...mode !== 'latest' && { category: '' } },
+    platforms: undefined, query: '', ...setCategory(''), sorts: { ...scope.sorts, [mode]: undefined },
+    ...CHIPS[mode].includes('language') && { language: '' },
   });
   const everywhere = platforms.length === PLATFORM_IDS.length;
   const platformName = everywhere ? shared('nav', 'platforms_show_all')
@@ -241,7 +258,23 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
     {t('显示全部平台', 'Show all platforms')}
   </button>;
   const count = mode === 'trends' ? trends.rows && shown.length
-    : empty ? 0 : local.visible && local.visible.total + shown.length;
+    : empty ? 0 : localTotal;
+  const chips: Record<Filter, { label: string; value: string; icon: ReactNode }> = {
+    window: { label: t('时间', 'Period'), value: windowName(scope.window), icon: <CalendarRange aria-hidden="true" /> },
+    board: { label: t('榜单', 'Board'), value: scope.board ? boardName(scope.board) : t('正在读取', 'Loading'), icon: <TrendingUp aria-hidden="true" /> },
+    language: { label: t('语言', 'Language'), value: scope.language || t('全部语言', 'All languages'), icon: <CodeXml aria-hidden="true" /> },
+    category: { label: t('分类', 'Category'), value: categoryName(category), icon: <ListFilter aria-hidden="true" /> },
+    platform: { label: t('平台', 'Platforms'), value: platformName, icon: <MonitorSmartphone aria-hidden="true" /> },
+    sort: { label: t('排序', 'Sort'), value: sortName(sort, searching), icon: <ArrowDownUp aria-hidden="true" /> },
+  };
+  const trendNote = (row: TrendRow) => [
+    !!row.stars_gained && trends.board && gained(trends.board.growth_period, row.stars_gained),
+    !!row.stars && '★ ' + formatStars(row.stars),
+    row.card_error ? cardReason(row.card_error)
+      : !row.needs_card ? platformNote(row, online && !facts.failed.includes(row.id))
+      : trends.enriching ? t('正在读取仓库信息', 'Loading repository details')
+      : t('仓库信息未加载', 'Details not loaded'),
+  ].filter(Boolean).join(' · ');
 
   return <>
     <main ref={list} aria-label={t('发现', 'Discover')} inert={!!overlay} hidden={hidden}>
@@ -251,11 +284,6 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
           aria-busy={trends.loading} disabled={trends.loading} onClick={trends.refresh}>
           <RefreshCw className={trends.loading ? 'icon-spin' : undefined} aria-hidden="true" />
         </button>}
-        <button ref={trigger} className="btn-fluent btn-ghost btn-icon-only"
-          aria-label={searching ? t('退出搜索', 'Close search') : t('搜索应用', 'Search apps')}
-          aria-expanded={searching} onClick={searching ? () => window.history.back() : () => { remember(); showSearch(); }}>
-          {searching ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}
-        </button>
       </>} />
       {searching ? <form className="search" role="search" onSubmit={event => {
         event.preventDefault();
@@ -275,20 +303,7 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
           { value: 'trends', label: t('趋势', 'Trending') },
         ]} />}
       <div className="filters">
-        {mode === 'latest' && <Chip label={t('时间', 'Period')} value={windowName(scope.window)}
-          icon={<CalendarRange aria-hidden="true" />} onClick={() => showFilter('window')} />}
-        {mode === 'trends' && <>
-          <Chip label={t('榜单', 'Board')} value={scope.board ? boardName(scope.board) : t('正在读取', 'Loading')}
-            icon={<TrendingUp aria-hidden="true" />} onClick={() => showFilter('board')} />
-          <Chip label={t('语言', 'Language')} value={scope.language || t('全部语言', 'All languages')}
-            icon={<CodeXml aria-hidden="true" />} onClick={() => showFilter('language')} />
-        </>}
-        {mode !== 'latest' && <Chip label={t('分类', 'Category')} value={categoryName(category)}
-          icon={<ListFilter aria-hidden="true" />} onClick={() => showFilter('category')} />}
-        <Chip label={t('平台', 'Platforms')} value={platformName}
-          icon={<MonitorSmartphone aria-hidden="true" />} onClick={() => showFilter('platform')} />
-        {mode !== 'trends' && <Chip label={t('排序', 'Sort')} value={sortName(sort, mode === 'search')}
-          icon={<ArrowDownUp aria-hidden="true" />} onClick={() => showFilter('sort')} />}
+        {CHIPS[mode].map(filter => <Chip key={filter} {...chips[filter]} onClick={() => showFilter(filter)} />)}
       </div>
       {(mode !== 'trends' || startup.readFailed) && <CatalogStatus startup={startup} />}
       {searching && !query && <SearchHistory history={history} choose={value => {
@@ -298,24 +313,15 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
       {mode === 'trends' ? <>
         <TrendStatus trends={trends} offline={!online} />
         {trends.rows && !!trends.rows.length && (empty ? nothing : shown.length
-          ? <AppList apps={shown} open={visit} online={online} label={scope.board && boardName(scope.board)} note={app => {
-            const row = app as TrendRow;
-            const lost = trends.missing.some(item => item.id === row.id);
-            return [
-              row.stars_gained && scope.board && gained(scope.board, row.stars_gained),
-              !!row.stars && '★ ' + formatStars(row.stars),
-              lost ? t('仓库信息加载失败', 'Repository details failed')
-                : row.needs_card ? trends.enriching ? t('正在读取仓库信息', 'Loading repository details') : undefined
-                : platformNote(row, online && !facts.failed.includes(row.id)),
-            ].filter(Boolean).join(' · ');
-          }} />
+          ? <AppList apps={shown} open={visit} online={online} label={scope.board && boardName(scope.board)}
+            note={app => trendNote(app as TrendRow)} />
           : <Empty text={t('当前筛选下没有上榜项目。', 'No ranked projects match these filters.')}>
-            {merged.some(inCategory) && allPlatforms}
+            {!!ranked.length && allPlatforms}
           </Empty>)}
         {!!trends.rows?.length && <UnknownPlatforms facts={facts} />}
       </> : <>
-        {empty ? nothing : local.visible && (local.visible.items.length
-          ? <AppList apps={local.visible.items.map(facts.merge)} open={visit} online={online} note={app => mode === 'latest'
+        {empty ? nothing : local.visible && (localShown.length
+          ? <AppList apps={localShown} open={visit} online={online} note={app => mode === 'latest'
             ? scope.window === 'released' ? app.released_at : app.added_at
             : app.alternative && fill(shared('search', 'alternative_to'), { target: app.alternative })} />
           : mode === 'latest' && local.visible.matched === 0
@@ -334,7 +340,7 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
           : local.loading ? <Loading>{t('正在查询…', 'Searching…')}</Loading>
           : !empty && local.visible?.has_more && <button className="btn-fluent btn-fill more" onClick={local.more}>{shared('categories', 'load_more')}</button>}
         {!!query && !empty && (web.visible || !local.loading) && <OnlineResults web={web} rows={shown} offline={!online} ask={askOnline}
-          filtered={!!scope.category}>
+          category={!!category} narrowed={!!category || !everywhere}>
           <AppList apps={shown} open={visit} online={online} label={shared('search', 'online_results')} note={app => [
             forgeName(app), !!app.stars && '★ ' + formatStars(app.stars),
             platformNote(app, online && !facts.failed.includes(app.id)),
@@ -343,10 +349,11 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
         </OnlineResults>}
       </>}
     </main>
-    {overlay === 'platform' && <PlatformDialog selected={selected} counts={counts} total={total} unconfirmed={unconfirmed}
+    {overlay === 'platform' && <PlatformDialog selected={selected}
+      totals={(mode === 'trends' ? trends.rows : local.totals) && platformTotals(local.totals, facts.merge, ranked)}
       change={next => change({ platforms: PLATFORM_IDS.filter(id => next.has(id)) })} />}
-    {overlay === 'category' && <CategoryDialog value={category} totals={totals} rows={mode === 'trends' ? merged.filter(row => inPlatforms(row, selected)) : undefined}
-      change={id => change(mode === 'trends' ? { trendCategory: id } : { category: id })} />}
+    {overlay === 'category' && <CategoryDialog value={category} board={mode === 'trends'} totals={totals}
+      rows={trends.rows && merged.filter(row => inPlatforms(row, selected))} change={id => change(setCategory(id))} />}
     {overlay === 'sort' && <SortDialog value={sort} latest={mode === 'latest'} search={mode === 'search'} change={setSort} />}
     {overlay === 'window' && <WindowDialog value={scope.window} change={value => change({ window: value })} />}
     {overlay === 'board' && <BoardDialog value={scope.board} change={board => change({ board })} />}

@@ -184,7 +184,7 @@ def mobile(browser):
                 if (sort !== 'default') found.sort((a, b) => (key(b) - key(a)) * (ascending ? -1 : 1));
                 const items = found.slice(0, page * 50).slice((page - 1) * 50);
                 return { items: items.map(app => ({...app, alternative: query === 'Photoshop' ? 'Adobe Photoshop' : undefined})),
-                  total: found.length, has_more: found.length > page * 50, matched: matched.length,
+                  total: found.length, has_more: found.length > page * 50, matched: matched.length, unconfirmed: 0,
                   platform_counts: countPlatforms(matched) };
               }
               case 'browse_categories': {
@@ -485,16 +485,17 @@ def discovery_fixture(page):
           if (fault.board && !fault.cached) return {...discovery.rows(name), status: 'error', error_kind: fault.board, cached_at: null, items: []};
           return {...discovery.rows(name), ...fault.board && {stale: true, error_kind: fault.board}};
         },
-        rows: name => ({board: name, status: 'ok', error_kind: null, stale: false, cached_at: time,
+        rows: name => ({board: name, growth_period: {weekly: 'week', monthly: 'month', new: 'week'}[name] ?? 'today', status: 'ok', error_kind: null, stale: false, cached_at: time,
           items: [outside[0], local[0], outside[1], local[1], outside[2], outside[3], ...local.slice(2)].map((app, i) => ({...app,
-            needs_card: false, ...['daily', 'weekly', 'monthly'].includes(name) && i !== 2 && {stars_gained: 1480 - i * 140}}))}),
-        cards: ({appIds}) => appIds.map(id => outside.find(app => app.id === id) ?? null),
+            needs_card: fault.cards && app.source === 'unknown', ...['daily', 'weekly', 'monthly'].includes(name) && i !== 2 && {stars_gained: 1480 - i * 140}}))}),
+        cards: ({appIds}) => appIds.map((id, i) => ({error: ['rate-limited', 'timeout', 'not-found', 'unavailable'][i]})),
         platforms: ({appIds}) => appIds.map(id => ({id, state: !(id in facts) ? 'unknown' : facts[id].length ? 'known' : 'none',
           platforms: facts[id] ?? []})),
         online({page}) {
-          const base = {page, duplicates: 1, stale: false, cached_at: time, error: null};
+          const base = {page, duplicates: 1, revalidate: false, stale: false, cached_at: time, error: null};
           if (fault.online === 'page' && page > 1) throw 'network';
           if (fault.online === 'limit') throw 'rate_limited';
+          if (fault.online === 'listed') return {...base, items: [], has_more: false};
           if (fault.online === 'stale') return {...base, items: outside.slice(0, 2), has_more: false, stale: true, error: 'network'};
           return {...base, items: page === 1 ? outside.slice(0, 2) : outside.slice(2), has_more: page === 1};
         },
@@ -589,7 +590,11 @@ def discovery_scenarios(page, wait, tap, capture):
     pick("榜单", "新秀")
     page.locator(".empty").first.wait_for()
     capture("trends-empty")
-    page.evaluate("fault.board = null")
+    page.evaluate("Object.assign(fault, {board: null, cards: true})")
+    pick("榜单", "健康度")
+    wait("4 个仓库的信息加载失败，GitHub 请求次数已达上限")
+    capture("trends-cards-failed")
+    page.evaluate("fault.cards = false")
     pick("榜单", "周趋势")
     rows.first.wait_for()
     chip("分类")
@@ -611,10 +616,11 @@ def discovery_scenarios(page, wait, tap, capture):
     chip("平台")
     dialog.get_by_role("button", name="全部平台").tap()
     page.go_back()
-    # The search button scrolls with the page, so stay where it is still in view.
-    main.evaluate("m => m.scrollTop = 24")
+    # The title bar does not scroll, so search opens from any depth.
+    main.evaluate("m => m.scrollTop = 1800")
     offset = main.evaluate("m => m.scrollTop")
-    assert offset > 0
+    assert offset > 844
+    capture("catalog-deep")
     button = page.get_by_role("button", name="搜索应用").bounding_box()
     page.touchscreen.tap(button["x"] + button["width"] / 2, button["y"] + button["height"] - 4)
     box = page.get_by_role("searchbox")
@@ -634,7 +640,8 @@ def discovery_scenarios(page, wait, tap, capture):
     tap("在线搜索")
     wait("在线结果")
     rows.first.wait_for()
-    expect(main.locator(".page-header .count-badge")).to_have_text("2")
+    expect(main.locator(".page-header .count-badge")).to_have_text("0")
+    expect(main.locator(".online-results .count-badge")).to_have_text("2")
     capture("online-light")
     tap("加载更多在线结果")
     wait("后续结果加载失败")
@@ -668,6 +675,11 @@ def discovery_scenarios(page, wait, tap, capture):
     tap("在线搜索")
     wait("的缓存结果")
     capture("online-stale")
+    page.evaluate("fault.online = 'listed'")
+    box.fill("fixture-listed")
+    tap("在线搜索")
+    wait("在线结果都已在本地结果中列出")
+    capture("online-listed")
     tap("退出搜索")
     rows.first.wait_for()
     page.wait_for_timeout(300)

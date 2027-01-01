@@ -30,7 +30,7 @@
 ## 5. 两级字节上限 + dataURI 禁入
 
 - 后端 `encode_trend_l2_payload` 预检单榜排行索引 `TREND_DB_PAYLOAD_MAX_BYTES=32KB`，超限跳过写盘并记录 `persist skipped`；DB 层 `TREND_BOARD_CACHE_MAX_BYTES=512KiB` 硬拒绝（`trend_board_payload_too_large`，不落库）。
-- 仅 `v: 2` 排行索引（`id/stars/stars_gained/forks`）写入 `trend_board_cache`，`data:` 字符串与富卡本体永不进入 L2；单仓富卡驻留 `repo_card_cache`（ADR-0027），图标驻留 `iconStore` M1 内存与后端 `icons/` 磁盘。
+- 仅 `v: 2` 排行索引（`id/stars/stars_gained/forks/language`）写入 `trend_board_cache`，`data:` 字符串与富卡本体永不进入 L2；单仓富卡驻留 `repo_card_cache`（ADR-0027），图标驻留 `iconStore` M1 内存与后端 `icons/` 磁盘。
 
 ## 6. 批量 40
 

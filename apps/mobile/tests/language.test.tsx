@@ -53,7 +53,7 @@ beforeEach(() => {
       case 'apply_theme':
       case 'refresh_catalog': return;
       case 'browse_home': return { featured: [app], recent: [], fallback: false };
-      case 'browse_apps': return { items: [app], total: 1, has_more: false };
+      case 'browse_apps': return { items: [app], total: 1, has_more: false, matched: 1, platform_counts: {}, unconfirmed: 0 };
       case 'favorite_apps': return [app];
       case 'browse_detail': return {
         app_id: app.id, status: 'available', description: '项目详情', description_en: 'Test project',

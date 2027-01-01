@@ -1,6 +1,7 @@
 use super::CatalogService;
 use crate::github::models::GitHubLicense;
 use crate::models::AppSummary;
+use crate::trends::models::TrendErrorKind;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -187,6 +188,8 @@ pub struct OnlineSearchFetch {
     pub etag_write: Option<(String, String, String)>,
     pub touched_url: Option<String>,
     pub is_stale: bool,
+    /// 回退旧载荷时本次请求的失败说明。
+    pub stale_reason: Option<String>,
     /// 各条目对应的 `(canonical_id, /repos/{owner}/{repo}, raw_json)`（供跨链路播种 `api_etag_cache`）。
     pub repo_payloads: Vec<(String, String, String)>,
 }
@@ -229,6 +232,8 @@ pub struct RepoEtagFetchOutcome {
     pub cache_write: Option<RepoCacheWrite>,
     pub touched_url: Option<String>,
     pub is_stale: bool,
+    /// 回退旧载荷时本次请求的失败原因。
+    pub failure: Option<TrendErrorKind>,
     pub is_explicitly_public: bool,
 }
 
@@ -305,6 +310,7 @@ impl CatalogService {
                 etag_write: None,
                 touched_url: None,
                 is_stale: false,
+                stale_reason: None,
                 repo_payloads: Vec::new(),
             });
         };
@@ -328,12 +334,13 @@ impl CatalogService {
                     api_base,
                 )
                 .await;
-            let (data, is_stale, has_more, generation) = match result {
+            let (data, is_stale, has_more, generation, stale_reason) = match result {
                 Ok(result) => (
                     OnlineSearchResponse { items: result.rows },
                     result.stale,
                     result.has_more,
                     result.generation,
+                    result.failure.map(super::graphql::GqlError::into_message),
                 ),
                 Err(
                     err @ (super::graphql::GqlError::HttpStatus(404)
@@ -350,7 +357,8 @@ impl CatalogService {
                         strip_private_search_items(&mut cached);
                     }
                     let has_more = cached.items.len() >= size;
-                    (cached, true, has_more, Default::default())
+                    let reason = Some(err.into_message());
+                    (cached, true, has_more, Default::default(), reason)
                 }
             };
             let (summaries, private_ids, repo_payloads) =
@@ -362,6 +370,7 @@ impl CatalogService {
                 private_ids,
                 repo_payloads,
                 is_stale,
+                stale_reason,
                 etag_write: None,
                 touched_url: None,
             });
@@ -387,6 +396,7 @@ impl CatalogService {
                     etag_write: etag.map(|e| (url, e, text)),
                     touched_url: None,
                     is_stale: false,
+                    stale_reason: None,
                     repo_payloads,
                 })
             }
@@ -408,6 +418,7 @@ impl CatalogService {
                     etag_write: None,
                     touched_url: Some(url),
                     is_stale: false,
+                    stale_reason: None,
                     repo_payloads,
                 })
             }
@@ -415,6 +426,13 @@ impl CatalogService {
                 if diag.status == Some(404) {
                     return Err("GitHub 搜索请求失败（HTTP 404）".into());
                 }
+                let reason = match diag.status {
+                    Some(code) => format!("GitHub 搜索请求失败（HTTP {}）", code),
+                    None => format!(
+                        "GitHub 搜索网络失败: {}",
+                        diag.err_reason.as_deref().unwrap_or("network")
+                    ),
+                };
                 let unauthorized = matches!(outcome, EtagGetOutcome::Unauthorized);
                 if unauthorized {
                     auth_attempt.check_401(401, "op=search_online");
@@ -436,16 +454,11 @@ impl CatalogService {
                         etag_write: None,
                         touched_url: None,
                         is_stale: true,
+                        stale_reason: Some(reason),
                         repo_payloads,
                     });
                 }
-                Err(match diag.status {
-                    Some(code) => format!("GitHub 搜索请求失败（HTTP {}）", code),
-                    None => format!(
-                        "GitHub 搜索网络失败: {}",
-                        diag.err_reason.as_deref().unwrap_or("network")
-                    ),
-                })
+                Err(reason)
             }
         }
     }
@@ -556,7 +569,7 @@ impl CatalogService {
         cached_payload: Option<String>,
         probe_icons: bool,
         api_base: Option<&str>,
-    ) -> Result<RepoEtagFetchOutcome, String> {
+    ) -> Result<RepoEtagFetchOutcome, TrendErrorKind> {
         self.fetch_online_repo_with_etag_outcome_at(
             owner,
             repo,
@@ -584,13 +597,13 @@ impl CatalogService {
         probe_icons: bool,
         api_base: Option<&str>,
         stop: Option<&super::http::BatchStop>,
-    ) -> Result<RepoEtagFetchOutcome, String> {
+    ) -> Result<RepoEtagFetchOutcome, TrendErrorKind> {
         let client = crate::shared_http_client();
         let headers = super::http::token_headers(token);
 
         let url = crate::github::github_repo_endpoint(owner, repo);
 
-        match super::http::get_with_etag_diag_inner(
+        let (outcome, diag, _) = super::http::get_with_etag_diag_inner(
             &client,
             &url,
             api_base,
@@ -598,9 +611,9 @@ impl CatalogService {
             cached_etag.as_deref(),
             stop,
         )
-        .await
-        .0
-        {
+        .await;
+        let limited = stop.is_none_or(super::http::BatchStop::stopped);
+        match outcome {
             super::http::EtagGetOutcome::Fresh { text, etag } => {
                 let (item, raw_license) = Self::build_summary_from_repo_json(
                     &client,
@@ -611,7 +624,8 @@ impl CatalogService {
                     probe_icons,
                     token,
                 )
-                .await?;
+                .await
+                .map_err(|_| TrendErrorKind::Unavailable)?;
                 let is_explicitly_public = repo_payload_is_public(&text);
                 let cache_write = etag.map(|etag| RepoCacheWrite::Validated {
                     url,
@@ -624,6 +638,7 @@ impl CatalogService {
                     cache_write,
                     touched_url: None,
                     is_stale: false,
+                    failure: None,
                     is_explicitly_public,
                 })
             }
@@ -638,17 +653,19 @@ impl CatalogService {
                         probe_icons,
                         token,
                     )
-                    .await?;
+                    .await
+                    .map_err(|_| TrendErrorKind::Unavailable)?;
                     return Ok(RepoEtagFetchOutcome {
                         raw_license,
                         item,
                         cache_write: None,
                         touched_url: Some(url),
                         is_stale: false,
+                        failure: None,
                         is_explicitly_public: repo_payload_is_public(cached_text),
                     });
                 }
-                Err(format!("未找到该 GitHub 仓库: {}/{}", owner, repo))
+                Err(TrendErrorKind::Unavailable)
             }
             super::http::EtagGetOutcome::Unauthorized | super::http::EtagGetOutcome::Failed => {
                 Self::stale_repo_outcome(
@@ -659,13 +676,15 @@ impl CatalogService {
                     pre_confirmed,
                     probe_icons,
                     token,
+                    super::http::failure_kind(&diag, limited),
                 )
                 .await
             }
         }
     }
 
-    /// 单仓远端不可用时回退旧载荷（标 `is_stale`）；没有可解析的旧载荷返回 `Err`。
+    /// 单仓远端不可用时回退旧载荷（标 `is_stale`）；没有可解析的旧载荷时返回本次失败原因。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn stale_repo_outcome(
         client: &reqwest::Client,
         owner: &str,
@@ -674,7 +693,8 @@ impl CatalogService {
         pre_confirmed: Option<String>,
         probe_icons: bool,
         token: Option<&str>,
-    ) -> Result<RepoEtagFetchOutcome, String> {
+        failure: TrendErrorKind,
+    ) -> Result<RepoEtagFetchOutcome, TrendErrorKind> {
         if let Some(cached_text) = cached_payload {
             if let Ok((item, raw_license)) = Self::build_summary_from_repo_json(
                 client,
@@ -693,11 +713,12 @@ impl CatalogService {
                     cache_write: None,
                     touched_url: None,
                     is_stale: true,
+                    failure: Some(failure),
                     is_explicitly_public: repo_payload_is_public(cached_text),
                 });
             }
         }
-        Err(format!("未找到该 GitHub 仓库: {}/{}", owner, repo))
+        Err(failure)
     }
 }
 

@@ -3,8 +3,7 @@
 use crate::app_runtime::{spawn_core_with, YeziGlobal};
 use crate::stores::SearchPageWrite;
 use crate::stores::{
-    build_apps_by_id, build_search_list_db_key, classify_online_error, AppStore,
-    SearchListIndexEnvelope, DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS,
+    build_apps_by_id, classify_online_error, AppStore, DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_TTL_MS,
 };
 use crate::utils::time::now_epoch_ms as now_ms;
 use gpui::{App, Context, Entity, WeakEntity};
@@ -15,6 +14,7 @@ use yezi_core::models::{AppSummary, HydratedRepoCard};
 use yezi_core::runtime::CoreRuntime;
 
 pub use yezi_core::services::match_alternative_hint;
+use yezi_core::services::{search_page_is_fresh, SearchListWrite};
 
 /// 本地结果每次展开的条数。
 pub const SEARCH_LOCAL_PAGE: usize = 20;
@@ -74,26 +74,22 @@ impl L2Page {
         rows
     }
 
-    /// 首页在短窗口外需要后台重验，续页在列表 TTL 内可直接追加。
     fn usable_without_fetch(&self, page: u32, now: u64) -> bool {
-        let ttl = if page == 1 {
-            SEARCH_LIST_FRESH_MS
-        } else {
-            SEARCH_LIST_TTL_MS
-        };
-        self.complete && now.checked_sub(self.cached_ms).is_some_and(|age| age < ttl)
+        now.checked_sub(self.cached_ms)
+            .is_some_and(|age| search_page_is_fresh(page, age, self.complete))
     }
 }
 
 /// 读取 L2 列表索引并按索引中的原始顺序水合行（目录优先，缺失项批量拉取卡片）。
 async fn read_l2_page(
     core: &Arc<CoreRuntime>,
-    cache_key: &str,
+    (query, page): (&str, u32),
     catalog_by_id: &HashMap<String, AppSummary>,
 ) -> Option<L2Page> {
-    let entry = core.catalog().get_search_list_cache(cache_key).ok()??;
-    let env = SearchListIndexEnvelope::parse(&entry.payload_json)?;
-    let cached_ms = (entry.cached_at.max(0) as u64).saturating_mul(1000);
+    let env = core
+        .catalog()
+        .search_list_page(query, page, DEFAULT_ONLINE_PER_PAGE)?;
+    let cached_ms = (env.cached_at.max(0) as u64).saturating_mul(1000);
     let elapsed = now_ms().checked_sub(cached_ms)?;
     if elapsed >= SEARCH_LIST_TTL_MS {
         return None;
@@ -134,13 +130,13 @@ async fn read_l2_page(
     }
     let complete = rows.len() == env.ids.len();
     // 旧快照可能只有整页标记。没有逐仓信息时沿用保守的退出清理范围。
-    if entry.has_private && private_ids.is_empty() {
+    if env.has_private && private_ids.is_empty() {
         private_ids = env.ids;
     }
     Some(L2Page {
         rows,
         has_more: env.has_more,
-        has_private: entry.has_private || !private_ids.is_empty(),
+        has_private: env.has_private || !private_ids.is_empty(),
         private_ids,
         cached_ms,
         complete,
@@ -225,28 +221,19 @@ pub(super) fn cache_online_page(
         has_private,
         ..
     } = page;
-    let (cache_key, norm_query) = build_search_list_db_key(query, page, per_page);
     let ids: Vec<String> = rows
         .iter()
         .map(|r| canonical_lookup_id(&r.core.id))
         .filter(|id| !id.is_empty())
         .collect();
-    if !norm_query.is_empty() && !ids.is_empty() {
-        let env = SearchListIndexEnvelope {
-            v: 2,
-            ids,
-            has_more,
-        };
-        if let Some(payload) = env.to_json() {
-            let _ = core.catalog().save_search_list_cache(
-                &cache_key,
-                &norm_query,
-                &payload,
-                has_private,
-                Some(auth_generation),
-            );
-        }
-    }
+    let list = SearchListWrite {
+        ids,
+        has_more,
+        has_private,
+        auth_generation,
+    };
+    core.catalog()
+        .save_search_list_page(query, page, per_page, list);
 }
 
 /// 显式触发在线 GitHub 搜索：L1 内存缓存命中立即绘制，否则查 L2 SQLite 索引做 SWR 预绘，
@@ -329,12 +316,12 @@ pub fn trigger_online_search(app_store: &Entity<AppStore>, force_refresh: bool, 
     }
 
     let core = Arc::clone(&YeziGlobal::global(cx).core);
-    let (cache_key, _) = build_search_list_db_key(&req.query, 1, DEFAULT_ONLINE_PER_PAGE);
+    let query = req.query.clone();
     let catalog_by_id = build_apps_by_id(&app_store.read(cx).catalog.full_merged_catalog_apps);
     let read = spawn_core_with(
         cx,
         app_store.downgrade(),
-        async move { read_l2_page(&core, &cache_key, &catalog_by_id).await },
+        async move { read_l2_page(&core, (&query, 1), &catalog_by_id).await },
         move |store, l2, cx| {
             if crate::views::ViewRoute::from_store(store) != crate::views::ViewRoute::HomeSearch
                 || !store.search.is_seq_current(req.seq)
@@ -548,14 +535,13 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
     let core = Arc::clone(&global.core);
     let sid_opt = (!search_id.trim().is_empty()).then_some(search_id);
     let query_async = query.clone();
-    let (cache_key, _) = build_search_list_db_key(&query, next_page, DEFAULT_ONLINE_PER_PAGE);
     let catalog_by_id = build_apps_by_id(&app_store.read(cx).catalog.full_merged_catalog_apps);
 
     let read = spawn_core_with(
         cx,
         app_store.downgrade(),
         async move {
-            let l2 = read_l2_page(&core, &cache_key, &catalog_by_id).await;
+            let l2 = read_l2_page(&core, (&query_async, next_page), &catalog_by_id).await;
             if l2
                 .as_ref()
                 .is_some_and(|p| p.usable_without_fetch(next_page, now_ms()))

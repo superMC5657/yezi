@@ -1,6 +1,6 @@
 use crate::models::AppSummary;
 use crate::repositories::card_hydrator::placeholder_summary;
-use crate::trends::models::{TrendBoardId, TrendBoardStatus, TrendErrorKind};
+use crate::trends::models::{GrowthPeriod, TrendBoardId, TrendBoardStatus, TrendErrorKind};
 use crate::AppState;
 
 /// 获取趋势榜单：统一完成抓源、429 重试、HTML/JSON 解析、排序与 L2 SQLite 缓存。
@@ -37,6 +37,8 @@ pub struct TrendCardRow {
 #[derive(Debug, Clone)]
 pub struct TrendCardBoard {
     pub board: TrendBoardId,
+    /// 各行增量覆盖的周期。
+    pub growth_period: GrowthPeriod,
     pub status: TrendBoardStatus,
     pub error_kind: Option<TrendErrorKind>,
     pub stale: bool,
@@ -85,6 +87,7 @@ pub async fn trend_card_board(
         .collect();
     Ok(TrendCardBoard {
         board,
+        growth_period: board.growth_period(),
         status: reply.status,
         error_kind: reply.error_kind,
         stale: reply.stale,
@@ -111,7 +114,7 @@ pub fn trend_preference(
         .unwrap_or(TrendBoardId::Weekly))
 }
 
-/// 读取在线搜索列表快照：`cache_key` 经 trim，空返回 `None`；新鲜度由 UI 判定。
+/// 读取在线搜索列表快照：`cache_key` 经 trim，空返回 `None`。附带取得时间，时效由读取方判断。
 pub fn get_search_list_cache(
     state: &AppState,
     cache_key: String,

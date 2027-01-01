@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Globe, History, Trash2, X } from 'lucide-react';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
 import type { CatalogRow } from './commands';
-import type { BoardError, OnlineError } from './discover';
+import type { BoardError, CardError, OnlineError } from './discover';
 import { Loading, Notice } from './components';
 import { AccountEntry } from './Account';
 import type { useOnlineSearch, usePlatforms, useSearchHistory, useTrends } from './useDiscover';
@@ -36,8 +36,12 @@ function onlineReason(error: OnlineError) {
     : t('在线搜索暂不可用。', 'Online search is unavailable.');
 }
 
-export function OnlineResults({ web, rows, offline, filtered, ask, children }: {
-  web: ReturnType<typeof useOnlineSearch>; rows: CatalogRow[]; offline: boolean; filtered: boolean;
+export function OnlineResults({ web, rows, offline, category, narrowed, ask, children }: {
+  web: ReturnType<typeof useOnlineSearch>; rows: CatalogRow[]; offline: boolean;
+  /** A category is chosen, which only the local results follow. */
+  category: boolean;
+  /** Filters may hide local results. */
+  narrowed: boolean;
   ask: (force?: boolean) => void; children: ReactNode;
 }) {
   const { visible } = web;
@@ -46,22 +50,32 @@ export function OnlineResults({ web, rows, offline, filtered, ask, children }: {
     <button className="btn-fluent btn-fill more" onClick={() => ask()}><Globe aria-hidden="true" />{shared('search', 'search_online_btn')}</button>
   </section>;
   const { items, page, busy, failed, stale, cached_at, error, duplicates, has_more } = visible;
-  const reason = failed ?? error;
+  const empty = page > 0 && !rows.length && !busy && !failed;
   return <section className="online-results" aria-label={shared('search', 'online_results')}>
     <h3>{shared('search', 'online_results')}{page > 0 && <CountBadge value={rows.length} />}</h3>
-    {filtered && !!items.length && <p className="caption">{t('在线结果不受分类筛选影响。', 'The category filter does not apply to online results.')}</p>}
-    {stale && !failed && <Notice offline={offline} retry={offline ? undefined : () => ask(true)}>
-      {reason && !offline && onlineReason(reason)}
+    {category && !!items.length && <p className="caption">{t('在线结果不受分类筛选影响。', 'The category filter does not apply to online results.')}</p>}
+    {stale && <Notice offline={offline} retry={offline || failed || busy ? undefined : () => ask(true)}>
+      {error && !offline && onlineReason(error)}
       {cached_at ? fill(t('显示 {{time}} 的缓存结果', 'Showing results cached {{time}}'), { time: formatCheckedAt(cached_at) })
         : t('显示缓存结果', 'Showing cached results')}
     </Notice>}
     {!!rows.length && children}
-    {page > 0 && !rows.length && !busy && !failed && <p className="empty" role="status">{items.length
-      ? t('已加载的在线结果不在所选平台内。', 'Loaded online results don\'t match the selected platforms.')
-      : duplicates ? t('在线结果都已在本地结果中列出。', 'The local results already list every online match.')
-      : shared('search', 'no_online_results')}</p>}
-    {failed && <Notice retry={() => page ? web.more() : ask()}>{page ? t('后续结果加载失败，已保留当前列表。', 'Couldn\'t load more. The current list is kept. ') : ''}{onlineReason(failed)}</Notice>}
-    {reason === 'rate_limited' && <AccountEntry project />}
+    {empty && <div className="empty">
+      <p role="status">{items.length
+        ? t('已加载的在线结果不在所选平台内。', 'Loaded online results don\'t match the selected platforms.')
+        : !duplicates ? shared('search', 'no_online_results')
+        : narrowed ? t('在线结果都已收录，部分可能被当前筛选隐藏。', 'Every online match is in the catalog. The current filters may hide some of them.')
+        : t('在线结果都已在本地结果中列出。', 'The local results already list every online match.')}</p>
+      {!items.length && !stale && <div className="empty-actions">
+        <button className="btn-fluent btn-fill" onClick={() => ask(true)}>{t('重新搜索', 'Search again')}</button>
+      </div>}
+    </div>}
+    {failed && <Notice retry={web.retry}>
+      {!page ? '' : failed.page > 1 ? t('后续结果加载失败，已保留当前列表。', 'Couldn\'t load more. The current list is kept. ')
+        : t('重新搜索失败，已保留当前列表。', 'Couldn\'t search again. The current list is kept. ')}
+      {onlineReason(failed.error)}
+    </Notice>}
+    {(failed?.error ?? error) === 'rate_limited' && <AccountEntry project />}
     {busy ? <Loading>{shared('search', 'online_searching')}</Loading>
       : !failed && has_more && <button className="btn-fluent btn-fill more" onClick={web.more}>{t('加载更多在线结果', 'Load more online results')}</button>}
   </section>;
@@ -72,9 +86,21 @@ function boardReason(error: BoardError) {
   return shared('trends', key);
 }
 
+/** Says on the row itself why a repository has no details. */
+export function cardReason(error: CardError) {
+  switch (error) {
+    case 'rate-limited': return t('GitHub 限流，仓库信息未加载', 'GitHub limit reached, details not loaded');
+    case 'timeout': return t('请求超时，仓库信息未加载', 'Timed out, details not loaded');
+    case 'network': return t('网络连接失败，仓库信息未加载', 'Network failed, details not loaded');
+    case 'not-found': return t('仓库不存在或未公开', 'Repository missing or private');
+    case 'unavailable': return t('仓库信息加载失败', 'Repository details failed');
+  }
+}
+
 /** Freshness, failure and empty state of the board, kept apart from its rows. */
 export function TrendStatus({ trends, offline }: { trends: ReturnType<typeof useTrends>; offline: boolean }) {
   const { board, loading, failure, missing, enriching } = trends;
+  const limited = missing.some(row => row.card_error === 'rate-limited');
   const at = board?.cached_at ? formatCheckedAt(board.cached_at) : undefined;
   // A failed refresh explains itself above the list it could not replace.
   const reason = failure ?? (board?.stale ? board.error_kind ?? 'unavailable' : undefined);
@@ -85,10 +111,14 @@ export function TrendStatus({ trends, offline }: { trends: ReturnType<typeof use
     </Notice>}
     {!reason && at && !loading && <p className="caption board-time">{fill(t('榜单取自 {{time}}', 'Board from {{time}}'), { time: at })}</p>}
     {loading && <Loading>{board ? t('正在刷新榜单…', 'Refreshing the board…') : t('正在读取榜单…', 'Loading the board…')}</Loading>}
-    {board && !board.items.length && !loading && !reason && <p className="empty" role="status">{shared('trends', 'empty_title')}</p>}
-    {!!missing.length && !enriching && <Notice retry={offline ? undefined : trends.fillMissing}>
-      {fill(t('{{count}} 个仓库的信息加载失败', 'Couldn\'t load details for {{count}} repositories'), { count: missing.length })}
-    </Notice>}
+    {board && !board.items.length && !loading && <p className="empty" role="status">{shared('trends', 'empty_title')}</p>}
+    {!!missing.length && !enriching && <>
+      <Notice retry={offline ? undefined : trends.fillMissing}>
+        {fill(t('{{count}} 个仓库的信息加载失败', 'Couldn\'t load details for {{count}} repositories'), { count: missing.length })}
+        {limited && t('，GitHub 请求次数已达上限。', '. GitHub request limit reached.')}
+      </Notice>
+      {limited && <AccountEntry project />}
+    </>}
   </>;
 }
 

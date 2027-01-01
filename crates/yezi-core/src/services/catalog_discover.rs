@@ -25,10 +25,7 @@ impl From<DiscoverWindow> for LatestWindow {
         match window {
             DiscoverWindow::Days7 => Self::Days7,
             DiscoverWindow::Days30 => Self::Days30,
-            DiscoverWindow::Days90 => Self::Range {
-                min_days: Some(30),
-                max_days: Some(90),
-            },
+            DiscoverWindow::Days90 => Self::DAYS_90,
             DiscoverWindow::Released => Self::RecentReleases,
         }
     }
@@ -68,6 +65,8 @@ pub struct DiscoverPage {
     /// 平台筛选前的总数与分布，切换平台时保持不变。
     pub matched: usize,
     pub platform_counts: PlatformCounts,
+    /// 平台尚未查明的条目数。它们不计入任何平台，选中任意平台时都会列出。
+    pub unconfirmed: usize,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -85,17 +84,27 @@ pub struct CategoryOverview {
     pub platform_counts: PlatformCounts,
 }
 
-/// 统计平台分布后再按选中平台过滤。
-fn narrow_platforms(
+struct Narrowed {
     apps: Vec<AppSummary>,
-    platforms: &[String],
-) -> (Vec<AppSummary>, usize, PlatformCounts) {
+    /// 筛选前的总数、分布与平台未知的条目数。
+    matched: usize,
+    counts: PlatformCounts,
+    unconfirmed: usize,
+}
+
+/// 统计平台分布后再按选中平台过滤。没有平台信息表示尚未查明，不归入 other。
+fn narrow_platforms(apps: Vec<AppSummary>, platforms: &[String]) -> Narrowed {
     let wanted = selected_platforms(platforms);
     let mut counts: PlatformCounts = PLATFORMS.into_iter().map(|key| (key, 0)).collect();
+    let mut unconfirmed = 0;
     let matched = apps.len();
-    let kept = apps
+    let apps = apps
         .into_iter()
         .filter(|app| {
+            if app.core.platforms.is_empty() {
+                unconfirmed += 1;
+                return !wanted.is_empty();
+            }
             let mut keep = false;
             for key in platform_keys(&app.core.platforms) {
                 *counts.entry(key).or_default() += 1;
@@ -104,7 +113,12 @@ fn narrow_platforms(
             keep
         })
         .collect();
-    (kept, matched, counts)
+    Narrowed {
+        apps,
+        matched,
+        counts,
+        unconfirmed,
+    }
 }
 
 /// 已知日期按方向比较，未知日期始终垫底。
@@ -119,7 +133,7 @@ fn by_date(a: Option<&str>, b: Option<&str>, ascending: bool) -> Ordering {
 }
 
 /// 同日先看星数，同星先看日期，最后以规范 ID 保证并列顺序稳定。
-fn sort_apps(
+pub(super) fn sort_apps(
     apps: &mut [AppSummary],
     window: Option<LatestWindow>,
     sort: DiscoverSort,
@@ -154,7 +168,12 @@ impl CatalogFacade {
             let (min, max) = window.into_bounds();
             apps.retain(|app| in_latest_window(window.summary_date(app), min, max));
         }
-        let (mut items, matched, platform_counts) = narrow_platforms(apps, &query.platforms);
+        let Narrowed {
+            apps: mut items,
+            matched,
+            counts: platform_counts,
+            unconfirmed,
+        } = narrow_platforms(apps, &query.platforms);
         sort_apps(&mut items, window, query.sort, query.ascending);
         let (offset, limit) = category_page_window(
             &crate::config::get_project_config().limits,
@@ -169,13 +188,19 @@ impl CatalogFacade {
             total,
             matched,
             platform_counts,
+            unconfirmed,
         })
     }
 
     /// 按分类汇总数量与星数最高的代表应用，数量与进入分类后的列表一致。
     pub fn category_overview(&self, platforms: &[String]) -> AppResult<CategoryOverview> {
         let apps = visible_apps(&self.state, "", None, None)?;
-        let (mut apps, matched, platform_counts) = narrow_platforms(apps, platforms);
+        let Narrowed {
+            mut apps,
+            matched,
+            counts: platform_counts,
+            ..
+        } = narrow_platforms(apps, platforms);
         sort_apps(&mut apps, None, DiscoverSort::Stars, false);
         let total = apps.len();
         let mut groups = BTreeMap::<String, CategoryGroup>::new();
@@ -359,12 +384,15 @@ mod tests {
         };
         let android = page("", vec!["android".into()]);
         let none = page("", vec![]);
-        assert_eq!(ids(&android), ["media", "both"]);
+        // 平台未知的条目在任何平台下都列出，也不计入 other。
+        assert_eq!(ids(&android), ["media", "both", "bare"]);
+        assert_eq!(ids(&page("", vec!["ios".into()])), ["bare"]);
         assert_eq!((none.total, none.matched), (0, 4));
         for result in [&android, &none] {
             assert_eq!(result.platform_counts["android"], 2);
             assert_eq!(result.platform_counts["windows"], 2);
-            assert_eq!(result.platform_counts["other"], 1);
+            assert_eq!(result.platform_counts["other"], 0);
+            assert_eq!(result.unconfirmed, 1);
             assert_eq!(result.platform_counts["ios"], 0);
         }
         assert_eq!(page("media", all()).platform_counts["windows"], 0);
@@ -375,8 +403,8 @@ mod tests {
             .iter()
             .map(|group| (group.category.as_str(), group.count, group.top.len()))
             .collect();
-        assert_eq!(shown, [("dev", 1, 1), ("media", 1, 1)]);
-        assert_eq!((overview.total, overview.matched), (2, 4));
+        assert_eq!(shown, [("dev", 2, 2), ("media", 1, 1)]);
+        assert_eq!((overview.total, overview.matched), (3, 4));
         for group in &overview.groups {
             let list = page(&group.category, vec!["android".into()]);
             assert_eq!(list.total, group.count);
@@ -402,6 +430,10 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(ids(&page), ["tool"], "{query}");
+            // 桌面端的本地搜索使用同一条匹配规则。
+            let found = visible_apps(&facade.state, query, None, None).unwrap();
+            let found: Vec<_> = found.iter().map(|app| app.core.repo.as_str()).collect();
+            assert_eq!(found, ["tool"], "{query}");
         }
     }
 

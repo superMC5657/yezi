@@ -4,7 +4,7 @@ import {
   readTrendsCache,
   writeTrendsCache,
 } from './cache';
-import { fetchTrendsResult } from '../trends';
+import { boardGainKey, fetchTrendsResult, TREND_BOARD_IDS } from '../trends';
 import { tauriApi } from '../api';
 import { trendBoardResponseFixture } from '../../views/test-utils/trendFixture';
 
@@ -56,6 +56,19 @@ describe('trends L1 内存缓存与后端桥接', () => {
     now.mockReturnValue(start + 12 * 60 * 60 * 1000);
     expect((await fetchTrendsResult('new')).stale).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('增量周期与各榜来源一致', () => {
+    expect(TREND_BOARD_IDS.map(boardGainKey)).toEqual(['today', 'week', 'month', 'week', 'today', 'today']);
+  });
+
+  it('旧榜附带失败原因时仍作为可展示的旧榜，不进入错误态', async () => {
+    vi.spyOn(tauriApi, 'getTrendBoard').mockResolvedValue(
+      trendBoardResponseFixture({ stale: true, error_kind: 'rate-limited', cached_at: 1 }),
+    );
+    const result = await fetchTrendsResult('weekly');
+    expect(result).toMatchObject({ status: 'ok', stale: true });
+    expect(result.repos.length).toBeGreaterThan(0);
   });
 
   it('后端返回陈旧降级（stale: true）时不写入 L1 缓存', async () => {

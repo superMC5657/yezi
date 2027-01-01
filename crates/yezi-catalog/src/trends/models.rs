@@ -34,6 +34,23 @@ impl TrendBoardId {
             Self::Healthy => "healthy",
         }
     }
+
+    /// 榜单增量覆盖的周期。rising 与 healthy 的上游只给出当日增量（ADR-0011）。
+    pub fn growth_period(self) -> GrowthPeriod {
+        match self {
+            Self::Daily | Self::Rising | Self::Healthy => GrowthPeriod::Today,
+            Self::Weekly | Self::New => GrowthPeriod::Week,
+            Self::Monthly => GrowthPeriod::Month,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrowthPeriod {
+    Today,
+    Week,
+    Month,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +61,7 @@ pub enum TrendBoardStatus {
     Error,
 }
 
+/// 上游请求失败的原因。榜单与单仓富卡共用，界面按它区分提示。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TrendErrorKind {
@@ -134,22 +152,18 @@ impl TrendBoardResponse {
         }
     }
 
-    /// 刷新失败时沿用旧榜，同时交代失败原因与名次时间。
+    /// 空榜与旧榜都保留取得时间，旧榜另外交代失败原因。
     pub(crate) fn from_rows(rows: BoardRows) -> Self {
+        let status = if rows.repos.is_empty() && !rows.stale {
+            TrendBoardStatus::Empty
+        } else {
+            TrendBoardStatus::Ok
+        };
         Self {
+            status,
             error_kind: rows.error,
             cached_at: rows.cached_at,
             ..Self::ok(rows.repos, rows.stale)
-        }
-    }
-
-    pub fn empty() -> Self {
-        Self {
-            repos: Vec::new(),
-            status: TrendBoardStatus::Empty,
-            error_kind: None,
-            stale: false,
-            cached_at: None,
         }
     }
 
@@ -171,6 +185,17 @@ pub(crate) struct BoardRows {
     pub stale: bool,
     pub cached_at: Option<i64>,
     pub error: Option<TrendErrorKind>,
+}
+
+impl BoardRows {
+    /// 刚从上游取得的名次。
+    pub(crate) fn fetched(repos: Vec<TrendRepoItem>) -> Self {
+        Self {
+            repos,
+            cached_at: Some(crate::now_secs()),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

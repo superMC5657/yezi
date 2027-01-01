@@ -31,13 +31,14 @@ export const TREND_BOARD_IDS: readonly TrendBoardId[] = [
   'healthy',
 ];
 
+/** 上升最快和健康度的来源报告今日增量，与核心 `TrendBoardId::growth_period` 一致。 */
 const BOARD_GAIN_KEY: Record<TrendBoardId, TrendGainKey> = {
   daily: 'today',
   weekly: 'week',
   monthly: 'month',
   new: 'week',
-  rising: 'week',
-  healthy: 'week',
+  rising: 'today',
+  healthy: 'today',
 };
 
 /** gain 文案口径查询（BOARD_GAIN_KEY 的唯一出口）。 */

@@ -126,6 +126,8 @@ pub(crate) struct ListPage {
     pub generation: ListGeneration,
     pub has_more: bool,
     pub stale: bool,
+    /// 回退旧页时本次请求的失败。
+    pub failure: Option<GqlError>,
 }
 
 fn invalid_page() -> GqlError {
@@ -260,12 +262,14 @@ impl CatalogService {
                     has_more,
                     generation: Default::default(),
                     stale: false,
+                    failure: None,
                 });
             }
             if !has_more {
                 return Ok(ListPage {
                     rows: Vec::new(),
                     stale: false,
+                    failure: None,
                     has_more: false,
                     generation: Default::default(),
                 });

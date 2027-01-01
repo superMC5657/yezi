@@ -8,6 +8,8 @@ Status: needs-triage
 
 支持仓库地址、规范坐标、新建及一键移入。展示仓库信息、发布版本和已有条目冲突，支持继续编辑、取消、保存、删除。
 
+移动端的移入入口接在[发现、在线搜索和趋势](../../android-11-discovery/evidence/README.md#与规格的差别和衔接)的未收录行，以及详情的「收录状态」一行。两处只有仓库 ID，而 `move_in_to_draft` 接收完整的 `AppSummary`，命令需在核心内按 ID 取回摘要，或改用 `draft_from_repo`。
+
 桌面行为参照 `list_custom_apps`、`move_in_to_draft`、`draft_from_repo`、`save_custom_app`、`delete_custom_app`。
 
 界面验收遵循[本步移动界面](../spec.md#移动界面)，证据按[功能对照表](../../android-client/coverage.md#移动界面证据)记录。

@@ -62,6 +62,7 @@ fn late_list_pages_and_failed_probes_do_not_replace_newer_checkpoints() {
             rows: vec![],
             has_more: true,
             stale: false,
+            failure: None,
             generation: Default::default(),
         })
     };
@@ -122,14 +123,17 @@ fn cursor_history_is_bounded_and_stale_fallback_preserves_rows() {
         rows: vec![list_node("test")],
         has_more: true,
         stale: false,
+        failure: None,
         generation: Default::default(),
     };
     cache.finish(key.clone(), 9, attempt, Ok(fresh)).unwrap();
     assert!(cache.begin(&key, 20).after.is_none());
     assert_eq!(cache.begin(&key, 40).after.as_deref(), Some("c2"));
     let retry = cache.begin(&key, 160);
-    let stale = cache.finish(key, 9, retry, Err(invalid_page())).unwrap();
+    let stale = cache.finish(key, 9, retry, Err(GqlError::RateLimited));
+    let stale = stale.unwrap();
     assert!(stale.stale);
+    assert_eq!(stale.failure, Some(GqlError::RateLimited));
     assert_eq!(stale.rows.len(), 1);
 }
 

@@ -5,7 +5,9 @@ import { PlatformIcon } from '../../tauri/src/components/icons/PlatformIcons';
 import { PLATFORM_IDS, togglePlatformSet, type PlatformId } from '../../tauri/src/lib/platformFilter';
 import { OFFICIAL_CATEGORIES } from '../../tauri/src/utils/appHelper';
 import type { CatalogRow } from './commands';
-import { BOARDS, WINDOWS, type Board, type Categories, type PlatformCounts, type Window } from './discover';
+import {
+  BOARDS, WINDOWS, categoryOf, type Board, type Categories, type PlatformTotals, type Window,
+} from './discover';
 import { Dialog } from './components';
 import { fill, platformLabel, shared, t } from './i18n';
 
@@ -48,8 +50,9 @@ function Choice({ on, pick, children, icon, count, detail }: {
   </button>;
 }
 
-export function PlatformDialog({ selected, counts, total, unconfirmed, change }: {
-  selected: ReadonlySet<PlatformId>; counts: PlatformCounts; total: number; unconfirmed: number;
+/** The numbers stay out until the list behind them has loaded. */
+export function PlatformDialog({ selected, totals, change }: {
+  selected: ReadonlySet<PlatformId>; totals?: PlatformTotals;
   change: (next: ReadonlySet<PlatformId>) => void;
 }) {
   const all = selected.size === PLATFORM_IDS.length;
@@ -59,34 +62,34 @@ export function PlatformDialog({ selected, counts, total, unconfirmed, change }:
     <button className="btn-fluent btn-ghost option" aria-pressed={all} aria-describedby="platform-total"
       aria-label={shared('nav', 'platforms_show_all')} onClick={() => change(new Set(PLATFORM_IDS))}>
       <MonitorSmartphone aria-hidden="true" />
-      <span className="count-label"><span>{shared('nav', 'platforms_show_all')}</span><span id="platform-total"><CountBadge value={total} active={all} /></span></span>
+      <span className="count-label"><span>{shared('nav', 'platforms_show_all')}</span><span id="platform-total">{totals && <CountBadge value={totals.total} active={all} />}</span></span>
       {all && <Check aria-hidden="true" />}
     </button>
     {PLATFORM_IDS.map(id => (
       <button key={id} className="btn-fluent btn-ghost option" role="checkbox" aria-describedby={'platform-' + id}
         aria-checked={selected.has(id)} aria-label={platformLabel(id)} onClick={() => change(togglePlatformSet(selected, id))}>
         <PlatformIcon platform={id} />
-        <span className="count-label"><span>{platformLabel(id)}</span><span id={'platform-' + id}><CountBadge value={counts[id] ?? 0} active={selected.has(id)} /></span></span>
+        <span className="count-label"><span>{platformLabel(id)}</span><span id={'platform-' + id}>{totals && <CountBadge value={totals.counts[id] ?? 0} active={selected.has(id)} />}</span></span>
         {selected.has(id) && <Check aria-hidden="true" />}
       </button>
     ))}
     <p className="caption option-hint">{t('数量按当前列表统计，跨平台应用会重复计入。', 'Counts cover the current list. Apps for several platforms count once for each.')}
-      {unconfirmed > 0 && fill(t('另有 {{count}} 项平台未确认，选中任意平台时都会显示。', ' {{count}} more without confirmed platforms stay visible for any selection.'), { count: unconfirmed })}</p>
+      {!!totals?.unconfirmed && fill(t('另有 {{count}} 项平台未确认，选中任意平台时都会显示。', ' {{count}} more without confirmed platforms stay visible for any selection.'), { count: totals.unconfirmed })}</p>
   </Dialog>;
 }
 
-export function CategoryDialog({ value, totals, rows, change }: {
-  value: string; totals?: Categories; rows?: CatalogRow[]; change: (id: string) => void;
+/** Boards list projects outside the catalog, so they count their own rows and add a group for those. */
+export function CategoryDialog({ value, board, totals, rows, change }: {
+  value: string; board: boolean; totals?: Categories; rows?: CatalogRow[]; change: (id: string) => void;
 }) {
-  const count = (id: string) => rows
-    ? rows.filter(row => !id || (row.cataloged === false ? 'uncataloged' : row.category) === id).length
+  const count = (id: string) => board ? rows?.filter(row => !id || categoryOf(row) === id).length
     : totals && (id ? totals.groups.find(group => group.id === id)?.count ?? 0 : totals.total);
   const top = (id: string) => totals?.groups.find(group => group.id === id)?.top.map(app => app.name).join(t('、', ', '));
   return <Dialog title={shared('items', 'categories')}>
-    {['', ...OFFICIAL_CATEGORIES, ...rows ? ['uncataloged'] : []].map(id => (
-      <Choice key={id} on={value === id} pick={() => change(id)} count={count(id)} detail={rows ? undefined : top(id)}>{categoryName(id)}</Choice>
+    {['', ...OFFICIAL_CATEGORIES, ...board ? ['uncataloged'] : []].map(id => (
+      <Choice key={id} on={value === id} pick={() => change(id)} count={count(id)} detail={board ? undefined : top(id)}>{categoryName(id)}</Choice>
     ))}
-    {rows && <p className="caption option-hint">{t('榜单来源不提供分类，这里按应用目录的收录分类筛选。', 'Boards have no categories of their own. Projects are grouped by their catalog category.')}</p>}
+    {board && <p className="caption option-hint">{t('榜单来源不提供分类，这里按应用目录的收录分类筛选。', 'Boards have no categories of their own. Projects are grouped by their catalog category.')}</p>}
   </Dialog>;
 }
 

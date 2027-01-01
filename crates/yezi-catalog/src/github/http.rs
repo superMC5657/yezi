@@ -226,6 +226,7 @@ pub(crate) async fn get_with_etag_diag_inner(
                 retries: got.retries,
                 bytes: 0,
                 err_reason: Some(match e {
+                    e if e.is_timeout() => HttpError::Timeout.to_string(),
                     HttpError::Transport(e) => crate::log_support::http_err_reason(&e),
                     e => crate::log_support::short_reason(&e.to_string()),
                 }),
@@ -276,6 +277,22 @@ pub(crate) async fn get_with_etag_diag_inner(
     diag.bytes = text.len();
     diag.elapsed_ms = start.elapsed().as_millis();
     (EtagGetOutcome::Fresh { text, etag }, diag, has_next)
+}
+
+/// 供界面区分提示的失败原因。403 只在确认是配额时算限流。
+pub(crate) fn failure_kind(
+    diag: &crate::log_support::HttpDiag,
+    limited: bool,
+) -> crate::trends::models::TrendErrorKind {
+    use crate::trends::models::TrendErrorKind::*;
+    let timed_out = |reason: &String| *reason == yezi_net::executor::HttpError::Timeout.to_string();
+    match diag.status {
+        Some(429) => RateLimited,
+        Some(403) if limited => RateLimited,
+        _ if diag.err_reason.as_ref().is_some_and(timed_out) => Timeout,
+        Some(_) => Unavailable,
+        None => Network,
+    }
 }
 
 /// UA 常量统一在 `forge::http` SSOT；ACCEPT 由 `ApiPreset::GithubApi` 表驱动。

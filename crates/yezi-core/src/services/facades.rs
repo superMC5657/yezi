@@ -114,20 +114,31 @@ impl CatalogFacade {
             .await
     }
 
-    pub async fn enrich_trend_repos(
+    /// 与 [`Self::enrich_trend_repos`] 相同，另给出每个仓库没有富卡的原因。
+    pub async fn enrich_trend_cards(
         &self,
         repos: Vec<TrendEnrichRequest>,
         board: Option<String>,
         force_refresh: bool,
-    ) -> AppResult<Vec<Option<super::TrendEnrichedCard>>> {
+    ) -> AppResult<Vec<super::TrendCardResult>> {
         self.state
-            .scope(Box::pin(super::catalog_search::enrich_trend_repos(
+            .scope(Box::pin(super::catalog_search::enrich_trend_cards(
                 &self.state,
                 repos,
                 board,
                 force_refresh,
             )))
             .await
+    }
+
+    pub async fn enrich_trend_repos(
+        &self,
+        repos: Vec<TrendEnrichRequest>,
+        board: Option<String>,
+        force_refresh: bool,
+    ) -> AppResult<Vec<Option<super::TrendEnrichedCard>>> {
+        let rows = self.enrich_trend_cards(repos, board, force_refresh).await?;
+        Ok(rows.into_iter().map(Result::ok).collect())
     }
 
     pub fn get_category_apps(

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { App } from '../src/App';
 import { CMD, type CatalogRow } from '../src/commands';
-import type { BrowsePage, LocalFilter, OnlinePage, TrendBoard, TrendRow } from '../src/discover';
+import type { BrowsePage, CardReply, LocalFilter, OnlineMode, OnlinePage, TrendBoard, TrendRow } from '../src/discover';
 import { browseAndroid, installAndroid, ios } from './platforms';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -17,21 +17,22 @@ const row = (id: string, extra: Partial<CatalogRow> = {}): CatalogRow => ({
 const web = (id: string, extra: Partial<CatalogRow> = {}) => row(id, { source: 'unknown', cataloged: false, category: 'external', ...extra });
 const unknown: Partial<CatalogRow> = { platforms: [], platform_state: 'unknown' };
 const listing = (items: CatalogRow[], extra: Partial<BrowsePage> = {}): BrowsePage => ({
-  items, total: items.length, has_more: false, matched: items.length, platform_counts: {}, ...extra,
+  items, total: items.length, has_more: false, matched: items.length, platform_counts: {}, unconfirmed: 0, ...extra,
 });
 const found = (items: CatalogRow[], extra: Partial<OnlinePage> = {}): OnlinePage => ({
-  items, page: 1, has_more: false, duplicates: 0, stale: false, cached_at: 1_790_000_000, error: null, ...extra,
+  items, page: 1, has_more: false, duplicates: 0, stale: false, revalidate: false, cached_at: 1_790_000_000, error: null, ...extra,
 });
 const ranked = (app: CatalogRow, extra: Partial<TrendRow> = {}): TrendRow => ({ ...app, needs_card: false, ...extra });
+const PERIOD = { daily: 'today', weekly: 'week', monthly: 'month', new: 'week', rising: 'today', healthy: 'today' } as const;
 const board = (name: TrendBoard['board'], items: TrendRow[], extra: Partial<TrendBoard> = {}): TrendBoard => ({
-  board: name, status: 'ok', error_kind: null, stale: false, cached_at: 1_790_000_000, items, ...extra,
+  board: name, growth_period: PERIOD[name], status: 'ok', error_kind: null, stale: false, cached_at: 1_790_000_000, items, ...extra,
 });
 
 interface Backend {
   browse: (filter: LocalFilter & { page: number }) => BrowsePage | Promise<BrowsePage>;
-  online: (args: { query: string; page: number; force: boolean }) => OnlinePage | Promise<OnlinePage>;
+  online: (args: { query: string; page: number; mode: OnlineMode }) => OnlinePage | Promise<OnlinePage>;
   board: (args: { board: TrendBoard['board'] | null; language: string | null; force: boolean }) => TrendBoard | Promise<TrendBoard>;
-  cards: (args: { board: string; appIds: string[]; force: boolean }) => (CatalogRow | null)[] | Promise<(CatalogRow | null)[]>;
+  cards: (args: { board: string; appIds: string[]; force: boolean }) => CardReply[] | Promise<CardReply[]>;
   platforms: (args: { appIds: string[]; force: boolean }) => unknown;
   history: (change: { record?: string; remove?: string } | 'clear' | null) => string[] | Promise<string[]>;
 }
@@ -53,6 +54,24 @@ function deferred<T>() {
   let fail!: (reason: unknown) => void;
   const promise = new Promise<T>((resolve, reject) => { finish = resolve; fail = reject; });
   return { promise, finish, fail };
+}
+
+const connect = (online: boolean) => act(async () => {
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online);
+  window.dispatchEvent(new Event(online ? 'online' : 'offline'));
+});
+const signal = (name: string) => act(async () => { window.dispatchEvent(new Event(name)); });
+const badges = () => within(screen.getByRole('dialog')).queryAllByRole('checkbox').map(item => item.textContent);
+/** What a screen reader says after the name of a row. */
+const described = (name: string) => button(`查看 ${name} 详情`).getAttribute('aria-describedby')!.split(' ')
+  .map(id => document.getElementById(id)!.textContent).join(' ');
+
+async function search(query: string) {
+  tap('搜索应用');
+  type(query);
+  await waitFor(() => expect(calls(CMD.browse).at(-1)).toMatchObject({ filter: { query } }));
+  await waitFor(() => expect(main().queryByText('正在查询…')).toBeNull());
+  tap('在线搜索');
 }
 
 async function back() {
@@ -93,7 +112,7 @@ beforeEach(() => {
     browse: () => listing([row('org/local')]),
     online: () => found([]),
     board: ({ board: name }) => board(name ?? 'weekly', []),
-    cards: ({ appIds }) => appIds.map(() => null),
+    cards: ({ appIds }) => appIds.map(() => ({ error: 'unavailable' })),
     platforms: () => [],
     history: change => {
       if (change === 'clear') history_ = [];
@@ -201,7 +220,10 @@ it('keeps each view\'s filters, sort, loaded pages and scroll position while swi
   await main().findByText('app3');
   expect(list.scrollTop).toBe(640);
   expect(calls(CMD.browse).at(-1)).toMatchObject({ filter: { page: 2, sort: 'default' } });
-  expect(calls(CMD.trendBoard)).toHaveLength(1);
+  // Coming back from the detail page asks the core whether the board is still fresh.
+  expect(calls(CMD.trendBoard)).toEqual([
+    { board: null, language: null, force: false }, { board: 'daily', language: null, force: false },
+  ]);
 });
 
 it('explains an empty period and never mixes a late period into the next one', async () => {
@@ -273,13 +295,15 @@ it('searches an uncataloged repository after resetting an empty platform choice 
   await back();
   expect(names()).toEqual(['gadget', 'mystery']);
 
-  // A rebuilt page asks the shared cache for the same online page.
+  // A rebuilt page reads the same online page from the shared cache and never searches again.
   await act(async () => { window.dispatchEvent(new Event('pagehide')); });
   page.unmount();
   render(<App />);
   await main().findByText('gadget');
   expect(screen.getByDisplayValue('gadget')).toBeTruthy();
-  expect(calls(CMD.searchOnline)).toEqual(Array(2).fill({ query: 'gadget', page: 1, force: false }));
+  expect(calls(CMD.searchOnline)).toEqual([
+    { query: 'gadget', page: 1, mode: 'cached' }, { query: 'gadget', page: 1, mode: 'stored' },
+  ]);
 
   await back();
   expect(screen.queryByRole('searchbox')).toBeNull();
@@ -411,7 +435,7 @@ it('browses six boards, shows growth only when the source reports it and names e
     daily: board('daily', [], { status: 'empty' }),
     monthly: board('monthly', [], { status: 'error', error_kind: 'rate-limited', cached_at: null }),
     new: board('new', [], { status: 'error', error_kind: 'timeout', cached_at: null }),
-    rising: board('rising', [ranked(row('t/old'))], { stale: true, error_kind: 'timeout' }),
+    rising: board('rising', [ranked(row('t/old'), { stars_gained: 7 })], { stale: true, error_kind: 'timeout' }),
     healthy: board('healthy', [ranked(row('t/ok'))]),
   };
   backend.board = ({ board: name }) => replies[name ?? 'weekly']!;
@@ -431,12 +455,14 @@ it('browses six boards, shows growth only when the source reports it and names e
   await pick(/榜单，当前为 新秀/, /上升最快/);
   await main().findByText('old');
   expect(main().getByText(/请求超时，请稍后重试。显示 .+ 的榜单/)).toBeTruthy();
+  expect(line('old')).toContain('今日 +7');
   expect(button('重试')).toBeTruthy();
   await pick(/榜单，当前为 上升最快/, /健康度/);
   await main().findByText('ok');
   await pick(/榜单，当前为 健康度/, /周趋势/);
   expect(names()).toEqual(['up', 'flat']);
-  expect(calls(CMD.trendBoard)).toHaveLength(6);
+  // A board picked again is shown at once and checked with the core.
+  expect(calls(CMD.trendBoard)).toHaveLength(7);
 });
 
 it('keeps the list and a retry when a refresh fails, then replaces it once', async () => {
@@ -457,10 +483,6 @@ it('keeps the list and a retry when a refresh fails, then replaces it once', asy
 });
 
 it('loads a failed board again after reconnecting or returning to the view', async () => {
-  const connect = (online: boolean) => act(async () => {
-    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online);
-    window.dispatchEvent(new Event(online ? 'online' : 'offline'));
-  });
   backend.board = async () => { throw 'network'; };
   await start();
   await connect(false);
@@ -473,28 +495,29 @@ it('loads a failed board again after reconnecting or returning to the view', asy
   view('最新');
   backend.board = ({ board: name }) => board(name ?? 'weekly', [ranked(web('t/wait', unknown), { needs_card: true })]);
   let found = false;
-  backend.cards = ({ appIds }) => appIds.map(() => found ? web('t/wait', unknown) : null);
+  backend.cards = ({ appIds }) => appIds.map(() => found ? { card: web('t/wait', unknown) } : { error: 'timeout' });
   backend.platforms = () => found ? [{ id: 't/wait', state: 'known', platforms: ['android'] }] : [];
   view('趋势');
   await main().findByText('wait');
   await main().findByText(/1 个仓库的信息加载失败/);
+  expect(line('wait')).toContain('请求超时，仓库信息未加载');
   expect(calls(CMD.trendBoard)).toHaveLength(3);
   await connect(false);
   found = true;
   await connect(true);
   await waitFor(() => expect(line('wait')).toContain('Android'));
-  expect(calls(CMD.trendBoard)).toHaveLength(3);
+  expect(calls(CMD.trendBoard)).toHaveLength(4);
 });
 
 it('ignores boards and cards of a board that is no longer shown', async () => {
-  const weekly = deferred<(CatalogRow | null)[]>();
+  const weekly = deferred<CardReply[]>();
   const slow = deferred<TrendBoard>();
   backend.board = ({ board: name }) => name === 'monthly' ? slow.promise
     : board(name ?? 'weekly', name === 'daily'
       ? [ranked(web('t/two', unknown), { needs_card: true }), ranked(web('t/one', unknown), { needs_card: true, stars_gained: 4 })]
       : [ranked(web('t/one', { ...unknown, name: 't/one' }), { needs_card: true, stars: 900 })]);
   backend.cards = ({ board: name, appIds }) => name === 'weekly' ? weekly.promise
-    : appIds.map(id => id === 't/two' ? null : web(id, { name: 'One', stars: 1 }));
+    : appIds.map(id => id === 't/two' ? { error: 'unavailable' } : { card: web(id, { name: 'One', stars: 1 }) });
   await start();
   await choose('Windows');
   view('趋势');
@@ -505,7 +528,7 @@ it('ignores boards and cards of a board that is no longer shown', async () => {
   expect(names()).toEqual(['two', 'One']);
   expect(line('two')).toContain('仓库信息加载失败');
   await act(async () => {
-    weekly.finish([web('t/one', { name: 'Renamed', stars: 7 })]);
+    weekly.finish([{ card: web('t/one', { name: 'Renamed', stars: 7 }) }]);
     slow.finish(board('monthly', [ranked(row('t/monthly'))]));
   });
   expect(names()).toEqual(['two', 'Renamed']);
@@ -590,3 +613,242 @@ it.each([['android', installAndroid], ['browse only', browseAndroid], ['ios', io
       expect(before).toBe(0);
     }
   });
+
+it('hides online rows when the account changes and restores only what the cache still returns', async () => {
+  const late = deferred<OnlinePage>();
+  backend.browse = filter => listing(filter.query ? [] : [row('org/local')]);
+  backend.online = ({ mode, page }) => mode === 'stored' ? found([web('me/public')])
+    : page === 2 ? late.promise : found([web('me/public'), web('me/secret')], { has_more: true });
+  await start();
+  await search('mine');
+  await main().findByText('secret');
+  tap('加载更多在线结果');
+  await signal('yezi://account-changed');
+  await waitFor(() => expect(names()).toEqual(['public']));
+  await act(async () => late.finish(found([web('me/hidden')], { page: 2 })));
+  expect(names()).toEqual(['public']);
+
+  backend.online = async () => { throw 'unavailable'; };
+  await signal('yezi://account-changed');
+  await waitFor(() => expect(names()).toEqual([]));
+  expect(button('在线搜索')).toBeTruthy();
+  expect(main().queryByText(/暂不可用/)).toBeNull();
+});
+
+it('shows a cached page first, replaces it quietly and dates it when the second request fails', async () => {
+  const fresh = deferred<OnlinePage>();
+  backend.browse = filter => listing(filter.query ? [] : [row('org/local')]);
+  backend.online = ({ mode }) => mode === 'revalidate' ? fresh.promise : found([web('a/old')], { revalidate: true });
+  await start();
+  await search('tool');
+  await main().findByText('old');
+  expect(main().queryByText('正在搜索…')).toBeNull();
+  await act(async () => fresh.finish(found([web('a/new')])));
+  expect(names()).toEqual(['new']);
+  expect(calls(CMD.searchOnline).map(args => (args as { mode: string }).mode)).toEqual(['cached', 'revalidate']);
+
+  backend.online = ({ mode }) => found([web('a/kept')], mode === 'revalidate'
+    ? { stale: true, error: 'rate_limited' } : { revalidate: true });
+  type('other');
+  fireEvent.click(await main().findByRole('button', { name: '在线搜索' }));
+  await main().findByText(/GitHub 搜索次数已达上限，请稍后再试。显示 .+ 的缓存结果/);
+  expect(names()).toEqual(['kept']);
+  expect(button('登录 GitHub')).toBeTruthy();
+});
+
+it('keeps the time and reason of an older first page while further pages load or fail', async () => {
+  backend.browse = filter => listing(filter.query ? [] : [row('org/local')]);
+  const old = { stale: true, cached_at: 1_780_000_000, error: 'rate_limited', has_more: true } as const;
+  let second: () => OnlinePage = () => { throw 'network'; };
+  backend.online = ({ page }) => page === 1 ? found([web('a/one')], old) : second();
+  await start();
+  await search('tool');
+  const notice = (await main().findByText(/的缓存结果/)).textContent;
+  tap('加载更多在线结果');
+  await main().findByText(/后续结果加载失败，已保留当前列表。网络连接失败/);
+  expect(main().getByText(/的缓存结果/).textContent).toBe(notice);
+  second = () => found([web('a/two')], { page: 2 });
+  tap('重试');
+  await main().findByText('two');
+  expect(main().getByText(/的缓存结果/).textContent).toBe(notice);
+  // An explicit new search replaces everything.
+  backend.online = () => found([web('a/now')]);
+  tap('重试');
+  await main().findByText('now');
+  expect(main().queryByText(/的缓存结果/)).toBeNull();
+  expect(calls(CMD.searchOnline).at(-1)).toEqual({ query: 'tool', page: 1, mode: 'force' });
+});
+
+it('keeps the category chosen in search apart from the list below', async () => {
+  backend.browse = filter => listing(Array.from({ length: filter.page * 2 }, (_, i) => row('org/app' + i)), { total: 6, has_more: true });
+  await start();
+  await pick(/分类，当前为 全部分类/, /^开发工具/);
+  await main().findByText('app1');
+  tap('加载更多');
+  await main().findByText('app3');
+  screen.getByRole('main').scrollTop = 500;
+  // The title bar stays on screen at any depth and takes the focus back.
+  const title = within(document.querySelector<HTMLElement>('.brand-bar')!);
+  fireEvent.click(title.getByRole('button', { name: '搜索应用' }));
+  expect(button(/分类，当前为 开发工具/)).toBeTruthy();
+  await pick(/分类，当前为 开发工具/, /^影音/);
+  type('app');
+  await waitFor(() => expect(calls(CMD.browse).at(-1)).toMatchObject({ filter: { query: 'app', category: 'media' } }));
+  tap('清除条件');
+  expect(button(/分类，当前为 全部分类/)).toBeTruthy();
+  fireEvent.click(title.getByRole('button', { name: '退出搜索' }));
+  await waitFor(() => expect(screen.queryByRole('searchbox')).toBeNull());
+  await main().findByText('app3');
+  expect(button(/分类，当前为 开发工具/)).toBeTruthy();
+  expect(screen.getByRole('main').scrollTop).toBe(500);
+  expect(document.activeElement).toBe(title.getByRole('button', { name: '搜索应用' }));
+});
+
+it('leaves numbers out until they are known and keeps them while only the platforms change', async () => {
+  const slow = deferred<BrowsePage>();
+  const page = listing([row('org/local'), row('org/later', unknown)], {
+    total: 5, matched: 9, platform_counts: { android: 4, windows: 3 }, unconfirmed: 2,
+  });
+  backend.browse = filter => filter.platforms.length > 1 ? slow.promise : page;
+  backend.platforms = () => [{ id: 'org/later', state: 'known', platforms: ['windows'] }];
+  await start();
+  // Another platform was found for one row, so it leaves the list and counts where it belongs.
+  await waitFor(() => expect(names()).toEqual(['local']));
+  expect(main().getByRole('heading', { name: '发现 4' })).toBeTruthy();
+  tap(/平台，当前为 Android/);
+  expect(badges()).toEqual(['Windows 4', 'macOS 0', 'Linux 0', 'iOS 0', 'Android 4', '其他 0']);
+  expect(within(screen.getByRole('dialog')).getByText(/另有 1 项平台未确认/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Windows' }));
+  await waitFor(() => expect(calls(CMD.browse)).toHaveLength(2));
+  expect(badges()[0]).toBe('Windows 4');
+  await back();
+
+  const never = new Promise<TrendBoard>(() => {});
+  backend.board = () => never;
+  view('趋势');
+  tap(/平台，当前为/);
+  expect(badges()).toEqual(['Windows', 'macOS', 'Linux', 'iOS', 'Android', '其他']);
+  await back();
+  tap(/分类，当前为/);
+  expect(screen.getByRole('dialog').querySelector('.count-badge')).toBeNull();
+});
+
+it('counts the platforms of a board within the chosen category', async () => {
+  backend.board = ({ board: name }) => board(name ?? 'weekly', [
+    ranked(row('t/tool')), ranked(row('t/song', { category: 'media', platforms: ['android', 'windows'] })),
+  ]);
+  await start();
+  view('趋势');
+  await main().findByText('song');
+  await pick(/分类，当前为/, /^影音/);
+  tap(/平台，当前为/);
+  expect(badges()).toEqual(['Windows 1', 'macOS 0', 'Linux 0', 'iOS 0', 'Android 1', '其他 0']);
+});
+
+it('separates local and online numbers and reads out that a repository is not in the catalog', async () => {
+  backend.online = () => found([web('a/one'), web('a/two')]);
+  await start();
+  await search('tool');
+  await main().findByText('two');
+  expect(main().getByRole('heading', { name: '发现 1' })).toBeTruthy();
+  expect(main().getByRole('heading', { name: '在线结果 2' })).toBeTruthy();
+  expect(described('one')).toBe('GitHub · ★ 10 · Android 未收录');
+});
+
+it('explains an online list emptied by duplicates and offers a new search', async () => {
+  backend.browse = filter => listing(filter.query ? [] : [row('org/local')]);
+  backend.online = () => found([], { duplicates: 2 });
+  await start();
+  await search('tool');
+  await main().findByText('在线结果都已收录，部分可能被当前筛选隐藏。');
+  backend.online = () => found([web('a/found')]);
+  tap('重新搜索');
+  await main().findByText('found');
+  expect(calls(CMD.searchOnline).at(-1)).toEqual({ query: 'tool', page: 1, mode: 'force' });
+});
+
+it('moves an online row to the local results once a sync has cataloged it', async () => {
+  let cataloged = false;
+  backend.browse = filter => listing(!filter.query ? [row('org/local')] : cataloged ? [row('a/one')] : []);
+  backend.online = ({ mode }) => mode === 'stored' && cataloged ? found([web('a/two')], { duplicates: 1 }) : found([web('a/one'), web('a/two')]);
+  await start();
+  await search('tool');
+  await main().findByText('two');
+  // A page the cache cannot rebuild keeps its rows.
+  backend.online = () => found([web('a/two')]);
+  await signal('yezi://catalog-changed');
+  await waitFor(() => expect(calls(CMD.searchOnline)).toHaveLength(2));
+  expect(names()).toEqual(['one', 'two']);
+  cataloged = true;
+  backend.online = () => found([web('a/two')], { duplicates: 1 });
+  await signal('yezi://catalog-changed');
+  await waitFor(() => expect(names()).toEqual(['one', 'two']));
+  await waitFor(() => expect(main().getByRole('heading', { name: '在线结果 1' })).toBeTruthy());
+  expect(calls(CMD.searchOnline).slice(1)).toEqual(Array(2).fill({ query: 'tool', page: 1, mode: 'stored' }));
+});
+
+it('asks for the board again after every return without hiding the list', async () => {
+  const slow = deferred<TrendBoard>();
+  let reply: () => TrendBoard | Promise<TrendBoard> = () => board('weekly', [ranked(row('t/first'))]);
+  backend.board = () => reply();
+  await start();
+  view('趋势');
+  await main().findByText('first');
+  reply = () => slow.promise;
+  view('最新');
+  view('趋势');
+  await waitFor(() => expect(calls(CMD.trendBoard)).toHaveLength(2));
+  expect(names()).toEqual(['first']);
+  expect(main().queryByText('正在刷新榜单…')).toBeNull();
+  await act(async () => slow.finish(board('weekly', [ranked(row('t/second'))])));
+  expect(names()).toEqual(['second']);
+  reply = () => board('weekly', [], { status: 'error', error_kind: 'rate-limited', cached_at: null });
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  await main().findByText(/已触发限流，请稍后再试。显示 .+ 的榜单/);
+  expect(names()).toEqual(['second']);
+  // Nothing newer can arrive offline.
+  const before = calls(CMD.trendBoard).length;
+  await connect(false);
+  view('最新');
+  view('趋势');
+  expect(names()).toEqual(['second']);
+  expect(calls(CMD.trendBoard)).toHaveLength(before);
+  expect(calls(CMD.trendBoard).every(args => !(args as { force: boolean }).force)).toBe(true);
+});
+
+it('says an old board is empty and dates an empty one', async () => {
+  backend.board = ({ board: name }) => name === 'daily' ? board('daily', [], { status: 'empty' })
+    : board('weekly', [], { stale: true, error_kind: 'timeout' });
+  await start();
+  view('趋势');
+  await main().findByText('暂无上榜应用');
+  expect(main().getByText(/请求超时.*显示 .+ 的榜单/)).toBeTruthy();
+  await pick(/榜单，当前为/, /日趋势/);
+  await main().findByText(/榜单取自/);
+  expect(main().getByText('暂无上榜应用')).toBeTruthy();
+});
+
+it('names the reason on every repository without details and retries only what may succeed', async () => {
+  const ids = ['t/limit', 't/slow', 't/gone', 't/good'];
+  backend.board = ({ board: name }) => board(name ?? 'weekly', ids.map(id => ranked(web(id, { ...unknown, description: '' }), { needs_card: true })));
+  const replies: CardReply[] = [{ error: 'rate-limited' }, { error: 'timeout' }, { error: 'not-found' }, { card: web('t/good') }];
+  let cards: () => CardReply[] | Promise<CardReply[]> = () => replies;
+  backend.cards = () => cards();
+  await connect(false);
+  await start();
+  view('趋势');
+  await main().findByText('limit');
+  expect(line('limit')).toContain('仓库信息未加载');
+  expect(line('limit')).not.toContain('暂无简介');
+  await connect(true);
+  await waitFor(() => expect(line('limit')).toContain('GitHub 限流，仓库信息未加载'));
+  expect(line('slow')).toContain('请求超时，仓库信息未加载');
+  expect(line('gone')).toContain('仓库不存在或未公开');
+  expect(line('good')).toContain('Android');
+  expect(main().getByText('3 个仓库的信息加载失败，GitHub 请求次数已达上限。')).toBeTruthy();
+  expect(button('登录 GitHub')).toBeTruthy();
+  cards = async () => { throw 'timeout'; };
+  tap('重试');
+  await waitFor(() => expect(line('limit')).toContain('请求超时，仓库信息未加载'));
+  expect(calls(CMD.trendCards).at(-1)).toMatchObject({ appIds: ['t/limit', 't/slow'], force: true });
+});

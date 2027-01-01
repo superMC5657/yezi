@@ -7,9 +7,9 @@ use tokio::time::timeout;
 use yezi_core::{
     services::{
         match_alternative_hint, CategoryOverview, DiscoverQuery, OnlineSearchErrorKind,
-        PlatformCounts, TrendEnrichRequest,
+        OnlineSearchMode, PlatformCounts, RepoFetchError, TrendEnrichRequest,
     },
-    trends::models::{TrendBoardId, TrendBoardStatus, TrendErrorKind},
+    trends::models::{GrowthPeriod, TrendBoardId, TrendBoardStatus, TrendErrorKind},
 };
 
 #[derive(Serialize)]
@@ -19,6 +19,7 @@ pub(crate) struct Page {
     has_more: bool,
     pub(super) matched: usize,
     pub(super) platform_counts: PlatformCounts,
+    unconfirmed: usize,
 }
 
 #[cfg_attr(target_os = "android", tauri::command)]
@@ -39,6 +40,7 @@ pub(crate) async fn browse_apps(session: SessionState<'_>, filter: DiscoverQuery
                 has_more: feed.has_more,
                 matched: feed.matched,
                 platform_counts: feed.platform_counts,
+                unconfirmed: feed.unconfirmed,
             })
         })
         .await
@@ -132,6 +134,7 @@ pub(crate) struct OnlinePage {
     has_more: bool,
     duplicates: usize,
     stale: bool,
+    revalidate: bool,
     cached_at: Option<i64>,
     error: Option<OnlineSearchErrorKind>,
 }
@@ -141,11 +144,11 @@ pub(crate) async fn search_online(
     session: SessionState<'_>,
     query: String,
     page: u32,
-    force: bool,
+    mode: OnlineSearchMode,
 ) -> Reply<OnlinePage> {
     let catalog = session.running().await?.catalog();
     let request = async {
-        let found = catalog.online_search_page(&query, page, force).await;
+        let found = catalog.online_search_page(&query, page, mode).await;
         let found = found.map_err(|kind| match kind {
             OnlineSearchErrorKind::RateLimited => "rate_limited",
             OnlineSearchErrorKind::Network => "network",
@@ -160,6 +163,7 @@ pub(crate) async fn search_online(
             has_more: found.has_more,
             duplicates: found.duplicates,
             stale: found.stale,
+            revalidate: found.revalidate,
             cached_at: found.cached_at,
             error: found.error,
         })
@@ -180,6 +184,7 @@ pub(crate) struct TrendRow {
 #[derive(Serialize)]
 pub(crate) struct TrendBoard {
     board: TrendBoardId,
+    growth_period: GrowthPeriod,
     status: TrendBoardStatus,
     error_kind: Option<TrendErrorKind>,
     stale: bool,
@@ -211,6 +216,7 @@ pub(crate) async fn trend_board(
         };
         Ok(TrendBoard {
             board: reply.board,
+            growth_period: reply.growth_period,
             status: reply.status,
             error_kind: reply.error_kind,
             stale: reply.stale,
@@ -222,14 +228,30 @@ pub(crate) async fn trend_board(
     bounded(75, request, "timeout").await
 }
 
-/// Fills in cards for repositories outside the catalog. A missing slot failed on its own.
+/// Why one repository has no card while the rest of the batch may have theirs.
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum CardError {
+    NotFound,
+    #[serde(untagged)]
+    Failed(TrendErrorKind),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CardReply {
+    Card(Box<AppRow>),
+    Error(CardError),
+}
+
+/// Fills in cards for repositories outside the catalog. Each slot succeeds or fails on its own.
 #[cfg_attr(target_os = "android", tauri::command(rename_all = "camelCase"))]
 pub(crate) async fn trend_cards(
     session: SessionState<'_>,
     board: TrendBoardId,
     app_ids: Vec<String>,
     force: bool,
-) -> Reply<Vec<Option<AppRow>>> {
+) -> Reply<Vec<CardReply>> {
     let catalog = session.running().await?.catalog();
     let repos = app_ids
         .iter()
@@ -243,13 +265,17 @@ pub(crate) async fn trend_cards(
         .collect();
     let request = async {
         let cards = catalog
-            .enrich_trend_repos(repos, Some(board.as_str().into()), force)
+            .enrich_trend_cards(repos, Some(board.as_str().into()), force)
             .await
             .map_err(|_| "unavailable")?;
-        let row = |card: yezi_core::services::TrendEnrichedCard| {
-            AppRow::confirmed(card.summary, card.confirmed_other)
+        let reply = |card: yezi_core::services::TrendCardResult| match card {
+            Ok(card) => {
+                CardReply::Card(AppRow::confirmed(card.summary, card.confirmed_other).into())
+            }
+            Err(RepoFetchError::NotFound) => CardReply::Error(CardError::NotFound),
+            Err(RepoFetchError::Failed(kind)) => CardReply::Error(CardError::Failed(kind)),
         };
-        Ok(cards.into_iter().map(|card| card.map(row)).collect())
+        Ok(cards.into_iter().map(reply).collect())
     };
     bounded(45, request, "timeout").await
 }
@@ -312,7 +338,7 @@ pub(super) mod tests {
         core.catalog()
             .save_search_list_cache("elsewhere|1|20", "elsewhere", index, false, None)
             .unwrap();
-        let online = search_online(session, " Elsewhere ".into(), 1, false)
+        let online = search_online(session, " Elsewhere ".into(), 1, OnlineSearchMode::Cached)
             .await
             .unwrap();
         let wire = to_value(&online).unwrap();
@@ -341,8 +367,9 @@ pub(super) mod tests {
         let cards = trend_cards(session, TrendBoardId::Weekly, ids.clone(), false)
             .await
             .unwrap();
-        assert_eq!(cards[0].as_ref().unwrap().platforms, ["ios"]);
-        assert!(cards[1].is_none());
+        let cards = to_value(&cards).unwrap();
+        assert_eq!(cards[0]["card"]["platforms"], json!(["ios"]));
+        assert_eq!(cards[1], json!({"error": "unavailable"}));
         let platforms = app_platforms(session, ids, false).await.unwrap();
         assert_eq!(platforms[0].state, PlatformState::Known);
         assert_eq!(platforms[1].state, PlatformState::Unknown);
@@ -354,6 +381,16 @@ pub(super) mod tests {
         assert_eq!(PlatformState::of(&windows, true), PlatformState::Known);
         assert_eq!(PlatformState::of(&[], true), PlatformState::None);
         assert_eq!(PlatformState::of(&[], false), PlatformState::Unknown);
+    }
+
+    #[test]
+    fn every_missing_card_carries_its_reason() {
+        let wire = |error| to_value(CardReply::Error(error)).unwrap();
+        assert_eq!(wire(CardError::NotFound), json!({"error": "not-found"}));
+        assert_eq!(
+            wire(CardError::Failed(TrendErrorKind::RateLimited)),
+            json!({"error": "rate-limited"})
+        );
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use gpui::{App, ElementId, Entity};
 use yezi_core::models::{AppCore, AppSummary};
-use yezi_core::trends::models::TrendBoardId;
+use yezi_core::trends::models::{GrowthPeriod, TrendBoardId};
 
 use crate::components::{AppCard, AppCardVariant};
 use crate::i18n::{t_args, Locale};
@@ -20,12 +20,10 @@ pub fn format_stars_gained(
     stars_gained: Option<u64>,
 ) -> Option<String> {
     let n = stars_gained.filter(|&v| v > 0)?;
-    let key = match board {
-        TrendBoardId::Daily => "trends.stars_gained_today",
-        TrendBoardId::Monthly => "trends.stars_gained_month",
-        TrendBoardId::Weekly | TrendBoardId::New | TrendBoardId::Rising | TrendBoardId::Healthy => {
-            "trends.stars_gained_week"
-        }
+    let key = match board.growth_period() {
+        GrowthPeriod::Today => "trends.stars_gained_today",
+        GrowthPeriod::Week => "trends.stars_gained_week",
+        GrowthPeriod::Month => "trends.stars_gained_month",
     };
     let count_str = crate::components::format_stars(n);
     Some(t_args(locale, key, &[("count", &count_str)]))

@@ -34,6 +34,12 @@ pub enum LatestWindow {
 }
 
 impl LatestWindow {
+    /// 收录时间档「90 天」，只含 30 天以前的条目。
+    pub const DAYS_90: Self = Self::Range {
+        min_days: Some(30),
+        max_days: Some(90),
+    };
+
     pub const fn into_bounds(self) -> (Option<u32>, Option<u32>) {
         match self {
             Self::All => (None, None),
@@ -192,24 +198,8 @@ pub(super) fn in_latest_window(
 
 /// 最新页排序：范围对应的日期 `DESC`（无日期垫底）→ `stars DESC` → `id ASC`。
 fn sort_latest_apps(mut apps: Vec<AppSummary>, window: LatestWindow) -> Vec<AppSummary> {
-    apps.sort_by(|a, b| {
-        match (window.summary_date(a), window.summary_date(b)) {
-            (Some(ad), Some(bd)) => {
-                let ord = bd.cmp(ad);
-                if ord != std::cmp::Ordering::Equal {
-                    return ord;
-                }
-            }
-            (Some(_), None) => return std::cmp::Ordering::Less,
-            (None, Some(_)) => return std::cmp::Ordering::Greater,
-            (None, None) => {}
-        }
-        let ord = b.core.stars.cmp(&a.core.stars);
-        if ord != std::cmp::Ordering::Equal {
-            return ord;
-        }
-        a.core.id.cmp(&b.core.id)
-    });
+    use super::catalog_discover::{sort_apps, DiscoverSort};
+    sort_apps(&mut apps, Some(window), DiscoverSort::Date, false);
     apps
 }
 

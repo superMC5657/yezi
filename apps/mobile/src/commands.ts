@@ -15,6 +15,8 @@ export interface CatalogRow {
   category?: string;
   stars?: number;
   cataloged?: boolean;
+  /** The repository card has not arrived, so an empty description says nothing yet. */
+  needs_card?: boolean;
   forge?: string;
   /** Commercial product this app replaces, when that is why it matched. */
   alternative?: string;

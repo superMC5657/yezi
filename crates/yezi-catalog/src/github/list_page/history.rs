@@ -123,6 +123,7 @@ impl ListCursors {
                         rows: fresh.rows.clone(),
                         has_more: fresh.has_more,
                         stale: true,
+                        failure: None,
                         generation: Default::default(),
                     },
                 ));
@@ -140,11 +141,13 @@ impl ListCursors {
                 }
                 Err(err)
             }
-            Err(err) => pages
-                .iter()
-                .find(|(k, p, _)| k == &key && *p == page)
-                .map(|(_, _, cached)| cached.clone())
-                .ok_or(err),
+            Err(err) => match pages.iter().find(|(k, p, _)| k == &key && *p == page) {
+                Some((_, _, cached)) => Ok(ListPage {
+                    failure: Some(err),
+                    ..cached.clone()
+                }),
+                None => Err(err),
+            },
         }
     }
 }

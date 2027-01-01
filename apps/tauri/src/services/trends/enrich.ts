@@ -144,13 +144,7 @@ export async function enrichTrendRepos(
   return enrichTrendReposCore(repos, opts?.forceRefresh === true, opts?.board, opts?.isCurrent, opts?.incomplete);
 }
 
-/** 格式化星数显示（>=1000 显示为 `k`）。 */
-export function formatStars(count: number): string {
-  if (count >= 1000) {
-    return `${(count / 1000).toFixed(1)}k`;
-  }
-  return count.toString();
-}
+export { formatStars } from '../../utils/formatStars';
 
 type TrendCatalogHit = { row: AppSummary; order: number };
 interface TrendCatalogLookup {

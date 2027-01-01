@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ChevronRight, Compass, Download, House, Info, Settings, Smartphone, UserRound } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Compass, Download, House, Info, Search, Settings, Smartphone, UserRound, X } from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
 import logo from '../../../assets/brand/app-icon-small.svg';
@@ -91,6 +91,7 @@ export function App() {
   const subpage = !!(device || app || route.downloads || route.settings);
   const [discovered, setDiscovered] = useState(tab === 'discover' || !!route.discover);
   const readDiscover = useRef<() => DiscoverState>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
   const mineAfterSearch = useRef<DiscoverState | undefined>(undefined);
   const previous = useRef<HTMLElement>(null);
   const detail = useRef<HTMLElement>(null);
@@ -196,6 +197,13 @@ export function App() {
               <ArrowLeft aria-hidden="true" />
             </button>
           ) : <h1><img src={logo} width="24" height="24" alt="" />YeZi</h1>}
+          {!subpage && tab === 'discover' && capabilities && (
+            <button ref={searchButton} className="btn-fluent btn-ghost btn-icon-only" aria-expanded={!!route.search}
+              aria-label={route.search ? t('退出搜索', 'Close search') : t('搜索应用', 'Search apps')}
+              onClick={route.search ? () => history.back() : () => push({ tab, search: true })}>
+              {route.search ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}
+            </button>
+          )}
           {!subpage && capabilities?.device && (
             <button className="btn-fluent btn-ghost btn-icon-only" aria-label={t('设备', 'Device')} onClick={() => push({ tab, device: true })}>
               <Smartphone aria-hidden="true" />
@@ -211,7 +219,7 @@ export function App() {
         </main>
         {discovered && (
           <DiscoverPage ref={readDiscover} initial={route.suspendedSearch ?? route.discover} platform={capabilities?.platform}
-            searching={!!(route.search || route.suspendedSearch)} showSearch={() => push({ tab, search: true })} startup={startup} open={open}
+            searching={!!(route.search || route.suspendedSearch)} searchButton={searchButton} startup={startup} open={open}
             hidden={subpage || tab !== 'discover'} overlay={overlay} showFilter={overlay => push({ tab, overlay })} />
         )}
         <main aria-label={t('我的', 'Me')} inert={!!overlay} hidden={subpage || tab !== 'mine'}>

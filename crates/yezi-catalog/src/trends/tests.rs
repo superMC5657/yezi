@@ -294,10 +294,7 @@ fn url_and_cache_key_helpers_and_l2_codec() {
         build_trends_cache_key(TrendBoardId::Weekly, Some(" Python "), Some(" Media ")),
         "weekly|python|media"
     );
-    assert_eq!(
-        build_doforce_cache_key(Some(" Rust "), Some(" CLI ")),
-        "doforce|rust|cli"
-    );
+    assert_eq!(build_doforce_cache_key(Some(" CLI ")), "doforce||cli");
     assert_eq!(
         trend_db_ttl_secs(TrendCacheTarget::Board(TrendBoardId::Daily)),
         3600
@@ -354,7 +351,8 @@ fn trend_board_response_serializes_kebab_case_enums() {
     assert_eq!(ok_json["stale"], true);
     assert!(ok_json.get("error_kind").is_none());
 
-    let empty_json = serde_json::to_value(TrendBoardResponse::empty()).unwrap();
+    let empty_json =
+        serde_json::to_value(TrendBoardResponse::from_rows(Default::default())).unwrap();
     assert_eq!(empty_json["status"], "empty");
 
     let err_json =
@@ -413,7 +411,22 @@ async fn cached_boards_report_their_time_and_filter_one_document_by_language() {
     assert_eq!(ids(&board(Some("RUST")).await.unwrap()), ["a/new", "a/old"]);
     let none = board(Some("Zig")).await.unwrap();
     assert_eq!(none.status, super::models::TrendBoardStatus::Empty);
+    assert_eq!(none.cached_at, all.cached_at);
     assert!(board(Some("go\"")).await.is_err());
+}
+
+#[test]
+fn growth_covers_the_period_the_source_reports() {
+    use super::models::GrowthPeriod::*;
+    for (board, period) in [
+        (TrendBoardId::Daily, Today),
+        (TrendBoardId::Weekly, Week),
+        (TrendBoardId::Monthly, Month),
+        (TrendBoardId::Rising, Today),
+        (TrendBoardId::Healthy, Today),
+    ] {
+        assert_eq!(board.growth_period(), period, "{board:?}");
+    }
 }
 
 #[test]
