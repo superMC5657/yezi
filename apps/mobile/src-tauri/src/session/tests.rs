@@ -10,6 +10,21 @@ use tokio::{
 };
 use yezi_core::events::EventHub;
 
+impl Session {
+    pub(super) async fn open<D: Into<Directories> + Send + 'static>(
+        &self,
+        paths: impl FnOnce() -> Reply<D> + Send + 'static,
+        catalog_changed: impl Fn() + Send + 'static,
+    ) -> Reply<Arc<CoreRuntime>> {
+        self.open_observed(paths, move |change| {
+            if change == Change::Catalog {
+                catalog_changed();
+            }
+        })
+        .await
+    }
+}
+
 pub(super) fn sandbox(dir: &Path) -> impl FnOnce() -> Reply<(PathBuf, PathBuf)> + 'static {
     let root = dir.to_owned();
     move || Ok((root.clone(), root.join("cache")))
@@ -184,17 +199,19 @@ async fn a_lagged_stream_invalidates_once_before_continuing_live() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     assert!(core.spawn_observer(observe(
         stream,
-        move || tx.send(()).unwrap(),
+        move |change| tx.send(change).unwrap(),
         session.network.changed.clone()
     )));
-    assert_eq!(
-        timeout(Duration::from_secs(3), rx.recv()).await.unwrap(),
-        Some(())
-    );
+    for expected in [Change::Account, Change::Catalog] {
+        assert_eq!(
+            timeout(Duration::from_secs(3), rx.recv()).await.unwrap(),
+            Some(expected)
+        );
+    }
     bus.emit(CoreEvent::CatalogSynced);
     assert_eq!(
         timeout(Duration::from_secs(3), rx.recv()).await.unwrap(),
-        Some(())
+        Some(Change::Catalog)
     );
     assert!(session.shutdown().await);
     assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
@@ -406,6 +423,11 @@ async fn each_unwritable_private_directory_aborts_before_database_creation() {
             Err("startup_failed")
         ));
         assert!(session.running().await.is_err());
+        #[cfg(not(target_os = "android"))]
+        assert!(matches!(
+            account::mobile_account(&session, yezi_core::services::AccountRequest::Read).await,
+            Err(STOPPED)
+        ));
         assert_eq!(std::fs::read(&blocked).unwrap(), b"keep");
         assert!(!dir.path().join("data/yezi.db").exists());
         assert!(session.shutdown().await);

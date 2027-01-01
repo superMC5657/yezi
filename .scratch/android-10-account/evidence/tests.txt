@@ -1,0 +1,127 @@
+front1.log
+ ✓ tests/account.test.tsx (22 tests) 6276ms
+ Test Files  12 passed (12)
+      Tests  225 passed (225)
+
+mobile.log
+test session::account::tests::account_requests_accept_client_id_but_never_a_device_or_access_token ... ok
+test session::account::tests::verification_requires_a_current_attempt_a_supported_bridge_and_an_ack ... ok
+test session::tests::each_unwritable_private_directory_aborts_before_database_creation ... ok
+test session::tests::concurrent_webviews_share_one_observer_and_exit_stops_delivery ... ok
+test session::browse::tests::offline_mobile_matrix_owns_platform_even_when_the_user_changes_filters ... ok
+test session::tests::shutdown_during_a_platform_read_discards_the_reply_and_cannot_reopen ... ok
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
+
+catalog.log
+test oauth::tests::android_system_proxy_receives_unmodified_device_and_api_requests ... ok
+test oauth::revoke_tests::legacy_app_details_schema_upgrades_with_is_private_column ... ok
+test oauth::revoke_tests::persist_detail_bundle_persists_is_private_and_roundtrips_json ... ok
+test oauth::revoke_tests::manual_logout_purges_all_private_caches_even_when_host_pat_exists ... ok
+test oauth::revoke_tests::auth_expired_401_purges_private_details_repo_etags_and_search_etags ... ok
+test oauth::tests::auth_expired_401_clears_corrupt_user_snapshot ... ok
+test oauth::tests::auth_expired_401_shares_cleanup_kernel_and_marks_user_expired ... ok
+test oauth::tests::manual_logout_purges_private_repo_cards_and_search_lists_only ... ok
+test oauth::tests::test_classify_device_poll_state_machine ... ok
+test oauth::tests::auth_expired_401_with_host_token_keeps_fallback_and_private_caches ... ok
+test oauth::revoke_tests::revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401 ... ok
+test oauth::tests::manual_logout_purges_private_starred_snapshots_only ... ok
+test oauth::tests::manual_logout_removes_user_and_account_signals ... ok
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 569 filtered out; finished in 0.27s
+
+corefinal.log
+test runtime::tests::late_old_github_http_401_does_not_revoke_the_new_oauth_login ... ok
+test runtime::tests::queued_401_is_rechecked_after_a_same_token_login ... ok
+test services::oauth::account::tests::cancelled_start_profile_and_late_commit_cannot_replace_next_login_even_with_same_code ... ok
+test services::oauth::account::tests::delayed_scope_read_does_not_restore_permissions_after_a_newer_refresh ... ok
+test services::oauth::account::tests::host_access_is_not_a_viewer_and_local_drafts_and_package_evidence_survive_logout ... ok
+test services::oauth::account::tests::failed_storage_missing_profile_and_interrupted_process_are_distinct_without_any_native_bridge ... ok
+test services::oauth::account::tests::only_one_attempt_and_poll_even_during_reentry_and_slow_down ... ok
+test services::oauth::account::tests::offline_and_missing_scopes_keep_identity_but_logout_and_switch_retire_every_old_read ... ok
+test services::oauth::account::tests::only_public_client_ids_and_a_fixed_verification_origin_are_accepted ... ok
+test services::oauth::account::tests::transport_breaker_resets_then_stops_and_terminal_outcomes_retire_codes ... ok
+test services::oauth::device_tests::device_code_cannot_cross_logout_or_a_new_authorization ... ok
+test services::oauth::device_tests::late_device_login_preserves_viewer_data_and_reauthorization_uses_current_identity ... ok
+test services::oauth::device_tests::logout_during_poll_or_quota_probe_cannot_report_login_success ... ok
+test services::oauth::account::tests::current_401_expires_once_and_late_401_cannot_revoke_even_a_reused_token ... ok
+test userdata::tests::draft_restore::v1_file_round_trip_replays_drafts_without_reviving_or_resetting_existing_entries ... ok
+test result: ok. 444 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 30.80s
+
+guards.log
+test android_target_guard_catches_renamed_indirect_build_dependency ... ok
+test android_target_excludes_desktop_and_ui_including_isolated_tests ... ok
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.76s
+
+armfinal.log
++ cargo tree --locked -p yezi-core --target aarch64-linux-android -e normal,build --prefix none -f {p} {f}
++ cargo check --locked --tests -p yezi-model -p yezi-assets --target aarch64-linux-android
++ cargo check --locked -p yezi-core --target aarch64-linux-android --lib
++ cargo check --locked -p yezi-core --target aarch64-linux-android --lib --features test-isolated-config
++ cargo check --locked -p yezi-core --target aarch64-linux-android --tests --features test-isolated-config
++ cargo build --locked -p yezi-core --target aarch64-linux-android --lib
++ cargo build --locked -p yezi-core --target aarch64-linux-android --example android_core_smoke
++ cargo metadata --locked --format-version 1 --no-deps
+C:\Y10\arm\aarch64-linux-android\debug\examples\android_core_smoke: AArch64 Android, NEEDED ['libc.so', 'libdl.so', 'libm.so']
+
+smoke.log
+startup 1: localsend/localsend
+
+desktop.log
+test views::settings::data_backup::tests::exported_backup_excludes_github_oauth_token_and_ui_prefs ... ok
+test views::settings::oauth_account_card::tests::github_quota_updates_and_removals_are_per_resource ... ok
+test views::settings::oauth_account_card::tests::oauth_auto_open_and_manual_retry_share_the_device_session ... ok
+test views::settings::oauth_account_card::tests::oauth_cancel_and_drop_advance_generation_and_prevent_poll_leaks ... ok
+test views::settings::oauth_account_card::tests::oauth_poll_receipt_preserves_committed_sign_in_only_for_current_generation ... ok
+test views::settings::oauth_account_card::tests::quota_lines_cover_every_host_sorted ... ok
+test views::settings::oauth_account_card::tests::scope_alert_reports_missing_user_and_org_scopes ... ok
+test views::settings::oauth_account_card::tests::slow_down_persists_interval_and_expiry_respects_deadline ... ok
+test result: ok. 712 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 11.03s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test commands::shared_data_tests::backup_picker_boundary_round_trip_uses_actual_files_and_core_in_both_directions ... ok
+test result: ok. 35 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 6.55s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+tauri.log
+ ✓ src/components/OAuthAccountCard.test.tsx (5 tests) 232ms
+ ✓ src/components/OAuthAccountCard.poll-leak.test.tsx (7 tests) 314ms
+ ✓ src/components/OAuthAccountCard.transport.test.tsx (10 tests) 315ms
+ Test Files  10 passed (10)
+      Tests  207 passed (207)
+
+bun.log
+test views::plugins::tests::fixed_plugin_packages ... GPUI fixture.a · PID 27364
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 722 filtered out; finished in 1.32s
+test commands::shared_data_tests::fixed_plugin_packages ... Tauri fixture.a · PID 40980
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 1.12s
+test services::plugins::tests::managed::catalog_requests_references_and_results_stay_out_of_durable_surfaces ... ok
+test services::plugins::tests::managed::core_delivery_and_401_while_worker_running ... ok
+test services::plugins::tests::managed::snapshots::active_view_coalesces_changes_and_only_users_send_a_new_snapshot ... FIXTURE group.zip 18e6715bda2f56f5adebe38de13654d5e94c0e91d70aa6163df536a28c7c5cf4
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 444 filtered out; finished in 10.73s
+
+tls.log
+test services::apk_download::tests::private_https_transfer_and_inspection ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 446 filtered out; finished in 1.13s
+
+lintfinal.log
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.99s
+
+clippy.log
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.92s
+
+checkapk.log
+Ran 9 tests in 0.047s
+OK
+
+kotlin.log
+BUILD SUCCESSFUL in 10s
+
+native.json
+name=com.yezi.mobile.CatalogDocumentsTest tests=3 failures=0 errors=0 skipped=0
+name=com.yezi.mobile.InstallTransferTest tests=11 failures=0 errors=0 skipped=0
+name=com.yezi.mobile.NetworkStatusTest tests=1 failures=0 errors=0 skipped=0
+name=com.yezi.mobile.PackageAccessTest tests=4 failures=0 errors=0 skipped=0
+name=com.yezi.mobile.VerificationTest tests=2 failures=0 errors=0 skipped=0

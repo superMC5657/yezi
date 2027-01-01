@@ -208,7 +208,11 @@ mod tests {
             move || Ok((path.clone(), path.join("cache")))
         };
         let session = Session::default();
-        let core = session.open(paths(), || {}).await.unwrap();
+        let (changed, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let core = session
+            .open_observed(paths(), move |event| changed.send(event).unwrap())
+            .await
+            .unwrap();
         assert_eq!(
             network_settings(&session).await.unwrap().proxy,
             Some(AndroidProxyStatus::Unavailable)
@@ -282,6 +286,16 @@ mod tests {
         )
         .await
         .unwrap();
+        core.events.emit(CoreEvent::CatalogSynced);
+        // A quota event must not create a second expiry notification.
+        for expected in [super::super::Change::Account, super::super::Change::Catalog] {
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+                    .await
+                    .unwrap(),
+                Some(expected)
+            );
+        }
         assert!(session.shutdown().await);
         drop(core);
         let generic = Session {

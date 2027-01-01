@@ -209,6 +209,7 @@ it.each([installAndroid, browseAndroid, ios])(
       switch (name) {
         case 'get_startup_snapshot': return { generation: 1, apps: [], capabilities, appearance };
         case 'settings_anchor': return 'network';
+        case 'mobile_account': return { status: 'anonymous', generation: 1, attempt: 0, flow: 'idle' };
         case 'favorite_apps': return [];
         case 'refresh_catalog':
         case 'apply_theme':
@@ -230,8 +231,10 @@ it.each([installAndroid, browseAndroid, ios])(
     await screen.findByDisplayValue(url);
     expect(!!screen.queryByText('Pick document')).toBe(capabilities.documents);
     if (capabilities === ios) {
+      expect(call.mock.calls.filter(([name]) => name === 'mobile_account'))
+        .toEqual([['mobile_account', { request: { action: 'read' } }]]);
       expect(call.mock.calls.map(([name]) => name).filter(name =>
-        !['get_startup_snapshot', 'settings_anchor', 'favorite_apps', 'refresh_catalog', 'network_settings', 'catalog_sources']
+        !['get_startup_snapshot', 'settings_anchor', 'favorite_apps', 'refresh_catalog', 'network_settings', 'catalog_sources', 'mobile_account']
           .includes(name))).toEqual([]);
     }
   });

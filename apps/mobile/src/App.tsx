@@ -18,6 +18,8 @@ import { DetailPage } from './DetailPage';
 import { shared, t } from './i18n';
 import { SettingsPage } from './SettingsPage';
 import { useAppearance, type AppearanceKey } from './appearance';
+import { Account, useAccountSession, type Purpose } from './useAccount';
+import { AccountDialog, AccountEntry } from './Account';
 
 const tabs = [
   { id: 'home', name: () => t('首页', 'Home'), Icon: House },
@@ -36,7 +38,8 @@ interface Route {
   choice?: AppearanceKey;
   downloads?: boolean;
   app?: CatalogRow;
-  overlay?: 'help' | 'install' | 'manage' | Filter;
+  overlay?: 'help' | 'install' | 'manage' | 'account' | Filter;
+  purpose?: Purpose;
   install?: InstallTarget;
   management?: ManagementTarget;
 }
@@ -71,6 +74,9 @@ export function App() {
   const { tab, device, app, overlay } = route;
   const [visitedSettings, setVisitedSettings] = useState(!!route.settings);
   const modal = !!(overlay || route.choice);
+  const account = useAccountSession(!!startup.snapshot, overlay === 'account', purpose => {
+    if (!history.state?.overlay && !history.state?.choice) push({ ...route, overlay: 'account', purpose });
+  });
   const installs = useInstalls(capabilities, downloads, startup.reload, install => {
     if (!history.state?.overlay && !history.state?.choice) push({ ...route, overlay: 'install', install });
   });
@@ -181,7 +187,7 @@ export function App() {
     push({ tab, downloads: true, app: row ?? { id, name, description: '', source: 'unknown' } });
   }
   return (
-    <IconRevision value={startup.catalogRevision}><Installs value={installs}>
+    <IconRevision value={startup.catalogRevision}><Installs value={installs}><Account value={account}>
       <div className="app-window">
         <InstallNotices key={appearance.display?.language.value} />
         <header className="brand-bar" inert={modal}>
@@ -210,6 +216,7 @@ export function App() {
         )}
         <main aria-label={t('我的', 'Me')} inert={!!overlay} hidden={subpage || tab !== 'mine'}>
           <PageHeader title={t('我的', 'Me')} />
+          <AccountEntry />
           {canDownload && <button className="btn-fluent btn-ghost option download-link" onClick={() => push({ tab, downloads: true })}>
             <Download aria-hidden="true" />
             <span className="count-label">{t('下载任务', 'Downloads')}
@@ -269,6 +276,7 @@ export function App() {
             ))}
           </nav>
         )}
+        {overlay === 'account' && <AccountDialog purpose={route.purpose ?? 'account'} />}
         {blocked && <Dialog title={startup.snapshot ? t('操作不可用', 'Action unavailable') : t('检查中', 'Checking')}>{unavailable}</Dialog>}
         {!blocked && overlay === 'manage' && route.management && <ManagementDialog target={route.management} />}
         {!blocked && overlay === 'install' && route.install && (
@@ -287,6 +295,6 @@ export function App() {
           </Dialog>
         )}
       </div>
-    </Installs></IconRevision>
+    </Account></Installs></IconRevision>
   );
 }

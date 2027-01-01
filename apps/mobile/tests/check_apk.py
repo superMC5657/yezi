@@ -21,7 +21,8 @@ COMMANDS = {"get_startup_snapshot", "refresh_catalog", "device_info", "browse_ho
             "preview_apk_install", "preview_apk_link", "manage_apk", "check_apk_updates",
             "save_appearance", "settings_anchor", "apply_theme",
             "network_settings", "switch_mirror", "test_proxy",
-            "catalog_sources", "save_catalog_sources", "pick_catalog_document", "acknowledge_catalog"}
+            "catalog_sources", "save_catalog_sources", "pick_catalog_document", "acknowledge_catalog",
+            "mobile_account", "account_action"}
 GRANTS = {"allow-" + cmd.replace("_", "-") for cmd in COMMANDS}
 
 
@@ -102,6 +103,36 @@ def check_identity(badging, test_release):
     return package, int(match[2]), match[3]
 
 
+def check_backups(path, app):
+    require(re.search(r":allowBackup\(\w+\)=false", app)
+            and re.search(r":fullBackupContent\(\w+\)=false", app), "Backups must be disabled")
+    reference = re.search(r":dataExtractionRules\(\w+\)=@(0x\w+)", app)
+    require(reference, "Missing data extraction policy")
+    resource = re.search(r"resource " + reference[1] + r" xml/\S+\s+\(\) \(file\) (\S+)",
+                         dump(path, "resources"))
+    require(resource, "Missing data extraction resource")
+    tree = dump(path, "xmltree", "--file", resource[1])
+    blocks = re.split(r"(?m)^\s*E: ", tree)
+    exclusions = {}
+    section = None
+    for block in blocks[1:]:
+        name = block.split()[0]
+        if name == "data-extraction-rules":
+            continue
+        if name in ("cloud-backup", "device-transfer"):
+            section = name
+            exclusions[section] = set()
+            continue
+        domain = re.search(r'A: domain="(\w+)"', block)
+        require(section and name == "exclude" and domain and 'A: path="."' in block,
+                "Unexpected data extraction rule")
+        exclusions[section].add(domain[1])
+    domains = {"root", "file", "database", "sharedpref", "external",
+               "device_root", "device_file", "device_database", "device_sharedpref"}
+    require(exclusions == {"cloud-backup": domains, "device-transfer": domains},
+            "Incomplete data extraction exclusions")
+
+
 def check_manifest(path, browse, test_release):
     badging = dump(path, "badging")
     package, code, version = check_identity(badging, test_release)
@@ -115,7 +146,7 @@ def check_manifest(path, browse, test_release):
     tree = dump(path, "xmltree", "--file", "AndroidManifest.xml")
     blocks = re.split(r"(?m)^\s*E: ", tree)
     app = next(b for b in blocks if b.startswith("application "))
-    require(re.search(r":allowBackup\(\w+\)=false", app), "Backups must be disabled")
+    check_backups(path, app)
     if test_release:
         require(re.search(r":usesCleartextTraffic\(\w+\)=false", app)
                 and ":networkSecurityConfig(" not in app, "Unexpected network policy")

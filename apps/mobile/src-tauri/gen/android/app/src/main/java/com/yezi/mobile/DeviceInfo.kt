@@ -27,6 +27,22 @@ class DeviceInfo(activity: Activity) : Plugin(activity) {
     @Command
     fun networkStatus(invoke: Invoke) = window.runOnUiThread { network.start(invoke) }
 
+    private fun verify(invoke: Invoke, action: MainActivity.() -> Unit) = window.runOnUiThread {
+        val done = runVerification(window === MainActivity.resumed) { window.action() }
+        invoke.resolve(JSObject().apply { put("done", done) })
+    }
+
+    @Command
+    fun openVerification(invoke: Invoke) = verify(invoke) {
+        val uri = Uri.parse("https://github.com/login/device")
+        startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+    }
+
+    @Command
+    fun copyVerification(invoke: Invoke) = verify(invoke) {
+        copyUserCode(invoke.getArgs().getString("userCode"))
+    }
+
     override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) {
         network.stop()
         super.onDestroy(activity)

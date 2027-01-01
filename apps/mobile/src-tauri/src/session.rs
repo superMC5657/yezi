@@ -3,6 +3,7 @@
 mod platform;
 use platform::{Capabilities, Directories, Installation, Platform};
 
+pub(crate) mod account;
 pub(crate) mod appearance;
 pub(crate) mod browse;
 pub(crate) mod downloads;
@@ -126,6 +127,12 @@ pub(crate) struct Session {
     consent: installs::Consent,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Catalog,
+    Account,
+}
+
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Refresh {
@@ -155,10 +162,10 @@ impl Session {
         result
     }
 
-    async fn open<D: Into<Directories> + Send + 'static>(
+    async fn open_observed<D: Into<Directories> + Send + 'static>(
         &self,
         paths: impl FnOnce() -> Reply<D> + Send + 'static,
-        notify: impl Fn() + Send + 'static,
+        notify: impl Fn(Change) + Send + 'static,
     ) -> Reply<Arc<CoreRuntime>> {
         let mut phase = self.phase.clone().lock_owned().await;
         match &*phase {
@@ -290,27 +297,26 @@ impl Session {
 
 async fn observe(
     mut stream: CoreEventStream,
-    notify: impl Fn(),
+    notify: impl Fn(Change),
     network: Arc<tokio::sync::Notify>,
 ) {
     while let Some(message) = stream.next(|_| {}).await {
         match message {
-            // A single invalidation reloads the entire startup projection, including
-            // any catalog changes folded into the recovery fence (ADR-0041).
+            // Re-read each projection once for signals folded into the recovery fence.
             BridgedEvent::Resync { .. } => {
                 network.notify_one();
-                notify()
+                notify(Change::Account);
+                notify(Change::Catalog);
             }
-            BridgedEvent::Event(frame)
-                if matches!(
-                    frame.event,
-                    CoreEvent::QuotaUpdated(_) | CoreEvent::OAuthExpired
-                ) =>
-            {
+            BridgedEvent::Event(frame) if matches!(frame.event, CoreEvent::OAuthExpired) => {
+                network.notify_one();
+                notify(Change::Account);
+            }
+            BridgedEvent::Event(frame) if matches!(frame.event, CoreEvent::QuotaUpdated(_)) => {
                 network.notify_one();
             }
             BridgedEvent::Event(frame) if matches!(frame.event, CoreEvent::CatalogSynced) => {
-                notify()
+                notify(Change::Catalog);
             }
             _ => {}
         }
@@ -327,18 +333,25 @@ pub(crate) async fn get_startup_snapshot(
     let paths = app.path().clone();
     let native = app.clone();
     let core = session
-        .open(
+        .open_observed(
             move || {
                 Ok(Directories::android(
                     paths.app_data_dir().map_err(|_| NO_STORAGE)?,
                     paths.app_cache_dir().map_err(|_| NO_STORAGE)?,
                 ))
             },
-            move || {
+            move |change| {
                 // No data crosses this boundary. A document-scoped signal avoids
                 // sending IPC unlisten replies into a new page during a reload.
                 if let Some(view) = app.get_webview_window("main") {
-                    let _ = view.eval("window.dispatchEvent(new Event('yezi://catalog-changed'))");
+                    let _ = view.eval(match change {
+                        Change::Catalog => {
+                            "window.dispatchEvent(new Event('yezi://catalog-changed'))"
+                        }
+                        Change::Account => {
+                            "window.dispatchEvent(new Event('yezi://account-changed'))"
+                        }
+                    });
                 }
             },
         )

@@ -18,6 +18,8 @@ uses-permission: name='com.yezi.mobile.test.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMIS
 
 BROWSE = """E: application (line=1)
   A: android:allowBackup(0x1)=false
+  A: android:fullBackupContent(0x6)=false
+  A: android:dataExtractionRules(0x7)=@0x7f1
   A: android:usesCleartextTraffic(0x2)=false
   E: activity (line=2)
     A: android:name(0x3)="com.yezi.mobile.MainActivity"
@@ -30,6 +32,11 @@ BROWSE = """E: application (line=1)
     A: android:exported(0x4)=true
     A: android:permission(0x5)="android.permission.DUMP"
 """
+
+RESOURCES = "resource 0x7f1 xml/data_extraction_rules\n    () (file) res/aa.xml type=XML"
+DOMAINS = "root file database sharedpref external device_root device_file device_database device_sharedpref"
+EXCLUDE = "".join(f'E: exclude\n  A: domain="{domain}"\n  A: path="."\n' for domain in DOMAINS.split())
+POLICY = f"E: data-extraction-rules\nE: cloud-backup\n{EXCLUDE}E: device-transfer\n{EXCLUDE}"
 
 
 class CandidateTests(unittest.TestCase):
@@ -91,7 +98,7 @@ class CandidateTests(unittest.TestCase):
 
     def test_merged_manifest(self):
         def check(info, xml):
-            with patch.object(apk, "dump", side_effect=[info, xml]), patch("builtins.print"):
+            with patch.object(apk, "dump", side_effect=[info, xml, RESOURCES, POLICY]), patch("builtins.print"):
                 return apk.check_manifest(Path("test.apk"), browse=True, test_release=True)
 
         self.assertEqual(check(BADGING, BROWSE), (4004, "0.4.3"))
@@ -99,10 +106,18 @@ class CandidateTests(unittest.TestCase):
             with self.subTest(permission=permission), self.assertRaisesRegex(SystemExit, "permissions"):
                 check(BADGING + f"uses-permission: name='android.permission.{permission}'\n", BROWSE)
         for invalid in (BROWSE.replace("(0x1)=false", "(0x1)=true"), BROWSE.replace("(0x2)=false", "(0x2)=true"),
+                        BROWSE.replace("dataExtractionRules", "missing"), BROWSE.replace("(0x6)=false", "(0x6)=true"),
                         BROWSE.replace("DUMP", "INTERNET"), BROWSE + "E: provider (line=5)\n",
                         BROWSE + "E: intent (line=5)\n"):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 check(BADGING, invalid)
+
+    def test_extraction_must_exclude_the_private_database_from_both_transports(self):
+        for policy in (POLICY.replace('domain="file"', 'domain="root"', 1),
+                       POLICY.replace("exclude", "include", 1), POLICY.replace('path="."', 'path="logs"'),
+                       POLICY.split("E: device-transfer")[0]):
+            with patch.object(apk, "dump", side_effect=[RESOURCES, policy]), self.assertRaises(SystemExit):
+                apk.check_backups(Path("test.apk"), BROWSE)
 
     def test_entries_reject_wrong_abi_duplicates_desktop_and_signing_material(self):
         names = ["assets/tauri.conf.json", "assets/dexopt/baseline.prof", "assets/dexopt/baseline.profm",
@@ -119,6 +134,8 @@ class CandidateTests(unittest.TestCase):
         with patch("builtins.print"):
             apk.check_library(SimpleNamespace(read=lambda _: data), "x86_64", True)
         for invalid in (data.replace(b"allow-device-info", b"device_i\0ice_info"),
+                        data.replace(b"allow-mobile-account", b"allow-oauth-device-poll"),
+                        data.replace(b"allow-account-action", b"allow-open-url"),
                         data.replace(b"Java_", b""), data + b"plugin_action", data + b"org.yezi.fixture",
                         data + b"127.0.0.1:18706", data + b"mirror.fixture.invalid"):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):

@@ -372,8 +372,14 @@ mod tests {
 
     #[tokio::test]
     async fn offline_mobile_matrix_owns_platform_even_when_the_user_changes_filters() {
-        use crate::session::{downloads, installs::InstallSupport, Installation, Platform};
+        use crate::session::{
+            account::{account_action, mobile_account, Action},
+            downloads,
+            installs::InstallSupport,
+            Installation, Platform,
+        };
         use std::cell::Cell;
+        use yezi_core::services::AccountRequest;
         for (platform, install) in [
             (Platform::Android, Installation::Source),
             (Platform::Android, Installation::Unsupported),
@@ -488,6 +494,34 @@ mod tests {
                 ));
             }
             assert!(toggle_favorite(&session, id.into()).await.unwrap());
+            let account = mobile_account(&session, AccountRequest::Read)
+                .await
+                .unwrap();
+            assert_eq!(account.status, "anonymous");
+            for action in [Action::Copy, Action::Open] {
+                assert!(!account_action(&session, action, account.attempt)
+                    .await
+                    .unwrap());
+            }
+            let logout = mobile_account(
+                &session,
+                AccountRequest::Logout {
+                    generation: account.generation,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(logout.user.is_none());
+            assert_eq!(logout.status, "anonymous");
+            let wire = to_value(logout).unwrap();
+            for key in [
+                "access_token",
+                "device_code",
+                "github_oauth_token",
+                "host_tokens",
+            ] {
+                assert!(wire.get(key).is_none());
+            }
             assert!(session.shutdown().await);
             drop(core);
             let reopened = new_session();

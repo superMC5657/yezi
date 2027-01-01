@@ -31,6 +31,8 @@ fn main() {
             "save_catalog_sources",
             "pick_catalog_document",
             "acknowledge_catalog",
+            "mobile_account",
+            "account_action",
         ]);
         tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
             .expect("Android Tauri configuration");

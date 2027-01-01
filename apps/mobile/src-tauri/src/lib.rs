@@ -42,6 +42,8 @@ pub fn run() {
             session::sources::save_catalog_sources,
             session::sources::pick_catalog_document,
             session::sources::acknowledge_catalog,
+            session::account::mobile_account,
+            session::account::account_action,
         ])
         .build(tauri::generate_context!())
         .expect("Android shell")

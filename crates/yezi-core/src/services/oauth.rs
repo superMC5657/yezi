@@ -2,6 +2,9 @@ use super::{resolve_active_github_token, resolve_oauth_client_id_from_db};
 use crate::models::DevicePollResult;
 use crate::AppState;
 
+mod account;
+pub use account::{AccountRequest, AccountSnapshot};
+
 /// 登录/登出 INFO 去重窗口（毫秒）。重复点击与重入调用只产生一行 INFO，
 /// 窗口内重复调用跳过日志记录，行为本身（落盘 token / 清理）不受影响。
 const LOGIN_DEDUP_WINDOW_MS: u64 = 5000;
@@ -13,6 +16,7 @@ pub(crate) struct DeviceLogin {
     revision: u64,
     generation: u64,
     code: String,
+    account: account::Account,
 }
 
 impl DeviceLogin {
@@ -34,7 +38,7 @@ impl DeviceLogin {
     }
 
     fn active(&self, state: &AppState, code: &str) -> bool {
-        self.code == code && state.signals.is_auth_generation(self.generation)
+        !code.is_empty() && self.code == code && state.signals.is_auth_generation(self.generation)
     }
 }
 
@@ -81,6 +85,7 @@ async fn oauth_device_poll_inner(
     poll_device_with(
         state,
         &code,
+        None,
         crate::oauth::poll_device_once(&client_id, &code),
         async |token: &str| crate::oauth::fetch_oauth_user(token).await.ok(),
         async |token: String, generation| {
@@ -109,22 +114,21 @@ fn expired_login() -> DevicePollResult {
 async fn poll_device_with(
     state: &AppState,
     code: &str,
+    expected: Option<u64>,
     poll: impl std::future::Future<Output = Result<crate::oauth::DevicePollOutcome, String>>,
     profile: impl AsyncFnOnce(&str) -> Option<crate::oauth::OAuthUser>,
     after_login: impl AsyncFnOnce(String, u64),
 ) -> crate::AppResult<DevicePollResult> {
     let revision = {
         let flow = state.device_login.lock().unwrap_or_else(|e| e.into_inner());
-        if !flow.active(state, code) {
+        if !flow.active(state, code) || expected.is_some_and(|id| id != flow.revision) {
             return Ok(expired_login());
         }
         flow.revision
     };
     let attempt = state.social_request(false);
-    let outcome = poll.await.inspect_err(|e| {
-        let mut ev = crate::z_log::WideEvent::new("oauth", "poll failed");
-        ev.field("reason", crate::log_support::short_reason(e));
-        ev.warn();
+    let outcome = poll.await.inspect_err(|_| {
+        crate::z_log::WideEvent::new("oauth", "poll failed").warn();
     })?;
     {
         let flow = state.device_login.lock().unwrap_or_else(|e| e.into_inner());
@@ -143,11 +147,23 @@ async fn poll_device_with(
                 if flow.revision != revision
                     || !flow.active(state, code)
                     || attempt.check(&db).is_err()
+                    || (expected.is_some() && !flow.account.can_commit())
                 {
                     return Ok(expired_login());
                 }
+                // A switch cannot be confirmed with an unknown identity.
+                if expected.is_some() && user.is_none() {
+                    return Ok(DevicePollResult {
+                        retry_after_increment_secs: None,
+                        status: "error".into(),
+                        message: None,
+                    });
+                }
                 flow.code.clear();
                 commit_login(state, &db, &clean_token, user.as_ref())?;
+                if expected.is_some() {
+                    flow.authorized(state, &db);
+                }
                 state.signals.auth_generation()
             };
             // 登录成功：只记 GitHub login 用户名，不记 token/device_code/user_code。
@@ -191,9 +207,7 @@ async fn poll_device_with(
             message: Some(message),
         }),
         crate::oauth::DevicePollOutcome::Error { message } => {
-            let mut ev = crate::z_log::WideEvent::new("oauth", "poll failed");
-            ev.field("reason", crate::log_support::short_reason(&message));
-            ev.warn();
+            crate::z_log::WideEvent::new("oauth", "poll failed").warn();
             Ok(DevicePollResult {
                 retry_after_increment_secs: None,
                 status: "error".to_string(),
@@ -350,6 +364,10 @@ where
 
 pub(crate) fn revoke_manual_oauth_session(state: &AppState) -> crate::AppResult<Option<String>> {
     let db = state.db()?;
+    revoke_locked(state, &db)
+}
+
+fn revoke_locked(state: &AppState, db: &crate::db::Database) -> crate::AppResult<Option<String>> {
     state
         .social_clock
         .lock()
@@ -357,7 +375,7 @@ pub(crate) fn revoke_manual_oauth_session(state: &AppState) -> crate::AppResult<
         .reset();
     let fallback = crate::oauth::revoke_oauth_session(
         &state.catalog.context,
-        &db,
+        db,
         &state.github_token,
         crate::oauth::RevokeReason::ManualLogout,
     )?;
@@ -572,6 +590,7 @@ mod device_tests {
         poll_device_with(
             state,
             code,
+            None,
             async {
                 Ok(DevicePollOutcome::Authorized {
                     access_token: "fixture-a".into(),
@@ -601,6 +620,7 @@ mod device_tests {
         let pending = poll_device_with(
             &state,
             "first",
+            None,
             async {
                 Ok(DevicePollOutcome::Pending {
                     message: "pending".into(),
@@ -647,6 +667,7 @@ mod device_tests {
             let receipt = poll_device_with(
                 &state,
                 "old",
+                None,
                 async {
                     if logout_during_poll {
                         revoke_manual_oauth_session(&state).unwrap();

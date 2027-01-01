@@ -316,6 +316,12 @@ mod draft_restore {
             db.set_setting("github_token", "secret-pat").unwrap();
             db.set_setting("github_oauth_token", "secret-oauth")
                 .unwrap();
+            db.set_setting("github_oauth_user", "secret-account")
+                .unwrap();
+            db.set_setting("oauth_device_pending", "secret-attempt")
+                .unwrap();
+            db.set_setting("github_oauth_client_id", "secret-override")
+                .unwrap();
             db.set_ui_pref("test", "secret-pref").unwrap();
         }
         let widget = dir.path().join("widget");

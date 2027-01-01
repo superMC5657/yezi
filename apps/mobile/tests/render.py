@@ -136,6 +136,8 @@ def mobile(browser):
                   install:enabled ? support.global_install_permission ? 'global' : 'source' : 'unsupported',
                   system_theme:true, system_proxy:true, documents:true
                 } };
+              case 'mobile_account': return { generation:1, attempt:0, status:'anonymous', user:null,
+                client_id:'', flow:'idle', user_code:null, verification_uri:null, retry_ms:null, failures:0 };
               case 'settings_anchor':
                 if (args.anchor) sessionStorage.setItem('anchor', args.anchor);
                 return sessionStorage.getItem('anchor');

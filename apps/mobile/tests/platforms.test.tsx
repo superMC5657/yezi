@@ -50,6 +50,7 @@ function shell(capabilities: Capabilities) {
           release_repo: appId, has_apk: false };
       }
       case CMD.favorites: return saved;
+      case CMD.account: return { status: 'anonymous', generation: 1, attempt: 0, flow: 'idle' };
       case CMD.toggle: saved = [both]; return true;
       case CMD.device: throw Error('device unavailable');
       case CMD.downloads: return { revision: 1, tasks: [] };
@@ -60,7 +61,8 @@ function shell(capabilities: Capabilities) {
 }
 
 function assertNoBridge() {
-  const common: string[] = [CMD.startup, CMD.home, CMD.browse, CMD.detail, CMD.favorites, CMD.toggle, CMD.icon];
+  const common: string[] = [CMD.startup, CMD.home, CMD.browse, CMD.detail, CMD.favorites, CMD.toggle, CMD.icon, CMD.account];
+  for (const [, args] of calls(CMD.account)) expect(args).toEqual({ request: { action: 'read' } });
   expect(api.mock.calls.filter(([name]) => !common.includes(name))).toEqual([]);
 }
 

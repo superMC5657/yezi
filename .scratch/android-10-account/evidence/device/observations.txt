@@ -1,0 +1,350 @@
+[ri.log]
+verified replay-install 2e2e46757b638ecae59f6d4e82ed59d9e5b552f8c907f084f589a98fc6d69a39
+current APK android source True True
+{'generation': 1, 'attempt': 0, 'status': 'anonymous', 'user': None, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+appearance {'size': [412, 818], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+rotation 1 {'size': [818, 388], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+rotation 0 {'size': [412, 818], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+slow_down gap 6.183000000019092
+manual fallback 未打开浏览器，请手动访问以下地址。
+clipboard acknowledged by system
+external browser started 0
+external browser started 1
+{'generation': 1, 'attempt': 3, 'status': 'anonymous', 'user': None, 'flow': 'waiting', 'verification_uri': 'https://github.com/login/device', 'retry_ms': 536, 'failures': 1, 'custom': False, 'has_code': True}
+consecutive errors stopped after 10
+logcat 2920 bytes 33289 marker hits 0
+private 2920 bytes 1928 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+document reload same attempt 4 2920
+process changed 3515
+current quota 1001
+{'generation': 2, 'attempt': 2, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+same project after login cutwire-studios/drift
+current quota 1001
+{'generation': 2, 'attempt': 3, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 2002
+{'generation': 3, 'attempt': 4, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 2002
+{'generation': 3, 'attempt': 4, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logout local favorites retained 1 quota None
+current quota 1001
+{'generation': 5, 'attempt': 5, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 1001
+{'generation': 1, 'attempt': 0, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+{'generation': 2, 'attempt': 0, 'status': 'expired', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': True, 'avatar': False}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+expiry events 1
+current quota 2002
+{'generation': 3, 'attempt': 1, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 4100 bytes 31793 marker hits 0
+private 4100 bytes 10391 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+complete replay-install
+
+[fi.log]
+current quota 1001
+{'generation': 5, 'attempt': 4, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 4377 bytes 30303 marker hits 0
+private 4377 bytes 12052 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+storage simulation complete
+
+[rb.log]
+verified replay-browse 9c21b2b64bff483d760c16bce333240120a5297a617dd0ddc57aef023e7c21bb
+current APK android unsupported False False
+{'generation': 1, 'attempt': 0, 'status': 'anonymous', 'user': None, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+appearance {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+rotation 1 {'size': [818, 388], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+rotation 0 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+slow_down gap 6.138999999995576
+manual fallback Could not open the browser. Visit this address manually.
+clipboard acknowledged by system
+external browser started 0
+external browser started 1
+{'generation': 1, 'attempt': 3, 'status': 'anonymous', 'user': None, 'flow': 'waiting', 'verification_uri': 'https://github.com/login/device', 'retry_ms': 939, 'failures': 1, 'custom': False, 'has_code': True}
+consecutive errors stopped after 10
+logcat 4651 bytes 35159 marker hits 0
+private 4651 bytes 14558 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+document reload same attempt 4 4651
+process changed 4952
+current quota 1001
+{'generation': 2, 'attempt': 2, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+same project after login chen08209/flclash
+current quota 1001
+{'generation': 2, 'attempt': 3, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+AssertionError
+
+[rb2.log]
+current quota 2002
+{'generation': 3, 'attempt': 4, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 2002
+{'generation': 3, 'attempt': 4, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logout local favorites retained 2 quota None
+current quota 1001
+{'generation': 5, 'attempt': 5, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 1001
+{'generation': 1, 'attempt': 0, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+{'generation': 2, 'attempt': 0, 'status': 'expired', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': True, 'avatar': False}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+expiry events 1
+current quota 2002
+{'generation': 3, 'attempt': 1, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 5154 bytes 33246 marker hits 0
+private 5154 bytes 23310 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+complete replay-browse
+
+[fb.log]
+current quota 1001
+{'generation': 5, 'attempt': 4, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 5334 bytes 29721 marker hits 0
+private 5334 bytes 25259 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+storage simulation complete
+
+[pi.log]
+verified product-install c22c048440fbca373e67ddb7cb1826df1a62e180cf9b0828a281fbea4e144c4b
+current APK android source True True
+{'generation': 1, 'attempt': 0, 'status': 'anonymous', 'user': None, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+appearance {'size': [412, 818], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+ime mInputShown=true
+ime frame InsetsSource id=3 type=ime frame=[0,2400][1080,2400] visibleFrame=[0,2400][1080,2400] visible=true flags= sideHint=NONE boundingRects=null
+input rect [444.5238037109375, 488.5238037109375, 818]
+{'generation': 1, 'attempt': 1, 'status': 'anonymous', 'user': None, 'flow': 'network', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': True, 'has_code': False}
+same project after cancel team-spotube/spotube
+{'generation': 1, 'attempt': 2, 'status': 'anonymous', 'user': None, 'flow': 'network', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 5885 bytes 39202 marker hits 0
+private 5885 bytes 35285 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+complete product-install
+
+[pb.log]
+verified product-browse a3775fb0b4f263252f1a9cfb15901125112f06cdc2ebcbd995f487b5df7b722a
+current APK android unsupported False False
+{'generation': 1, 'attempt': 0, 'status': 'anonymous', 'user': None, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+appearance {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+ime mInputShown=true
+ime frame InsetsSource id=3 type=ime frame=[0,1499][1080,2400] visibleFrame=[0,1499][1080,2400] visible=true flags= sideHint=BOTTOM boundingRects=null
+input rect [273.9464416503906, 339.9464416503906, 523]
+{'generation': 1, 'attempt': 1, 'status': 'anonymous', 'user': None, 'flow': 'network', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': True, 'has_code': False}
+same project after cancel openrct2/openrct2
+{'generation': 1, 'attempt': 2, 'status': 'anonymous', 'user': None, 'flow': 'network', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 6303 bytes 42632 marker hits 0
+private 6303 bytes 40211 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+complete product-browse
+
+[ime.log]
+verified product-install c22c048440fbca373e67ddb7cb1826df1a62e180cf9b0828a281fbea4e144c4b
+current APK android source True True
+{'generation': 1, 'attempt': 0, 'status': 'anonymous', 'user': None, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+appearance {'size': [412, 818], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+ime mInputShown=true
+ime frame InsetsSource id=3 type=ime frame=[0,1499][1080,2400] visibleFrame=[0,1499][1080,2400] visible=true flags= sideHint=BOTTOM boundingRects=null
+input rect [296.9047546386719, 340.9047546386719, 523]
+logcat 6669 bytes 34264 marker hits 0
+private 6669 bytes 42833 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+ime complete
+
+[narrow2.log]
+appearance {'size': [320, 582], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+code frame [145, 145, 30, 44.38095474243164]
+current quota 2002
+{'generation': 2, 'attempt': 1, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 6997 bytes 34033 marker hits 0
+private 6997 bytes 45830 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+appearance {'size': [320, 582], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1.5', 'font': '16'}
+code frame [145, 145, 30, 44.38095474243164]
+current quota 2002
+{'generation': 2, 'attempt': 1, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 7139 bytes 31404 marker hits 0
+private 7139 bytes 47804 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+narrow complete
+
+[server.log]
+136672.055 start 1 default slow
+136673.080 poll 1 slow
+136679.263 poll 1 pending
+136685.304 poll 1 pending
+136692.679 poll 1 pending
+136698.714 poll 1 denied
+136701.311 start 2 default deadline
+136702.384 poll 2 deadline
+136703.412 poll 2 deadline
+136704.435 poll 2 deadline
+136707.704 start 3 default drop
+136708.783 poll 3 drop
+136709.802 poll 3 drop
+136710.824 poll 3 drop
+136711.861 poll 3 drop
+136712.892 poll 3 drop
+136713.912 poll 3 drop
+136714.957 poll 3 drop
+136715.992 poll 3 drop
+136717.036 poll 3 drop
+136718.055 poll 3 drop
+136722.477 start 4 default pending
+136723.533 poll 4 pending
+136724.552 poll 4 pending
+136725.589 poll 4 pending
+136726.616 poll 4 pending
+136729.231 poll 4 pending
+136730.288 poll 4 pending
+136750.249 start 5 default delay-B
+136751.279 poll 5 delay-B
+136753.796 start 6 default A
+136754.818 poll 6 A
+136754.830 profile A A
+136754.873 profile A A
+136754.918 avatar A
+136754.929 quota A 1001
+136769.298 profile A no-user
+136769.319 avatar A
+136769.334 quota A 1001
+136771.908 profile A no-org
+136771.946 avatar A
+136771.955 quota A 1001
+136774.680 start 7 default pending
+136775.852 poll 7 pending
+136778.365 profile A offline
+136781.082 profile A A
+136781.107 avatar A
+136781.118 quota A 1001
+136783.313 profile A delayed401
+136784.168 start 8 default B
+136785.185 poll 8 B
+136785.196 profile B B
+136785.259 profile B B
+136785.291 avatar B
+136785.300 quota B 2002
+136800.503 start 9 default A
+136801.529 poll 9 A
+136801.540 profile A A
+136801.572 profile A A
+136801.605 avatar A
+136801.614 quota A 1001
+136807.660 profile A A
+136807.696 avatar A
+136807.705 quota A 1001
+136813.436 profile A unauthorized
+136818.664 start 10 default B
+136819.690 poll 10 B
+136819.702 profile B B
+136819.733 profile B B
+136819.774 avatar B
+136819.784 quota B 2002
+136830.337 start 11 custom A
+136831.358 poll 11 A
+136831.371 profile A A
+136832.691 start 12 default A
+136833.705 poll 12 A
+136833.716 profile A A
+136833.750 profile A A
+136833.791 avatar A
+136833.809 quota A 1001
+136838.680 profile A offline
+136856.780 start 13 default slow
+136857.809 poll 13 slow
+136863.948 poll 13 pending
+136873.278 poll 13 pending
+136879.545 poll 13 denied
+136880.399 start 14 default deadline
+136881.418 poll 14 deadline
+136882.434 poll 14 deadline
+136883.449 poll 14 deadline
+136885.385 start 15 default drop
+136886.403 poll 15 drop
+136887.418 poll 15 drop
+136888.435 poll 15 drop
+136889.449 poll 15 drop
+136890.462 poll 15 drop
+136891.475 poll 15 drop
+136892.491 poll 15 drop
+136893.508 poll 15 drop
+136894.524 poll 15 drop
+136895.540 poll 15 drop
+136896.408 start 16 default pending
+136897.431 poll 16 pending
+136898.457 poll 16 pending
+136911.322 start 17 default delay-B
+136912.338 poll 17 delay-B
+136913.610 start 18 default A
+136914.628 poll 18 A
+136914.641 profile A A
+136914.679 profile A A
+136914.695 avatar A
+136914.701 quota A 1001
+136923.772 profile A no-user
+136923.803 avatar A
+136923.805 quota A 1001
+136924.947 profile A no-org
+136924.968 avatar A
+136924.976 quota A 1001
+136926.141 start 19 default pending
+136927.572 profile A offline
+136928.730 profile A A
+136928.749 avatar A
+136928.756 quota A 1001
+136929.224 profile A delayed401
+136929.680 start 20 default B
+136930.695 poll 20 B
+136930.707 profile B B
+136930.736 profile B B
+136930.759 avatar B
+136930.775 quota B 2002
+136952.744 start 21 default A
+136953.764 poll 21 A
+136953.775 profile A A
+136953.815 profile A A
+136953.855 avatar A
+136953.876 quota A 1001
+136958.371 profile A A
+136958.418 avatar A
+136958.427 quota A 1001
+136961.376 profile A unauthorized
+136964.444 start 22 default B
+136965.462 poll 22 B
+136965.472 profile B B
+136965.505 profile B B
+136965.539 avatar B
+136965.551 quota B 2002
+136971.760 start 23 custom A
+136972.776 poll 23 A
+136972.787 profile A A
+136974.069 start 24 default A
+136975.084 poll 24 A
+136975.096 profile A A
+136975.127 profile A A
+136975.164 avatar A
+136975.173 quota A 1001
+136979.834 profile A offline
+136992.502 start 25 default pending
+136993.600 poll 25 pending
+136994.618 poll 25 B
+136994.629 profile B B
+136994.671 profile B B
+136994.699 avatar B
+136994.704 quota B 2002
+137005.048 start 26 default pending
+137006.072 poll 26 pending
+137007.092 poll 26 B
+137007.105 profile B B
+137007.134 profile B B
+137007.155 avatar B
+137007.161 quota B 2002
+137104.839 start 27 default pending
+137105.862 poll 27 pending
+137106.878 poll 27 B
+137106.890 profile B B
+137106.928 profile B B
+137106.956 avatar B
+137106.966 quota B 2002
+137122.789 start 28 default pending
+137123.814 poll 28 pending
+137124.829 poll 28 B
+137124.841 profile B B
+137124.880 profile B B
+137124.914 avatar B
+137124.920 quota B 2002

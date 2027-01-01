@@ -77,7 +77,7 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
   ref: Ref<() => DiscoverState>; initial?: DiscoverState;
   platform?: Capabilities['platform']; searching: boolean; showSearch: () => void;
   startup: ReturnType<typeof useStartup>; open: OpenApp; hidden: boolean;
-  overlay?: Filter | 'help' | 'install' | 'manage'; showFilter: (filter: Filter) => void;
+  overlay?: Filter | 'help' | 'install' | 'manage' | 'account'; showFilter: (filter: Filter) => void;
 }) {
   const list = useRef<HTMLElement>(null);
   const runtime = useMemo(() => defaults(platform), [platform]);

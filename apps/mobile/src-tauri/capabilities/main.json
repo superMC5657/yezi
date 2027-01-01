@@ -32,6 +32,8 @@
     "allow-catalog-sources",
     "allow-save-catalog-sources",
     "allow-pick-catalog-document",
-    "allow-acknowledge-catalog"
+    "allow-acknowledge-catalog",
+    "allow-mobile-account",
+    "allow-account-action"
   ]
 }

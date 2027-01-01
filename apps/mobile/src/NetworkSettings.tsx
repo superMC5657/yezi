@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Account } from './useAccount';
 import { useDocumentEffect } from './useDocumentEffect';
 import { ChevronDown, ChevronUp, RefreshCw, RotateCcw, X, Zap } from 'lucide-react';
 import { SettingsIconButton, SettingsRow } from '../../tauri/src/components/SettingsRow';
@@ -67,6 +68,8 @@ export function NetworkSettings({ systemProxy, onReady }: { systemProxy: boolean
   const read = useRef(0);
   const current = useRef<Network>(undefined);
   const committed = useRef(0);
+  const generation = useContext(Account)?.snapshot?.generation;
+  const owner = useRef(generation);
 
   const cancelTest = useCallback(() => {
     measurement.current++;
@@ -128,6 +131,14 @@ export function NetworkSettings({ systemProxy, onReady }: { systemProxy: boolean
       document.removeEventListener('visibilitychange', resume);
     };
   }, [load, cancelTest]);
+
+  // Keep mirror edits intact while retiring the outgoing account's quota.
+  useLayoutEffect(() => {
+    if (owner.current === generation) return;
+    owner.current = generation;
+    setData(old => old && { ...old, quotas: null });
+    void load();
+  }, [generation, load]);
 
   useEffect(() => {
     if (feedback !== 'saved') return;

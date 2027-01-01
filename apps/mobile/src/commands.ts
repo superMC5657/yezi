@@ -68,6 +68,8 @@ export const CMD = {
   install: 'install_apk',
   installSettings: 'install_settings',
   installPermission: 'install_permission',
+  account: 'mobile_account',
+  accountAction: 'account_action',
 } as const;
 
 export async function tauriInvoke<T>(command: typeof CMD[keyof typeof CMD], ms: number | null, args?: Record<string, unknown>) {

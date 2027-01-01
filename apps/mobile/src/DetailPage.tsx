@@ -4,6 +4,7 @@ import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { catalog, usableApk, type Detail } from './catalog';
 import type { CatalogRow } from './commands';
 import { AppIcon, Loading, Notice } from './components';
+import { AccountEntry } from './Account';
 import { ApkPicker } from './ApkPicker';
 import { DetailDownload, TaskReadErrors } from './Downloads';
 import { LinkButton, type ManagementTarget } from './InstalledApps';
@@ -123,6 +124,7 @@ export function DetailPage({ app, favorites, downloads, automatic, offline, revi
         <RefreshCw className={loading ? 'icon-spin' : undefined} aria-hidden="true" />{t('刷新详情', 'Refresh details')}
       </button>
       <LinkButton app={app} manage={manage} />
+      <AccountEntry project />
     </div>
     <TaskReadErrors downloads={downloads} />
     {favorites.readFailed && <Notice retry={favorites.retry}>{t('无法读取收藏', 'Can\'t load favorites')}</Notice>}

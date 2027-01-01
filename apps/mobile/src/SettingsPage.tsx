@@ -9,6 +9,7 @@ import { Dialog, Loading, Notice } from './components';
 import { shared, t } from './i18n';
 import { NetworkSettings } from './NetworkSettings';
 import { CatalogSources } from './CatalogSources';
+import { AccountEntry } from './Account';
 import type { useStartup } from './useStartup';
 
 const titles = { theme: 'theme_mode', language: 'language_title', ui_scale: 'ui_scale', font_size: 'font_size' } as const;
@@ -86,6 +87,10 @@ export function SettingsPage({ startup, appearance, choice, choose }: {
   const active = choice && display?.[choice];
   return <>
     <PageHeader title={shared('items', 'settings')} />
+    <section className="settings-section" id="settings-account">
+      <h3 className="settings-section-title">{t('账号', 'Account')}</h3>
+      <div className="settings-group"><AccountEntry /></div>
+    </section>
     <section className="settings-section" id="settings-appearance" onFocus={() => remember('appearance')}>
       <h3 className="settings-section-title">{shared('settings', 'appearance')}</h3>
       {display ? <div className="settings-group">

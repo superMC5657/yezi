@@ -31,6 +31,38 @@ pub const GITHUB_API_BASE: &str = "https://api.github.com";
 /// L1：Device Flow 授权轮询 grant_type（RFC 8628 `device_code` 固定值）。
 pub const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
+/// A small, credential-free raster for clients that disallow remote images.
+/// Account avatars never enter the application icon cache.
+pub async fn account_avatar(url: &str) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use yezi_net::client_registry::{configured, PoolKind};
+    let mut url = reqwest::Url::parse(url).ok()?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("avatars.githubusercontent.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    url.set_query(Some("s=96"));
+    let client = configured(PoolKind::ForgeApiNoRedirect, &[]).ok()?;
+    let response = yezi_net::executor::send(
+        client.get(url),
+        std::time::Duration::from_secs(4),
+        256 * 1024,
+        yezi_net::executor::success_body,
+    )
+    .await
+    .ok()?;
+    let mime = yezi_model::image_sniff::sniff_image_mime(&response.body)?;
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    )
+    .then(|| format!("data:{mime};base64,{}", STANDARD.encode(response.body)))
+}
+
 /// 读取运行期配置的 `[oauth].default_client_id`（基线来自 `config/yezi.toml`）。
 pub fn default_oauth_client_id() -> String {
     crate::config::get_project_config()
@@ -243,14 +275,19 @@ async fn post_oauth_json(
     url: &str,
     body: &serde_json::Value,
 ) -> Result<yezi_net::executor::HttpResponse, yezi_net::executor::HttpError> {
-    let req = crate::shared_http_client()
-        .post(url)
-        .headers(crate::forge::http::preset_headers(
-            crate::forge::http::ApiPreset::JsonApi,
-            None,
-            crate::forge::http::AuthScheme::Bearer,
-        ))
-        .json(body);
+    // A redirected POST could forward the device secret to another origin.
+    let req = yezi_net::client_registry::configured(
+        yezi_net::client_registry::PoolKind::ForgeApiNoRedirect,
+        &[],
+    )
+    .map_err(yezi_net::executor::HttpError::Client)?
+    .post(url)
+    .headers(crate::forge::http::preset_headers(
+        crate::forge::http::ApiPreset::JsonApi,
+        None,
+        crate::forge::http::AuthScheme::Bearer,
+    ))
+    .json(body);
     use yezi_net::executor::{send, BodyMode};
     send(req, crate::github::http::api_timeout(), 1024 * 1024, |_| {
         BodyMode::RejectOverflow
@@ -301,6 +338,9 @@ pub async fn poll_device_once(
     )
     .await
     .map_err(|e| format!("连接 GitHub 授权服务失败: {}", e))?;
+    if resp.status().is_server_error() {
+        return Err("GitHub 授权服务暂时不可用".into());
+    }
     let text = resp.text();
     Ok(classify_device_poll(&text))
 }
