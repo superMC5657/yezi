@@ -317,6 +317,25 @@ it.each([
   expect(start).not.toHaveBeenCalled();
 });
 
+it('reloads instead of applying a write receipt from the document before pagehide', async () => {
+  let finish!: (snapshot: ReturnType<typeof reply>) => void;
+  start.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  render(<App />);
+  fireEvent.click(await readyDownload());
+  read.mockRejectedValue('offline');
+  await signal('pagehide');
+  await signal('pageshow');
+  await screen.findByText('无法读取最新下载任务');
+  const calls = read.mock.calls.length;
+  await act(async () => finish(reply(99, task)));
+  expect(read).toHaveBeenCalledTimes(calls + 1);
+  expect(screen.getByText('无法读取最新下载任务')).toBeTruthy();
+  expect(screen.queryByText('正在下载')).toBeNull();
+  read.mockResolvedValue(reply(2, verified));
+  await signal();
+  await screen.findByText(/与官方一致/);
+});
+
 it('retires a pending task read on pagehide and reads only once on repeated pageshow', async () => {
   history.replaceState({ tab: 'mine', downloads: true }, '');
   let finish!: (snapshot: ReturnType<typeof reply>) => void;

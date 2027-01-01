@@ -175,6 +175,12 @@ pub(crate) async fn save_catalog_sources(
     save(session, &access, revision, sources, confirmed).await
 }
 
+async fn rollback(access: &impl Documents, retained: &[String]) {
+    for key in retained {
+        access.grant(Grant::Rollback, key).await;
+    }
+}
+
 async fn save(
     session: &Session,
     access: &impl Documents,
@@ -208,15 +214,11 @@ async fn save(
     if !added.is_empty() && !session.platform().has_documents() {
         return Err("document_unavailable");
     }
-    let mut retained = Vec::new();
-    for key in &added {
+    for (index, key) in added.iter().enumerate() {
         // A timed-out Android invocation can still retain the grant. The native
         // grant queue processes its rollback after the original request.
-        retained.push(key.as_str());
         if !access.grant(Grant::Retain, key).await {
-            for other in retained {
-                access.grant(Grant::Rollback, other).await;
-            }
+            rollback(access, &added[..=index]).await;
             return Err("document_unavailable");
         }
     }
@@ -239,11 +241,7 @@ async fn save(
             }
         }
         Ok(_) => {}
-        Err(_) => {
-            for key in retained {
-                access.grant(Grant::Rollback, key).await;
-            }
-        }
+        Err(_) => rollback(access, &added).await,
     }
     saved
 }
@@ -256,6 +254,7 @@ mod tests {
 
     #[derive(Default)]
     struct Picker {
+        reject: Option<String>,
         selection: Option<String>,
         hold: bool,
         started: tokio::sync::Notify,
@@ -274,8 +273,38 @@ mod tests {
 
         async fn grant(&self, action: Grant, key: &str) -> bool {
             self.actions.lock().unwrap().push((action, key.into()));
-            true
+            action != Grant::Retain || self.reject.as_deref() != Some(key)
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_retain_rolls_back_only_attempted_grants_including_the_uncertain_one() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Session::default();
+        session.open(sandbox(root.path()), || {}).await.unwrap();
+        let rev = catalog_sources(&session).await.unwrap().revision;
+        let [a, b, c] = [1, 2, 3].map(|n| format!("document:{n:064x}"));
+        let picker = Picker {
+            reject: Some(b.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            save(&session, &picker, rev, vec![a.clone(), b.clone(), c], true)
+                .await
+                .err(),
+            Some("document_unavailable")
+        );
+        assert_eq!(
+            *picker.actions.lock().unwrap(),
+            [
+                (Grant::Retain, a.clone()),
+                (Grant::Retain, b.clone()),
+                (Grant::Rollback, a),
+                (Grant::Rollback, b),
+            ]
+        );
+        assert_eq!(catalog_sources(&session).await.unwrap().revision, rev);
+        assert!(session.shutdown().await);
     }
 
     #[tokio::test]

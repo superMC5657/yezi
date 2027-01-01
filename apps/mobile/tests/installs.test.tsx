@@ -105,6 +105,40 @@ it.each([false, true])('offers a local retry for failed installation support (de
   expect(permission).not.toHaveBeenCalled();
 });
 
+it.each(['support', 'inventory'])('recovers %s on details without an APK or a task', async failure => {
+  history.replaceState({ tab: 'mine', app }, '');
+  downloads.mockResolvedValue({ revision: 1, tasks: [] });
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((name, args) => name === 'browse_detail'
+    ? Promise.resolve({ app_id: app.id, status: 'uncached' }) : original(name, args));
+  if (failure === 'support') capabilities = { ...installAndroid, query: false, install: 'failed' };
+  else read.mockRejectedValueOnce('unavailable');
+  render(<App />);
+  const page = within(screen.getByRole('main'));
+  await page.findByText(failure === 'support' ? /无法确认安装支持/ : /无法读取最新安装结果/);
+  expect(page.queryByText('关联已装应用')).toBeNull();
+  capabilities = installAndroid;
+  fireEvent.click(page.getByRole('button', { name: '重试' }));
+  await page.findByText('关联已装应用');
+  expect(page.queryByText('重试')).toBeNull();
+});
+
+it('does not clear a restored inventory failure with an earlier installation receipt', async () => {
+  let finish!: (value: ReturnType<typeof snapshot>) => void;
+  submit.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await prompt();
+  click('确认安装');
+  read.mockRejectedValue('unavailable');
+  await signal('pagehide');
+  await signal('pageshow');
+  await screen.findByText('无法读取最新安装结果');
+  const calls = read.mock.calls.length;
+  await act(async () => finish(snapshot(99, 'installed')));
+  expect(read).toHaveBeenCalledTimes(calls + 1);
+  expect(screen.getByText('无法读取最新安装结果')).toBeTruthy();
+  expect(screen.queryByText(/安装成功/)).toBeNull();
+});
+
 async function prompt() {
   render(<App />);
   fireEvent.click(await screen.findByRole('button', { name: '安装' }));

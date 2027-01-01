@@ -29,6 +29,7 @@ type Tab = typeof tabs[number]['id'];
 interface Route {
   tab: Tab;
   discover?: DiscoverState;
+  suspendedSearch?: DiscoverState;
   search?: boolean;
   device?: boolean;
   settings?: boolean;
@@ -84,6 +85,7 @@ export function App() {
   const subpage = !!(device || app || route.downloads || route.settings);
   const [discovered, setDiscovered] = useState(tab === 'discover' || !!route.discover);
   const readDiscover = useRef<() => DiscoverState>(null);
+  const mineAfterSearch = useRef<DiscoverState | undefined>(undefined);
   const previous = useRef<HTMLElement>(null);
   const detail = useRef<HTMLElement>(null);
   const taskTrigger = useRef<HTMLElement>(null);
@@ -93,7 +95,14 @@ export function App() {
 
   useEffect(() => {
     function restore() {
-      const next = currentRoute();
+      let next = currentRoute();
+      if (mineAfterSearch.current) {
+        if (next.tab === 'discover' && !next.search) {
+          next = { tab: 'mine', discover: next.discover, suspendedSearch: mineAfterSearch.current };
+          history.replaceState(next, '');
+        }
+        mineAfterSearch.current = undefined;
+      }
       if (next.tab === 'discover') setDiscovered(true);
       setRoute(next);
     }
@@ -113,7 +122,7 @@ export function App() {
   }, [subpage, app?.id, route.downloads]);
 
   function push(next: Route) {
-    next = { search: route.search, discover: route.discover, ...next };
+    next = { search: route.search, discover: route.discover, suspendedSearch: route.suspendedSearch, ...next };
     if (tab === 'discover' && !subpage && capabilities && readDiscover.current) {
       // A WebView reload may rebuild either the list or the page covering it.
       const discover = readDiscover.current();
@@ -128,11 +137,20 @@ export function App() {
   }
 
   function navigate(next: Tab) {
-    if (next === tab) return;
+    if (next === tab || mineAfterSearch.current) return;
     if (next === 'discover') setDiscovered(true);
     // Search has its own history entry so Back can restore the list it covered.
     if (next === 'home') history.go(route.search ? -2 : -1);
-    else if (tab === 'home') push({ tab: next });
+    else if (next === 'mine' && route.search) {
+      // Collapse search first so both secondary tabs share one Back step.
+      mineAfterSearch.current = readDiscover.current?.() ?? route.discover;
+      history.back();
+    } else if (next === 'discover' && route.suspendedSearch) {
+      history.replaceState({ tab: next, discover: route.discover }, '');
+      const search = { tab: next, search: true, discover: route.suspendedSearch };
+      history.pushState(search, '');
+      setRoute(search);
+    } else if (tab === 'home') push({ tab: next });
     else {
       const target = {
         tab: next, search: route.search,
@@ -186,8 +204,8 @@ export function App() {
           {tab === 'home' && <HomePage startup={startup} open={open} discover={() => navigate('discover')} />}
         </main>
         {discovered && (
-          <DiscoverPage ref={readDiscover} initial={route.discover} platform={capabilities?.platform}
-            searching={!!route.search} showSearch={() => push({ tab, search: true })} startup={startup} open={open}
+          <DiscoverPage ref={readDiscover} initial={route.suspendedSearch ?? route.discover} platform={capabilities?.platform}
+            searching={!!(route.search || route.suspendedSearch)} showSearch={() => push({ tab, search: true })} startup={startup} open={open}
             hidden={subpage || tab !== 'discover'} overlay={overlay} showFilter={overlay => push({ tab, overlay })} />
         )}
         <main aria-label={t('我的', 'Me')} inert={!!overlay} hidden={subpage || tab !== 'mine'}>

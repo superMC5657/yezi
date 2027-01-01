@@ -5,7 +5,7 @@ import { catalog, usableApk, type Detail } from './catalog';
 import type { CatalogRow } from './commands';
 import { AppIcon, Loading, Notice } from './components';
 import { ApkPicker } from './ApkPicker';
-import { DetailDownload } from './Downloads';
+import { DetailDownload, TaskReadErrors } from './Downloads';
 import { LinkButton, type ManagementTarget } from './InstalledApps';
 import type { Downloads } from './useDownloads';
 import type { useFavorites } from './useFavorites';
@@ -124,6 +124,7 @@ export function DetailPage({ app, favorites, downloads, automatic, offline, revi
       </button>
       <LinkButton app={app} manage={manage} />
     </div>
+    <TaskReadErrors downloads={downloads} />
     {favorites.readFailed && <Notice retry={favorites.retry}>{t('无法读取收藏', 'Can\'t load favorites')}</Notice>}
     {favorites.failed.has(app.id) && <Notice>{t('收藏保存失败，原有状态已保留', 'Couldn\'t save favorites. Your previous selection is unchanged.')}</Notice>}
     {loading && <Loading>{t('正在读取发布信息…', 'Loading release information…')}</Loading>}

@@ -73,7 +73,7 @@ export function useInstalls(capabilities: Capabilities | undefined, downloads: D
   const canInstall = canQuery && (capabilities.install === 'global' || capabilities.install === 'source');
   const retrySupport = capabilities?.install === 'failed' ? reloadSupport : undefined;
   const canUninstall = capabilities?.uninstall === true;
-  const { snapshot, accept, readFailed, reload } = useApkSnapshot(canQuery, read, row => row.installs.some(activeInstall));
+  const { snapshot, writeSnapshot, readFailed, reload } = useApkSnapshot(canQuery, read, row => row.installs.some(activeInstall));
   const { tasks, reload: reloadDownloads } = downloads;
   const latest = useRef({ tasks, snapshot });
   useLayoutEffect(() => { latest.current = { tasks, snapshot }; }, [tasks, snapshot]);
@@ -108,7 +108,7 @@ export function useInstalls(capabilities: Capabilities | undefined, downloads: D
     setBusy(new Set(submitting.current));
     try {
       const { attemptId, previousInstallId } = target;
-      accept(await tauriInvoke<Snapshot>(CMD.install, null, {
+      await writeSnapshot(() => tauriInvoke<Snapshot>(CMD.install, null, {
         request: { attemptId, previousInstallId, installId: newAttempt(), allowUnverified, previewId, allowSourceChange },
       }));
     } catch (error) {

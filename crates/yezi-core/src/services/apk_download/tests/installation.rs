@@ -208,6 +208,11 @@ async fn consent_is_separate_from_the_download_and_is_checked_for_every_retry() 
     let rt = runtime(&dir);
     let path = complete(&rt, ApkChecksum::Absent).await;
     let mut decision = request(2, None);
+    let (prompt, _) = rt
+        .apk_install_prompt(decision.attempt_id.clone(), &bridge(&rt))
+        .await
+        .unwrap();
+    assert_eq!(prompt.requirements.check(&decision), Err("unverified"));
     assert_eq!(
         rt.start_apk_install(decision.clone(), device(), Bridge::default())
             .await
@@ -215,6 +220,7 @@ async fn consent_is_separate_from_the_download_and_is_checked_for_every_retry() 
         "unverified"
     );
     decision.allow_unverified = true;
+    assert_eq!(prompt.requirements.check(&decision), Ok(()));
     rt.start_apk_install(decision, device(), bridge(&rt))
         .await
         .unwrap();
@@ -692,8 +698,9 @@ async fn updates_require_a_verified_link_matching_signers_and_a_higher_code() {
     linked.release_repo = "previous/repo".into();
     inventory::save(&rt.state, &linked).unwrap();
     let before = preview(visible(24)).await.unwrap();
-    assert!(before.source_changed);
+    assert!(before.requirements.source_changed);
     let mut req = request(2, None);
+    assert_eq!(before.requirements.check(&req), Err("source_changed"));
     req.preview_id = before.id;
     let upgrade = || Bridge {
         state: Some(rt.state.clone()),

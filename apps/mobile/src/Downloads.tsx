@@ -116,11 +116,11 @@ function TaskRow({ task, downloads, retry, openDetail, stale }: {
   </article>;
 }
 
-function ReadError({ downloads }: { downloads: Downloads }) {
+export function TaskReadErrors({ downloads }: { downloads?: Downloads }) {
   const installs = useContext(Installs)!;
   return <>
     <InstallSupportError />
-    {downloads.readFailed && <Notice retry={downloads.reload}>{t('无法读取最新下载任务', 'Can\'t load the latest download tasks')}</Notice>}
+    {downloads?.readFailed && <Notice retry={downloads.reload}>{t('无法读取最新下载任务', 'Can\'t load the latest download tasks')}</Notice>}
     {installs.readFailed && <Notice retry={installs.reload}>{t('无法读取最新安装结果', 'Can\'t load the latest installation results')}</Notice>}
   </>;
 }
@@ -131,7 +131,7 @@ export function DownloadPage({ downloads, openDetail }: {
   const { tasks, readFailed } = downloads;
   return <>
     <PageHeader title={t('下载任务', 'Downloads')} count={readFailed ? undefined : tasks?.length} />
-    <ReadError downloads={downloads} />
+    <TaskReadErrors downloads={downloads} />
     {!tasks && !readFailed && <Loading>{t('正在读取下载任务…', 'Loading downloads…')}</Loading>}
     {tasks?.length === 0 && !readFailed && <p className="empty">{t('还没有下载任务，可从应用详情选择 APK。', 'No downloads yet. Choose an APK on an app\'s details page.')}</p>}
     {tasks?.map(task => {
@@ -161,7 +161,6 @@ export function DetailDownload({ downloads, id, detail, choice }: {
   const error = downloads.error(id, task, key);
   if (!eligible && !task) return null;
   return <>
-    <ReadError downloads={downloads} />
     {error && <Notice>{error.message()}</Notice>}
     {eligible && !running && !current && !installing && <button className="btn-fluent btn-primary apk-start"
       disabled={!downloads.tasks || downloads.readFailed || busy} aria-busy={busy}

@@ -32,3 +32,11 @@ Status: needs-triage
 三种宿主会话、分目录严格启动、关闭与事件恢复通过。平台由壳确定，启动只取支持与授权方式。独立查询、允许进入授权、禁用卸载，以及复核拒绝、迟到、重放和再次确认见[宿主结果](../evidence/README.md)与[测试名](../evidence/tests.txt)。未新增命令或原生桥方法。
 
 [安装版](../evidence/install.txt)与[浏览版](../evidence/browse.txt)同一产品提交分开生成并检查。两版在 API 36 的前后台、重载、旋转、返回及软键盘实测通过，详见[两渠道观测](../evidence/observations.txt)。ARM64 核心链接通过，架构守卫 29，Tauri 45、GPUI 716，另各补测一次固定 Bun 宿主。无获准 ARM64 真机，未执行 Linux、macOS、Apple 目标和远端 CI。
+
+### 2027-01-01 · 09A 两轮复验
+
+两轮修复 `f1b04542`、`e460bafd`。设置返回限于有效确认，旧读和回查结束后的重放均拒绝。API 24 缺值返回读取失败。未确认摘要风险或换仓时，壳先按核心要求拒绝，不读授权，不向系统交接。核心保留提交复核。三场景宿主 40、核心 435、架构守卫 29、Tauri 45、GPUI 716 项通过，ARM64 链接通过。新增独立文档写回执与关闭测试结果见[测试节选](../evidence/review/tests.txt)。
+
+[安装版](../evidence/review/install.txt)与[浏览版](../evidence/review/browse.txt)分别检查命令、ABI 和权限。API 36 旋转、重载、前后台、浮层、子页与输入法通过。API 24 在 WebView 113 复测两包，52 仅能提示更新。全局开关缺值、拒绝、通过和撤权见[设备观测](../evidence/review/observations.txt)。
+
+[复验记录、构建身份与缺口](../evidence/review/README.md)。固定基线 `4e49d3cd`，本地 dev-android。最终文件位于 C:/Y09AR，早期 C:/Yezi09A 已不可用。未验证 ARM64 真机和 Apple 目标，沿用 08 发布限制。

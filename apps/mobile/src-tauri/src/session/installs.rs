@@ -12,8 +12,8 @@ use std::{
     time::Duration,
 };
 use yezi_core::services::{
-    ActionTarget, AndroidDevice, ApkInstaller, InstallPreview, InstallReport, InstallSnapshot,
-    InstallTarget, ManageApk, Managed, PackageReport, StartInstall,
+    ActionTarget, AndroidDevice, ApkInstaller, InstallPreview, InstallReport, InstallRequirements,
+    InstallSnapshot, InstallTarget, ManageApk, Managed, PackageReport, StartInstall,
 };
 
 const UNKNOWN: &str = "unavailable";
@@ -77,6 +77,7 @@ struct Prompt {
 }
 
 struct Ticket {
+    requirements: InstallRequirements,
     attempt: String,
     id: String,
     binding: String,
@@ -112,7 +113,9 @@ impl Consent {
         if ticket.id != request.preview_id || ticket.attempt != request.attempt_id {
             return Err("stale");
         }
-        request.preview_id = prompt.ticket.take().ok_or("stale")?.binding;
+        let ticket = prompt.ticket.take().ok_or("stale")?;
+        ticket.requirements.check(request)?;
+        request.preview_id = ticket.binding;
         prompt.settings = Settings::Idle;
         Ok(prompt.generation)
     }
@@ -243,6 +246,7 @@ impl<T: Transport> Android<T> {
             .apk_install_prompt(attempt.clone(), self)
             .await?;
         session.consent().current(generation)?.ticket = Some(Ticket {
+            requirements: preview.requirements,
             attempt,
             id: preview.id.clone(),
             binding,

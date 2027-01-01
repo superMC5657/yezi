@@ -78,7 +78,7 @@ function feedback(error: unknown) {
 interface Failure { previous?: string; selection?: string; message: () => string; refresh: boolean }
 
 export function useDownloads(ready: boolean) {
-  const { snapshot, accept, readFailed, reload } = useApkSnapshot(ready, api.snapshot, row => row.tasks.some(active));
+  const { snapshot, writeSnapshot, readFailed, reload } = useApkSnapshot(ready, api.snapshot, row => row.tasks.some(active));
   const [pending, setPending] = useState(new Set<string>());
   const writing = useRef(new Set<string>());
   const [errors, setErrors] = useState(new Map<string, Failure>());
@@ -94,7 +94,7 @@ export function useDownloads(ready: boolean) {
     });
     const previous = snapshot?.tasks.find(task => task.app_id === id)?.attempt_id;
     try {
-      accept(await action(previous));
+      await writeSnapshot(() => action(previous));
     } catch (error) {
       setErrors(current => new Map(current).set(id, {
         previous, selection, message: () => feedback(error),

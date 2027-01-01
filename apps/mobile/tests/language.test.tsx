@@ -110,7 +110,7 @@ it('changes language without resetting discovery, restores both focus targets an
   const field = screen.getByRole('searchbox', { name: '搜索应用' });
   fireEvent.change(field, { target: { value: '原文' } });
   await click('我的');
-  const settings = screen.getByRole('button', { name: '设置' });
+  const settings = await screen.findByRole('button', { name: '设置' });
   settings.focus();
   fireEvent.click(settings);
   await click('语言 · 简体中文');
@@ -159,7 +159,7 @@ it('uses the persisted language for navigation, filters, descriptions, APKs and 
   await click('Back');
   await screen.findByRole('button', { name: 'Category, currently Network' });
   await click('Me');
-  expect(screen.getByRole('img', { name: 'Locked' })).toBeTruthy();
+  expect(await screen.findByRole('img', { name: 'Locked' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Manage Another' })).toBeTruthy();
   await click('Device');
   expect(screen.getByRole('heading', { name: 'Device info' })).toBeTruthy();

@@ -86,6 +86,25 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('shares one secondary history entry when opening Me and Settings from search', async () => {
+  render(<App />);
+  await screen.findByText('精选');
+  tap('发现');
+  await main().findByText('LocalSend');
+  tap('搜索应用');
+  change('local');
+  tap('我的');
+  await waitFor(() => expect(button('我的').getAttribute('aria-current')).toBe('page'));
+  tap('设置');
+  await back();
+  expect(button('我的').getAttribute('aria-current')).toBe('page');
+  await back();
+  expect(button('首页').getAttribute('aria-current')).toBe('page');
+  tap('发现');
+  expect(screen.queryByRole('searchbox')).toBeNull();
+  await main().findByText('LocalSend');
+});
+
 it('restores the loaded list prefix before scrolling back from a keyword search', async () => {
   const full = { items: [local, other], total: 2, has_more: false };
   browse.mockResolvedValueOnce({ ...page, total: 2, has_more: true })

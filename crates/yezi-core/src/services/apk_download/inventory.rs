@@ -73,7 +73,25 @@ pub struct ActionTarget {
 pub struct InstallPreview {
     pub id: String,
     pub(super) previous: Option<Managed>,
-    pub(super) source_changed: bool,
+    #[serde(flatten)]
+    pub requirements: InstallRequirements,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct InstallRequirements {
+    #[serde(skip)]
+    pub unverified: bool,
+    pub source_changed: bool,
+}
+
+impl InstallRequirements {
+    pub fn check(self, request: &install::StartInstall) -> Result<()> {
+        request.check_digest_consent(self.unverified)?;
+        if self.source_changed && !request.allow_source_change {
+            return Err("source_changed");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -491,7 +509,10 @@ pub(super) fn preview(
     Ok(InstallPreview {
         id,
         previous,
-        source_changed,
+        requirements: InstallRequirements {
+            unverified: task.status == Status::CompletedUnverified,
+            source_changed,
+        },
     })
 }
 

@@ -15,6 +15,15 @@ pub struct StartInstall {
     pub allow_source_change: bool,
 }
 
+impl StartInstall {
+    pub(super) fn check_digest_consent(&self, unverified: bool) -> Result<()> {
+        if unverified && !self.allow_unverified {
+            return Err("unverified");
+        }
+        Ok(())
+    }
+}
+
 /// Native-only request. Never accept a path, digest or session ID from the UI.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,9 +186,7 @@ impl Receipt {
         report: PackageReport,
     ) -> Result<Self> {
         let task = r.completed_task(&request.attempt_id)?;
-        if task.status == Status::CompletedUnverified && !request.allow_unverified {
-            return Err("unverified");
-        }
+        request.check_digest_consent(task.status == Status::CompletedUnverified)?;
         let facts = task.facts.as_ref().ok_or(STALE)?;
         let prior = receipts(state)?
             .into_iter()
@@ -197,9 +204,7 @@ impl Receipt {
         if request.preview_id != preview.id {
             return Err("stale");
         }
-        if preview.source_changed && !request.allow_source_change {
-            return Err("source_changed");
-        }
+        preview.requirements.check(&request)?;
         let previous = preview.previous.as_ref();
         let row = Self {
             expected: previous.map(Managed::expected),

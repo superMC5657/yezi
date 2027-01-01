@@ -83,11 +83,22 @@ async fn linked(session: &Session) -> Value {
 // The core tests issue actual prompt IDs against completed downloads. Here we
 // control ticket order independently of the package and permission responses.
 fn confirmation(session: &Session) -> StartInstall {
+    confirmation_with(
+        session,
+        InstallRequirements {
+            unverified: false,
+            source_changed: false,
+        },
+    )
+}
+
+fn confirmation_with(session: &Session, requirements: InstallRequirements) -> StartInstall {
     let consent = session.consent();
     let generation = consent.begin().unwrap();
     let attempt = "a".repeat(32);
     let id = format!("{generation:032x}");
     consent.current(generation).unwrap().ticket = Some(Ticket {
+        requirements,
         attempt: attempt.clone(),
         id: id.clone(),
         binding: "verified-attempt".into(),
@@ -243,6 +254,40 @@ async fn independent_inventory_and_explicit_authorization_do_not_require_uninsta
         serde_json::to_value(android().read(&session).await.unwrap()).unwrap(),
         before
     );
+    assert!(session.shutdown().await);
+}
+
+#[tokio::test]
+async fn missing_risk_decisions_consume_the_ticket_before_any_authorization_read() {
+    let session = Session::default();
+    let _dir = open(&session).await;
+    let android = Android(Probe::limited(&[]));
+    for (unverified, reason) in [(true, "unverified"), (false, "source_changed")] {
+        let mut request = confirmation_with(
+            &session,
+            InstallRequirements {
+                unverified,
+                source_changed: !unverified,
+            },
+        );
+        assert_eq!(
+            android
+                .authorize(&session, &mut request, device())
+                .await
+                .err(),
+            Some(reason)
+        );
+        assert_eq!(
+            android
+                .authorize(&session, &mut request, device())
+                .await
+                .err(),
+            Some("stale")
+        );
+        assert!(android.0.calls().is_empty());
+        assert_eq!(android.settings(&session).await, Err(UNKNOWN));
+        assert_eq!(android.0.calls(), ["installEnabled"]);
+    }
     assert!(session.shutdown().await);
 }
 

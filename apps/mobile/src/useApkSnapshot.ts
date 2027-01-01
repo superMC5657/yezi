@@ -71,5 +71,18 @@ export function useApkSnapshot<Snapshot extends { revision: number }>(
     return () => window.clearInterval(timer);
   }, [running]);
 
-  return { snapshot: ready ? snapshot : undefined, accept, readFailed: ready && readFailed, reload: useCallback(() => reload.current?.(), []) };
+  async function writeSnapshot(send: () => Promise<Snapshot>) {
+    const reader = reload.current;
+    if (!reader) return;
+    try {
+      const next = await send();
+      if (reload.current === reader) accept(next);
+    } catch (error) {
+      if (reload.current === reader) throw error;
+    }
+    // A restored document owns its own projection, even when its first read failed.
+    if (reload.current !== reader) reload.current?.();
+  }
+
+  return { snapshot: ready ? snapshot : undefined, writeSnapshot, readFailed: ready && readFailed, reload: useCallback(() => reload.current?.(), []) };
 }
