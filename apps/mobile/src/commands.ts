@@ -4,6 +4,7 @@ export interface CatalogRow {
   id: string;
   name: string;
   description: string;
+  description_en?: string;
   source: string;
   latest_version?: string;
   released_at?: string | null;
@@ -12,6 +13,8 @@ export interface CatalogRow {
 
 export interface StartupSnapshot {
   generation: number;
+  appearance?: import('./appearance').Appearance;
+  startup_catalog_sync_token?: number | null;
   apps?: CatalogRow[] | null;
   host_quotas?: unknown[] | null;
 }
@@ -39,6 +42,16 @@ export const CMD = {
   previewLink: 'preview_apk_link',
   manage: 'manage_apk',
   checkUpdates: 'check_apk_updates',
+  saveAppearance: 'save_appearance',
+  settingsAnchor: 'settings_anchor',
+  applyTheme: 'apply_theme',
+  networkSettings: 'network_settings',
+  switchMirror: 'switch_mirror',
+  testProxy: 'test_proxy',
+  catalogSources: 'catalog_sources',
+  saveCatalogSources: 'save_catalog_sources',
+  pickCatalogDocument: 'pick_catalog_document',
+  acknowledgeCatalog: 'acknowledge_catalog',
   install: 'install_apk',
   installSettings: 'install_settings',
   installPermission: 'install_permission',
@@ -60,10 +73,30 @@ export async function tauriInvoke<T>(command: typeof CMD[keyof typeof CMD], ms: 
   }
 }
 
+// A read started before a write settled may still carry a pre-commit value.
+let appearanceRevision = 0;
+let settingsGeneration = 0;
+
 export const commands = {
-  startup: () => tauriInvoke<StartupSnapshot>(CMD.startup, 12_000),
-  refresh: (reason: 'startup' | 'manual' | 'reconnect') =>
-    tauriInvoke<void>(CMD.refresh, 18_000, { reason }),
+  settingsImported() {
+    settingsGeneration++;
+  },
+  async startup() {
+    const before = appearanceRevision;
+    const generation = settingsGeneration;
+    const snapshot = await tauriInvoke<StartupSnapshot>(CMD.startup, 12_000);
+    return generation === settingsGeneration && before === appearanceRevision ? snapshot : { ...snapshot, appearance: undefined };
+  },
+  async saveAppearance(key: string, value: string) {
+    const generation = settingsGeneration;
+    try {
+      await tauriInvoke<void>(CMD.saveAppearance, null, { key, value });
+    } finally {
+      if (generation === settingsGeneration) appearanceRevision++;
+    }
+  },
+  refresh: (reason: 'startup' | 'manual' | 'reconnect' | 'documents') =>
+    tauriInvoke<import('./catalogSourcesApi').SyncReport | null>(CMD.refresh, 18_000, { reason }),
   device: () => tauriInvoke<DeviceInfo | null>(CMD.device, 4_000),
   listenCatalog(changed: () => void) {
     const event = 'yezi://catalog-changed';

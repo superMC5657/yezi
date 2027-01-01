@@ -33,6 +33,8 @@ pub struct BrowseDetail {
     pub app_id: String,
     pub release_repo: String,
     pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_en: Option<String>,
     pub catalog_version: Option<String>,
     pub catalog_released_at: Option<String>,
     pub version: Option<String>,
@@ -121,6 +123,7 @@ async fn browse_from(
                 .filter(|row| crate::github::CatalogItem::is_concrete_version(&row.default_version))
                 .map(|row| row.default_version.clone()),
             catalog_released_at: item.as_ref().and_then(|row| row.released_at.clone()),
+            description_en: item.as_ref().and_then(|row| row.description_en.clone()),
             description: item.map(|row| row.description).unwrap_or_default(),
             app_id,
             release_repo,
@@ -180,6 +183,7 @@ async fn browse_from(
         app_id,
         release_repo,
         description: detail.core.description,
+        description_en: detail.core.description_en,
         catalog_version: None,
         catalog_released_at: None,
         version: has_version.then_some(detail.core.latest_version),

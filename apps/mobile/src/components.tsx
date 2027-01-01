@@ -4,6 +4,7 @@ import { ModalShell } from '../../tauri/src/components/ModalShell';
 import { getInitials } from '../../tauri/src/components/appInitials';
 import { catalog } from './catalog';
 import type { CatalogRow } from './commands';
+import { t, shared, description } from './i18n';
 
 export type OpenApp = (app: CatalogRow) => void;
 
@@ -19,7 +20,7 @@ export function Notice({ children, retry, offline }: {
   const Icon = offline ? WifiOff : CircleAlert;
   return <div className="notice" role={offline ? 'status' : 'alert'}>
     <Icon aria-hidden="true" /><p>{children}</p>
-    {retry && <button className="btn-fluent btn-fill" onClick={retry}>重试</button>}
+    {retry && <button className="btn-fluent btn-fill" onClick={retry}>{shared('categories', 'retry')}</button>}
   </div>;
 }
 
@@ -28,7 +29,7 @@ export function Dialog({ title, children, footer }: { title: string; children: R
   return <ModalShell size="sm" ariaLabel={title} onClose={back}>
     <header className="modal-header">
       <h2 className="modal-title">{title}</h2>
-      <button className="btn-fluent btn-ghost btn-icon-only" aria-label="关闭" onClick={back}>
+      <button className="btn-fluent btn-ghost btn-icon-only" aria-label={shared('titlebar', 'close')} onClick={back}>
         <X aria-hidden="true" />
       </button>
     </header>
@@ -109,16 +110,16 @@ export function AppList({ apps, open, online, recent }: {
 }) {
   return <ul>{apps.map(app => (
     <li key={app.id}>
-      <button className="app-card" onClick={() => open(app)} aria-label={'查看 ' + app.name + ' 详情'}>
+      <button className="app-card" onClick={() => open(app)} aria-label={t(`查看 ${app.name} 详情`, `View details for ${app.name}`)}>
         <AppIcon app={app} online={online} />
         <span className="app-meta">
           <span className="app-name">{app.name}</span>
           <span className="summary">{recent && app.released_at
             ? [app.released_at, app.latest_version].filter(Boolean).join(' · ')
-            : app.description || app.id}</span>
+            : description(app)}</span>
         </span>
         {app.source !== 'remote' && (
-          <span className="status-tag">{app.source === 'local' ? '本地收录' : '来源未知'}</span>
+          <span className="status-tag">{app.source === 'local' ? shared('app', 'local_badge') : t('来源未知', 'Unknown source')}</span>
         )}
       </button>
     </li>

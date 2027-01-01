@@ -1,0 +1,93 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { appZoomFactor } from '../../tauri/src/utils/density';
+import { commands, CMD, tauriInvoke } from './commands';
+import { setLanguage } from './i18n';
+
+export const appearanceKeys = ['theme', 'language', 'ui_scale', 'font_size'] as const;
+export type AppearanceKey = typeof appearanceKeys[number];
+export type Appearance = Record<AppearanceKey, { value: string; options: string[] }>;
+type Writes = Partial<Record<AppearanceKey, Promise<void>>>;
+
+function useTheme(theme?: string) {
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const scheme = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const dark = theme === 'dark' || ((!theme || theme === 'system') && !!scheme?.matches);
+      root.dataset.theme = dark ? 'dark' : 'light';
+      root.style.colorScheme = root.dataset.theme;
+      if (theme) void tauriInvoke(CMD.applyTheme, 3000, { dark }).catch(() => {});
+    };
+    apply();
+    scheme?.addEventListener('change', apply);
+    return () => scheme?.removeEventListener('change', apply);
+  }, [theme]);
+}
+
+export function useAppearance(snapshot?: Appearance) {
+  const [display, setDisplay] = useState(snapshot);
+  const confirmed = useRef(snapshot);
+  const pending = useRef<Writes>({});
+  const [errors, setErrors] = useState<Partial<Record<AppearanceKey, boolean>>>({});
+
+  useLayoutEffect(() => {
+    const reset = () => {
+      pending.current = {};
+      setErrors({});
+      setDisplay(confirmed.current);
+    };
+    window.addEventListener('yezi://settings-changed', reset);
+    return () => window.removeEventListener('yezi://settings-changed', reset);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!snapshot) return;
+    const committed = { ...snapshot };
+    const writes = { ...pending.current };
+    setDisplay(old => {
+      const next = { ...snapshot };
+      for (const key of appearanceKeys) {
+        if (writes[key] && old) next[key] = old[key];
+      }
+      return next;
+    });
+    for (const key of appearanceKeys) {
+      if (writes[key] && confirmed.current) committed[key] = confirmed.current[key];
+    }
+    confirmed.current = committed;
+  }, [snapshot]);
+
+  useTheme(display?.theme.value);
+  setLanguage(display?.language.value === 'en-US' ? 'en-US' : 'zh-CN');
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.fontSize = display?.font_size.value ?? '';
+    root.style.setProperty('--app-zoom', String(appZoomFactor(display?.ui_scale.value ?? '') ?? 1));
+  }, [display?.font_size.value, display?.ui_scale.value]);
+
+  function select(key: AppearanceKey, value: string) {
+    if (!display || !display[key].options.includes(value) || display[key].value === value) return;
+    const choice = { ...display[key], value };
+    setDisplay(old => ({ ...old!, [key]: choice }));
+    setErrors(old => ({ ...old, [key]: false }));
+    // Serialize each key until its real database receipt. Different keys can settle independently.
+    const queue = pending.current;
+    const write = (queue[key] ?? Promise.resolve()).then(async () => {
+      if (pending.current !== queue) return;
+      try {
+        await commands.saveAppearance(key, value);
+        if (pending.current === queue) confirmed.current = { ...confirmed.current!, [key]: choice };
+      } catch {
+        if (pending.current[key] !== write) return;
+        const previous = confirmed.current![key];
+        setDisplay(old => ({ ...old!, [key]: previous }));
+        setErrors(old => ({ ...old, [key]: true }));
+      } finally {
+        if (pending.current[key] === write) delete pending.current[key];
+      }
+    });
+    pending.current[key] = write;
+  }
+
+  return { display, select, errors };
+}

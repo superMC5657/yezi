@@ -53,6 +53,48 @@ async fn server(asset: Option<&'static str>) -> TestServer {
 }
 
 #[tokio::test]
+async fn catalog_ttl_never_turns_asset_reads_into_network_requests() {
+    let root = tempfile::tempdir().unwrap();
+    let app = state(&root);
+    catalog(&app, true);
+    let api = server(Some("Tool.apk")).await;
+    let read = |mode| browse_from(&app, APP, mode, sources(&api), None);
+    assert_eq!(
+        read(BrowseMode::Normal).await.unwrap().status,
+        BrowseStatus::Available
+    );
+    let hits = api.hits();
+    assert!(hits > 0);
+    assert_eq!(
+        app.db().unwrap().get_detail_cache_ttl_minutes(),
+        crate::config::get_project_config().cache.detail_ttl_minutes
+    );
+    app.db()
+        .unwrap()
+        .set_setting("detail_cache_ttl_minutes", "0")
+        .unwrap();
+    let social = SocialFacade { state: app.clone() };
+    assert!(social.toggle_favorite(APP).unwrap());
+    assert_eq!(social.favorite_apps().await.unwrap().len(), 1);
+    assert_eq!(
+        read(BrowseMode::Cached).await.unwrap().version.as_deref(),
+        Some("v2")
+    );
+    assert_eq!(api.hits(), hits);
+    read(BrowseMode::Normal).await.unwrap();
+    let checked = api.hits();
+    assert!(checked > hits);
+    app.db()
+        .unwrap()
+        .set_setting("detail_cache_ttl_minutes", "1440")
+        .unwrap();
+    read(BrowseMode::Normal).await.unwrap();
+    assert_eq!(api.hits(), checked);
+    read(BrowseMode::Refresh).await.unwrap();
+    assert!(api.hits() > checked);
+}
+
+#[tokio::test]
 async fn browse_detail_split_source_expiry_failure_and_offline_restart() {
     let dir = tempfile::tempdir().unwrap();
     let first = state(&dir);

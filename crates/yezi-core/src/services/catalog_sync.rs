@@ -1,14 +1,118 @@
+use super::settings::{
+    is_document, parse_catalog_sources, save_catalog_sources_in_tx, stored_catalog_extras,
+};
 use crate::db::Database;
 use crate::github::{
     catalog_service::{
         has_allowed_license, is_default_catalog_source, prepare_manifest,
-        prepare_mirrored_manifest, CatalogSnapshot, CatalogVia,
+        prepare_mirrored_manifest, CatalogSnapshot, CatalogVia, RemoteCatalogFetch,
     },
     CatalogService,
 };
 use crate::models::{CatalogSourceFailure, CatalogSourceFailureReason, SyncCatalogResult};
 use crate::AppState;
 use futures_util::StreamExt;
+
+#[derive(Debug, serde::Serialize)]
+pub struct CatalogSources {
+    pub revision: u64,
+    /// A damaged list needs an explicit reset. An empty list is valid.
+    pub sources: Option<Vec<String>>,
+}
+
+pub type CatalogDocumentReader =
+    dyn Fn(String) -> futures_util::future::BoxFuture<'static, Option<Vec<u8>>> + Send + Sync;
+
+impl super::CatalogFacade {
+    pub fn catalog_sources(&self) -> crate::AppResult<CatalogSources> {
+        let db = self.state.db()?;
+        db.with_read_snapshot(|| {
+            Ok(CatalogSources {
+                revision: source_revision(&db)?,
+                sources: stored_catalog_extras(&db)?,
+            })
+        })?
+    }
+
+    /// The shell can only submit remote URLs or opaque grants from its document picker.
+    pub fn save_document_sources(
+        &self,
+        revision: u64,
+        sources: Vec<String>,
+        confirmed: bool,
+    ) -> crate::AppResult<CatalogSources> {
+        let sources = parse_catalog_sources(&serde_json::to_string(&sources)?)
+            .map_err(crate::AppError::invalid_input)?;
+        if sources
+            .iter()
+            .any(|s| !is_document(s) && !s.starts_with("https://") && !s.starts_with("http://"))
+        {
+            return Err(crate::AppError::invalid_input(
+                "请通过系统文档选择器添加本地清单",
+            ));
+        }
+        let revision = {
+            let db = self.state.db()?;
+            let (projection, revision) = db.with_immediate_app_transaction(|| {
+                if source_revision(&db)? != revision {
+                    return Err("收录清单设置已更改".into());
+                }
+                match stored_catalog_extras(&db)? {
+                    None if !sources.is_empty() => return Err("请先重置损坏的额外源".into()),
+                    Some(old) if !confirmed && sources.iter().any(|s| !old.contains(s)) => {
+                        return Err("请确认额外源可信".into());
+                    }
+                    _ => {}
+                }
+                let projection = save_catalog_sources_in_tx(&self.state.catalog, &db, &sources)?;
+                Ok((projection, source_revision(&db)?))
+            })?;
+            self.state.catalog.publish_projection(projection);
+            revision
+        };
+        self.state
+            .events
+            .emit(crate::events::CoreEvent::CatalogSynced);
+        Ok(CatalogSources {
+            revision,
+            sources: Some(sources),
+        })
+    }
+
+    pub async fn sync_with_documents(
+        &self,
+        force: bool,
+        documents_only: bool,
+        read: &CatalogDocumentReader,
+    ) -> crate::AppResult<SyncCatalogResult> {
+        self.state
+            .scope(Box::pin(async {
+                let mut result = sync_sources(
+                    &self.state,
+                    force || documents_only,
+                    &crate::config::get_project_config().catalog,
+                    documents_only,
+                    Some(read),
+                )
+                .await?;
+                if !documents_only {
+                    result.updated |=
+                        sync_local_releases(&self.state, crate::github::GITHUB_API_BASE).await;
+                }
+                Ok(result)
+            }))
+            .await
+    }
+
+    pub fn notify_catalog_synced(&self, startup: bool) {
+        if startup {
+            self.state.startup_catalog_synced.mark();
+        }
+        self.state
+            .events
+            .emit(crate::events::CoreEvent::CatalogSynced);
+    }
+}
 
 /// 每日自动同步边界小时（UTC）：06:00 UTC（北京时间 14:00），错开上游每日构建窗口。
 pub const CATALOG_SYNC_RESET_UTC_HOUR: u8 = 6;
@@ -252,16 +356,28 @@ async fn fetch_source(
     url: String,
     etag: Option<String>,
     mirror_prefix: &str,
+    read: Option<&CatalogDocumentReader>,
 ) -> Result<Option<CatalogSnapshot>, CatalogSourceFailureReason> {
     let trusted = is_default_catalog_source(&url);
     let mirror_prefix = trusted.then_some(mirror_prefix);
-    let fetched = state
-        .catalog
-        .fetch_remote_catalog_with_fallback(&url, etag.as_deref(), mirror_prefix)
+    let fetched = if is_document(&url) {
+        let read = read.ok_or(CatalogSourceFailureReason::Address)?;
+        let bytes = read(url.clone())
+            .await
+            .ok_or(CatalogSourceFailureReason::Address)?;
+        let tag = etag.clone();
+        tokio::task::spawn_blocking(move || {
+            RemoteCatalogFetch::from_document(&bytes, tag.as_deref())
+        })
         .await
-        .map_err(|message| {
-            crate::github::catalog_service::RemoteCatalogFetch::failure_reason(&message)
-        })?;
+        .map_err(|_| CatalogSourceFailureReason::Manifest)?
+    } else {
+        state
+            .catalog
+            .fetch_remote_catalog_with_fallback(&url, etag.as_deref(), mirror_prefix)
+            .await
+    }
+    .map_err(|message| RemoteCatalogFetch::failure_reason(&message))?;
     match fetched.items {
         Some(mut items) => {
             let via = fetched.via;
@@ -291,6 +407,7 @@ async fn fetch_source(
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CatalogSyncKey {
     force: bool,
+    documents_only: bool,
     primary: Option<String>,
     extras: Vec<String>,
     revision: u64,
@@ -314,6 +431,16 @@ async fn sync_with_config(
     force: bool,
     config: &crate::config::CatalogConfig,
 ) -> crate::AppResult<SyncCatalogResult> {
+    sync_sources(state, force, config, false, None).await
+}
+
+async fn sync_sources(
+    state: &AppState,
+    force: bool,
+    config: &crate::config::CatalogConfig,
+    documents_only: bool,
+    read: Option<&CatalogDocumentReader>,
+) -> crate::AppResult<SyncCatalogResult> {
     // Settings may hold the mirror mutex while saving to SQLite. Never acquire
     // it while holding the DB mutex; the singleflight owns this frozen choice.
     let mirror = active_sync_mirror(state);
@@ -321,6 +448,7 @@ async fn sync_with_config(
         let db = state.db()?;
         CatalogSyncKey {
             force,
+            documents_only,
             primary: primary_source(config),
             extras: super::settings::catalog_extras(&db)?,
             revision: source_revision(&db)?,
@@ -332,15 +460,23 @@ async fn sync_with_config(
         .signals
         .request_flights()
         .get::<CatalogSyncFlight, CatalogSyncKey, crate::AppResult<SyncCatalogResult>>();
-    (*flights.run(key.clone(), || sync_once(state, key)).await).clone()
+    (*flights
+        .run(key.clone(), || sync_once(state, key, read))
+        .await)
+        .clone()
 }
 
-async fn sync_once(state: &AppState, key: CatalogSyncKey) -> crate::AppResult<SyncCatalogResult> {
+async fn sync_once(
+    state: &AppState,
+    key: CatalogSyncKey,
+    read: Option<&CatalogDocumentReader>,
+) -> crate::AppResult<SyncCatalogResult> {
     // Different modes are not merged, but continue to serialize authoritative commits.
     let _sync_guard = state.sync_lock.lock().await;
     let start = std::time::Instant::now();
     let CatalogSyncKey {
         force,
+        documents_only,
         primary,
         extras: selected_extras,
         revision: selected_revision,
@@ -372,6 +508,9 @@ async fn sync_once(state: &AppState, key: CatalogSyncKey) -> crate::AppResult<Sy
                     .into_iter()
                     .chain(extras.iter().enumerate().map(|(i, url)| (i + 1, url)))
                 {
+                    if documents_only && !is_document(url) {
+                        continue;
+                    }
                     let etag = if !mode.allow_etag() {
                         None
                     } else {
@@ -409,12 +548,11 @@ async fn sync_once(state: &AppState, key: CatalogSyncKey) -> crate::AppResult<Sy
     // 限制并发；按设置顺序收集，网络先后不会改变同 ID 的优先级。错误不含用户地址。
     let total = requests.len();
     let mirror = mirror.as_str();
-    let mut pending =
-        futures_util::stream::iter(requests)
-            .map(|(index, url, etag)| async move {
-                (index, fetch_source(state, url, etag, mirror).await)
-            })
-            .buffered(3);
+    let mut pending = futures_util::stream::iter(requests)
+        .map(|(index, url, etag)| async move {
+            (index, fetch_source(state, url, etag, mirror, read).await)
+        })
+        .buffered(3);
     let mut updates = Vec::new();
     let mut failures = Vec::new();
     while let Some((index, result)) = pending.next().await {
@@ -449,7 +587,10 @@ async fn sync_once(state: &AppState, key: CatalogSyncKey) -> crate::AppResult<Sy
         } else {
             Vec::new()
         };
-        if failed_sources == 0 && !updates.iter().any(|u| u.via == CatalogVia::Mirror) {
+        if !documents_only
+            && failed_sources == 0
+            && !updates.iter().any(|u| u.via == CatalogVia::Mirror)
+        {
             record_catalog_sync_cycle(&db, &fingerprint, &cycle_day)?;
         } else {
             clear_catalog_sync_cycle(&db)?;

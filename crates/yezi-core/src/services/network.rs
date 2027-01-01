@@ -1,5 +1,14 @@
+pub use crate::proxy::{AndroidNetwork, AndroidProxyStatus};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
+
+/// Same admission policy for custom mirror edits and tests. A blank value
+/// returns to the upstream download route without changing the OS proxy.
+pub fn prepare_mirror_input(input: &str) -> Result<String, String> {
+    let value = crate::mirror::mirror_setting(input);
+    crate::mirror::validate_custom_proxy(&value)?;
+    Ok(value)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProxyTestResult {
@@ -24,12 +33,16 @@ pub async fn test_proxy(proxy_url: Option<String>) -> crate::AppResult<ProxyTest
     }
     ev.field("latency_ms", latency_ms);
     if !success {
-        ev.field("reason", crate::log_support::short_reason(&message));
+        ev.field(
+            "reason",
+            if tested_url.is_empty() {
+                "invalid"
+            } else {
+                "unreachable"
+            },
+        );
     }
     ev.field_opt("status", status);
-    if !tested_url.is_empty() {
-        ev.dev_url("url", &tested_url);
-    }
     if success {
         ev.info();
     } else {

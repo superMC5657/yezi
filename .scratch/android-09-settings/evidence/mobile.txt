@@ -1,0 +1,29 @@
+
+> @yezi/mobile@ check Z:\rust_workplace\yezi\apps\mobile
+> tsc --noEmit && vitest run
+
+
+ RUN  v3.2.7 Z:/rust_workplace/yezi/apps/mobile
+
+ ✓ tests/appearance.test.tsx (5 tests) 37ms
+ ✓ tests/icons.test.tsx (7 tests) 61ms
+ ✓ tests/network.test.tsx (8 tests) 513ms
+ ✓ tests/catalogSources.test.tsx (6 tests) 521ms
+ ✓ tests/startup.test.tsx (13 tests) 776ms
+ ✓ tests/language.test.tsx (5 tests) 1253ms
+   ✓ changes language without resetting discovery, restores both focus targets and reloads from the saved choice  514ms
+   ✓ uses the persisted language for navigation, filters, descriptions, APKs and accessible names  410ms
+ ✓ tests/updates.test.tsx (13 tests) 1732ms
+   ✓ queries only on demand and links only the explicitly reviewed project and package  432ms
+ ✓ tests/downloads.test.tsx (26 tests) 2163ms
+   ✓ starts only on tap with the chosen key and an opaque attempt, then cancels and retries from My downloads  411ms
+ ✓ tests/installs.test.tsx (44 tests) 4383ms
+   ✓ binds the displayed APK, only submits on explicit consent and ignores double clicks and late receipts  368ms
+   ✓ requires separate consent for an absent digest and resets it on dismissal and every permission result  344ms
+ ✓ tests/catalog.test.tsx (30 tests) 5398ms
+   ✓ discards an old search and preserves filters, scroll, loaded pages and keyboard focus on return  1276ms
+
+ Test Files  10 passed (10)
+      Tests  157 passed (157)
+   Start at  08:17:28
+   Duration  7.74s (transform 1.36s, setup 0ms, collect 7.74s, tests 16.84s, environment 7.56s, prepare 1.71s)

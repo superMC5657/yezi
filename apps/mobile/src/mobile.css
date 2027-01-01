@@ -1,4 +1,6 @@
 @import "../../tauri/src/styles/tokens.css";
+@import "../../tauri/src/styles/components-settings.css";
+@import "../../tauri/src/styles/components-flyout.css";
 @import "../../tauri/src/styles/base.css";
 @import "../../tauri/src/styles/layout-content.css";
 @import "../../tauri/src/styles/components-featured.css";
@@ -115,15 +117,16 @@ h1 { font-size: var(--font-lg); }
 .summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 dl { padding-inline: 16px; }
-dl > div { padding-block: 16px; justify-content: space-between; }
+dl > div { padding-block: 16px; justify-content: space-between; flex-wrap: wrap; }
 dl > div + div { border-top: 1px solid var(--border-subtle); }
-dt { flex: none; font-weight: var(--font-weight-medium); }
+dt { max-width: 100%; overflow-wrap: anywhere; font-weight: var(--font-weight-medium); }
 dd { text-align: end; color: var(--text-secondary); overflow-wrap: anywhere; }
 
 .modal-header { justify-content: space-between; align-items: center; padding-block: 8px; }
 .modal-body { font-size: var(--font-md); }
 .modal-footer { flex-wrap: wrap; }
 .modal-footer .btn-fluent { padding-inline: 12px; }
+.install-target { grid-template-columns: fit-content(42%) minmax(0, 1fr); }
 .install-target dd { text-align: start; white-space: normal; }
 .btn-fluent.install-risk { white-space: normal; text-align: start; }
 .install-risk svg { flex: none; }
@@ -144,7 +147,7 @@ nav {
   background: var(--bg-acrylic);
 }
 
-nav .btn-fluent { flex: 1; min-width: 0; padding: 4px; flex-direction: column; gap: 5px; font-size: var(--font-sm); }
+nav .btn-fluent { flex: 1 1 auto; min-width: 44px; padding: 4px; flex-direction: column; gap: 5px; font-size: var(--font-sm); }
 nav .btn-fluent[aria-current] {
   color: var(--color-nav-active);
   background: var(--bg-nav-active);
@@ -179,7 +182,7 @@ button:focus-visible { outline-offset: -1px; }
 .hero-banner, .featured-shelf-card { text-align: start; }
 .hero-banner { min-height: 0; }
 .hero-content { padding: 16px; gap: 10px; }
-.hero-title { font-size: var(--font-xl); gap: 12px; flex-wrap: nowrap; }
+.hero-title { font-size: var(--font-xl); gap: 12px; }
 .hero-link {
   display: inline-flex;
   align-items: center;
@@ -286,7 +289,8 @@ button:focus-visible { outline-offset: -1px; }
 .managed-heading { justify-content: space-between; margin-top: 8px; flex-wrap: wrap; }
 .managed-heading h3 { margin: 8px 0; }
 .managed-heading .btn-fluent { padding-inline: 8px; }
-.managed-row .app-card { flex: 1; }
+.managed-row { flex-wrap: wrap; justify-content: flex-end; }
+.managed-row .app-card { flex: 1 1 10em; }
 .managed-row .app-name svg { margin-inline-end: 4px; vertical-align: middle; }
 .managed-row .btn-fill { padding-inline: 10px; }
 .managed-status {
@@ -317,5 +321,70 @@ button:focus-visible { outline-offset: -1px; }
 .task-status .lucide-triangle-alert { color: var(--status-warning); }
 .apk-task .apk-disclosure { margin-top: 4px; }
 .apk-task dl { color: var(--text-primary); animation: enter 160ms var(--ease-smooth); }
-.apk-task dl > div { flex-wrap: wrap; padding-block: 12px; }
+.apk-task dl > div { padding-block: 12px; }
 .apk-task dd { text-align: start; }
+
+/* Keep room for both the package identity and the action at large text sizes. */
+.modal-footer .btn-fluent, .detail-actions .btn-fluent, .apk-start, .apk-disclosure, .more {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@container app-window (max-width: 24em) {
+  .modal-header, .modal-footer, .modal-body { padding-inline: 12px; }
+  .modal-footer { padding-block: 6px; }
+  .modal-body .install-risk { padding-inline: 4px; font-size: var(--font-base); }
+  .install-target { display: block; }
+  .install-target dd + dt { margin-block-start: 8px; }
+  .task-heading { flex-wrap: wrap; }
+  .page-header { flex-wrap: wrap; gap: 4px; }
+  .page-header-main { flex-basis: max-content; }
+  .page-header-actions { margin-inline-start: auto; }
+}
+@container app-window (max-height: 18em) {
+  .modal-header { padding-block: 0; }
+  .modal-footer { padding-block: 3px; }
+  .modal-body { padding-block: 8px; }
+}
+
+.mobile-settings, .modal-body .option, .modal-title {
+  overflow-wrap: anywhere;
+}
+.mobile-settings .settings-group { background: var(--bg-card); }
+.mobile-settings .settings-row { font-size: var(--font-md); min-height: 56px; }
+.mobile-settings .settings-row-info { flex-basis: auto; }
+.mobile-settings .settings-row-controls { margin-inline-start: auto; flex-wrap: wrap; }
+.mobile-settings .btn-fluent, .modal-body .option, nav .btn-fluent {
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.mobile-settings .btn-fluent > span, .modal-body .option > span { min-width: 0; }
+.mobile-settings .btn-fluent.btn-icon-only { min-width: 44px; min-height: 44px; }
+.mobile-settings .btn-fluent.btn-icon-only svg { width: 18px; height: 18px; }
+.mobile-settings .settings-row-controls > .btn-icon-only + .btn-icon-only { margin-inline-start: 0; }
+.mobile-settings .settings-row-details { animation: enter 160ms var(--ease-smooth); }
+.mobile-settings .settings-input {
+  min-height: 44px;
+  height: auto;
+  width: 100%;
+  font-size: var(--font-md);
+}
+.settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.mobile-settings .settings-row-details > .settings-row-note {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.mobile-settings .settings-row-details [role=alert] { margin-top: 4px; }
+.mobile-settings [role=alert] { color: var(--status-danger); }
+.modal-body .option { padding-block: 6px; text-align: start; }
+.modal-title { white-space: normal; }
+@media (prefers-reduced-motion: reduce) {
+  main, .settings-row-details, .app-window .btn-fluent { transition: none; animation: none; }
+}

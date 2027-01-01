@@ -1,5 +1,7 @@
 //! 出站系统代理管理：运行期动态快照、per-client `no_proxy` 豁免与按签名重建连接池。
 
+mod android;
+pub use android::{AndroidNetwork, AndroidProxy, AndroidProxyStatus};
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod macos;
@@ -39,6 +41,8 @@ pub enum ProxySource {
     Gnome,
     /// macOS `scutil --proxy`。
     MacOs,
+    /// Native default-network changes retire sockets even if the proxy is unchanged.
+    Android(u64),
     /// 无代理（直连）。
     #[default]
     None,
@@ -52,6 +56,7 @@ impl ProxySource {
             ProxySource::Windows => "win",
             ProxySource::Gnome => "gnome",
             ProxySource::MacOs => "macos",
+            ProxySource::Android(_) => "android",
             ProxySource::None => "none",
         }
     }
@@ -109,13 +114,17 @@ impl ProxySnapshot {
 
     /// 确定性签名：http/https/all 生效值 + 合并后 `no_proxy`。相同签名即可复用同一连接池。
     pub fn signature(&self, extra_hosts: &[String]) -> String {
-        format!(
+        let mut key = format!(
             "http={}|https={}|all={}|np={}",
             self.http.as_deref().unwrap_or(""),
             self.https.as_deref().unwrap_or(""),
             self.all.as_deref().unwrap_or(""),
             merged_no_proxy_for(self, extra_hosts)
-        )
+        );
+        if let ProxySource::Android(epoch) = self.source {
+            key.push_str(&format!("|network={epoch}"));
+        }
+        key
     }
 }
 
@@ -269,6 +278,7 @@ pub fn probe_system_proxy() -> ProxySnapshot {
 }
 
 struct ProxyCache {
+    android: Option<android::Route>,
     probed_at: Option<Instant>,
     snap: Option<ProxySnapshot>,
     /// 后台重探在途（同一时刻至多一个探测线程）。
@@ -278,6 +288,7 @@ struct ProxyCache {
 impl ProxyCache {
     const fn empty() -> Self {
         Self {
+            android: None,
             probed_at: None,
             snap: None,
             refreshing: false,
@@ -305,6 +316,9 @@ enum CacheRead {
 /// 读缓存（只持锁做内存读写，绝不在锁内探测）。
 fn read_cache(cache: &Mutex<ProxyCache>, now: Instant) -> CacheRead {
     let mut g = lock_cache(cache);
+    if let Some(route) = &g.android {
+        return CacheRead::Fresh(route.snapshot.clone());
+    }
     let Some(snap) = g.snap.clone() else {
         return CacheRead::Empty;
     };
@@ -325,6 +339,9 @@ fn read_cache(cache: &Mutex<ProxyCache>, now: Instant) -> CacheRead {
 /// 写入探测结果并清在途标记；返回代理签名是否相对上一快照变化（变化时记一行 `proxy changed`）。
 fn store_probe(cache: &Mutex<ProxyCache>, fresh: ProxySnapshot) -> bool {
     let mut g = lock_cache(cache);
+    if g.android.is_some() {
+        return false;
+    }
     let changed = g
         .snap
         .as_ref()
@@ -395,9 +412,14 @@ impl ProxyMonitor {
 
     fn cold(&self) -> ProxySnapshot {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = lock_cache(&self.cache).snap.clone() {
+        let cache = lock_cache(&self.cache);
+        if let Some(route) = &cache.android {
+            return route.snapshot.clone();
+        }
+        if let Some(s) = cache.snap.clone() {
             return s;
         }
+        drop(cache);
         let fresh = (self.probe)();
         store_probe(&self.cache, fresh.clone());
         fresh
@@ -452,6 +474,12 @@ impl ProxyMonitor {
     }
 
     async fn refresh_after_error(self: &Arc<Self>) -> bool {
+        // Android is push-driven. An in-flight GET may still hold a client
+        // from before the callback. Reacquire the current pool on D7 retry
+        // (a lookup hit when the default network is unchanged).
+        if lock_cache(&self.cache).android.is_some() {
+            return true;
+        }
         let this = self.clone();
         self.retry
             .run_in(self.runtime.as_ref(), move || {

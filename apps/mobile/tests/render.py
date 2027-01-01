@@ -1,4 +1,4 @@
-"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads, --installs or --updates."""
+"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads, --installs, --updates or --settings."""
 import json
 import os
 import re
@@ -18,6 +18,7 @@ APK = "--apk" in sys.argv[3:]
 DOWNLOADS = "--downloads" in sys.argv[3:]
 INSTALLS = "--installs" in sys.argv[3:]
 UPDATES = "--updates" in sys.argv[3:]
+SETTINGS = "--settings" in sys.argv[3:]
 
 
 def serve(route):
@@ -43,8 +44,12 @@ def desktop(browser, theme):
     page.route("**/*", serve)
     page.goto(f"https://desktop.test/?theme={theme}&lang=zh")
     page.locator(".app-brand-badge").wait_for()
-    page.get_by_text("我的应用" if UPDATES else "最新", exact=True).first.click()
-    page.locator(".installed-actions-group" if UPDATES else ".app-card").first.wait_for()
+    if SETTINGS:
+        page.locator('[data-view-id="settings"]').first.click()
+        page.locator(".settings-section").first.wait_for()
+    else:
+        page.get_by_text("我的应用" if UPDATES else "最新", exact=True).first.click()
+        page.locator(".installed-actions-group" if UPDATES else ".app-card").first.wait_for()
     if INSTALLS:
         page.evaluate("window.dispatchYeZiDeepLink('yezi://install/localsend/localsend')")
         page.locator(".modal-layer-confirm .modal-kv").wait_for()
@@ -111,12 +116,40 @@ def mobile(browser):
           downloads = {revision: downloads.revision + 1, tasks: [...rows, task]};
           window.dispatchEvent(new Event('yezi://downloads-changed'));
         };
+        const appearance = JSON.parse(sessionStorage.getItem('appearance')) || {
+          theme: {value: 'system', options: ['light','dark','system']},
+          language: {value:'zh-CN', options:['zh-CN','en-US']},
+          font_size: {value:'14', options:['12','14','16']},
+          ui_scale: {value:'100', options:['100','110','125','150']}
+        };
+        let mirror = 'direct', list = {revision: 1, sources: []};
         window.__TAURI_INTERNALS__ = {
           async invoke(name, args) {
             switch (name) {
               case 'get_startup_snapshot':
                 if (location.search === '?error') throw Error('private_storage_unavailable');
-                return { apps, generation: ++generation };
+                return { apps, generation: ++generation, appearance: structuredClone(appearance) };
+              case 'settings_anchor':
+                if (args.anchor) sessionStorage.setItem('anchor', args.anchor);
+                return sessionStorage.getItem('anchor');
+              case 'apply_theme': return;
+              case 'save_appearance':
+                appearance[args.key].value = args.value;
+                sessionStorage.setItem('appearance', JSON.stringify(appearance));
+                return;
+              case 'network_settings':
+                return {proxy:'system', generation:'1', active_mirror:mirror, quotas:[
+                  {host:'github.com', resource:'core', rate_limit_remaining:34, rate_limit_limit:60,
+                   rate_limit_reset:1800000000},
+                  {host:'codeberg.org',resource:'core',rate_limit_remaining:99,rate_limit_limit:100}
+                ]};
+              case 'switch_mirror': return mirror = args.mirrorId || 'direct';
+              case 'test_proxy': return {generation:'1',success:true,latency_ms:288};
+              case 'catalog_sources': return list;
+              case 'save_catalog_sources':
+                if (!args.confirmed || args.revision !== list.revision) throw 'unconfirmed';
+                return list = {revision: list.revision + 1, sources: args.sources};
+              case 'acknowledge_catalog': return true;
               case 'browse_home':
                 return { featured: apps.slice(0, 5), recent: apps.slice(5, 10), fallback: false };
               case 'browse_apps': {
@@ -195,8 +228,11 @@ def mobile(browser):
               case 'refresh_catalog':
                 if (args.reason === 'startup' || !navigator.onLine) throw Error('offline');
                 if (args.reason === 'manual' || args.reason === 'reconnect') {
+                  if (window.slowSync) {
+                    await new Promise(resolve => {window.finish = resolve});
+                  }
                   window.dispatchEvent(new Event('yezi://catalog-changed'));
-                  return;
+                  return {failures:[],source_revision:list.revision,updated:true,graduated:[],count:apps.length,failed_sources:0,all_failed:false};
                 }
             }
             throw Error('Unexpected command: ' + name);
@@ -221,10 +257,12 @@ def mobile(browser):
             if (!scroller || scroller.scrollHeight <= scroller.clientHeight)
               return r.bottom > innerHeight + 1 || r.y < -1;
             const bounds = scroller.getBoundingClientRect();
-            const top = r.top - bounds.top + scroller.scrollTop;
+            // DOMRects are viewport pixels. Scroll offsets use the unzoomed CSS box.
+            const scale = bounds.height / scroller.offsetHeight;
+            const top = (r.top - bounds.top) / scale + scroller.scrollTop;
             return !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY) ||
-              bounds.top < -1 || bounds.bottom > innerHeight + 1 || r.height > scroller.clientHeight + 1 ||
-              top < -1 || top + r.height > scroller.scrollHeight + 1;
+              bounds.top < -1 || bounds.bottom > innerHeight + 1 || r.height / scale > scroller.clientHeight + 1 ||
+              top < -1 || top + r.height / scale > scroller.scrollHeight + 1;
           }).map(el => [el.className, el.outerHTML.slice(0, 70), el.getBoundingClientRect().toJSON()])""")
         assert not bad and page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (name, bad)
         page.screenshot(path=OUTPUT / f"mobile-{name}.png", animations="disabled")
@@ -246,6 +284,11 @@ def mobile(browser):
     page.goto("https://mobile.test/")
     wait("刷新失败")
     home_content()
+    if SETTINGS:
+        settings_scenarios(page, wait, tap, capture)
+        assert not errors, errors
+        page.close()
+        return
     if APK or DOWNLOADS or INSTALLS or UPDATES:
         if UPDATES:
             update_scenarios(page, wait, tap, capture)
@@ -721,6 +764,78 @@ def apk_scenarios(page, wait, tap, capture):
     capture("offline-replaced")
     expect(page.get_by_role("button", name=re.compile("安装|下载"))).to_have_count(0)
     expect(page.get_by_role("link")).to_have_count(0)
+
+
+def settings_scenarios(page, wait, tap, capture):
+    page.set_default_timeout(4500)
+    def choose(title, value):
+        tap(re.compile("^" + title + " ·"))
+        page.get_by_role("dialog").get_by_role("button", name=value, exact=True).tap()
+        page.get_by_role("dialog").wait_for(state="hidden")
+
+    tap("我的")
+    tap("设置")
+    wait("已启用")
+    capture("settings-light")
+    tap("主题 · 跟随系统")
+    capture("theme")
+    page.go_back()
+    expect(page.get_by_role("button", name="主题 · 跟随系统")).to_be_focused()
+    page.emulate_media(color_scheme="dark")
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    tap("展开 API 配额")
+    wait("GitHub · GraphQL")
+    page.locator("#settings-network").evaluate("el => el.scrollIntoView()")
+    capture("quotas-dark")
+    tap("收起 API 配额")
+    tap(re.compile("展开.*收录清单"))
+    tap("添加源")
+    page.get_by_label("额外源地址 1").fill("https://fixture.invalid/catalog.json")
+    tap("保存并同步")
+    wait("额外源提供的应用")
+    page.get_by_role("button", name="确认保存").scroll_into_view_if_needed()
+    capture("sources-confirm")
+    page.evaluate("window.slowSync = true")
+    tap("确认保存")
+    wait("同步中")
+    page.get_by_label("下载加速镜像").fill("https://mirror.example")
+    tap("测速")
+    wait("288 ms")
+    tap("保存")
+    wait("镜像设置已保存")
+    choose("主题", "明亮")
+    choose("语言", "English")
+    expect(page.locator("html")).to_have_attribute("lang", "en-US")
+    tap("Back")
+    expect(page.get_by_role("button", name="Settings")).to_be_focused()
+    tap("Settings")
+    page.evaluate("window.finish()")
+    wait("Apps in the catalog")
+    page.locator("#settings-network").evaluate("el => el.scrollIntoView()")
+    capture("network-en")
+    choose("Font Size", "Comfortable")
+    choose("Scale", "150%")
+    page.set_viewport_size({"width": 320, "height": 644})
+    page.locator("main.mobile-settings").evaluate("el => el.scrollTop = 0")
+    capture("narrow")
+    page.set_viewport_size({"width": 667, "height": 320})
+    tap(re.compile("^Theme ·"))
+    capture("wide-dialog")
+    tap("Dark")
+    page.get_by_role("dialog").wait_for(state="hidden")
+    page.reload()
+    wait("Appearance")
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    expect(page.locator("html")).to_have_attribute("data-font-size", "16")
+    expect(page.get_by_role("button", name="Scale · 150%")).to_be_visible()
+    capture("wide")
+    tap("Back")
+    wait("Local favorites")
+    page.set_viewport_size({"width": 360, "height": 760})
+    capture("mine-en")
+    tap("Discover")
+    wait("LocalSend")
+    capture("discover-en")
 
 
 with sync_playwright() as playwright:

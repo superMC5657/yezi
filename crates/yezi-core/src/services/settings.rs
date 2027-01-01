@@ -6,15 +6,28 @@ use std::collections::HashMap;
 
 enum SettingDefault {
     Static(&'static str),
+    Appearance(&'static str, &'static [&'static str]),
     FromConfig(fn(&crate::config::ProjectConfig) -> String),
 }
 
 /// 受管设置键与默认值定义表（读写白名单同源）；凭据键由 oauth 模块独立路径读写。
 const MANAGED_SETTING_DEFS: &[(&str, SettingDefault)] = &[
-    ("theme", SettingDefault::Static("system")),
-    ("language", SettingDefault::Static("zh-CN")),
-    ("ui_scale", SettingDefault::Static("100")),
-    ("font_size", SettingDefault::Static("14")),
+    (
+        "theme",
+        SettingDefault::Appearance("system", &["light", "dark", "system"]),
+    ),
+    (
+        "language",
+        SettingDefault::Appearance("zh-CN", &["zh-CN", "en-US"]),
+    ),
+    (
+        "ui_scale",
+        SettingDefault::Appearance("100", &["100", "110", "125", "150"]),
+    ),
+    (
+        "font_size",
+        SettingDefault::Appearance("14", &["12", "14", "16"]),
+    ),
     #[cfg(yezi_desktop)]
     (
         "portable_dir",
@@ -64,12 +77,56 @@ fn get_default_settings() -> HashMap<String, String> {
     let mut map = HashMap::with_capacity(MANAGED_SETTING_DEFS.len());
     for (key, default) in MANAGED_SETTING_DEFS {
         let value = match default {
-            SettingDefault::Static(s) => (*s).to_string(),
+            SettingDefault::Static(s) | SettingDefault::Appearance(s, _) => (*s).to_string(),
             SettingDefault::FromConfig(f) => f(cfg),
         };
         map.insert((*key).to_string(), value);
     }
     map
+}
+
+// SQLite preferences are independent of TOML overrides and their compile locks (ADR-0034).
+// Only these choices may cross the appearance editor boundary.
+#[derive(Debug, serde::Serialize)]
+pub struct AppearanceChoice {
+    pub value: &'static str,
+    pub options: &'static [&'static str],
+}
+
+pub type Appearance = std::collections::BTreeMap<&'static str, AppearanceChoice>;
+
+/// Project the existing startup read without transferring unrelated settings to the shell.
+pub fn appearance(settings: &HashMap<String, String>) -> Appearance {
+    MANAGED_SETTING_DEFS
+        .iter()
+        .filter_map(|&(key, ref setting)| {
+            let SettingDefault::Appearance(default, options) = *setting else {
+                return None;
+            };
+            let stored = settings.get(key).map(String::as_str).unwrap_or_default();
+            let normalized = match (key, stored) {
+                ("font_size", "small") => "12",
+                ("font_size", "18" | "20" | "medium" | "large") => "16",
+                _ => stored,
+            };
+            let value = options
+                .iter()
+                .copied()
+                .find(|&opt| opt == normalized)
+                .unwrap_or(default);
+            Some((key, AppearanceChoice { value, options }))
+        })
+        .collect()
+}
+
+pub(super) fn validate_appearance(key: &str, value: &str) -> crate::AppResult<()> {
+    if !MANAGED_SETTING_DEFS.iter().any(|(name, setting)| {
+        *name == key
+            && matches!(setting, SettingDefault::Appearance(_, options) if options.contains(&value))
+    }) {
+        return Err(crate::AppError::invalid_input("Invalid appearance choice"));
+    }
+    Ok(())
 }
 
 fn is_managed_setting_key(key: &str) -> bool {
@@ -401,6 +458,25 @@ mod setting_gate_tests {
     }
 
     #[test]
+    fn appearance_projects_valid_choices_and_normalizes_legacy_records() {
+        let mut values = get_default_settings();
+        for (key, choice) in super::appearance(&values) {
+            assert_eq!(choice.value, values[key]);
+            for value in choice.options {
+                super::validate_appearance(key, value).unwrap();
+            }
+            assert!(super::validate_appearance(key, "invalid").is_err());
+        }
+        values.insert("theme".into(), "bad".into());
+        values.insert("font_size".into(), "large".into());
+        let display = super::appearance(&values);
+        assert_eq!(display["theme"].value, "system");
+        assert_eq!(display["font_size"].value, "16");
+        assert!(!display.contains_key("active_mirror"));
+        assert!(super::validate_appearance("ui_scale", "16").is_err());
+    }
+
+    #[test]
     fn other_keys_are_not_value_validated() {
         assert!(validate_setting_value("theme", "anything").is_ok());
     }
@@ -442,7 +518,7 @@ mod setting_gate_tests {
             .parse()
             .unwrap();
         for (key, default) in MANAGED_SETTING_DEFS {
-            if matches!(default, super::SettingDefault::Static(_)) {
+            if !matches!(default, super::SettingDefault::FromConfig(_)) {
                 for (section, fields) in &baseline {
                     assert!(
                         fields.get(*key).is_none(),

@@ -22,6 +22,16 @@
     "allow-preview-apk-install",
     "allow-preview-apk-link",
     "allow-manage-apk",
-    "allow-check-apk-updates"
+    "allow-check-apk-updates",
+    "allow-save-appearance",
+    "allow-settings-anchor",
+    "allow-apply-theme",
+    "allow-network-settings",
+    "allow-switch-mirror",
+    "allow-test-proxy",
+    "allow-catalog-sources",
+    "allow-save-catalog-sources",
+    "allow-pick-catalog-document",
+    "allow-acknowledge-catalog"
   ]
 }

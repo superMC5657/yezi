@@ -1,8 +1,12 @@
 //! One session belongs to the Tauri application. A WebView only owns its IPC listeners.
 
+pub(crate) mod appearance;
 pub(crate) mod browse;
 pub(crate) mod downloads;
 pub(crate) mod installs;
+pub(crate) mod network;
+pub(crate) mod sources;
+use sources::SyncReport;
 
 use serde::Serialize;
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
@@ -25,6 +29,8 @@ pub(crate) struct AppRow {
     id: String,
     name: String,
     description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description_en: Option<String>,
     source: String,
     latest_version: String,
     released_at: Option<String>,
@@ -38,6 +44,7 @@ impl From<AppSummary> for AppRow {
             id: app.id,
             name: app.name,
             description: app.description,
+            description_en: app.description_en,
             source: app.source.unwrap_or_else(|| "unknown".into()),
             latest_version: app.latest_version,
             released_at: app.released_at,
@@ -50,7 +57,11 @@ impl From<AppSummary> for AppRow {
 pub(crate) struct Snapshot {
     generation: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    startup_catalog_sync_token: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     apps: Option<Vec<AppRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    appearance: Option<yezi_core::services::settings::Appearance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_quotas: Option<Vec<HostQuotaEvent>>,
 }
@@ -70,9 +81,19 @@ async fn snapshot(core: &CoreRuntime) -> Reply<Snapshot> {
     .map(|page| page.items.into_iter().map(AppRow::from).collect());
     Ok(Snapshot {
         generation: startup.generation,
+        startup_catalog_sync_token: startup.startup_catalog_sync_token,
+        appearance: startup
+            .settings
+            .as_ref()
+            .map(yezi_core::services::settings::appearance),
         apps,
         host_quotas: startup.host_quotas,
     })
+}
+
+struct CatalogReceipt {
+    revision: u64,
+    result: watch::Receiver<Option<Reply<SyncReport>>>,
 }
 
 #[derive(Default)]
@@ -81,13 +102,13 @@ enum Phase {
     Idle,
     Running {
         core: Arc<CoreRuntime>,
-        refresh: Option<watch::Receiver<Option<Reply<()>>>>,
+        refresh: Option<CatalogReceipt>,
     },
     Stopped,
 }
 
 #[derive(Default)]
-pub(crate) struct Session(Arc<Mutex<Phase>>);
+pub(crate) struct Session(Arc<Mutex<Phase>>, network::Watch);
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,6 +116,7 @@ pub(crate) enum Refresh {
     Startup,
     Reconnect,
     Manual,
+    Documents,
 }
 
 impl Session {
@@ -120,6 +142,7 @@ impl Session {
             return Err(NO_STORAGE);
         }
         // Keep the lock with the database task even when the original WebView disappears.
+        let network = self.1.changed.clone();
         tokio::task::spawn_blocking(move || {
             let data = root.join("files/yezi");
             let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
@@ -131,7 +154,7 @@ impl Session {
             opts.init_logger = !cfg!(test);
             let core = CoreRuntime::bootstrap(opts).map_err(|_| "startup_failed")?;
             let stream = CoreEventStream::new(core.clone());
-            if !core.spawn_observer(observe(stream, notify)) {
+            if !core.spawn_observer(observe(stream, notify, network)) {
                 return Err(STOPPED);
             }
             *phase = Phase::Running {
@@ -144,14 +167,14 @@ impl Session {
         .map_err(|_| "startup_failed")?
     }
 
-    // Reloads reuse every receipt. Reconnecting can retry a failure without
-    // bypassing the core's daily sync policy or duplicating an active request.
+    // A source edit or import (even A → B → A) invalidates receipts from older lists.
+    // Reconnecting can retry a failure without bypassing the core's daily sync policy.
     async fn refresh<F>(
         &self,
         reason: Refresh,
         deadline: Duration,
         sync: impl FnOnce(Arc<CoreRuntime>) -> F,
-    ) -> Reply<()>
+    ) -> Reply<SyncReport>
     where
         F: Future<Output = AppResult<SyncCatalogResult>> + Send + 'static,
     {
@@ -160,36 +183,63 @@ impl Session {
             let Phase::Running { core, refresh } = &mut *phase else {
                 return Err(STOPPED);
             };
-            if let Some(rx) = refresh.as_ref().filter(|rx| match reason {
-                Refresh::Startup => true,
-                Refresh::Reconnect => !matches!(*rx.borrow(), Some(Err(_))),
-                Refresh::Manual => rx.borrow().is_none(),
-            }) {
+            let catalog = core.catalog();
+            let revision = tokio::task::spawn_blocking(move || catalog.catalog_sources())
+                .await
+                .map_err(|_| "local_failed")?
+                .map_err(|_| "local_failed")?
+                .revision;
+            if let Some(rx) = refresh
+                .as_ref()
+                .filter(|prior| prior.revision == revision)
+                .map(|prior| &prior.result)
+                .filter(|rx| match reason {
+                    Refresh::Startup => {
+                        !matches!(&*rx.borrow(), Some(Ok(report)) if report.documents_only)
+                    }
+                    Refresh::Reconnect => match &*rx.borrow() {
+                        None => true,
+                        Some(Ok(report)) => {
+                            !report.documents_only
+                                && report.result.failed_sources == 0
+                                && !report.result.all_failed
+                        }
+                        Some(Err(_)) => false,
+                    },
+                    Refresh::Manual | Refresh::Documents => rx.borrow().is_none(),
+                })
+            {
                 rx.clone()
             } else {
                 let (tx, rx) = watch::channel(None);
                 let request = sync(core.clone());
-                let events = core.events.clone();
+                let catalog = core.catalog();
                 if !core.spawn_observer(async move {
                     let outcome = match tokio::time::timeout(deadline, request).await {
                         Err(_) => Err("refresh_timeout"),
                         Ok(Err(_)) => Err("refresh_failed"),
                         Ok(Ok(result)) => {
                             if result.updated {
-                                events.emit(CoreEvent::CatalogSynced);
+                                catalog.notify_catalog_synced(matches!(
+                                    reason,
+                                    Refresh::Startup | Refresh::Reconnect
+                                ));
                             }
-                            if result.all_failed || result.failed_sources > 0 {
-                                Err("refresh_failed")
-                            } else {
-                                Ok(())
-                            }
+                            Ok(SyncReport {
+                                result,
+                                source_revision: revision,
+                                documents_only: matches!(reason, Refresh::Documents),
+                            })
                         }
                     };
                     tx.send_replace(Some(outcome));
                 }) {
                     return Err(STOPPED);
                 }
-                *refresh = Some(rx.clone());
+                *refresh = Some(CatalogReceipt {
+                    revision,
+                    result: rx.clone(),
+                });
                 rx
             }
         };
@@ -197,7 +247,7 @@ impl Session {
             .wait_for(Option::is_some)
             .await
             .map_err(|_| STOPPED)?;
-        result.unwrap_or(Err(STOPPED))
+        result.clone().unwrap_or(Err(STOPPED))
     }
 
     pub(crate) async fn shutdown(&self) -> bool {
@@ -209,12 +259,27 @@ impl Session {
     }
 }
 
-async fn observe(mut stream: CoreEventStream, notify: impl Fn()) {
+async fn observe(
+    mut stream: CoreEventStream,
+    notify: impl Fn(),
+    network: Arc<tokio::sync::Notify>,
+) {
     while let Some(message) = stream.next(|_| {}).await {
         match message {
             // A single invalidation reloads the entire startup projection, including
             // any catalog changes folded into the recovery fence (ADR-0041).
-            BridgedEvent::Resync { .. } => notify(),
+            BridgedEvent::Resync { .. } => {
+                network.notify_one();
+                notify()
+            }
+            BridgedEvent::Event(frame)
+                if matches!(
+                    frame.event,
+                    CoreEvent::QuotaUpdated(_) | CoreEvent::OAuthExpired
+                ) =>
+            {
+                network.notify_one();
+            }
             BridgedEvent::Event(frame) if matches!(frame.event, CoreEvent::CatalogSynced) => {
                 notify()
             }
@@ -231,6 +296,7 @@ pub(crate) async fn get_startup_snapshot(
 ) -> Reply<Snapshot> {
     use tauri::Manager;
     let paths = app.path().clone();
+    let network_app = app.clone();
     let core = session
         .open(
             move || {
@@ -248,19 +314,25 @@ pub(crate) async fn get_startup_snapshot(
             },
         )
         .await?;
+    session.1.attach(network_app, &core).await;
     snapshot(&core).await
 }
 
 #[cfg(target_os = "android")]
 #[tauri::command]
 pub(crate) async fn refresh_catalog(
+    app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
     reason: Refresh,
-) -> Reply<()> {
+) -> Reply<SyncReport> {
     session
         .refresh(reason, Duration::from_secs(15), move |core| async move {
             core.catalog()
-                .sync_catalog(matches!(reason, Refresh::Manual))
+                .sync_with_documents(
+                    matches!(reason, Refresh::Manual),
+                    matches!(reason, Refresh::Documents),
+                    &move |key| Box::pin(sources::read_document(app.clone(), key)),
+                )
                 .await
         })
         .await

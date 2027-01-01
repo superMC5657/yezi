@@ -21,6 +21,10 @@ fn refresh_reason_is_a_single_known_ipc_value() {
     assert!(matches!(from_value(json!("startup")), Ok(Refresh::Startup)));
     assert!(matches!(from_value(json!("manual")), Ok(Refresh::Manual)));
     assert!(matches!(
+        from_value(json!("documents")),
+        Ok(Refresh::Documents)
+    ));
+    assert!(matches!(
         from_value(json!("reconnect")),
         Ok(Refresh::Reconnect)
     ));
@@ -32,7 +36,9 @@ fn refresh_reason_is_a_single_known_ipc_value() {
 fn unknown_is_omitted_and_an_authoritative_empty_list_is_preserved() {
     let mut projection = Snapshot {
         generation: 1,
+        startup_catalog_sync_token: None,
         apps: None,
+        appearance: None,
         host_quotas: None,
     };
     assert_eq!(to_value(&projection).unwrap(), json!({"generation":1}));
@@ -172,7 +178,11 @@ async fn a_lagged_stream_invalidates_once_before_continuing_live() {
     bus.emit(CoreEvent::CatalogSynced);
     bus.emit(CoreEvent::AffinityUpdated);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    assert!(core.spawn_observer(observe(stream, move || tx.send(()).unwrap())));
+    assert!(core.spawn_observer(observe(
+        stream,
+        move || tx.send(()).unwrap(),
+        session.1.changed.clone()
+    )));
     assert_eq!(
         timeout(Duration::from_secs(3), rx.recv()).await.unwrap(),
         Some(())
@@ -219,19 +229,25 @@ async fn reloads_share_receipts_and_reconnect_only_retries_failure() {
         session.refresh(Refresh::Manual, limit, duplicate),
         session.refresh(Refresh::Reconnect, limit, duplicate)
     );
-    assert_eq!(first, Err("refresh_timeout"));
-    assert_eq!(second, first);
-    assert_eq!(reconnect, first);
+    let first = first.unwrap_err();
+    assert_eq!(first, "refresh_timeout");
+    assert_eq!(second.unwrap_err(), first);
+    assert_eq!(reconnect.unwrap_err(), first);
     assert_eq!(
-        session.refresh(Refresh::Startup, limit, duplicate).await,
+        session
+            .refresh(Refresh::Startup, limit, duplicate)
+            .await
+            .unwrap_err(),
         first
     );
     assert!(!snapshot(&core).await.unwrap().apps.unwrap().is_empty());
-    assert_eq!(
+    assert!(
         session
             .refresh(Refresh::Manual, limit, |_| async { Ok(response(true)) })
-            .await,
-        Err("refresh_failed")
+            .await
+            .unwrap()
+            .result
+            .all_failed
     );
     session
         .refresh(Refresh::Reconnect, limit, |_| async { Ok(response(false)) })
@@ -278,6 +294,6 @@ async fn recreating_a_webview_keeps_the_attempt_and_shutdown_cancels_it() {
         session.shutdown(),
     );
     assert!(drained);
-    assert_eq!(receipt, Err(STOPPED));
+    assert_eq!(receipt.unwrap_err(), STOPPED);
     assert!(finish.send(response(false)).is_err());
 }

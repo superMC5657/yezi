@@ -138,9 +138,17 @@ python tests/check_apk.py $apk x86_64
 
 在独立模拟器用 `python apps/mobile/tests/apk_samples.py <新目录> --updates` 生成无权限、可启动的同签名、异签和包名变体样本。只在隔离回放构建中加入样本包名。浏览器命令追加 `--updates` 检查界面。设备回放与限制见 [Android 07 验收记录](../../.scratch/android-07-updates/evidence/README.md)。
 
+## 设置、网络与收录清单
+
+从「我的 → 设置」进入。外观直接使用核心启动快照提供的主题、语言、界面缩放和字号选项。系统字号由 WebView 叠加，系统栏跟随当前画布。手机分组位置单独写入 `ui.mobile.settings_anchor`。同键保存串行等待数据库回执，失败只恢复该键最近一次成功值。替换设置完成后发送无载荷的 `yezi://settings-changed`，页面会重读本地快照并丢弃先前的编辑及同步回执。
+
+- 下载加速镜像留空表示不使用下载镜像，仍跟随系统代理。Android 系统配置经内置桥送入核心，无法解析或使用 PAC 时显示明确提示。只有代理状态会在设置页显示。可用本机固定响应核对直连测速与镜像测速的路由，禁止在日常设备上改代理。
+- 「收录清单」展开后可编辑额外地址，或从系统文档选择器选择 JSON。新增源需要确认信任。文档授权留在 Android，核心只接收不透明标识及限长内容。离线时「立即同步」只检查本地文档。读取、校验或写入失败时保留可用目录。重新选择同一文档可恢复授权。详情时效由核心配置决定，收藏和我的应用仍需主动刷新。
+- 在下面的浏览器命令后加 `--settings` 可重放慢同步、跨页切换主题和语言、配额、确认和横竖屏。设备测试参考 [Android 09 验收记录](../../.scratch/android-09-settings/evidence/README.md)。
+
 ## 自动化与边界
 
-根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、目录浏览、图标、本地收藏、私有 APK 下载、安装决策、结果读取与受管应用操作。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
+根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、外观与分组偏好、镜像及配额、清单源与文档授权、目录浏览、图标、本地收藏、私有 APK 下载、安装决策、结果读取与受管应用操作。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
 
 以下浏览器对照在仓库根执行，需要 Python Playwright 和 Chromium。脚本拦截请求，只提供本地构建文件与种子固定响应。截图不证明原生安装、系统返回或 Android 联网。
 

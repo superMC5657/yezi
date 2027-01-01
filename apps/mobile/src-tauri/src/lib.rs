@@ -32,6 +32,16 @@ pub fn run() {
             session::installs::preview_apk_link,
             session::installs::manage_apk,
             session::installs::check_apk_updates,
+            session::appearance::save_appearance,
+            session::appearance::settings_anchor,
+            session::appearance::apply_theme,
+            session::network::network_settings,
+            session::network::switch_mirror,
+            session::network::test_proxy,
+            session::sources::catalog_sources,
+            session::sources::save_catalog_sources,
+            session::sources::pick_catalog_document,
+            session::sources::acknowledge_catalog,
         ])
         .build(tauri::generate_context!())
         .expect("Android shell")

@@ -1,5 +1,45 @@
 use super::*;
 
+#[tokio::test]
+async fn android_system_proxy_receives_unmodified_device_and_api_requests() {
+    use crate::test_support::{serve, Reply};
+    use yezi_net::proxy::{AndroidNetwork, AndroidProxy};
+    let proxy = serve(|_| Reply::ok("{}")).await;
+    let signals = crate::RuntimeSignals::with_hub(std::sync::Arc::default());
+    signals.update_android_network(AndroidNetwork {
+        sequence: 1,
+        network: 7,
+        proxy: AndroidProxy::Manual {
+            host: "127.0.0.1".into(),
+            port: reqwest::Url::parse(&proxy.base).unwrap().port().unwrap(),
+            exclusions: vec![],
+        },
+    });
+    let device = DEVICE_CODE_URL.replace("https://github.com", "http://login.invalid");
+    let token = ACCESS_TOKEN_URL.replace("https://github.com", "http://login.invalid");
+    let api = "http://api.invalid/user";
+    signals
+        .scope(async {
+            for endpoint in [&device, &token] {
+                post_oauth_json(endpoint, &serde_json::json!({ "client_id": "fixture" }))
+                    .await
+                    .unwrap();
+            }
+            authed_req(reqwest::Method::GET, api, "fixture", "test")
+                .await
+                .unwrap();
+        })
+        .await;
+    let requests = proxy.requests();
+    assert_eq!(requests.len(), 3);
+    for (index, endpoint) in [device, token].into_iter().enumerate() {
+        assert!(requests[index].starts_with(&format!("POST {endpoint} ")));
+        assert!(!requests[index].to_lowercase().contains("authorization:"));
+    }
+    assert!(requests[2].starts_with(&format!("GET {api} ")));
+    assert!(requests[2].to_lowercase().contains("authorization:"));
+}
+
 #[test]
 fn test_resolve_client_id_override() {
     let default_id = default_oauth_client_id();

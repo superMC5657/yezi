@@ -1481,6 +1481,11 @@ impl SettingsFacade {
         super::settings::save_setting(&self.state, key.to_string(), value.to_string())
     }
 
+    pub fn save_appearance(&self, key: &str, value: &str) -> AppResult<()> {
+        super::settings::validate_appearance(key, value)?;
+        self.save_setting(key, value).map(|_| ())
+    }
+
     pub fn ui_prefs_get(&self, key: &str) -> AppResult<Option<String>> {
         super::settings::ui_prefs_get(&self.state, key)
     }
@@ -1500,6 +1505,16 @@ pub struct NetworkFacade {
 }
 
 impl NetworkFacade {
+    pub fn update_android_network(&self, facts: super::AndroidNetwork) -> bool {
+        self.state.signals.update_android_network(facts)
+    }
+
+    pub fn android_session(&self) -> (String, super::AndroidProxyStatus) {
+        let (epoch, status) = self.state.signals.android_route();
+        let auth = self.state.signals.auth_generation();
+        (format!("{epoch}/{auth}"), status)
+    }
+
     pub fn list_host_quotas(&self) -> AppResult<Vec<crate::models::HostQuotaEvent>> {
         let mut failure = None;
         self.state

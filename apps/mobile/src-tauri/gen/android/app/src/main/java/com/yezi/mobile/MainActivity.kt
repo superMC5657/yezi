@@ -28,6 +28,13 @@ class MainActivity : TauriActivity() {
     }
 
     private var browser: WebView? = null
+    internal val catalogDocuments = CatalogDocuments(this)
+    private var darkCanvas: Boolean? = null
+
+    internal fun applyTheme(dark: Boolean) {
+        darkCanvas = dark
+        syncSystemBars(resources.configuration)
+    }
 
     // The system result only wakes the snapshot reader. Success, cancellation
     // and an interrupted request all need a fresh observation of the package.
@@ -66,7 +73,8 @@ class MainActivity : TauriActivity() {
     // The Activity handles uiMode without recreation. Match the WebView canvas
     // in the inset area, including when the navigation bar moves to the side.
     private fun syncSystemBars(config: Configuration) {
-        val light = config.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
+        val light = darkCanvas?.not()
+            ?: (config.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES)
         val content = findViewById<View>(android.R.id.content)
         content.setBackgroundColor(if (light) 0xFFFAFAFA.toInt() else 0xFF0F0F0F.toInt())
         WindowCompat.getInsetsController(window, content).apply {

@@ -68,6 +68,7 @@ struct QuotaAuthority {
     signals: RuntimeSignals,
     host: String,
     generation: Option<u64>,
+    network_epoch: u64,
 }
 
 impl QuotaAttempt {
@@ -92,6 +93,7 @@ impl QuotaAttempt {
                     generation = Some(request);
                 }
                 Some(Box::new(QuotaAuthority {
+                    network_epoch: signals.android_route().0,
                     signals,
                     host,
                     generation,
@@ -132,6 +134,7 @@ impl QuotaAttempt {
             signals,
             host,
             generation,
+            network_epoch,
         } = authority;
         let Some((remaining, limit, reset)) = extract_rate_limit_headers(headers) else {
             return;
@@ -142,6 +145,7 @@ impl QuotaAttempt {
         signals.accept_quota(
             quota_payload(host, resource, remaining, limit, reset),
             *generation,
+            *network_epoch,
             order,
         );
     }
@@ -272,6 +276,30 @@ impl RuntimeSignals {
 
     pub fn net(&self) -> &crate::context::NetContext {
         &self.net
+    }
+
+    pub fn android_route(&self) -> (u64, crate::proxy::AndroidProxyStatus) {
+        self.net.proxy.android_route()
+    }
+
+    /// A change of default network retires both the pools and the old quota
+    /// window. Keep the on-disk baseline for the initial application startup.
+    pub fn update_android_network(&self, facts: crate::proxy::AndroidNetwork) -> bool {
+        let mut latest = self
+            .latest_quotas
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(epoch) = self.net.proxy.push_android(facts) else {
+            return false;
+        };
+        if epoch > 1 {
+            latest.latest.clear();
+            latest.orders.clear();
+            latest.complete = true;
+            latest.revision += 1;
+        }
+        true
     }
 
     pub fn current() -> Option<Self> {
@@ -491,10 +519,21 @@ impl RuntimeSignals {
     /// Trusted, synchronous runtime injection. HTTP transports must use QuotaAttempt.
     pub fn notify_rate_limit_event(&self, ev: HostQuotaEvent) {
         let generation = is_github_quota_host(ev.host.trim()).then(|| self.request_generation());
-        self.accept_quota(ev, generation, self.next_quota_order());
+        self.accept_quota(
+            ev,
+            generation,
+            self.android_route().0,
+            self.next_quota_order(),
+        );
     }
 
-    fn accept_quota(&self, mut ev: HostQuotaEvent, generation: Option<u64>, order: u64) -> bool {
+    fn accept_quota(
+        &self,
+        mut ev: HostQuotaEvent,
+        generation: Option<u64>,
+        network_epoch: u64,
+        order: u64,
+    ) -> bool {
         ev.host = ev.host.trim().to_ascii_lowercase();
         if ev.host.is_empty() {
             return false;
@@ -508,6 +547,9 @@ impl RuntimeSignals {
             .snapshot
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if network_epoch != self.android_route().0 {
+            return false;
+        }
         let key = ev.resource.key(&ev.host);
         if latest.orders.get(&key).is_some_and(|old| order <= *old)
             || latest.latest.get(&key).is_some_and(|old| {

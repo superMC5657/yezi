@@ -194,11 +194,8 @@ impl MirrorManager {
         }
         self.custom_proxy = new_proxy;
         if emit_switch_info {
-            let proxy_display = self.custom_proxy.as_deref().unwrap_or("direct");
             let mut ev = crate::z_log::WideEvent::new("network", "mirror switch");
-            ev.field("id", id)
-                .field("proxy", self.active_summary())
-                .dev("endpoint", proxy_display);
+            ev.field("id", id).field("proxy", self.active_summary());
             ev.info();
         }
         true

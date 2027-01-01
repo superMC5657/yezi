@@ -21,6 +21,38 @@ private val installWorker = Executors.newSingleThreadExecutor()
 class DeviceInfo(activity: Activity) : Plugin(activity) {
     private val context = activity.applicationContext
 
+    private val window = activity as MainActivity
+    private val network = NetworkStatus(context)
+
+    @Command
+    fun networkStatus(invoke: Invoke) = window.runOnUiThread { network.start(invoke) }
+
+    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) {
+        network.stop()
+        super.onDestroy(activity)
+    }
+
+    @Command
+    fun pickCatalogDocument(invoke: Invoke) = window.catalogDocuments.pick(invoke)
+
+    @Command
+    fun retainCatalogDocument(invoke: Invoke) = window.catalogDocuments.retain(invoke)
+
+    @Command
+    fun readCatalogDocument(invoke: Invoke) = window.catalogDocuments.read(invoke)
+
+    @Command
+    fun releaseCatalogDocument(invoke: Invoke) = window.catalogDocuments.release(invoke)
+
+    @Command
+    fun applyTheme(invoke: Invoke) {
+        val dark = invoke.getArgs().getBoolean("dark")
+        window.runOnUiThread {
+            window.applyTheme(dark)
+            invoke.resolve(JSObject())
+        }
+    }
+
     @Command
     fun installEnabled(invoke: Invoke) {
         invoke.resolve(JSObject().apply {

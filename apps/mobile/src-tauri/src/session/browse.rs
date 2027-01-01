@@ -30,7 +30,7 @@ impl Session {
         }
     }
 
-    async fn local<T: Send + 'static>(
+    pub(super) async fn local<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&CoreRuntime) -> AppResult<T> + Send + 'static,
     ) -> Reply<T> {

@@ -33,6 +33,7 @@ export interface Detail {
   catalog_version?: string | null;
   catalog_released_at?: string | null;
   description: string;
+  description_en?: string;
   version: string | null;
   released_at: string | null;
   changelog: string;

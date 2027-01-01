@@ -12,7 +12,15 @@ Status: needs-triage
 
 ## 验收
 
-- [ ] 覆盖文档授权失效、重复源、无效地址、单源失败、304、坏清单及写库失败。保留最后一次有效目录及本地覆盖。
-- [ ] 同步期间切页和并发刷新不重复提交。旧令牌不能清除新通知，TTL 不改变资产页手动刷新策略。
+- [x] 覆盖文档授权失效、重复源、无效地址、单源失败、304、坏清单及写库失败。保留最后一次有效目录及本地覆盖。
+- [x] 同步期间切页和并发刷新不重复提交。旧令牌不能清除新通知，TTL 不改变资产页手动刷新策略。
 
 ## Comments
+
+### 2027-01-01 · 开发验收
+
+通过隔离验收。基线 6f2ce716，核心和系统文档桥 538bc337，最终应用 bd7b1f68。Windows x64、Rust 1.101.0、JDK 24、Kotlin 2.3.10、Chromium 141。见[命令与设备记录](../evidence/README.md)。
+
+- Tauri sync_catalog 和 GPUI catalog_sources 复用 catalog 门面。移动授权标识与普通路径分开，文档受限读取后走同一套校验、合并及 SQLite 事务。`cargo test --locked --offline -p yezi-core --lib -- catalog_ttl_never services::catalog_sync` 33/33。覆盖 304、坏清单、损坏列表恢复、许可、单源失败、失效授权、写库异常保留目录与本地覆盖。详情 TTL 0 和 1440 下验证缓存与主动刷新区分。首次本地覆盖夹具缺主页，修复后复跑通过。
+- `cargo test --locked --offline -p yezi-mobile --lib session::` 22/22，含合并并发、来源修订号、重载和旧令牌。[Rust 节选](../evidence/rust.txt)。`pnpm --dir apps/mobile check` 157/157，含启动及清单 19。重复源、无效地址、确认取消、导入前旧结果及同文档续权均有测试。浏览器固定慢同步期间切页，[返回后显示完成](../evidence/browser/mobile-network-en.png)。
+- API 36 选择文档，[坏清单](../evidence/device/36-bad.png)后重选同一标识恢复。最终包[移走文档](../evidence/device/36-missing.png)保留旧目录，恢复文件后新标识须[再次确认](../evidence/device/36-risk.png)，同步成功后杀进程仍可[断网搜索](../evidence/device/36-search.png)。系统完全撤销持久授权、线上远程源未实测，使用固定响应。ARM64 真机受阻。

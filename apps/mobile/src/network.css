@@ -1,0 +1,23 @@
+.mobile-settings .settings-field.mirror-field {
+  min-height: 44px;
+  height: auto;
+  margin-top: 4px;
+}
+.mobile-settings .mirror-field .settings-input {
+  min-width: 0;
+  flex: 1;
+  text-align: start;
+}
+.mobile-settings .quota-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  font-size: var(--font-sm);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.mobile-settings .quota-line > :first-child {
+  flex: 1 0 100%;
+  color: var(--text-primary);
+  font-size: var(--font-base);
+}

@@ -9,6 +9,15 @@ const MAX_SOURCES: usize = 32;
 const MAX_URL_BYTES: usize = 4096;
 const MAX_LIST_BYTES: usize = 64 * 1024;
 
+pub(crate) fn is_document(value: &str) -> bool {
+    value.strip_prefix("document:").is_some_and(|key| {
+        key.len() == 64
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
 fn drive_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     bytes.len() >= 3
@@ -54,6 +63,17 @@ pub(crate) fn validate_catalog_source_url(value: &str) -> Result<(), String> {
         return Ok(());
     }
 
+    if cfg!(any(
+        target_os = "android",
+        test,
+        feature = "test-isolated-config"
+    )) && is_document(value)
+    {
+        return Ok(());
+    }
+    if cfg!(target_os = "android") {
+        return Err("请通过系统文档选择器添加本地清单".into());
+    }
     let local = if lower.starts_with("file://") {
         let path = &value["file://".len()..];
         if !path.starts_with('/') && !drive_path(path) {

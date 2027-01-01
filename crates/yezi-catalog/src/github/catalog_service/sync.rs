@@ -84,23 +84,33 @@ fn fetch_local_catalog(url: &str, cached_etag: Option<&str>) -> Result<RemoteCat
     };
 
     let bytes = read_local_manifest(std::path::Path::new(&clean_path))?;
-    let local_etag = format!("\"local-{}\"", crate::sha256_digest_hex(&bytes));
+    RemoteCatalogFetch::from_document(&bytes, cached_etag)
+}
 
-    if cached_etag == Some(local_etag.as_str()) {
-        return Ok(RemoteCatalogFetch {
-            items: None,
-            etag: None,
+impl RemoteCatalogFetch {
+    /// Desktops read regular files. Sandboxed shells supply a bounded document body.
+    pub fn from_document(bytes: &[u8], cached_etag: Option<&str>) -> Result<Self, String> {
+        if bytes.len() > MAX_CATALOG_BYTES {
+            return Err("本地收录清单超过 16 MiB".into());
+        }
+        let local_etag = format!("\"local-{}\"", crate::sha256_digest_hex(bytes));
+
+        if cached_etag == Some(local_etag.as_str()) {
+            return Ok(RemoteCatalogFetch {
+                items: None,
+                etag: None,
+                via: CatalogVia::Local,
+            });
+        }
+
+        let items: Vec<CatalogItem> =
+            serde_json::from_slice(bytes).map_err(|e| format!("{LOCAL_PARSE_FAILURE}: {e}"))?;
+        Ok(RemoteCatalogFetch {
+            items: Some(items),
+            etag: Some(local_etag),
             via: CatalogVia::Local,
-        });
+        })
     }
-
-    let items: Vec<CatalogItem> =
-        serde_json::from_slice(&bytes).map_err(|e| format!("{LOCAL_PARSE_FAILURE}: {e}"))?;
-    Ok(RemoteCatalogFetch {
-        items: Some(items),
-        etag: Some(local_etag),
-        via: CatalogVia::Local,
-    })
 }
 
 /// 清单上限：16 MiB（现行清单约 0.4 MiB），超限视为不可重试失败。

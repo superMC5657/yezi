@@ -573,3 +573,124 @@ async fn concurrent_forced_syncs_share_one_upstream_wave_but_not_the_next_refres
     assert!(second.unwrap().updated);
     assert_eq!(server.hits(), 2);
 }
+
+#[tokio::test]
+async fn document_grants_share_validation_cache_rollback_and_offline_projection() {
+    let state = std::sync::Arc::new(AppState::test_with(
+        Database::open_in_memory().unwrap(),
+        CatalogService::new_empty(),
+    ));
+    let api = super::super::CatalogFacade {
+        state: state.clone(),
+    };
+    {
+        let db = state.db().unwrap();
+        let mut raw = item("overlay", "Local");
+        raw["homepage"] = "https://example.org".into();
+        let overlay = serde_json::from_value(raw).unwrap();
+        db.upsert_custom_app_payload(&overlay).unwrap();
+        db.mark_custom_app_collected("acme/overlay").unwrap();
+    }
+    let key = format!("document:{}", "c".repeat(64));
+    let selected = vec![key.clone(), "https://fixture.invalid/catalog.json".into()];
+    for bad in [
+        vec!["content://private/document/one".to_string()],
+        vec!["file:///etc/private".to_string()],
+        vec!["private.json".to_string()],
+        vec!["document:forged".to_string()],
+        vec![key.clone(), key.clone()],
+        vec!["http://a:b@test.invalid".to_string()],
+        vec![
+            "https://A.test".to_string(),
+            "https://a.test:443/#fragment".to_string(),
+        ],
+        vec![
+            crate::config::ProjectConfig::default()
+                .catalog
+                .default_source_url,
+        ],
+    ] {
+        assert!(api.save_document_sources(0, bad, true).is_err());
+    }
+    assert!(api
+        .save_document_sources(0, selected.clone(), false)
+        .is_err());
+    let saved = api
+        .save_document_sources(0, selected.clone(), true)
+        .unwrap();
+    assert_eq!(saved.sources, Some(selected.clone()));
+    assert!(api.save_document_sources(0, vec![], true).is_err());
+    let reader = move |body: Option<Vec<u8>>| {
+        let key = key.clone();
+        move |id: String| -> futures_util::future::BoxFuture<'static, Option<Vec<u8>>> {
+            assert_eq!(id, key);
+            Box::pin(std::future::ready(body.clone()))
+        }
+    };
+    let good = serde_json::to_vec(&[item("sample", "Sample")]).unwrap();
+    let result = api
+        .sync_with_documents(true, true, &reader(Some(good)))
+        .await
+        .unwrap();
+    assert!(result.updated && result.failed_sources == 0);
+    assert!(
+        !state
+            .catalog
+            .get_catalog_item("acme/sample")
+            .unwrap()
+            .is_verified
+    );
+    assert!(state
+        .db()
+        .unwrap()
+        .get_setting(SETTING_CATALOG_LAST_SYNCED_DAY)
+        .unwrap()
+        .is_none());
+    let mut closed = item("closed", "Closed");
+    closed["license"] = "proprietary".into();
+    for (bytes, reason) in [
+        (None, "address"),
+        (Some(b"broken".to_vec()), "manifest"),
+        (Some(serde_json::to_vec(&[closed]).unwrap()), "license"),
+    ] {
+        let report = api
+            .sync_with_documents(true, true, &reader(bytes))
+            .await
+            .unwrap();
+        assert!(report.all_failed);
+        assert_eq!(
+            serde_json::to_value(report.failures).unwrap(),
+            serde_json::json!([{"index":1,"reason":reason}])
+        );
+        assert!(state.catalog.get_catalog_item("acme/sample").is_some());
+        assert!(state.catalog.get_catalog_item("acme/overlay").is_some());
+    }
+    state
+        .db()
+        .unwrap()
+        .exec_write(
+            "CREATE TRIGGER deny_projection BEFORE DELETE ON catalog_apps
+         BEGIN SELECT RAISE(ABORT, 'test'); END",
+            [],
+        )
+        .unwrap();
+    assert!(api
+        .sync_with_documents(true, true, &reader(Some(b"[]".to_vec())))
+        .await
+        .is_err());
+    assert!(state.catalog.get_catalog_item("acme/sample").is_some());
+    assert!(api
+        .save_document_sources(saved.revision, vec![], false)
+        .is_err());
+    assert_eq!(api.catalog_sources().unwrap().sources, Some(selected));
+    assert!(state.catalog.get_catalog_item("acme/overlay").is_some());
+    state
+        .db()
+        .unwrap()
+        .exec_write("DROP TRIGGER deny_projection", [])
+        .unwrap();
+    api.save_document_sources(saved.revision, vec![], false)
+        .unwrap();
+    assert!(state.catalog.get_catalog_item("acme/sample").is_none());
+    assert!(state.catalog.get_catalog_item("acme/overlay").is_some());
+}

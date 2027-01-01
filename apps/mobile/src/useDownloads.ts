@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { newAttempt, useApkSnapshot } from './useApkSnapshot';
 import { CMD, tauriInvoke } from './commands';
+import { t } from './i18n';
 
 interface ApkFacts {
   package_name: string;
@@ -57,24 +58,24 @@ const api = {
 };
 
 export const downloadMessages = {
-  file_changed: '本地文件已更改或丢失，需要重新下载。',
-  selection_changed: '文件选择已失效，请刷新详情并重新选择。',
-  no_space: '设备可用空间不足，请释放空间后重试。',
+  file_changed: () => t('本地文件已更改或丢失，需要重新下载。', 'The local file changed or is missing. Download it again.'),
+  selection_changed: () => t('文件选择已失效，请刷新详情并重新选择。', 'File selection expired. Refresh the details and select a file again.'),
+  no_space: () => t('设备可用空间不足，请释放空间后重试。', 'Not enough storage. Free up space and try again.'),
 };
 
 function feedback(error: unknown) {
   switch (error) {
     case 'selection_changed':
-    case 'no_space': return downloadMessages[error];
-    case 'digest_unavailable': return '缺少官方校验记录，请刷新详情后重试。';
-    case 'storage_failed': return '无法保存任务，请检查可用空间。';
-    case 'already_started': return '已有下载任务，请查看最新进度。';
-    case 'device_unknown': return '无法读取设备信息，请稍后重试。';
-    default: return '无法确认操作结果，请查看最新任务。';
+    case 'no_space': return downloadMessages[error]();
+    case 'digest_unavailable': return t('缺少官方校验记录，请刷新详情后重试。', 'Official checksum missing. Refresh the details and try again.');
+    case 'storage_failed': return t('无法保存任务，请检查可用空间。', 'Can\'t save the task. Check available storage.');
+    case 'already_started': return t('已有下载任务，请查看最新进度。', 'Download already in progress. Check the latest status.');
+    case 'device_unknown': return t('无法读取设备信息，请稍后重试。', 'Can\'t read device info. Try again later.');
+    default: return t('无法确认操作结果，请查看最新任务。', 'Can\'t confirm the result. Check the latest task.');
   }
 }
 
-interface Failure { previous?: string; selection?: string; message: string; refresh: boolean }
+interface Failure { previous?: string; selection?: string; message: () => string; refresh: boolean }
 
 export function useDownloads(ready: boolean) {
   const { snapshot, accept, readFailed, reload } = useApkSnapshot(ready, api.snapshot, row => row.tasks.some(active));
@@ -96,7 +97,7 @@ export function useDownloads(ready: boolean) {
       accept(await action(previous));
     } catch (error) {
       setErrors(current => new Map(current).set(id, {
-        previous, selection, message: feedback(error),
+        previous, selection, message: () => feedback(error),
         refresh: error === 'selection_changed' || error === 'digest_unavailable',
       }));
       reload();

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { commands, type DeviceInfo, type StartupSnapshot } from './commands';
+import { catalogSourcesApi, type SyncReport } from './catalogSourcesApi';
 
 interface State {
   catalogRevision: number;
@@ -7,6 +8,7 @@ interface State {
   readFailed: boolean;
   offline: boolean;
   refresh: 'local' | 'pending' | 'synced' | 'failed';
+  report?: SyncReport;
   device?: DeviceInfo | null;
 }
 
@@ -15,6 +17,8 @@ const initial: State = { catalogRevision: 0, readFailed: false, refresh: 'local'
 export function mergeSnapshot(previous: StartupSnapshot | undefined, next: StartupSnapshot) {
   return {
     generation: next.generation,
+    appearance: next.appearance,
+    startup_catalog_sync_token: next.startup_catalog_sync_token,
     apps: next.apps ?? previous?.apps,
     host_quotas: next.host_quotas ?? previous?.host_quotas,
   };
@@ -28,6 +32,7 @@ function attach(publish: (state: State) => void, previous?: State) {
   };
   let disposed = false;
   let readId = 0;
+  let refreshId = 0;
   let reconnectPending = previous?.offline === true && navigator.onLine;
   let deviceId = 0;
   let started = false;
@@ -46,13 +51,17 @@ function attach(publish: (state: State) => void, previous?: State) {
 
   async function refresh(reason: Parameters<typeof commands.refresh>[0]) {
     if (state.refresh === 'pending') return;
+    const id = ++refreshId;
     reconnectPending = false;
-    update({ refresh: 'pending' });
+    update({ refresh: 'pending', report: undefined });
     try {
-      await commands.refresh(reason);
-      if (!disposed) update({ refresh: 'synced' });
+      const report = await commands.refresh(reason);
+      if (disposed || refreshId !== id) return;
+      const failed = report?.all_failed || report?.failed_sources || report?.failures.length;
+      update({ refresh: failed ? 'failed' : 'synced', report: report ?? undefined });
+      if ((failed || report?.documents_only) && reconnectPending && !state.offline) void refresh('reconnect');
     } catch {
-      if (disposed) return;
+      if (disposed || refreshId !== id) return;
       update({ refresh: 'failed' });
       // Connectivity can return before the interrupted request reports failure.
       if (reconnectPending && !state.offline) void refresh('reconnect');
@@ -65,6 +74,10 @@ function attach(publish: (state: State) => void, previous?: State) {
       const next = await commands.startup();
       if (disposed || readId !== id || next.generation < (state.snapshot?.generation ?? 0)) return;
       update({ snapshot: mergeSnapshot(state.snapshot, next), readFailed: next.apps == null });
+      // Acknowledge only the exact token covered by a usable local projection.
+      if (next.apps && next.startup_catalog_sync_token != null) {
+        void catalogSourcesApi.acknowledge(next.startup_catalog_sync_token).catch(() => {});
+      }
       if (started || next.apps == null) return;
       started = true;
       if (!state.offline) void refresh(reconnectPending ? 'reconnect' : 'startup');
@@ -94,6 +107,13 @@ function attach(publish: (state: State) => void, previous?: State) {
     else void refresh('manual');
   }
 
+  function imported() {
+    commands.settingsImported();
+    refreshId++;
+    update({ refresh: 'local', report: undefined });
+    void read();
+  }
+
   const unsubscribe = commands.listenCatalog(() => {
     update({ catalogRevision: state.catalogRevision + 1 });
     void read();
@@ -101,17 +121,21 @@ function attach(publish: (state: State) => void, previous?: State) {
   void read();
   void device();
   window.addEventListener('orientationchange', resume);
+  window.addEventListener('yezi://settings-changed', imported);
   document.addEventListener('visibilitychange', resume);
   window.addEventListener('offline', offline);
   window.addEventListener('online', online);
   return {
     retry,
+    read,
+    sync: () => refresh(state.offline ? 'documents' : 'manual'),
     device,
     currentState: () => state,
     dispose() {
       disposed = true;
       unsubscribe();
       window.removeEventListener('orientationchange', resume);
+      window.removeEventListener('yezi://settings-changed', imported);
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('offline', offline);
       window.removeEventListener('online', online);
@@ -143,6 +167,8 @@ export function useStartup() {
   }, []);
   return {
     ...state,
+    reload: () => controller.current?.read(),
+    sync: () => controller.current?.sync(),
     retry: () => controller.current?.retry(),
     retryDevice: () => controller.current?.device(),
   };

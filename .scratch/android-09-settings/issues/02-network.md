@@ -14,8 +14,16 @@ Status: needs-triage
 
 ## 验收
 
-- [ ] 切换网络验证系统代理生效、更新和取消。选择直连表示不使用下载镜像，仍遵循系统代理。镜像自身请求按核心规则处理。
-- [ ] 固定请求验证登录与 API 不经下载镜像，校验清单与非 GitHub 文件不改写，测速失败保留上次有效配置。
-- [ ] 网络切换或换账号后旧测速和旧配额事件不覆盖新会话。不得在提示或日志泄露代理凭据。
+- [x] 切换网络验证系统代理生效、更新和取消。选择直连表示不使用下载镜像，仍遵循系统代理。镜像自身请求按核心规则处理。
+- [x] 固定请求验证登录与 API 不经下载镜像，校验清单与非 GitHub 文件不改写，测速失败保留上次有效配置。
+- [x] 网络切换或换账号后旧测速和旧配额事件不覆盖新会话。不得在提示或日志泄露代理凭据。
 
 ## Comments
+
+### 2027-01-01 · 开发验收
+
+通过隔离验收。基线 6f2ce716，核心 538bc337，最终应用 bd7b1f68。Windows x64、Rust 1.101.0、JDK 24、Kotlin 2.3.10、Tauri CLI 2.11.4、adb 37。见[构建、设备与未跑项](../evidence/README.md)。
+
+- Tauri commands 和 GPUI network_account 共用 network 门面。移动只传镜像选择，Kotlin 传默认网络与系统代理状态。API 36 飞行模式通过两条 adb reverse 接本机固定 502，无上游转发。保存 direct 后测速仍经代理，切端口后第二个代理收到 [CONNECT](../evidence/proxy.txt)，撤销后[显示未配置](../evidence/device/36-no-proxy.png)。失败不改镜像。UID 日志可见测试镜像域名，未命中凭据模式。
+- [Rust 工作区节选](../evidence/rust.txt)。`cargo test --locked --offline -p yezi-net --lib -- proxy:: mirror:: signals::request_auth --skip test_proxy_ping` 36/36。`cargo test --locked --offline -p yezi-catalog --lib -- android_system_proxy checksum_manifest_fetched_from_original_url` 2/2。含换网退役连接池、GET 重试、镜像豁免、非 GitHub、登录/API 和原始校验清单。移动会话覆盖拒绝 HTTP、IP、凭据和重开。Gradle 原生单测 17/17。
+- `pnpm --dir apps/mobile check` 157/157，其中网络 8。固定响应覆盖旧测速、换号/导入后旧回执和[各资源配额](../evidence/browser/mobile-quotas-dark.png)。实际网络漫游和账号切换未跑，使用核心事件和固定身份验证。主动过滤公网测速，ARM64 真机受阻。

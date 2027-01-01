@@ -21,6 +21,16 @@ fn main() {
             "preview_apk_link",
             "manage_apk",
             "check_apk_updates",
+            "save_appearance",
+            "settings_anchor",
+            "apply_theme",
+            "network_settings",
+            "switch_mirror",
+            "test_proxy",
+            "catalog_sources",
+            "save_catalog_sources",
+            "pick_catalog_document",
+            "acknowledge_catalog",
         ]);
         tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
             .expect("Android Tauri configuration");
