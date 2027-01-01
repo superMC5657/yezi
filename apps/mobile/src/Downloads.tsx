@@ -5,7 +5,7 @@ import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { formatBytes } from '../../tauri/src/utils/appHelper';
 import { usableApk, type Detail } from './catalog';
 import { Loading, Notice } from './components';
-import { InstallAction } from './Installs';
+import { InstallAction, InstallSupportError } from './Installs';
 import { Installs, unresolved } from './useInstalls';
 import { active, downloadMessages, packageVersionCode, type Downloads, type DownloadTask } from './useDownloads';
 import { t, shared } from './i18n';
@@ -119,6 +119,7 @@ function TaskRow({ task, downloads, retry, openDetail, stale }: {
 function ReadError({ downloads }: { downloads: Downloads }) {
   const installs = useContext(Installs)!;
   return <>
+    <InstallSupportError />
     {downloads.readFailed && <Notice retry={downloads.reload}>{t('无法读取最新下载任务', 'Can\'t load the latest download tasks')}</Notice>}
     {installs.readFailed && <Notice retry={installs.reload}>{t('无法读取最新安装结果', 'Can\'t load the latest installation results')}</Notice>}
   </>;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::Platform;
+use crate::session::{tests::sandbox, Platform};
 use serde_json::{from_value, to_value};
 use std::{collections::VecDeque, sync::Arc};
 
@@ -56,8 +56,7 @@ impl Transport for Probe {
 }
 
 async fn resume(session: &Session, dir: &tempfile::TempDir) {
-    let paths = (dir.path().to_owned(), dir.path().join("cache"));
-    session.open(move || Ok(paths), || {}).await.unwrap();
+    session.open(sandbox(dir.path()), || {}).await.unwrap();
 }
 
 async fn open(session: &Session) -> tempfile::TempDir {
@@ -204,7 +203,7 @@ async fn independent_inventory_and_explicit_authorization_do_not_require_uninsta
     );
     assert_eq!(android().on_return(&session).await, Err(UNKNOWN));
     assert_eq!(android().settings(&session).await, Err(UNKNOWN));
-    assert_eq!(probe.calls(), ["installEnabled"; 3]);
+    assert_eq!(probe.calls(), ["installEnabled"; 2]);
     let request = confirmation(&session);
     assert_eq!(
         android()
@@ -222,6 +221,7 @@ async fn independent_inventory_and_explicit_authorization_do_not_require_uninsta
     android().settings(&session).await.unwrap();
     assert_eq!(android().settings(&session).await, Err(UNKNOWN));
     assert_eq!(android().on_return(&session).await, Ok(true));
+    assert_eq!(android().on_return(&session).await, Err(UNKNOWN));
     assert_eq!(
         probe.calls(),
         [
@@ -243,6 +243,81 @@ async fn independent_inventory_and_explicit_authorization_do_not_require_uninsta
         serde_json::to_value(android().read(&session).await.unwrap()).unwrap(),
         before
     );
+    assert!(session.shutdown().await);
+}
+
+#[tokio::test]
+async fn settings_return_is_bound_to_a_successful_trip_and_the_current_prompt() {
+    struct SettingsProbe {
+        opened: bool,
+        started: tokio::sync::Notify,
+        resume: tokio::sync::Notify,
+    }
+
+    impl Transport for SettingsProbe {
+        async fn invoke(&self, method: &'static str, _: Value) -> Option<Value> {
+            match method {
+                "installEnabled" => {
+                    Some(json!({"query":true,"install":"global","uninstall":false}))
+                }
+                "installSettings" => self.opened.then(|| json!({})),
+                "installPermission" => {
+                    self.started.notify_one();
+                    self.resume.notified().await;
+                    Some(json!({"allowed":true}))
+                }
+                _ => panic!("unexpected {method}"),
+            }
+        }
+    }
+
+    let session = Session::default();
+    let _dir = open(&session).await;
+    let android = |opened| {
+        Android(SettingsProbe {
+            opened,
+            started: Default::default(),
+            resume: Default::default(),
+        })
+    };
+    let deny = || async {
+        let mut request = confirmation(&session);
+        let probe = Android(Probe::limited(&[Some(false)]));
+        assert_eq!(
+            probe
+                .authorize(&session, &mut request, device())
+                .await
+                .err(),
+            Some("permission_required")
+        );
+    };
+    deny().await;
+    assert_eq!(android(false).settings(&session).await, Err(UNKNOWN));
+    let reader = Android(Probe::limited(&[Some(false), None]));
+    assert_eq!(reader.on_return(&session).await, Err(UNKNOWN));
+    let slow = android(true);
+    for supersede in [false, true] {
+        deny().await;
+        slow.settings(&session).await.unwrap();
+        let (old, ()) = tokio::join!(slow.on_return(&session), async {
+            slow.0.started.notified().await;
+            if supersede {
+                confirmation(&session);
+            } else {
+                assert_eq!(reader.on_return(&session).await, Ok(false));
+            }
+            slow.0.resume.notify_one();
+        });
+        assert_eq!(old, Err("stale"));
+        assert_eq!(reader.on_return(&session).await, Err(UNKNOWN));
+    }
+    deny().await;
+    slow.settings(&session).await.unwrap();
+    assert_eq!(
+        reader.on_return(&session).await,
+        Err("permission_unavailable")
+    );
+    assert_eq!(reader.on_return(&session).await, Err(UNKNOWN));
     assert!(session.shutdown().await);
 }
 
@@ -370,9 +445,8 @@ struct System;
 #[tokio::test]
 async fn a_slow_device_query_cannot_restart_a_superseded_check() {
     let dir = tempfile::tempdir().unwrap();
-    let paths = (dir.path().to_owned(), dir.path().join("cache"));
     let session = Session::default();
-    session.open(move || Ok(paths), || {}).await.unwrap();
+    session.open(sandbox(dir.path()), || {}).await.unwrap();
     let entered = tokio::sync::Notify::new();
     let old = Android(System).check(&session, async {
         entered.notify_one();
@@ -428,9 +502,8 @@ async fn management_only_forwards_the_bound_package_and_fails_closed() {
         }
     }
     let dir = tempfile::tempdir().unwrap();
-    let paths = (dir.path().to_owned(), dir.path().join("cache"));
     let session = Session::default();
-    session.open(move || Ok(paths), || {}).await.unwrap();
+    session.open(sandbox(dir.path()), || {}).await.unwrap();
     let android = Android(Packages);
     let id = "localsend/localsend";
     let preview = serde_json::to_value(android.link(&session, id.into()).await.unwrap()).unwrap();
@@ -549,10 +622,9 @@ async fn bridge_binds_native_arguments_and_never_turns_a_timeout_into_failure() 
 #[tokio::test]
 async fn cold_snapshot_never_checks_permission_or_creates_a_session() {
     let dir = tempfile::tempdir().unwrap();
-    let paths = (dir.path().to_owned(), dir.path().join("cache"));
     let session = Session::default();
     assert!(Android(System).read(&session).await.is_err());
-    session.open(move || Ok(paths), || {}).await.unwrap();
+    session.open(sandbox(dir.path()), || {}).await.unwrap();
     let snapshot = Android(System).read(&session).await.unwrap();
     assert_eq!(
         serde_json::to_value(snapshot).unwrap(),

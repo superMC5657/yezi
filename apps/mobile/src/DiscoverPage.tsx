@@ -67,6 +67,7 @@ function useResults(scope: Conditions, revision: StartupSnapshot['apps'], initia
 
   return {
     visible, loading, failed, page,
+    restorePage: setRequest,
     retry: () => setRequest({ scope, page }),
     more: () => setRequest({ scope, page: (visible?.page ?? 0) + 1 }),
   };
@@ -85,7 +86,7 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
     : undefined);
   const scope = selection ?? runtime;
   const { query, category, platforms } = scope;
-  const { visible, failed, loading, retry, more, page } = useResults(scope, startup.snapshot?.apps, initial?.page);
+  const { visible, failed, loading, retry, more, page, restorePage } = useResults(scope, startup.snapshot?.apps, initial?.page);
   const restore = useRef({ scope, scrollTop: initial?.scrollTop ?? 0 });
   const previousSearch = useRef(searching);
   const search = useRef<HTMLInputElement>(null);
@@ -97,12 +98,16 @@ export function DiscoverPage({ ref, initial, platform, searching, showSearch, st
       search.current?.focus();
     } else {
       // Exiting search clears only the keyword. Explicit platform changes, including [], remain.
-      const restored = scope.query ? { ...scope, query: '' } : scope;
-      restore.current = { scope: restored, scrollTop: initial?.scrollTop ?? 0 };
+      const restored = { ...scope, query: '' };
+      const sameFilters = initial && initial.category === category && initial.platforms.length === platforms.size
+        && initial.platforms.every(id => platforms.has(id));
+      restore.current = { scope: restored, scrollTop: sameFilters ? initial.scrollTop : 0 };
+      restorePage({ scope: restored, page: sameFilters ? initial.page : 1 });
+      if (!sameFilters && list.current) list.current.scrollTop = 0;
       setScope(restored);
       trigger.current?.focus({ preventScroll: true });
     }
-  }, [searching, scope, initial]);
+  }, [searching, scope, initial, category, platforms, restorePage]);
   useLayoutEffect(() => {
     if (hidden || !visible || !list.current || restore.current.scope !== scope || !restore.current.scrollTop) return;
     list.current.scrollTop = restore.current.scrollTop;

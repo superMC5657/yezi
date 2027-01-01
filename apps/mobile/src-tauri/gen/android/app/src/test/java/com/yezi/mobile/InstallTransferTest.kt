@@ -11,6 +11,15 @@ import org.junit.Test
 
 class InstallTransferTest {
     @Test
+    fun globalPermissionRequiresAnExplicitSystemValue() {
+        assertFalse(globalInstallAllowed("0"))
+        assertTrue(globalInstallAllowed("1"))
+        for (value in listOf(null, "", "bad", "2", "-1")) {
+            assertThrows(IllegalStateException::class.java) { globalInstallAllowed(value) }
+        }
+    }
+
+    @Test
     fun permissionScopeFollowsCurrentSystem() {
         for (sdk in listOf(24, 25, 26, 36)) {
             assertEquals("unsupported", installScope(false, sdk))

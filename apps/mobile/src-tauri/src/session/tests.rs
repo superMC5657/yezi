@@ -10,7 +10,7 @@ use tokio::{
 };
 use yezi_core::events::EventHub;
 
-fn sandbox(dir: &Path) -> impl FnOnce() -> Reply<(PathBuf, PathBuf)> + 'static {
+pub(super) fn sandbox(dir: &Path) -> impl FnOnce() -> Reply<(PathBuf, PathBuf)> + 'static {
     let root = dir.to_owned();
     move || Ok((root.clone(), root.join("cache")))
 }

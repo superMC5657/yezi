@@ -9,7 +9,7 @@ import { useFavorites } from './useFavorites';
 import { useDownloads } from './useDownloads';
 import { DownloadPage } from './Downloads';
 import { Installs, useInstalls, type InstallTarget } from './useInstalls';
-import { InstallDialog, InstallNotices } from './Installs';
+import { InstallDialog, InstallNotices, InstallSupportError } from './Installs';
 import { InstalledApps, ManagementDialog, type ManagementTarget } from './InstalledApps';
 import { AppList, Dialog, IconRevision, Loading, Notice } from './components';
 import { HomePage } from './HomePage';
@@ -70,7 +70,7 @@ export function App() {
   const { tab, device, app, overlay } = route;
   const [visitedSettings, setVisitedSettings] = useState(!!route.settings);
   const modal = !!(overlay || route.choice);
-  const installs = useInstalls(capabilities, downloads, install => {
+  const installs = useInstalls(capabilities, downloads, startup.reload, install => {
     if (!history.state?.overlay && !history.state?.choice) push({ ...route, overlay: 'install', install });
   });
   const unavailable = !startup.snapshot && !startup.readFailed
@@ -206,9 +206,7 @@ export function App() {
             <Settings aria-hidden="true" />{shared('items', 'settings')}
             <ChevronRight aria-hidden="true" />
           </button>
-          {capabilities?.install === 'failed' && <Notice retry={startup.reload}>
-            {t('无法确认安装支持，请重试。', 'Could not check installation support. Try again.')}
-          </Notice>}
+          {!subpage && <InstallSupportError />}
           {installs.canQuery && <InstalledApps apps={startup.snapshot?.apps} open={open} manage={manage} offline={startup.offline}
             update={app => { refreshApp.current = app.id; open(app); }} />}
           <h3>{t('本地收藏', 'Local favorites')}{favorites.apps && <CountBadge value={favorites.apps.length} />}</h3>

@@ -33,7 +33,7 @@ export function InstallAction({ task, current, downloads, openDetail }: {
 }) {
   const installs = useContext(Installs)!;
   const { snapshot, readFailed, reload } = installs;
-  if (!snapshot?.enabled || !installs.canInstall) return null;
+  if (!snapshot?.enabled) return null;
   const row = snapshot.installs.find(i => i.attempt_id === task.attempt_id);
   const pending = row && unresolved(row);
   const installed = row?.status === 'installed';
@@ -43,7 +43,7 @@ export function InstallAction({ task, current, downloads, openDetail }: {
   const disabled = busy || downloads.readFailed || readFailed;
   const Icon = installed && !row.can_redownload ? CheckCircle2 : pending && row.status !== 'unknown' ? LoaderCircle : AlertTriangle;
   const redownload = installed && row.can_redownload;
-  const show = eligible(task) && current && !pending && (!installed || redownload);
+  const show = installs.canInstall && eligible(task) && current && !pending && (!installed || redownload);
   return <>
     {row && !(changed && task.reason === 'file_changed') && (
       <p className="task-status install-status" role="status">
@@ -65,6 +65,13 @@ export function InstallAction({ task, current, downloads, openDetail }: {
     </button>}
     {show && openDetail && <button className="btn-fluent btn-ghost apk-start" onClick={openDetail}>{shared('installed', 'open_app_detail')}</button>}
   </>;
+}
+
+export function InstallSupportError() {
+  const { retrySupport } = useContext(Installs)!;
+  return retrySupport && <Notice retry={retrySupport}>
+    {t('无法确认安装支持，请重试。', 'Could not check installation support. Try again.')}
+  </Notice>;
 }
 
 export function InstallNotices() {
@@ -148,7 +155,6 @@ export function InstallDialog({ target, name, downloads }: {
     const request = ++settingsRequest.current;
     pending.current = true;
     setPermission('checking');
-    retry();
     reloadTasks();
     reload();
     try {
@@ -160,6 +166,8 @@ export function InstallDialog({ target, name, downloads }: {
       if (request === settingsRequest.current) setMessage({ code: 'permission_unavailable' });
     } finally {
       if (request === settingsRequest.current) {
+        // A fresh preview ends the settings round trip in the session.
+        retry();
         setPermission(undefined);
         pending.current = false;
       }

@@ -10,6 +10,7 @@ import type { Install, InstallPreview, ManagedApp } from '../src/useInstalls';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 let preview = true;
+let capabilities = installAndroid;
 const app = { id: 'test/source', name: 'Sample', description: '', source: 'remote' };
 const task: DownloadTask = {
   app_id: app.id, release_repo: 'test/releases', version: 'v2', file_name: 'sample.apk', selection_key: 'file',
@@ -50,6 +51,7 @@ const dismissed = () => waitFor(() => {
 beforeEach(() => {
   vi.resetAllMocks();
   preview = true;
+  capabilities = installAndroid;
   history.replaceState({ tab: 'mine' }, '');
   history.pushState({ tab: 'mine', downloads: true }, '');
   downloads.mockResolvedValue({ revision: 1, tasks: [task] });
@@ -58,7 +60,7 @@ beforeEach(() => {
   settings.mockResolvedValue();
   vi.mocked(invoke).mockImplementation(async (name, args) => {
     switch (name) {
-      case 'get_startup_snapshot': return { capabilities: installAndroid, generation: 1, apps: preview ? [app] : [] };
+      case 'get_startup_snapshot': return { capabilities, generation: 1, apps: preview ? [app] : [] };
       case 'device_info': return null;
       case 'refresh_catalog': return;
       case 'favorite_apps': return [];
@@ -86,6 +88,21 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it.each([false, true])('offers a local retry for failed installation support (detail=%s)', async detail => {
+  capabilities = { ...installAndroid, query: false, install: 'failed', uninstall: false };
+  if (detail) history.replaceState({ tab: 'mine', app }, '');
+  render(<App />);
+  const page = within(screen.getByRole('main'));
+  await page.findByText(/无法确认安装支持/);
+  expect(page.queryByRole('button', { name: '安装' })).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+  capabilities = installAndroid;
+  fireEvent.click(page.getByRole('button', { name: '重试' }));
+  await page.findByRole('button', { name: '安装' });
+  expect(page.queryByText(/无法确认安装支持/)).toBeNull();
+  expect(permission).not.toHaveBeenCalled();
 });
 
 async function prompt() {
@@ -356,10 +373,12 @@ it('rechecks permission on resume instead of displaying a late result from a pre
   click('确认安装');
   fireEvent.click(await screen.findByText('打开设置'));
   await signal('focus');
+  expect(previewInstall).toHaveBeenCalledTimes(1);
   await signal('pagehide');
   await signal('pageshow');
   await act(async () => resolve(true));
   await screen.findByText(/未获得来源授权/);
+  expect(previewInstall).toHaveBeenCalledTimes(2);
   expect(screen.queryByText(/已获得来源授权/)).toBeNull();
   expect(submit).toHaveBeenCalledTimes(1);
 });

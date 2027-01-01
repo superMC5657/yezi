@@ -95,10 +95,7 @@ impl Consent {
         let mut prompt = self.prompt.lock().map_err(|_| UNKNOWN)?;
         prompt.generation += 1;
         prompt.ticket = None;
-        // On return, the UI refreshes the preview and permission concurrently.
-        if prompt.settings == Settings::Denied {
-            prompt.settings = Settings::Idle;
-        }
+        prompt.settings = Settings::Idle;
         Ok(prompt.generation)
     }
 
@@ -206,26 +203,35 @@ impl<T: Transport> Android<T> {
             if prompt.settings != Settings::Denied {
                 return Err(UNKNOWN);
             }
-            prompt.settings = Settings::Returning;
+            prompt.settings = Settings::Idle;
         }
         self.call::<Value>("installSettings", json!({})).await?;
+        session.running().await?;
+        consent.current(generation)?.settings = Settings::Returning;
         Ok(())
     }
 
     async fn on_return(&self, session: &Session) -> Reply<bool> {
-        self.available(session).await?.require_install()?;
-        session.running().await?;
-        if session
-            .consent()
-            .prompt
-            .lock()
-            .map_err(|_| UNKNOWN)?
-            .settings
-            != Settings::Returning
-        {
-            return Err(UNKNOWN);
+        let consent = session.consent();
+        let generation = {
+            let mut prompt = consent.prompt.lock().map_err(|_| UNKNOWN)?;
+            if prompt.settings != Settings::Returning {
+                return Err(UNKNOWN);
+            }
+            // A restored document may supersede a read still in flight.
+            prompt.generation += 1;
+            prompt.generation
+        };
+        let result = async {
+            self.available(session).await?.require_install()?;
+            session.running().await?;
+            drop(consent.current(generation)?);
+            self.permission().await
         }
-        self.permission().await
+        .await;
+        consent.current(generation)?.settings = Settings::Idle;
+        session.running().await?;
+        result
     }
 
     async fn preview(&self, session: &Session, attempt: String) -> Reply<InstallPreview> {

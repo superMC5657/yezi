@@ -251,7 +251,7 @@ async fn save(
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
-    use crate::session::{snapshot, Refresh};
+    use crate::session::{snapshot, tests::sandbox, Refresh};
     use std::time::Duration;
 
     #[derive(Default)]
@@ -281,12 +281,11 @@ mod tests {
     #[tokio::test]
     async fn remote_only_session_rejects_new_documents_and_preserves_saved_sources() {
         let root = tempfile::tempdir().unwrap();
-        let paths = (root.path().to_owned(), root.path().join("cache"));
         let session = Session {
             platform: super::super::Platform::Ios,
             ..Session::default()
         };
-        session.open(move || Ok(paths), || {}).await.unwrap();
+        session.open(sandbox(root.path()), || {}).await.unwrap();
         let rev = catalog_sources(&session).await.unwrap().revision;
         let url = "https://fixture.invalid/remote.json".to_string();
         let saved = save_catalog_sources(&session, rev, vec![url.clone()], true)
@@ -311,9 +310,8 @@ mod tests {
     #[tokio::test]
     async fn renews_only_current_grants_and_rolls_back_only_new_documents() {
         let root = tempfile::tempdir().unwrap();
-        let paths = (root.path().to_owned(), root.path().join("cache"));
         let session = Session::default();
-        session.open(move || Ok(paths), || {}).await.unwrap();
+        session.open(sandbox(root.path()), || {}).await.unwrap();
         let rev = catalog_sources(&session).await.unwrap().revision;
         let first = format!("document:{:064x}", 1);
         let second = format!("document:{:064x}", 2);
@@ -361,9 +359,8 @@ mod tests {
     #[tokio::test]
     async fn saves_only_confirmed_sources_and_old_ack_does_not_clear_new_notification() {
         let root = tempfile::tempdir().unwrap();
-        let paths = (root.path().to_owned(), root.path().join("cache"));
         let session = Session::default();
-        let core = session.open(move || Ok(paths), || {}).await.unwrap();
+        let core = session.open(sandbox(root.path()), || {}).await.unwrap();
         let revision = catalog_sources(&session).await.unwrap().revision;
         let source = "https://fixture.invalid/catalog.json".to_string();
         assert!(

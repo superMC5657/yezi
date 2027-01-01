@@ -86,6 +86,27 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('restores the loaded list prefix before scrolling back from a keyword search', async () => {
+  const full = { items: [local, other], total: 2, has_more: false };
+  browse.mockResolvedValueOnce({ ...page, total: 2, has_more: true })
+    .mockResolvedValueOnce(full).mockResolvedValueOnce(page).mockResolvedValueOnce(full);
+  render(<App />);
+  await screen.findByText('精选');
+  tap('发现');
+  fireEvent.click(await main().findByText('加载更多'));
+  await main().findByText('Other');
+  const list = screen.getByRole('main');
+  list.scrollTop = 1450;
+  tap('搜索应用');
+  change('local');
+  await main().findByText('LocalSend');
+  list.scrollTop = 0;
+  await back();
+  await main().findByText('Other');
+  expect(call.mock.calls.filter(([cmd]) => cmd === 'browse_apps').at(-1)?.[1]).toMatchObject({ page: 2, query: '' });
+  expect(list.scrollTop).toBe(1450);
+});
+
 it('discards an old search and preserves filters, scroll, loaded pages and keyboard focus on return', async () => {
   const view = render(<App />);
   await screen.findByText('精选');

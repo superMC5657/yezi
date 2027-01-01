@@ -67,9 +67,11 @@ export function unresolved(row: Install) {
 
 const read = () => tauriInvoke<Snapshot>(CMD.installs, 12_000);
 
-export function useInstalls(capabilities: Capabilities | undefined, downloads: Downloads, confirm: (target: InstallTarget) => void) {
+export function useInstalls(capabilities: Capabilities | undefined, downloads: Downloads,
+  reloadSupport: () => void, confirm: (target: InstallTarget) => void) {
   const canQuery = capabilities?.query === true;
-  const canInstall = capabilities?.install === 'global' || capabilities?.install === 'source';
+  const canInstall = canQuery && (capabilities.install === 'global' || capabilities.install === 'source');
+  const retrySupport = capabilities?.install === 'failed' ? reloadSupport : undefined;
   const canUninstall = capabilities?.uninstall === true;
   const { snapshot, accept, readFailed, reload } = useApkSnapshot(canQuery, read, row => row.installs.some(activeInstall));
   const { tasks, reload: reloadDownloads } = downloads;
@@ -119,7 +121,7 @@ export function useInstalls(capabilities: Capabilities | undefined, downloads: D
   }
 
   const occupied = new Set(snapshot?.installs.filter(unresolved).map(i => i.package_name));
-  return { snapshot, canInstall, canQuery, canUninstall, busy, occupied, readFailed, reload, submit, confirm, current };
+  return { snapshot, canInstall, canQuery, canUninstall, retrySupport, busy, occupied, readFailed, reload, submit, confirm, current };
 }
 
 export const Installs = createContext<ReturnType<typeof useInstalls> | null>(null);

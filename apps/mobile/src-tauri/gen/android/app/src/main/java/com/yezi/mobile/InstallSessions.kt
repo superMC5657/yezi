@@ -20,12 +20,18 @@ internal fun installScope(enabled: Boolean, sdk: Int) = when {
     else -> "source"
 }
 
+internal fun globalInstallAllowed(value: String?): Boolean = when (value) {
+    "0" -> false
+    "1" -> true
+    else -> error("permission_unavailable")
+}
+
 // Android 7 can leave a sealed session pending after the unknown-sources dialog is dismissed.
 @Suppress("DEPRECATION")
 internal fun Context.installAllowed() = BuildConfig.YEZI_INSTALL && if (Build.VERSION.SDK_INT >= PER_SOURCE_INSTALL_API) {
     packageManager.canRequestPackageInstalls()
 } else {
-    Settings.Secure.getInt(contentResolver, Settings.Secure.INSTALL_NON_MARKET_APPS, 0) == 1
+    globalInstallAllowed(Settings.Secure.getString(contentResolver, Settings.Secure.INSTALL_NON_MARKET_APPS))
 }
 
 private fun failure(error: Exception): String = when {
