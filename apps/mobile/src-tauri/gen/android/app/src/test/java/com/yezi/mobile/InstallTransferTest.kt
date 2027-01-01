@@ -12,10 +12,10 @@ import org.junit.Test
 class InstallTransferTest {
     @Test
     fun permissionScopeFollowsCurrentSystem() {
-        assertTrue(globalInstallPermission(24))
-        assertTrue(globalInstallPermission(25))
-        assertFalse(globalInstallPermission(26))
-        assertFalse(globalInstallPermission(36))
+        for (sdk in listOf(24, 25, 26, 36)) {
+            assertEquals("unsupported", installScope(false, sdk))
+            assertEquals(if (sdk < 26) "global" else "source", installScope(true, sdk))
+        }
     }
 
     private val original = ByteArray(512 * 1024 + 43) { it.toByte() }

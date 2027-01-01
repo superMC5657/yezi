@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { App } from '../src/App';
+import { browseAndroid } from './platforms';
 import type { CatalogRow } from '../src/commands';
 import type { BrowsePage, Detail } from '../src/catalog';
 
@@ -61,7 +62,7 @@ beforeEach(() => {
   favorites.mockResolvedValue([]);
   call.mockImplementation(async (name, args) => {
     switch (name) {
-      case 'get_startup_snapshot': return { generation: ++revision, apps: [local] };
+      case 'get_startup_snapshot': return { capabilities: browseAndroid, generation: ++revision, apps: [local] };
       case 'refresh_catalog': return;
       case 'device_info': return null;
       case 'browse_home': return { featured: [local, other], fallback: false, recent: [] };
@@ -100,6 +101,7 @@ it('discards an old search and preserves filters, scroll, loaded pages and keybo
   browse.mockReturnValueOnce(stale.promise)
     .mockResolvedValueOnce({ ...page, total: 2, has_more: true })
     .mockResolvedValueOnce({ items: [other, local], total: 2, has_more: false });
+  tap('搜索应用');
   change('slow');
   await waitFor(() => expect(browse).toHaveBeenCalledTimes(3));
   change('send');

@@ -1,4 +1,5 @@
-use super::{Reply, SessionState, SyncCatalogResult};
+use super::{Reply, Session, SessionState, SyncCatalogResult};
+use std::future::Future;
 use yezi_core::services::CatalogSources;
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -28,22 +29,90 @@ pub(crate) async fn pick_catalog_document(
     app: tauri::AppHandle,
     session: SessionState<'_>,
 ) -> Reply<Option<String>> {
-    let picked = crate::device::invoke(&app, "pickCatalogDocument", serde_json::json!({}))
+    pick(&session, &app).await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grant {
+    Retain,
+    Rollback,
+    Release,
+}
+
+trait Documents: Sync {
+    fn select(&self) -> impl Future<Output = Reply<Option<String>>> + Send;
+    fn grant(&self, action: Grant, key: &str) -> impl Future<Output = bool> + Send;
+}
+
+#[cfg(target_os = "android")]
+impl Documents for tauri::AppHandle {
+    async fn select(&self) -> Reply<Option<String>> {
+        let picked = crate::device::invoke(self, "pickCatalogDocument", serde_json::json!({}))
+            .await
+            .ok_or("document_unavailable")?;
+        Ok(picked
+            .get("key")
+            .and_then(|x| x.as_str())
+            .map(str::to_owned))
+    }
+
+    async fn grant(&self, action: Grant, key: &str) -> bool {
+        let command = match action {
+            Grant::Retain => "retainCatalogDocument",
+            Grant::Rollback => "rollbackCatalogDocument",
+            Grant::Release => "releaseCatalogDocument",
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            crate::device::invoke(self, command, serde_json::json!({"key":key})),
+        )
         .await
-        .ok_or("document_unavailable")?;
-    let Some(key) = picked.get("key").and_then(|x| x.as_str()) else {
+        .ok()
+        .flatten()
+        .is_some()
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+struct NoDocuments;
+
+#[cfg(not(target_os = "android"))]
+impl Documents for NoDocuments {
+    async fn select(&self) -> Reply<Option<String>> {
+        Err("document_unavailable")
+    }
+    async fn grant(&self, _: Grant, _: &str) -> bool {
+        false
+    }
+}
+
+// A late picker reply must not renew a grant removed by a concurrent source edit.
+static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn pick(session: &Session, documents: &impl Documents) -> Reply<Option<String>> {
+    if !session.platform().has_documents() {
+        return Err("document_unavailable");
+    }
+    let revision = session
+        .local(|core| core.catalog().catalog_sources())
+        .await?
+        .revision;
+    let Some(key) = documents.select().await? else {
         return Ok(None);
     };
-    // Re-selecting a saved source renews a revoked grant without discarding its snapshot.
+    let _write = WRITES.lock().await;
     let list = session
         .local(|core| core.catalog().catalog_sources())
         .await?;
-    if list.sources.iter().flatten().any(|item| item == key)
-        && !grant(&app, "retainCatalogDocument", key).await
+    if list.revision != revision {
+        return Err("sources_changed");
+    }
+    if list.sources.iter().flatten().any(|item| item == &key)
+        && !documents.grant(Grant::Retain, &key).await
     {
         return Err("document_unavailable");
     }
-    Ok(Some(key.to_owned()))
+    Ok(Some(key))
 }
 
 #[cfg(target_os = "android")]
@@ -91,18 +160,6 @@ pub(super) async fn read_document(app: tauri::AppHandle, key: String) -> Option<
         .ok()?
 }
 
-#[cfg(target_os = "android")]
-async fn grant(app: &tauri::AppHandle, command: &'static str, key: &str) -> bool {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        crate::device::invoke(app, command, serde_json::json!({"key":key})),
-    )
-    .await
-    .ok()
-    .flatten()
-    .is_some()
-}
-
 #[cfg_attr(target_os = "android", tauri::command)]
 pub(crate) async fn save_catalog_sources(
     #[cfg(target_os = "android")] app: tauri::AppHandle,
@@ -111,8 +168,21 @@ pub(crate) async fn save_catalog_sources(
     sources: Vec<String>,
     confirmed: bool,
 ) -> Reply<CatalogSources> {
+    #[cfg(target_os = "android")]
+    let (session, access) = (&*session, app);
+    #[cfg(not(target_os = "android"))]
+    let access = NoDocuments;
+    save(session, &access, revision, sources, confirmed).await
+}
+
+async fn save(
+    session: &Session,
+    access: &impl Documents,
+    revision: u64,
+    sources: Vec<String>,
+    confirmed: bool,
+) -> Reply<CatalogSources> {
     // Only a successful commit retires prior grants.
-    static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _write = WRITES.lock().await;
     let before = session
         .local(|core| core.catalog().catalog_sources())
@@ -135,16 +205,17 @@ pub(crate) async fn save_catalog_sources(
     if !added.is_empty() && !confirmed {
         return Err("unconfirmed");
     }
-    #[cfg(target_os = "android")]
+    if !added.is_empty() && !session.platform().has_documents() {
+        return Err("document_unavailable");
+    }
     let mut retained = Vec::new();
-    #[cfg(target_os = "android")]
     for key in &added {
         // A timed-out Android invocation can still retain the grant. The native
         // grant queue processes its rollback after the original request.
         retained.push(key.as_str());
-        if !grant(&app, "retainCatalogDocument", key).await {
+        if !access.grant(Grant::Retain, key).await {
             for other in retained {
-                grant(&app, "rollbackCatalogDocument", other).await;
+                access.grant(Grant::Rollback, other).await;
             }
             return Err("document_unavailable");
         }
@@ -155,22 +226,22 @@ pub(crate) async fn save_catalog_sources(
                 .save_document_sources(revision, sources, confirmed)
         })
         .await;
-    #[cfg(target_os = "android")]
     match &saved {
-        Ok(value) => {
+        Ok(value) if session.platform().has_documents() => {
             for key in documents(&previous) {
                 if !value
                     .sources
                     .as_ref()
                     .is_some_and(|items| items.contains(&key))
                 {
-                    grant(&app, "releaseCatalogDocument", &key).await;
+                    access.grant(Grant::Release, &key).await;
                 }
             }
         }
+        Ok(_) => {}
         Err(_) => {
             for key in retained {
-                grant(&app, "rollbackCatalogDocument", key).await;
+                access.grant(Grant::Rollback, key).await;
             }
         }
     }
@@ -180,8 +251,112 @@ pub(crate) async fn save_catalog_sources(
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
-    use crate::session::{snapshot, Refresh, Session};
+    use crate::session::{snapshot, Refresh};
     use std::time::Duration;
+
+    #[derive(Default)]
+    struct Picker {
+        selection: Option<String>,
+        hold: bool,
+        started: tokio::sync::Notify,
+        resume: tokio::sync::Notify,
+        actions: std::sync::Mutex<Vec<(Grant, String)>>,
+    }
+
+    impl Documents for Picker {
+        async fn select(&self) -> Reply<Option<String>> {
+            if self.hold {
+                self.started.notify_one();
+                self.resume.notified().await;
+            }
+            Ok(self.selection.clone())
+        }
+
+        async fn grant(&self, action: Grant, key: &str) -> bool {
+            self.actions.lock().unwrap().push((action, key.into()));
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_only_session_rejects_new_documents_and_preserves_saved_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = (root.path().to_owned(), root.path().join("cache"));
+        let session = Session {
+            platform: super::super::Platform::Ios,
+            ..Session::default()
+        };
+        session.open(move || Ok(paths), || {}).await.unwrap();
+        let rev = catalog_sources(&session).await.unwrap().revision;
+        let url = "https://fixture.invalid/remote.json".to_string();
+        let saved = save_catalog_sources(&session, rev, vec![url.clone()], true)
+            .await
+            .unwrap();
+        let picker = Picker::default();
+        assert_eq!(pick(&session, &picker).await, Err("document_unavailable"));
+        let mixed = vec![url, format!("document:{:064x}", 1)];
+        assert_eq!(
+            save(&session, &picker, saved.revision, mixed, true)
+                .await
+                .unwrap_err(),
+            "document_unavailable"
+        );
+        assert!(picker.actions.lock().unwrap().is_empty());
+        let after = catalog_sources(&session).await.unwrap();
+        assert_eq!(after.sources, saved.sources);
+        assert_eq!(after.revision, saved.revision);
+        assert!(session.shutdown().await);
+    }
+
+    #[tokio::test]
+    async fn renews_only_current_grants_and_rolls_back_only_new_documents() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = (root.path().to_owned(), root.path().join("cache"));
+        let session = Session::default();
+        session.open(move || Ok(paths), || {}).await.unwrap();
+        let rev = catalog_sources(&session).await.unwrap().revision;
+        let first = format!("document:{:064x}", 1);
+        let second = format!("document:{:064x}", 2);
+        let mut picker = Picker::default();
+        assert_eq!(pick(&session, &picker).await.unwrap(), None);
+        picker.selection = Some(first.clone());
+        assert_eq!(pick(&session, &picker).await.unwrap(), picker.selection);
+        assert!(picker.actions.lock().unwrap().is_empty());
+        let saved = save(&session, &picker, rev, vec![first.clone()], true)
+            .await
+            .unwrap();
+        assert_eq!(pick(&session, &picker).await.unwrap(), picker.selection);
+        let bad = vec![first.clone(), second.clone(), "https://".into()];
+        assert!(save(&session, &picker, saved.revision, bad, true)
+            .await
+            .is_err());
+        assert_eq!(
+            catalog_sources(&session).await.unwrap().sources,
+            saved.sources
+        );
+
+        picker.hold = true;
+        let changed = async {
+            picker.started.notified().await;
+            save(&session, &picker, saved.revision, vec![], false)
+                .await
+                .unwrap();
+            picker.resume.notify_one();
+        };
+        let (late, ()) = tokio::join!(pick(&session, &picker), changed);
+        assert_eq!(late, Err("sources_changed"));
+        assert_eq!(
+            *picker.actions.lock().unwrap(),
+            [
+                (Grant::Retain, first.clone()),
+                (Grant::Retain, first.clone()),
+                (Grant::Retain, second.clone()),
+                (Grant::Rollback, second),
+                (Grant::Release, first),
+            ]
+        );
+        assert!(session.shutdown().await);
+    }
 
     #[tokio::test]
     async fn saves_only_confirmed_sources_and_old_ack_does_not_clear_new_notification() {

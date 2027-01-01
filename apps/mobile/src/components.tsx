@@ -105,10 +105,10 @@ export function AppIcon({ app, online, size = 'md' }: {
   );
 }
 
-export function AppList({ apps, open, online, recent }: {
-  apps: CatalogRow[]; open: OpenApp; online: boolean; recent?: boolean;
+export function AppList({ apps, open, online, recent, featured }: {
+  apps: CatalogRow[]; open: OpenApp; online: boolean; recent?: boolean; featured?: boolean;
 }) {
-  return <ul>{apps.map(app => (
+  return <ul className={featured ? 'card-grid card-grid-compact featured-card-grid' : undefined}>{apps.map(app => (
     <li key={app.id}>
       <button className="app-card" onClick={() => open(app)} aria-label={t(`查看 ${app.name} 详情`, `View details for ${app.name}`)}>
         <AppIcon app={app} online={online} />

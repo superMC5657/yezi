@@ -9,7 +9,7 @@ use yezi_core::services::{prepare_mirror_input, AndroidProxyStatus};
 pub(super) struct Watch {
     pub(super) changed: Arc<tokio::sync::Notify>,
     observer: std::sync::OnceLock<()>,
-    attached: tokio::sync::OnceCell<()>,
+    attached: tokio::sync::OnceCell<serde_json::Value>,
 }
 
 impl Watch {
@@ -27,7 +27,6 @@ impl Watch {
                     .await
                     .ok()
                     .flatten()
-                    .map(|_| ())
                     .ok_or(())
             })
             .await;
@@ -69,7 +68,9 @@ impl Watch {
                     }
                     Ok(())
                 });
-                crate::device::invoke(&app, "networkStatus", serde_json::json!(channel)).await
+                let channel = serde_json::json!(channel);
+                crate::device::invoke(&app, "networkStatus", channel.clone()).await?;
+                Some(channel)
             },
         )
         .await;
@@ -80,18 +81,36 @@ impl Watch {
 pub(crate) struct NetworkSettings {
     active_mirror: String,
     generation: String,
-    proxy: AndroidProxyStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proxy: Option<AndroidProxyStatus>,
     quotas: Option<Vec<HostQuotaEvent>>,
 }
 
 #[cfg_attr(target_os = "android", tauri::command)]
 pub(crate) async fn network_settings(
     #[cfg(target_os = "android")] app: tauri::AppHandle,
+    #[cfg(target_os = "android")] recheck: Option<bool>,
     session: SessionState<'_>,
 ) -> Reply<NetworkSettings> {
     let core = session.running().await?;
+    let system_proxy = session.platform().has_system_proxy();
     #[cfg(target_os = "android")]
-    session.1.attach(app, &core).await;
+    if system_proxy {
+        // Reuse the private channel on an explicit retry. Ordinary reads and
+        // change notifications only consume the most recent observation.
+        if let (Some(true), Some(channel)) = (recheck, session.network.attached.get()) {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                crate::device::invoke(&app, "networkStatus", channel.clone()),
+            )
+            .await
+            .ok()
+            .flatten()
+            .ok_or("read_failed")?;
+        } else {
+            session.network.attach(app, &core).await;
+        }
+    }
     let network = core.network();
     tokio::task::spawn_blocking(move || {
         let (generation, proxy) = network.android_session();
@@ -103,7 +122,7 @@ pub(crate) async fn network_settings(
         Ok(NetworkSettings {
             active_mirror,
             generation,
-            proxy,
+            proxy: system_proxy.then_some(proxy),
             quotas,
         })
     })
@@ -192,14 +211,14 @@ mod tests {
         let core = session.open(paths(), || {}).await.unwrap();
         assert_eq!(
             network_settings(&session).await.unwrap().proxy,
-            AndroidProxyStatus::Unavailable
+            Some(AndroidProxyStatus::Unavailable)
         );
         let facts = json!({"sequence":1,"network":12,"proxy":{"kind":"manual","host":"local.example","port":8080,"exclusions":[]}});
         core.network()
             .update_android_network(serde_json::from_value(facts).unwrap());
         let before = network_settings(&session).await.unwrap();
         assert_eq!(before.active_mirror, "direct");
-        assert_eq!(before.proxy, AndroidProxyStatus::System);
+        assert_eq!(before.proxy, Some(AndroidProxyStatus::System));
         assert_eq!(
             switch_mirror(&session, "mirror.example".into())
                 .await
@@ -225,6 +244,23 @@ mod tests {
         let wire = serde_json::to_string(&current).unwrap();
         assert!(!wire.contains("pass") && !wire.contains("local.example"));
         assert_eq!(current.active_mirror, "https://mirror.example");
+        let invalid = json!({"sequence":2,"network":12,"proxy":{"kind":"manual","host":"bad@proxy.example","port":8080,"exclusions":[]}});
+        let route = core.network();
+        assert!(route.update_android_network(serde_json::from_value(invalid).unwrap()));
+        let failed = network_settings(&session).await.unwrap();
+        assert_eq!(failed.proxy, Some(AndroidProxyStatus::Unavailable));
+        assert_eq!(failed.active_mirror, current.active_mirror);
+        assert!(!serde_json::to_string(&failed)
+            .unwrap()
+            .contains("proxy.example"));
+        let direct = json!({"sequence":3,"network":12,"proxy":{"kind":"direct"}});
+        assert!(route.update_android_network(serde_json::from_value(direct).unwrap()));
+        let stale = json!({"sequence":2,"network":12,"proxy":{"kind":"unavailable"}});
+        assert!(!route.update_android_network(serde_json::from_value(stale).unwrap()));
+        let recovered = network_settings(&session).await.unwrap();
+        assert_eq!(recovered.proxy, Some(AndroidProxyStatus::Direct));
+        assert_eq!(recovered.active_mirror, current.active_mirror);
+        drop(route);
         core.events.emit(CoreEvent::QuotaUpdated(HostQuotaEvent {
             host: "github.com".into(),
             resource: QuotaResource::Core,
@@ -235,19 +271,33 @@ mod tests {
         }));
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            session.1.changed.notified(),
+            session.network.changed.notified(),
         )
         .await
         .unwrap();
         core.events.emit(CoreEvent::OAuthExpired);
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            session.1.changed.notified(),
+            session.network.changed.notified(),
         )
         .await
         .unwrap();
         assert!(session.shutdown().await);
         drop(core);
+        let generic = Session {
+            platform: super::super::Platform::Ios,
+            ..Session::default()
+        };
+        generic.open(paths(), || {}).await.unwrap();
+        let restored = network_settings(&generic).await.unwrap();
+        assert_eq!(restored.active_mirror, current.active_mirror);
+        assert!(serde_json::to_value(restored)
+            .unwrap()
+            .get("proxy")
+            .is_none());
+        assert!(generic.network.attached.get().is_none());
+        assert!(generic.shutdown().await);
+
         let reopened = Session::default();
         reopened.open(paths(), || {}).await.unwrap();
         assert_eq!(

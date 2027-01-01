@@ -31,6 +31,7 @@ pub(super) fn notify(app: &tauri::AppHandle) {
 
 #[cfg_attr(target_os = "android", tauri::command)]
 pub(crate) async fn apk_downloads(session: SessionState<'_>) -> Reply<ApkSnapshot> {
+    session.platform().require_apk()?;
     session.running().await?.apk_downloads().await
 }
 
@@ -43,6 +44,7 @@ pub(crate) async fn cancel_apk_download(
 ) -> Reply<ApkSnapshot> {
     #[cfg(target_os = "android")]
     validate_envelope(&envelope)?;
+    session.platform().require_apk()?;
     let snapshot = session
         .running()
         .await?
@@ -62,6 +64,7 @@ pub(crate) async fn start_apk_download(
 ) -> Reply<ApkSnapshot> {
     #[cfg(target_os = "android")]
     validate_envelope(&envelope)?;
+    session.platform().require_apk()?;
     let core = session.running().await?;
     #[cfg(target_os = "android")]
     let (device, inspect, changed) = {

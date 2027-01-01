@@ -33,6 +33,15 @@ BROWSE = """E: application (line=1)
 
 
 class CandidateTests(unittest.TestCase):
+    def test_android_registry_cannot_hide_a_second_table_or_duplicate(self):
+        registry = "tauri::generate_handler![session::read, device::probe,]"
+        commands = {"read", "probe"}
+        apk.check_handlers(registry, commands)
+        for invalid in ("", registry + "tauri::generate_handler![other]",
+                        registry.replace("probe", "read,probe"), registry.replace("probe", "other")):
+            with self.subTest(source=invalid), self.assertRaises(SystemExit):
+                apk.check_handlers(invalid, commands)
+
     @patch.dict("os.environ", ANDROID_HOME="sdk")
     @patch("subprocess.check_output")
     def test_jni_method_must_keep_its_instance_signature(self, dump):

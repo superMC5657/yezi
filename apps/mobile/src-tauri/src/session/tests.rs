@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{json, to_value};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
 use tokio::{
@@ -35,18 +35,22 @@ fn refresh_reason_is_a_single_known_ipc_value() {
 #[test]
 fn unknown_is_omitted_and_an_authoritative_empty_list_is_preserved() {
     let mut projection = Snapshot {
+        capabilities: Platform::Android.without_installs(),
         generation: 1,
         startup_catalog_sync_token: None,
         apps: None,
         appearance: None,
         host_quotas: None,
     };
-    assert_eq!(to_value(&projection).unwrap(), json!({"generation":1}));
+    assert_eq!(
+        to_value(&projection).unwrap(),
+        json!({"capabilities":Platform::Android.without_installs(),"generation":1})
+    );
     projection.apps = Some(vec![]);
     projection.host_quotas = Some(vec![]);
     assert_eq!(
         to_value(projection).unwrap(),
-        json!({"generation":1,"apps":[],"host_quotas":[]})
+        json!({"capabilities":Platform::Android.without_installs(),"generation":1,"apps":[],"host_quotas":[]})
     );
 }
 
@@ -55,7 +59,7 @@ async fn failed_path_resolution_can_retry_and_cache_loss_preserves_private_datab
     let dir = tempfile::tempdir().unwrap();
     let session = Session::default();
     assert!(matches!(
-        session.open(|| Err(NO_STORAGE), || {}).await,
+        session.open::<Directories>(|| Err(NO_STORAGE), || {}).await,
         Err(NO_STORAGE)
     ));
     assert!(matches!(
@@ -181,7 +185,7 @@ async fn a_lagged_stream_invalidates_once_before_continuing_live() {
     assert!(core.spawn_observer(observe(
         stream,
         move || tx.send(()).unwrap(),
-        session.1.changed.clone()
+        session.network.changed.clone()
     )));
     assert_eq!(
         timeout(Duration::from_secs(3), rx.recv()).await.unwrap(),
@@ -383,4 +387,53 @@ async fn recreating_a_webview_keeps_the_attempt_and_shutdown_cancels_it() {
     assert!(drained);
     assert_eq!(receipt.unwrap_err(), STOPPED);
     assert!(finish.send(response(false)).is_err());
+}
+
+#[tokio::test]
+async fn each_unwritable_private_directory_aborts_before_database_creation() {
+    for which in ["data", "cache", "logs"] {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join(which);
+        std::fs::write(&blocked, b"keep").unwrap();
+        let paths = Directories {
+            data: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            logs: dir.path().join("logs"),
+        };
+        let session = Session::default();
+        assert!(matches!(
+            session.open(move || Ok(paths), || {}).await,
+            Err("startup_failed")
+        ));
+        assert!(session.running().await.is_err());
+        assert_eq!(std::fs::read(&blocked).unwrap(), b"keep");
+        assert!(!dir.path().join("data/yezi.db").exists());
+        assert!(session.shutdown().await);
+    }
+}
+
+#[tokio::test]
+async fn shutdown_during_a_platform_read_discards_the_reply_and_cannot_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::default();
+    session.open(sandbox(dir.path()), || {}).await.unwrap();
+    let (started, ready) = oneshot::channel();
+    let (finish, pending) = oneshot::channel();
+    let (result, ()) = tokio::join!(
+        session.startup(async {
+            started.send(()).unwrap();
+            pending.await.unwrap();
+            Err("unavailable")
+        }),
+        async {
+            ready.await.unwrap();
+            assert!(session.shutdown().await);
+            finish.send(()).unwrap();
+        }
+    );
+    assert!(matches!(result, Err(STOPPED)));
+    assert!(matches!(
+        session.open(sandbox(dir.path()), || {}).await,
+        Err(STOPPED)
+    ));
 }

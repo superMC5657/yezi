@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { CatalogSources } from '../src/CatalogSources';
 import { useStartup } from '../src/useStartup';
 import type { SyncReport } from '../src/catalogSourcesApi';
+import { browseAndroid, installAndroid, ios } from './platforms';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
@@ -23,7 +24,7 @@ const ack = vi.fn<(...args: unknown[]) => Promise<unknown>>();
 
 beforeEach(() => {
   vi.resetAllMocks();
-  startup.mockResolvedValue({ generation: 1, apps: [] });
+  startup.mockResolvedValue({ generation: 1, apps: [], capabilities: installAndroid });
   read.mockResolvedValue({ revision: 1, primary: 'official', sources: [] });
   pick.mockResolvedValue(documentKey);
   refresh.mockResolvedValue(synced);
@@ -252,4 +253,52 @@ it.each([true, false])('checks a newly saved document offline after old reconnec
   await act(async () => receive());
   await screen.findByText(/离线，仅同步本地文档/);
   expect(refresh.mock.calls).toEqual([[{ reason: 'reconnect' }], [{ reason: 'documents' }]]);
+});
+
+it('manages remote sources without document access, retaining existing opaque entries', async () => {
+  startup.mockResolvedValue({ generation: 1, apps: [], capabilities: ios });
+  read.mockResolvedValue({ revision: 1, sources: [documentKey] });
+  save.mockResolvedValue({ revision: 2, sources: [documentKey, url] });
+  await expand();
+  expect(screen.queryByText('选择文档')).toBeNull();
+  expect(screen.queryByLabelText('重新选择文档 1')).toBeNull();
+  expect(screen.getByText('此设备无法读取本地文档')).toBeTruthy();
+  expect(document.body.innerHTML).not.toContain('ffffffff');
+  click('添加源');
+  fireEvent.change(screen.getByLabelText('额外源地址 2'), { target: { value: url } });
+  click('保存并同步');
+  click('确认保存');
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+  expect(save).toHaveBeenCalledWith({ revision: 1, sources: [documentKey, url], confirmed: true });
+  expect(pick).not.toHaveBeenCalled();
+});
+
+it.each([browseAndroid, installAndroid])('drops a stale picker receipt after replacing sources ($install)', async capabilities => {
+  startup.mockResolvedValue({ generation: 1, apps: [], capabilities });
+  read.mockResolvedValueOnce({ revision: 1, sources: [documentKey] }).mockResolvedValue({ revision: 2, sources: [url] });
+  let finish!: () => void;
+  pick.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(documentKey); }));
+  await expand();
+  expect(document.body.innerHTML).not.toContain('ffffffff');
+  click('重新选择文档 1');
+  await act(async () => { window.dispatchEvent(new Event('yezi://catalog-changed')); });
+  await act(async () => finish());
+  expect(screen.getByDisplayValue(url)).toBeTruthy();
+  expect(screen.queryByText(/本地文档/)).toBeNull();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(save).not.toHaveBeenCalled();
+});
+
+it('keeps a retry when a stale picker reply is followed by a failed re-read', async () => {
+  read.mockResolvedValueOnce({ revision: 1, sources: [documentKey] })
+    .mockRejectedValueOnce('private')
+    .mockResolvedValue({ revision: 2, sources: [url] });
+  pick.mockRejectedValueOnce('sources_changed');
+  await expand();
+  click('重新选择文档 1');
+  await screen.findByText(/暂时无法读取/);
+  click('重试');
+  await screen.findByDisplayValue(url);
+  expect(screen.queryByText(/private|ffffffff/)).toBeNull();
+  expect(save).not.toHaveBeenCalled();
 });

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { installAndroid } from './platforms';
 import type { DownloadTask } from '../src/useDownloads';
 import type { Install, InstallPreview, ManagedApp } from '../src/useInstalls';
 
@@ -57,7 +58,7 @@ beforeEach(() => {
   settings.mockResolvedValue();
   vi.mocked(invoke).mockImplementation(async (name, args) => {
     switch (name) {
-      case 'get_startup_snapshot': return { generation: 1, apps: preview ? [app] : [] };
+      case 'get_startup_snapshot': return { capabilities: installAndroid, generation: 1, apps: preview ? [app] : [] };
       case 'device_info': return null;
       case 'refresh_catalog': return;
       case 'favorite_apps': return [];
@@ -562,4 +563,21 @@ it('uses current per-source settings for an Android 7 download after an OS upgra
   await signal('focus');
   await screen.findByText(/未获得来源授权/);
   expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it('requires a fresh preview and a new tap after a failed permission recheck', async () => {
+  previewInstall.mockResolvedValueOnce({ id: 'consumed', previous: null, source_changed: false })
+    .mockResolvedValue({ id: 'fresh', previous: null, source_changed: false });
+  submit.mockRejectedValueOnce('permission_unavailable').mockResolvedValue(snapshot(2, 'pending'));
+  await prompt();
+  click('确认安装');
+  await screen.findByText(/无法读取来源授权/);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(previewInstall).toHaveBeenCalledTimes(2);
+  expect(settings).not.toHaveBeenCalled();
+  click('确认安装');
+  await dismissed();
+  expect(submit.mock.calls.map(([args]) => args.request)).toMatchObject([
+    { previewId: 'consumed' }, { previewId: 'fresh' },
+  ]);
 });

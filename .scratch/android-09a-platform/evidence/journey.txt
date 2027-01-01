@@ -1,0 +1,166 @@
+preview_apk_install unavailable
+preview_apk_link unavailable
+manage_apk unavailable
+install_settings unavailable
+install_permission unavailable
+check_apk_updates unavailable
+install_apk stale
+before and after 0
+inbox 0
+installed 0e06cdf34b665f0dd10f00e24f24bd42e9412c54c71b6aed94e3c3e1e4295e30
+installed 0e06cdf34b665f0dd10f00e24f24bd42e9412c54c71b6aed94e3c3e1e4295e30
+release v2.5.0 available
+asset org.yezi.fixture ['YeziFixture-universal.apk']
+download verified None ebbda63474a587dafd19a8890db06d2b978c0f986d3df9af5a56180a562eafb4 25
+replay-browse-mine 77586
+replay-browse-verified 73086
+preview_apk_install unavailable
+preview_apk_link unavailable
+manage_apk unavailable
+install_settings unavailable
+install_permission unavailable
+check_apk_updates unavailable
+install_apk stale
+before and after 0
+inbox 0
+installed 46aa06d99f7650486ae32197c3f9ab3ab6a1653a2bc223b3fab8bfc95457554d
+replay-install-verified 81694
+replay-confirm 126655
+replay-explain 128785
+inbox 0
+replay-settings 109516
+replay-denied 139034
+inbox 0
+replay-granted 140274
+inbox 0
+replay-system 91058
+Do you want to install this app? [133,1135][714,1192]
+CANCEL [569,1266][771,1408]
+INSTALL [771,1266][978,1408]
+db 1|1|0
+inbox 1
+records True [('cancelled', 25)] []
+db 1|0|0
+inbox 1
+replay-cancelled 89673
+Do you want to install this app? [133,1135][714,1192]
+CANCEL [569,1266][771,1408]
+INSTALL [771,1266][978,1408]
+db 1|0|0
+2|1|0
+inbox 2
+reclaim 2677
+Do you want to install this app? [133,1135][714,1192]
+CANCEL [569,1266][771,1408]
+INSTALL [771,1266][978,1408]
+replay-reclaimed 531850
+db 1|0|0
+2|1|0
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+receiver 3105
+inbox checksum 2e4131fe780f77375bc25f10e74a1d52a4bc8979d0799fb2c8b7d093bded6557
+installed 6a1acf6be79e3dacfbeff73d9795e4b5d4084a602b08b1be696c5503013dfbbe
+replay-receipt-browse 72385
+records False [] []
+records False [] []
+preview_apk_install unavailable
+preview_apk_link unavailable
+manage_apk unavailable
+install_settings unavailable
+install_permission unavailable
+check_apk_updates unavailable
+install_apk stale
+before and after 2
+db 1|0|0
+2|1|0
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+unchanged receipt True
+installed 8e911971e72888d950a885254d8da2faff6f2928b937b626197dfab6983d04c1
+replay-receipt-unknown 96900
+records True [('unknown', 25)] []
+db 1|0|0
+2|1|0
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+records True [('unknown', 25)] []
+db 1|0|0
+2|1|0
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+installed 46aa06d99f7650486ae32197c3f9ab3ab6a1653a2bc223b3fab8bfc95457554d
+records True [('installed', 25)] [('confirmed', 25)]
+db 1|0|0
+2|0|1
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+records True [('installed', 25)] [('confirmed', 25)]
+records True [('installed', 25)] [('confirmed', 25)]
+db 1|0|0
+2|0|1
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+replay-receipt-done 114436
+replay-installed 87002
+records True [('installed', 25)] [('confirmed', 25)]
+replay-update-found 123859
+release v2.6.0 available
+asset org.yezi.fixture ['YeziFixture-universal.apk']
+download verified None 37f5d841a11b08f13b0869aadc15415e1039a8e7f4e2e1c31560b214e7d0a7c5 26
+replay-upgrade-task 81028
+db 1|0|0
+2|0|1
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+replay-upgrade-confirm 130792
+Do you want to update this app? [133,1135][732,1192]
+CANCEL [575,1266][777,1408]
+UPDATE [777,1266][978,1408]
+db 1|0|0
+2|0|1
+3|1|0
+inbox 3
+sample versionCode=25 minSdk=24 targetSdk=36
+replay-update-system 95382
+records True [('installed', 26)] [('confirmed', 26)]
+db 1|0|0
+2|0|1
+3|0|1
+inbox 3
+sample versionCode=26 minSdk=24 targetSdk=36
+upgraded 37f5d841a11b08f13b0869aadc15415e1039a8e7f4e2e1c31560b214e7d0a7c5
+replay-upgraded 115031
+replay-launched 42480
+replay-manage 155209
+replay-uninstall-confirm 176423
+Do you want to uninstall this app? [70,1125][1010,1182]
+CANCEL [608,1262][810,1404]
+OK [810,1262][978,1404]
+replay-remove-system 134274
+records True [('installed', 26)] [('confirmed', 26)]
+db 1|0|0
+2|0|1
+3|0|1
+inbox 3
+sample versionCode=26 minSdk=24 targetSdk=36
+replay-unlink 175057
+records True [('installed', 26)] [('removed', 26)]
+db 1|0|0
+2|0|1
+3|0|1
+inbox 3
+replay-uninstalled 106006
+
+--- HTTPS ---
+127.0.0.1 - - [01/Jan/2027 20:39:57] "GET /repos/yezi/fixture/releases/latest HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 20:39:57] "GET /repos/yezi/fixture HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 20:39:57] code 404, message Not Found
+127.0.0.1 - - [01/Jan/2027 20:39:57] "GET /repos/yezi/fixture/readme HTTP/1.1" 404 -
+127.0.0.1 - - [01/Jan/2027 20:39:57] "GET /yezi/fixture/releases/download/v2.5.0/YeziFixture-universal.apk HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 20:42:24] "GET /repos/yezi/fixture/releases/latest HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 20:42:27] "GET /repos/yezi/fixture/releases/latest HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 20:42:27] "GET /repos/yezi/fixture HTTP/1.1" 200 -
+127.0.0.1 - - [01/Jan/2027 20:42:27] code 404, message Not Found
+127.0.0.1 - - [01/Jan/2027 20:42:27] "GET /repos/yezi/fixture/readme HTTP/1.1" 404 -
+127.0.0.1 - - [01/Jan/2027 20:42:28] "GET /yezi/fixture/releases/download/v2.6.0/YeziFixture-universal.apk HTTP/1.1" 200 -

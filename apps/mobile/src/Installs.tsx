@@ -33,7 +33,7 @@ export function InstallAction({ task, current, downloads, openDetail }: {
 }) {
   const installs = useContext(Installs)!;
   const { snapshot, readFailed, reload } = installs;
-  if (!snapshot?.enabled) return null;
+  if (!snapshot?.enabled || !installs.canInstall) return null;
   const row = snapshot.installs.find(i => i.attempt_id === task.attempt_id);
   const pending = row && unresolved(row);
   const installed = row?.status === 'installed';
@@ -46,7 +46,7 @@ export function InstallAction({ task, current, downloads, openDetail }: {
   const show = eligible(task) && current && !pending && (!installed || redownload);
   return <>
     {row && !(changed && task.reason === 'file_changed') && (
-      <p className="task-status" role="status">
+      <p className="task-status install-status" role="status">
         <Icon aria-hidden="true" className={Icon === LoaderCircle ? 'icon-spin' : undefined} />
         {redownload ? t('如需再次安装，请重新下载并核验。', 'To install again, download and verify the file again.') : statusText[row.status]()}
       </p>
@@ -202,6 +202,7 @@ export function InstallDialog({ target, name, downloads }: {
       await tauriInvoke<void>(CMD.installSettings, 4_000);
     } catch {
       if (request !== settingsRequest.current || document.hidden || paused.current) return;
+      retry();
       setMessage({ code: 'settings_unavailable' });
       setPermission(undefined);
     }
@@ -249,7 +250,11 @@ export function InstallDialog({ target, name, downloads }: {
       if (!mounted.current) {
         if (error !== 'file_changed') notifyToast(appName + ' · ' + feedback(error), 'warning');
       } else if (error === 'permission_required') setPermission('ask');
-      else setMessage({ code: error });
+      else {
+        // Submission consumes the preview even on a rejected or interrupted attempt.
+        retry();
+        setMessage({ code: error });
+      }
     } finally {
       pending.current = false;
     }

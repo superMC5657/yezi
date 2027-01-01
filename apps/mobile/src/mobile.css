@@ -179,10 +179,16 @@ button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 button:focus-visible { outline-offset: -1px; }
 .btn-fluent { line-height: 1.3; }
 
-.hero-banner, .featured-shelf-card { text-align: start; }
-.hero-banner { min-height: 0; }
-.hero-content { padding: 16px; gap: 10px; }
-.hero-title { font-size: var(--font-xl); gap: 12px; }
+.hero-banner { text-align: start; min-height: 0; border: none; margin-bottom: 8px; }
+.hero-content { padding: 12px; gap: 6px; overflow-wrap: anywhere; }
+.hero-title { font-size: var(--font-lg); gap: 8px; max-width: 100%; flex-wrap: nowrap; }
+.hero-title > span:last-child {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
 .hero-link {
   display: inline-flex;
   align-items: center;
@@ -196,15 +202,7 @@ button:focus-visible { outline-offset: -1px; }
   .hero-title > .app-icon-frame { display: none; }
 }
 .featured-card-grid > li { min-width: 0; }
-.featured-shelf-card {
-  width: 100%;
-  height: 100%;
-  flex-direction: row;
-  align-items: center;
-  padding: 12px;
-  gap: 10px;
-}
-.featured-shelf-card:not(:hover):not(:focus-within) { contain-intrinsic-block-size: auto 42px; }
+.featured-card-grid { row-gap: 0; margin-bottom: 0; }
 
 .search, .filters, .detail-actions { display: flex; align-items: center; }
 .search {
@@ -315,6 +313,10 @@ button:focus-visible { outline-offset: -1px; }
   color: var(--text-primary);
   font-weight: var(--font-weight-medium);
   font-size: var(--font-md);
+}
+.apk-task .install-status {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
 }
 .task-status { margin-top: 6px; color: var(--text-primary); }
 .task-status svg { flex: none; width: 16px; height: 16px; stroke-width: 1.5; }

@@ -46,6 +46,15 @@ def dex_classes(data):
         yield data[start + 1:data.index(0, start + 1)]
 
 
+def check_handlers(source, commands):
+    # Both channels use the same Android registry and recheck each restricted action.
+    handlers = re.findall(r"tauri::generate_handler!\s*\[(.*?)\]", source, re.S)
+    require(len(handlers) == 1, "Expected one shared Android command registry")
+    names = [item.strip().split("::")[-1] for item in handlers[0].split(",") if item.strip()]
+    require(len(names) == len(commands) and set(names) == commands,
+            "Registered handlers must match the generated Android grants")
+
+
 def check_acl():
     schemas = SHELL / "gen/schemas"
     manifest = json.loads((schemas / "acl-manifests.json").read_bytes())["__app-acl__"]
@@ -59,10 +68,11 @@ def check_acl():
             "Unexpected command grant")
     commands = {name for key in GRANTS for name in manifest["permissions"][key]["commands"]["allow"]}
     require(commands == COMMANDS, f"Unexpected app commands: {commands}")
-    source = (SHELL / "src/lib.rs").read_text(encoding="utf8")
-    handler = re.search(r"tauri::generate_handler!\[(.*?)\]", source, re.S)
-    require(handler and {item.strip().split("::")[-1] for item in handler[1].split(",") if item.strip()} == commands,
-            "Registered handlers must match the generated Android grants")
+    check_handlers((SHELL / "src/lib.rs").read_text(encoding="utf8"), commands)
+    frontend = (SHELL.parent / "src/commands.ts").read_text(encoding="utf8")
+    table = re.search(r"export const CMD\s*=\s*\{(.*?)\}\s*as const", frontend, re.S)
+    require(table and set(re.findall(r":\s*'([a-z_]+)'", table[1])) == commands,
+            "Frontend commands must match the generated Android grants")
     print("Local main:", sorted(commands))
 
 

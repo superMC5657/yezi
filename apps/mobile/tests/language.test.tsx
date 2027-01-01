@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { installAndroid } from './platforms';
 import { description, setLanguage, shared, type Language } from '../src/i18n';
 import type { Appearance } from '../src/appearance';
 import type { DownloadTask } from '../src/useDownloads';
@@ -43,7 +44,7 @@ beforeEach(() => {
   network.mockResolvedValue({ generation: '1', proxy: 'direct', active_mirror: 'direct', quotas: [] });
   vi.mocked(invoke).mockImplementation(async (name, args) => {
     switch (name) {
-      case 'get_startup_snapshot': return { generation: 1, appearance: appearance(), apps: [app] };
+      case 'get_startup_snapshot': return { capabilities: installAndroid, generation: 1, appearance: appearance(), apps: [app] };
       case 'settings_anchor': return anchor();
       case 'network_settings': return network();
       case 'catalog_sources': return { revision: 1, sources: [] };
@@ -105,6 +106,7 @@ it('changes language without resetting discovery, restores both focus targets an
   const first = render(<App />);
   await screen.findByRole('heading', { name: '精选' });
   await click('发现');
+  await click('搜索应用');
   const field = screen.getByRole('searchbox', { name: '搜索应用' });
   fireEvent.change(field, { target: { value: '原文' } });
   await click('我的');
@@ -137,6 +139,7 @@ it('uses the persisted language for navigation, filters, descriptions, APKs and 
   expect(within(screen.getByRole('main', { name: 'Home' })).getByText('For testing')).toBeTruthy();
   expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeTruthy();
   await click('Discover');
+  await click('Search apps');
   expect(screen.getByRole('searchbox', { name: 'Search apps' })).toBeTruthy();
   await click('Category, currently All categories');
   await click('Network');

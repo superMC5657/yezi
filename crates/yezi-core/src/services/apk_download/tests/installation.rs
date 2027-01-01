@@ -175,6 +175,34 @@ async fn observe(rt: &CoreRuntime, query: Value) -> Value {
 }
 
 #[tokio::test]
+async fn prompts_are_distinct_and_only_the_private_binding_matches_the_verified_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    complete(&rt, ApkChecksum::Available).await;
+    let mut decision = request(2, None);
+    let system = Bridge {
+        package: Some(json!({"status":"absent"})),
+        ..Bridge::default()
+    };
+    let prompt = || rt.apk_install_prompt(decision.attempt_id.clone(), &system);
+    let (first, binding) = prompt().await.unwrap();
+    let (second, same) = prompt().await.unwrap();
+    assert_ne!(first.id, second.id);
+    assert_eq!(binding, same);
+    assert_eq!(decision.preview_id, binding);
+    assert!(!to_value(&first).unwrap().to_string().contains(&binding));
+    decision.preview_id = first.id;
+    assert!(rt
+        .start_apk_install(decision.clone(), device(), system)
+        .await
+        .is_err());
+    decision.preview_id = binding;
+    rt.start_apk_install(decision, device(), bridge(&rt))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn consent_is_separate_from_the_download_and_is_checked_for_every_retry() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime(&dir);

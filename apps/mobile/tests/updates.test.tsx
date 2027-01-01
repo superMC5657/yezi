@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { installAndroid } from './platforms';
 import type { ManagedApp } from '../src/useInstalls';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -34,7 +35,7 @@ beforeEach(() => {
   check.mockResolvedValue();
   vi.mocked(invoke).mockImplementation(async name => {
     switch (name) {
-      case 'get_startup_snapshot': return { generation: 1, apps: [app] };
+      case 'get_startup_snapshot': return { capabilities: installAndroid, generation: 1, apps: [app] };
       case 'device_info': return null;
       case 'refresh_catalog': return;
       case 'favorite_apps': return [app];
@@ -239,4 +240,17 @@ it('identifies update targets and preserves partial results with limits, lock an
   expect(invoke).toHaveBeenCalledWith('browse_detail', { appId: app.id, mode: 'cached' });
   expect(invoke).not.toHaveBeenCalledWith('browse_detail', { appId: app.id, mode: 'refresh' });
   expect(check).not.toHaveBeenCalled();
+});
+
+it('can inspect and unlink a visible package independently of uninstall support', async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({
+    capabilities: { ...installAndroid, uninstall: false }, generation: 1, apps: [app],
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: '管理 Sample' }));
+  expect(button('打开应用')).toBeTruthy();
+  expect(button('取消关联')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '卸载应用' })).toBeNull();
+  expect(action).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith('install_permission', undefined);
 });

@@ -11,7 +11,20 @@ export interface CatalogRow {
   platforms?: string[];
 }
 
+export type Capabilities = Readonly<{
+  platform: 'android' | 'ios';
+  device: boolean;
+  apk_download: boolean;
+  query: boolean;
+  install: 'unsupported' | 'global' | 'source' | 'failed';
+  uninstall: boolean;
+  system_theme: boolean;
+  system_proxy: boolean;
+  documents: boolean;
+}>;
+
 export interface StartupSnapshot {
+  readonly capabilities: Capabilities;
   generation: number;
   appearance?: import('./appearance').Appearance;
   startup_catalog_sync_token?: number | null;

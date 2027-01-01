@@ -3,12 +3,13 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { App } from '../src/App';
+import { browseAndroid } from './platforms';
 import { mergeSnapshot } from '../src/useStartup';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 const row = { id: 'localsend/localsend', name: 'LocalSend', description: '文件传输', source: 'remote' };
-const first = { generation: 1, apps: [row], host_quotas: [{ host: 'example.test' }] };
+const first = { capabilities: browseAndroid, generation: 1, apps: [row], host_quotas: [{ host: 'example.test' }] };
 const startup = vi.fn<() => Promise<unknown>>();
 const refresh = vi.fn<(args: unknown) => Promise<void>>();
 const device = vi.fn<() => Promise<unknown>>();
@@ -144,8 +145,8 @@ it('uses the shared initials and status tags only for local and unknown origins'
 });
 
 it('keeps unavailable values and accepts authoritative empty lists', () => {
-  expect(mergeSnapshot(first, { generation: 2, apps: null })).toEqual({ ...first, generation: 2 });
-  const empty = { generation: 3, apps: [], host_quotas: [] };
+  expect(mergeSnapshot(first, { capabilities: browseAndroid, generation: 2, apps: null })).toEqual({ ...first, generation: 2 });
+  const empty = { capabilities: browseAndroid, generation: 3, apps: [], host_quotas: [] };
   expect(mergeSnapshot(first, empty)).toEqual(empty);
 });
 
@@ -188,13 +189,13 @@ it('reads again on foreground, rotation and invalidation, rejecting stale respon
   await screen.findByText('LocalSend');
   let finish!: (value: unknown) => void;
   startup.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
-    .mockResolvedValueOnce({ generation: 3, apps: [{ ...row, name: 'LocalSend 新版' }] })
-    .mockResolvedValueOnce({ generation: 4 })
-    .mockResolvedValueOnce({ generation: 5, apps: [] });
+    .mockResolvedValueOnce({ capabilities: browseAndroid, generation: 3, apps: [{ ...row, name: 'LocalSend 新版' }] })
+    .mockResolvedValueOnce({ capabilities: browseAndroid, generation: 4 })
+    .mockResolvedValueOnce({ capabilities: browseAndroid, generation: 5, apps: [] });
   window.dispatchEvent(new Event('orientationchange'));
   document.dispatchEvent(new Event('visibilitychange'));
   await screen.findByText('LocalSend 新版');
-  await act(async () => { finish({ generation: 2, apps: [] }); });
+  await act(async () => { finish({ capabilities: browseAndroid, generation: 2, apps: [] }); });
   await act(async () => { notify(); });
   expect(screen.getByText('LocalSend 新版')).toBeTruthy();
   expect(screen.getByText(/未能重新读取/)).toBeTruthy();
@@ -210,7 +211,7 @@ it('retires document listeners and keeps the snapshot through page restoration',
   window.dispatchEvent(new Event('pagehide'));
   notify();
   expect(startup).toHaveBeenCalledTimes(1);
-  startup.mockResolvedValue({ generation: 3 });
+  startup.mockResolvedValue({ capabilities: browseAndroid, generation: 3 });
   await act(async () => {
     window.dispatchEvent(new Event('pageshow'));
     window.dispatchEvent(new Event('pageshow'));

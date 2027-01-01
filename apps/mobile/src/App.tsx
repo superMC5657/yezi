@@ -29,6 +29,7 @@ type Tab = typeof tabs[number]['id'];
 interface Route {
   tab: Tab;
   discover?: DiscoverState;
+  search?: boolean;
   device?: boolean;
   settings?: boolean;
   choice?: AppearanceKey;
@@ -60,19 +61,28 @@ function Device({ device, retryDevice }: ReturnType<typeof useStartup>) {
 
 export function App() {
   const startup = useStartup();
-  const appearance = useAppearance(startup.snapshot?.appearance);
+  const capabilities = startup.snapshot?.capabilities;
+  const canDownload = capabilities?.apk_download === true;
+  const appearance = useAppearance(startup.snapshot?.appearance, !!capabilities?.system_theme);
   const favorites = useFavorites(startup.snapshot);
-  const downloads = useDownloads(!!startup.snapshot);
+  const downloads = useDownloads(canDownload);
   const [route, setRoute] = useState(currentRoute);
   const { tab, device, app, overlay } = route;
   const [visitedSettings, setVisitedSettings] = useState(!!route.settings);
   const modal = !!(overlay || route.choice);
-  const installs = useInstalls(!!startup.snapshot, downloads, install => {
+  const installs = useInstalls(capabilities, downloads, install => {
     if (!history.state?.overlay && !history.state?.choice) push({ ...route, overlay: 'install', install });
   });
+  const unavailable = !startup.snapshot && !startup.readFailed
+    ? <Loading>{t('正在读取设备能力…', 'Checking availability…')}</Loading>
+    : !capabilities || capabilities.install === 'failed'
+      ? <Notice retry={startup.reload}>{t('无法读取设备能力，请重试。', 'Could not check availability. Try again.')}</Notice>
+      : <Notice>{t('当前版本不支持此操作。', 'This action is unavailable in this version.')}</Notice>;
+  const blocked = (overlay === 'install' && !(canDownload && installs.canQuery && installs.canInstall && route.install))
+    || (overlay === 'manage' && !(installs.canQuery && route.management));
   const target = downloads.tasks?.find(task => task.attempt_id === route.install?.attemptId);
   const subpage = !!(device || app || route.downloads || route.settings);
-  const [discovered, setDiscovered] = useState(tab === 'discover');
+  const [discovered, setDiscovered] = useState(tab === 'discover' || !!route.discover);
   const readDiscover = useRef<() => DiscoverState>(null);
   const previous = useRef<HTMLElement>(null);
   const detail = useRef<HTMLElement>(null);
@@ -82,7 +92,11 @@ export function App() {
   useLayoutEffect(() => { refreshApp.current = undefined; }, [app?.id]);
 
   useEffect(() => {
-    function restore() { setRoute(currentRoute()); }
+    function restore() {
+      const next = currentRoute();
+      if (next.tab === 'discover') setDiscovered(true);
+      setRoute(next);
+    }
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
   }, []);
@@ -99,7 +113,8 @@ export function App() {
   }, [subpage, app?.id, route.downloads]);
 
   function push(next: Route) {
-    if (tab === 'discover' && !subpage && readDiscover.current) {
+    next = { search: route.search, discover: route.discover, ...next };
+    if (tab === 'discover' && !subpage && capabilities && readDiscover.current) {
       // A WebView reload may rebuild either the list or the page covering it.
       const discover = readDiscover.current();
       history.replaceState({ ...route, discover }, '');
@@ -115,23 +130,27 @@ export function App() {
   function navigate(next: Tab) {
     if (next === tab) return;
     if (next === 'discover') setDiscovered(true);
-    // Secondary tabs share one history entry. Back from either returns home.
-    if (next === 'home') history.back();
+    // Search has its own history entry so Back can restore the list it covered.
+    if (next === 'home') history.go(route.search ? -2 : -1);
     else if (tab === 'home') push({ tab: next });
     else {
-      history.replaceState({ tab: next }, '');
-      setRoute({ tab: next });
+      const target = {
+        tab: next, search: route.search,
+        discover: tab === 'discover' && capabilities ? readDiscover.current?.() : route.discover,
+      };
+      history.replaceState(target, '');
+      setRoute(target);
     }
   }
 
   const open = (app: CatalogRow) => push({ tab, app });
   const manage = (management: ManagementTarget) => push({ ...route, overlay: 'manage', management });
-  const topic = device ? t('设备信息说明', 'About device info') : route.downloads && !app ? t('下载说明', 'About downloads') : t('数据来源', 'Data sources');
+  const topic = device && capabilities?.device ? t('设备信息说明', 'About device info') : route.downloads && canDownload && !app ? t('下载说明', 'About downloads') : t('数据来源', 'Data sources');
   function renderSubpage() {
-    if (device) return <Device {...startup} />;
+    if (device) return capabilities?.device ? <Device {...startup} /> : unavailable;
     if (startup.readFailed && !startup.snapshot) return <Notice retry={startup.retry}>{t('无法打开本地目录', 'Can\'t open the local catalog')}</Notice>;
     if (!app) return null;
-    return <DetailPage key={app.id} app={app} favorites={favorites} downloads={downloads}
+    return <DetailPage key={app.id} app={app} favorites={favorites} downloads={canDownload ? downloads : undefined}
       manage={manage} refreshOnOpen={refreshApp.current === app.id}
       automatic={tab !== 'mine'} offline={startup.offline}
       revision={startup.snapshot && startup.catalogRevision + ':' + startup.snapshot.generation} />;
@@ -153,7 +172,7 @@ export function App() {
               <ArrowLeft aria-hidden="true" />
             </button>
           ) : <h1><img src={logo} width="24" height="24" alt="" />YeZi</h1>}
-          {!subpage && (
+          {!subpage && capabilities?.device && (
             <button className="btn-fluent btn-ghost btn-icon-only" aria-label={t('设备', 'Device')} onClick={() => push({ tab, device: true })}>
               <Smartphone aria-hidden="true" />
             </button>
@@ -167,18 +186,19 @@ export function App() {
           {tab === 'home' && <HomePage startup={startup} open={open} discover={() => navigate('discover')} />}
         </main>
         {discovered && (
-          <DiscoverPage ref={readDiscover} initial={route.discover} startup={startup} open={open}
+          <DiscoverPage ref={readDiscover} initial={route.discover} platform={capabilities?.platform}
+            searching={!!route.search} showSearch={() => push({ tab, search: true })} startup={startup} open={open}
             hidden={subpage || tab !== 'discover'} overlay={overlay} showFilter={overlay => push({ tab, overlay })} />
         )}
         <main aria-label={t('我的', 'Me')} inert={!!overlay} hidden={subpage || tab !== 'mine'}>
           <PageHeader title={t('我的', 'Me')} />
-          <button className="btn-fluent btn-ghost option download-link" onClick={() => push({ tab, downloads: true })}>
+          {canDownload && <button className="btn-fluent btn-ghost option download-link" onClick={() => push({ tab, downloads: true })}>
             <Download aria-hidden="true" />
             <span className="count-label">{t('下载任务', 'Downloads')}
               {downloads.tasks && !downloads.readFailed && <CountBadge value={downloads.tasks.length} hideZero />}
             </span>
             <ChevronRight aria-hidden="true" />
-          </button>
+          </button>}
           <button className="btn-fluent btn-ghost option download-link" onClick={() => {
             setVisitedSettings(true);
             push({ tab, settings: true });
@@ -186,8 +206,11 @@ export function App() {
             <Settings aria-hidden="true" />{shared('items', 'settings')}
             <ChevronRight aria-hidden="true" />
           </button>
-          <InstalledApps apps={startup.snapshot?.apps} open={open} manage={manage} offline={startup.offline}
-            update={app => { refreshApp.current = app.id; open(app); }} />
+          {capabilities?.install === 'failed' && <Notice retry={startup.reload}>
+            {t('无法确认安装支持，请重试。', 'Could not check installation support. Try again.')}
+          </Notice>}
+          {installs.canQuery && <InstalledApps apps={startup.snapshot?.apps} open={open} manage={manage} offline={startup.offline}
+            update={app => { refreshApp.current = app.id; open(app); }} />}
           <h3>{t('本地收藏', 'Local favorites')}{favorites.apps && <CountBadge value={favorites.apps.length} />}</h3>
           {tab === 'mine' && startup.readFailed && !startup.snapshot && <Notice retry={startup.retry}>{t('无法打开本地目录', 'Can\'t open the local catalog')}</Notice>}
           {favorites.readFailed && <Notice retry={favorites.retry}>{t('无法读取收藏', 'Can\'t load favorites')}</Notice>}
@@ -211,7 +234,7 @@ export function App() {
             tabIndex={-1} aria-label={t('下载任务', 'Downloads')} className="subpage">
             {startup.readFailed && !startup.snapshot
               ? <Notice retry={startup.retry}>{t('无法打开本地目录', 'Can\'t open the local catalog')}</Notice>
-              : <DownloadPage downloads={downloads} openDetail={openTaskDetail} />}
+              : !canDownload ? unavailable : <DownloadPage downloads={downloads} openDetail={openTaskDetail} />}
           </main>
         )}
         {(app || device) && (
@@ -230,19 +253,20 @@ export function App() {
             ))}
           </nav>
         )}
-        {overlay === 'manage' && route.management && <ManagementDialog target={route.management} />}
-        {overlay === 'install' && route.install && (
+        {blocked && <Dialog title={startup.snapshot ? t('操作不可用', 'Action unavailable') : t('检查中', 'Checking')}>{unavailable}</Dialog>}
+        {!blocked && overlay === 'manage' && route.management && <ManagementDialog target={route.management} />}
+        {!blocked && overlay === 'install' && route.install && (
           <InstallDialog target={route.install} downloads={downloads}
             name={app && app.id === target?.app_id ? app.name : startup.snapshot?.apps?.find(item => item.id === target?.app_id)?.name} />
         )}
         {overlay === 'help' && (
           <Dialog title={topic}>
-            {device ? (
+            {device && capabilities?.device ? (
               <p>{t('系统版本和支持的处理器架构（ABI）由 Android 提供。架构按系统偏好排序，读取失败不影响浏览。', 'Android reports the system version and supported processor architectures (ABIs) in order of preference. You can still browse if this information is unavailable.')}</p>
-            ) : route.downloads && !app ? (
+            ) : route.downloads && canDownload && !app ? (
               <p>{t('每个项目显示最近一次下载。文件保存在叶子的私有目录。核验会核对官方摘要、包名和设备要求。签名证书仅供核对，下载后不会自动安装。', 'Each project shows its latest download. YeZi stores files in its private folder and checks the official checksum, package name and device requirements. You can inspect the signing certificate. Installation always requires confirmation.')}</p>
             ) : (
-              <p>{t('首页展示精选收录库中的 Android 应用。目录随包提供，联网同步后保存在本机。详情中的版本和说明来自有效发布仓，收藏按源码仓保存在本机。', 'Home shows Android apps from the curated catalog. YeZi includes an offline copy and saves updates on this device. The release repository provides versions and release notes. Favorites are saved locally by source repository.')}</p>
+              <p>{t('首页按当前设备平台展示收录的应用。目录随包提供，联网同步后保存在本机。详情中的版本和说明来自有效发布仓，收藏按源码仓保存在本机。', 'Home shows apps for your platform from the curated catalog. YeZi includes an offline copy and saves updates on this device. The release repository provides versions and release notes. Favorites are saved locally by source repository.')}</p>
             )}
           </Dialog>
         )}

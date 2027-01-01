@@ -156,7 +156,7 @@ pub fn resolve_app_data_dir(opts: &BootstrapOptions) -> PathBuf {
     resolve_paths(opts, &app, env_dir.as_deref()).0.data_dir
 }
 
-#[cfg(any(test, not(yezi_desktop)))]
+#[cfg(any(test, feature = "test-isolated-config", not(yezi_desktop)))]
 fn private_paths(opts: &BootstrapOptions) -> Result<RuntimePaths, BootstrapError> {
     fn directory(kind: &'static str, path: &Option<PathBuf>) -> Result<PathBuf, BootstrapError> {
         let path = path.clone().unwrap_or_default();
@@ -443,7 +443,7 @@ impl CoreRuntime {
         }
     }
 
-    #[cfg(any(test, not(yezi_desktop)))]
+    #[cfg(any(test, feature = "test-isolated-config", not(yezi_desktop)))]
     fn prepare_private(opts: BootstrapOptions) -> Result<PreparedBootstrap, BootstrapError> {
         let paths = private_paths(&opts)?;
         let app = effective_app_config(&opts);
@@ -462,10 +462,16 @@ impl CoreRuntime {
     /// 引导并构造隔离的核心运行时实例。移动端必须提供私有数据、缓存与日志的绝对路径。
     pub fn bootstrap(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
         #[cfg(yezi_desktop)]
-        let prepared = Self::prepare(opts);
+        let result = Self::bootstrap_prepared(Self::prepare(opts));
         #[cfg(not(yezi_desktop))]
-        let prepared = Self::prepare_private(opts)?;
-        Self::bootstrap_prepared(prepared)
+        let result = Self::bootstrap_private(opts);
+        result
+    }
+
+    /// 移动壳与宿主契约测试共用私有目录校验和严格的磁盘数据库启动路径。
+    #[cfg(any(feature = "test-isolated-config", not(yezi_desktop)))]
+    pub fn bootstrap_private(opts: BootstrapOptions) -> Result<Arc<Self>, BootstrapError> {
+        Self::bootstrap_prepared(Self::prepare_private(opts)?)
     }
 
     /// 使用已准备的目录引导核心。外部日志器应在此之前挂载。

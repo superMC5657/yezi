@@ -17,6 +17,7 @@ const initial: State = { catalogRevision: 0, readFailed: false, refresh: 'local'
 export function mergeSnapshot(previous: StartupSnapshot | undefined, next: StartupSnapshot) {
   return {
     generation: next.generation,
+    capabilities: next.capabilities,
     appearance: next.appearance,
     startup_catalog_sync_token: next.startup_catalog_sync_token,
     apps: next.apps ?? previous?.apps,
@@ -44,6 +45,7 @@ function attach(publish: (state: State) => void, previous?: State) {
   }
 
   async function device() {
+    if (disposed || state.snapshot?.capabilities?.device !== true) return;
     const id = ++deviceId;
     update({ device: undefined });
     const result = await commands.device().catch(() => null);
@@ -79,7 +81,14 @@ function attach(publish: (state: State) => void, previous?: State) {
       const revision = commands.appearanceRevision;
       const next = await commands.startup();
       if (disposed || readId !== id || next.generation < (state.snapshot?.generation ?? 0)) return;
-      update({ snapshot: mergeSnapshot(state.snapshot, next), readFailed: next.apps == null });
+      const supported = next.capabilities?.device === true;
+      const probe = supported && (!deviceId || !state.snapshot?.capabilities?.device);
+      if (!supported) deviceId++;
+      update({
+        snapshot: mergeSnapshot(state.snapshot, next), readFailed: next.apps == null,
+        device: supported ? state.device : undefined,
+      });
+      if (probe) void device();
       // Acknowledge only the exact token covered by a usable local projection.
       if (next.apps && next.startup_catalog_sync_token != null) {
         void catalogSourcesApi.acknowledge(next.startup_catalog_sync_token).catch(() => {});
@@ -138,7 +147,6 @@ function attach(publish: (state: State) => void, previous?: State) {
     void read();
   });
   void read();
-  void device();
   window.addEventListener('orientationchange', resume);
   window.addEventListener('yezi://settings-changed', imported);
   document.addEventListener('visibilitychange', resume);

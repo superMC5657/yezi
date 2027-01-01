@@ -1,6 +1,6 @@
 import { createContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Downloads } from './useDownloads';
-import { CMD, tauriInvoke } from './commands';
+import { CMD, tauriInvoke, type Capabilities } from './commands';
 import { newAttempt, useApkSnapshot } from './useApkSnapshot';
 
 export interface Install {
@@ -67,8 +67,11 @@ export function unresolved(row: Install) {
 
 const read = () => tauriInvoke<Snapshot>(CMD.installs, 12_000);
 
-export function useInstalls(ready: boolean, downloads: Downloads, confirm: (target: InstallTarget) => void) {
-  const { snapshot, accept, readFailed, reload } = useApkSnapshot(ready, read, row => row.installs.some(activeInstall));
+export function useInstalls(capabilities: Capabilities | undefined, downloads: Downloads, confirm: (target: InstallTarget) => void) {
+  const canQuery = capabilities?.query === true;
+  const canInstall = capabilities?.install === 'global' || capabilities?.install === 'source';
+  const canUninstall = capabilities?.uninstall === true;
+  const { snapshot, accept, readFailed, reload } = useApkSnapshot(canQuery, read, row => row.installs.some(activeInstall));
   const { tasks, reload: reloadDownloads } = downloads;
   const latest = useRef({ tasks, snapshot });
   useLayoutEffect(() => { latest.current = { tasks, snapshot }; }, [tasks, snapshot]);
@@ -97,6 +100,7 @@ export function useInstalls(ready: boolean, downloads: Downloads, confirm: (targ
 
   async function submit(target: InstallTarget, packageName: string, allowUnverified: boolean,
     previewId: string, allowSourceChange: boolean) {
+    if (!canInstall || !snapshot?.enabled) throw 'unavailable';
     if (submitting.current.has(packageName)) throw 'already_started';
     submitting.current.add(packageName);
     setBusy(new Set(submitting.current));
@@ -115,7 +119,7 @@ export function useInstalls(ready: boolean, downloads: Downloads, confirm: (targ
   }
 
   const occupied = new Set(snapshot?.installs.filter(unresolved).map(i => i.package_name));
-  return { snapshot, busy, occupied, readFailed, reload, submit, confirm, current };
+  return { snapshot, canInstall, canQuery, canUninstall, busy, occupied, readFailed, reload, submit, confirm, current };
 }
 
 export const Installs = createContext<ReturnType<typeof useInstalls> | null>(null);

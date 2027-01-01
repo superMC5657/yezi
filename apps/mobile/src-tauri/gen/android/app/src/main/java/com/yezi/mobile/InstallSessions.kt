@@ -14,7 +14,11 @@ import java.io.FileNotFoundException
 import java.io.IOException
 
 internal const val PER_SOURCE_INSTALL_API = 26
-internal fun globalInstallPermission(sdk: Int) = sdk < PER_SOURCE_INSTALL_API
+internal fun installScope(enabled: Boolean, sdk: Int) = when {
+    !enabled -> "unsupported"
+    sdk < PER_SOURCE_INSTALL_API -> "global"
+    else -> "source"
+}
 
 // Android 7 can leave a sealed session pending after the unknown-sources dialog is dismissed.
 @Suppress("DEPRECATION")

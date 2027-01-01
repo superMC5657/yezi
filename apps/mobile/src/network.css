@@ -1,3 +1,12 @@
+.mobile-settings .settings-input-group .document-choice {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+}
+.mobile-settings .settings-row-controls > .settings-row-note {
+  min-width: 0;
+  flex: 1;
+}
 .mobile-settings .settings-field.mirror-field {
   min-height: 44px;
   height: auto;

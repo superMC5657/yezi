@@ -1,0 +1,117 @@
+--- installed-life ---
+base 8e911971e72888d950a885254d8da2faff6f2928b937b626197dfab6983d04c1
+2 {'platform': 'android', 'device': True, 'apk_download': True, 'query': True, 'install': 'source', 'uninstall': True, 'system_theme': True, 'system_proxy': True, 'documents': True} 12 {'font_size': '16', 'language': 'en-US', 'theme': 'dark', 'ui_scale': '125'}
+direct https://mirror.example network
+sources 1
+forced parameters ignored {'platform': 'android', 'device': True, 'apk_download': True, 'query': True, 'install': 'source', 'uninstall': True, 'system_theme': True, 'system_proxy': True, 'documents': True}
+3902 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+{'yezi://catalog-changed': 3, 'yezi://downloads-changed': 2, 'yezi://network-changed': 0, 'orientationchange': 3, 'popstate': 1}
+3902 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+3902 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+network top 457.1011962890625
+3902 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+3902 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+3902 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+3902 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+first back Device info
+second back YeZi
+{'yezi://catalog-changed': 4, 'yezi://downloads-changed': 2, 'yezi://network-changed': 1, 'orientationchange': 3, 'popstate': 1}
+3902 {'size': [818, 388], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+{'yezi://catalog-changed': 4, 'yezi://downloads-changed': 2, 'yezi://network-changed': 1, 'orientationchange': 3, 'popstate': 1}
+{'yezi://catalog-changed': 3, 'yezi://downloads-changed': 2, 'yezi://network-changed': 0, 'orientationchange': 3, 'popstate': 1}
+{'yezi://catalog-changed': 4, 'yezi://downloads-changed': 2, 'yezi://network-changed': 1, 'orientationchange': 3, 'popstate': 1}
+pid 3902 3902 generation 5 10
+focus INPUT
+keyboard mInputShown=true
+3902 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+search closed True
+complete install
+
+--- install-doc ---
+INSTRUMENTATION_RESULT: after=0
+INSTRUMENTATION_RESULT: before=1
+INSTRUMENTATION_CODE: 0
+2 {'platform': 'android', 'device': True, 'apk_download': True, 'query': True, 'install': 'source', 'uninstall': True, 'system_theme': True, 'system_proxy': True, 'documents': True} 12 {'font_size': '16', 'language': 'en-US', 'theme': 'dark', 'ui_scale': '125'}
+direct https://mirror.example network
+sources 1
+old searchable 1
+contains document handles False
+4353 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+old searchable 1
+old searchable 1
+Offline. Only local documents were checked. Sync complete. Apps in the catalog: 434.
+4353 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+4353 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+7 {'platform': 'android', 'device': True, 'apk_download': True, 'query': True, 'install': 'source', 'uninstall': True, 'system_theme': True, 'system_proxy': True, 'documents': True} 12 {'font_size': '16', 'language': 'en-US', 'theme': 'dark', 'ui_scale': '125'}
+direct https://mirror.example network
+sources 1
+anchor 457.1011962890625
+4353 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+
+--- install-ime ---
+keyboard visible mInputShown=true
+4353 {'size': [412, 523], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+ime rect InsetsSource id=3 type=ime frame=[0,1499][1080,2400] visibleFrame=[0,1499][1080,2400] visible=true flags= sideHint=BOTTOM boundingRects=null
+main [300, 316, 523.0476455688477]
+4353 {'size': [412, 523], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+after keyboard 818
+after search False
+
+--- browse-life ---
+base 6a1acf6be79e3dacfbeff73d9795e4b5d4084a602b08b1be696c5503013dfbbe
+2 {'platform': 'android', 'device': True, 'apk_download': True, 'query': False, 'install': 'unsupported', 'uninstall': False, 'system_theme': True, 'system_proxy': True, 'documents': True} 12 {'font_size': '16', 'language': 'en-US', 'theme': 'dark', 'ui_scale': '125'}
+direct https://mirror.example network
+sources 1
+forced parameters ignored {'platform': 'android', 'device': True, 'apk_download': True, 'query': False, 'install': 'unsupported', 'uninstall': False, 'system_theme': True, 'system_proxy': True, 'documents': True}
+4736 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+{'yezi://catalog-changed': 2, 'yezi://downloads-changed': 1, 'yezi://network-changed': 0, 'orientationchange': 2, 'popstate': 1}
+4736 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+4736 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+network top 457.1011962890625
+4736 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+4736 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+4736 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+4736 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+first back Device info
+second back YeZi
+{'yezi://catalog-changed': 3, 'yezi://downloads-changed': 1, 'yezi://network-changed': 1, 'orientationchange': 2, 'popstate': 1}
+4736 {'size': [818, 388], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+{'yezi://catalog-changed': 3, 'yezi://downloads-changed': 1, 'yezi://network-changed': 1, 'orientationchange': 2, 'popstate': 1}
+{'yezi://catalog-changed': 2, 'yezi://downloads-changed': 1, 'yezi://network-changed': 0, 'orientationchange': 2, 'popstate': 1}
+{'yezi://catalog-changed': 3, 'yezi://downloads-changed': 1, 'yezi://network-changed': 1, 'orientationchange': 2, 'popstate': 1}
+pid 4736 4736 generation 5 10
+focus INPUT
+keyboard mInputShown=true
+4736 {'size': [412, 523], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+search closed True
+complete browse
+
+--- browse-doc ---
+INSTRUMENTATION_RESULT: after=0
+INSTRUMENTATION_RESULT: before=1
+INSTRUMENTATION_CODE: 0
+2 {'platform': 'android', 'device': True, 'apk_download': True, 'query': False, 'install': 'unsupported', 'uninstall': False, 'system_theme': True, 'system_proxy': True, 'documents': True} 12 {'font_size': '16', 'language': 'en-US', 'theme': 'dark', 'ui_scale': '125'}
+direct https://mirror.example network
+sources 1
+old searchable 1
+contains document handles False
+5175 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+old searchable 1
+old searchable 1
+Offline. Only local documents were checked. Sync complete. Apps in the catalog: 434.
+5175 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+5175 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+7 {'platform': 'android', 'device': True, 'apk_download': True, 'query': False, 'install': 'unsupported', 'uninstall': False, 'system_theme': True, 'system_proxy': True, 'documents': True} 12 {'font_size': '16', 'language': 'en-US', 'theme': 'dark', 'ui_scale': '125'}
+direct https://mirror.example network
+sources 1
+anchor 457.1011962890625
+5175 {'size': [412, 818], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+
+--- browse-ime ---
+keyboard visible mInputShown=true
+5175 {'size': [412, 523], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+ime rect InsetsSource id=3 type=ime frame=[0,1499][1080,2400] visibleFrame=[0,1499][1080,2400] visible=true flags= sideHint=BOTTOM boundingRects=null
+main [300, 316, 523.0476455688477]
+5175 {'size': [412, 523], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': 2.625, 'controls': 55}
+after keyboard 818
+after search False

@@ -23,12 +23,14 @@ function errorText(error: ErrorCode) {
   }
 }
 
-function Result({ report, sources }: { report: SyncReport; sources: string[] }) {
+function Result({ report, sources, documents }: { report: SyncReport; sources: string[]; documents: boolean }) {
   const failures = report.failures.map(({ index, reason }) => {
     const label = index === 0 ? shared('settings', 'catalog_failure_primary')
       : shared('settings', 'catalog_failure_row').replace('{{index}}', String(index));
     const message = reason === 'address' && isDocument(sources[index - 1] ?? '')
-      ? t('无法读取文档。请重新选择文件以恢复授权。', 'Document unavailable. Pick the file again to renew access.')
+      ? documents
+        ? t('无法读取文档。请重新选择文件以恢复授权。', 'Document unavailable. Pick the file again to renew access.')
+        : t('此设备无法读取本地文档', 'Documents unavailable on this device')
       : shared('settings', `catalog_failure_${reason}`);
     return <div key={index} role="alert">{label} · {message}</div>;
   });
@@ -60,6 +62,7 @@ export function CatalogSources({ startup }: { startup: Startup }) {
   const activeRevision = useRef<number>(undefined);
   const action = useRef(0);
   const ready = !!startup.snapshot;
+  const documents = !!startup.snapshot?.capabilities?.documents;
   const busy = saving || picking || startup.refresh === 'pending';
   const sources = list?.sources;
   const rows = draft ?? sources?.map(row) ?? [];
@@ -67,9 +70,12 @@ export function CatalogSources({ startup }: { startup: Startup }) {
   const invalid = values.includes('') ? shared('settings', 'catalog_blank')
     : new Set(values).size !== values.length ? shared('settings', 'catalog_duplicate')
     : rows.some(item => !item.document && !/^https?:\/\//i.test(item.value.trim()))
-      ? t('请填写 HTTP 或 HTTPS 地址。本地清单请使用文档选择器。', 'Enter an HTTP or HTTPS URL, or pick a local document.') : '';
+      ? documents
+        ? t('请填写 HTTP 或 HTTPS 地址。本地清单请使用文档选择器。', 'Enter an HTTP or HTTPS URL, or pick a local document.')
+        : t('请填写 HTTP 或 HTTPS 地址。', 'Enter an HTTP or HTTPS URL.')
+      : '';
   const dirty = !!sources && (sources.length !== values.length || sources.some((value, index) => values[index] !== value));
-  const local = sources?.some(isDocument);
+  const local = documents && sources?.some(isDocument);
 
   function replace(next: CatalogList) {
     activeRevision.current = next.revision;
@@ -115,7 +121,7 @@ export function CatalogSources({ startup }: { startup: Startup }) {
       unsubscribe();
       window.removeEventListener('yezi://settings-changed', imported);
     };
-  }, [ready]);
+  }, [ready, documents]);
 
   function edit(next?: Row[]) {
     setError(undefined);
@@ -124,7 +130,18 @@ export function CatalogSources({ startup }: { startup: Startup }) {
     setDraft(next);
   }
 
+  async function actionFailed(id: number, reason: unknown, fallback: 'save' | 'pick') {
+    if (id !== action.current) return;
+    if (reason !== 'sources_changed') {
+      setError(reason === 'document_unavailable' ? 'pick' : fallback);
+      return;
+    }
+    await load();
+    if (id === action.current && activeRevision.current !== undefined) setError('stale');
+  }
+
   async function pick(original?: Row) {
+    if (!documents || busy) return;
     const id = ++action.current;
     setPicking(true);
     setError(undefined);
@@ -143,8 +160,8 @@ export function CatalogSources({ startup }: { startup: Startup }) {
       } else {
         edit([...rows, replacement]);
       }
-    } catch {
-      if (id === action.current) setError('pick');
+    } catch (reason) {
+      await actionFailed(id, reason, 'pick');
     } finally {
       if (id === action.current) setPicking(false);
     }
@@ -164,13 +181,9 @@ export function CatalogSources({ startup }: { startup: Startup }) {
       if (id !== action.current) return;
       readId.current++;
       replace(saved);
-      setOfflineSaved(!startup.afterSave(saved.revision, !!saved.sources?.some(isDocument)));
+      setOfflineSaved(!startup.afterSave(saved.revision, documents && !!saved.sources?.some(isDocument)));
     } catch (reason) {
-      if (id !== action.current) return;
-      if (reason === 'sources_changed') {
-        await load();
-        if (id === action.current) setError('stale');
-      } else setError(reason === 'document_unavailable' ? 'pick' : 'save');
+      await actionFailed(id, reason, 'save');
     } finally {
       if (id === action.current) setSaving(false);
     }
@@ -198,10 +211,13 @@ export function CatalogSources({ startup }: { startup: Startup }) {
           const number = String(index + 1);
           const label = shared('settings', 'catalog_address').replace('{{index}}', number);
           return <div className="settings-input-group" key={item.id}>
-            {item.document ? <button className="btn-fluent btn-fill" style={{ flex: 1, minWidth: 0 }} disabled={busy}
-              aria-label={t(`重新选择文档 ${number}`, `Replace document ${number}`)} onClick={() => pick(item)}>
-              <FileJson aria-hidden="true" />{t('本地文档', 'Document')} · {item.value.slice(9, 17)}
-            </button> : <input className="settings-input" inputMode="url" autoCapitalize="off" autoComplete="off"
+            {item.document ? documents
+              ? <button className="btn-fluent btn-ghost document-choice" disabled={busy}
+                  aria-label={t(`重新选择文档 ${number}`, `Replace document ${number}`)} onClick={() => pick(item)}>
+                  <FileJson aria-hidden="true" /><span>{t('本地文档', 'Document')} {number}</span>
+                </button>
+              : <span className="settings-row-note">{t('此设备无法读取本地文档', 'Documents unavailable on this device')}</span>
+              : <input className="settings-input" inputMode="url" autoCapitalize="off" autoComplete="off"
               spellCheck={false} aria-label={label} placeholder="https://…/catalog.json" disabled={busy}
               autoFocus={item.id < 0 && !item.value} value={item.value} onChange={event => {
                 edit(rows.map(other => item.id === other.id ? { ...other, value: event.target.value } : other));
@@ -215,9 +231,9 @@ export function CatalogSources({ startup }: { startup: Startup }) {
           <button className="btn-fluent btn-fill" disabled={busy} onClick={() => edit([...rows, row('', nextId.current--)])}>
             {shared('settings', 'catalog_add_source')}
           </button>
-          <button className="btn-fluent btn-fill" disabled={busy} onClick={() => pick()}>
+          {documents && <button className="btn-fluent btn-fill" disabled={busy} onClick={() => pick()}>
             {t('选择文档', 'Pick document')}
-          </button>
+          </button>}
         </div>
         {confirm && <div role="status">{shared('settings', 'catalog_warn_custom')}</div>}
         {draft && <div className="settings-row-actions">
@@ -230,7 +246,7 @@ export function CatalogSources({ startup }: { startup: Startup }) {
           {offlineSaved && shared('settings', 'catalog_saved')}{t('联网后可同步远程清单。', 'Connect to sync remote catalogs.')}
         </span>}
         {!draft && (!startup.offline || local) && !busy && (startup.report && startup.report.source_revision === list?.revision
-          ? <Result report={startup.report} sources={sources} />
+          ? <Result report={startup.report} sources={sources} documents={documents} />
           : startup.refresh === 'failed' && <div role="alert">{shared('settings', 'catalog_sync_failed')}</div>)}
       </>}
     </>}>

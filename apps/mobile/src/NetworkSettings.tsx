@@ -17,7 +17,7 @@ interface Quota {
 interface Network {
   active_mirror: string;
   generation: string;
-  proxy: 'direct' | 'system' | 'unavailable';
+  proxy?: 'direct' | 'system' | 'unavailable';
   quotas: Quota[] | null;
 }
 
@@ -53,10 +53,11 @@ function Quotas({ rows }: { rows: Quota[] }) {
   </>;
 }
 
-export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => void }) {
+export function NetworkSettings({ systemProxy, onReady }: { systemProxy: boolean; onReady?: (ready: boolean) => void }) {
   const [data, setData] = useState<Network>();
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<'invalid' | 'save' | 'test' | 'saved' | number>();
@@ -73,11 +74,11 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
     setFeedback(last => typeof last === 'number' || last === 'test' ? undefined : last);
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (recheck = false) => {
     const request = ++read.current;
     const revision = committed.current;
     try {
-      const response = await tauriInvoke<Network>(CMD.networkSettings, 5_000);
+      const response = await tauriInvoke<Network>(CMD.networkSettings, 5_000, recheck ? { recheck } : undefined);
       if (request !== read.current) return;
       if (!response) throw Error('unavailable');
       const previous = current.current;
@@ -96,6 +97,7 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
   }, [cancelTest]);
 
   useDocumentEffect(() => {
+    const changed = () => void load();
     function reconnect() {
       cancelTest();
       void load();
@@ -109,7 +111,7 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
       reconnect();
     }
     window.addEventListener('yezi://settings-changed', imported);
-    window.addEventListener(change, load);
+    window.addEventListener(change, changed);
     window.addEventListener('online', reconnect);
     window.addEventListener('offline', reconnect);
     document.addEventListener('visibilitychange', resume);
@@ -120,7 +122,7 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
       editGeneration.current++;
       measurement.current++;
       window.removeEventListener('yezi://settings-changed', imported);
-      window.removeEventListener(change, load);
+      window.removeEventListener(change, changed);
       window.removeEventListener('online', reconnect);
       window.removeEventListener('offline', reconnect);
       document.removeEventListener('visibilitychange', resume);
@@ -137,11 +139,11 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
   useEffect(() => { onReady?.(ready); }, [onReady, ready]);
 
   const proxy = t('系统代理', 'System proxy');
-  const retry = <SettingsIconButton label={t('重读网络设置', 'Reload network settings')} onClick={load}>
+  const retry = <SettingsIconButton label={t('重读网络设置', 'Reload network settings')} onClick={() => load(systemProxy)}>
     <RefreshCw aria-hidden="true" />
   </SettingsIconButton>;
   if (!data || failed) {
-    return <SettingsRow title={proxy} status={failed && <span className="settings-row-note" role="alert">
+    return <SettingsRow title={shared('settings', 'proxy_title')} status={failed && <span className="settings-row-note" role="alert">
       {t('无法读取网络设置', 'Could not load network settings')}
     </span>}>{failed ? retry : <RotateCcw className="icon-spin" aria-hidden="true" />}</SettingsRow>;
   }
@@ -191,21 +193,28 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
   }
 
   const mirror = shared('settings', 'proxy_title');
+  const direct = t('直连', 'Direct');
+  const MirrorChevron = editing ? ChevronUp : ChevronDown;
   const quota = shared('settings', 'quota_title');
   const slow = typeof feedback === 'number' && feedback >= 400;
   const Chevron = open ? ChevronUp : ChevronDown;
   return <>
-    <SettingsRow title={proxy}>
+    {systemProxy && <SettingsRow title={proxy}>
       <span className="settings-row-note" role="status">
         {data.proxy === 'system' ? t('已启用', 'Enabled') : data.proxy === 'direct' ? t('未配置', 'None')
           : t('无法解析，已回退直连', 'Unavailable. Using a direct connection.')}
       </span>
-    </SettingsRow>
-    <SettingsRow title={mirror} details={<>
+      {data.proxy === 'unavailable' && <SettingsIconButton label={t('重读系统代理', 'Reload system proxy')} onClick={() => load(true)}>
+        <RefreshCw aria-hidden="true" />
+      </SettingsIconButton>}
+    </SettingsRow>}
+    <SettingsRow title={mirror} status={!editing && saved && <span className="settings-row-note">{saved}</span>}
+      details={editing && <>
       <div className="settings-field mirror-field">
         <input type="text" inputMode="url" className="settings-input" aria-label={mirror} value={input}
           autoCorrect="off" autoCapitalize="off" autoComplete="off" spellCheck={false} disabled={saving}
-          placeholder={t('直连 · 跟随系统代理', 'Direct · System proxy')} onChange={event => edit(event.target.value)} />
+          placeholder={systemProxy ? t('直连 · 跟随系统代理', 'Direct · System proxy') : direct}
+          onChange={event => edit(event.target.value)} />
         {input && <SettingsIconButton label={t('不使用镜像', 'Clear download mirror')}
           disabled={saving} onClick={() => edit('')}><X aria-hidden="true" /></SettingsIconButton>}
         <SettingsIconButton label={shared('settings', testing ? 'testing_speed' : 'test_speed')}
@@ -225,10 +234,21 @@ export function NetworkSettings({ onReady }: { onReady?: (ready: boolean) => voi
         {t('镜像未保存，请重试。', 'Could not save the mirror. Try again.')}
       </span>}
       {feedback === 'test' && <span className="settings-row-note" role="alert">{shared('settings', 'test_latency_timeout')}</span>}
+      {draft !== undefined && <div className="settings-row-actions">
+        <button type="button" className="btn-fluent btn-ghost" disabled={saving} onClick={() => edit(saved)}>
+          {shared('common', 'cancel')}
+        </button>
+        <button type="button" className="btn-fluent btn-primary" disabled={saving || input.trim() === saved} onClick={save}>
+          {shared('settings', 'save_proxy')}
+        </button>
+      </div>}
     </>}>
-      {input.trim() !== saved && <button type="button" className="btn-fluent btn-fill" disabled={saving} onClick={save}>
-        {shared('settings', 'save_proxy')}
-      </button>}
+      {!editing && !saved && <span className="settings-row-note">{direct}</span>}
+      <SettingsIconButton label={shared('common', editing ? 'collapse' : 'expand') + ' ' + mirror}
+        aria-expanded={editing} disabled={saving} onClick={() => {
+          if (editing) edit(saved);
+          setEditing(!editing);
+        }}><MirrorChevron aria-hidden="true" /></SettingsIconButton>
     </SettingsRow>
     <SettingsRow title={quota} details={open && (data.quotas ? <Quotas rows={data.quotas} />
       : <span role="alert" className="settings-row-note">{t('无法读取配额', 'Could not load quotas')}</span>)}>

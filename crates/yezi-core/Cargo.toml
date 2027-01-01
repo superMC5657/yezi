@@ -13,6 +13,7 @@ path = "src/lib.rs"
 [features]
 default = []
 test-isolated-config = [
+    "dep:tempfile",
     "yezi-scanner/test-isolated-config",
     "yezi-plugins/test-isolated-config",
     "yezi-net/test-support",
@@ -41,6 +42,7 @@ thiserror.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+tempfile = { workspace = true, optional = true }
 yezi-desktop.workspace = true
 yezi-scanner.workspace = true
 yezi-plugins.workspace = true

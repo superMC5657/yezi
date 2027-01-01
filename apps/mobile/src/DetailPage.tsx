@@ -96,7 +96,7 @@ function useDetail(id: string, automatic: boolean, offline: boolean, refreshOnOp
 }
 
 export function DetailPage({ app, favorites, downloads, automatic, offline, revision, refreshOnOpen, manage }: {
-  app: CatalogRow; favorites: ReturnType<typeof useFavorites>; downloads: Downloads; automatic: boolean;
+  app: CatalogRow; favorites: ReturnType<typeof useFavorites>; downloads?: Downloads; automatic: boolean;
   refreshOnOpen: boolean; manage: (target: ManagementTarget) => void;
   offline: boolean; revision?: string;
 }) {
@@ -144,10 +144,12 @@ export function DetailPage({ app, favorites, downloads, automatic, offline, revi
       {released && <div><dt>{t('发布时间', 'Release date')}</dt><dd>{released}</dd></div>}
     </dl>
     {detail?.status === 'empty' && <p className="release-note">{t('尚未发布正式版', 'No stable release yet')}</p>}
-    {detail?.has_apk === false && !detail.apk && detail.status !== 'empty' &&
+    {downloads && detail?.has_apk === false && !detail.apk && detail.status !== 'empty' &&
       <p className="release-note">{t('此版本未找到 APK', 'No APK found for this release')}</p>}
-    <ApkPicker choice={choice} select={select} detail={detail} loading={loading} failed={failed} />
-    <DetailDownload downloads={downloads} id={app.id} detail={loading || failed ? undefined : detail} choice={choice} />
+    {downloads && <>
+      <ApkPicker choice={choice} select={select} detail={detail} loading={loading} failed={failed} />
+      <DetailDownload downloads={downloads} id={app.id} detail={loading || failed ? undefined : detail} choice={choice} />
+    </>}
     {(detail?.status === 'available' || detail?.changelog) && <>
       <h3>{t('发布说明', 'Release notes')}</h3>
       <p className="changelog">{detail.changelog || t('此版本暂无发布说明', 'No notes for this release')}</p>

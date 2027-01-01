@@ -60,8 +60,9 @@ class DeviceInfo(activity: Activity) : Plugin(activity) {
     @Command
     fun installEnabled(invoke: Invoke) {
         invoke.resolve(JSObject().apply {
-            put("enabled", BuildConfig.YEZI_INSTALL)
-            put("global_install_permission", globalInstallPermission(Build.VERSION.SDK_INT))
+            put("query", BuildConfig.YEZI_INSTALL)
+            put("uninstall", BuildConfig.YEZI_INSTALL)
+            put("install", installScope(BuildConfig.YEZI_INSTALL, Build.VERSION.SDK_INT))
         })
     }
 

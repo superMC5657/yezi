@@ -1,4 +1,4 @@
-"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads, --installs, --updates or --settings."""
+"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads, --installs, --updates or --settings. Use --settings-09 for the 09 baseline."""
 import json
 import os
 import re
@@ -19,7 +19,8 @@ APK = "--apk" in sys.argv[3:]
 DOWNLOADS = "--downloads" in sys.argv[3:]
 INSTALLS = "--installs" in sys.argv[3:]
 UPDATES = "--updates" in sys.argv[3:]
-SETTINGS = "--settings" in sys.argv[3:]
+SETTINGS_09 = "--settings-09" in sys.argv[3:]
+SETTINGS = "--settings" in sys.argv[3:] or SETTINGS_09
 
 
 def serve(route):
@@ -123,13 +124,18 @@ def mobile(browser):
           font_size: {value:'14', options:['12','14','16']},
           ui_scale: {value:'100', options:['100','110','125','150']}
         };
-        let mirror = 'direct', list = {revision: 1, primary: 'official', sources: []};
+        let mirror = sessionStorage.getItem('mirror') || 'direct';
+        let list = JSON.parse(sessionStorage.getItem('sources')) || {revision: 1, primary: 'official', sources: []};
         window.__TAURI_INTERNALS__ = {
           async invoke(name, args) {
             switch (name) {
               case 'get_startup_snapshot':
                 if (location.search === '?error') throw Error('private_storage_unavailable');
-                return { apps, generation: ++generation, appearance: structuredClone(appearance) };
+                return { apps, generation: ++generation, appearance: structuredClone(appearance), capabilities: {
+                  platform:'android', device:true, apk_download:true, query:enabled, uninstall:enabled,
+                  install:enabled ? support.global_install_permission ? 'global' : 'source' : 'unsupported',
+                  system_theme:true, system_proxy:true, documents:true
+                } };
               case 'settings_anchor':
                 if (args.anchor) sessionStorage.setItem('anchor', args.anchor);
                 return sessionStorage.getItem('anchor');
@@ -139,17 +145,23 @@ def mobile(browser):
                 sessionStorage.setItem('appearance', JSON.stringify(appearance));
                 return;
               case 'network_settings':
-                return {proxy:'system', generation:'1', active_mirror:mirror, quotas:[
+                return {proxy:window.proxyStatus || 'system', generation:'1', active_mirror:mirror, quotas:[
                   {host:'github.com', resource:'core', rate_limit_remaining:34, rate_limit_limit:60,
                    rate_limit_reset:1800000000},
                   {host:'codeberg.org',resource:'core',rate_limit_remaining:99,rate_limit_limit:100}
                 ]};
-              case 'switch_mirror': return mirror = args.mirrorId || 'direct';
+              case 'switch_mirror':
+                mirror = args.mirrorId || 'direct';
+                sessionStorage.setItem('mirror', mirror);
+                return mirror;
               case 'test_proxy': return {generation:'1',success:true,latency_ms:288};
               case 'catalog_sources': return list;
+              case 'pick_catalog_document': return 'document:' + '0'.repeat(64);
               case 'save_catalog_sources':
                 if (!args.confirmed || args.revision !== list.revision) throw 'unconfirmed';
-                return list = {...list, revision: list.revision + 1, sources: args.sources};
+                list = {...list, revision: list.revision + 1, sources: args.sources};
+                sessionStorage.setItem('sources', JSON.stringify(list));
+                return list;
               case 'acknowledge_catalog': return true;
               case 'browse_home':
                 return { featured: apps.slice(0, 5), recent: apps.slice(5, 10), fallback: false };
@@ -233,6 +245,8 @@ def mobile(browser):
                     await new Promise(resolve => {window.finish = resolve});
                   }
                   window.dispatchEvent(new Event('yezi://catalog-changed'));
+                  if (window.revoked) return {failures:[{index:2, reason:'address'}], source_revision:list.revision,
+                    updated:false, graduated:[], count:apps.length, failed_sources:1, all_failed:false};
                   return {failures:[],source_revision:list.revision,updated:true,graduated:[],count:apps.length,failed_sources:0,all_failed:false};
                 }
             }
@@ -332,6 +346,7 @@ def mobile(browser):
     main.evaluate("m => m.scrollTop = 0")
     tap(re.compile("分类，当前"))
     tap("网络应用")
+    tap("搜索应用")
     search = page.get_by_role("searchbox", name="搜索应用")
     search.fill("LocalSend")
     expect(page.get_by_role("listitem")).to_have_count(1)
@@ -594,6 +609,26 @@ def install_scenarios(page, wait, tap, capture):
     tap("返回")
     expect(page.get_by_role("heading", name="我的应用 1")).to_be_visible()
     capture("mine")
+    long_name = "叶子安装样例 · " + "LongApplicationName" * 4
+    long_file = "YeZi-" + "LongApplicationName" * 5 + ".apk"
+    page.evaluate("""([name, file]) => {
+        progress({attempt_id:'3'.repeat(32), app_id:'fixture/long', app_name:name, file_name:file,
+                  package_name:'org.yezi.test.long', facts:{...JSON.parse(sessionStorage.getItem('downloads')).tasks[0].facts,
+                  package_name:'org.yezi.test.long'},
+                  status:'completed_unverified', digest:'completed_unverified'});
+    }""", [long_name, long_file])
+    tap(re.compile("下载任务"))
+    tap("安装")
+    expect(page.get_by_role("dialog")).to_contain_text(long_name)
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.evaluate("document.documentElement.style.setProperty('--font-scale','1.4')")
+    expect(page.locator(".install-target")).to_contain_text(long_file)
+    assert page.locator(".install-target dd").evaluate_all(
+        "values => values.every(el => el.scrollWidth <= el.clientWidth + 1)")
+    capture("long-target")
+    risk.scroll_into_view_if_needed()
+    capture("long-risk")
+    assert page.evaluate("requests.length") == 0
 
 
 def download_scenarios(page, wait, tap, capture):
@@ -778,6 +813,10 @@ def settings_scenarios(page, wait, tap, capture):
     tap("设置")
     wait("已启用")
     capture("settings-light")
+    tap("立即同步")
+    wait("同步完成")
+    tap(re.compile("收起.*收录清单"))
+    capture("settings-ready")
     original = page.viewport_size
     page.set_viewport_size({"width": 1280, "height": 800})
     settings = page.locator("main.mobile-settings")
@@ -798,9 +837,19 @@ def settings_scenarios(page, wait, tap, capture):
     page.locator("#settings-network").evaluate("el => el.scrollIntoView()")
     capture("quotas-dark")
     tap("收起 API 配额")
+    choose("字号", "舒适")
+    choose("缩放", "150%")
+    page.set_viewport_size({"width": 320, "height": 644})
+    settings.evaluate("el => el.scrollTop = 0")
+    capture("narrow-zh")
+    page.set_viewport_size(original)
+    choose("缩放", "100%")
+    choose("字号", "标准")
     tap(re.compile("展开.*收录清单"))
     tap("添加源")
     page.get_by_label("额外源地址 1").fill("https://fixture.invalid/catalog.json")
+    tap("选择文档")
+    wait("本地文档")
     tap("保存并同步")
     wait("额外源提供的应用")
     page.get_by_role("button", name="确认保存").scroll_into_view_if_needed()
@@ -808,11 +857,20 @@ def settings_scenarios(page, wait, tap, capture):
     page.evaluate("window.slowSync = true")
     tap("确认保存")
     wait("同步中")
-    page.get_by_label("下载加速镜像").fill("https://mirror.example")
+    if not SETTINGS_09:
+        tap("展开 下载加速镜像")
+    page.get_by_label("下载加速镜像", exact=True).fill("https://mirror.example")
     tap("测速")
     wait("288 ms")
     tap("保存")
     wait("镜像设置已保存")
+    page.evaluate("window.proxyStatus = 'unavailable'; window.dispatchEvent(new Event('yezi://network-changed'))")
+    wait("无法解析，已回退直连")
+    page.locator("#settings-network").evaluate("el => el.scrollIntoView()")
+    capture("proxy-failure")
+    if not SETTINGS_09:
+        tap("收起 下载加速镜像")
+        wait("https://mirror.example")
     choose("主题", "明亮")
     choose("语言", "English")
     expect(page.locator("html")).to_have_attribute("lang", "en-US")
@@ -821,14 +879,24 @@ def settings_scenarios(page, wait, tap, capture):
     tap("Settings")
     page.evaluate("window.finish()")
     wait("Apps in the catalog")
+    page.evaluate("window.slowSync = false")
     page.locator("#settings-network").evaluate("el => el.scrollIntoView()")
     capture("network-en")
+    choose("Language", "简体中文")
+    page.evaluate("window.revoked = true")
+    tap("立即同步")
+    wait("恢复授权")
+    page.get_by_text(re.compile("恢复授权")).last.scroll_into_view_if_needed()
+    capture("source-revoked")
+    choose("语言", "English")
     choose("Font Size", "Comfortable")
     choose("Scale", "150%")
     page.set_viewport_size({"width": 320, "height": 644})
     page.locator("main.mobile-settings").evaluate("el => el.scrollTop = 0")
     capture("narrow")
     page.locator("#settings-network").evaluate("el => el.scrollIntoView()")
+    if not SETTINGS_09:
+        tap("Expand Download Mirror")
     field = page.locator(".mirror-field")
     assert field.locator("input").bounding_box()["width"] >= field.bounding_box()["width"] * 0.95
     capture("narrow-network")
@@ -842,7 +910,27 @@ def settings_scenarios(page, wait, tap, capture):
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")
     expect(page.locator("html")).to_have_attribute("data-font-size", "16")
     expect(page.get_by_role("button", name="Scale · 150%")).to_be_visible()
+    assert page.evaluate("sessionStorage.getItem('anchor')") == "appearance"
     capture("wide")
+    page.set_viewport_size({"width": 390, "height": 600})
+    if not SETTINGS_09:
+        tap("Expand Download Mirror")
+    editor = page.get_by_label("Download Mirror", exact=True)
+    expect(editor).to_have_value("https://mirror.example")
+    editor.focus()
+    editor.blur()
+    if not SETTINGS_09:
+        tap("Collapse Download Mirror")
+    assert page.evaluate("sessionStorage.getItem('anchor')") == "network"
+    page.reload()
+    wait("Enabled")
+    expect(page.get_by_role("heading", name="Network", exact=True)).to_be_in_viewport()
+    if SETTINGS_09:
+        expect(editor).to_have_value("https://mirror.example")
+    else:
+        expect(editor).to_have_count(0)
+        expect(page.get_by_text("https://mirror.example")).to_be_in_viewport()
+    capture("network-restored")
     tap("Back")
     wait("Local favorites")
     page.set_viewport_size({"width": 360, "height": 760})

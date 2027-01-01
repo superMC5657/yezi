@@ -69,12 +69,15 @@ internal class NetworkStatus(private val context: Context) {
     }
 
     fun start(invoke: Invoke) {
-        stop()
         try {
-            channel = invoke.parseArgs(Channel::class.java)
-            checkNotNull(manager).registerDefaultNetworkCallback(changes)
-            ContextCompat.registerReceiver(context, proxies, IntentFilter(Proxy.PROXY_CHANGE_ACTION),
-                ContextCompat.RECEIVER_NOT_EXPORTED)
+            val target = invoke.parseArgs(Channel::class.java)
+            if (channel?.id != target.id) {
+                stop()
+                channel = target
+                checkNotNull(manager).registerDefaultNetworkCallback(changes)
+                ContextCompat.registerReceiver(context, proxies, IntentFilter(Proxy.PROXY_CHANGE_ACTION),
+                    ContextCompat.RECEIVER_NOT_EXPORTED)
+            }
             publish()
             invoke.resolve(JSObject())
         } catch (_: Exception) {

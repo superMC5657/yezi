@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppearance, type Appearance } from '../src/appearance';
 import { useStartup } from '../src/useStartup';
 import { commands } from '../src/commands';
 import { t } from '../src/i18n';
+import { browseAndroid, installAndroid, ios } from './platforms';
+import { App } from '../src/App';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
@@ -90,7 +92,7 @@ it('follows system theme only while selected and releases the listener', async (
   const scheme = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal('matchMedia', () => scheme);
   const settings = seed();
-  const { result, unmount } = renderHook(() => useAppearance(settings));
+  const { result, unmount } = renderHook(() => useAppearance(settings, true));
   const root = document.documentElement;
   expect(root.dataset.theme).toBe('light');
   scheme.matches = true;
@@ -130,7 +132,7 @@ it('retires in-flight and queued edits when an import replaces the settings snap
 it('uses live Android night mode on a WebView with a frozen media query and retires delayed replies', async () => {
   const settings = seed();
   const root = document.documentElement;
-  const { result } = renderHook(() => useAppearance(settings));
+  const { result } = renderHook(() => useAppearance(settings, true));
   const notify = () => window.dispatchEvent(new Event('yezi://theme-changed'));
   call.mockResolvedValueOnce(true);
   await act(async () => { notify(); });
@@ -172,3 +174,64 @@ it.each([true, false])('reconciles an imported snapshot after a competing theme 
   expect(result.current.errors.theme).toBe(!success);
   expect(save).toHaveBeenCalledTimes(1);
 });
+
+it.each([installAndroid, browseAndroid, ios])(
+  'applies manual choices without a native night-mode callback on $platform ($install)', async capabilities => {
+    const snapshot = seed();
+    snapshot.language.value = 'en-US';
+    snapshot.theme.value = 'dark';
+    vi.stubGlobal('matchMedia', undefined);
+    const { result } = renderHook(() => useAppearance(snapshot, capabilities.system_theme));
+    const root = document.documentElement;
+    expect(root.lang).toBe('en-US');
+    expect(root.dataset.theme).toBe('dark');
+    await act(async () => result.current.select('theme', 'light'));
+    expect(root.dataset.theme).toBe('light');
+    expect(save).toHaveBeenCalledWith({ key: 'theme', value: 'light' });
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+      window.dispatchEvent(new Event('pageshow'));
+      window.dispatchEvent(new Event('pageshow'));
+      window.dispatchEvent(new Event('yezi://theme-changed'));
+    });
+    expect(call.mock.calls.filter(([name]) => name === 'apply_theme')).toHaveLength(capabilities.system_theme ? 3 : 0);
+    expect(root.dataset.theme).toBe('light');
+  });
+
+it.each([installAndroid, browseAndroid, ios])(
+  'restores saved appearance, network and sources together on $platform ($install)', async capabilities => {
+    history.replaceState({ tab: 'mine', settings: true }, '');
+    const appearance = seed();
+    appearance.theme.value = 'dark';
+    appearance.language.value = 'en-US';
+    const url = 'https://fixture.invalid/catalog.json';
+    call.mockImplementation(async name => {
+      switch (name) {
+        case 'get_startup_snapshot': return { generation: 1, apps: [], capabilities, appearance };
+        case 'settings_anchor': return 'network';
+        case 'favorite_apps': return [];
+        case 'refresh_catalog':
+        case 'apply_theme':
+        case 'device_info': return null;
+        case 'apk_downloads': return { revision: 1, tasks: [] };
+        case 'apk_installs': return { enabled: true, revision: 1, installs: [], installed: [] };
+        case 'network_settings': return { generation: '2', active_mirror: 'https://mirror.example', quotas: [],
+          proxy: capabilities.system_proxy ? 'direct' : undefined };
+        case 'catalog_sources': return { revision: 4, primary: 'official', sources: [url] };
+        default: throw Error(name);
+      }
+    });
+    render(<App />);
+    await screen.findByText('https://mirror.example');
+    expect(document.documentElement.lang).toBe('en-US');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(!!screen.queryByText('System proxy')).toBe(capabilities.system_proxy);
+    fireEvent.click(screen.getByRole('button', { name: /Expand Catalog/ }));
+    await screen.findByDisplayValue(url);
+    expect(!!screen.queryByText('Pick document')).toBe(capabilities.documents);
+    if (capabilities === ios) {
+      expect(call.mock.calls.map(([name]) => name).filter(name =>
+        !['get_startup_snapshot', 'settings_anchor', 'favorite_apps', 'refresh_catalog', 'network_settings', 'catalog_sources']
+          .includes(name))).toEqual([]);
+    }
+  });

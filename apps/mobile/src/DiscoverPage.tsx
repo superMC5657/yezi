@@ -1,10 +1,10 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { Check, ChevronDown, ListFilter, MonitorSmartphone, Search, X } from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { PlatformIcon } from '../../tauri/src/components/icons/PlatformIcons';
 import { PLATFORM_IDS, togglePlatformSet, type PlatformId } from '../../tauri/src/lib/platformFilter';
 import { OFFICIAL_CATEGORIES, type OfficialCategory } from '../../tauri/src/utils/appHelper';
-import type { StartupSnapshot } from './commands';
+import type { Capabilities, StartupSnapshot } from './commands';
 import { catalog, type BrowsePage } from './catalog';
 import { AppList, Dialog, Loading, Notice, type OpenApp } from './components';
 import { CatalogStatus } from './HomePage';
@@ -25,7 +25,9 @@ export interface DiscoverState extends Omit<Conditions, 'platforms'> {
   scrollTop: number;
 }
 
-const defaults: Conditions = { query: '', category: '', platforms: new Set(['android']) };
+function defaults(platform?: Capabilities['platform']): Conditions {
+  return { query: '', category: '', platforms: new Set(platform ? [platform] : []) };
+}
 
 function categoryName(id: Conditions['category']) {
   return id ? shared('categories', `cat_${id}_name`) : t('全部分类', 'All categories');
@@ -70,48 +72,92 @@ function useResults(scope: Conditions, revision: StartupSnapshot['apps'], initia
   };
 }
 
-export function DiscoverPage({ ref, initial, startup, open, hidden, overlay, showFilter }: {
+export function DiscoverPage({ ref, initial, platform, searching, showSearch, startup, open, hidden, overlay, showFilter }: {
   ref: Ref<() => DiscoverState>; initial?: DiscoverState;
+  platform?: Capabilities['platform']; searching: boolean; showSearch: () => void;
   startup: ReturnType<typeof useStartup>; open: OpenApp; hidden: boolean;
   overlay?: Filter | 'help' | 'install' | 'manage'; showFilter: (filter: Filter) => void;
 }) {
   const list = useRef<HTMLElement>(null);
-  const [scope, setScope] = useState<Conditions>(() => initial
-    ? { query: initial.query, category: initial.category, platforms: new Set(initial.platforms) }
-    : defaults);
+  const runtime = useMemo(() => defaults(platform), [platform]);
+  const [selection, setScope] = useState<Conditions | undefined>(() => initial
+    ? { query: searching ? initial.query : '', category: initial.category, platforms: new Set(initial.platforms) }
+    : undefined);
+  const scope = selection ?? runtime;
   const { query, category, platforms } = scope;
   const { visible, failed, loading, retry, more, page } = useResults(scope, startup.snapshot?.apps, initial?.page);
   const restore = useRef({ scope, scrollTop: initial?.scrollTop ?? 0 });
+  const previousSearch = useRef(searching);
+  const search = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (previousSearch.current === searching) return;
+    previousSearch.current = searching;
+    if (searching) {
+      search.current?.focus();
+    } else {
+      // Exiting search clears only the keyword. Explicit platform changes, including [], remain.
+      const restored = scope.query ? { ...scope, query: '' } : scope;
+      restore.current = { scope: restored, scrollTop: initial?.scrollTop ?? 0 };
+      setScope(restored);
+      trigger.current?.focus({ preventScroll: true });
+    }
+  }, [searching, scope, initial]);
   useLayoutEffect(() => {
     if (hidden || !visible || !list.current || restore.current.scope !== scope || !restore.current.scrollTop) return;
     list.current.scrollTop = restore.current.scrollTop;
     restore.current.scrollTop = 0;
-  }, [hidden, visible, scope]);
-  useImperativeHandle(ref, () => () => ({
-    query, category, platforms: [...platforms], page: visible?.page ?? page,
-    scrollTop: list.current?.scrollTop ?? 0,
-  }));
+  }, [hidden, visible, scope, searching]);
+  const currentPage = visible?.page ?? page;
+  const saved = useCallback(() => ({
+    query, category, platforms: [...platforms], page: currentPage,
+    scrollTop: restore.current.scope === scope && restore.current.scrollTop
+      ? restore.current.scrollTop : list.current?.scrollTop ?? 0,
+  }), [scope, query, category, platforms, currentPage]);
+  useImperativeHandle(ref, () => saved, [saved]);
+  useLayoutEffect(() => {
+    if (!platform || hidden) return;
+    // A restored filter dialog may contain newer selections than the underlying entry.
+    function remember() {
+      if (history.state?.tab === 'discover') history.replaceState({ ...history.state, discover: saved() }, '');
+    }
+    // Do not issue a history write for every keypress.
+    const timer = window.setTimeout(remember, 250);
+    window.addEventListener('pagehide', remember);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', remember);
+    };
+  }, [platform, hidden, overlay, saved]);
   const all = platforms.size === PLATFORM_IDS.length;
   const platformNames = [...platforms].map(platformLabel).join(t('、', ', '));
   const platformName = all ? shared('nav', 'platforms_show_all') : platformNames || t('未选择平台', 'No platforms');
   const empty = !platforms.size;
-  const cleared = !query && !category && platforms.size === 1 && platforms.has('android');
-  const reset = () => setScope({ ...defaults });
+  if (!platform) return <main aria-label={t('发现', 'Discover')} hidden={hidden}>
+    <CatalogStatus startup={startup} />
+  </main>;
+  const cleared = !query && !category && platforms.size === 1 && platforms.has(platform);
+  const reset = () => setScope(undefined);
   return <>
     <main ref={list} aria-label={t('发现', 'Discover')} inert={!!overlay} hidden={hidden}>
-      <PageHeader title={t('发现', 'Discover')} count={empty ? 0 : visible?.total} actions={!cleared && (
-        <button className="btn-fluent btn-ghost" onClick={reset}>{t('清除条件', 'Reset filters')}</button>
-      )} />
-      <form className="search" role="search" onSubmit={event => {
+      <PageHeader title={t('发现', 'Discover')} count={empty ? 0 : visible?.total} actions={<>
+        {!cleared && <button className="btn-fluent btn-ghost" onClick={reset}>{t('清除条件', 'Reset filters')}</button>}
+        <button ref={trigger} className="btn-fluent btn-ghost btn-icon-only"
+          aria-label={searching ? t('退出搜索', 'Close search') : t('搜索应用', 'Search apps')}
+          aria-expanded={searching} onClick={searching ? () => history.back() : showSearch}>
+          {searching ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}
+        </button>
+      </>} />
+      {searching && <form className="search" role="search" onSubmit={event => {
         event.preventDefault();
         event.currentTarget.querySelector('input')?.blur();
       }}>
         <Search size={18} strokeWidth={1.5} aria-hidden="true" />
-        <input type="search" aria-label={t('搜索应用', 'Search apps')} placeholder={t('搜索应用', 'Search apps')} enterKeyHint="search" autoComplete="off"
+        <input ref={search} type="search" aria-label={t('搜索应用', 'Search apps')} placeholder={t('搜索应用', 'Search apps')} enterKeyHint="search" autoComplete="off"
           value={query} onChange={event => setScope({ ...scope, query: event.target.value })} />
         {query && <button type="button" className="btn-fluent btn-ghost btn-icon-only" aria-label={t('清空关键词', 'Clear search')}
           onClick={() => setScope({ ...scope, query: '' })}><X aria-hidden="true" /></button>}
-      </form>
+      </form>}
       <div className="filters">
         <button className="btn-fluent btn-fill" aria-label={t('分类，当前为', 'Category, currently ') + categoryName(category)}
           aria-haspopup="dialog" onClick={() => showFilter('category')}>

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { NetworkSettings } from '../src/NetworkSettings';
 import { setLanguage } from '../src/i18n';
+import { ios } from './platforms';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
@@ -41,8 +42,9 @@ const notify = () => fireEvent(window, new Event('yezi://network-changed'));
 
 it('keeps the last confirmed mirror after invalid input, a failed speed test or a failed write', async () => {
   read.mockResolvedValue(mirrored);
-  render(<NetworkSettings />);
+  render(<NetworkSettings systemProxy />);
   await screen.findByText('已启用');
+  click('展开 下载加速镜像');
   edit('http://wrong.example');
   test.mockRejectedValueOnce('invalid_mirror');
   click('测速');
@@ -70,8 +72,9 @@ it('keeps the last confirmed mirror after invalid input, a failed speed test or 
 });
 
 it('accepts canonical saved URLs and ignores a pre-commit read without losing new proxy state', async () => {
-  render(<NetworkSettings />);
+  render(<NetworkSettings systemProxy />);
   await screen.findByText('未配置');
+  click('展开 下载加速镜像');
   let release!: (payload: unknown) => void;
   read.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
   notify();
@@ -86,8 +89,9 @@ it('accepts canonical saved URLs and ignores a pre-commit read without losing ne
 });
 
 it.each(['2/1', '1/2'])('discards late latency and quota replies after generation %s', async generation => {
-  render(<NetworkSettings />);
+  render(<NetworkSettings systemProxy />);
   await screen.findByText('未配置');
+  click('展开 下载加速镜像');
   let late!: (value: unknown) => void;
   let stale!: (value: unknown) => void;
   read.mockImplementationOnce(() => new Promise(resolve => { stale = resolve; }));
@@ -113,8 +117,9 @@ it.each(['2/1', '1/2'])('discards late latency and quota replies after generatio
 });
 
 it('ignores an old test after editing and preserves the draft through quota events', async () => {
-  render(<NetworkSettings />);
+  render(<NetworkSettings systemProxy />);
   await screen.findByText('未配置');
+  click('展开 下载加速镜像');
   let late!: (value: unknown) => void;
   test.mockImplementationOnce(() => new Promise(resolve => { late = resolve; }));
   click('测速');
@@ -127,7 +132,7 @@ it('ignores an old test after editing and preserves the draft through quota even
 it('distinguishes missing quota info, unknown resets and three GitHub resources plus other hosts', async () => {
   setLanguage('en-US');
   read.mockResolvedValueOnce({ ...direct, quotas: null });
-  render(<NetworkSettings />);
+  render(<NetworkSettings systemProxy />);
   await screen.findByText('None');
   click('Expand API quota');
   expect(screen.getByText('Could not load quotas')).toBeTruthy();
@@ -147,19 +152,21 @@ it('distinguishes missing quota info, unknown resets and three GitHub resources 
 
 it('retries failed reads and unsubscribes on close', async () => {
   read.mockRejectedValueOnce('secret');
-  const view = render(<NetworkSettings />);
+  const view = render(<NetworkSettings systemProxy />);
   await screen.findByText(/无法读取网络设置/);
   expect(screen.queryByText(/secret/)).toBeNull();
   click('重读网络设置');
   await screen.findByText('未配置');
+  click('展开 下载加速镜像');
   view.unmount();
   notify();
   expect(read).toHaveBeenCalledTimes(2);
 });
 
 it('retires a delayed mirror receipt when settings are replaced', async () => {
-  render(<NetworkSettings />);
+  render(<NetworkSettings systemProxy />);
   await screen.findByText('未配置');
+  click('展开 下载加速镜像');
   let finish!: () => void;
   save.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve('https://old.example'); }));
   edit('old.example');
@@ -169,4 +176,40 @@ it('retires a delayed mirror receipt when settings are replaced', async () => {
   await act(async () => finish());
   expect(input().value).toBe(mirrored.active_mirror);
   expect(screen.queryByText('镜像设置已保存')).toBeNull();
+});
+
+it('can edit a saved mirror and read quotas without a system proxy adapter', async () => {
+  read.mockResolvedValue({ ...mirrored, proxy: 'unavailable', quotas: [quota] });
+  render(<NetworkSettings systemProxy={ios.system_proxy} />);
+  await screen.findByText(mirrored.active_mirror);
+  expect(screen.queryByText('系统代理')).toBeNull();
+  expect(screen.queryByText(/无法解析/)).toBeNull();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  click('展开 下载加速镜像');
+  edit('draft.example');
+  click('取消');
+  expect(input().value).toBe(mirrored.active_mirror);
+  edit('next.example');
+  save.mockResolvedValueOnce('https://next.example');
+  click('保存');
+  await screen.findByText('镜像设置已保存');
+  click('收起 下载加速镜像');
+  expect(screen.getByText('https://next.example')).toBeTruthy();
+  click('展开 API 配额');
+  expect(screen.getByText(/剩余 0 \/ 60/)).toBeTruthy();
+});
+
+it('keeps the manual mirror when re-reading an unusable system proxy', async () => {
+  read.mockResolvedValueOnce({ ...mirrored, proxy: 'unavailable' }).mockResolvedValue(mirrored);
+  render(<NetworkSettings systemProxy />);
+  await screen.findByText('无法解析，已回退直连');
+  expect(screen.getByText(mirrored.active_mirror)).toBeTruthy();
+  click('重读系统代理');
+  await screen.findByText('已启用');
+  expect(invoke).toHaveBeenLastCalledWith('network_settings', { recheck: true });
+  await act(async () => { notify(); });
+  expect(invoke).toHaveBeenLastCalledWith('network_settings', undefined);
+  click('展开 下载加速镜像');
+  expect(input().value).toBe(mirrored.active_mirror);
+  expect(save).not.toHaveBeenCalled();
 });

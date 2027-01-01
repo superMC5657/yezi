@@ -1,5 +1,8 @@
 //! One session belongs to the Tauri application. A WebView only owns its IPC listeners.
 
+mod platform;
+use platform::{Capabilities, Directories, Installation, Platform};
+
 pub(crate) mod appearance;
 pub(crate) mod browse;
 pub(crate) mod downloads;
@@ -9,7 +12,7 @@ pub(crate) mod sources;
 use sources::SyncReport;
 
 use serde::Serialize;
-use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 use tokio::sync::{watch, Mutex};
 use yezi_core::{
     event_stream::{BridgedEvent, CoreEventStream},
@@ -59,6 +62,7 @@ impl From<AppSummary> for AppRow {
 
 #[derive(Serialize)]
 pub(crate) struct Snapshot {
+    capabilities: Capabilities,
     generation: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     startup_catalog_sync_token: Option<u64>,
@@ -70,20 +74,22 @@ pub(crate) struct Snapshot {
     host_quotas: Option<Vec<HostQuotaEvent>>,
 }
 
-async fn snapshot(core: &CoreRuntime) -> Reply<Snapshot> {
+async fn project(core: &CoreRuntime, capabilities: Capabilities) -> Reply<Snapshot> {
     let startup = core
         .startup_snapshot(None)
         .await
         .map_err(|_| "startup_failed")?;
     let catalog = core.catalog();
+    let platform = capabilities.platform.key();
     let apps = tokio::task::spawn_blocking(move || {
-        catalog.browse_apps("", "", &["android".into()], 1, PREVIEW_SIZE as u32)
+        catalog.browse_apps("", "", &[platform.into()], 1, PREVIEW_SIZE as u32)
     })
     .await
     .ok()
     .and_then(Result::ok)
     .map(|page| page.items.into_iter().map(AppRow::from).collect());
     Ok(Snapshot {
+        capabilities,
         generation: startup.generation,
         startup_catalog_sync_token: startup.startup_catalog_sync_token,
         appearance: startup
@@ -113,7 +119,12 @@ enum Phase {
 }
 
 #[derive(Default)]
-pub(crate) struct Session(Arc<Mutex<Phase>>, network::Watch);
+pub(crate) struct Session {
+    phase: Arc<Mutex<Phase>>,
+    network: network::Watch,
+    platform: Platform,
+    consent: installs::Consent,
+}
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,12 +136,31 @@ pub(crate) enum Refresh {
 }
 
 impl Session {
-    async fn open(
+    fn platform(&self) -> Platform {
+        self.platform
+    }
+
+    fn consent(&self) -> &installs::Consent {
+        &self.consent
+    }
+
+    async fn startup(
         &self,
-        paths: impl FnOnce() -> Reply<(PathBuf, PathBuf)> + Send + 'static,
+        support: impl Future<Output = Reply<installs::InstallSupport>>,
+    ) -> Reply<Snapshot> {
+        let core = self.running().await?;
+        let capabilities = self.platform().capabilities(support).await;
+        let result = project(&core, capabilities).await;
+        self.running().await?;
+        result
+    }
+
+    async fn open<D: Into<Directories> + Send + 'static>(
+        &self,
+        paths: impl FnOnce() -> Reply<D> + Send + 'static,
         notify: impl Fn() + Send + 'static,
     ) -> Reply<Arc<CoreRuntime>> {
-        let mut phase = self.0.clone().lock_owned().await;
+        let mut phase = self.phase.clone().lock_owned().await;
         match &*phase {
             Phase::Running { core, .. } => return Ok(core.clone()),
             Phase::Stopped => return Err(STOPPED),
@@ -138,26 +168,25 @@ impl Session {
         }
         // The native directory calls can stall during Activity teardown. A late
         // response must not start a second bootstrap after the user retries.
-        let (root, cache) =
-            tokio::time::timeout(Duration::from_secs(3), tokio::task::spawn_blocking(paths))
-                .await
-                .map_err(|_| NO_STORAGE)?
-                .map_err(|_| NO_STORAGE)??;
-        if !root.is_absolute() || !cache.is_absolute() {
+        let dirs = tokio::time::timeout(Duration::from_secs(3), tokio::task::spawn_blocking(paths))
+            .await
+            .map_err(|_| NO_STORAGE)?
+            .map_err(|_| NO_STORAGE)??;
+        let Directories { data, cache, logs } = dirs.into();
+        if !data.is_absolute() || !cache.is_absolute() || !logs.is_absolute() {
             return Err(NO_STORAGE);
         }
         // Keep the lock with the database task even when the original WebView disappears.
-        let network = self.1.changed.clone();
+        let network = self.network.changed.clone();
         tokio::task::spawn_blocking(move || {
-            let data = root.join("files/yezi");
             let mut opts = BootstrapOptions::new(tokio::runtime::Handle::current());
-            opts.log_dir = Some(data.join("logs"));
+            opts.log_dir = Some(logs);
             opts.data_dir = Some(data);
-            opts.cache_dir = Some(cache.join("yezi"));
+            opts.cache_dir = Some(cache);
             // The first local snapshot precedes the sole, user-retryable catalog refresh.
             opts.background_tasks = false;
             opts.init_logger = !cfg!(test);
-            let core = CoreRuntime::bootstrap(opts).map_err(|_| "startup_failed")?;
+            let core = CoreRuntime::bootstrap_private(opts).map_err(|_| "startup_failed")?;
             let stream = CoreEventStream::new(core.clone());
             if !core.spawn_observer(observe(stream, notify, network)) {
                 return Err(STOPPED);
@@ -185,7 +214,7 @@ impl Session {
         F: Future<Output = AppResult<SyncCatalogResult>> + Send + 'static,
     {
         let mut receipt = {
-            let mut phase = self.0.lock().await;
+            let mut phase = self.phase.lock().await;
             let Phase::Running {
                 core,
                 online,
@@ -251,7 +280,7 @@ impl Session {
     }
 
     pub(crate) async fn shutdown(&self) -> bool {
-        let phase = std::mem::replace(&mut *self.0.lock().await, Phase::Stopped);
+        let phase = std::mem::replace(&mut *self.phase.lock().await, Phase::Stopped);
         match phase {
             Phase::Running { core, .. } => core.finish_shell_shutdown().await,
             _ => true,
@@ -296,11 +325,11 @@ pub(crate) async fn get_startup_snapshot(
 ) -> Reply<Snapshot> {
     use tauri::Manager;
     let paths = app.path().clone();
-    let network_app = app.clone();
+    let native = app.clone();
     let core = session
         .open(
             move || {
-                Ok((
+                Ok(Directories::android(
                     paths.app_data_dir().map_err(|_| NO_STORAGE)?,
                     paths.app_cache_dir().map_err(|_| NO_STORAGE)?,
                 ))
@@ -314,8 +343,10 @@ pub(crate) async fn get_startup_snapshot(
             },
         )
         .await?;
-    session.1.attach(network_app, &core).await;
-    snapshot(&core).await
+    if session.platform().has_system_proxy() {
+        session.network.attach(native.clone(), &core).await;
+    }
+    session.startup(installs::support(native)).await
 }
 
 #[cfg(target_os = "android")]
@@ -341,6 +372,17 @@ pub(crate) async fn refresh_catalog(
             },
         )
         .await
+}
+
+#[cfg(test)]
+async fn snapshot(core: &CoreRuntime) -> Reply<Snapshot> {
+    project(
+        core,
+        Platform::Android
+            .capabilities(async { Err("unavailable") })
+            .await,
+    )
+    .await
 }
 
 #[cfg(test)]

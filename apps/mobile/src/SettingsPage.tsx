@@ -96,7 +96,7 @@ export function SettingsPage({ startup, appearance, choice, choose }: {
             status={errors[key] && <span className="settings-row-note" role="alert">
               {t('保存失败，已恢复上次保存的值', 'Could not save. Restored the last saved value.')}
             </span>}>
-            <button className="btn-fluent btn-fill" aria-label={title + ' · ' + label(key, value)}
+            <button className="btn-fluent btn-ghost" aria-label={title + ' · ' + label(key, value)}
               disabled={options.length < 2} aria-haspopup="dialog" onClick={event => {
                 trigger.current = event.currentTarget;
                 choose(key);
@@ -110,7 +110,7 @@ export function SettingsPage({ startup, appearance, choice, choose }: {
     <section className="settings-section" id="settings-network" onFocus={() => remember('network')}>
       <h3 className="settings-section-title">{shared('settings', 'network_data')}</h3>
       <div className="settings-group">
-        <NetworkSettings onReady={setNetworkReady} />
+        <NetworkSettings systemProxy={!!startup.snapshot?.capabilities?.system_proxy} onReady={setNetworkReady} />
         <CatalogSources startup={startup} />
       </div>
     </section>

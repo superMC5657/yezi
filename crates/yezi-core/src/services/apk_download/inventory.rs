@@ -71,7 +71,7 @@ pub struct ActionTarget {
 
 #[derive(Debug, Serialize)]
 pub struct InstallPreview {
-    pub(super) id: String,
+    pub id: String,
     pub(super) previous: Option<Managed>,
     pub(super) source_changed: bool,
 }
@@ -91,6 +91,12 @@ pub struct ManageApk {
     app_id: String,
     id: String,
     action: Action,
+}
+
+impl ManageApk {
+    pub fn is_uninstall(&self) -> bool {
+        self.action == Action::Uninstall
+    }
 }
 
 fn token(state: &AppState) -> Result<String> {
@@ -390,6 +396,19 @@ impl CoreRuntime {
             preview(s, task, report)
         })
         .await
+    }
+
+    /// Give the prompt its own identity. Only the shell keeps the deterministic
+    /// binding that reserve() rechecks against the current attempt and inventory.
+    pub async fn apk_install_prompt(
+        &self,
+        attempt: String,
+        system: &impl ApkInstaller,
+    ) -> Result<(InstallPreview, String)> {
+        let mut preview = self.preview_apk_install(attempt, system).await?;
+        let id = self.install_access(|state, _| token(state)).await?;
+        let binding = std::mem::replace(&mut preview.id, id);
+        Ok((preview, binding))
     }
 
     pub(super) async fn reconcile_inventory(&self, system: &impl ApkInstaller) -> Result<u64> {

@@ -1,0 +1,166 @@
+--- final-ts ---
+ Test Files  11 passed (11)
+      Tests  195 passed (195)
+
+--- final-tauri ---
+ Test Files  6 passed (6)
+      Tests  184 passed (184)
+
+--- mobile-rust ---
+test session::browse::tests::detail_modes_are_explicit ... ok
+test device::tests::preserves_os_version_and_abi_priority ... ok
+test device::tests::incomplete_failed_or_stalled_calls_are_unknown ... ok
+test session::browse::tests::online_revalidates_before_local_fallback_and_offline_never_probes ... ok
+test session::browse::tests::icon_transport_only_encodes_bounded_images_in_the_icon_directory ... ok
+test session::downloads::tests::private_download_commands_deny_external_inputs_and_unbound_requests ... ok
+test session::installs::tests::bridge_binds_native_arguments_and_never_turns_a_timeout_into_failure ... ok
+test session::installs::tests::a_slow_device_query_cannot_restart_a_superseded_check ... ok
+test session::installs::tests::a_late_support_probe_cannot_replace_the_current_link_or_inventory ... ok
+test session::appearance::tests::settings_survive_reopen_and_navigation_is_not_a_business_setting ... ok
+test session::installs::tests::install_accepts_only_the_decision_and_attempt_keys ... ok
+test session::browse::tests::local_commands_share_the_private_session_and_preserve_source_identity ... ok
+test session::installs::tests::cold_snapshot_never_checks_permission_or_creates_a_session ... ok
+test session::installs::tests::missing_or_ambiguous_receipts_never_imply_success ... ok
+test session::installs::tests::late_permission_cannot_open_settings_for_a_new_prompt ... ok
+test session::installs::tests::independent_inventory_and_explicit_authorization_do_not_require_uninstall ... ok
+test session::network::tests::native_watch_retries_failures_and_timeouts_with_one_observer ... ok
+test session::installs::tests::management_only_forwards_the_bound_package_and_fails_closed ... ok
+test session::installs::tests::revocation_or_failed_recheck_consumes_consent_without_handoff ... ok
+test session::installs::tests::browser_and_missing_bridge_refuse_direct_commands_and_keep_confirmed_rows ... ok
+test session::sources::tests::remote_only_session_rejects_new_documents_and_preserves_saved_sources ... ok
+test session::network::tests::mirror_settings_survive_restart_without_leaking_or_modifying_the_system_proxy ... ok
+test session::sources::tests::renews_only_current_grants_and_rolls_back_only_new_documents ... ok
+test session::sources::tests::saves_only_confirmed_sources_and_old_ack_does_not_clear_new_notification ... ok
+test session::tests::a_lagged_stream_invalidates_once_before_continuing_live ... ok
+test session::tests::each_unwritable_private_directory_aborts_before_database_creation ... ok
+test session::tests::a_stalled_native_path_callback_cannot_initialize_after_retry ... ok
+test session::tests::concurrent_webviews_share_one_observer_and_exit_stops_delivery ... ok
+test session::tests::refresh_reason_is_a_single_known_ipc_value ... ok
+test session::tests::reconnect_and_reloaded_webviews_never_join_a_pending_documents_only_read ... ok
+test session::tests::failed_path_resolution_can_retry_and_cache_loss_preserves_private_database ... ok
+test session::tests::unknown_is_omitted_and_an_authoritative_empty_list_is_preserved ... ok
+test session::tests::queued_refresh_never_fetches_a_new_document_under_an_old_receipt ... ok
+test session::tests::recreating_a_webview_keeps_the_attempt_and_shutdown_cancels_it ... ok
+test session::tests::shutdown_during_a_platform_read_discards_the_reply_and_cannot_reopen ... ok
+test session::browse::tests::offline_mobile_matrix_owns_platform_even_when_the_user_changes_filters ... ok
+test session::tests::reloads_share_receipts_and_reconnect_only_retries_failure ... ok
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.52s
+
+--- guard2 ---
+test shell_boundaries::shells_use_core_event_stream_for_primary_event_bridge ... ok
+test shell_boundaries::tauri_commands_route_exclusively_through_core_facades ... ok
+test android_target_guard_catches_renamed_indirect_build_dependency ... ok
+test android_target_excludes_desktop_and_ui_including_isolated_tests ... ok
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.93s
+
+--- final-core ---
+test services::apk_download::tests::installation::a_filtered_miss_after_removal_is_restricted_until_a_new_observation ... ok
+test services::apk_download::tests::installation::a_late_package_preview_cannot_replace_the_new_prompt ... ok
+test services::apk_download::tests::installation::binding_does_not_report_submission_while_native_copy_is_running ... ok
+test services::apk_download::tests::installation::a_successful_receipt_allows_a_new_download_only_after_removal_or_rollback ... ok
+test services::apk_download::tests::installation::a_late_success_cannot_replace_a_newer_external_version_while_unknown ... ok
+test services::apk_download::tests::installation::long_version_codes_are_exact_in_both_directions ... ok
+test services::apk_download::tests::installation::concurrent_start_cannot_replace_the_download_or_create_another_session ... ok
+test services::apk_download::tests::installation::consent_is_separate_from_the_download_and_is_checked_for_every_retry ... ok
+test services::apk_download::tests::installation::link_is_explicit_revalidated_and_cannot_be_replayed_after_unlink ... ok
+test services::apk_download::tests::installation::lost_commit_visibility_and_unrelated_package_are_never_success ... ok
+test services::apk_download::tests::installation::lost_creation_reply_and_changed_release_abandon_before_commit ... ok
+test services::apk_download::tests::installation::failed_binding_cannot_submit_and_unfinished_creation_recovers_without_replay ... ok
+test services::apk_download::tests::installation::prompts_are_distinct_and_only_the_private_binding_matches_the_verified_attempt ... ok
+test services::apk_download::tests::installation::restricted_and_late_observations_preserve_evidence_until_confirmed_removed ... ok
+test services::apk_download::tests::installation::release_changed_during_copy_abandons_the_written_session ... ok
+test services::apk_download::tests::installation::permission_write_and_system_failures_are_distinct_retryable_receipts ... ok
+test services::apk_download::tests::installation::restart_and_late_callbacks_cannot_replay_or_misattribute_success ... ok
+test services::apk_download::tests::installation::unknown_upgrade_does_not_mask_external_removal_or_claim_success ... ok
+test services::apk_download::tests::installation::unlinked_after_removal_keeps_a_fresh_download_path_without_reusing_consent ... ok
+test services::apk_download::tests::installation::updates_require_a_verified_link_matching_signers_and_a_higher_code ... ok
+test result: ok. 435 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 32.92s
+
+--- final-desktop ---
+test app_runtime::tests::core_event_pump_triggers_resync_snapshot_on_lagged ... ok
+test modals::app_import::tests::desktop_startup_restores_cancellable_download_and_searches_and_scans_offline ... ok
+test stores::tests::lagged_core_event_pump_preserves_terminal_downloads_in_app_store ... ok
+test stores::tests::recovery_preserves_unknown_values_clears_confirmed_empty_and_rejects_late_snapshot ... ok
+test result: ok. 712 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 10.69s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test commands::shared_data_tests::desktop_ipc_keeps_startup_search_scan_cancellation_and_plugin_switches ... ok
+test result: ok. 35 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 4.56s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test grouped_startup_and_platform_batch_use_actual_mock_webview_handlers ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+--- yezi_gpui-bun ---
+test views::plugins::tests::fixed_plugin_packages ... GPUI fixture.a · PID 44720
+GPUI fixture.b · PID 44720
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 722 filtered out; finished in 1.08s
+
+--- yezi_lib-bun ---
+test commands::shared_data_tests::fixed_plugin_packages ... Tauri fixture.a · PID 21936
+Tauri fixture.b · PID 21936
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.86s
+
+--- core-bun ---
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 437 filtered out; finished in 8.91s
+
+--- smoke ---
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.47s
+startup 1: localsend/localsend
+
+--- arm ---
++ cargo tree --locked -p yezi-core --target aarch64-linux-android -e normal,build --prefix none -f {p} {f}
++ cargo check --locked --tests -p yezi-model -p yezi-assets --target aarch64-linux-android
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 01s
++ cargo check --locked -p yezi-core --target aarch64-linux-android --lib
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 24s
++ cargo check --locked -p yezi-core --target aarch64-linux-android --lib --features test-isolated-config
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.60s
++ cargo check --locked -p yezi-core --target aarch64-linux-android --tests --features test-isolated-config
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 34.32s
++ cargo build --locked -p yezi-core --target aarch64-linux-android --lib
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 24s
++ cargo build --locked -p yezi-core --target aarch64-linux-android --example android_core_smoke
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 49.11s
++ cargo metadata --locked --format-version 1 --no-deps
+C:\Yezi09A\arm\aarch64-linux-android\debug\examples\android_core_smoke: AArch64 Android, NEEDED ['libc.so', 'libdl.so', 'libm.so']
+
+--- clippy ---
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 37.66s
+
+[
+  {
+    "name": "com.yezi.mobile.CatalogDocumentsTest",
+    "tests": "3",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "0"
+  },
+  {
+    "name": "com.yezi.mobile.InstallTransferTest",
+    "tests": "10",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "0"
+  },
+  {
+    "name": "com.yezi.mobile.NetworkStatusTest",
+    "tests": "1",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "0"
+  },
+  {
+    "name": "com.yezi.mobile.PackageAccessTest",
+    "tests": "4",
+    "failures": "0",
+    "errors": "0",
+    "skipped": "0"
+  }
+]

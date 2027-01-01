@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { App } from '../src/App';
+import { browseAndroid } from './platforms';
 import type { Detail } from '../src/catalog';
 import type { DownloadTask } from '../src/useDownloads';
 
@@ -52,7 +53,7 @@ beforeEach(() => {
   browse.mockResolvedValue(detail);
   vi.mocked(invoke).mockImplementation(async (name, args) => {
     switch (name) {
-      case 'get_startup_snapshot': return { generation: 1, apps: [app] };
+      case 'get_startup_snapshot': return { capabilities: browseAndroid, generation: 1, apps: [app] };
       case 'device_info': return null;
       case 'refresh_catalog': return;
       case 'favorite_apps': return [app];
@@ -267,7 +268,7 @@ it('keeps the universal candidate browsable without offering a download on missi
 
 it.each(['unavailable', 'conflict'] as const)('avoids replaying stale %s evidence from the task list', async digest => {
   history.replaceState({ tab: 'mine', downloads: true }, '');
-  vi.mocked(invoke).mockResolvedValueOnce({ generation: 1, apps: [] });
+  vi.mocked(invoke).mockResolvedValueOnce({ capabilities: browseAndroid, generation: 1, apps: [] });
   read.mockResolvedValue(reply(1, { ...task, status: 'blocked', digest, reason: 'digest_' + digest }));
   render(<App />);
   await screen.findByText('核验未通过');
@@ -314,4 +315,19 @@ it.each([
   expect(screen.queryByRole('button', { name: /安装/ })).toBeNull();
   expect(screen.queryByText(/安装成功/)).toBeNull();
   expect(start).not.toHaveBeenCalled();
+});
+
+it('retires a pending task read on pagehide and reads only once on repeated pageshow', async () => {
+  history.replaceState({ tab: 'mine', downloads: true }, '');
+  let finish!: (snapshot: ReturnType<typeof reply>) => void;
+  read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValue(reply(1, verified));
+  render(<App />);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  await signal('pagehide');
+  await signal('pageshow');
+  await signal('pageshow');
+  await screen.findByText(/与官方一致/);
+  await act(async () => finish(reply(99, task)));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText('正在下载')).toBeNull();
 });

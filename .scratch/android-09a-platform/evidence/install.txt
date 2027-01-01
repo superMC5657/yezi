@@ -1,0 +1,24 @@
+C:\Yezi09A\product-install.apk 188592062 bytes, SHA-256 8e911971e72888d950a885254d8da2faff6f2928b937b626197dfab6983d04c1
+Local main: ['acknowledge_catalog', 'apk_downloads', 'apk_installs', 'apply_theme', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'catalog_sources', 'check_apk_updates', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'manage_apk', 'network_settings', 'pick_catalog_document', 'preview_apk_install', 'preview_apk_link', 'refresh_catalog', 'save_appearance', 'save_catalog_sources', 'settings_anchor', 'start_apk_download', 'switch_mirror', 'test_proxy', 'toggle_favorite']
+Installer: True named packages: 43 private callbacks: 1
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'android.permission.REQUEST_DELETE_PACKAGES', 'android.permission.REQUEST_INSTALL_PACKAGES', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/arm64-v8a/libyezi_mobile.so 92390488 bytes
+lib/x86_64/libyezi_mobile.so 91442248 bytes
+6441 classes, adaptive and five legacy icons
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: C=US, O=Android, CN=Android Debug
+Signer #1 certificate SHA-256 digest: fc698b08b55a20fc2fd0ff56411f968b0d2b6fde4114dd96bcef4f54e8d0ad5f
+Signer #1 certificate SHA-1 digest: c2866128ee708cc5884087387bb8e68e1310993e
+Signer #1 certificate MD5 digest: 56bdc6eb11c1aeba9c303de82e5f9866
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 2048
+Signer #1 public key SHA-256 digest: 861605efc1f1b8dbf6a4fc91d0796cf4605dfdf09700f70caa370142292dec3a
+Signer #1 public key SHA-1 digest: 3f65a9e8ef248ef2a17b6f8792560395e68b3fb5
+Signer #1 public key MD5 digest: 145a67a29f00fcaf376fbfe7a4c3bf39

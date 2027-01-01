@@ -19,7 +19,7 @@ use yezi_core::{
 
 impl Session {
     pub(super) async fn running(&self) -> Reply<Arc<CoreRuntime>> {
-        match &*self.0.lock().await {
+        match &*self.phase.lock().await {
             Phase::Running { core, .. } => Ok(core.clone()),
             _ => Err(STOPPED),
         }
@@ -46,11 +46,12 @@ pub(crate) struct Home {
 
 #[cfg_attr(target_os = "android", tauri::command(rename_all = "camelCase"))]
 pub(crate) async fn browse_home(session: SessionState<'_>, visit_seed: u32) -> Reply<Home> {
+    let platform = session.platform().key();
     session
         .local(move |core| {
             let home = core
                 .catalog()
-                .browse_home(visit_seed.into(), &["android".into()])?;
+                .browse_home(visit_seed.into(), &[platform.into()])?;
             Ok(Home {
                 featured: home.featured.into_iter().map(AppRow::from).collect(),
                 recent: home.recent.into_iter().map(AppRow::from).collect(),
@@ -115,18 +116,35 @@ pub(crate) async fn browse_detail(
     app_id: String,
     mode: BrowseMode,
 ) -> Reply<BrowseDetail> {
-    let detail = session.running().await?.detail();
-    let request = async {
-        #[cfg(target_os = "android")]
-        let device = crate::device::device_info(app).await;
-        #[cfg(not(target_os = "android"))]
-        let device = None;
-        detail.browse_android_detail(&app_id, mode, device).await
-    };
-    timeout(Duration::from_secs(30), Box::pin(request))
-        .await
-        .map_err(|_| "detail_timeout")?
-        .map_err(|_| "detail_failed")
+    #[cfg(target_os = "android")]
+    let device = crate::device::device_info(app);
+    #[cfg(not(target_os = "android"))]
+    let device = async { None };
+    session.read_detail(app_id, mode, device).await
+}
+
+impl Session {
+    async fn read_detail(
+        &self,
+        app_id: String,
+        mode: BrowseMode,
+        device: impl Future<Output = Option<crate::device::DeviceInfo>>,
+    ) -> Reply<BrowseDetail> {
+        let detail = self.running().await?.detail();
+        let request = async {
+            if self.platform().has_apk() {
+                detail
+                    .browse_android_detail(&app_id, mode, device.await)
+                    .await
+            } else {
+                detail.browse_detail(&app_id, mode).await
+            }
+        };
+        timeout(Duration::from_secs(30), Box::pin(request))
+            .await
+            .map_err(|_| "detail_timeout")?
+            .map_err(|_| "detail_failed")
+    }
 }
 
 // Only accept paths resolved by Core. The WebView never supplies a URL or filename.
@@ -320,5 +338,173 @@ mod tests {
         assert!(image_data(&root, &path).is_none());
         std::fs::write(&path, b"not an image").unwrap();
         assert!(image_data(&root, &path).is_none());
+    }
+
+    async fn seed(core: &CoreRuntime) {
+        let item = |repo: &str, name: &str, platforms: &[&str]| {
+            json!({
+                "id": format!("fixture/{repo}"), "owner":"fixture", "repo":repo,
+                "name":name, "description":"offline", "platforms":platforms,
+                "category":"dev", "category_name":"Dev", "default_version":"latest",
+                "icon":"", "icon_bg":"", "aliases":[], "stars":10, "forks":0,
+                "license":"MIT", "identifiers":{}, "is_verified":false
+            })
+        };
+        let body = serde_json::to_vec(&[
+            item("droid", "Fixture Droid", &["android"]),
+            item("fruit", "Fixture Fruit", &["ios"]),
+            item("both", "Fixture Both", &["android", "ios"]),
+        ])
+        .unwrap();
+        let catalog = core.catalog();
+        let key = format!("document:{:064x}", 1);
+        let saved = catalog
+            .save_document_sources(catalog.catalog_sources().unwrap().revision, vec![key], true)
+            .unwrap();
+        let result = catalog
+            .sync_with_documents(saved.revision, true, true, &move |_| {
+                Box::pin(std::future::ready(Some(body.clone())))
+            })
+            .await
+            .unwrap();
+        assert!(result.updated && result.failed_sources == 0);
+    }
+
+    #[tokio::test]
+    async fn offline_mobile_matrix_owns_platform_even_when_the_user_changes_filters() {
+        use crate::session::{downloads, installs::InstallSupport, Installation, Platform};
+        use std::cell::Cell;
+        for (platform, install) in [
+            (Platform::Android, Installation::Source),
+            (Platform::Android, Installation::Unsupported),
+            (Platform::Ios, Installation::Unsupported),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let new_session = || Session {
+                platform,
+                ..Default::default()
+            };
+            let paths = || {
+                let base = root.path().to_owned();
+                move || {
+                    Ok(super::super::Directories {
+                        data: base.join("store"),
+                        cache: base.join("cache"),
+                        logs: base.join("logs"),
+                    })
+                }
+            };
+            let session = new_session();
+            let core = session.open(paths(), || {}).await.unwrap();
+            seed(&core).await;
+            let support = || async {
+                assert_eq!(platform, Platform::Android, "unexpected Android call");
+                let enabled = install == Installation::Source;
+                Ok(InstallSupport {
+                    query: enabled,
+                    install,
+                    uninstall: enabled,
+                })
+            };
+            let result = session.startup(support()).await.unwrap();
+            let facts = to_value(&result.capabilities).unwrap();
+            let android = platform == Platform::Android;
+            assert_eq!(facts["platform"], platform.key());
+            assert_eq!(facts["install"], to_value(install).unwrap());
+            for key in [
+                "device",
+                "apk_download",
+                "documents",
+                "system_theme",
+                "system_proxy",
+            ] {
+                assert_eq!(facts[key], android);
+            }
+            for key in ["query", "uninstall"] {
+                assert_eq!(facts[key], install == Installation::Source);
+            }
+            let home = browse_home(&session, 1).await.unwrap();
+            let preview = result.apps.unwrap();
+            assert!(!preview.is_empty() && !home.featured.is_empty());
+            for row in preview.iter().chain(&home.featured).chain(&home.recent) {
+                assert!(row.platforms.iter().any(|p| p == platform.key()));
+            }
+            for (filters, ids) in [
+                (vec!["ios".into()], vec!["fixture/both", "fixture/fruit"]),
+                (
+                    vec!["android".into()],
+                    vec!["fixture/both", "fixture/droid"],
+                ),
+                (vec![], vec![]),
+            ] {
+                let page = browse_apps(&session, "fixture".into(), "".into(), filters, 1)
+                    .await
+                    .unwrap();
+                let mut actual: Vec<_> = page.items.iter().map(|row| row.id.as_str()).collect();
+                actual.sort();
+                assert_eq!(actual, ids);
+            }
+            assert_eq!(session.platform(), platform);
+            let probed = Cell::new(false);
+            let id = "fixture/both";
+            let detail = session
+                .read_detail(id.into(), BrowseMode::Cached, async {
+                    probed.set(true);
+                    None
+                })
+                .await
+                .unwrap();
+            assert_eq!(probed.get(), android);
+            assert_eq!(detail.description, "offline");
+            assert!(detail.apk.is_none());
+            if android {
+                assert!(downloads::apk_downloads(&session).await.is_ok());
+            } else {
+                assert!(matches!(
+                    downloads::apk_downloads(&session).await,
+                    Err("unsupported")
+                ));
+                assert!(matches!(
+                    downloads::start_apk_download(
+                        &session,
+                        serde_json::from_value(json!({
+                            "appId": id, "selectionKey": "a".repeat(64), "attemptId": "b".repeat(32)
+                        }))
+                        .unwrap()
+                    )
+                    .await,
+                    Err("unsupported")
+                ));
+                assert!(matches!(
+                    downloads::cancel_apk_download(
+                        &session,
+                        serde_json::from_value(json!({
+                            "attemptId":"b".repeat(32)
+                        }))
+                        .unwrap()
+                    )
+                    .await,
+                    Err("unsupported")
+                ));
+            }
+            assert!(toggle_favorite(&session, id.into()).await.unwrap());
+            assert!(session.shutdown().await);
+            drop(core);
+            let reopened = new_session();
+            reopened.open(paths(), || {}).await.unwrap();
+            assert_eq!(
+                to_value(reopened.startup(support()).await.unwrap().capabilities).unwrap(),
+                facts
+            );
+            assert_eq!(favorite_apps(&reopened).await.unwrap()[0].id, id);
+            assert_eq!(
+                browse_detail(&reopened, id.into(), BrowseMode::Cached)
+                    .await
+                    .unwrap()
+                    .description,
+                "offline"
+            );
+            assert!(reopened.shutdown().await);
+        }
     }
 }

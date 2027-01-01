@@ -165,7 +165,7 @@ export function LinkButton({ app, manage }: { app: CatalogRow; manage: Manage })
 }
 
 export function ManagementDialog({ target }: { target: ManagementTarget }) {
-  const { snapshot, readFailed, reload, occupied, busy } = useContext(Installs)!;
+  const { snapshot, readFailed, reload, occupied, busy, canUninstall } = useContext(Installs)!;
   const { appId, name, id } = target;
   const row = snapshot?.installed.find(item => item.id === id && item.app_id === appId);
   const { preview, error, retry } = usePreview(!id && snapshot?.enabled ? appId : undefined, previewLink);
@@ -180,6 +180,9 @@ export function ManagementDialog({ target }: { target: ManagementTarget }) {
   }, []);
   const title = !id ? t('关联已装应用', 'Link installed app') : decision === 'unlink' ? t('取消关联', 'Unlink') : decision === 'uninstall' ? shared('installed', 'uninstall_tooltip') : t('管理应用', 'Manage app');
   const info = id ? row : preview;
+  if (decision === 'uninstall' && !canUninstall) return <Dialog title={title}>
+    <Notice>{t('当前无法卸载应用。', 'Uninstall is unavailable.')}</Notice>
+  </Dialog>;
   if (readFailed || !snapshot?.enabled || !info || info.app_id !== appId) {
     return <Dialog title={title}>
       {readFailed ? <Notice retry={reload}>{t('无法读取安装记录', 'Can\'t load installation records')}</Notice>
@@ -236,9 +239,9 @@ export function ManagementDialog({ target }: { target: ManagementTarget }) {
         <button className="btn-fluent btn-ghost option" disabled={disabled} onClick={() => submit('open')}>
           <Play aria-hidden="true" />{t('打开应用', 'Open app')}
         </button>
-        <button className="btn-fluent btn-ghost option" disabled={disabled} onClick={() => setDecision('uninstall')}>
+        {canUninstall && <button className="btn-fluent btn-ghost option" disabled={disabled} onClick={() => setDecision('uninstall')}>
           <Trash2 aria-hidden="true" />{shared('installed', 'uninstall_tooltip')}
-        </button>
+        </button>}
       </>}
       <button className="btn-fluent btn-ghost option" disabled={disabled} onClick={() => setDecision('unlink')}>
         <MinusCircle aria-hidden="true" />{t('取消关联', 'Unlink')}

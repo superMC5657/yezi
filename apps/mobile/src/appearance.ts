@@ -9,10 +9,11 @@ export type AppearanceKey = typeof appearanceKeys[number];
 export type Appearance = Record<AppearanceKey, { value: string; options: string[] }>;
 type Writes = Partial<Record<AppearanceKey, Promise<void>>>;
 
-function useTheme(theme?: string) {
+function useTheme(theme: string | undefined, nativeTheme: boolean) {
   useDocumentEffect(() => {
     const root = document.documentElement;
-    const scheme = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const followSystem = !theme || theme === 'system';
+    const scheme = followSystem ? window.matchMedia?.('(prefers-color-scheme: dark)') : undefined;
     let request = 0;
     const paint = (dark: boolean) => {
       root.dataset.theme = dark ? 'dark' : 'light';
@@ -20,9 +21,9 @@ function useTheme(theme?: string) {
     };
     const apply = (event?: Event) => {
       const id = ++request;
-      const dark = theme === 'dark' || ((!theme || theme === 'system') && !!scheme?.matches);
+      const dark = theme === 'dark' || !!scheme?.matches;
       if (event?.type !== 'yezi://theme-changed') paint(dark);
-      if (!theme) return;
+      if (!theme || !nativeTheme) return;
       const args = theme === 'system' ? { dark, followSystem: true } : { dark };
       void tauriInvoke<boolean>(CMD.applyTheme, 3000, args).then(applied => {
         if (request === id && theme === 'system' && typeof applied === 'boolean') paint(applied);
@@ -30,16 +31,16 @@ function useTheme(theme?: string) {
     };
     apply();
     scheme?.addEventListener('change', apply);
-    window.addEventListener('yezi://theme-changed', apply);
+    if (nativeTheme && followSystem) window.addEventListener('yezi://theme-changed', apply);
     return () => {
       request++;
       scheme?.removeEventListener('change', apply);
-      window.removeEventListener('yezi://theme-changed', apply);
+      if (nativeTheme && followSystem) window.removeEventListener('yezi://theme-changed', apply);
     };
-  }, [theme]);
+  }, [theme, nativeTheme]);
 }
 
-export function useAppearance(snapshot?: Appearance) {
+export function useAppearance(snapshot?: Appearance, nativeTheme = false) {
   const [display, setDisplay] = useState(snapshot);
   const confirmed = useRef(snapshot);
   const pending = useRef<Writes>({});
@@ -72,7 +73,7 @@ export function useAppearance(snapshot?: Appearance) {
     confirmed.current = snapshot;
   }, [snapshot]);
 
-  useTheme(display?.theme.value);
+  useTheme(display?.theme.value, nativeTheme);
   setLanguage(display?.language.value === 'en-US' ? 'en-US' : 'zh-CN');
   useLayoutEffect(() => {
     const root = document.documentElement;

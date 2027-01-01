@@ -6,7 +6,7 @@ import { catalog, type Home } from './catalog';
 import { AppIcon, AppList, Loading, Notice, type OpenApp } from './components';
 import type { CatalogRow } from './commands';
 import type { useStartup } from './useStartup';
-import { t, shared, description } from './i18n';
+import { t, shared, description, platformLabel } from './i18n';
 
 type Startup = ReturnType<typeof useStartup>;
 
@@ -17,8 +17,8 @@ export function CatalogStatus({ startup, home }: { startup: Startup; home?: bool
   if (!snapshot?.apps) return <Loading>{t('正在读取本地目录…', 'Loading the local catalog…')}</Loading>;
   if (offline) return <Notice offline retry={retry}>{t('当前离线，显示本地目录', 'Offline. Showing the local catalog.')}</Notice>;
   if (refresh === 'failed') return <Notice retry={retry}>{t('刷新失败，显示本地目录', 'Refresh failed. Showing the local catalog.')}</Notice>;
-  return home ? <p className="caption" role="status">
-    {t('Android 应用 ·', 'Android apps ·')} {refresh === 'pending' ? t('正在刷新', 'Refreshing') : refresh === 'synced' ? t('已同步', 'Synced') : t('本地目录', 'Local catalog')}
+  return home ? <p className="sr-only" role="status">
+    {refresh === 'pending' ? t('正在刷新', 'Refreshing') : refresh === 'synced' ? t('已同步', 'Synced') : t('本地目录', 'Local catalog')}
   </p> : null;
 }
 
@@ -49,19 +49,7 @@ function Featured({ apps, open, online }: { apps: CatalogRow[]; open: OpenApp; o
         <span className="hero-link">{shared('installed', 'open_app_detail')}<ChevronRight size={16} aria-hidden="true" /></span>
       </span>
     </button>
-    {!!others.length && <ul className="card-grid card-grid-compact featured-card-grid">
-      {others.map(app => (
-        <li key={app.id}>
-          <button className="featured-shelf-card" onClick={() => open(app)} aria-label={t(`查看 ${app.name} 详情`, `View details for ${app.name}`)}>
-            <AppIcon app={app} online={online} />
-            <span className="app-meta">
-              <span className="app-name">{app.name}</span>
-              <span className="summary">{description(app)}</span>
-            </span>
-          </button>
-        </li>
-      ))}
-    </ul>}
+    {!!others.length && <AppList apps={others} open={open} online={online} featured />}
   </>;
 }
 
@@ -87,8 +75,10 @@ export function HomePage({ startup, open, discover }: {
   const apps = page?.featured ?? preview;
   const featured = page && !page.fallback && !!apps?.length;
   const busy = refresh === 'pending';
+  const platform = snapshot?.capabilities?.platform;
+  const label = platform && platformLabel(platform);
   return <>
-    <PageHeader title={featured ? shared('items', 'home') : t('Android 应用', 'Android apps')} actions={preview && !readFailed && !offline && refresh !== 'failed' && (
+    <PageHeader title={featured ? shared('items', 'home') : !label ? t('首页', 'Home') : t(`${label} 应用`, `${label} apps`)} actions={preview && !readFailed && !offline && refresh !== 'failed' && (
       <button className="btn-fluent btn-icon-only btn-ghost" aria-label={t('刷新目录', 'Refresh catalog')}
         aria-busy={busy} disabled={busy} onClick={retry}>
         <RefreshCw className={busy ? 'icon-spin' : undefined} aria-hidden="true" />
@@ -100,7 +90,7 @@ export function HomePage({ startup, open, discover }: {
       ? <Featured apps={apps} open={open} online={!offline} />
       : apps.length
         ? <AppList apps={apps} open={open} online={!offline} />
-        : <p>{t('本地目录中暂无 Android 应用', 'No Android apps in the local catalog')}</p>)}
+        : <p>{label ? t(`本地目录中暂无 ${label} 应用`, `No ${label} apps in the local catalog`) : t('本地目录暂无应用', 'No apps in the local catalog')}</p>)}
     {page && <>
       <h3>{shared('latest', 'filter_released')}</h3>
       {page.recent.length
