@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppearance, type Appearance } from '../src/appearance';
+import { useStartup } from '../src/useStartup';
 import { commands } from '../src/commands';
 import { t } from '../src/i18n';
 
@@ -124,4 +125,50 @@ it('retires in-flight and queued edits when an import replaces the settings snap
   save.mockRejectedValueOnce('local_failed');
   await act(async () => result.current.select('theme', 'dark'));
   expect(result.current.display?.theme.value).toBe('light');
+});
+
+it('uses live Android night mode on a WebView with a frozen media query and retires delayed replies', async () => {
+  const settings = seed();
+  const root = document.documentElement;
+  const { result } = renderHook(() => useAppearance(settings));
+  const notify = () => window.dispatchEvent(new Event('yezi://theme-changed'));
+  call.mockResolvedValueOnce(true);
+  await act(async () => { notify(); });
+  expect(call).toHaveBeenLastCalledWith('apply_theme', { dark: false, followSystem: true });
+  expect(root.dataset.theme).toBe('dark');
+  call.mockResolvedValueOnce(false);
+  await act(async () => { notify(); });
+  expect(root.dataset.theme).toBe('light');
+  let finish!: (dark: boolean) => void;
+  call.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => { notify(); });
+  await act(async () => result.current.select('theme', 'dark'));
+  await act(async () => finish(false));
+  expect(root.dataset.theme).toBe('dark');
+});
+
+it.each([true, false])('reconciles an imported snapshot after a competing theme write succeeds=%s', async success => {
+  const imported = seed();
+  imported.language.value = 'en-US';
+  imported.theme.value = 'light';
+  imported.font_size.value = '16';
+  let finish!: () => void;
+  startup.mockResolvedValueOnce({ generation: 1, apps: [], appearance: seed() })
+    .mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ generation: 2, apps: [], appearance: imported });
+    }))
+    .mockResolvedValue({ generation: 3, apps: [], appearance: {
+      ...imported, theme: { ...imported.theme, value: success ? 'dark' : 'light' },
+    } });
+  const { result } = renderHook(() => useAppearance(useStartup().snapshot?.appearance));
+  await act(async () => {});
+  await act(async () => { window.dispatchEvent(new Event('yezi://settings-changed')); });
+  if (!success) save.mockRejectedValueOnce('database');
+  await act(async () => result.current.select('theme', 'dark'));
+  await act(async () => finish());
+  expect(document.documentElement.lang).toBe('en-US');
+  expect(document.documentElement.dataset.fontSize).toBe('16');
+  expect(document.documentElement.dataset.theme).toBe(success ? 'dark' : 'light');
+  expect(result.current.errors.theme).toBe(!success);
+  expect(save).toHaveBeenCalledTimes(1);
 });

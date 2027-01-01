@@ -1,33 +1,61 @@
 #[cfg(target_os = "android")]
 use super::CoreRuntime;
-use super::{HostQuotaEvent, Reply, Session};
+use super::{HostQuotaEvent, Reply, SessionState};
 use serde::Serialize;
 use std::sync::Arc;
 use yezi_core::services::{prepare_mirror_input, AndroidProxyStatus};
 
-#[cfg(target_os = "android")]
-type SessionState<'a> = tauri::State<'a, Session>;
-#[cfg(not(target_os = "android"))]
-type SessionState<'a> = &'a Session;
-
 #[derive(Default)]
 pub(super) struct Watch {
     pub(super) changed: Arc<tokio::sync::Notify>,
-    #[cfg(target_os = "android")]
+    observer: std::sync::OnceLock<()>,
     attached: tokio::sync::OnceCell<()>,
 }
 
-#[cfg(target_os = "android")]
 impl Watch {
+    async fn ensure_attached(
+        &self,
+        observe: impl FnOnce(),
+        register: impl std::future::Future<Output = Option<serde_json::Value>>,
+    ) {
+        // Quota and account changes still need delivery if Android registration fails.
+        self.observer.get_or_init(observe);
+        let _ = self
+            .attached
+            .get_or_try_init(|| async {
+                tokio::time::timeout(std::time::Duration::from_secs(3), register)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|_| ())
+                    .ok_or(())
+            })
+            .await;
+    }
+
     // Kotlin delivers the initial observation before acknowledging registration.
     // The same private channel remains active while the WebView is absent.
+    #[cfg(target_os = "android")]
     pub(super) async fn attach(&self, app: tauri::AppHandle, core: &Arc<CoreRuntime>) {
         use tauri::{
             ipc::{Channel, InvokeResponseBody},
             Manager,
         };
-        self.attached
-            .get_or_init(|| async {
+        self.ensure_attached(
+            || {
+                let app = app.clone();
+                let changed = self.changed.clone();
+                core.spawn_observer(async move {
+                    loop {
+                        changed.notified().await;
+                        if let Some(view) = app.get_webview_window("main") {
+                            let _ = view
+                                .eval("window.dispatchEvent(new Event('yezi://network-changed'))");
+                        }
+                    }
+                });
+            },
+            async {
                 let weak = Arc::downgrade(core);
                 let changed = self.changed.clone();
                 let channel = Channel::<serde_json::Value>::new(move |message| {
@@ -41,23 +69,10 @@ impl Watch {
                     }
                     Ok(())
                 });
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
-                    crate::device::invoke(&app, "networkStatus", serde_json::json!(channel)),
-                )
-                .await;
-                let changed = self.changed.clone();
-                core.spawn_observer(async move {
-                    loop {
-                        changed.notified().await;
-                        if let Some(view) = app.get_webview_window("main") {
-                            let _ = view
-                                .eval("window.dispatchEvent(new Event('yezi://network-changed'))");
-                        }
-                    }
-                });
-            })
-            .await;
+                crate::device::invoke(&app, "networkStatus", serde_json::json!(channel)).await
+            },
+        )
+        .await;
     }
 }
 
@@ -70,8 +85,14 @@ pub(crate) struct NetworkSettings {
 }
 
 #[cfg_attr(target_os = "android", tauri::command)]
-pub(crate) async fn network_settings(session: SessionState<'_>) -> Reply<NetworkSettings> {
-    let network = session.running().await?.network();
+pub(crate) async fn network_settings(
+    #[cfg(target_os = "android")] app: tauri::AppHandle,
+    session: SessionState<'_>,
+) -> Reply<NetworkSettings> {
+    let core = session.running().await?;
+    #[cfg(target_os = "android")]
+    session.1.attach(app, &core).await;
+    let network = core.network();
     tokio::task::spawn_blocking(move || {
         let (generation, proxy) = network.android_session();
         let active_mirror = network.active_mirror().map_err(|_| "read_failed")?;
@@ -131,9 +152,34 @@ pub(crate) async fn test_proxy(session: SessionState<'_>, proxy_url: String) -> 
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
+    use crate::session::Session;
     use serde_json::json;
     use yezi_core::events::CoreEvent;
     use yezi_core::models::QuotaResource;
+
+    #[tokio::test(start_paused = true)]
+    async fn native_watch_retries_failures_and_timeouts_with_one_observer() {
+        let watch = Watch::default();
+        let observers = std::cell::Cell::new(0);
+        let attempts = std::cell::Cell::new(0);
+        let observe = || observers.set(observers.get() + 1);
+        watch.ensure_attached(observe, async { None }).await;
+        assert!(watch.attached.get().is_none());
+        watch.ensure_attached(observe, std::future::pending()).await;
+        assert!(watch.attached.get().is_none());
+        let retry = || {
+            watch.ensure_attached(observe, async {
+                attempts.set(attempts.get() + 1);
+                tokio::task::yield_now().await;
+                Some(json!({}))
+            })
+        };
+        tokio::join!(retry(), retry());
+        retry().await;
+        assert!(watch.attached.get().is_some());
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(observers.get(), 1);
+    }
 
     #[tokio::test]
     async fn mirror_settings_survive_restart_without_leaking_or_modifying_the_system_proxy() {

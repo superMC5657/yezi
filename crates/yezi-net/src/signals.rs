@@ -282,23 +282,26 @@ impl RuntimeSignals {
         self.net.proxy.android_route()
     }
 
-    /// A change of default network retires both the pools and the old quota
-    /// window. Keep the on-disk baseline for the initial application startup.
+    /// Android network handles cannot prove that a persisted quota belongs
+    /// to this route, even while registration is pending or unavailable.
+    fn durable_quotas(network_epoch: u64) -> bool {
+        !cfg!(target_os = "android") && network_epoch == 0
+    }
+
+    /// The first native observation also retires pre-registration requests.
     pub fn update_android_network(&self, facts: crate::proxy::AndroidNetwork) -> bool {
         let mut latest = self
             .latest_quotas
             .snapshot
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let Some(epoch) = self.net.proxy.push_android(facts) else {
+        if !self.net.proxy.push_android(facts) {
             return false;
-        };
-        if epoch > 1 {
-            latest.latest.clear();
-            latest.orders.clear();
-            latest.complete = true;
-            latest.revision += 1;
         }
+        latest.latest.clear();
+        latest.orders.clear();
+        latest.complete = true;
+        latest.revision += 1;
         true
     }
 
@@ -490,7 +493,7 @@ impl RuntimeSignals {
                 .unwrap_or_else(|e| e.into_inner())
         };
         let state = lock();
-        if state.complete {
+        if state.complete || !Self::durable_quotas(self.android_route().0) {
             return Some((state.latest.values().cloned().collect(), state.revision));
         }
         let epoch = state.session_epoch;
@@ -564,7 +567,7 @@ impl RuntimeSignals {
         if let Some(tx) = self
             .quota_tx
             .as_ref()
-            .filter(|_| ev.resource == QuotaResource::Core)
+            .filter(|_| ev.resource == QuotaResource::Core && Self::durable_quotas(network_epoch))
         {
             if tx
                 .send(QuotaWrite {

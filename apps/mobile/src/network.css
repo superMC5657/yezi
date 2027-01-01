@@ -8,6 +8,13 @@
   flex: 1;
   text-align: start;
 }
+@container content (max-width: 19em) {
+  .mobile-settings .mirror-field {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .mobile-settings .mirror-field .settings-input { flex-basis: 100%; }
+}
 .mobile-settings .quota-line {
   display: flex;
   flex-wrap: wrap;

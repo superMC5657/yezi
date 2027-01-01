@@ -23,6 +23,10 @@ const PREVIEW_SIZE: usize = 12;
 const STOPPED: &str = "session_stopped";
 const NO_STORAGE: &str = "private_storage_unavailable";
 type Reply<T> = Result<T, &'static str>;
+#[cfg(target_os = "android")]
+pub(super) type SessionState<'a> = tauri::State<'a, Session>;
+#[cfg(not(target_os = "android"))]
+pub(super) type SessionState<'a> = &'a Session;
 
 #[derive(Serialize)]
 pub(crate) struct AppRow {
@@ -102,7 +106,8 @@ enum Phase {
     Idle,
     Running {
         core: Arc<CoreRuntime>,
-        refresh: Option<CatalogReceipt>,
+        online: Option<CatalogReceipt>,
+        documents: Option<CatalogReceipt>,
     },
     Stopped,
 }
@@ -159,7 +164,8 @@ impl Session {
             }
             *phase = Phase::Running {
                 core: core.clone(),
-                refresh: None,
+                online: None,
+                documents: None,
             };
             Ok(core)
         })
@@ -180,9 +186,16 @@ impl Session {
     {
         let mut receipt = {
             let mut phase = self.0.lock().await;
-            let Phase::Running { core, refresh } = &mut *phase else {
+            let Phase::Running {
+                core,
+                online,
+                documents,
+            } = &mut *phase
+            else {
                 return Err(STOPPED);
             };
+            let documents_only = matches!(reason, Refresh::Documents);
+            let refresh = if documents_only { documents } else { online };
             let catalog = core.catalog();
             let revision = tokio::task::spawn_blocking(move || catalog.catalog_sources())
                 .await
@@ -194,15 +207,11 @@ impl Session {
                 .filter(|prior| prior.revision == revision)
                 .map(|prior| &prior.result)
                 .filter(|rx| match reason {
-                    Refresh::Startup => {
-                        !matches!(&*rx.borrow(), Some(Ok(report)) if report.documents_only)
-                    }
+                    Refresh::Startup => true,
                     Refresh::Reconnect => match &*rx.borrow() {
                         None => true,
                         Some(Ok(report)) => {
-                            !report.documents_only
-                                && report.result.failed_sources == 0
-                                && !report.result.all_failed
+                            report.result.failed_sources == 0 && !report.result.all_failed
                         }
                         Some(Err(_)) => false,
                     },
@@ -213,24 +222,15 @@ impl Session {
             } else {
                 let (tx, rx) = watch::channel(None);
                 let request = sync(core.clone());
-                let catalog = core.catalog();
                 if !core.spawn_observer(async move {
                     let outcome = match tokio::time::timeout(deadline, request).await {
                         Err(_) => Err("refresh_timeout"),
                         Ok(Err(_)) => Err("refresh_failed"),
-                        Ok(Ok(result)) => {
-                            if result.updated {
-                                catalog.notify_catalog_synced(matches!(
-                                    reason,
-                                    Refresh::Startup | Refresh::Reconnect
-                                ));
-                            }
-                            Ok(SyncReport {
-                                result,
-                                source_revision: revision,
-                                documents_only: matches!(reason, Refresh::Documents),
-                            })
-                        }
+                        Ok(Ok(result)) => Ok(SyncReport {
+                            result,
+                            source_revision: revision,
+                            documents_only,
+                        }),
                     };
                     tx.send_replace(Some(outcome));
                 }) {

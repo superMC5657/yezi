@@ -336,6 +336,14 @@ fn read_cache(cache: &Mutex<ProxyCache>, now: Instant) -> CacheRead {
     }
 }
 
+fn log_proxy_change(previous: &ProxySnapshot, next: &ProxySnapshot) {
+    let mut event = crate::z_log::WideEvent::new("network", "proxy changed");
+    event
+        .field("from", previous.summary())
+        .field("to", next.summary());
+    event.info();
+}
+
 /// 写入探测结果并清在途标记；返回代理签名是否相对上一快照变化（变化时记一行 `proxy changed`）。
 fn store_probe(cache: &Mutex<ProxyCache>, fresh: ProxySnapshot) -> bool {
     let mut g = lock_cache(cache);
@@ -348,10 +356,7 @@ fn store_probe(cache: &Mutex<ProxyCache>, fresh: ProxySnapshot) -> bool {
         .is_some_and(|prev| prev.signature(&[]) != fresh.signature(&[]));
     if changed {
         if let Some(prev) = g.snap.as_ref() {
-            let mut ev = crate::z_log::WideEvent::new("network", "proxy changed");
-            ev.field("from", prev.summary())
-                .field("to", fresh.summary());
-            ev.info();
+            log_proxy_change(prev, &fresh);
         }
     }
     g.probed_at = Some(Instant::now());

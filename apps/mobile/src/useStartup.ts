@@ -33,6 +33,7 @@ function attach(publish: (state: State) => void, previous?: State) {
   let disposed = false;
   let readId = 0;
   let refreshId = 0;
+  let savedRevision: number | undefined;
   let reconnectPending = previous?.offline === true && navigator.onLine;
   let deviceId = 0;
   let started = false;
@@ -51,6 +52,7 @@ function attach(publish: (state: State) => void, previous?: State) {
 
   async function refresh(reason: Parameters<typeof commands.refresh>[0]) {
     if (state.refresh === 'pending') return;
+    savedRevision = undefined;
     const id = ++refreshId;
     reconnectPending = false;
     update({ refresh: 'pending', report: undefined });
@@ -59,18 +61,22 @@ function attach(publish: (state: State) => void, previous?: State) {
       if (disposed || refreshId !== id) return;
       const failed = report?.all_failed || report?.failed_sources || report?.failures.length;
       update({ refresh: failed ? 'failed' : 'synced', report: report ?? undefined });
-      if ((failed || report?.documents_only) && reconnectPending && !state.offline) void refresh('reconnect');
+      if (savedRevision !== undefined && report?.source_revision !== savedRevision && !state.offline) {
+        void refresh('manual');
+      } else if ((failed || report?.documents_only) && reconnectPending && !state.offline) void refresh('reconnect');
     } catch {
       if (disposed || refreshId !== id) return;
       update({ refresh: 'failed' });
       // Connectivity can return before the interrupted request reports failure.
-      if (reconnectPending && !state.offline) void refresh('reconnect');
+      if (savedRevision !== undefined && !state.offline) void refresh('manual');
+      else if (reconnectPending && !state.offline) void refresh('reconnect');
     }
   }
 
   async function read() {
     const id = ++readId;
     try {
+      const revision = commands.appearanceRevision;
       const next = await commands.startup();
       if (disposed || readId !== id || next.generation < (state.snapshot?.generation ?? 0)) return;
       update({ snapshot: mergeSnapshot(state.snapshot, next), readFailed: next.apps == null });
@@ -78,6 +84,8 @@ function attach(publish: (state: State) => void, previous?: State) {
       if (next.apps && next.startup_catalog_sync_token != null) {
         void catalogSourcesApi.acknowledge(next.startup_catalog_sync_token).catch(() => {});
       }
+      // A write invalidates the appearance projection, including unrelated imported keys.
+      if (revision !== commands.appearanceRevision) void read();
       if (started || next.apps == null) return;
       started = true;
       if (!state.offline) void refresh(reconnectPending ? 'reconnect' : 'startup');
@@ -107,9 +115,20 @@ function attach(publish: (state: State) => void, previous?: State) {
     else void refresh('manual');
   }
 
+  function afterSave(revision: number, hasDocuments: boolean) {
+    if (disposed || (state.offline && !hasDocuments)) return false;
+    if (state.refresh === 'pending') {
+      savedRevision = revision;
+    } else if (state.report?.source_revision !== revision) {
+      void refresh(state.offline ? 'documents' : 'manual');
+    }
+    return true;
+  }
+
   function imported() {
     commands.settingsImported();
     refreshId++;
+    savedRevision = undefined;
     update({ refresh: 'local', report: undefined });
     void read();
   }
@@ -128,6 +147,7 @@ function attach(publish: (state: State) => void, previous?: State) {
   return {
     retry,
     read,
+    afterSave,
     sync: () => refresh(state.offline ? 'documents' : 'manual'),
     device,
     currentState: () => state,
@@ -168,6 +188,7 @@ export function useStartup() {
   return {
     ...state,
     reload: () => controller.current?.read(),
+    afterSave: (revision: number, hasDocuments: boolean) => controller.current?.afterSave(revision, hasDocuments),
     sync: () => controller.current?.sync(),
     retry: () => controller.current?.retry(),
     retryDevice: () => controller.current?.device(),

@@ -12,10 +12,28 @@ use crate::github::{
 use crate::models::{CatalogSourceFailure, CatalogSourceFailureReason, SyncCatalogResult};
 use crate::AppState;
 use futures_util::StreamExt;
+use std::time::Duration;
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogPrimary {
+    Official,
+    Custom,
+    Disabled,
+}
+
+fn catalog_primary(config: &crate::config::CatalogConfig) -> CatalogPrimary {
+    match primary_source(config) {
+        Some(url) if is_default_catalog_source(&url) => CatalogPrimary::Official,
+        Some(_) => CatalogPrimary::Custom,
+        None => CatalogPrimary::Disabled,
+    }
+}
 
 #[derive(Debug, serde::Serialize)]
 pub struct CatalogSources {
     pub revision: u64,
+    pub primary: CatalogPrimary,
     /// A damaged list needs an explicit reset. An empty list is valid.
     pub sources: Option<Vec<String>>,
 }
@@ -29,6 +47,7 @@ impl super::CatalogFacade {
         db.with_read_snapshot(|| {
             Ok(CatalogSources {
                 revision: source_revision(&db)?,
+                primary: catalog_primary(&crate::config::get_project_config().catalog),
                 sources: stored_catalog_extras(&db)?,
             })
         })?
@@ -75,6 +94,7 @@ impl super::CatalogFacade {
             .emit(crate::events::CoreEvent::CatalogSynced);
         Ok(CatalogSources {
             revision,
+            primary: catalog_primary(&crate::config::get_project_config().catalog),
             sources: Some(sources),
         })
     }
@@ -85,23 +105,53 @@ impl super::CatalogFacade {
         documents_only: bool,
         read: &CatalogDocumentReader,
     ) -> crate::AppResult<SyncCatalogResult> {
-        self.state
-            .scope(Box::pin(async {
-                let mut result = sync_sources(
-                    &self.state,
-                    force || documents_only,
-                    &crate::config::get_project_config().catalog,
-                    documents_only,
-                    Some(read),
-                )
-                .await?;
-                if !documents_only {
-                    result.updated |=
-                        sync_local_releases(&self.state, crate::github::GITHUB_API_BASE).await;
-                }
-                Ok(result)
-            }))
-            .await
+        self.sync_documents_from(
+            force,
+            documents_only,
+            read,
+            &crate::config::get_project_config().catalog,
+            crate::github::GITHUB_API_BASE,
+        )
+        .await
+    }
+
+    async fn sync_documents_from(
+        &self,
+        force: bool,
+        documents_only: bool,
+        read: &CatalogDocumentReader,
+        config: &crate::config::CatalogConfig,
+        api_base: &str,
+    ) -> crate::AppResult<SyncCatalogResult> {
+        let result = self
+            .state
+            .scope(Box::pin(sync_sources(
+                &self.state,
+                force || documents_only,
+                config,
+                documents_only,
+                Some(read),
+            )))
+            .await?;
+        let startup = !force && !documents_only;
+        if result.updated {
+            self.notify_catalog_synced(startup);
+        }
+        // A committed catalog must reach the UI even if the independent
+        // local release lookup outlives the caller's foreground deadline.
+        if !documents_only {
+            let catalog = self.clone();
+            let api_base = api_base.to_owned();
+            self.state.signals.spawn_managed(
+                &tokio::runtime::Handle::current(),
+                Box::pin(async move {
+                    if refresh_local_batch(&catalog.state, &api_base).await {
+                        catalog.notify_catalog_synced(startup);
+                    }
+                }),
+            );
+        }
+        Ok(result)
     }
 
     pub fn notify_catalog_synced(&self, startup: bool) {
@@ -211,6 +261,12 @@ pub async fn sync_catalog(state: &AppState, force: bool) -> crate::AppResult<Syn
 /// 本地库按仓库独立计日，清单跳过、304 或单源失败都不阻止补齐。
 async fn sync_local_releases(state: &AppState, api_base: &str) -> bool {
     let _guard = state.sync_lock.lock().await;
+    refresh_local_batch(state, api_base).await
+}
+
+// refresh_local_releases checks the catalog revision and credential session
+// before committing, so a mobile foreground sync can safely overtake it.
+async fn refresh_local_batch(state: &AppState, api_base: &str) -> bool {
     let day = catalog_sync_cycle_day(utc_now());
     crate::github::local_releases::refresh_local_releases(state, &day, api_base)
         .await
@@ -471,6 +527,9 @@ async fn sync_once(
     key: CatalogSyncKey,
     read: Option<&CatalogDocumentReader>,
 ) -> crate::AppResult<SyncCatalogResult> {
+    // Include time waiting on another sync in the mobile fetch budget. Leave
+    // two seconds of the shell's 15s deadline to commit the projection.
+    let deadline = read.map(|_| tokio::time::Instant::now() + Duration::from_secs(13));
     // Different modes are not merged, but continue to serialize authoritative commits.
     let _sync_guard = state.sync_lock.lock().await;
     let start = std::time::Instant::now();
@@ -545,17 +604,40 @@ async fn sync_once(
         });
     }
 
-    // 限制并发；按设置顺序收集，网络先后不会改变同 ID 的优先级。错误不含用户地址。
+    // Even a full wave of stalled providers must free its slots.
+    const CONCURRENCY: usize = 3;
     let total = requests.len();
     let mirror = mirror.as_str();
-    let mut pending = futures_util::stream::iter(requests)
-        .map(|(index, url, etag)| async move {
-            (index, fetch_source(state, url, etag, mirror, read).await)
-        })
-        .buffered(3);
+    let requests = futures_util::stream::iter(requests.into_iter().enumerate()).map(
+        |(position, (index, url, etag))| async move {
+            let fetch = fetch_source(state, url, etag, mirror, read);
+            let result = if let Some(deadline) = deadline {
+                let waves = (total - position).div_ceil(CONCURRENCY) as u32;
+                let now = tokio::time::Instant::now();
+                let share = deadline.saturating_duration_since(now) / waves;
+                tokio::time::timeout_at(now + share, fetch)
+                    .await
+                    .unwrap_or(Err(CatalogSourceFailureReason::Address))
+            } else {
+                fetch.await
+            };
+            (index, result)
+        },
+    );
+    // Completion order must never change source priority or failure numbering.
+    let results: Vec<_> = if deadline.is_some() {
+        let mut completed = requests
+            .buffer_unordered(CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+        completed.sort_unstable_by_key(|(index, _)| *index);
+        completed
+    } else {
+        requests.buffered(CONCURRENCY).collect().await
+    };
     let mut updates = Vec::new();
     let mut failures = Vec::new();
-    while let Some((index, result)) = pending.next().await {
+    for (index, result) in results {
         match result {
             Ok(Some(snapshot)) => updates.push(snapshot),
             Ok(None) => {}
@@ -587,13 +669,12 @@ async fn sync_once(
         } else {
             Vec::new()
         };
-        if !documents_only
-            && failed_sources == 0
-            && !updates.iter().any(|u| u.via == CatalogVia::Mirror)
-        {
-            record_catalog_sync_cycle(&db, &fingerprint, &cycle_day)?;
-        } else {
-            clear_catalog_sync_cycle(&db)?;
+        if !documents_only {
+            if failed_sources == 0 && !updates.iter().any(|u| u.via == CatalogVia::Mirror) {
+                record_catalog_sync_cycle(&db, &fingerprint, &cycle_day)?;
+            } else {
+                clear_catalog_sync_cycle(&db)?;
+            }
         }
         let projection = updated
             .then(|| state.catalog.read_projection(&db))

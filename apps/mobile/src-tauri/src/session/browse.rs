@@ -1,4 +1,4 @@
-use super::{AppRow, Phase, Reply, Session, STOPPED};
+use super::{AppRow, Phase, Reply, Session, SessionState, STOPPED};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use std::{
@@ -16,11 +16,6 @@ use yezi_core::{
     services::{BrowseDetail, BrowseMode, ConfirmedIcon},
     AppResult,
 };
-
-#[cfg(target_os = "android")]
-type SessionState<'a> = tauri::State<'a, Session>;
-#[cfg(not(target_os = "android"))]
-type SessionState<'a> = &'a Session;
 
 impl Session {
     pub(super) async fn running(&self) -> Reply<Arc<CoreRuntime>> {

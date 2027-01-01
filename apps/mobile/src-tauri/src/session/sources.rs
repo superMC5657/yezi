@@ -1,4 +1,4 @@
-use super::{Reply, Session, SyncCatalogResult};
+use super::{Reply, SessionState, SyncCatalogResult};
 use yezi_core::services::CatalogSources;
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -8,11 +8,6 @@ pub(crate) struct SyncReport {
     pub(super) source_revision: u64,
     pub(super) documents_only: bool,
 }
-
-#[cfg(target_os = "android")]
-type SessionState<'a> = tauri::State<'a, Session>;
-#[cfg(not(target_os = "android"))]
-type SessionState<'a> = &'a Session;
 
 #[cfg_attr(target_os = "android", tauri::command)]
 pub(crate) async fn acknowledge_catalog(session: SessionState<'_>, token: u64) -> Reply<bool> {
@@ -183,7 +178,7 @@ pub(crate) async fn save_catalog_sources(
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
-    use crate::session::{snapshot, Refresh};
+    use crate::session::{snapshot, Refresh, Session};
     use std::time::Duration;
 
     #[tokio::test]
@@ -218,17 +213,22 @@ mod tests {
             "sources_changed"
         );
         let first = session
-            .refresh(Refresh::Startup, Duration::from_secs(2), |_| async {
-                Ok(SyncCatalogResult {
-                    updated: true,
-                    all_failed: false,
-                    failed_sources: 0,
-                    failures: vec![],
-                    count: 1,
-                    graduated: vec![],
-                    message: String::new(),
-                })
-            })
+            .refresh(
+                Refresh::Startup,
+                Duration::from_secs(2),
+                |core| async move {
+                    core.catalog().notify_catalog_synced(true);
+                    Ok(SyncCatalogResult {
+                        updated: true,
+                        all_failed: false,
+                        failed_sources: 0,
+                        failures: vec![],
+                        count: 1,
+                        graduated: vec![],
+                        message: String::new(),
+                    })
+                },
+            )
             .await
             .unwrap();
         assert!(first.result.updated);

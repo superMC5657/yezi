@@ -12,15 +12,29 @@ function useTheme(theme?: string) {
   useLayoutEffect(() => {
     const root = document.documentElement;
     const scheme = window.matchMedia?.('(prefers-color-scheme: dark)');
-    const apply = () => {
-      const dark = theme === 'dark' || ((!theme || theme === 'system') && !!scheme?.matches);
+    let request = 0;
+    const paint = (dark: boolean) => {
       root.dataset.theme = dark ? 'dark' : 'light';
       root.style.colorScheme = root.dataset.theme;
-      if (theme) void tauriInvoke(CMD.applyTheme, 3000, { dark }).catch(() => {});
+    };
+    const apply = (event?: Event) => {
+      const id = ++request;
+      const dark = theme === 'dark' || ((!theme || theme === 'system') && !!scheme?.matches);
+      if (event?.type !== 'yezi://theme-changed') paint(dark);
+      if (!theme) return;
+      const args = theme === 'system' ? { dark, followSystem: true } : { dark };
+      void tauriInvoke<boolean>(CMD.applyTheme, 3000, args).then(applied => {
+        if (request === id && theme === 'system' && typeof applied === 'boolean') paint(applied);
+      }).catch(() => {});
     };
     apply();
     scheme?.addEventListener('change', apply);
-    return () => scheme?.removeEventListener('change', apply);
+    window.addEventListener('yezi://theme-changed', apply);
+    return () => {
+      request++;
+      scheme?.removeEventListener('change', apply);
+      window.removeEventListener('yezi://theme-changed', apply);
+    };
   }, [theme]);
 }
 
@@ -42,7 +56,6 @@ export function useAppearance(snapshot?: Appearance) {
 
   useLayoutEffect(() => {
     if (!snapshot) return;
-    const committed = { ...snapshot };
     const writes = { ...pending.current };
     setDisplay(old => {
       const next = { ...snapshot };
@@ -51,10 +64,8 @@ export function useAppearance(snapshot?: Appearance) {
       }
       return next;
     });
-    for (const key of appearanceKeys) {
-      if (writes[key] && confirmed.current) committed[key] = confirmed.current[key];
-    }
-    confirmed.current = committed;
+    // A pending edit masks the imported value only until its own receipt.
+    confirmed.current = snapshot;
   }, [snapshot]);
 
   useTheme(display?.theme.value);

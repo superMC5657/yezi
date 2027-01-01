@@ -78,6 +78,7 @@ let appearanceRevision = 0;
 let settingsGeneration = 0;
 
 export const commands = {
+  get appearanceRevision() { return appearanceRevision; },
   settingsImported() {
     settingsGeneration++;
   },

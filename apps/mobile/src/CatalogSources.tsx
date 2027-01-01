@@ -9,6 +9,8 @@ type Startup = ReturnType<typeof useStartup>;
 type Row = { id: number; value: string; document: boolean };
 type ErrorCode = 'load' | 'save' | 'pick' | 'stale' | 'duplicate';
 
+const isDocument = (value: string) => value.startsWith('document:');
+
 function errorText(error: ErrorCode) {
   switch (error) {
     case 'load': return shared('settings', 'catalog_load_failed');
@@ -23,7 +25,7 @@ function Result({ report, sources }: { report: SyncReport; sources: string[] }) 
   const failures = report.failures.map(({ index, reason }) => {
     const label = index === 0 ? shared('settings', 'catalog_failure_primary')
       : shared('settings', 'catalog_failure_row').replace('{{index}}', String(index));
-    const message = reason === 'address' && sources[index - 1]?.startsWith('document:')
+    const message = reason === 'address' && isDocument(sources[index - 1] ?? '')
       ? t('无法读取文档。请重新选择文件以恢复授权。', 'Document unavailable. Pick the file again to renew access.')
       : shared('settings', `catalog_failure_${reason}`);
     return <div key={index} role="alert">{label} · {message}</div>;
@@ -39,7 +41,7 @@ function Result({ report, sources }: { report: SyncReport; sources: string[] }) 
 }
 
 function row(value: string, id: number): Row {
-  return { id, value, document: value.startsWith('document:') };
+  return { id, value, document: isDocument(value) };
 }
 
 export function CatalogSources({ startup }: { startup: Startup }) {
@@ -65,7 +67,7 @@ export function CatalogSources({ startup }: { startup: Startup }) {
     : rows.some(item => !item.document && !/^https?:\/\//i.test(item.value.trim()))
       ? t('请填写 HTTP 或 HTTPS 地址。本地清单请使用文档选择器。', 'Enter an HTTP or HTTPS URL, or pick a local document.') : '';
   const dirty = !!sources && (sources.length !== values.length || sources.some((value, index) => values[index] !== value));
-  const local = sources?.some(value => value.startsWith('document:'));
+  const local = sources?.some(isDocument);
 
   function replace(next: CatalogList) {
     activeRevision.current = next.revision;
@@ -154,11 +156,7 @@ export function CatalogSources({ startup }: { startup: Startup }) {
       if (id !== action.current) return;
       readId.current++;
       replace(saved);
-      if (startup.offline && !saved.sources?.some(value => value.startsWith('document:'))) {
-        setOfflineSaved(true);
-      } else {
-        await startup.sync();
-      }
+      setOfflineSaved(!startup.afterSave(saved.revision, !!saved.sources?.some(isDocument)));
     } catch (reason) {
       if (id !== action.current) return;
       if (reason === 'sources_changed') {
@@ -179,7 +177,9 @@ export function CatalogSources({ startup }: { startup: Startup }) {
       {error && <div role="alert">{errorText(error)}</div>}
       {!list && error === 'load' && <button className="btn-fluent btn-fill" onClick={load}>{shared('categories', 'retry')}</button>}
       {list && <span className="settings-row-note">
-        {t('官方源 · 内置种子可离线浏览', 'Official source · Bundled catalog available offline')}
+        {list.primary === 'disabled' ? t('主清单已关闭', 'Primary catalog disabled')
+          : list.primary === 'custom' ? t('自定义主清单', 'Custom primary catalog')
+            : t('官方源 · 内置种子可离线浏览', 'Official source · Bundled catalog available offline')}
       </span>}
       {sources === null && <>
         <span role="alert">{shared('settings', 'catalog_corrupt')}</span>

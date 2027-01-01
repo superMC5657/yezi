@@ -31,9 +31,9 @@ class MainActivity : TauriActivity() {
     internal val catalogDocuments = CatalogDocuments(this)
     private var darkCanvas: Boolean? = null
 
-    internal fun applyTheme(dark: Boolean) {
+    internal fun applyTheme(dark: Boolean?): Boolean {
         darkCanvas = dark
-        syncSystemBars(resources.configuration)
+        return syncSystemBars(resources.configuration)
     }
 
     // The system result only wakes the snapshot reader. Success, cancellation
@@ -62,7 +62,13 @@ class MainActivity : TauriActivity() {
         super.onConfigurationChanged(newConfig)
         syncSystemBars(newConfig)
         // Keep the WebView and its system Back callback together across font changes.
-        browser?.let { syncTextZoom(it, newConfig) }
+        browser?.let {
+            syncTextZoom(it, newConfig)
+            // Older WebViews update prefers-color-scheme only on navigation.
+            if (darkCanvas == null) {
+                it.evaluateJavascript("window.dispatchEvent(new Event('yezi://theme-changed'))", null)
+            }
+        }
     }
 
     private fun syncTextZoom(webView: WebView, config: Configuration) {
@@ -72,7 +78,7 @@ class MainActivity : TauriActivity() {
 
     // The Activity handles uiMode without recreation. Match the WebView canvas
     // in the inset area, including when the navigation bar moves to the side.
-    private fun syncSystemBars(config: Configuration) {
+    private fun syncSystemBars(config: Configuration): Boolean {
         val light = darkCanvas?.not()
             ?: (config.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES)
         val content = findViewById<View>(android.R.id.content)
@@ -81,6 +87,7 @@ class MainActivity : TauriActivity() {
             isAppearanceLightStatusBars = light
             isAppearanceLightNavigationBars = light
         }
+        return !light
     }
 
     override fun onWebViewCreate(webView: WebView) {

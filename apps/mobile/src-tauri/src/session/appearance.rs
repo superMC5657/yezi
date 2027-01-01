@@ -1,9 +1,4 @@
-use super::{Reply, Session};
-
-#[cfg(target_os = "android")]
-type SessionState<'a> = tauri::State<'a, Session>;
-#[cfg(not(target_os = "android"))]
-type SessionState<'a> = &'a Session;
+use super::{Reply, SessionState};
 
 #[cfg_attr(target_os = "android", tauri::command)]
 pub(crate) async fn save_appearance(
@@ -45,18 +40,26 @@ pub(crate) async fn settings_anchor(
 }
 
 #[cfg(target_os = "android")]
-#[tauri::command]
-pub(crate) async fn apply_theme(app: tauri::AppHandle, dark: bool) -> Reply<()> {
-    crate::device::invoke(&app, "applyTheme", serde_json::json!({ "dark": dark }))
-        .await
-        .map(|_| ())
-        .ok_or("theme_unavailable")
+#[tauri::command(rename_all = "camelCase")]
+pub(crate) async fn apply_theme(
+    app: tauri::AppHandle,
+    dark: bool,
+    follow_system: Option<bool>,
+) -> Reply<bool> {
+    crate::device::invoke(
+        &app,
+        "applyTheme",
+        serde_json::json!({ "dark": dark, "followSystem": follow_system.unwrap_or(false) }),
+    )
+    .await
+    .and_then(|result| result.get("dark")?.as_bool())
+    .ok_or("theme_unavailable")
 }
 
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
-    use crate::session::snapshot;
+    use crate::session::{snapshot, Session};
 
     #[tokio::test]
     async fn settings_survive_reopen_and_navigation_is_not_a_business_setting() {

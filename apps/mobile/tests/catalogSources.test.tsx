@@ -24,7 +24,7 @@ const ack = vi.fn<(...args: unknown[]) => Promise<unknown>>();
 beforeEach(() => {
   vi.resetAllMocks();
   startup.mockResolvedValue({ generation: 1, apps: [] });
-  read.mockResolvedValue({ revision: 1, sources: [] });
+  read.mockResolvedValue({ revision: 1, primary: 'official', sources: [] });
   pick.mockResolvedValue(documentKey);
   refresh.mockResolvedValue(synced);
   ack.mockResolvedValue(true);
@@ -177,4 +177,39 @@ it('acknowledges only a usable current snapshot, ignoring delayed reads after an
   await act(async () => finish());
   expect(ack).toHaveBeenCalledTimes(1);
   expect(ack).toHaveBeenCalledWith({ token: 5 });
+});
+
+it.each(['custom', 'disabled'])('does not promise an official seed for a %s primary catalog', async primary => {
+  read.mockResolvedValue({ revision: 1, primary, sources: [] });
+  render(<Harness />);
+  click('展开收录清单');
+  await screen.findByText(primary === 'custom' ? '自定义主清单' : '主清单已关闭');
+  expect(screen.queryByText(/内置种子/)).toBeNull();
+});
+
+it.each(['before', 'after', 'current', 'failure'])('syncs the newly saved list once when reconnect finishes %s', async order => {
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  let commit!: () => void;
+  let receive!: () => void;
+  save.mockImplementationOnce(() => new Promise(resolve => {
+    commit = () => resolve({ revision: 2, primary: 'official', sources: [url] });
+  }));
+  refresh.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    receive = () => order === 'failure' ? reject('old list') :
+      resolve({ ...synced, source_revision: order === 'current' ? 2 : 1 });
+  })).mockResolvedValue({ ...synced, source_revision: 2 });
+  await expand();
+  click('添加源');
+  fireEvent.change(screen.getByLabelText('额外源地址 1'), { target: { value: url } });
+  click('保存并同步');
+  click('确认保存');
+  online.mockReturnValue(true);
+  fireEvent(window, new Event('online'));
+  expect(refresh).toHaveBeenCalledWith({ reason: 'reconnect' });
+  if (order === 'before') await act(async () => receive());
+  await act(async () => commit());
+  if (order !== 'before') await act(async () => receive());
+  await screen.findByText(/同步完成/);
+  expect(refresh).toHaveBeenCalledTimes(order === 'current' ? 1 : 2);
+  if (order !== 'current') expect(refresh).toHaveBeenLastCalledWith({ reason: 'manual' });
 });

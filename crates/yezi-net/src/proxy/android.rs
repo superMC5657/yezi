@@ -117,22 +117,30 @@ impl ProxyMonitor {
             })
     }
 
-    pub(crate) fn push_android(&self, facts: AndroidNetwork) -> Option<u64> {
+    pub(crate) fn push_android(&self, facts: AndroidNetwork) -> bool {
         let (status, mut snapshot) = facts.proxy.resolve();
         let mut guard = lock_cache(&self.cache);
         let mut epoch = 1;
         if let Some(prev) = guard.android.as_mut() {
             if prev.sequence >= facts.sequence {
-                return None;
+                return false;
             }
             prev.sequence = facts.sequence;
             snapshot.source = prev.snapshot.source;
             if facts.network == prev.network && status == prev.status && snapshot == prev.snapshot {
-                return None;
+                return false;
             }
             epoch = prev.epoch + 1;
         }
         snapshot.source = ProxySource::Android(epoch);
+        if let Some(previous) = guard
+            .android
+            .as_ref()
+            .map(|route| &route.snapshot)
+            .or(guard.snap.as_ref())
+        {
+            super::log_proxy_change(previous, &snapshot);
+        }
         guard.android = Some(Route {
             sequence: facts.sequence,
             network: facts.network,
@@ -140,7 +148,7 @@ impl ProxyMonitor {
             epoch,
             snapshot,
         });
-        Some(epoch)
+        true
     }
 }
 
@@ -218,6 +226,7 @@ mod tests {
                 .unwrap()
         };
         assert!(switch(1, &first.base));
+        assert_eq!(route().summary(), "android(127.0.0.1)");
         let original = route().signature(&[]);
         assert!(original.contains(".intranet.example"));
         let mut manager = MirrorManager::new();
@@ -288,6 +297,48 @@ mod tests {
             ..facts(6, AndroidProxy::Direct)
         }));
         assert_ne!(route().signature(&[]), first_direct);
+    }
+
+    #[test]
+    fn first_route_and_reopened_sessions_ignore_unscoped_quota_writes() {
+        use yezi_model::models::{HostQuotaEvent, QuotaResource};
+        let (tx, mut writes) = tokio::sync::mpsc::unbounded_channel();
+        let (auth, _) = tokio::sync::mpsc::unbounded_channel();
+        let signals = RuntimeSignals::with_channels(Arc::default(), tx, auth);
+        let legacy = HostQuotaEvent {
+            host: "github.com".into(),
+            resource: QuotaResource::Core,
+            rate_limit_remaining: Some(40),
+            rate_limit_limit: Some(60),
+            rate_limit_reset: None,
+            revision: 0,
+        };
+        let pending = QuotaAttempt::for_headers(Some(&signals), "github.com", &Default::default());
+        signals.notify_rate_limit_event(legacy.clone());
+        assert!(signals.update_android_network(facts(1, AndroidProxy::Direct)));
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-ratelimit-limit", "60".parse().unwrap());
+        headers.insert("x-ratelimit-remaining", "39".parse().unwrap());
+        pending.observe(pending.order(), 200, &headers);
+        assert!(signals.quota_snapshot(|| None).unwrap().is_empty());
+        // A legacy write can settle after a route switch.
+        let queued = if cfg!(target_os = "android") {
+            assert!(writes.try_recv().is_err());
+            legacy
+        } else {
+            writes.try_recv().unwrap().event
+        };
+        signals.notify_rate_limit_event(queued.clone());
+        assert_eq!(signals.quota_snapshot(|| None).unwrap().len(), 1);
+        assert!(writes.try_recv().is_err());
+        assert!(signals.update_android_network(facts(2, manual("proxy", 8080))));
+        assert!(signals.quota_snapshot(|| None).unwrap().is_empty());
+        let reopened = RuntimeSignals::with_hub(Arc::default());
+        assert!(reopened.update_android_network(facts(3, AndroidProxy::Unavailable)));
+        assert!(reopened
+            .quota_snapshot(|| Some(vec![queued]))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

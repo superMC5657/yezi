@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { packageVersionCode } from './useDownloads';
+import { downloadMessages, packageVersionCode } from './useDownloads';
 import type { PackageInfo } from './useInstalls';
 import { t } from './i18n';
 
@@ -17,7 +17,7 @@ export function managementMessage(error: unknown) {
     case 'downgrade': return t('版本码低于已安装的应用，无法降级。', 'This version code is lower than the installed app\'s. Downgrades aren\'t supported.');
     case 'signature': return t('无法确认签名兼容，已停止操作。', 'Can\'t confirm signature compatibility. Action stopped.');
     case 'source_changed': return t('发布仓已变更，请重新核对来源。', 'Release repository changed. Check the source again.');
-    case 'selection_changed': return t('文件选择已失效，请刷新详情后重新选择。', 'File selection expired. Refresh the details and select a file again.');
+    case 'selection_changed': return downloadMessages.selection_changed();
     case 'stale': return t('应用信息已变更，请重新核对。', 'App details have changed. Check again.');
     case 'already_started': return t('应用已有任务，请先核对原任务的结果。', 'This app already has an active task. Check its result first.');
     case 'storage_failed': return t('无法保存应用信息，请检查可用空间。', 'Can\'t save app details. Check available storage.');

@@ -46,10 +46,11 @@ class DeviceInfo(activity: Activity) : Plugin(activity) {
 
     @Command
     fun applyTheme(invoke: Invoke) {
-        val dark = invoke.getArgs().getBoolean("dark")
+        val args = invoke.getArgs()
+        val dark = if (args.optBoolean("followSystem")) null else args.getBoolean("dark")
         window.runOnUiThread {
-            window.applyTheme(dark)
-            invoke.resolve(JSObject())
+            val applied = window.applyTheme(dark)
+            invoke.resolve(JSObject().apply { put("dark", applied) })
         }
     }
 

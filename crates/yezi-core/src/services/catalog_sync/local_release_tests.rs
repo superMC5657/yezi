@@ -30,6 +30,65 @@ fn repo() -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn catalog_notification_and_startup_token_precede_slow_local_releases() {
+    use crate::events::CoreEvent;
+    use tokio::time::timeout;
+    let state = std::sync::Arc::new(local_state());
+    *state.github_token.lock().unwrap() = Some("fixture".into());
+    let api = crate::services::CatalogFacade {
+        state: state.clone(),
+    };
+    let mut events = state.events.subscribe();
+    let (release, wait) = tokio::sync::watch::channel(false);
+    let graphql = crate::test_support::serve_concurrent(move |_| {
+        let mut wait = wait.clone();
+        async move {
+            wait.wait_for(|ready| *ready).await.unwrap();
+            Reply::ok(json!({"data":{"r0":repo(),"r1":repo()}}).to_string())
+        }
+    })
+    .await;
+    let manifest = serve(|_| Reply::ok("[]")).await;
+    let config = crate::config::CatalogConfig {
+        default_source_url: manifest.base.clone(),
+        ..Default::default()
+    };
+    let limit = Duration::from_secs(3);
+    let result = timeout(
+        limit,
+        api.sync_documents_from(
+            false,
+            false,
+            &|_| panic!("unexpected document"),
+            &config,
+            &graphql.base,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(result.updated);
+    assert!(matches!(events.try_recv(), Ok(CoreEvent::CatalogSynced)));
+    let first = state.startup_catalog_synced.pending().unwrap();
+    release.send(true).unwrap();
+    timeout(limit, async {
+        while !matches!(events.recv().await.unwrap(), CoreEvent::CatalogSynced) {}
+    })
+    .await
+    .unwrap();
+    assert_eq!(graphql.hits(), 1);
+    assert!(!state.startup_catalog_synced.acknowledge(first));
+    assert_eq!(
+        state
+            .catalog
+            .get_catalog_item("org/a")
+            .unwrap()
+            .default_version,
+        "v2"
+    );
+}
+
+#[tokio::test]
 async fn daily_local_batch_skips_drafts_retries_only_failed_rows_and_respects_withdrawal() {
     let state = local_state();
     let first = serve(|_| Reply::ok(json!({"data":{"r0":repo(),"r1":repo()}}).to_string())).await;

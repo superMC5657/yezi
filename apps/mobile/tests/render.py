@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -122,7 +123,7 @@ def mobile(browser):
           font_size: {value:'14', options:['12','14','16']},
           ui_scale: {value:'100', options:['100','110','125','150']}
         };
-        let mirror = 'direct', list = {revision: 1, sources: []};
+        let mirror = 'direct', list = {revision: 1, primary: 'official', sources: []};
         window.__TAURI_INTERNALS__ = {
           async invoke(name, args) {
             switch (name) {
@@ -148,7 +149,7 @@ def mobile(browser):
               case 'catalog_sources': return list;
               case 'save_catalog_sources':
                 if (!args.confirmed || args.revision !== list.revision) throw 'unconfirmed';
-                return list = {revision: list.revision + 1, sources: args.sources};
+                return list = {...list, revision: list.revision + 1, sources: args.sources};
               case 'acknowledge_catalog': return true;
               case 'browse_home':
                 return { featured: apps.slice(0, 5), recent: apps.slice(5, 10), fallback: false };
@@ -777,6 +778,15 @@ def settings_scenarios(page, wait, tap, capture):
     tap("设置")
     wait("已启用")
     capture("settings-light")
+    original = page.viewport_size
+    page.set_viewport_size({"width": 1280, "height": 800})
+    settings = page.locator("main.mobile-settings")
+    width = settings.bounding_box()["width"]
+    layout = tomllib.loads((MOBILE.parents[1] / "config/yezi.toml").read_text("utf-8"))["layout"]
+    assert width == layout["settings_max_width"]
+    assert abs(settings.bounding_box()["x"] * 2 + width - 1280) < 2
+    capture("settings-tablet")
+    page.set_viewport_size(original)
     tap("主题 · 跟随系统")
     capture("theme")
     page.go_back()
@@ -818,6 +828,10 @@ def settings_scenarios(page, wait, tap, capture):
     page.set_viewport_size({"width": 320, "height": 644})
     page.locator("main.mobile-settings").evaluate("el => el.scrollTop = 0")
     capture("narrow")
+    page.locator("#settings-network").evaluate("el => el.scrollIntoView()")
+    field = page.locator(".mirror-field")
+    assert field.locator("input").bounding_box()["width"] >= field.bounding_box()["width"] * 0.95
+    capture("narrow-network")
     page.set_viewport_size({"width": 667, "height": 320})
     tap(re.compile("^Theme ·"))
     capture("wide-dialog")

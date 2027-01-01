@@ -198,7 +198,7 @@ export function App() {
         </main>
         {(visitedSettings || route.settings) && (
           <main ref={route.settings ? detail : undefined} inert={modal} hidden={!route.settings}
-            tabIndex={-1} aria-label={shared('items', 'settings')} className="subpage mobile-settings">
+            tabIndex={-1} aria-label={shared('items', 'settings')} className="subpage settings-view mobile-settings">
             {startup.snapshot ? <SettingsPage startup={startup} appearance={appearance} choice={route.choice}
               choose={choice => push({ ...route, choice })} />
               : startup.readFailed

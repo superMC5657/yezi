@@ -1,10 +1,5 @@
-use super::{Reply, Session};
+use super::{Reply, SessionState};
 use yezi_core::services::{ApkSnapshot, StartApk};
-
-#[cfg(target_os = "android")]
-type SessionState<'a> = tauri::State<'a, Session>;
-#[cfg(not(target_os = "android"))]
-type SessionState<'a> = &'a Session;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -88,6 +83,7 @@ pub(crate) async fn start_apk_download(
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
+    use crate::session::Session;
     use serde_json::{from_value, json, to_value};
 
     #[tokio::test]

@@ -76,7 +76,7 @@ internal class NetworkStatus(private val context: Context) {
             ContextCompat.registerReceiver(context, proxies, IntentFilter(Proxy.PROXY_CHANGE_ACTION),
                 ContextCompat.RECEIVER_NOT_EXPORTED)
             publish()
-            invoke.resolve()
+            invoke.resolve(JSObject())
         } catch (_: Exception) {
             stop()
             invoke.reject("network_unavailable")

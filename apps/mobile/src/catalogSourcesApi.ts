@@ -2,6 +2,7 @@ import { CMD, tauriInvoke } from './commands';
 
 export interface CatalogList {
   revision: number;
+  primary: 'official' | 'custom' | 'disabled';
   sources: string[] | null;
 }
 

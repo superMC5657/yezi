@@ -250,7 +250,10 @@ async fn reloads_share_receipts_and_reconnect_only_retries_failure() {
             .all_failed
     );
     session
-        .refresh(Refresh::Reconnect, limit, |_| async { Ok(response(false)) })
+        .refresh(Refresh::Reconnect, limit, |core| async move {
+            core.catalog().notify_catalog_synced(true);
+            Ok(response(false))
+        })
         .await
         .unwrap();
     assert!(late.send(response(false)).is_err());
@@ -271,6 +274,44 @@ async fn reloads_share_receipts_and_reconnect_only_retries_failure() {
     .unwrap();
     assert!(session.shutdown().await);
     assert_eq!(notified.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn reconnect_and_reloaded_webviews_never_join_a_pending_documents_only_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::default();
+    session.open(sandbox(dir.path()), || {}).await.unwrap();
+    let deadline = Duration::from_secs(3);
+    let (start, started) = oneshot::channel();
+    let (finish, pending) = oneshot::channel();
+    let (local, online) = tokio::join!(
+        session.refresh(Refresh::Documents, deadline, |_| async move {
+            start.send(()).unwrap();
+            Ok(pending.await.unwrap())
+        }),
+        async {
+            started.await.unwrap();
+            let online = session
+                .refresh(Refresh::Reconnect, deadline, |_| async {
+                    Ok(response(false))
+                })
+                .await
+                .unwrap();
+            finish.send(response(true)).unwrap();
+            online
+        }
+    );
+    let local = local.unwrap();
+    assert!(local.documents_only && local.result.all_failed);
+    assert!(!online.documents_only && !online.result.all_failed);
+    for reason in [Refresh::Startup, Refresh::Reconnect] {
+        let reused = session
+            .refresh(reason, deadline, |_| async { panic!("already synced") })
+            .await
+            .unwrap();
+        assert!(!reused.documents_only && !reused.result.all_failed);
+    }
+    assert!(session.shutdown().await);
 }
 
 #[tokio::test]

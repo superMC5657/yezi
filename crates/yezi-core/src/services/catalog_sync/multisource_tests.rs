@@ -30,6 +30,93 @@ fn write_extras(db: &Database, sources: &[&str]) {
         .unwrap();
 }
 
+#[test]
+fn primary_status_exposes_no_address() {
+    let official = crate::config::ProjectConfig::default().catalog;
+    let custom = CatalogConfig {
+        default_source_url: "https://private.example/catalog".into(),
+        ..Default::default()
+    };
+    for (config, expected) in [
+        (official, "official"),
+        (custom, "custom"),
+        (without_primary(), "disabled"),
+    ] {
+        let wire = serde_json::to_value(CatalogSources {
+            revision: 1,
+            primary: catalog_primary(&config),
+            sources: Some(vec![]),
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"revision": 1, "primary": expected, "sources": []})
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_sources_do_not_discard_completed_documents_or_change_priority() {
+    let config = without_primary();
+    let db = Database::open_in_memory().unwrap();
+    let keys: Vec<_> = (1..=5).map(|n| format!("document:{n:064x}")).collect();
+    write_extras(&db, &keys.iter().map(String::as_str).collect::<Vec<_>>());
+    let state = restart(db, &config);
+    let read = move |key: String| -> futures_util::future::BoxFuture<'static, Option<Vec<u8>>> {
+        let index = keys.iter().position(|id| id == &key).unwrap() + 1;
+        Box::pin(async move {
+            if matches!(index, 1 | 3) {
+                return std::future::pending().await;
+            }
+            if index == 2 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            let rows = [
+                item("common", &format!("Source {index}")),
+                item(&format!("r{index}"), "App"),
+            ];
+            Some(serde_json::to_vec(&rows).unwrap())
+        })
+    };
+    let started = tokio::time::Instant::now();
+    let result = sync_sources(&state, true, &config, true, Some(&read))
+        .await
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert!(result.updated && !result.all_failed);
+    assert_eq!(result.count, 4);
+    assert_eq!(
+        state.catalog.get_catalog_item("acme/common").unwrap().name,
+        "Source 2"
+    );
+    assert_eq!(
+        serde_json::to_value(result.failures).unwrap(),
+        serde_json::json!([{"index":1,"reason":"address"},{"index":3,"reason":"address"}])
+    );
+}
+
+#[tokio::test]
+async fn offline_document_checks_preserve_an_existing_full_sync_cycle() {
+    let remote =
+        serve(|_| Reply::ok(serde_json::json!([item("remote", "Remote")]).to_string())).await;
+    let config = CatalogConfig {
+        default_source_url: remote.base.clone(),
+        ..Default::default()
+    };
+    let db = Database::open_in_memory().unwrap();
+    write_extras(&db, &[&format!("document:{}", "d".repeat(64))]);
+    let state = restart(db, &config);
+    let doc = |_: String| -> futures_util::future::BoxFuture<'static, Option<Vec<u8>>> {
+        Box::pin(async { Some(serde_json::to_vec(&[item("doc", "Local")]).unwrap()) })
+    };
+    let check = |force, local| sync_sources(&state, force, &config, local, Some(&doc));
+    assert!(check(false, false).await.unwrap().updated);
+    assert!(check(true, true).await.unwrap().updated);
+    assert!(!check(false, false).await.unwrap().updated);
+    assert_eq!(remote.hits(), 1);
+    assert_eq!(state.catalog.get_catalog_count(), 2);
+}
+
 #[tokio::test]
 async fn disable_primary_and_remove_every_extra_is_an_empty_catalog_not_a_reset() {
     let tmp = tempfile::tempdir().unwrap();
