@@ -74,7 +74,7 @@ export function App() {
   const { tab, device, app, overlay } = route;
   const [visitedSettings, setVisitedSettings] = useState(!!route.settings);
   const modal = !!(overlay || route.choice);
-  const account = useAccountSession(!!startup.snapshot, overlay === 'account', purpose => {
+  const account = useAccountSession(startup, overlay === 'account', purpose => {
     if (!history.state?.overlay && !history.state?.choice) push({ ...route, overlay: 'account', purpose });
   });
   const installs = useInstalls(capabilities, downloads, startup.reload, install => {
@@ -189,7 +189,7 @@ export function App() {
   return (
     <IconRevision value={startup.catalogRevision}><Installs value={installs}><Account value={account}>
       <div className="app-window">
-        <InstallNotices key={appearance.display?.language.value} />
+        <InstallNotices accountOpen={overlay === 'account'} key={appearance.display?.language.value} />
         <header className="brand-bar" inert={modal}>
           {subpage ? (
             <button className="btn-fluent btn-ghost btn-icon-only" aria-label={t('返回', 'Back')} onClick={() => history.back()}>

@@ -21,6 +21,8 @@ export type Capabilities = Readonly<{
   system_theme: boolean;
   system_proxy: boolean;
   documents: boolean;
+  copy_verification: boolean;
+  open_verification: boolean;
 }>;
 
 export interface StartupSnapshot {

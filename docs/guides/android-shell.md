@@ -148,7 +148,7 @@ python tests/check_apk.py $apk x86_64
 
 ## 自动化与边界
 
-根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、外观与分组偏好、镜像及配额、清单源与文档授权、目录浏览、图标、本地收藏、私有 APK 下载、安装决策、结果读取与受管应用操作。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
+根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、外观与分组偏好、镜像及配额、GitHub 账号会话（`mobile_account`）与当前尝试的用户码复制和浏览器验证（`account_action`）、清单源与文档授权、目录浏览、图标、本地收藏、私有 APK 下载、安装决策、结果读取与受管应用操作。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
 
 以下浏览器对照在仓库根执行，需要 Python Playwright 和 Chromium。脚本拦截请求，只提供本地构建文件与种子固定响应。截图不证明原生安装、系统返回或 Android 联网。
 

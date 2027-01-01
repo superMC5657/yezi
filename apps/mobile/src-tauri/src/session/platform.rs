@@ -57,6 +57,8 @@ pub(super) struct Capabilities {
     system_theme: bool,
     system_proxy: bool,
     documents: bool,
+    pub(super) copy_verification: bool,
+    pub(super) open_verification: bool,
 }
 
 impl Platform {
@@ -96,6 +98,8 @@ impl Platform {
             system_theme: android,
             system_proxy: self.has_system_proxy(),
             documents: self.has_documents(),
+            copy_verification: android,
+            open_verification: android,
         }
     }
 

@@ -87,10 +87,6 @@ export function SettingsPage({ startup, appearance, choice, choose }: {
   const active = choice && display?.[choice];
   return <>
     <PageHeader title={shared('items', 'settings')} />
-    <section className="settings-section" id="settings-account">
-      <h3 className="settings-section-title">{t('账号', 'Account')}</h3>
-      <div className="settings-group"><AccountEntry /></div>
-    </section>
     <section className="settings-section" id="settings-appearance" onFocus={() => remember('appearance')}>
       <h3 className="settings-section-title">{shared('settings', 'appearance')}</h3>
       {display ? <div className="settings-group">
@@ -115,6 +111,7 @@ export function SettingsPage({ startup, appearance, choice, choose }: {
     <section className="settings-section" id="settings-network" onFocus={() => remember('network')}>
       <h3 className="settings-section-title">{shared('settings', 'network_data')}</h3>
       <div className="settings-group">
+        <div id="settings-account"><AccountEntry /></div>
         <NetworkSettings systemProxy={!!startup.snapshot?.capabilities?.system_proxy} onReady={setNetworkReady} />
         <CatalogSources startup={startup} />
       </div>

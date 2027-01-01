@@ -29,6 +29,7 @@ const bob = { ...alice, generation: 3, user: { ...alice.user!, login: 'fixture-b
 type Request = { action: string; generation?: number; attempt?: number; clientId?: string };
 const account = vi.fn<(request: Request) => Promise<AccountSnapshot>>();
 const system = vi.fn<() => Promise<boolean>>();
+const mirror = vi.fn<() => Promise<string>>();
 const quota = vi.fn<() => Promise<unknown>>();
 let row: AccountSnapshot;
 
@@ -62,6 +63,7 @@ function shell(capabilities: Capabilities) {
       case CMD.installs: return { enabled: true, revision: 1, installs: [], installed: [] };
       case CMD.account: return account((args as { request: Request }).request);
       case CMD.accountAction: return system();
+      case CMD.switchMirror: return mirror();
       case CMD.networkSettings: return quota();
       case CMD.settingsAnchor: return null;
       case CMD.catalogSources: return { revision: 1, sources: [] };
@@ -139,7 +141,8 @@ it('keeps copy and manual verification independent across browser denial, absenc
   expect(dialog().getByText(waiting.verification_uri!)).toBeTruthy();
   expect(dialog().queryByText('private detail')).toBeNull();
   click('复制用户码');
-  await dialog().findByText('已复制');
+  const copied = await dialog().findByRole('button', { name: '已复制' });
+  expect(copied.textContent).toBe('复制用户码');
   const pending = delayed<boolean>();
   system.mockReturnValueOnce(pending.promise);
   click('打开浏览器');
@@ -324,11 +327,19 @@ it('drops quota and private identity before delayed results for the new account 
   await main().findByText('fixture-alice');
   click('展开 API 配额');
   await main().findByText(/剩余 7 \/ 100/);
+  click('展开 下载加速镜像');
+  const saving = delayed<string>();
+  mirror.mockReturnValueOnce(saving.promise);
+  fireEvent.change(screen.getByRole('textbox', { name: '下载加速镜像' }), { target: { value: 'mirror.example' } });
+  click('保存');
   const b = delayed<unknown>();
   quota.mockReturnValue(b.promise);
   await project(bob);
   expect(main().queryByText(/剩余 7 \/ 100|fixture-alice/)).toBeNull();
   expect(main().getByText('fixture-bob')).toBeTruthy();
+  await act(async () => saving.finish('https://mirror.example'));
+  expect(main().getByText('镜像设置已保存')).toBeTruthy();
+  expect(main().queryByText(/剩余 7 \/ 100/)).toBeNull();
   await act(async () => b.finish(quotaRow(88)));
   await main().findByText(/剩余 88 \/ 100/);
 });
@@ -342,7 +353,9 @@ function Marker({ login }: { login: string }) {
 
 function Fixture({ purpose, target = app.id }: { purpose: Consumer; target?: string }) {
   const [modal, setModal] = useState<Purpose>();
-  const session = useAccountSession(true, !!modal, next => {
+  const session = useAccountSession({
+    snapshot: { generation: 1, capabilities: browseAndroid }, readFailed: false, retry: vi.fn(),
+  }, !!modal, next => {
     history.pushState({ overlay: 'account', purpose: next }, '');
     setModal(next);
   });
@@ -413,6 +426,10 @@ it('retires a pending confirmation after changing targets, losing permission or 
   click('确认 · Act');
   await settle();
   expect(submit).not.toHaveBeenCalled();
+  click('Act');
+  expect(dialog().getByRole('button', { name: '重新授权' })).toBeTruthy();
+  click('取消');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   await project(alice);
   click('Act');
   const closed = delayed<AccountSnapshot>();
@@ -422,4 +439,87 @@ it('retires a pending confirmation after changing targets, losing permission or 
   await signal('pageshow');
   await act(async () => closed.finish(alice));
   expect(submit).not.toHaveBeenCalled();
+});
+
+it('cancels a restored attempt when Back precedes the first account response', async () => {
+  history.replaceState({ tab: 'mine' }, '');
+  history.pushState({ tab: 'mine', overlay: 'account' }, '');
+  const late = delayed<AccountSnapshot>();
+  account.mockReturnValueOnce(late.promise);
+  render(<App />);
+  await waitFor(() => expect(requests('read')).toHaveLength(1));
+  click('取消');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  row = { ...waiting, attempt: 7, retry_ms: 1 };
+  await act(async () => late.finish(row));
+  expect(requests('cancel')).toEqual([{ action: 'cancel', attempt: 7 }]);
+  await main().findByText('未登录');
+  expect(requests('poll')).toEqual([]);
+});
+
+it('offers startup recovery from the account dialog when the local session cannot open', async () => {
+  api.mockRejectedValueOnce('startup failed');
+  render(<App />);
+  await main().findByText('无法读取账号');
+  entry();
+  expect(requests('read')).toHaveLength(0);
+  fireEvent.click(dialog().getByRole('button', { name: '重试' }));
+  await dialog().findByText('获取用户码');
+  expect(requests('read')).toHaveLength(1);
+});
+
+it.each([ios, { ...browseAndroid, copy_verification: false }, { ...browseAndroid, open_verification: false },
+  { ...browseAndroid, copy_verification: undefined, open_verification: undefined }])(
+  'keeps manual verification without unsupported or unknown actions %j', async capabilities => {
+    shell(capabilities as Capabilities);
+    row = waiting;
+    render(<App />);
+    await settle();
+    entry();
+    expect(dialog().getByText(waiting.verification_uri!)).toBeTruthy();
+    expect(!!dialog().queryByText('复制用户码')).toBe(!!capabilities.copy_verification);
+    expect(!!dialog().queryByText('打开浏览器')).toBe(!!capabilities.open_verification);
+    expect(system).not.toHaveBeenCalled();
+  });
+
+it('restores the copy button name and retires a stopped code by reading without polling', async () => {
+  vi.useFakeTimers();
+  row = waiting;
+  render(<App />);
+  await settle();
+  entry();
+  system.mockResolvedValueOnce(true);
+  click('复制用户码');
+  await settle();
+  await advance(1499);
+  expect(dialog().getByRole('button', { name: '已复制' }).textContent).toBe('复制用户码');
+  await advance(1);
+  expect(dialog().getByRole('button', { name: '复制用户码' })).toBeTruthy();
+  await project({ ...waiting, flow: 'network', failures: 10, retry_ms: 2000 });
+  expect(dialog().getByText('XXXX-XXXX')).toBeTruthy();
+  expect(dialog().queryByText('打开浏览器')).toBeNull();
+  row = { ...anonymous, flow: 'expired' };
+  await advance(2000);
+  expect(dialog().queryByText('XXXX-XXXX')).toBeNull();
+  expect(dialog().getByText(/用户码已过期/)).toBeTruthy();
+  expect(requests('poll')).toEqual([]);
+});
+
+it('remembers the network group and removes the sign-in notice on immediate re-entry', async () => {
+  render(<App />);
+  await screen.findByText('未登录');
+  click('设置');
+  const trigger = await main().findByRole('button', { name: /GitHub/ });
+  expect(trigger.closest('#settings-network')).toBeTruthy();
+  act(() => trigger.focus());
+  await waitFor(() => expect(api).toHaveBeenCalledWith(CMD.settingsAnchor, { anchor: 'network' }));
+  entry();
+  click('获取用户码');
+  await dialog().findByText('XXXX-XXXX');
+  await project({ ...alice, attempt: 1, flow: 'authorized' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.getByText('已登录 GitHub')).toBeTruthy();
+  entry();
+  expect(screen.queryByText('已登录 GitHub')).toBeNull();
+  expect(dialog().getByText('退出登录')).toBeTruthy();
 });

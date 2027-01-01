@@ -57,7 +57,12 @@ async fn handoff<F: Future<Output = Option<Value>>>(
     current: impl Fn() -> Option<(String, String)>,
     send: impl FnOnce(&'static str, Value) -> F,
 ) -> bool {
-    if platform != Platform::Android {
+    let capabilities = platform.without_installs();
+    let supported = match action {
+        Action::Copy => capabilities.copy_verification,
+        Action::Open => capabilities.open_verification,
+    };
+    if !supported {
         return false;
     }
     let Some((code, url)) = current() else {

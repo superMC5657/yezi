@@ -136,7 +136,10 @@ export function NetworkSettings({ systemProxy, onReady }: { systemProxy: boolean
   useLayoutEffect(() => {
     if (owner.current === generation) return;
     owner.current = generation;
-    setData(old => old && { ...old, quotas: null });
+    if (current.current) {
+      current.current = { ...current.current, quotas: null };
+      setData(current.current);
+    }
     void load();
   }, [generation, load]);
 

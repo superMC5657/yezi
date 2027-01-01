@@ -3,7 +3,7 @@ use crate::models::DevicePollResult;
 use crate::AppState;
 
 mod account;
-pub use account::{AccountRequest, AccountSnapshot};
+pub use account::{AccountFlow, AccountRequest, AccountSnapshot, AccountStatus};
 
 /// 登录/登出 INFO 去重窗口（毫秒）。重复点击与重入调用只产生一行 INFO，
 /// 窗口内重复调用跳过日志记录，行为本身（落盘 token / 清理）不受影响。
@@ -238,7 +238,6 @@ fn commit_login(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .reset();
-    let _ = db.clear_launchpad_viewer_upvotes();
     let previous = crate::oauth::load_oauth_user_snapshot(db).0;
     let previous_token = crate::oauth::resolve_github_token(db, &state.github_token);
     let switching = match previous.as_ref().zip(user) {

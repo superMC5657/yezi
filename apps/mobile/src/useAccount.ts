@@ -2,6 +2,7 @@ import { createContext, useContext, useLayoutEffect, useRef, useState } from 're
 import { notifyToast } from '../../tauri/src/useToasts';
 import { CMD, tauriInvoke } from './commands';
 import { t } from './i18n';
+import type { useStartup } from './useStartup';
 import { useDocumentEffect } from './useDocumentEffect';
 
 export type Purpose = 'account' | 'project' | 'star' | 'follow' | 'profile' | 'comment';
@@ -46,7 +47,7 @@ function account(request: Request) {
 
 // The core owns the deadline, backoff, device secret and commit. One document
 // schedules one wake-up; a suspended document may only invalidate its successor.
-function connect(publish: (view: Projection) => void, invalidate: () => void) {
+function connect(publish: (view: Projection) => void, invalidate: () => void, closing: { current: boolean }) {
   let snapshot: AccountSnapshot | undefined;
   let timer: number | undefined;
   let serial = 0;
@@ -78,14 +79,22 @@ function connect(publish: (view: Projection) => void, invalidate: () => void) {
         return;
       }
       snapshot = next;
+      // Back may arrive before a restored document knows the attempt number.
+      if (closing.current) {
+        closing.current = false;
+        if (active(next)) {
+          void send({ action: 'cancel', attempt: next.attempt });
+          return;
+        }
+      }
       publish({ snapshot });
-      if (active(next) && next.retry_ms != null && !document.hidden) {
+      if (next.retry_ms != null && !document.hidden) {
         timer = window.setTimeout(() => {
           if (id !== serial || document.hidden) return;
-          void send(next.flow === 'starting' ? { action: 'read' } : { action: 'poll', attempt: next.attempt });
+          void send(next.flow === 'waiting' ? { action: 'poll', attempt: next.attempt } : { action: 'read' });
         }, next.retry_ms);
       } else if (next.flow === 'authorized' && request.action !== 'cancel') {
-        notifyToast(t('已登录 GitHub', 'Signed in to GitHub'), 'success');
+        notifyToast(signedInNotice(), 'success');
         if (history.state?.overlay === 'account') history.back();
         void send({ action: 'cancel', attempt: next.attempt }, true);
       } else if (request.action === 'logout' && next.status === 'anonymous') {
@@ -136,7 +145,9 @@ function connect(publish: (view: Projection) => void, invalidate: () => void) {
       void send({ action: 'start', clientId: clientId.trim(), generation, attempt });
     },
     cancel() {
-      if (!snapshot || snapshot.flow === 'idle' || busy === 'cancel' || busy === 'logout') return;
+      if (!snapshot) return;
+      closing.current = false;
+      if (snapshot.flow === 'idle' || busy === 'cancel' || busy === 'logout') return;
       void send({ action: 'cancel', attempt: snapshot.attempt });
     },
     logout() {
@@ -149,7 +160,11 @@ function connect(publish: (view: Projection) => void, invalidate: () => void) {
       try {
         const next = await account({ action: 'read' });
         if (id !== serial || disposed || document.hidden) return;
-        if (next.generation === generation && next.status === 'signed_in' && !active(next)) return next;
+        if (next.generation === generation && next.status === 'signed_in' && !active(next)) {
+          snapshot = next;
+          publish({ snapshot });
+          return next;
+        }
       } catch { /* A failed read never authorizes an action. */ }
       if (!disposed && id === serial) read();
     },
@@ -164,7 +179,14 @@ function connect(publish: (view: Projection) => void, invalidate: () => void) {
   };
 }
 
-export function useAccountSession(ready: boolean, visible: boolean, open: (purpose: Purpose) => void) {
+export const signedInNotice = () => t('已登录 GitHub', 'Signed in to GitHub');
+
+export function useAccountSession(
+  startup: Pick<ReturnType<typeof useStartup>, 'snapshot' | 'readFailed' | 'retry'>,
+  visible: boolean, open: (purpose: Purpose) => void,
+) {
+  const ready = !!startup.snapshot;
+  const closing = useRef(false);
   const [view, publish] = useState<Projection>({});
   const controller = useRef<ReturnType<typeof connect>>(undefined);
   const previous = useRef(visible);
@@ -172,14 +194,17 @@ export function useAccountSession(ready: boolean, visible: boolean, open: (purpo
   useDocumentEffect(() => {
     publish({});
     if (!ready) return () => {};
-    controller.current = connect(publish, () => controller.current?.read());
+    controller.current = connect(publish, () => controller.current?.read(), closing);
     return () => {
       controller.current?.dispose();
       controller.current = undefined;
     };
   }, [ready]);
   useLayoutEffect(() => {
-    if (previous.current && !visible) controller.current?.cancel();
+    if (previous.current && !visible) {
+      closing.current = true;
+      controller.current?.cancel();
+    }
     previous.current = visible;
   }, [visible]);
   useLayoutEffect(() => {
@@ -190,9 +215,10 @@ export function useAccountSession(ready: boolean, visible: boolean, open: (purpo
     }
   }, [view.snapshot]);
   return {
-    ...view, open,
+    ...view, open, capabilities: startup.snapshot?.capabilities,
+    failed: ready ? view.failed : startup.readFailed,
     start: (clientId: string) => controller.current?.start(clientId),
-    retry: () => controller.current?.read(true),
+    retry: ready ? () => controller.current?.read(true) : startup.retry,
     logout: () => controller.current?.logout(),
     check: (generation: number) => controller.current?.check(generation),
   };

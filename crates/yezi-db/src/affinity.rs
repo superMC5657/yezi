@@ -209,7 +209,7 @@ impl Database {
 
     /// 退出 GitHub 账号时清理与账号绑定的仓库信号、`user_stars` 及同步时间戳。
     pub fn clear_github_account_signals(&self) -> Result<()> {
-        self.with_immediate_transaction(|| {
+        self.in_write_scope(|| {
             self.exec_write("DELETE FROM user_repo_signals", [])?;
             self.exec_write("DELETE FROM user_stars", [])?;
             self.exec_write(
@@ -217,8 +217,7 @@ impl Database {
                 [],
             )?;
             Ok(())
-        })?;
-        Ok(())
+        })
     }
 
     /// 整体替换兴趣种子（分类 key 小写去重；调用方负责校验取值）。

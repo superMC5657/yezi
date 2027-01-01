@@ -7,6 +7,7 @@ import { Dialog, Loading, Notice } from './components';
 import { downloadMessages, packageVersionCode, type Downloads, type DownloadTask } from './useDownloads';
 import { Installs, unresolved, type Install, type InstallPreview, type InstallTarget } from './useInstalls';
 import { managementMessage, packageVersion, usePreview } from './management';
+import { signedInNotice } from './useAccount';
 import { t, shared } from './i18n';
 
 const statusText: Record<Install['status'], () => string> = {
@@ -74,8 +75,20 @@ export function InstallSupportError() {
   </Notice>;
 }
 
-export function InstallNotices() {
+export function InstallNotices({ accountOpen = false }: { accountOpen?: boolean }) {
   const { toasts, handleDismissToast, holdToasts } = useToasts();
+  const previous = useRef(accountOpen);
+  useLayoutEffect(() => {
+    if (accountOpen && !previous.current) {
+      for (const toast of toasts) {
+        if (toast.type === 'success' && toast.text === signedInNotice()) {
+          holdToasts(false);
+          handleDismissToast(toast.id);
+        }
+      }
+    }
+    previous.current = accountOpen;
+  }, [accountOpen, toasts, holdToasts, handleDismissToast]);
   return <div className="toast-container" aria-live="polite">
     {toasts.map(({ id, text, type = 'info' }) => (
       <div className="toast-slot" key={id}>

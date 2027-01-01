@@ -396,6 +396,7 @@ pub fn save_oauth_session(
     user: Option<&OAuthUser>,
 ) -> crate::AppResult<()> {
     db.with_immediate_app_transaction(|| {
+        db.clear_launchpad_viewer_upvotes()?;
         db.set_setting(SETTING_OAUTH_TOKEN, token)?;
         if let Some(user) = user {
             db.set_setting(SETTING_OAUTH_USER, &serde_json::to_string(user)?)?;
@@ -415,12 +416,8 @@ pub fn save_oauth_user_snapshot(db: &crate::db::Database, user: &OAuthUser) {
 }
 
 /// 读取主机令牌（裁剪空白，空串视为未配置）。
-fn stored_host_token(db: &crate::db::Database, host: &str) -> Option<String> {
-    db.get_host_token(host)
-        .ok()
-        .flatten()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+fn stored_host_token(db: &crate::db::Database, host: &str) -> rusqlite::Result<Option<String>> {
+    Ok(db.get_host_token(host)?.map(|s| s.trim().to_string()))
 }
 
 fn read_token_cache(token_cache: &std::sync::Mutex<Option<String>>) -> Option<String> {
@@ -451,7 +448,7 @@ pub fn resolve_github_token(
         }
         return Some(tok);
     }
-    stored_host_token(db, "github.com")
+    stored_host_token(db, "github.com").ok().flatten()
 }
 
 /// 按托管源解析访问令牌：GitHub 走 [`resolve_github_token`]；其他 Forge 读 `host_tokens`。
@@ -464,7 +461,7 @@ pub fn resolve_host_token(
     if forge == crate::forge::ForgeType::GitHub {
         return resolve_github_token(db, token_cache);
     }
-    stored_host_token(db, host)
+    stored_host_token(db, host).ok().flatten()
 }
 
 /// 会话吊销原因：决定 OAuth 用户快照的去留。
@@ -476,88 +473,87 @@ pub enum RevokeReason {
     AuthExpired401,
 }
 
-/// 收集本地缓存中所有已知私有 GitHub 仓库规范 id（来自 `repo_card_cache`、`app_details` 与 `api_etag_cache`）。
-fn collect_private_repo_ids(db: &crate::db::Database) -> Vec<String> {
+/// 从发布记录、卡片、详情和 ETag 缓存收集已知私有仓库的规范 id。
+fn collect_private_repo_ids(db: &crate::db::Database) -> rusqlite::Result<Vec<String>> {
     let mut ids = std::collections::BTreeSet::new();
-    ids.extend(db.private_release_ids().unwrap_or_default());
-    for id in db.list_private_repo_card_ids().unwrap_or_default() {
+    ids.extend(db.private_release_ids()?);
+    for id in db.list_private_repo_card_ids()? {
         ids.insert(id.to_lowercase());
     }
-    for id in db.list_private_app_detail_ids().unwrap_or_default() {
+    for id in db.list_private_app_detail_ids()? {
         ids.insert(id.to_lowercase());
     }
-    for id in db.list_private_repo_etag_ids().unwrap_or_default() {
+    for id in db.list_private_repo_etag_ids()? {
         ids.insert(id.to_lowercase());
     }
-    ids.into_iter().collect()
+    Ok(ids.into_iter().collect())
 }
 
 /// 吊销 OAuth 会话（手动登出与 401 失效唯一入口），返回并回填到 `token_cache` 的回退主机令牌。
 ///
 /// 共享清理：移除 OAuth 令牌、`/user/` 与 `/search/repositories` 前缀 ETag、广场本人顶帖态、
 /// 以及所有私有仓库对应的 `app_details` 与 `/repos/{owner}/{repo}*` ETag 缓存。
-/// 手动登出无论是否存在 `github.com` 主机 PAT 回退，均清除账号 A 的私有快照（`@me:` Star 列表、
-/// 私有富卡、私有搜索列表、`user_repo_signals` 与 `user_stars`）；401 失效在无主机令牌兜底时一并清除。
+/// 手动登出时清除账号画像信号和 Star 状态；401 时保留它们以便重登。
+/// 手动登出或无主机令牌兜底的 401 还会清除 `@me:` Star 列表、私有富卡和私有搜索列表。
 pub fn revoke_oauth_session(
     context: &crate::CatalogContext,
     db: &crate::db::Database,
     token_cache: &std::sync::Mutex<Option<String>>,
     reason: RevokeReason,
 ) -> Result<Option<String>, String> {
-    db.remove_setting(SETTING_OAUTH_TOKEN)
-        .map_err(|e| e.to_string())?;
-    match reason {
-        RevokeReason::ManualLogout => {
-            db.remove_setting(SETTING_OAUTH_USER)
-                .map_err(|e| e.to_string())?;
-            let _ = db.clear_github_account_signals();
-        }
-        RevokeReason::AuthExpired401 => mark_oauth_user_expired(db),
-    }
-    let _ = db.delete_etags_by_prefix("https://api.github.com/user/");
-    let _ = db.delete_etags_by_prefix("https://api.github.com/search/repositories");
-    let _ = db.clear_launchpad_viewer_upvotes();
-    let fallback = stored_host_token(db, "github.com");
-
-    // 先收集所有私有仓库 id 再删除各表，避免先删 repo_card_cache 后丢失待清理的详情与 ETag。
-    let private_ids = collect_private_repo_ids(db);
-    let _ = db.delete_private_app_details_and_ids(&private_ids);
-    let _ = db.delete_repo_etags_for_ids(&private_ids);
-    db.delete_release_evidence(&private_ids)
+    let fallback = db
+        .with_immediate_app_transaction(|| {
+            // 先收集所有私有仓库 id，避免清除私有标记后丢失待清理的详情与 ETag。
+            let private_ids = collect_private_repo_ids(db)?;
+            let fallback = stored_host_token(db, "github.com")?;
+            db.remove_setting(SETTING_OAUTH_TOKEN)?;
+            match reason {
+                RevokeReason::ManualLogout => {
+                    db.remove_setting(SETTING_OAUTH_USER)?;
+                    db.clear_github_account_signals()?;
+                }
+                RevokeReason::AuthExpired401 => mark_oauth_user_expired(db)?,
+            }
+            db.delete_etags_by_prefix("https://api.github.com/user/")?;
+            db.delete_etags_by_prefix("https://api.github.com/search/repositories")?;
+            db.clear_launchpad_viewer_upvotes()?;
+            db.delete_private_app_details_and_ids(&private_ids)?;
+            db.delete_repo_etags_for_ids(&private_ids)?;
+            db.delete_release_evidence(&private_ids)?;
+            if reason == RevokeReason::ManualLogout || fallback.is_none() {
+                db.delete_starred_feed_cache_by_scope_prefix("@me:")?;
+                db.delete_private_repo_cards()?;
+                db.delete_private_search_list_cache()?;
+            }
+            Ok(fallback)
+        })
         .map_err(|e| e.to_string())?;
     context.readme.clear_readme_memo_caches();
     context.list_cursors.clear();
     context.platform_failures.clear();
-
-    if reason == RevokeReason::ManualLogout || fallback.is_none() {
-        let _ = db.delete_starred_feed_cache_by_scope_prefix("@me:");
-        let _ = db.delete_private_repo_cards();
-        let _ = db.delete_private_search_list_cache();
-    }
-    if let Ok(mut mem) = token_cache.lock() {
-        *mem = fallback.clone();
-    }
+    *token_cache.lock().unwrap_or_else(|e| e.into_inner()) = fallback.clone();
     Ok(fallback)
 }
 
 /// 401 失效：用户快照置 `is_expired = true`；无法解析的损坏快照直接清除。
-fn mark_oauth_user_expired(db: &crate::db::Database) {
-    let Ok(Some(user_json)) = db.get_setting(SETTING_OAUTH_USER) else {
-        return;
+fn mark_oauth_user_expired(db: &crate::db::Database) -> crate::AppResult<()> {
+    let Some(user_json) = db.get_setting(SETTING_OAUTH_USER)? else {
+        return Ok(());
     };
     match serde_json::from_str::<OAuthUser>(&user_json) {
         Ok(mut user) => {
             user.is_expired = true;
-            save_oauth_user_snapshot(db, &user);
+            db.set_setting(SETTING_OAUTH_USER, &serde_json::to_string(&user)?)?;
         }
         Err(e) => {
             let mut ev = crate::z_log::WideEvent::new("oauth", "user snapshot invalid");
             ev.field("reason", crate::log_support::short_reason(&e.to_string()))
                 .field("action", "clear-and-relogin");
             ev.warn();
-            let _ = db.remove_setting(SETTING_OAUTH_USER);
+            db.remove_setting(SETTING_OAUTH_USER)?;
         }
     }
+    Ok(())
 }
 
 /// 解析 GitHub Star 使用的 `owner/repo` 坐标（拒绝非 GitHub 或畸形标识）。

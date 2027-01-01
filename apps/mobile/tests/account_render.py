@@ -36,7 +36,8 @@ window.__TAURI_INTERNALS__ = {
     switch (name) {
       case 'get_startup_snapshot': return {apps, generation:1, appearance, capabilities:{
           platform:'android', device:true, apk_download:true, query:install, uninstall:install,
-          install:install?'source':'unsupported', system_theme:true, system_proxy:true, documents:true
+          install:install?'source':'unsupported', system_theme:true, system_proxy:true, documents:true,
+          copy_verification:true, open_verification:true
       }};
       case 'device_info': return {system_version:'16', abis:['x86_64']};
       case 'apk_downloads': return {revision:1, tasks:[]};
@@ -54,7 +55,8 @@ window.__TAURI_INTERNALS__ = {
       case 'mobile_account':
         if (args.request.action === 'start') row = {...anonymous, attempt:row.attempt+1,
           flow:'waiting',user_code:'XXXX-XXXX',verification_uri:'https://github.com/login/device',retry_ms:60000};
-        if (args.request.action === 'cancel') row = anonymous;
+        if (args.request.action === 'cancel') row = {...row, flow:'idle', user_code:null,
+          verification_uri:null, retry_ms:null};
         return row;
       case 'account_action': return false;
       default: unexpected.push(name); throw Error(name);
@@ -126,8 +128,26 @@ def run(browser, language, theme, narrow, install):
     page.locator("main:visible .download-link").last.tap()
     user = dict(login="fixture-user-with-a-long-name-for-layout", has_list_scope=False,
                 has_org_scope=False, is_expired=False)
-    page.evaluate("user => project({generation:2,status:'signed_in',user})", user)
+    hit("main .account-entry")
+    hit(".account-start")
+    page.locator(".account-code").wait_for()
+    page.evaluate("user => project({generation:2,status:'signed_in',flow:'authorized',attempt:2,user})", user)
+    page.locator(".account-panel").wait_for(state="hidden")
     page.locator("#settings-account img").wait_for()
+    page.locator(".toast").wait_for()
+    hit("main .account-entry")
+    logout = page.locator(".account-logout")
+    logout.scroll_into_view_if_needed()
+    assert not page.locator(".toast").count()
+    assert logout.evaluate("""el => {
+      const r = el.getBoundingClientRect();
+      return [r.top + 2, r.top + r.height / 2, r.bottom - 2].every(y =>
+        el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+    }""")
+    capture("immediate-exit")
+    hit(".account-cancel")
+    page.locator(".account-panel").wait_for(state="hidden")
+    page.locator("#settings-account").scroll_into_view_if_needed()
     capture("settings")
     hit("main .account-entry")
     capture("scope")
@@ -144,7 +164,7 @@ def run(browser, language, theme, narrow, install):
     }""")
     capture("comment")
     page.close()
-    print(prefix, size, "install" if install else "browse", "13 PNG")
+    print(prefix, size, "install" if install else "browse", "14 PNG")
 
 
 with sync_playwright() as playwright:

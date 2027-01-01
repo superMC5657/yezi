@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Copy, ExternalLink, UserRound } from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink, UserRound } from 'lucide-react';
+import { CopyIcon } from '../../tauri/src/components/CopyIcon';
+import { useCopy } from '../../tauri/src/components/useCopy';
 import { CMD, tauriInvoke } from './commands';
 import { Dialog, Loading, Notice } from './components';
 import { shared, t } from './i18n';
@@ -72,29 +74,39 @@ function fault(flow: AccountSnapshot['flow']) {
 
 function Verification({ row }: { row: AccountSnapshot }) {
   const [pending, setPending] = useState<'copy' | 'open'>();
-  const [copied, setCopied] = useState<boolean>();
+  const { capabilities } = useAccount();
+  const { copy, copiedKey, failedKey } = useCopy();
+  const copied = copiedKey === 'code';
   const [openFailed, setOpenFailed] = useState(false);
   const locked = useRef(false);
   async function act(action: 'copy' | 'open') {
     if (locked.current) return;
     locked.current = true;
     setPending(action);
-    const ok = await tauriInvoke<boolean>(CMD.accountAction, 5_000, { action, attempt: row.attempt }).catch(() => false);
-    if (action === 'copy') setCopied(ok);
-    else setOpenFailed(!ok);
+    const invoke = () => tauriInvoke<boolean>(CMD.accountAction, 5_000, { action, attempt: row.attempt });
+    if (action === 'copy') {
+      await copy('code', async () => {
+        if (!await invoke()) throw Error();
+      });
+    } else {
+      setOpenFailed(!await invoke().catch(() => false));
+    }
     locked.current = false;
     setPending(undefined);
   }
   return <>
     <p>{t('在 GitHub 授权页输入此用户码', 'Enter this code on GitHub')}</p>
     <bdi className="account-code" dir="ltr">{row.user_code}</bdi>
-    <button className="btn-fluent btn-fill account-copy" disabled={!!pending} onClick={() => act('copy')}>
-      <Copy aria-hidden="true" />{copied ? t('已复制', 'Copied') : t('复制用户码', 'Copy code')}
-    </button>
-    {copied === false && <p role="alert">{t('复制失败，请手动输入。', 'Copy failed. Enter the code manually.')}</p>}
-    <button className="btn-fluent btn-primary account-open" disabled={!!pending} onClick={() => act('open')}>
-      <ExternalLink aria-hidden="true" />{t('打开浏览器', 'Open browser')}
-    </button>
+    {capabilities?.copy_verification === true &&
+      <button className="btn-fluent btn-fill account-copy" disabled={!!pending} onClick={() => act('copy')}
+        aria-label={copied ? t('已复制', 'Copied') : undefined}>
+        <CopyIcon copied={copied} size={18} />{t('复制用户码', 'Copy code')}
+      </button>}
+    {failedKey && <p role="alert">{t('复制失败，请手动输入。', 'Copy failed. Enter the code manually.')}</p>}
+    {capabilities?.open_verification === true &&
+      <button className="btn-fluent btn-primary account-open" disabled={!!pending} onClick={() => act('open')}>
+        <ExternalLink aria-hidden="true" />{t('打开浏览器', 'Open browser')}
+      </button>}
     {openFailed && <p role="alert">{t('未打开浏览器，请手动访问以下地址。', 'Could not open the browser. Visit this address manually.')}</p>}
     <bdi className="account-uri" dir="ltr">{row.verification_uri}</bdi>
     <p className="caption" role="status">
@@ -119,6 +131,10 @@ function Login({ row, purpose }: { row: AccountSnapshot; purpose: Purpose }) {
   return <>
     {canLogout && <div className="account-identity"><Identity /></div>}
     {error && <p role="alert">{error}</p>}
+    {row.flow === 'network' && row.user_code && <>
+      <bdi className="account-code" dir="ltr">{row.user_code}</bdi>
+      <bdi className="account-uri" dir="ltr">{row.verification_uri}</bdi>
+    </>}
     {(!authorized || purpose !== 'account') && <p>{purposeText(purpose)}</p>}
     {purpose !== 'account' && purpose !== 'project' &&
       <p className="caption">{t('返回后需再次确认操作。', 'Confirm your action after returning.')}</p>}

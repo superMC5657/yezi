@@ -379,7 +379,7 @@ mod tests {
             Installation, Platform,
         };
         use std::cell::Cell;
-        use yezi_core::services::AccountRequest;
+        use yezi_core::services::{AccountRequest, AccountStatus};
         for (platform, install) in [
             (Platform::Android, Installation::Source),
             (Platform::Android, Installation::Unsupported),
@@ -421,6 +421,8 @@ mod tests {
                 "device",
                 "apk_download",
                 "documents",
+                "copy_verification",
+                "open_verification",
                 "system_theme",
                 "system_proxy",
             ] {
@@ -497,7 +499,7 @@ mod tests {
             let account = mobile_account(&session, AccountRequest::Read)
                 .await
                 .unwrap();
-            assert_eq!(account.status, "anonymous");
+            assert_eq!(account.status, AccountStatus::Anonymous);
             for action in [Action::Copy, Action::Open] {
                 assert!(!account_action(&session, action, account.attempt)
                     .await
@@ -512,7 +514,7 @@ mod tests {
             .await
             .unwrap();
             assert!(logout.user.is_none());
-            assert_eq!(logout.status, "anonymous");
+            assert_eq!(logout.status, AccountStatus::Anonymous);
             let wire = to_value(logout).unwrap();
             for key in [
                 "access_token",

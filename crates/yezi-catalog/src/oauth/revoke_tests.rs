@@ -199,6 +199,59 @@ fn seed_private_and_public_caches(db: &Database, host_pat: Option<&str>) {
 }
 
 #[test]
+fn failed_private_cleanup_rolls_back_session_and_allows_retry() {
+    for reason in [RevokeReason::ManualLogout, RevokeReason::AuthExpired401] {
+        for table in ["release_evidence", "starred_feed_cache"] {
+            let context = crate::CatalogContext::default();
+            let db = Database::open_in_memory().unwrap();
+            seed_private_and_public_caches(&db, None);
+            db.confirm_release(
+                "org/secret",
+                &crate::db::release_evidence::ReleaseEvidence {
+                    tag: Some("v2".into()),
+                    ..Default::default()
+                },
+                crate::now_secs(),
+            )
+            .unwrap();
+            let cache = std::sync::Mutex::new(Some("gho_account_a".to_string()));
+            let epoch = context.readme.current_readme_epoch("org/secret");
+            db.exec_write(
+                &format!(
+                    "CREATE TRIGGER block_cleanup BEFORE DELETE ON {table}
+                     BEGIN SELECT RAISE(ABORT, 'blocked cleanup'); END"
+                ),
+                [],
+            )
+            .unwrap();
+
+            assert!(revoke_oauth_session(&context, &db, &cache, reason).is_err());
+            assert_eq!(cache.lock().unwrap().as_deref(), Some("gho_account_a"));
+            let (user, authorized) = read_oauth_user_snapshot(&db).unwrap();
+            assert!(authorized && !user.unwrap().is_expired);
+            assert!(db.is_starred("org", "secret").unwrap());
+            assert!(db.get_starred_feed_cache("@me:alice").unwrap().is_some());
+            assert!(db.get_app_detail("org/secret", None).unwrap().is_some());
+            assert!(db.release_evidence("org/secret").unwrap().is_some());
+            assert_eq!(context.readme.current_readme_epoch("org/secret"), epoch);
+
+            db.exec_write("DROP TRIGGER block_cleanup", []).unwrap();
+            revoke_oauth_session(&context, &db, &cache, reason).unwrap();
+            assert!(cache.lock().unwrap().is_none());
+            let (user, authorized) = read_oauth_user_snapshot(&db).unwrap();
+            assert!(!authorized);
+            match reason {
+                RevokeReason::ManualLogout => assert!(user.is_none()),
+                RevokeReason::AuthExpired401 => assert!(user.unwrap().is_expired),
+            }
+            assert!(db.get_starred_feed_cache("@me:alice").unwrap().is_none());
+            assert!(db.release_evidence("org/secret").unwrap().is_none());
+            assert!(db.get_starred_feed_cache("torvalds").unwrap().is_some());
+        }
+    }
+}
+
+#[test]
 fn manual_logout_purges_all_private_caches_even_when_host_pat_exists() {
     let db = Database::open_in_memory().unwrap();
     seed_private_and_public_caches(&db, Some("ghp_account_b_pat"));

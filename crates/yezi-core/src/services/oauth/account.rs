@@ -10,6 +10,7 @@ use tokio::time::Instant;
 #[cfg(test)]
 mod tests;
 
+const MAX_FAILURES: u8 = 10;
 const VERIFY: &str = "https://github.com/login/device";
 // Only an interrupted-attempt flag survives process death. No codes, pending
 // writes, deadlines or origin routes are ever restored from disk.
@@ -55,14 +56,40 @@ pub enum AccountRequest {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountStatus {
+    Anonymous,
+    SignedIn,
+    Offline,
+    Expired,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountFlow {
+    Idle,
+    Starting,
+    Waiting,
+    Authorized,
+    Denied,
+    Expired,
+    Failed,
+    Network,
+    Storage,
+    InvalidClient,
+    Interrupted,
+}
+
 #[derive(serde::Serialize)]
 pub struct AccountSnapshot {
     pub generation: u64,
     pub attempt: u64,
-    pub status: &'static str,
+    pub status: AccountStatus,
     pub user: Option<OAuthUser>,
     pub client_id: String,
-    pub flow: &'static str,
+    pub flow: AccountFlow,
     pub user_code: Option<String>,
     pub verification_uri: Option<&'static str>,
     pub retry_ms: Option<u64>,
@@ -83,7 +110,12 @@ enum Phase {
     Cold,
     Starting,
     Waiting(Challenge),
-    End(&'static str),
+    // A tripped breaker keeps only what the user can still see.
+    Stopped {
+        user_code: String,
+        deadline: Instant,
+    },
+    End(AccountFlow),
 }
 
 struct Challenge {
@@ -143,19 +175,25 @@ impl Account {
 }
 
 impl DeviceLogin {
-    fn end(&mut self, db: &Database, reason: &'static str) {
+    fn end(&mut self, db: &Database, reason: AccountFlow) {
         self.code.clear();
-        self.account.phase = Phase::End(if db.remove_setting(PENDING).is_ok() {
-            reason
+        self.account.phase = if db.remove_setting(PENDING).is_err() {
+            Phase::End(AccountFlow::Storage)
+        } else if let (AccountFlow::Network, Phase::Waiting(c)) = (reason, &mut self.account.phase)
+        {
+            Phase::Stopped {
+                user_code: std::mem::take(&mut c.user_code),
+                deadline: c.deadline,
+            }
         } else {
-            "storage"
-        });
+            Phase::End(reason)
+        };
     }
 
     pub(super) fn authorized(&mut self, state: &AppState, db: &Database) {
         self.generation = state.signals.auth_generation();
         self.account = Account::default();
-        self.end(db, "authorized");
+        self.end(db, AccountFlow::Authorized);
     }
 
     fn sync(&mut self, state: &AppState, db: &Database) -> AppResult<()> {
@@ -163,41 +201,44 @@ impl DeviceLogin {
         if matches!(self.account.phase, Phase::Cold) {
             self.generation = generation;
             self.account.phase = Phase::End(if db.get_setting(PENDING)?.is_some() {
-                "interrupted"
+                AccountFlow::Interrupted
             } else {
-                "idle"
+                AccountFlow::Idle
             });
         } else if self.generation != generation {
             self.generation = generation;
             self.account = Account::default();
-            self.end(db, "idle");
+            self.end(db, AccountFlow::Idle);
         }
-        if matches!(&self.account.phase, Phase::Waiting(c) if Instant::now() >= c.deadline) {
-            self.end(db, "expired");
+        if matches!(&self.account.phase,
+            Phase::Waiting(Challenge { deadline, .. }) | Phase::Stopped { deadline, .. }
+                if Instant::now() >= *deadline
+        ) {
+            self.end(db, AccountFlow::Expired);
         }
         Ok(())
     }
 
     fn snapshot(&self, state: &AppState, db: &Database) -> AppResult<AccountSnapshot> {
         let (mut user, status) = match oauth::read_oauth_user_snapshot(db) {
-            Ok((None, false)) => (None, "anonymous"),
-            Ok((Some(user), false)) if user.is_expired => (Some(user), "expired"),
+            Ok((None, false)) => (None, AccountStatus::Anonymous),
+            Ok((Some(user), false)) if user.is_expired => (Some(user), AccountStatus::Expired),
             Ok((Some(user), true)) if !user.is_expired => {
                 let token = db.get_setting(oauth::SETTING_OAUTH_TOKEN)?;
                 if state.signals.active_auth_generation(token.as_deref()) != Some(self.generation) {
-                    (None, "unavailable")
+                    (None, AccountStatus::Unavailable)
                 } else {
                     (
                         Some(user),
                         if self.account.offline {
-                            "offline"
+                            AccountStatus::Offline
                         } else {
-                            "signed_in"
+                            AccountStatus::SignedIn
                         },
                     )
                 }
             }
-            _ => (None, "unavailable"),
+            _ => (None, AccountStatus::Unavailable),
         };
         if let Some(u) = &mut user {
             u.avatar_url.clone_from(&self.account.avatar);
@@ -211,7 +252,7 @@ impl DeviceLogin {
                 .get_setting(oauth::SETTING_OAUTH_CLIENT_ID)?
                 .filter(|id| public_id(id))
                 .unwrap_or_default(),
-            flow: "idle",
+            flow: AccountFlow::Idle,
             user_code: None,
             verification_uri: None,
             retry_ms: None,
@@ -220,17 +261,29 @@ impl DeviceLogin {
         match &self.account.phase {
             Phase::Cold => unreachable!(),
             Phase::Starting => {
-                result.flow = "starting";
+                result.flow = AccountFlow::Starting;
                 result.retry_ms = Some(1000);
             }
             Phase::Waiting(c) => {
-                result.flow = "waiting";
+                result.flow = AccountFlow::Waiting;
                 result.user_code = Some(c.user_code.clone());
                 result.verification_uri = Some(VERIFY);
                 result.retry_ms = Some(c.retry_ms());
                 result.failures = c.failures;
             }
-            Phase::End(reason) => result.flow = reason,
+            Phase::Stopped {
+                user_code,
+                deadline,
+            } => {
+                result.flow = AccountFlow::Network;
+                result.user_code = Some(user_code.clone());
+                result.verification_uri = Some(VERIFY);
+                result.failures = MAX_FAILURES;
+                // The only remaining wake-up is a local read at expiry.
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                result.retry_ms = Some(remaining.as_millis().clamp(1, i32::MAX as u128) as u64);
+            }
+            Phase::End(reason) => result.flow = *reason,
         }
         Ok(result)
     }
@@ -300,7 +353,7 @@ async fn dispatch(state: &AppState, request: AccountRequest) -> AppResult<Accoun
         }
         AccountRequest::Cancel { attempt } => locked(state, |flow, db| {
             if flow.revision == attempt {
-                flow.end(db, "idle");
+                flow.end(db, AccountFlow::Idle);
             }
             Ok(())
         })?,
@@ -309,7 +362,7 @@ async fn dispatch(state: &AppState, request: AccountRequest) -> AppResult<Accoun
                 if generation != flow.generation {
                     return Ok(false);
                 }
-                flow.end(db, "idle");
+                flow.end(db, AccountFlow::Idle);
                 revoke_locked(state, db)?;
                 Ok(true)
             })?;
@@ -390,7 +443,7 @@ async fn start(
         flow.revision += 1;
         let id = oauth::resolve_oauth_client_id(Some(custom));
         if !public_id(&id) {
-            flow.end(db, "invalid_client");
+            flow.end(db, AccountFlow::InvalidClient);
             return Ok(None);
         }
         if db
@@ -401,7 +454,7 @@ async fn start(
             })
             .is_err()
         {
-            flow.end(db, "storage");
+            flow.end(db, AccountFlow::Storage);
             return Ok(None);
         }
         flow.account.phase = Phase::Starting;
@@ -419,9 +472,9 @@ async fn start(
                         flow.code = code.device_code.trim().to_owned();
                         flow.account.phase = Phase::Waiting(challenge);
                     }
-                    None => flow.end(db, "failed"),
+                    None => flow.end(db, AccountFlow::Failed),
                 },
-                Err(_) => flow.end(db, "network"),
+                Err(_) => flow.end(db, AccountFlow::Network),
             }
         }
         Ok(())
@@ -472,13 +525,13 @@ async fn tick(
         match result {
             Err(_) if network => {
                 c.failures += 1;
-                if c.failures >= 10 {
-                    flow.end(db, "network");
+                if c.failures >= MAX_FAILURES {
+                    flow.end(db, AccountFlow::Network);
                     return Ok(());
                 }
             }
             Err(_) => {
-                flow.end(db, "storage");
+                flow.end(db, AccountFlow::Storage);
                 return Ok(());
             }
             Ok(response) if response.status == "pending" => {
@@ -490,9 +543,9 @@ async fn tick(
                 flow.end(
                     db,
                     match response.status.as_str() {
-                        "denied" => "denied",
-                        "expired" => "expired",
-                        _ => "failed",
+                        "denied" => AccountFlow::Denied,
+                        "expired" => AccountFlow::Expired,
+                        _ => AccountFlow::Failed,
                     },
                 );
                 return Ok(());

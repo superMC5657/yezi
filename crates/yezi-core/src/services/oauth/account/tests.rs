@@ -54,7 +54,7 @@ async fn begin(api: &OAuthFacade) -> u64 {
     .await
     .unwrap();
     let r = read(api).await;
-    assert_eq!(r.flow, "waiting");
+    assert_eq!(r.flow, AccountFlow::Waiting);
     r.attempt
 }
 
@@ -74,8 +74,8 @@ async fn login(api: &OAuthFacade, name: &str) -> AccountSnapshot {
     .await
     .unwrap();
     let result = read(api).await;
-    assert_eq!(result.flow, "authorized");
-    assert_eq!(result.status, "signed_in");
+    assert_eq!(result.flow, AccountFlow::Authorized);
+    assert_eq!(result.status, AccountStatus::SignedIn);
     assert!(api.verification(rev).is_none());
     assert!(!serde_json::to_string(&result).unwrap().contains("fixture-"));
     result
@@ -100,7 +100,7 @@ async fn only_one_attempt_and_poll_even_during_reentry_and_slow_down() {
     start(state, r.generation, r.attempt, "custom-123", async |id| {
         assert_eq!(id, "custom-123");
         let pending = read(&api).await;
-        assert_eq!(pending.flow, "starting");
+        assert_eq!(pending.flow, AccountFlow::Starting);
         start(state, r.generation, pending.attempt, "", async |_| panic!())
             .await
             .unwrap();
@@ -148,7 +148,7 @@ async fn only_one_attempt_and_poll_even_during_reentry_and_slow_down() {
     advance(900).await;
     no_poll(&api, rev).await;
     let expired = read(&api).await;
-    assert_eq!(expired.flow, "expired");
+    assert_eq!(expired.flow, AccountFlow::Expired);
     assert!(expired.user_code.is_none() && expired.retry_ms.is_none());
     assert!(api.verification(rev).is_none());
     assert!(begin(&api).await > rev);
@@ -180,16 +180,24 @@ async fn transport_breaker_resets_then_stops_and_terminal_outcomes_retire_codes(
         let r = read(&api).await;
         if failure < 10 {
             assert_eq!(r.failures, failure);
-            assert_eq!(r.flow, "waiting");
+            assert_eq!(r.flow, AccountFlow::Waiting);
         } else {
-            assert_eq!(r.flow, "network");
-            assert!(r.retry_ms.is_none());
+            assert_eq!(r.flow, AccountFlow::Network);
+            assert_eq!(r.failures, 10);
+            assert_eq!(r.retry_ms, Some(800_000));
+            assert_eq!(r.user_code.as_deref(), Some("DEMO-CODE"));
+            assert_eq!(r.verification_uri, Some(VERIFY));
+            assert!(api.verification(rev).is_none());
+            assert!(state.device_login.lock().unwrap().code.is_empty());
+            advance(5).await;
+            no_poll(&api, rev).await;
+            assert_eq!(read(&api).await.retry_ms, Some(795_000));
         }
     }
     for (error, expected) in [
-        ("access_denied", "denied"),
-        ("expired_token", "expired"),
-        ("bad", "failed"),
+        ("access_denied", AccountFlow::Denied),
+        ("expired_token", AccountFlow::Expired),
+        ("bad", AccountFlow::Failed),
     ] {
         let rev = begin(&api).await;
         advance(5).await;
@@ -213,6 +221,72 @@ async fn transport_breaker_resets_then_stops_and_terminal_outcomes_retire_codes(
 }
 
 #[tokio::test(start_paused = true)]
+async fn stopped_code_expires_or_can_be_cancelled_while_start_failure_has_no_code() {
+    let api = fixture();
+    let initial = read(&api).await;
+    start(
+        &api.state,
+        initial.generation,
+        initial.attempt,
+        "",
+        async |_| Err("fixture transport".into()),
+    )
+    .await
+    .unwrap();
+    let failed = read(&api).await;
+    assert_eq!(failed.flow, AccountFlow::Network);
+    assert_eq!(failed.failures, 0);
+    assert!(failed.user_code.is_none() && failed.verification_uri.is_none());
+    assert!(failed.retry_ms.is_none());
+
+    for cancel in [true, false] {
+        let attempt = begin(&api).await;
+        for _ in 0..10 {
+            advance(5).await;
+            tick(
+                &api.state,
+                attempt,
+                async |_, _| Err("fixture transport".into()),
+                async |_| panic!(),
+            )
+            .await
+            .unwrap();
+        }
+        advance(849).await;
+        no_poll(&api, attempt).await;
+        let stopped = read(&api).await;
+        assert_eq!(stopped.flow, AccountFlow::Network);
+        assert_eq!(stopped.retry_ms, Some(1000));
+        assert_eq!(stopped.user_code.as_deref(), Some("DEMO-CODE"));
+        assert!(api.verification(attempt).is_none());
+        if cancel {
+            api.mobile_account(AccountRequest::Cancel { attempt })
+                .await
+                .unwrap();
+        }
+        advance(1).await;
+        let end = read(&api).await;
+        assert_eq!(
+            end.flow,
+            if cancel {
+                AccountFlow::Idle
+            } else {
+                AccountFlow::Expired
+            }
+        );
+        assert!(end.user_code.is_none() && end.verification_uri.is_none());
+        assert!(end.retry_ms.is_none());
+    }
+}
+
+#[test]
+fn account_ipc_uses_snake_case_for_status_and_flow() {
+    assert_eq!(json!(AccountStatus::SignedIn), "signed_in");
+    assert_eq!(json!(AccountFlow::InvalidClient), "invalid_client");
+    assert_eq!(json!(AccountFlow::Network), "network");
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancelled_start_profile_and_late_commit_cannot_replace_next_login_even_with_same_code() {
     let api = fixture();
     let state = &api.state;
@@ -224,7 +298,7 @@ async fn cancelled_start_profile_and_late_commit_cannot_replace_next_login_even_
     })
     .await
     .unwrap();
-    assert_eq!(read(&api).await.flow, "idle");
+    assert_eq!(read(&api).await.flow, AccountFlow::Idle);
     let a = begin(&api).await;
     advance(5).await;
     tick(
@@ -255,7 +329,7 @@ async fn cancelled_start_profile_and_late_commit_cannot_replace_next_login_even_
     .await
     .unwrap();
     let r = read(&api).await;
-    assert_eq!(r.flow, "expired");
+    assert_eq!(r.flow, AccountFlow::Expired);
     assert_eq!(r.user.unwrap().login, "bravo");
 }
 
@@ -274,7 +348,7 @@ async fn failed_storage_missing_profile_and_interrupted_process_are_distinct_wit
             .contains("fixture-private")
     );
     *state.device_login.lock().unwrap() = DeviceLogin::default();
-    assert_eq!(read(&api).await.flow, "interrupted");
+    assert_eq!(read(&api).await.flow, AccountFlow::Interrupted);
     no_poll(&api, first).await;
     let rev = begin(&api).await;
     advance(5).await;
@@ -292,7 +366,7 @@ async fn failed_storage_missing_profile_and_interrupted_process_are_distinct_wit
     )
     .await
     .unwrap();
-    assert_eq!(read(&api).await.flow, "storage");
+    assert_eq!(read(&api).await.flow, AccountFlow::Storage);
     assert!(state.active_github_token().is_none());
     state
         .db()
@@ -308,7 +382,7 @@ async fn failed_storage_missing_profile_and_interrupted_process_are_distinct_wit
         .unwrap();
     let broken = read(&api).await;
     assert!(broken.user.is_none());
-    assert_eq!(broken.status, "unavailable");
+    assert_eq!(broken.status, AccountStatus::Unavailable);
     state
         .db()
         .unwrap()
@@ -333,7 +407,7 @@ async fn failed_storage_missing_profile_and_interrupted_process_are_distinct_wit
         })
         .await
         .unwrap();
-    assert_eq!(r.status, "anonymous");
+    assert_eq!(r.status, AccountStatus::Anonymous);
     assert!(state.active_github_token().is_none());
     state
         .db()
@@ -351,7 +425,7 @@ async fn offline_and_missing_scopes_keep_identity_but_logout_and_switch_retire_e
     let a = login(&api, "alpha").await;
     refresh(state, a.generation, async |_| None).await.unwrap();
     let offline = read(&api).await;
-    assert_eq!(offline.status, "offline");
+    assert_eq!(offline.status, AccountStatus::Offline);
     assert_eq!(offline.user.unwrap().login, "alpha");
     for (list, org) in [(false, true), (true, false), (false, false)] {
         refresh(state, a.generation, async |_| {
@@ -404,7 +478,7 @@ async fn offline_and_missing_scopes_keep_identity_but_logout_and_switch_retire_e
     })
     .await
     .unwrap();
-    assert_eq!(read(&api).await.status, "anonymous");
+    assert_eq!(read(&api).await.status, AccountStatus::Anonymous);
     assert_eq!(state.db().unwrap().get_favorites().unwrap(), ["org/public"]);
 }
 
@@ -433,7 +507,7 @@ async fn current_401_expires_once_and_late_401_cannot_revoke_even_a_reused_token
     current.check_401(401, "current");
     current.check_401(401, "repeat");
     tokio::time::timeout(Duration::from_secs(3), async {
-        while read(&api).await.status != "expired" {
+        while read(&api).await.status != AccountStatus::Expired {
             tokio::task::yield_now().await;
         }
     })
@@ -467,7 +541,7 @@ async fn only_public_client_ids_and_a_fixed_verification_origin_are_accepted() {
             .await
             .unwrap();
         let r = read(&api).await;
-        assert_eq!(r.flow, "invalid_client");
+        assert_eq!(r.flow, AccountFlow::InvalidClient);
         assert!(r.client_id.is_empty());
     }
     let mut code = challenge();
@@ -497,7 +571,7 @@ async fn host_access_is_not_a_viewer_and_local_drafts_and_package_evidence_survi
             VALUES ('sample/local', '{}', 1, 1);
          INSERT INTO apk_inventory(package_name, evidence) VALUES ('org.yezi.fixture', 'local');"
     ).unwrap();
-    assert_eq!(read(&api).await.status, "anonymous");
+    assert_eq!(read(&api).await.status, AccountStatus::Anonymous);
     let r = login(&api, "alpha").await;
     let r = api
         .mobile_account(AccountRequest::Logout {
@@ -505,7 +579,7 @@ async fn host_access_is_not_a_viewer_and_local_drafts_and_package_evidence_survi
         })
         .await
         .unwrap();
-    assert_eq!(r.status, "anonymous");
+    assert_eq!(r.status, AccountStatus::Anonymous);
     assert!(r.user.is_none());
     assert!(!serde_json::to_string(&r).unwrap().contains("fixture-host"));
     assert_eq!(state.active_github_token().as_deref(), Some("fixture-host"));
