@@ -17,7 +17,7 @@ const listing = (items: CatalogRow[], total = items.length): BrowsePage => ({
 });
 const page = listing([local]);
 const asked = (query: string, category: string, platforms: string[], page: number) => ['browse_apps',
-  { filter: { query, category, platforms, sort: 'default', ascending: false, page } }] as const;
+  { filter: { query, category, platforms, sort: 'default', ascending: false, page, found: [] } }] as const;
 const release: Detail = {
   app_id: local.id, release_repo: 'org/releases', status: 'available', description: '应用简介',
   version: 'v1.1', released_at: '2026-12-01', changelog: '改进文件传输',

@@ -7,6 +7,7 @@ import {
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { SegmentedControl } from '../../tauri/src/components/SegmentedControl';
 import { PLATFORM_IDS, type PlatformId } from '../../tauri/src/lib/platformFilter';
+import { daysSince } from '../../tauri/src/lib/daysSince';
 import { formatStars } from '../../tauri/src/utils/formatStars';
 import type { Capabilities, CatalogRow } from './commands';
 import {
@@ -20,7 +21,7 @@ import {
 } from './DiscoverDialogs';
 import { cardReason, OnlineResults, SearchHistory, TrendStatus, UnknownPlatforms } from './DiscoverSections';
 import {
-  useAccountEpoch, useCategories, useLocal, useOnlineSearch, usePlatforms, useSearchHistory, useTrends,
+  useCategories, useLocal, useOnlineSearch, usePlatformLookup, usePlatforms, useSearchHistory, useTrends,
 } from './useDiscover';
 import type { useStartup } from './useStartup';
 import { fill, t, shared, platformLabel } from './i18n';
@@ -107,9 +108,17 @@ function platformNote(app: CatalogRow, looking: boolean) {
   return app.platforms?.length ? app.platforms.map(platformLabel).join(t('、', ', ')) : t('无安装包', 'No packages');
 }
 
-export function DiscoverPage({ ref, initial, platform, searching, searchButton, startup, open, hidden, overlay, showFilter }: {
+/** Only the recently updated list is about releases. The other periods say when they were added. */
+function releasedText(app: CatalogRow) {
+  const days = daysSince(app.released_at ?? undefined);
+  return days === null ? '' : days ? fill(shared('latest', 'released_days_ago'), { count: days }) : shared('latest', 'released_today');
+}
+
+export function DiscoverPage({ ref, initial, platform, account, searching, searchButton, startup, open, hidden, overlay, showFilter }: {
   ref: Ref<() => DiscoverState>; initial?: DiscoverState;
   platform?: Capabilities['platform']; searching: boolean;
+  /** Counts account changes. Remote rows read before the last one are dropped. */
+  account: number;
   /** Opens and closes search from the title bar. Focus goes back to it. */
   searchButton: RefObject<HTMLButtonElement | null>;
   startup: ReturnType<typeof useStartup>; open: OpenApp; hidden: boolean;
@@ -126,7 +135,6 @@ export function DiscoverPage({ ref, initial, platform, searching, searchButton, 
   const platforms = useMemo(() => PLATFORM_IDS.filter(id => selected.has(id)), [selected]);
   const revision = startup.snapshot?.apps;
   const online = !startup.offline;
-  const account = useAccountEpoch();
   const category = categoryIn(scope, mode);
 
   const filter = platform && localFilter(scope, mode, platforms);
@@ -134,7 +142,8 @@ export function DiscoverPage({ ref, initial, platform, searching, searchButton, 
   const here = !platform ? '' : mode === 'trends'
     ? JSON.stringify([scope.board, scope.language, category, platforms]) : JSON.stringify(filter);
   const saved = positions.current[mode];
-  const local = useLocal(filter, revision, saved && saved.key === here ? saved.page : 1);
+  const facts = usePlatforms(startup.catalogRevision + ':' + account);
+  const local = useLocal(filter, facts.found, revision, saved && saved.key === here ? saved.page : 1);
   const query = searching ? scope.query.trim() : '';
   const web = useOnlineSearch({
     query, active: searching && !!platform, restorePages: initial?.onlinePages ?? 0,
@@ -143,7 +152,7 @@ export function DiscoverPage({ ref, initial, platform, searching, searchButton, 
   const choose = useCallback((board: Board) => setScope(value => ({ ...value, board: value.board ?? board })), []);
   const trends = useTrends({
     board: scope.board, language: scope.language, active: mode === 'trends' && !hidden && !!platform,
-    offline: !online, catalog: startup.catalogRevision, choose,
+    offline: !online, catalog: startup.catalogRevision, account, choose,
   });
   const history = useSearchHistory(searching && !!platform);
 
@@ -151,15 +160,12 @@ export function DiscoverPage({ ref, initial, platform, searching, searchButton, 
   const remote = mode === 'trends' ? trends.rows : mode === 'search' ? web.visible?.items : undefined;
   const source = useMemo(() => remote ?? [], [remote]);
   const localRows = local.totals?.items;
-  const lookup = useMemo(() => [...localRows ?? [], ...source].filter(row => !(row as TrendRow).needs_card), [localRows, source]);
-  const facts = usePlatforms(lookup, online && !hidden && !!platform, !online, startup.catalogRevision + ':' + account);
+  const listed = useMemo(() => [...localRows ?? [], ...source].filter(row => !(row as TrendRow).needs_card), [localRows, source]);
+  const lookup = usePlatformLookup(facts, listed, online && !hidden && !!platform, !online);
   const merged = source.map(facts.merge);
   const ranked = merged.filter(row => mode !== 'trends' || !category || categoryOf(row) === category);
   const shown = ranked.filter(row => inPlatforms(row, selected));
-  // The core has filtered the rows it knows. A platform found later may still take one out.
-  const localShown = local.visible?.items.filter(row => !unconfirmed(row) || inPlatforms(facts.merge(row), selected)).map(facts.merge) ?? [];
-  const localTotal = local.visible && local.visible.total - local.visible.items.length + localShown.length;
-  const totals = useCategories(platforms, overlay === 'category' && mode !== 'trends' && !query, revision);
+  const totals = useCategories(platforms, facts.found, overlay === 'category' && mode !== 'trends' && !query, revision);
 
   // Positions are per view and only valid for the filters they were taken with.
   const pending = useRef<{ key: string; scrollTop: number }>(undefined);
@@ -258,7 +264,7 @@ export function DiscoverPage({ ref, initial, platform, searching, searchButton, 
     {t('显示全部平台', 'Show all platforms')}
   </button>;
   const count = mode === 'trends' ? trends.rows && shown.length
-    : empty ? 0 : localTotal;
+    : empty ? 0 : local.visible?.total;
   const chips: Record<Filter, { label: string; value: string; icon: ReactNode }> = {
     window: { label: t('时间', 'Period'), value: windowName(scope.window), icon: <CalendarRange aria-hidden="true" /> },
     board: { label: t('榜单', 'Board'), value: scope.board ? boardName(scope.board) : t('正在读取', 'Loading'), icon: <TrendingUp aria-hidden="true" /> },
@@ -267,14 +273,20 @@ export function DiscoverPage({ ref, initial, platform, searching, searchButton, 
     platform: { label: t('平台', 'Platforms'), value: platformName, icon: <MonitorSmartphone aria-hidden="true" /> },
     sort: { label: t('排序', 'Sort'), value: sortName(sort, searching), icon: <ArrowDownUp aria-hidden="true" /> },
   };
-  const trendNote = (row: TrendRow) => [
+  const platformsOf = (row: CatalogRow) => platformNote(row, online && !lookup.failed.includes(row.id));
+  const note = (...parts: unknown[]) => parts.filter(Boolean).join(' · ');
+  const trendNote = (row: TrendRow) => note(
     !!row.stars_gained && trends.board && gained(trends.board.growth_period, row.stars_gained),
     !!row.stars && '★ ' + formatStars(row.stars),
-    row.card_error ? cardReason(row.card_error)
-      : !row.needs_card ? platformNote(row, online && !facts.failed.includes(row.id))
-      : trends.enriching ? t('正在读取仓库信息', 'Loading repository details')
-      : t('仓库信息未加载', 'Details not loaded'),
-  ].filter(Boolean).join(' · ');
+    !row.needs_card && platformsOf(row),
+    row.needs_card && !row.card_error && trends.enriching ? t('正在读取仓库信息', 'Loading repository details')
+      : (row.needs_card || row.card_error || (row.card_expired && !online)) && cardReason(row.card_error, !row.needs_card),
+  );
+  const localNote = (row: CatalogRow) => note(
+    mode === 'latest' ? scope.window === 'released' && releasedText(row)
+      : row.alternative && fill(shared('search', 'alternative_to'), { target: row.alternative }),
+    unconfirmed(row) && platformsOf(row),
+  );
 
   return <>
     <main ref={list} aria-label={t('发现', 'Discover')} inert={!!overlay} hidden={hidden}>
@@ -318,14 +330,11 @@ export function DiscoverPage({ ref, initial, platform, searching, searchButton, 
           : <Empty text={t('当前筛选下没有上榜项目。', 'No ranked projects match these filters.')}>
             {!!ranked.length && allPlatforms}
           </Empty>)}
-        {!!trends.rows?.length && <UnknownPlatforms facts={facts} />}
       </> : <>
-        {empty ? nothing : local.visible && (localShown.length
-          ? <AppList apps={localShown} open={visit} online={online} note={app => mode === 'latest'
-            ? scope.window === 'released' ? app.released_at : app.added_at
-            : app.alternative && fill(shared('search', 'alternative_to'), { target: app.alternative })} />
+        {empty ? nothing : local.visible && (local.visible.items.length
+          ? <AppList apps={local.visible.items.map(facts.merge)} open={visit} online={online} note={localNote} />
           : mode === 'latest' && local.visible.matched === 0
-            ? <Empty text={shared('latest', scope.window === 'released' ? 'empty_title_released' : 'empty_desc')}>
+            ? <Empty text={shared('latest', scope.window === 'released' ? 'empty_title_released' : scope.window === 'days90' ? 'empty_desc_90d' : 'empty_desc')}>
               {scope.window === 'days7' && <button className="btn-fluent btn-fill" onClick={() => change({ window: 'days30' })}>{shared('latest', 'switch_to_30d')}</button>}
               {(scope.window === 'days7' || scope.window === 'days30')
                 ? <button className="btn-fluent btn-fill" onClick={() => change({ window: 'days90' })}>{shared('latest', 'switch_to_90d')}</button>
@@ -341,16 +350,15 @@ export function DiscoverPage({ ref, initial, platform, searching, searchButton, 
           : !empty && local.visible?.has_more && <button className="btn-fluent btn-fill more" onClick={local.more}>{shared('categories', 'load_more')}</button>}
         {!!query && !empty && (web.visible || !local.loading) && <OnlineResults web={web} rows={shown} offline={!online} ask={askOnline}
           category={!!category} narrowed={!!category || !everywhere}>
-          <AppList apps={shown} open={visit} online={online} label={shared('search', 'online_results')} note={app => [
-            forgeName(app), !!app.stars && '★ ' + formatStars(app.stars),
-            platformNote(app, online && !facts.failed.includes(app.id)),
-          ].filter(Boolean).join(' · ')} />
-          <UnknownPlatforms facts={facts} />
+          <AppList apps={shown} open={visit} online={online} label={shared('search', 'online_results')} note={app => note(
+            forgeName(app), !!app.stars && '★ ' + formatStars(app.stars), platformsOf(app),
+          )} />
         </OnlineResults>}
       </>}
+      {!empty && <UnknownPlatforms lookup={lookup} />}
     </main>
     {overlay === 'platform' && <PlatformDialog selected={selected}
-      totals={(mode === 'trends' ? trends.rows : local.totals) && platformTotals(local.totals, facts.merge, ranked)}
+      totals={(mode === 'trends' ? trends.rows : local.totals) && platformTotals(local.totals, ranked)}
       change={next => change({ platforms: PLATFORM_IDS.filter(id => next.has(id)) })} />}
     {overlay === 'category' && <CategoryDialog value={category} board={mode === 'trends'} totals={totals}
       rows={trends.rows && merged.filter(row => inPlatforms(row, selected))} change={id => change(setCategory(id))} />}

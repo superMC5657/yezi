@@ -169,6 +169,12 @@ impl From<String> for AppError {
     }
 }
 
+impl From<yezi_model::FetchFailure> for AppError {
+    fn from(failure: yezi_model::FetchFailure) -> Self {
+        Self::Message(failure.message)
+    }
+}
+
 impl From<&str> for AppError {
     fn from(s: &str) -> Self {
         Self::Message(s.to_string())

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use yezi_model::FetchErrorKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,7 +46,7 @@ impl TrendBoardId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrowthPeriod {
     Today,
@@ -61,30 +62,9 @@ pub enum TrendBoardStatus {
     Error,
 }
 
-/// 上游请求失败的原因。榜单与单仓富卡共用，界面按它区分提示。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TrendErrorKind {
-    Network,
-    Timeout,
-    RateLimited,
-    Unavailable,
-}
-
-impl TrendErrorKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Network => "network",
-            Self::Timeout => "timeout",
-            Self::RateLimited => "rate-limited",
-            Self::Unavailable => "unavailable",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrendFetchError {
-    pub kind: TrendErrorKind,
+    pub kind: FetchErrorKind,
     pub status: Option<u16>,
     pub retry_after_ms: Option<u64>,
     pub host: Option<String>,
@@ -95,7 +75,7 @@ pub struct TrendFetchError {
 }
 
 impl TrendFetchError {
-    pub fn new(kind: TrendErrorKind, message: impl Into<String>) -> Self {
+    pub fn new(kind: FetchErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             status: None,
@@ -132,9 +112,11 @@ pub struct TrendRepoItem {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TrendBoardResponse {
     pub repos: Vec<TrendRepoItem>,
+    /// 各行增量覆盖的周期。
+    pub growth_period: GrowthPeriod,
     pub status: TrendBoardStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_kind: Option<TrendErrorKind>,
+    pub error_kind: Option<FetchErrorKind>,
     pub stale: bool,
     /// 榜单名次的取得时间（Unix 秒）。没有可信时间时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,9 +124,10 @@ pub struct TrendBoardResponse {
 }
 
 impl TrendBoardResponse {
-    pub fn ok(repos: Vec<TrendRepoItem>, stale: bool) -> Self {
+    pub fn ok(board: TrendBoardId, repos: Vec<TrendRepoItem>, stale: bool) -> Self {
         Self {
             repos,
+            growth_period: board.growth_period(),
             status: TrendBoardStatus::Ok,
             error_kind: None,
             stale,
@@ -153,27 +136,26 @@ impl TrendBoardResponse {
     }
 
     /// 空榜与旧榜都保留取得时间，旧榜另外交代失败原因。
-    pub(crate) fn from_rows(rows: BoardRows) -> Self {
-        let status = if rows.repos.is_empty() && !rows.stale {
+    pub(crate) fn from_rows(board: TrendBoardId, rows: BoardRows) -> Self {
+        let stale = rows.stale.is_some();
+        let status = if rows.repos.is_empty() && !stale {
             TrendBoardStatus::Empty
         } else {
             TrendBoardStatus::Ok
         };
         Self {
             status,
-            error_kind: rows.error,
+            error_kind: rows.stale,
             cached_at: rows.cached_at,
-            ..Self::ok(rows.repos, rows.stale)
+            ..Self::ok(board, rows.repos, stale)
         }
     }
 
-    pub fn error(kind: TrendErrorKind) -> Self {
+    pub fn error(board: TrendBoardId, kind: FetchErrorKind) -> Self {
         Self {
-            repos: Vec::new(),
             status: TrendBoardStatus::Error,
             error_kind: Some(kind),
-            stale: false,
-            cached_at: None,
+            ..Self::ok(board, Vec::new(), false)
         }
     }
 }
@@ -182,9 +164,11 @@ impl TrendBoardResponse {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct BoardRows {
     pub repos: Vec<TrendRepoItem>,
-    pub stale: bool,
+    /// 回退旧榜时本次请求的失败原因。
+    pub stale: Option<FetchErrorKind>,
     pub cached_at: Option<i64>,
-    pub error: Option<TrendErrorKind>,
+    /// 缓存写入时还没有记录语言，不能据此按语言筛选。
+    pub languages_missing: bool,
 }
 
 impl BoardRows {
@@ -219,5 +203,8 @@ pub(crate) struct TrendRankIndexItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct TrendBoardIndexEnvelope {
     pub v: u8,
+    /// 写入时已记录上游给出的语言，没有语言的行确实没有。
+    #[serde(default)]
+    pub languages: bool,
     pub items: Vec<TrendRankIndexItem>,
 }

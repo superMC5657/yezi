@@ -1,11 +1,10 @@
-//! 在线搜索列表：缓存键与索引格式、新鲜度、失败归类，以及供移动端使用的整页读取。
+//! 在线搜索列表：缓存键与索引格式、新鲜度，以及供移动端使用的整页读取。
 
 use super::catalog_search::OnlineSearchResult;
 use super::CatalogFacade;
 use crate::forge::canonical_lookup_id;
 use crate::models::AppSummary;
-use crate::trends::models::TrendErrorKind;
-use crate::{AppResult, AppState};
+use crate::{AppState, FetchErrorKind, FetchFailure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, time::Duration};
 
@@ -159,47 +158,6 @@ fn save_list_page(state: &AppState, query: &str, page: u32, per_page: u32, list:
     }
 }
 
-/// 在线搜索失败的展示分类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OnlineSearchErrorKind {
-    RateLimited,
-    Network,
-    Unavailable,
-}
-
-impl From<TrendErrorKind> for OnlineSearchErrorKind {
-    fn from(kind: TrendErrorKind) -> Self {
-        match kind {
-            TrendErrorKind::RateLimited => Self::RateLimited,
-            TrendErrorKind::Network | TrendErrorKind::Timeout => Self::Network,
-            TrendErrorKind::Unavailable => Self::Unavailable,
-        }
-    }
-}
-
-pub fn classify_online_error(err: &str) -> OnlineSearchErrorKind {
-    let lower = err.to_ascii_lowercase();
-    if lower.contains("403")
-        || lower.contains("429")
-        || lower.contains("rate limit")
-        || lower.contains("rate_limit")
-        || lower.contains("ratelimit")
-        || lower.contains("限流")
-    {
-        OnlineSearchErrorKind::RateLimited
-    } else if lower.contains("timeout")
-        || lower.contains("dns")
-        || lower.contains("connect")
-        || lower.contains("network")
-        || lower.contains("网络")
-    {
-        OnlineSearchErrorKind::Network
-    } else {
-        OnlineSearchErrorKind::Unavailable
-    }
-}
-
 /// 搜索词命中平替名称而没有命中应用名时，返回对应的商业软件名。
 pub fn match_alternative_hint(app: &AppSummary, query: &str) -> Option<String> {
     let q = query.trim().to_lowercase();
@@ -234,7 +192,7 @@ pub struct OnlineSearchPage {
     /// 列表取得时间（Unix 秒）。没有可信时间时为空。
     pub cached_at: Option<i64>,
     /// 本次请求失败的原因。
-    pub error: Option<OnlineSearchErrorKind>,
+    pub error: Option<FetchErrorKind>,
 }
 
 struct CachedPage {
@@ -274,11 +232,11 @@ async fn online_page_with<Fut>(
     page: u32,
     mode: OnlineSearchMode,
     fetch: impl FnOnce(String, u32, bool) -> Fut,
-) -> Result<OnlineSearchPage, OnlineSearchErrorKind>
+) -> Result<OnlineSearchPage, FetchErrorKind>
 where
-    Fut: std::future::Future<Output = AppResult<OnlineSearchResult>>,
+    Fut: std::future::Future<Output = Result<OnlineSearchResult, FetchFailure>>,
 {
-    const FAILED: OnlineSearchErrorKind = OnlineSearchErrorKind::Unavailable;
+    const FAILED: FetchErrorKind = FetchErrorKind::Unavailable;
     let page = page.max(1);
     if normalize_search_query(query).is_empty() {
         return Err(FAILED);
@@ -309,8 +267,8 @@ where
             let request = fetch(query.trim().to_string(), page, force);
             let failed = match tokio::time::timeout(FETCH_TIMEOUT, request).await {
                 Ok(Ok(result)) => Ok(result),
-                Ok(Err(err)) => Err(classify_online_error(&err.to_string())),
-                Err(_) => Err(OnlineSearchErrorKind::Network),
+                Ok(Err(err)) => Err(err.kind),
+                Err(_) => Err(FetchErrorKind::Timeout),
             };
             match failed {
                 Ok(result) => fetched_page(state, query, page, result, cached.as_ref()),
@@ -348,13 +306,8 @@ fn fetched_page(
     result: OnlineSearchResult,
     old: Option<&CachedPage>,
 ) -> OnlineSearchPage {
-    let (cached_at, error) = if result.is_stale {
-        let reason = result.stale_reason;
-        let unknown = OnlineSearchErrorKind::Unavailable;
-        (
-            old.map(|hit| hit.cached_at),
-            Some(reason.unwrap_or(unknown)),
-        )
+    let cached_at = if result.stale.is_some() {
+        old.map(|hit| hit.cached_at)
     } else {
         let list = SearchListWrite {
             ids: result
@@ -367,7 +320,7 @@ fn fetched_page(
             auth_generation: result.auth_generation,
         };
         save_list_page(state, query, page, DEFAULT_ONLINE_PER_PAGE, list);
-        (Some(crate::now_secs()), None)
+        Some(crate::now_secs())
     };
     let confirmed: HashSet<_> = result.confirmed_other_ids.into_iter().collect();
     OnlineSearchPage {
@@ -382,15 +335,15 @@ fn fetched_page(
         page,
         has_more: result.has_more,
         duplicates: 0,
-        stale: result.is_stale,
+        stale: result.stale.is_some(),
         revalidate: false,
         cached_at,
-        error,
+        error: result.stale,
     }
 }
 
 impl CachedPage {
-    fn into_page(self, page: u32, error: Option<OnlineSearchErrorKind>) -> OnlineSearchPage {
+    fn into_page(self, page: u32, error: Option<FetchErrorKind>) -> OnlineSearchPage {
         OnlineSearchPage {
             rows: self.rows,
             page,
@@ -410,7 +363,7 @@ impl CatalogFacade {
         query: &str,
         page: u32,
         mode: OnlineSearchMode,
-    ) -> Result<OnlineSearchPage, OnlineSearchErrorKind> {
+    ) -> Result<OnlineSearchPage, FetchErrorKind> {
         let state = &self.state;
         state
             .scope(Box::pin(online_page_with(
@@ -497,8 +450,7 @@ mod tests {
             has_more: true,
             rows,
             sid: String::new(),
-            is_stale: false,
-            stale_reason: None,
+            stale: None,
             confirmed_other_ids: vec![],
             private_ids: vec![],
         }
@@ -528,14 +480,15 @@ mod tests {
                     if online {
                         Ok(reply(state, &["a/one", "a/two"]))
                     } else {
-                        Err("network unreachable".into())
+                        let kind = FetchErrorKind::Network;
+                        Err(FetchFailure::new(kind, "offline"))
                     }
                 }
             })
         };
         assert_eq!(
             load(1, Cached, false).await.unwrap_err(),
-            OnlineSearchErrorKind::Network
+            FetchErrorKind::Network
         );
         let first = load(1, Cached, true).await.unwrap();
         assert!(first.has_more && !first.stale && first.cached_at.is_some());
@@ -551,7 +504,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         let stale = load(1, Revalidate, false).await.unwrap();
         assert!(stale.stale && !stale.revalidate);
-        assert_eq!(stale.error, Some(OnlineSearchErrorKind::Network));
+        assert_eq!(stale.error, Some(FetchErrorKind::Network));
         assert!(crate::now_secs() - stale.cached_at.unwrap() >= 6 * 60);
         assert_eq!(ids(&stale), ["a/one", "a/two"]);
 
@@ -564,7 +517,7 @@ mod tests {
         let expired = load(2, Cached, false).await.unwrap();
         assert_eq!(
             (expired.stale, expired.error),
-            (true, Some(OnlineSearchErrorKind::Network))
+            (true, Some(FetchErrorKind::Network))
         );
     }
 
@@ -601,14 +554,13 @@ mod tests {
         let slow = online_page_with(&state, "tool", 1, Cached, hang)
             .await
             .unwrap();
-        assert_eq!(slow.error, Some(OnlineSearchErrorKind::Network));
+        assert_eq!(slow.error, Some(FetchErrorKind::Timeout));
         assert!((slow.cached_at.unwrap() - at).abs() <= 1);
 
         // 登录后限流时，上游层以成功答复交回旧载荷。
         let degraded = |_, _, _| async {
             Ok(OnlineSearchResult {
-                is_stale: true,
-                stale_reason: Some(OnlineSearchErrorKind::RateLimited),
+                stale: Some(FetchErrorKind::RateLimited),
                 ..reply(&state, &["a/one"])
             })
         };
@@ -616,7 +568,7 @@ mod tests {
             .await
             .unwrap();
         assert!(page.stale);
-        assert_eq!(page.error, Some(OnlineSearchErrorKind::RateLimited));
+        assert_eq!(page.error, Some(FetchErrorKind::RateLimited));
         assert!((page.cached_at.unwrap() - at).abs() <= 1);
         // 旧载荷不能刷新列表时间。
         assert!(read_list_page(&state, "tool", 1, 20).unwrap().cached_at <= at + 1);
@@ -667,18 +619,5 @@ mod tests {
         assert_eq!(hint(" PHOTOSHOP ").as_deref(), Some("Adobe Photoshop"));
         assert_eq!(hint("gimp"), None);
         assert_eq!(hint(""), None);
-    }
-
-    #[test]
-    fn failures_are_grouped_for_the_shells() {
-        use OnlineSearchErrorKind::*;
-        for (text, kind) in [
-            ("HTTP 403", RateLimited),
-            ("GitHub 限流", RateLimited),
-            ("dns error", Network),
-            ("解析失败", Unavailable),
-        ] {
-            assert_eq!(classify_online_error(text), kind, "{text}");
-        }
     }
 }

@@ -46,10 +46,9 @@ pub use platform_filter::{
 };
 pub use repo_enrich_cache::RepoEnrichCache;
 pub use search_store::{
-    build_search_list_db_key, classify_online_error, normalize_search_query, OnlineSearchErrorKind,
-    SearchListCache, SearchListHit, SearchListIndexEnvelope, SearchPageWrite, SearchStore,
-    DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_DB_MAX_BYTES, SEARCH_LIST_FRESH_MS,
-    SEARCH_LIST_MAX_ENTRIES, SEARCH_LIST_TTL_MS,
+    build_search_list_db_key, normalize_search_query, SearchListCache, SearchListHit,
+    SearchListIndexEnvelope, SearchPageWrite, SearchStore, DEFAULT_ONLINE_PER_PAGE,
+    SEARCH_LIST_DB_MAX_BYTES, SEARCH_LIST_FRESH_MS, SEARCH_LIST_MAX_ENTRIES, SEARCH_LIST_TTL_MS,
 };
 pub use selectors::{
     annotate_is_cataloged, annotate_online_cataloged, build_apps_by_id, build_catalog_id_set,

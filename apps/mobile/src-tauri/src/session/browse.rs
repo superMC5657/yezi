@@ -460,7 +460,7 @@ mod tests {
                 actual.sort();
                 assert_eq!(actual, ids);
             }
-            let overview = browse_categories(&session, vec!["ios".into()])
+            let overview = browse_categories(&session, vec!["ios".into()], vec![])
                 .await
                 .unwrap();
             let page = browse_apps(&session, filter("", "", &["ios"]))

@@ -137,14 +137,17 @@ export function AppList({ apps, open, online, recent, featured, note, label }: {
     const text = recent && app.released_at
       ? [app.released_at, app.latest_version].filter(Boolean).join(' · ') : summary(app);
     // The label hides the content of the button, so the facts next to the name are read as its description.
-    const facts = { note: `${scope}note-${app.id}`, tag: `${scope}tag-${app.id}` };
+    const facts = { id: `${scope}id-${app.id}`, note: `${scope}note-${app.id}`, tag: `${scope}tag-${app.id}` };
+    // Names outside the catalog are not unique, so the owner is part of the row.
+    const wild = app.cataloged === false;
     return (
       <li key={app.id}>
         <button className="app-card" onClick={() => open(app)} aria-label={t(`查看 ${app.name} 详情`, `View details for ${app.name}`)}
-          aria-describedby={[extra && facts.note, tag && facts.tag].filter(Boolean).join(' ') || undefined}>
+          aria-describedby={[wild && facts.id, extra && facts.note, tag && facts.tag].filter(Boolean).join(' ') || undefined}>
           <AppIcon app={app} online={online} />
           <span className="app-meta">
             <span className="app-name">{app.name}</span>
+            {wild && <span className="row-id" id={facts.id}>{app.id}</span>}
             {text && <span className="summary">{text}</span>}
             {extra && <span className="row-note" id={facts.note}>{extra}</span>}
           </span>

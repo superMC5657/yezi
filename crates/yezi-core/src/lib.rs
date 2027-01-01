@@ -26,6 +26,7 @@ pub mod z_log;
 
 pub use error::{AppError, AppErrorKind, AppResult};
 pub use yezi_model::ReleaseChannel;
+pub use yezi_model::{FetchErrorKind, FetchFailure};
 
 use db::Database;
 use events::EventHub;

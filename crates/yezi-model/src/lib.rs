@@ -12,6 +12,7 @@ pub mod date_utils;
 pub mod deeplink;
 mod detected_os;
 pub mod digest;
+pub mod fetch_error;
 pub mod github_meta;
 pub mod homepage;
 pub mod icon_meta;
@@ -42,6 +43,7 @@ pub use coord::{
 pub use date_utils::{now_ms, now_secs};
 pub use detected_os::DetectedOs;
 pub use digest::{sha256_digest_hex, verify_sha256_str};
+pub use fetch_error::{FetchErrorKind, FetchFailure};
 pub use github_meta::{is_valid_github_username, validate_github_username};
 pub use license::{normalize_license_token, LicenseGateConfig, DEFAULT_LICENSE_ALLOWLIST};
 pub use version::{is_node_pm_install_method, is_version_newer};

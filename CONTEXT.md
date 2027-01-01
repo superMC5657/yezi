@@ -16,6 +16,7 @@
 | **种子清单兜底** | `Catalog Seed Fallback` | 客户端本地打包内置的 `assets/data/catalog.json` 静态种子，仅在数据库首次初始化且 `catalog_apps` 为空时一次性播种写入，亦作离线显式降级源。 | 默认缓存、离线数据包 |
 | **多端应用标识符** | `Platform Identifiers` | 按操作系统（Windows、Linux、macOS、Android、iOS）区分的原生进程/包名标识符映射字典，用于精准匹配管理与启动。 | 执行文件名、进程表 |
 | **双维目录筛选** | `Bi-dimensional Filter` | 设备平台（全部 + Windows/Android/macOS/Linux/iOS）与功能分类（10 类）交叉过滤机制；其中设备平台轴作用于全站视图（空选择 `[]` 渲染空筛选状态，侧栏平台面板的计数统计当前视图数据集的平台分布）。 | 标签过滤、分类切换 |
+| **平台未确认** | `platform_state=unknown` | 移动端列表中尚未查到发布平台的应用。不计入任何平台的数量，选中任意平台时都列出并注明。确认没有安装包的应用归入「其他」。桌面列表把查询失败归入「其他」。见 ADR-0045。 | 其他、不支持的平台 |
 | **应用概要** | `AppSummary` | 列表页展示的轻量级实体，包含 Star 数、协议、分类、图标、多端平台支持与最新版本信息。 | 应用简报、AppInfo |
 | **应用详情** | `AppDetail` | 弹窗呈现的完整元数据，包含对应 Release 的构建资产列表 (`releases`)、官方 README Markdown、分类与多端标识符等字段（以 `crates/yezi-model/src/models.rs` 为准）。 | 详细信息、FullApp |
 | **构建资产** | `ReleaseAsset` | Release 附带的编译产物二进制包（安装包、便携包及 `.apk`/`.7z` 等仅下载格式），带有平台架构分类。 | 附件、下载包、安装文件 |

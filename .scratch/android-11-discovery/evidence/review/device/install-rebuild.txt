@@ -1,0 +1,9 @@
+rebuilt 19 19 ['search_online stored 1', 'favorite_apps']
+same account read again 19 []
+signed out 1 -> 2 anonymous
+account changed 19 ['search_online stored 1', 'favorite_apps']
+board opened ['trend_board false weekly']
+foreground ['trend_board false weekly', 'favorite_apps'] 14 spinner False
+view again ['trend_board false weekly'] 14
+refresh ['trend_board true weekly', 'trend_cards true weekly 10', 'trend_cards true weekly 4'] ['14 个仓库的信息加载失败，GitHub 请求次数已达上限。\n\n重试']
+favorites ['YT | ytdlp-interface | errorflynn/ytdlp-interface | Windows graphical interface for yt-dlp, designed as a simple YouTube downloader | 未收录']

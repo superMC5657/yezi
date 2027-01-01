@@ -1,0 +1,56 @@
+5.0 start ['分类，当前为 全部分类', '平台，当前为 Android', '排序，当前为 目录顺序'] 54
+8.4 empty []
+9.1 reset ['分类，当前为 全部分类', '平台，当前为 Android', '排序，当前为 目录顺序']
+13.7 catalog two pages 40 scroll 2000
+15.5 ime 523 mInputShown=true
+17.6 search category ['分类，当前为 网络应用', '平台，当前为 全部平台', '排序，当前为 相关度']
+18.3 search reset ['分类，当前为 全部分类', '平台，当前为 Android', '排序，当前为 相关度']
+22.6 query yt-dlp ['yt-dlp', 'Parabolic']
+23.2 history ['yt-dlp']
+26.4 online 在线结果
+19
+Seal
+junkfood02/seal
+🦭 Video/Audio Downloader for Android, based on yt-dlp
+GitHub · ★ 32.2k · Android
+未收录
+ME
+metube
+alexta69/metube
+Self-hosted video downloader for YouTube and other sites (web UI for yt-dlp)
+GitHub · ★ 15.6k · 无安装包
+未收录
+omniget
+tonhowtf/omniget
+Free, open-source video downloader, download manager and yt-dlp GUI for Windows, macOS and Linux: YouTube, Instagram, TikTok, music, torrents and the courses you bought on Udemy or Hotmart. Also a local MCP server, so Claude Code, Codex and Cursor can use your logged-in accounts, built-in browser and files. The original OmniGet.
+GitHub · ★ 15.2k · Windows、macOS、Linux
+未收录
+ytdlnis
+deniscerri/ytdlnis
+Full-featured audio/video do
+27.1 19
+27.1 more ['加载更多在线结果']
+28.8 after page 2 39 unique 39
+29.6 detail 查看 ytdlp-interface 详情 YT
+ytdlp-interface
+
+Windows graphical interface for yt-dlp, designed as a simple YouTube downloader
+
+收藏
+刷新详情
+关联已装应用
+登录 GitHub
+
+发布信息请求失败，显示本地概要
+
+项目信息
+源码仓
+errorflynn/ytdlp-interface
+收录状态
+未收录 · GitHub
+有效发布仓
+errorflynn/ytdlp-interface
+33.1 back to results 39 899.8095092773438 899.8095092773438
+35.2 closed (40, 1499.8095703125, ['分类，当前为 全部分类', '平台，当前为 全部平台', '排序，当前为 星标从多到少']) (40, 1499.8095703125, ['分类，当前为 全部分类', '平台，当前为 全部平台', '排序，当前为 星标从多到少'])
+36.6 latest ['时间，当前为 最近更新', '平台，当前为 全部平台', '排序，当前为 日期从新到旧'] 20
+37.7 same again (40, 0, ['分类，当前为 全部分类', '平台，当前为 全部平台', '排序，当前为 星标从多到少'])

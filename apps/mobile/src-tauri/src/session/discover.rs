@@ -6,10 +6,11 @@ use std::{future::Future, time::Duration};
 use tokio::time::timeout;
 use yezi_core::{
     services::{
-        match_alternative_hint, CategoryOverview, DiscoverQuery, OnlineSearchErrorKind,
-        OnlineSearchMode, PlatformCounts, RepoFetchError, TrendEnrichRequest,
+        match_alternative_hint, CategoryOverview, DiscoverQuery, FoundPlatforms, OnlineSearchMode,
+        PlatformCounts, RepoFetchError, TrendCardResult, TrendEnrichRequest,
     },
-    trends::models::{GrowthPeriod, TrendBoardId, TrendBoardStatus, TrendErrorKind},
+    trends::models::{GrowthPeriod, TrendBoardId, TrendBoardStatus},
+    FetchErrorKind,
 };
 
 #[derive(Serialize)]
@@ -29,9 +30,10 @@ pub(crate) async fn browse_apps(session: SessionState<'_>, filter: DiscoverQuery
             let feed = core.catalog().discover(&filter)?;
             let row = |app| {
                 let alternative = match_alternative_hint(&app, &filter.query);
+                let confirmed_other = feed.confirmed_other.contains(&app.core.id);
                 AppRow {
                     alternative,
-                    ..AppRow::from(app)
+                    ..AppRow::confirmed(app, confirmed_other)
                 }
             };
             Ok(Page {
@@ -65,6 +67,7 @@ struct Category {
 pub(crate) async fn browse_categories(
     session: SessionState<'_>,
     platforms: Vec<String>,
+    found: Vec<FoundPlatforms>,
 ) -> Reply<Categories> {
     session
         .local(move |core| {
@@ -73,7 +76,7 @@ pub(crate) async fn browse_categories(
                 total,
                 matched,
                 platform_counts,
-            } = core.catalog().category_overview(&platforms)?;
+            } = core.catalog().category_overview(&platforms, &found)?;
             let groups = groups.into_iter().map(|group| Category {
                 id: group.category,
                 count: group.count,
@@ -136,7 +139,7 @@ pub(crate) struct OnlinePage {
     stale: bool,
     revalidate: bool,
     cached_at: Option<i64>,
-    error: Option<OnlineSearchErrorKind>,
+    error: Option<FetchErrorKind>,
 }
 
 #[cfg_attr(target_os = "android", tauri::command)]
@@ -149,11 +152,7 @@ pub(crate) async fn search_online(
     let catalog = session.running().await?.catalog();
     let request = async {
         let found = catalog.online_search_page(&query, page, mode).await;
-        let found = found.map_err(|kind| match kind {
-            OnlineSearchErrorKind::RateLimited => "rate_limited",
-            OnlineSearchErrorKind::Network => "network",
-            OnlineSearchErrorKind::Unavailable => "unavailable",
-        })?;
+        let found = found.map_err(FetchErrorKind::as_str)?;
         let row = |row: yezi_core::services::OnlineSearchRow| {
             AppRow::confirmed(row.summary, row.confirmed_other)
         };
@@ -168,7 +167,7 @@ pub(crate) async fn search_online(
             error: found.error,
         })
     };
-    bounded(40, request, "network").await
+    bounded(40, request, "timeout").await
 }
 
 #[derive(Serialize)]
@@ -179,6 +178,8 @@ pub(crate) struct TrendRow {
     stars_gained: Option<u64>,
     /// The repository card still has to be fetched with `trend_cards`.
     needs_card: bool,
+    /// The saved card is older than the shared window. It stays visible while `trend_cards` checks it.
+    card_expired: bool,
 }
 
 #[derive(Serialize)]
@@ -186,7 +187,7 @@ pub(crate) struct TrendBoard {
     board: TrendBoardId,
     growth_period: GrowthPeriod,
     status: TrendBoardStatus,
-    error_kind: Option<TrendErrorKind>,
+    error_kind: Option<FetchErrorKind>,
     stale: bool,
     cached_at: Option<i64>,
     items: Vec<TrendRow>,
@@ -201,7 +202,13 @@ pub(crate) async fn trend_board(
     force: bool,
 ) -> Reply<TrendBoard> {
     let board = session
-        .local(move |core| core.trends().preferred_board(board))
+        .local(move |core| {
+            let trends = core.trends();
+            let Some(board) = board else {
+                return trends.last_board();
+            };
+            trends.remember_board(board).map(|()| board)
+        })
         .await?;
     let trends = session.running().await?.trends();
     let request = async {
@@ -213,6 +220,7 @@ pub(crate) async fn trend_board(
             app: AppRow::confirmed(row.summary, row.confirmed_other),
             stars_gained: row.stars_gained,
             needs_card: row.needs_card,
+            card_expired: row.card_expired,
         };
         Ok(TrendBoard {
             board: reply.board,
@@ -234,14 +242,33 @@ pub(crate) async fn trend_board(
 pub(crate) enum CardError {
     NotFound,
     #[serde(untagged)]
-    Failed(TrendErrorKind),
+    Failed(FetchErrorKind),
 }
 
+/// A failed refresh may still return the card saved earlier, so both fields can be present.
 #[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum CardReply {
-    Card(Box<AppRow>),
-    Error(CardError),
+pub(crate) struct CardReply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card: Option<AppRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<CardError>,
+}
+
+impl From<TrendCardResult> for CardReply {
+    fn from(result: TrendCardResult) -> Self {
+        let (card, failure) = match result {
+            Ok(card) => (
+                Some(AppRow::confirmed(card.summary, card.confirmed_other)),
+                card.failure,
+            ),
+            Err(failure) => (None, Some(failure)),
+        };
+        let error = failure.map(|failure| match failure {
+            RepoFetchError::NotFound => CardError::NotFound,
+            RepoFetchError::Failed(kind) => CardError::Failed(kind),
+        });
+        Self { card, error }
+    }
 }
 
 /// Fills in cards for repositories outside the catalog. Each slot succeeds or fails on its own.
@@ -268,14 +295,7 @@ pub(crate) async fn trend_cards(
             .enrich_trend_cards(repos, Some(board.as_str().into()), force)
             .await
             .map_err(|_| "unavailable")?;
-        let reply = |card: yezi_core::services::TrendCardResult| match card {
-            Ok(card) => {
-                CardReply::Card(AppRow::confirmed(card.summary, card.confirmed_other).into())
-            }
-            Err(RepoFetchError::NotFound) => CardReply::Error(CardError::NotFound),
-            Err(RepoFetchError::Failed(kind)) => CardReply::Error(CardError::Failed(kind)),
-        };
-        Ok(cards.into_iter().map(reply).collect())
+        Ok(cards.into_iter().map(CardReply::from).collect())
     };
     bounded(45, request, "timeout").await
 }
@@ -360,7 +380,7 @@ pub(super) mod tests {
             .err(),
             Some("unavailable")
         );
-        let board = session.local(|core| core.trends().preferred_board(None));
+        let board = session.local(|core| core.trends().last_board());
         assert_eq!(board.await.unwrap(), TrendBoardId::Monthly);
 
         let ids = vec!["fixture/fruit".into(), "not a repository".into()];
@@ -385,12 +405,30 @@ pub(super) mod tests {
 
     #[test]
     fn every_missing_card_carries_its_reason() {
-        let wire = |error| to_value(CardReply::Error(error)).unwrap();
-        assert_eq!(wire(CardError::NotFound), json!({"error": "not-found"}));
+        let wire = |error| to_value(CardReply::from(Err(error))).unwrap();
         assert_eq!(
-            wire(CardError::Failed(TrendErrorKind::RateLimited)),
+            wire(RepoFetchError::NotFound),
+            json!({"error": "not-found"})
+        );
+        assert_eq!(
+            wire(RepoFetchError::Failed(FetchErrorKind::RateLimited)),
             json!({"error": "rate-limited"})
         );
+        // A failed refresh hands back the card saved earlier together with the reason.
+        let saved = json!({"id": "a/b", "name": "b", "owner": "a", "repo": "b", "icon": "", "icon_bg": "",
+            "description": "", "stars": 1, "forks": 0, "license": "", "latest_version": "", "category": "",
+            "category_name": "", "is_verified": false, "platforms": []});
+        let kept = to_value(CardReply {
+            card: Some(
+                serde_json::from_value::<yezi_core::models::AppSummary>(saved)
+                    .unwrap()
+                    .into(),
+            ),
+            error: Some(CardError::Failed(FetchErrorKind::Timeout)),
+        })
+        .unwrap();
+        assert!(kept["card"].is_object());
+        assert_eq!(kept["error"], "timeout");
     }
 
     #[tokio::test]

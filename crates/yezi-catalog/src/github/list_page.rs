@@ -11,6 +11,7 @@ use crate::request_scope::CredentialKey;
 pub(crate) use history::ListCursors;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use yezi_model::FetchErrorKind;
 pub(crate) enum List<'a> {
     Search(&'a str),
     ViewerStarred,
@@ -126,8 +127,17 @@ pub(crate) struct ListPage {
     pub generation: ListGeneration,
     pub has_more: bool,
     pub stale: bool,
-    /// 回退旧页时本次请求的失败。
+    /// 回退旧页时本次请求的失败。被更新请求取代的页没有失败，同样不算新鲜。
     pub failure: Option<GqlError>,
+}
+
+impl ListPage {
+    /// 不能当作新鲜结果使用的原因。
+    pub(crate) fn stale_reason(&self) -> Option<FetchErrorKind> {
+        let reason = self.failure.as_ref().map(GqlError::kind);
+        self.stale
+            .then(|| reason.unwrap_or(FetchErrorKind::Unavailable))
+    }
 }
 
 fn invalid_page() -> GqlError {

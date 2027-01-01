@@ -52,3 +52,8 @@ export const catalog = {
   icon: (appId: string, online: boolean) =>
     tauriInvoke<string | null>(CMD.icon, 18_000, { appId, online }),
 };
+
+/** The coordinates alone, for a repository whose details were read under another account. */
+export function withoutDetails({ id, forge }: CatalogRow): CatalogRow {
+  return { id, name: id.split('/').pop()!, description: '', source: 'unknown', cataloged: false, needs_card: true, forge };
+}

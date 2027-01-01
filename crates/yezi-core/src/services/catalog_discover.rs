@@ -3,9 +3,13 @@
 use super::catalog_browse::{platform_keys, selected_platforms, visible_apps, PLATFORMS};
 use super::catalog_feed::{category_page_window, in_latest_window, LatestWindow};
 use super::CatalogFacade;
+use crate::forge::canonical_lookup_id;
 use crate::models::AppSummary;
 use crate::AppResult;
-use std::{cmp::Ordering, collections::BTreeMap};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, HashMap, HashSet},
+};
 
 /// 分类总览里每类展示的代表应用数。
 const CATEGORY_TOP: usize = 3;
@@ -52,6 +56,15 @@ pub struct DiscoverQuery {
     pub sort: DiscoverSort,
     pub ascending: bool,
     pub page: u32,
+    /// 列表展示后补查到的平台，与目录自带的平台同样参与筛选和计数。
+    pub found: Vec<FoundPlatforms>,
+}
+
+/// 目录没有给出平台的条目经补查得到的结论。空列表表示确认没有安装包。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct FoundPlatforms {
+    pub id: String,
+    pub platforms: Vec<String>,
 }
 
 /// 每个平台筛选项下的条目数。跨平台应用计入它支持的每个平台。
@@ -67,6 +80,8 @@ pub struct DiscoverPage {
     pub platform_counts: PlatformCounts,
     /// 平台尚未查明的条目数。它们不计入任何平台，选中任意平台时都会列出。
     pub unconfirmed: usize,
+    /// 平台为空但已确认没有安装包的条目。
+    pub confirmed_other: HashSet<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -90,27 +105,43 @@ struct Narrowed {
     matched: usize,
     counts: PlatformCounts,
     unconfirmed: usize,
+    confirmed_other: HashSet<String>,
 }
 
-/// 统计平台分布后再按选中平台过滤。没有平台信息表示尚未查明，不归入 other。
-fn narrow_platforms(apps: Vec<AppSummary>, platforms: &[String]) -> Narrowed {
+/// 补上已查到的平台，统计分布后再按选中平台过滤。没有平台信息表示尚未查明，不归入 other。
+fn narrow_platforms(
+    apps: Vec<AppSummary>,
+    platforms: &[String],
+    found: &[FoundPlatforms],
+) -> Narrowed {
     let wanted = selected_platforms(platforms);
+    let found: HashMap<_, _> = found
+        .iter()
+        .map(|fact| (canonical_lookup_id(&fact.id), &fact.platforms))
+        .collect();
+    let mut confirmed_other = HashSet::new();
     let mut counts: PlatformCounts = PLATFORMS.into_iter().map(|key| (key, 0)).collect();
     let mut unconfirmed = 0;
     let matched = apps.len();
     let apps = apps
         .into_iter()
-        .filter(|app| {
+        .filter_map(|mut app| {
             if app.core.platforms.is_empty() {
-                unconfirmed += 1;
-                return !wanted.is_empty();
+                let Some(platforms) = found.get(&canonical_lookup_id(&app.core.id)) else {
+                    unconfirmed += 1;
+                    return (!wanted.is_empty()).then_some(app);
+                };
+                app.core.platforms = platforms.to_vec();
+                if platforms.is_empty() {
+                    confirmed_other.insert(app.core.id.clone());
+                }
             }
             let mut keep = false;
             for key in platform_keys(&app.core.platforms) {
                 *counts.entry(key).or_default() += 1;
                 keep |= wanted.contains(&key);
             }
-            keep
+            keep.then_some(app)
         })
         .collect();
     Narrowed {
@@ -118,6 +149,7 @@ fn narrow_platforms(apps: Vec<AppSummary>, platforms: &[String]) -> Narrowed {
         matched,
         counts,
         unconfirmed,
+        confirmed_other,
     }
 }
 
@@ -173,7 +205,8 @@ impl CatalogFacade {
             matched,
             counts: platform_counts,
             unconfirmed,
-        } = narrow_platforms(apps, &query.platforms);
+            confirmed_other,
+        } = narrow_platforms(apps, &query.platforms, &query.found);
         sort_apps(&mut items, window, query.sort, query.ascending);
         let (offset, limit) = category_page_window(
             &crate::config::get_project_config().limits,
@@ -189,18 +222,23 @@ impl CatalogFacade {
             matched,
             platform_counts,
             unconfirmed,
+            confirmed_other,
         })
     }
 
     /// 按分类汇总数量与星数最高的代表应用，数量与进入分类后的列表一致。
-    pub fn category_overview(&self, platforms: &[String]) -> AppResult<CategoryOverview> {
+    pub fn category_overview(
+        &self,
+        platforms: &[String],
+        found: &[FoundPlatforms],
+    ) -> AppResult<CategoryOverview> {
         let apps = visible_apps(&self.state, "", None, None)?;
         let Narrowed {
             mut apps,
             matched,
             counts: platform_counts,
             ..
-        } = narrow_platforms(apps, platforms);
+        } = narrow_platforms(apps, platforms, found);
         sort_apps(&mut apps, None, DiscoverSort::Stars, false);
         let total = apps.len();
         let mut groups = BTreeMap::<String, CategoryGroup>::new();
@@ -397,7 +435,7 @@ mod tests {
         }
         assert_eq!(page("media", all()).platform_counts["windows"], 0);
 
-        let overview = facade.category_overview(&["android".into()]).unwrap();
+        let overview = facade.category_overview(&["android".into()], &[]).unwrap();
         let shown: Vec<_> = overview
             .groups
             .iter()
@@ -410,9 +448,61 @@ mod tests {
             assert_eq!(list.total, group.count);
         }
         hide("org/media").unwrap();
-        let overview = facade.category_overview(&all()).unwrap();
+        let overview = facade.category_overview(&all(), &[]).unwrap();
         assert_eq!(overview.total, 3);
-        assert!(facade.category_overview(&[]).unwrap().groups.is_empty());
+        assert!(facade
+            .category_overview(&[], &[])
+            .unwrap()
+            .groups
+            .is_empty());
+    }
+
+    /// 补查到的平台改变列表、总数、各平台计数和分类数，几处始终一致。
+    #[test]
+    fn platforms_found_later_count_like_those_of_the_catalog() {
+        let facade = fixture(vec![
+            item("phone", &["android"], 9),
+            item("became-pc", &[], 3),
+            item("became-phone", &[], 2),
+            item("source-only", &[], 1),
+            item("open", &[], 1),
+        ]);
+        let fact = |repo: &str, platforms: &[&str]| FoundPlatforms {
+            id: format!("Org/{repo}"),
+            platforms: platforms.iter().map(|p| p.to_string()).collect(),
+        };
+        let found = vec![
+            fact("became-pc", &["windows"]),
+            fact("became-phone", &["android"]),
+            fact("source-only", &[]),
+            // 目录已有平台时以目录为准。
+            fact("phone", &["ios"]),
+        ];
+        let page = |platform: &str| {
+            let query = DiscoverQuery {
+                platforms: vec![platform.into()],
+                found: found.clone(),
+                ..Default::default()
+            };
+            facade.discover(&query).unwrap()
+        };
+        let android = page("android");
+        assert_eq!(ids(&android), ["phone", "became-phone", "open"]);
+        assert_eq!(
+            (android.total, android.matched, android.unconfirmed),
+            (3, 5, 1)
+        );
+        for (platform, count) in [("android", 2), ("windows", 1), ("ios", 0), ("other", 1)] {
+            assert_eq!(android.platform_counts[platform], count, "{platform}");
+            let overview = facade.category_overview(&[platform.into()], &found);
+            let total = page(platform).total;
+            // 平台未确认的一项在每个平台下都列出。
+            assert_eq!((overview.unwrap().total, total), (count + 1, count + 1));
+        }
+        let other = page("other");
+        assert_eq!(ids(&other), ["source-only", "open"]);
+        assert!(other.confirmed_other.contains("org/source-only"));
+        assert!(!other.confirmed_other.contains("org/open"));
     }
 
     #[test]

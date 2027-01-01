@@ -1,4 +1,3 @@
-use super::{classify_online_error, OnlineSearchErrorKind};
 use crate::github::metrics::{Sample, Scene};
 pub use crate::github::repo_batch::RepoFetchError;
 use crate::github::search::RepoCacheWrite;
@@ -7,8 +6,8 @@ use crate::models::{AppCore, AppSummary};
 use crate::repositories::card_hydrator::{
     self, CardWrite, LocalHitSource, RemoteRow, TrendRepoRevalidation,
 };
-use crate::trends::models::TrendErrorKind;
 use crate::AppState;
+use crate::{FetchErrorKind, FetchFailure};
 
 /// 在线搜索回包：行 + 后端拍板的 search_id 回声。
 /// 前端以此 sid 为准做图标门控（以后端为准，后端说什么前端认什么）。
@@ -19,18 +18,26 @@ pub struct OnlineSearchResult {
     pub has_more: bool,
     pub rows: Vec<AppSummary>,
     pub sid: String,
-    /// 搜索或单仓直查联网失败、回退旧载荷时为 `true`；前端据此不把这批行当新鲜结果写入列表缓存。
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub is_stale: bool,
-    /// 回退旧载荷时本次请求的失败原因。
-    #[serde(skip)]
-    pub stale_reason: Option<OnlineSearchErrorKind>,
+    /// 搜索或单仓直查失败、回退旧载荷时的原因。桌面前端收到布尔值 `is_stale`，不把这批行写入列表缓存。
+    #[serde(
+        rename = "is_stale",
+        serialize_with = "as_flag",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stale: Option<FetchErrorKind>,
     /// 本页 `repo_card_cache` 已确认无可安装资产（平台为空）的未收录行规范 id。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub confirmed_other_ids: Vec<String>,
     /// 本页私有仓库的规范 id（登出时前端据此清理内存私有卡）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private_ids: Vec<String>,
+}
+
+fn as_flag<S: serde::Serializer>(
+    reason: &Option<FetchErrorKind>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(reason.is_some())
 }
 
 impl OnlineSearchResult {
@@ -44,8 +51,7 @@ impl OnlineSearchResult {
             has_more: false,
             rows,
             sid,
-            is_stale: false,
-            stale_reason: None,
+            stale: None,
             confirmed_other_ids: Vec::new(),
             private_ids: Vec::new(),
         }
@@ -60,7 +66,7 @@ struct DirectLookupHit {
     is_private: bool,
     needs_icon_stream: bool,
     /// 回退旧载荷时本次请求的失败原因。
-    failure: Option<TrendErrorKind>,
+    failure: Option<FetchErrorKind>,
 }
 
 /// 派生搜索结果后台流式图标探测（`Search` 通道世代推进后协作取消）。
@@ -173,7 +179,7 @@ async fn direct_github_lookup(
                 out.item,
                 out.cache_write,
                 out.touched_url,
-                out.failure,
+                out.stale,
                 Some(!out.is_explicitly_public),
                 out.raw_license,
             )
@@ -281,7 +287,7 @@ pub async fn search_apps_online(
     page: Option<u32>,
     per_page: Option<u32>,
     force_refresh: bool,
-) -> crate::AppResult<OnlineSearchResult> {
+) -> Result<OnlineSearchResult, FetchFailure> {
     state
         .scope(Scene::Search.track(search_apps_online_inner(
             state,
@@ -324,7 +330,7 @@ async fn search_apps_online_inner(
     page: Option<u32>,
     per_page: Option<u32>,
     force_refresh: bool,
-) -> crate::AppResult<OnlineSearchResult> {
+) -> Result<OnlineSearchResult, FetchFailure> {
     let is_force = force_refresh;
     let search_start = std::time::Instant::now();
     let current_gen = state.catalog.context.icon_lanes.advance(IconLane::Search);
@@ -418,7 +424,9 @@ async fn search_apps_online_inner(
                     },
                 };
                 let confirmed_other = release_ok && row.core.platforms.is_empty();
-                return finish_forge_lookup(state, &auth, row, confirmed_other, actual_search_id);
+                let found =
+                    finish_forge_lookup(state, &auth, row, confirmed_other, actual_search_id)?;
+                return Ok(found);
             }
             // 多源直查未命中时按 GitHub 关键词搜索，不向 GitHub 发送其他主机的凭据。
             auth = yezi_catalog::RequestCredential::github(state)?;
@@ -465,8 +473,7 @@ async fn search_apps_online_inner(
                 }
                 let id = hit.item.core.id.to_lowercase();
                 let mut result = rows_only(vec![hit.item], &auth);
-                result.is_stale = hit.failure.is_some();
-                result.stale_reason = hit.failure.map(Into::into);
+                result.stale = hit.failure;
                 if hit.confirmed_other {
                     result.confirmed_other_ids.push(id.clone());
                 }
@@ -514,14 +521,14 @@ async fn search_apps_online_inner(
             let mut ev =
                 crate::z_log::WideEvent::new("search", "online failed").with_started(search_start);
             ev.field("query_chars", query.chars().count())
-                .field("reason", crate::log_support::short_reason(&e))
+                .field("reason", crate::log_support::short_reason(&e.message))
                 .dev("page", eff_page)
                 .dev("force", is_force);
             ev.warn();
-            return Err(e.into());
+            return Err(e);
         }
     };
-    let search_stale = fetched.is_stale;
+    let search_stale = fetched.stale.is_some();
     if search_stale {
         Scene::Search.record(Sample::Stale);
     }
@@ -645,8 +652,7 @@ async fn search_apps_online_inner(
             .collect(),
         rows: filtered_results,
         sid: actual_search_id.clone(),
-        is_stale: search_stale,
-        stale_reason: fetched.stale_reason.as_deref().map(classify_online_error),
+        stale: fetched.stale,
     })
 }
 
@@ -701,6 +707,9 @@ pub struct TrendEnrichedCard {
     pub confirmed_other: bool,
     /// 已成功读取发布，但资产列表未取完，旧平台结论失效。
     pub assets_incomplete: bool,
+    /// 本次请求失败，展示的是旧卡。
+    #[serde(skip)]
+    pub failure: Option<RepoFetchError>,
 }
 
 /// 只有公开的 200／304 可以刷新卡片、写入 ETag 或派发补图。
@@ -719,7 +728,7 @@ impl EnrichFetchOutcome {
         if !out.is_explicitly_public {
             return Self::default();
         }
-        let revalidation = if out.is_stale {
+        let revalidation = if out.stale.is_some() {
             None
         } else if let Some(url) = out.touched_url {
             let Some((etag, payload)) = conditional else {
@@ -732,7 +741,7 @@ impl EnrichFetchOutcome {
         Self {
             item: Some(out.item),
             revalidation,
-            failure: None,
+            failure: out.stale.map(RepoFetchError::Failed),
         }
     }
 }
@@ -838,7 +847,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
     fetch: impl FnOnce(Option<String>, Vec<EnrichBatchJob>) -> F,
     spawn_icons: impl FnOnce(String, u64, Vec<RepoCoord>, Option<String>),
 ) -> crate::AppResult<Vec<TrendCardResult>> {
-    const MISSED: RepoFetchError = RepoFetchError::Failed(TrendErrorKind::Unavailable);
+    const MISSED: RepoFetchError = RepoFetchError::Failed(FetchErrorKind::Unavailable);
     let enrich_start = std::time::Instant::now();
     let board_name = normalize_trend_board_name(board.as_deref());
     let current_gen = state.catalog.context.icon_lanes.advance(IconLane::Trend);
@@ -897,6 +906,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
                     results[idx] = Ok(TrendEnrichedCard {
                         confirmed_other: pre.confirmed_other(&hit),
                         assets_incomplete: false,
+                        failure: None,
                         summary: hit,
                         updated_at,
                     });
@@ -944,6 +954,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
             results[idx] = Ok(TrendEnrichedCard {
                 confirmed_other: false,
                 assets_incomplete: false,
+                failure: Some(outcome.failure.unwrap_or(MISSED)),
                 summary: pre.last_known_card(&targets[idx]).unwrap_or(summary),
                 updated_at: 0,
             });
@@ -961,6 +972,7 @@ async fn enrich_trend_repos_inner<F: std::future::Future<Output = Vec<EnrichFetc
             results[idx] = Ok(TrendEnrichedCard {
                 confirmed_other: row.confirmed_other,
                 assets_incomplete: row.assets_incomplete,
+                failure: None,
                 summary: row.summary,
                 updated_at: revalidated_at,
             });
@@ -1059,8 +1071,7 @@ mod tests {
                             item: synthetic_summary(name),
                             cache_write: None,
                             touched_url,
-                            is_stale: false,
-                            failure: None,
+                            stale: None,
                             is_explicitly_public: repo_payload_is_public(public),
                         },
                         conditional,
@@ -1161,8 +1172,7 @@ mod tests {
                                     payload: payload.into(),
                                 }),
                                 touched_url: None,
-                                is_stale: false,
-                                failure: None,
+                                stale: None,
                                 is_explicitly_public: repo_payload_is_public(payload),
                             },
                             None,
@@ -1226,8 +1236,7 @@ mod tests {
                         item: summary,
                         cache_write: None,
                         touched_url: Some(url.clone()),
-                        is_stale: false,
-                        failure: None,
+                        stale: None,
                         is_explicitly_public: true,
                     },
                     conditional,
@@ -1293,8 +1302,7 @@ mod tests {
                             item: synthetic_summary("public"),
                             cache_write: None,
                             touched_url: None,
-                            is_stale: false,
-                            failure: None,
+                            stale: None,
                             is_explicitly_public: true,
                         },
                         None,
@@ -1420,6 +1428,25 @@ mod tests {
             )
             .unwrap();
         assert!(finish(&current).is_err());
+    }
+
+    /// 桌面前端只认布尔值 `is_stale`，新鲜结果不带这个字段。
+    #[test]
+    fn a_stale_page_reaches_the_desktop_clients_as_a_flag() {
+        let wire = |stale| {
+            serde_json::to_value(OnlineSearchResult {
+                auth_generation: 1,
+                has_more: false,
+                rows: vec![],
+                sid: "sid".into(),
+                stale,
+                confirmed_other_ids: vec![],
+                private_ids: vec![],
+            })
+            .unwrap()
+        };
+        assert_eq!(wire(Some(FetchErrorKind::Timeout))["is_stale"], true);
+        assert!(wire(None).get("is_stale").is_none());
     }
 
     #[tokio::test]
@@ -1601,7 +1628,9 @@ mod tests {
         let tagged = rows[0].as_ref().unwrap();
         assert_eq!(tagged.summary.core.description, "Batch");
         assert_eq!(tagged.updated_at, 0);
-        let failed = RepoFetchError::Failed(TrendErrorKind::Unavailable);
+        let failed = RepoFetchError::Failed(FetchErrorKind::Unavailable);
+        // 旧卡仍可展示，同时交代本次没有更新成功。
+        assert_eq!(tagged.failure, Some(failed));
         assert_eq!(rows[1].as_ref().err(), Some(&failed));
         assert_eq!(down.hits(), 1);
     }

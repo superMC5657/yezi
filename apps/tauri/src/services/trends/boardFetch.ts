@@ -19,8 +19,6 @@ import {
 } from './cache';
 import { sweepExpiredTrendEnrichCache } from './enrich';
 
-type TrendGainKey = 'today' | 'week' | 'month';
-
 /** 当前合法 6 榜全集。 */
 export const TREND_BOARD_IDS: readonly TrendBoardId[] = [
   'daily',
@@ -30,21 +28,6 @@ export const TREND_BOARD_IDS: readonly TrendBoardId[] = [
   'rising',
   'healthy',
 ];
-
-/** 上升最快和健康度的来源报告今日增量，与核心 `TrendBoardId::growth_period` 一致。 */
-const BOARD_GAIN_KEY: Record<TrendBoardId, TrendGainKey> = {
-  daily: 'today',
-  weekly: 'week',
-  monthly: 'month',
-  new: 'week',
-  rising: 'today',
-  healthy: 'today',
-};
-
-/** gain 文案口径查询（BOARD_GAIN_KEY 的唯一出口）。 */
-export function boardGainKey(board: TrendBoardId): TrendGainKey {
-  return BOARD_GAIN_KEY[board];
-}
 
 /** 榜单名校验：仅接受当前合法 6 榜；非法输入返回 undefined（调用方拒绝）。 */
 export function resolveTrendBoard(board: string): TrendBoardId | undefined {
@@ -106,7 +89,7 @@ export async function fetchTrendsResult(
     const hit = readTrendsCache(key, board);
     if (hit) {
       emitBoardHydrated(board, key);
-      return { repos: hit, status: 'ok', stale: false };
+      return { ...hit, status: 'ok', stale: false };
     }
   }
 
@@ -123,10 +106,10 @@ export async function fetchTrendsResult(
       }
       const stale = Boolean(res.stale);
       if (!stale) {
-        writeTrendsCache(key, repos);
+        writeTrendsCache(key, { repos, growthPeriod: res.growth_period });
       }
       emitBoardHydrated(board, key);
-      return { repos, status: 'ok', stale };
+      return { repos, growthPeriod: res.growth_period, status: 'ok', stale };
     }
     if (res.status === 'empty') {
       return { repos: [], status: 'empty', stale: false };

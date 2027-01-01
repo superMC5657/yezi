@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
 pub use yezi_core::services::{
-    build_search_list_db_key, classify_online_error, normalize_search_query, OnlineSearchErrorKind,
-    SearchListIndexEnvelope, DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_DB_MAX_BYTES,
-    SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS,
+    build_search_list_db_key, normalize_search_query, SearchListIndexEnvelope,
+    DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_DB_MAX_BYTES, SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS,
 };
+use yezi_core::FetchErrorKind;
 
 /// 每个命名空间至多保留 50 条分页列表索引。
 pub const SEARCH_LIST_MAX_ENTRIES: usize = 50;
@@ -229,9 +229,9 @@ pub struct SearchStore {
     pub is_loading_online_more: bool,
     pub online_page: u32,
     pub online_query: String,
-    pub online_error: Option<OnlineSearchErrorKind>,
+    pub online_error: Option<FetchErrorKind>,
     /// 续页失败时保留已加载的列表和页码，重试只请求下一页。
-    pub online_more_error: Option<OnlineSearchErrorKind>,
+    pub online_more_error: Option<FetchErrorKind>,
     pub list_cache: SearchListCache,
 }
 

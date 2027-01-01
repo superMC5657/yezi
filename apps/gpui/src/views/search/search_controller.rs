@@ -2,9 +2,7 @@
 
 use crate::app_runtime::{spawn_core_with, YeziGlobal};
 use crate::stores::SearchPageWrite;
-use crate::stores::{
-    build_apps_by_id, classify_online_error, AppStore, DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_TTL_MS,
-};
+use crate::stores::{build_apps_by_id, AppStore, DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_TTL_MS};
 use crate::utils::time::now_epoch_ms as now_ms;
 use gpui::{App, Context, Entity, WeakEntity};
 use std::collections::{HashMap, HashSet};
@@ -386,7 +384,7 @@ pub(super) fn show_first_online_page(
         &page.rows,
         &page.private_ids,
         &page.confirmed_other_ids,
-        page.is_stale,
+        page.stale.is_some(),
         cx,
     );
     let assembled = assemble_and_hydrate(store, page.rows);
@@ -439,7 +437,7 @@ fn spawn_online_first_page(
                     }
                     let has_private = !res.private_ids.is_empty();
                     let has_more = res.has_more;
-                    let stale = res.is_stale;
+                    let stale = res.stale.is_some();
                     let auth_generation = res.auth_generation;
                     let assembled = show_first_online_page(store, res, cx);
                     if !assembled.is_empty() {
@@ -465,7 +463,7 @@ fn spawn_online_first_page(
                 }
                 Err(err) => {
                     // 页面 `StatusBanner` 承担错误呈现（含限流登录/重试动作），不再叠加全局 Toast。
-                    store.search.online_error = Some(classify_online_error(&err.to_string()));
+                    store.search.online_error = Some(err.kind);
                 }
             }
             cx.notify();
@@ -526,7 +524,7 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
     let Some(global) = YeziGlobal::try_global(cx) else {
         app_store.update(cx, |s, cx| {
             s.search.is_loading_online_more = false;
-            s.search.online_more_error = Some(crate::stores::OnlineSearchErrorKind::Unavailable);
+            s.search.online_more_error = Some(yezi_core::FetchErrorKind::Unavailable);
             cx.notify();
         });
         return;
@@ -587,7 +585,7 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                         &page_res.rows,
                         &page_res.private_ids,
                         &page_res.confirmed_other_ids,
-                        page_res.is_stale,
+                        page_res.stale.is_some(),
                         cx,
                     );
                     let has_more = page_res.has_more;
@@ -597,18 +595,17 @@ pub fn load_more_online(app_store: &Entity<AppStore>, cx: &mut App) {
                         !page_res.private_ids.is_empty(),
                         PageSource::Network {
                             core: &core,
-                            stale: page_res.is_stale,
+                            stale: page_res.stale.is_some(),
                             auth_generation: page_res.auth_generation,
                         },
                     ))
                 }
                 Some(Err(err)) => {
                     // 有缓存时页码照常前进；只有未能续页时才给出原页重试。
-                    let kind = classify_online_error(&err.to_string());
                     if l2.is_some() {
-                        store.search.online_error = Some(kind);
+                        store.search.online_error = Some(err.kind);
                     } else {
-                        store.search.online_more_error = Some(kind);
+                        store.search.online_more_error = Some(err.kind);
                     }
                     l2.map(|mut p| {
                         (

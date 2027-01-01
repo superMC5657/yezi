@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ChevronRight, Compass, Download, House, Info, Search, Settings, Smartphone, UserRound, X } from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
 import logo from '../../../assets/brand/app-icon-small.svg';
+import { withoutDetails } from './catalog';
 import type { CatalogRow } from './commands';
 import { useStartup } from './useStartup';
 import { useFavorites } from './useFavorites';
@@ -18,7 +19,7 @@ import { DetailPage } from './DetailPage';
 import { shared, t } from './i18n';
 import { SettingsPage } from './SettingsPage';
 import { useAppearance, type AppearanceKey } from './appearance';
-import { Account, useAccountSession, type Purpose } from './useAccount';
+import { Account, useAccountEpoch, useAccountSession, type Purpose } from './useAccount';
 import { AccountDialog, AccountEntry } from './Account';
 
 const tabs = [
@@ -38,6 +39,8 @@ interface Route {
   choice?: AppearanceKey;
   downloads?: boolean;
   app?: CatalogRow;
+  /** Account generation that read `app`. */
+  reader?: number;
   overlay?: 'help' | 'install' | 'manage' | 'account' | Filter;
   purpose?: Purpose;
   install?: InstallTarget;
@@ -68,15 +71,26 @@ export function App() {
   const capabilities = startup.snapshot?.capabilities;
   const canDownload = capabilities?.apk_download === true;
   const appearance = useAppearance(startup.snapshot?.appearance, !!capabilities?.system_theme);
-  const favorites = useFavorites(startup.snapshot);
   const downloads = useDownloads(canDownload);
   const [route, setRoute] = useState(currentRoute);
-  const { tab, device, app, overlay } = route;
+  const { tab, device, overlay } = route;
   const [visitedSettings, setVisitedSettings] = useState(!!route.settings);
   const modal = !!(overlay || route.choice);
   const account = useAccountSession(startup, overlay === 'account', purpose => {
     if (!history.state?.overlay && !history.state?.choice) push({ ...route, overlay: 'account', purpose });
   });
+  const generation = account.snapshot?.generation;
+  const epoch = useAccountEpoch(generation);
+  const favorites = useFavorites(startup.snapshot, epoch);
+  // A detail page outlives sign-out in the history. Another account only gets the coordinates.
+  const app = useMemo(() => route.app?.cataloged === false && route.reader !== undefined && generation !== undefined
+    && route.reader !== generation ? withoutDetails(route.app) : route.app, [route.app, route.reader, generation]);
+  useLayoutEffect(() => {
+    if (!app || generation === undefined || route.reader === generation) return;
+    const next = { ...route, app, reader: generation };
+    history.replaceState(next, '');
+    setRoute(next);
+  }, [app, generation, route]);
   const installs = useInstalls(capabilities, downloads, startup.reload, install => {
     if (!history.state?.overlay && !history.state?.choice) push({ ...route, overlay: 'install', install });
   });
@@ -168,17 +182,17 @@ export function App() {
     }
   }
 
-  const open = (app: CatalogRow) => push({ tab, app });
+  const open = (app: CatalogRow) => push({ tab, app, reader: generation });
   const manage = (management: ManagementTarget) => push({ ...route, overlay: 'manage', management });
   const topic = device && capabilities?.device ? t('设备信息说明', 'About device info') : route.downloads && canDownload && !app ? t('下载说明', 'About downloads') : t('数据来源', 'Data sources');
   function renderSubpage() {
     if (device) return capabilities?.device ? <Device {...startup} /> : unavailable;
     if (startup.readFailed && !startup.snapshot) return <Notice retry={startup.retry}>{t('无法打开本地目录', 'Can\'t open the local catalog')}</Notice>;
     if (!app) return null;
-    return <DetailPage key={app.id} app={app} favorites={favorites} downloads={canDownload ? downloads : undefined}
+    return <DetailPage key={app.id + (app.cataloged === false ? ':' + epoch : '')} app={app} favorites={favorites} downloads={canDownload ? downloads : undefined}
       manage={manage} refreshOnOpen={refreshApp.current === app.id}
       automatic={tab !== 'mine'} offline={startup.offline}
-      revision={startup.snapshot && startup.catalogRevision + ':' + startup.snapshot.generation} />;
+      revision={startup.snapshot && [startup.catalogRevision, startup.snapshot.generation, epoch].join(':')} />;
   }
   function openTaskDetail(id: string) {
     if (document.activeElement instanceof HTMLElement) taskTrigger.current = document.activeElement;
@@ -218,7 +232,7 @@ export function App() {
           {tab === 'home' && <HomePage startup={startup} open={open} discover={() => navigate('discover')} />}
         </main>
         {discovered && (
-          <DiscoverPage ref={readDiscover} initial={route.suspendedSearch ?? route.discover} platform={capabilities?.platform}
+          <DiscoverPage ref={readDiscover} initial={route.suspendedSearch ?? route.discover} platform={capabilities?.platform} account={epoch}
             searching={!!(route.search || route.suspendedSearch)} searchButton={searchButton} startup={startup} open={open}
             hidden={subpage || tab !== 'discover'} overlay={overlay} showFilter={overlay => push({ tab, overlay })} />
         )}

@@ -262,6 +262,7 @@ function mapDemoTrendRow(t: DemoTrendRow, includeGain: boolean): TrendRepoRespon
 export function demoTrendBoard(board: TrendBoardId): TrendBoardResponse {
   if (board === 'daily') {
     return {
+      growth_period: 'today',
       repos: DEMO_TREND_SNAPSHOT.daily.map((t) => mapDemoTrendRow(t, true)),
       status: 'ok',
       stale: false,
@@ -269,6 +270,7 @@ export function demoTrendBoard(board: TrendBoardId): TrendBoardResponse {
   }
   if (board === 'weekly') {
     return {
+      growth_period: 'week',
       repos: DEMO_TREND_SNAPSHOT.weekly.map((t) => mapDemoTrendRow(t, true)),
       status: 'ok',
       stale: false,
@@ -276,6 +278,7 @@ export function demoTrendBoard(board: TrendBoardId): TrendBoardResponse {
   }
   if (board === 'monthly') {
     return {
+      growth_period: 'month',
       repos: DEMO_TREND_SNAPSHOT.monthly.map((t) => mapDemoTrendRow(t, true)),
       status: 'ok',
       stale: false,
@@ -283,6 +286,7 @@ export function demoTrendBoard(board: TrendBoardId): TrendBoardResponse {
   }
   if (board === 'new') {
     return {
+      growth_period: 'week',
       repos: DEMO_TREND_SNAPSHOT.weekly.map((t) => mapDemoTrendRow(t, false)),
       status: 'ok',
       stale: false,
@@ -298,5 +302,5 @@ export function demoTrendBoard(board: TrendBoardId): TrendBoardResponse {
         a.id.localeCompare(b.id),
     );
   }
-  return { repos: items, status: 'ok', stale: false };
+  return { repos: items, growth_period: 'today', status: 'ok', stale: false };
 }

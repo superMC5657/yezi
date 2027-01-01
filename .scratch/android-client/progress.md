@@ -17,11 +17,13 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | 09A | 本轮之前完成 | 见证据 | 完成 | 2 | 截至 `1cf77df7` | [复验](../android-09a-platform/evidence/review/README.md) |
 | 10 | 本轮之前完成 | 见证据 | 完成 | 2 | 截至 `62e51e35` | [复验](../android-10-account/evidence/review/README.md) |
-| 11 开发 | 待创建 | 待记录 | 未开始 | – | – | – |
-| 11 Review & Fix | 待创建 | 同上 | 未开始 | 0 | – | – |
-| 12 开发 | 待创建 | 待记录 | 未开始 | – | – | – |
+| 11 开发 | `local_89d541f1-5e1c-4c40-b653-c467d77ae43e` | `d76de07c68731021c39284b23657554f9a1ded62` | 完成 | – | `00dbe41e`–`fe2499ef`，10 个 | 12 条中 11 条通过，11-01 第 4 条的分享留给 19。[证据](../android-11-discovery/evidence/README.md) |
+| 11 Review & Fix | `local_1c983283-554c-44d2-b12e-7a41b73de800` | `d76de07c68731021c39284b23657554f9a1ded62` | 完成 | 2 | `526c0d63`–`90dc1cd5`，11 个 | Standards 25 项、Spec 22 项均已修复，最终产品 `a9b7d5af`。[复验](../android-11-discovery/evidence/review/README.md) |
+| 12 开发 | 创建中 | 本行所在提交 | 进行中 | – | – | – |
 | 12 Review & Fix | 待创建 | 同上 | 未开始 | 0 | – | – |
 
 ## 阻塞与未验证
 
 - ARM64 真机和正式发布条件未通过，沿用 [08 的结论](../android-08-release/evidence/decision.md)。
+- 11-01 第 4 条的分享由 19-03 复验，「移入收录」由 15-01 接入。
+- 11 没有真实 GitHub 登录、API 24 和 iOS 设备证据。整榜限流只用固定响应验证，桌面窗口没有人工操作。

@@ -502,8 +502,7 @@ mod tests {
                 s.search.is_searching_local = local;
                 s.search.is_searching_online = online;
                 s.search.online_search_performed = true;
-                s.search.online_error =
-                    error.then_some(crate::stores::OnlineSearchErrorKind::Network);
+                s.search.online_error = error.then_some(yezi_core::FetchErrorKind::Network);
                 cx.notify();
             });
             vcx.update(|window, cx| {
@@ -693,8 +692,7 @@ mod tests {
                         rows: vec![row],
                         sid: "list".into(),
                         has_more: false,
-                        is_stale: stale,
-                        stale_reason: None,
+                        stale: stale.then_some(yezi_core::FetchErrorKind::Unavailable),
                         private_ids: vec![],
                         confirmed_other_ids: if confirmed { vec![id.into()] } else { vec![] },
                     },
@@ -788,8 +786,7 @@ mod tests {
                 ],
                 sid: "mixed".into(),
                 has_more: false,
-                is_stale: false,
-                stale_reason: None,
+                stale: None,
                 private_ids: vec!["Org/Secret".into()],
                 confirmed_other_ids: vec![],
             };
@@ -894,8 +891,7 @@ mod tests {
                     rows: Vec::new(),
                     sid: "filtered".into(),
                     has_more: true,
-                    is_stale: false,
-                    stale_reason: None,
+                    stale: None,
                     private_ids: Vec::new(),
                     confirmed_other_ids: Vec::new(),
                 },

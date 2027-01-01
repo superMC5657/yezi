@@ -3,7 +3,7 @@ use super::http::{
     should_notify_trends_auth_expired, trends_auth_headers, TrendSend, TrendVia,
     DOFORCE_RETRY_DEFAULT_WAIT_MS,
 };
-use super::models::{TrendBoardId, TrendBoardResponse, TrendErrorKind, TrendRepoItem};
+use super::models::{TrendBoardId, TrendBoardResponse, TrendRepoItem};
 use super::parse::{
     healthy_score, parse_compact_number, parse_doforce_json, parse_github_search_json,
     parse_trending_html, sort_healthy, sort_rising,
@@ -16,6 +16,7 @@ use super::service::{
 };
 use crate::test_support::{dead_addr, serve, Reply};
 use std::time::Duration;
+use yezi_model::FetchErrorKind;
 
 fn direct_client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
@@ -317,6 +318,8 @@ fn url_and_cache_key_helpers_and_l2_codec() {
     // 兼容历史 camelCase starsGained 与当前 snake_case stars_gained
     let legacy = r#"{"v":2,"items":[{"id":"Test/Repo","stars":100,"starsGained":12,"forks":10},{"id":"bad id"}]}"#;
     let decoded = decode_trend_l2_payload(legacy).unwrap();
+    assert!(decoded.languages_missing);
+    let decoded = decoded.repos;
     assert_eq!(decoded.len(), 1);
     assert_eq!(decoded[0].id, "test/repo");
     assert_eq!(decoded[0].stars_gained, Some(12));
@@ -324,7 +327,7 @@ fn url_and_cache_key_helpers_and_l2_codec() {
     let encoded = encode_trend_l2_payload(&decoded).unwrap();
     assert!(encoded.len() <= TREND_DB_PAYLOAD_MAX_BYTES);
     let roundtrip = decode_trend_l2_payload(&encoded).unwrap();
-    assert_eq!(roundtrip, decoded);
+    assert_eq!(roundtrip.repos, decoded);
 
     // 超 32 KiB 跳过
     let huge: Vec<TrendRepoItem> = (0..1500)
@@ -346,17 +349,22 @@ fn url_and_cache_key_helpers_and_l2_codec() {
 
 #[test]
 fn trend_board_response_serializes_kebab_case_enums() {
-    let ok_json = serde_json::to_value(TrendBoardResponse::ok(vec![], true)).unwrap();
+    let board = TrendBoardId::Rising;
+    let ok_json = serde_json::to_value(TrendBoardResponse::ok(board, vec![], true)).unwrap();
+    assert_eq!(ok_json["growth_period"], "today");
     assert_eq!(ok_json["status"], "ok");
     assert_eq!(ok_json["stale"], true);
     assert!(ok_json.get("error_kind").is_none());
 
     let empty_json =
-        serde_json::to_value(TrendBoardResponse::from_rows(Default::default())).unwrap();
+        serde_json::to_value(TrendBoardResponse::from_rows(board, Default::default())).unwrap();
     assert_eq!(empty_json["status"], "empty");
 
-    let err_json =
-        serde_json::to_value(TrendBoardResponse::error(TrendErrorKind::RateLimited)).unwrap();
+    let err_json = serde_json::to_value(TrendBoardResponse::error(
+        board,
+        FetchErrorKind::RateLimited,
+    ))
+    .unwrap();
     assert_eq!(err_json["status"], "error");
     assert_eq!(err_json["error_kind"], "rate-limited");
 }
@@ -377,7 +385,8 @@ fn board_languages_reach_the_query_or_the_row_and_reject_query_syntax() {
     assert_eq!(rows[0].language.as_deref(), Some("Rust"));
     assert_eq!(rows[1].language, None);
     let stored = decode_trend_l2_payload(&encode_trend_l2_payload(&rows).unwrap()).unwrap();
-    assert_eq!(stored[0].language.as_deref(), Some("Rust"));
+    assert!(!stored.languages_missing);
+    assert_eq!(stored.repos[0].language.as_deref(), Some("Rust"));
 }
 
 #[tokio::test]
@@ -413,6 +422,29 @@ async fn cached_boards_report_their_time_and_filter_one_document_by_language() {
     assert_eq!(none.status, super::models::TrendBoardStatus::Empty);
     assert_eq!(none.cached_at, all.cached_at);
     assert!(board(Some("go\"")).await.is_err());
+}
+
+/// 上游一个语言也没给时，按语言筛选得到空榜，不为此每次重取。
+#[tokio::test]
+async fn a_document_without_languages_is_not_fetched_again_for_each_language() {
+    let host = crate::TestCatalogHost::test_with(
+        crate::db::Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+    );
+    let rows = parse_doforce_json(r#"[{"repo":"a/one","change":"3"}]"#).unwrap();
+    let payload = encode_trend_l2_payload(&rows).unwrap();
+    let at = crate::now_secs() - 100;
+    {
+        let db = crate::CatalogHost::db(&host).unwrap();
+        db.save_trend_board_cache("doforce||", "doforce", &payload)
+            .unwrap();
+        db.exec_write("UPDATE trend_board_cache SET cached_at=?1", [at])
+            .unwrap();
+    }
+    let reply = super::get_trend_board(&host, "rising", Some("Rust"), None, false);
+    let reply = reply.await.unwrap();
+    assert_eq!(reply.status, super::models::TrendBoardStatus::Empty);
+    assert_eq!((reply.stale, reply.cached_at), (false, Some(at)));
 }
 
 #[test]
@@ -458,7 +490,7 @@ async fn shared_trend_result_retains_stale_status_and_business_failure() {
     let (a, b) = tokio::join!(
         flights.run("doforce", || async {
             tokio::task::yield_now().await;
-            TrendBoardResponse::ok(vec![], true)
+            TrendBoardResponse::ok(TrendBoardId::Rising, vec![], true)
         }),
         flights.run("doforce", || async {
             panic!("a second loader must not run");
@@ -467,8 +499,8 @@ async fn shared_trend_result_retains_stale_status_and_business_failure() {
     assert!(a.stale && b.stale);
     let next = flights
         .run("doforce", || async {
-            TrendBoardResponse::error(TrendErrorKind::Unavailable)
+            TrendBoardResponse::error(TrendBoardId::Rising, FetchErrorKind::Unavailable)
         })
         .await;
-    assert_eq!(next.error_kind, Some(TrendErrorKind::Unavailable));
+    assert_eq!(next.error_kind, Some(FetchErrorKind::Unavailable));
 }

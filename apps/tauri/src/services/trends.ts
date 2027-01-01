@@ -2,7 +2,6 @@
 
 export {
   TREND_BOARD_IDS,
-  boardGainKey,
   createTrendBoardSession,
   fetchTrendsResult,
   resolveTrendBoard,

@@ -163,10 +163,7 @@ impl BatchStop {
             .is_some_and(|v| v == "0");
         if status == 401 {
             self.stop();
-        } else if exhausted
-            || status == 429
-            || (status == 403 && headers.contains_key(reqwest::header::RETRY_AFTER))
-        {
+        } else if exhausted || quota_refused(status, headers) {
             self.stop();
             self.cooldown.pause(&self.key, headers, exhausted);
         }
@@ -193,17 +190,20 @@ pub(crate) async fn get_with_etag_diag_inner(
     let start = std::time::Instant::now();
     let mut rate_summary: Option<String> = None;
     let mut seen_status = None;
+    let mut rate_limited = false;
     use yezi_net::executor::{HttpError, HttpExecutor, HttpRequestSpec};
     let mut spec = HttpRequestSpec {
         observe_host_quota: Some("github.com"),
+        // 403 既可能是限流也可能是拒绝访问，正文用来区分。
+        forbidden_body_bytes: 4096,
         ..HttpRequestSpec::api_get()
     };
     if batch.is_some() {
         spec.retry_policy = yezi_net::executor::D7Policy::Never;
-        spec.forbidden_body_bytes = 4096;
     }
     let got = HttpExecutor::get_with_client(spec, client, &url, &headers, |r| {
         seen_status = Some(r.status().as_u16());
+        rate_limited = quota_refused(r.status().as_u16(), r.headers());
         if let Some(stop) = batch {
             stop.observe(r.status().as_u16(), r.headers());
         }
@@ -231,15 +231,17 @@ pub(crate) async fn get_with_etag_diag_inner(
                     e => crate::log_support::short_reason(&e.to_string()),
                 }),
                 rate_summary,
+                rate_limited,
             };
             return (EtagGetOutcome::Failed, diag, false);
         }
     };
     let status = res.status();
-    if let Some(stop) = batch {
-        if status == reqwest::StatusCode::FORBIDDEN
-            && super::graphql::mentions_rate_limit(&String::from_utf8_lossy(&res.body))
-        {
+    if status == reqwest::StatusCode::FORBIDDEN
+        && super::graphql::mentions_rate_limit(&String::from_utf8_lossy(&res.body))
+    {
+        rate_limited = true;
+        if let Some(stop) = batch {
             stop.stop();
             stop.cooldown.pause(&stop.key, res.headers(), false);
         }
@@ -256,6 +258,7 @@ pub(crate) async fn get_with_etag_diag_inner(
         bytes: 0,
         err_reason: None,
         rate_summary,
+        rate_limited,
     };
     if status == reqwest::StatusCode::NOT_MODIFIED {
         return (EtagGetOutcome::NotModified, diag, has_next);
@@ -279,16 +282,21 @@ pub(crate) async fn get_with_etag_diag_inner(
     (EtagGetOutcome::Fresh { text, etag }, diag, has_next)
 }
 
+/// 响应头表明请求因配额被拒。
+fn quota_refused(status: u16, headers: &HeaderMap) -> bool {
+    let exhausted = headers
+        .get("x-ratelimit-remaining")
+        .is_some_and(|v| v == "0");
+    status == 429
+        || (status == 403 && (exhausted || headers.contains_key(reqwest::header::RETRY_AFTER)))
+}
+
 /// 供界面区分提示的失败原因。403 只在确认是配额时算限流。
-pub(crate) fn failure_kind(
-    diag: &crate::log_support::HttpDiag,
-    limited: bool,
-) -> crate::trends::models::TrendErrorKind {
-    use crate::trends::models::TrendErrorKind::*;
+pub(crate) fn failure_kind(diag: &crate::log_support::HttpDiag) -> yezi_model::FetchErrorKind {
+    use yezi_model::FetchErrorKind::*;
     let timed_out = |reason: &String| *reason == yezi_net::executor::HttpError::Timeout.to_string();
     match diag.status {
-        Some(429) => RateLimited,
-        Some(403) if limited => RateLimited,
+        _ if diag.rate_limited => RateLimited,
         _ if diag.err_reason.as_ref().is_some_and(timed_out) => Timeout,
         Some(_) => Unavailable,
         None => Network,

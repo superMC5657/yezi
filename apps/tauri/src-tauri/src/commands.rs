@@ -2493,8 +2493,10 @@ mod shared_data_tests {
             assert_eq!(startup["cached_updates"], json!([]));
             assert_eq!(startup["downloads"][0]["task_id"], ID);
             assert_eq!(startup["downloads"][0]["attempt_id"], 42);
-            let rows = invoke("search_apps", json!({"query":"LocalSend"})).unwrap();
-            assert!(rows.as_array().unwrap().iter().any(|row| row["id"] == ID));
+            for query in ["LocalSend".into(), format!("https://github.com/{ID}")] {
+                let rows = invoke("search_apps", json!({ "query": query })).unwrap();
+                assert!(rows.as_array().unwrap().iter().any(|row| row["id"] == ID));
+            }
             let matches = invoke("scan_and_match_local_apps", json!({})).unwrap();
             assert_eq!(matches.as_array().unwrap().len(), 1);
             assert_eq!(matches[0]["catalog_id"], ID);

@@ -3,13 +3,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
 use yezi_core::db::UI_PREF_TRENDS_OPTS;
 use yezi_core::models::{repo_card_is_fresh, AppSummary, HydratedRepoCard};
 use yezi_core::services::{TrendEnrichRequest, TrendEnrichedCard};
 use yezi_core::trends::models::{
-    TrendBoardId, TrendBoardResponse, TrendBoardStatus, TrendErrorKind, TrendRepoItem,
+    TrendBoardId, TrendBoardResponse, TrendBoardStatus, TrendRepoItem,
 };
+use yezi_core::FetchErrorKind;
 
 use crate::stores::platform_filter::{match_platform_set_with_loading, PlatformId};
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
@@ -29,15 +29,15 @@ pub const ALL_TREND_BOARDS: &[TrendBoardId] = &[
     TrendBoardId::Healthy,
 ];
 
-/// 将 Core `ui_prefs_key` 常量重导出，供视图保存 `ui.trends.opts` 时引用。
+/// 榜单偏好的键，格式由核心的 `parse_trend_board_pref` 与 `encode_trend_board_pref` 统一。
 pub const TRENDS_PREFS_KEY: &str = UI_PREF_TRENDS_OPTS;
 
 /// 规范化仓库 ID 为去空白小写键。
 pub fn normalize_id(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
 }
-/// 持久化到 `ui.trends.opts` 的筛选首选项。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 当前榜单的筛选项。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrendOpts {
     pub board: TrendBoardId,
 }
@@ -55,19 +55,6 @@ impl TrendOpts {
     pub fn cache_key(&self) -> String {
         self.board.as_str().to_owned()
     }
-}
-
-/// 从 `ui.trends.opts` JSON 文本容错恢复 [`TrendOpts`]。
-pub fn parse_trend_opts(raw: Option<&str>) -> TrendOpts {
-    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return TrendOpts::default();
-    };
-    serde_json::from_str::<TrendOpts>(text).unwrap_or_default()
-}
-
-/// 序列化 [`TrendOpts`] 为持久化 JSON。
-pub fn serialize_trend_opts(opts: &TrendOpts) -> Option<String> {
-    serde_json::to_string(opts).ok()
 }
 
 const BOARD_CACHE_CAPACITY: usize = 200;
@@ -169,7 +156,7 @@ pub struct TrendSessionState {
     pub loading: bool,
     pub refreshing: bool,
     pub enriching: bool,
-    pub error_kind: Option<TrendErrorKind>,
+    pub error_kind: Option<FetchErrorKind>,
     pub stale: bool,
     pub repos: Vec<TrendRepoItem>,
     l1_boards: TrendBoardCache,
@@ -219,7 +206,7 @@ impl TrendSessionState {
         self.stale = response.stale;
         match response.status {
             TrendBoardStatus::Error => {
-                self.error_kind = Some(response.error_kind.unwrap_or(TrendErrorKind::Unavailable));
+                self.error_kind = Some(response.error_kind.unwrap_or(FetchErrorKind::Unavailable));
                 if !response.repos.is_empty() {
                     self.repos = response.repos.clone();
                 }
@@ -238,7 +225,7 @@ impl TrendSessionState {
     }
 
     /// 落定榜单异步失败（IPC / runtime 异常）；若 `gen != self.board_gen` 则丢弃。
-    pub fn apply_board_error(&mut self, gen: u64, kind: TrendErrorKind) -> bool {
+    pub fn apply_board_error(&mut self, gen: u64, kind: FetchErrorKind) -> bool {
         if gen != self.board_gen {
             return false;
         }
@@ -328,6 +315,7 @@ impl TrendSessionState {
             updated_at,
             confirmed_other,
             assets_incomplete,
+            ..
         } in summaries
         {
             let lower = normalize_id(&app.core.id);
@@ -469,18 +457,18 @@ pub fn trend_row_visible(
         }
 }
 
-/// 将核心错误文本归类到 [`TrendErrorKind`]。
-pub fn classify_trend_error(err: &str) -> TrendErrorKind {
+/// 将核心错误文本归类到 [`FetchErrorKind`]。
+pub fn classify_trend_error(err: &str) -> FetchErrorKind {
     let lower = err.to_ascii_lowercase();
     if lower.contains("timeout") || lower.contains("timed out") {
-        TrendErrorKind::Timeout
+        FetchErrorKind::Timeout
     } else if lower.contains("429") || lower.contains("rate limit") || lower.contains("rate_limit")
     {
-        TrendErrorKind::RateLimited
+        FetchErrorKind::RateLimited
     } else if lower.contains("network") || lower.contains("connect") || lower.contains("dns") {
-        TrendErrorKind::Network
+        FetchErrorKind::Network
     } else {
-        TrendErrorKind::Unavailable
+        FetchErrorKind::Unavailable
     }
 }
 
@@ -513,14 +501,14 @@ mod tests {
         assert!(session.apply_board_response(
             gen,
             &key,
-            TrendBoardResponse::ok(repos.clone(), false)
+            TrendBoardResponse::ok(TrendBoardId::Weekly, repos.clone(), false)
         ));
         let original = session.l1_boards.entries[&key].received_at;
         let (gen, key) = session.begin_fetch(true);
         assert!(session.apply_board_response(
             gen,
             &key,
-            TrendBoardResponse::ok(repos.clone(), true)
+            TrendBoardResponse::ok(TrendBoardId::Weekly, repos.clone(), true)
         ));
         assert!(session.stale);
         assert_eq!(session.repos, repos);
@@ -544,6 +532,7 @@ mod tests {
             gen,
             &key,
             TrendBoardResponse {
+                growth_period: yezi_core::trends::models::GrowthPeriod::Week,
                 repos: ids.iter().map(|id| sample_repo(id, 1, None)).collect(),
                 status: TrendBoardStatus::Ok,
                 error_kind: None,
@@ -589,6 +578,7 @@ mod tests {
             gen,
             [TrendEnrichedCard {
                 assets_incomplete: false,
+                failure: None,
                 confirmed_other: false,
                 summary: cards[2].summary.clone(),
                 updated_at: 0,
@@ -605,6 +595,7 @@ mod tests {
             gen,
             [TrendEnrichedCard {
                 assets_incomplete: false,
+                failure: None,
                 confirmed_other: false,
                 summary: cards[1].summary.clone(),
                 updated_at: now,
@@ -617,6 +608,7 @@ mod tests {
             forced,
             cards.into_iter().skip(1).map(|c| TrendEnrichedCard {
                 assets_incomplete: false,
+                failure: None,
                 confirmed_other: c.summary.core.repo == "beacon",
                 summary: c.summary,
                 updated_at: now,
@@ -645,6 +637,7 @@ mod tests {
         assert!(gen2 > gen1);
 
         let stale_resp = TrendBoardResponse {
+            growth_period: yezi_core::trends::models::GrowthPeriod::Week,
             repos: vec![sample_repo("old/repo", 100, Some(10))],
             status: TrendBoardStatus::Ok,
             error_kind: None,
@@ -655,10 +648,11 @@ mod tests {
         assert!(session.repos.is_empty());
 
         let fresh_resp = TrendBoardResponse {
+            growth_period: yezi_core::trends::models::GrowthPeriod::Week,
             repos: vec![sample_repo("new/repo", 500, Some(50))],
             status: TrendBoardStatus::Ok,
             // 旧榜附带失败原因时仍按旧榜展示，不进入错误态。
-            error_kind: Some(TrendErrorKind::RateLimited),
+            error_kind: Some(FetchErrorKind::RateLimited),
             stale: true,
             cached_at: Some(1),
         };
@@ -670,20 +664,6 @@ mod tests {
     }
 
     #[test]
-    fn trend_opts_roundtrips_and_handles_corrupt_json() {
-        let opts = TrendOpts {
-            board: TrendBoardId::Healthy,
-        };
-        let legacy = r#"{"board":"healthy","language":"rust","category":"dev-tools"}"#;
-        assert_eq!(parse_trend_opts(Some(legacy)), opts);
-        let encoded = serialize_trend_opts(&opts).expect("serialize opts");
-        assert_eq!(encoded, r#"{"board":"healthy"}"#);
-        assert_eq!(parse_trend_opts(Some(&encoded)), opts);
-        assert_eq!(parse_trend_opts(Some("{invalid")), TrendOpts::default());
-        assert_eq!(parse_trend_opts(None), TrendOpts::default());
-    }
-
-    #[test]
     fn trend_session_preserves_none_stars_gained_without_zero_fill() {
         let mut session = TrendSessionState::default();
         let (gen, key) = session.begin_fetch(false);
@@ -691,6 +671,7 @@ mod tests {
             gen,
             &key,
             TrendBoardResponse {
+                growth_period: yezi_core::trends::models::GrowthPeriod::Week,
                 repos: vec![sample_repo("a/b", 42, None)],
                 status: TrendBoardStatus::Ok,
                 error_kind: None,
@@ -719,10 +700,18 @@ mod issue24_cache_tests {
             ("healthy", 300),
         ] {
             let mut cache = TrendBoardCache::default();
-            cache.write(key, TrendBoardResponse::ok(Vec::new(), false), base);
+            cache.write(
+                key,
+                TrendBoardResponse::ok(TrendBoardId::Weekly, Vec::new(), false),
+                base,
+            );
             let just_before = base + Duration::from_secs(ttl - 1);
             assert!(cache.read(key, just_before).is_some());
-            cache.write(key, TrendBoardResponse::ok(Vec::new(), true), just_before);
+            cache.write(
+                key,
+                TrendBoardResponse::ok(TrendBoardId::Weekly, Vec::new(), true),
+                just_before,
+            );
             assert!(cache.read(key, base + Duration::from_secs(ttl)).is_none());
             assert!(cache.entries.is_empty());
         }
@@ -731,14 +720,14 @@ mod issue24_cache_tests {
         for i in 0..BOARD_CACHE_CAPACITY {
             cache.write(
                 &format!("daily|{i}"),
-                TrendBoardResponse::ok(Vec::new(), false),
+                TrendBoardResponse::ok(TrendBoardId::Weekly, Vec::new(), false),
                 base,
             );
         }
         assert!(cache.read("daily|0", base).is_some());
         cache.write(
             "daily|last",
-            TrendBoardResponse::ok(Vec::new(), false),
+            TrendBoardResponse::ok(TrendBoardId::Weekly, Vec::new(), false),
             base,
         );
         assert_eq!(cache.entries.len(), BOARD_CACHE_CAPACITY);

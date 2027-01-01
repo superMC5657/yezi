@@ -1,0 +1,48 @@
+a9b7d5af Windows MSVC, cargo test --locked --workspace --no-fail-fast, exit 0
+program | passed | failed | ignored | filtered
+xtask unittests src\main.rs | 19 | 0 | 0 | 0
+bump tests\bump.rs | 1 | 0 | 0 | 0
+yezi_assets unittests src\lib.rs | 49 | 0 | 1 | 0
+yezi_catalog unittests src\lib.rs | 610 | 0 | 0 | 0
+catalog_working_directory tests\catalog_working_directory.rs | 1 | 0 | 0 | 0
+yezi_core unittests src\lib.rs | 462 | 0 | 5 | 0
+architecture_guards tests\architecture_guards.rs | 29 | 0 | 0 | 0
+domain27_detail_order tests\domain27_detail_order.rs | 1 | 0 | 0 | 0
+plugin_distribution tests\plugin_distribution.rs | 0 | 0 | 3 | 0
+tauri_upgrade_bridge tests\tauri_upgrade_bridge.rs | 5 | 0 | 0 | 0
+yezi_db unittests src\lib.rs | 166 | 0 | 0 | 0
+yezi_desktop unittests src\lib.rs | 361 | 0 | 3 | 0
+yezi_gpui unittests src\main.rs | 712 | 0 | 11 | 0
+wheel_glide tests\wheel_glide.rs | 4 | 0 | 0 | 0
+yezi_mobile unittests src\lib.rs | 46 | 0 | 0 | 0
+yezi_model unittests src\lib.rs | 62 | 0 | 0 | 0
+launchpad_discussions tests\launchpad_discussions.rs | 1 | 0 | 0 | 0
+launchpad_projects tests\launchpad_projects.rs | 1 | 0 | 0 | 0
+shared_fixtures tests\shared_fixtures.rs | 2 | 0 | 0 | 0
+yezi_net unittests src\lib.rs | 201 | 0 | 0 | 0
+yezi_plugins unittests src\lib.rs | 94 | 0 | 26 | 0
+execution_modes tests\execution_modes.rs | 0 | 0 | 3 | 0
+yezi_recommend unittests src\lib.rs | 32 | 0 | 0 | 0
+yezi_scanner unittests src\lib.rs | 92 | 0 | 3 | 0
+yezi_lib unittests src\lib.rs | 35 | 0 | 3 | 0
+blocking_facade_commands tests\blocking_facade_commands.rs | 4 | 0 | 0 | 0
+client_update_ipc tests\client_update_ipc.rs | 1 | 0 | 0 | 0
+detail_asset_order_ipc tests\detail_asset_order_ipc.rs | 1 | 0 | 0 | 0
+latest_catalog_page_ipc tests\latest_catalog_page_ipc.rs | 2 | 0 | 0 | 0
+native_readme tests\native_readme.rs | 0 | 0 | 1 | 0
+readme_ipc tests\readme_ipc.rs | 1 | 0 | 0 | 0
+startup_ipc tests\startup_ipc.rs | 1 | 0 | 0 | 0
+TOTAL | 2996 | 0 | 59 | 0
+
+pnpm --dir apps/mobile check | 13 files, 269 passed, tsc clean | exit 0
+pnpm --dir apps/mobile build | exit 0
+pnpm --dir apps/tauri check | 198 files, 2593 passed, 1 skipped, tsc clean | exit 0
+pnpm --dir apps/tauri build | exit 0
+pnpm --dir apps/tauri build:demo | exit 0
+cargo clippy --locked --workspace --all-targets -- -D warnings | exit 0
+cargo fmt --all --check | exit 0
+cargo build --locked -p yezi-tauri -p yezi-gpui | exit 0
+python -B scripts/check-android-core.py | AArch64 Android, NEEDED libc.so libdl.so libm.so | exit 0
+python -B apps/mobile/tests/test_check_apk.py | 9 passed | exit 0
+render.py base 15, --settings 19, --apk 9, --downloads 13, --installs 14, --updates 11, --discovery 45 | all exit 0
+account_render.py 56 | exit 0

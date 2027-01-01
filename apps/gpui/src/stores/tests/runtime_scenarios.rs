@@ -1123,6 +1123,7 @@ fn view_shell_production_rows(cx: &mut TestAppContext) {
                         let mut v = TrendsView::new(store.clone(), cx);
                         v.set_test_response(
                             TrendBoardResponse {
+                                growth_period: yezi_core::trends::models::GrowthPeriod::Week,
                                 repos: apps
                                     .iter()
                                     .map(|a| TrendRepoItem {
@@ -1700,7 +1701,7 @@ fn view_shell_search_sections(cx: &mut TestAppContext) {
             check_viewport(&mut window, &shell, local.max(online));
             if local == 0 {
                 store.update(&mut window, |s, cx| {
-                    s.search.online_error = Some(crate::stores::OnlineSearchErrorKind::Network);
+                    s.search.online_error = Some(yezi_core::FetchErrorKind::Network);
                     cx.notify();
                 });
                 let content = shell.read_with(&window, |s, _| s.view_shell().clone());

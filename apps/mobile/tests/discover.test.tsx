@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { App } from '../src/App';
 import { CMD, type CatalogRow } from '../src/commands';
-import type { BrowsePage, CardReply, LocalFilter, OnlineMode, OnlinePage, TrendBoard, TrendRow } from '../src/discover';
+import type { BrowsePage, CardReply, FoundPlatforms, LocalFilter, OnlineMode, OnlinePage, TrendBoard, TrendRow } from '../src/discover';
 import { browseAndroid, installAndroid, ios } from './platforms';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -22,14 +22,15 @@ const listing = (items: CatalogRow[], extra: Partial<BrowsePage> = {}): BrowsePa
 const found = (items: CatalogRow[], extra: Partial<OnlinePage> = {}): OnlinePage => ({
   items, page: 1, has_more: false, duplicates: 0, stale: false, revalidate: false, cached_at: 1_790_000_000, error: null, ...extra,
 });
-const ranked = (app: CatalogRow, extra: Partial<TrendRow> = {}): TrendRow => ({ ...app, needs_card: false, ...extra });
+const ranked = (app: CatalogRow, extra: Partial<TrendRow> = {}): TrendRow => ({ ...app, needs_card: false, card_expired: false, ...extra });
 const PERIOD = { daily: 'today', weekly: 'week', monthly: 'month', new: 'week', rising: 'today', healthy: 'today' } as const;
 const board = (name: TrendBoard['board'], items: TrendRow[], extra: Partial<TrendBoard> = {}): TrendBoard => ({
   board: name, growth_period: PERIOD[name], status: 'ok', error_kind: null, stale: false, cached_at: 1_790_000_000, items, ...extra,
 });
 
+type Browse = LocalFilter & { page: number; found: FoundPlatforms[] };
 interface Backend {
-  browse: (filter: LocalFilter & { page: number }) => BrowsePage | Promise<BrowsePage>;
+  browse: (filter: Browse) => BrowsePage | Promise<BrowsePage>;
   online: (args: { query: string; page: number; mode: OnlineMode }) => OnlinePage | Promise<OnlinePage>;
   board: (args: { board: TrendBoard['board'] | null; language: string | null; force: boolean }) => TrendBoard | Promise<TrendBoard>;
   cards: (args: { board: string; appIds: string[]; force: boolean }) => CardReply[] | Promise<CardReply[]>;
@@ -38,6 +39,9 @@ interface Backend {
 }
 let backend: Backend;
 let history_: string[];
+let favorites: CatalogRow[];
+/** What the core reports about the account. Every sign-in or sign-out raises the generation. */
+let account: { status: string; generation: number; attempt: number; flow: string; user?: object };
 let capabilities = browseAndroid;
 const api = vi.mocked(invoke);
 const calls = (command: string) => api.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
@@ -61,6 +65,15 @@ const connect = (online: boolean) => act(async () => {
   window.dispatchEvent(new Event(online ? 'online' : 'offline'));
 });
 const signal = (name: string) => act(async () => { window.dispatchEvent(new Event(name)); });
+const signedIn = (generation: number) => ({
+  status: 'signed_in', generation, attempt: 0, flow: 'idle',
+  user: { login: 'me', avatar_url: '', has_list_scope: true, has_org_scope: true, is_expired: false },
+});
+/** Another account signs in, which the native side announces. */
+async function switchAccount() {
+  account = signedIn(account.generation + 1);
+  await signal('yezi://account-changed');
+}
 const badges = () => within(screen.getByRole('dialog')).queryAllByRole('checkbox').map(item => item.textContent);
 /** What a screen reader says after the name of a row. */
 const described = (name: string) => button(`查看 ${name} 详情`).getAttribute('aria-describedby')!.split(' ')
@@ -108,6 +121,8 @@ beforeEach(() => {
   vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
   capabilities = browseAndroid;
   history_ = [];
+  favorites = [];
+  account = { status: 'anonymous', generation: 1, attempt: 0, flow: 'idle' };
   backend = {
     browse: () => listing([row('org/local')]),
     online: () => found([]),
@@ -129,13 +144,19 @@ beforeEach(() => {
       case CMD.refresh: return null;
       case CMD.device: return null;
       case CMD.icon: return null;
-      case CMD.favorites: return [];
-      case CMD.account: return { status: 'anonymous', generation: 1, attempt: 0, flow: 'idle' };
+      case CMD.favorites: return favorites;
+      case CMD.toggle: return true;
+      case CMD.account:
+        // Signing out in the app is a plain command. Nothing announces it with an event.
+        if ((args as { request: { action: string } }).request.action === 'logout') {
+          account = { status: 'anonymous', generation: account.generation + 1, attempt: 0, flow: 'idle' };
+        }
+        return account;
       case CMD.downloads: return { revision: 1, tasks: [] };
       case CMD.installs: return { enabled: true, revision: 1, installs: [], installed: [] };
       case CMD.detail: return { app_id: (args as { appId: string }).appId, status: 'available', cached_at: 1, version: 'v1',
         changelog: '说明', release_repo: 'x/y', has_apk: false, description: '' };
-      case CMD.browse: return backend.browse((args as { filter: LocalFilter & { page: number } }).filter);
+      case CMD.browse: return backend.browse((args as { filter: Browse }).filter);
       case CMD.categories: return {
         groups: [{ id: 'dev', count: 7, top: [row('a/Alpha'), row('a/Beta')] }], total: 9, matched: 12, platform_counts: {},
       };
@@ -169,7 +190,7 @@ it('shows category totals, platform counts and the chosen sort without dropping 
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   await pick(/排序，当前为 目录顺序/, '星标从少到多');
   await waitFor(() => expect(calls(CMD.browse).at(-1)).toEqual({ filter: {
-    query: '', category: 'dev', platforms: ['android'], sort: 'stars', ascending: true, page: 1,
+    query: '', category: 'dev', platforms: ['android'], sort: 'stars', ascending: true, page: 1, found: [],
   } }));
   tap(/平台，当前为 Android/);
   await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Android' }).textContent).toBe('Android 4'));
@@ -185,8 +206,9 @@ it('shows category totals, platform counts and the chosen sort without dropping 
 });
 
 it('keeps each view\'s filters, sort, loaded pages and scroll position while switching', async () => {
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   backend.browse = filter => filter.window
-    ? listing([row('new/' + filter.window, { added_at: '2026-12-30', released_at: '2026-12-31' })])
+    ? listing([row('new/' + filter.window, { added_at: '2026-12-30', released_at: yesterday })])
     : listing(Array.from({ length: filter.page * 2 }, (_, i) => row('org/app' + i)), { total: 9, has_more: true });
   backend.board = ({ board: name }) => board(name ?? 'daily', [ranked(row('t/one')), ranked(row('t/two'))]);
   await start();
@@ -198,10 +220,10 @@ it('keeps each view\'s filters, sort, loaded pages and scroll position while swi
   view('最新');
   await main().findByText('days30');
   expect(list.scrollTop).toBe(0);
-  expect(line('days30')).toContain('2026-12-30');
+  expect(line('days30')).not.toMatch(/2026|更新/);
   await pick(/时间，当前为 30 天/, /最近更新/);
   await main().findByText('released');
-  expect(line('released')).toContain('2026-12-31');
+  expect(line('released')).toContain('1 天前更新');
   await pick(/排序，当前为 日期从新到旧/, '日期从旧到新');
   await waitFor(() => expect(calls(CMD.browse).at(-1)).toMatchObject({ filter: { window: 'released', sort: 'date', ascending: true } }));
   view('趋势');
@@ -243,7 +265,7 @@ it('explains an empty period and never mixes a late period into the next one', a
   await main().findByText('当前时间范围内暂无新应用');
   expect(button('查看 30 天')).toBeTruthy();
   tap('查看 90 天');
-  await waitFor(() => expect(calls(CMD.browse).at(-1)).toMatchObject({ filter: { window: 'days90' } }));
+  await main().findByText('暂无新应用，可前往「分类」探索更多应用');
   fireEvent.click(await main().findByRole('button', { name: '浏览分类' }));
   await main().findByText('local');
 });
@@ -421,7 +443,7 @@ it('labels cached online results offline and keeps them apart from a real failur
   expect(main().getByText(/显示 .+ 的缓存结果/)).toBeTruthy();
   expect(line('saved')).toContain('平台未确认');
   expect(calls(CMD.platforms)).toHaveLength(0);
-  backend.online = async () => { throw 'rate_limited'; };
+  backend.online = async () => { throw 'rate-limited'; };
   type('other');
   await waitFor(() => expect(main().queryByText('saved')).toBeNull());
   fireEvent.click(await main().findByRole('button', { name: '在线搜索' }));
@@ -526,7 +548,7 @@ it('ignores boards and cards of a board that is no longer shown', async () => {
   await pick(/榜单，当前为 月趋势/, /日趋势/);
   await main().findByText('1 个仓库的信息加载失败');
   expect(names()).toEqual(['two', 'One']);
-  expect(line('two')).toContain('仓库信息加载失败');
+  expect(line('two')).toContain('读取失败，仓库信息未加载');
   await act(async () => {
     weekly.finish([{ card: web('t/one', { name: 'Renamed', stars: 7 }) }]);
     slow.finish(board('monthly', [ranked(row('t/monthly'))]));
@@ -623,13 +645,17 @@ it('hides online rows when the account changes and restores only what the cache 
   await search('mine');
   await main().findByText('secret');
   tap('加载更多在线结果');
-  await signal('yezi://account-changed');
+  await switchAccount();
   await waitFor(() => expect(names()).toEqual(['public']));
   await act(async () => late.finish(found([web('me/hidden')], { page: 2 })));
   expect(names()).toEqual(['public']);
 
-  backend.online = async () => { throw 'unavailable'; };
+  // Reading the same account again changes nothing.
   await signal('yezi://account-changed');
+  expect(names()).toEqual(['public']);
+
+  backend.online = async () => { throw 'unavailable'; };
+  await switchAccount();
   await waitFor(() => expect(names()).toEqual([]));
   expect(button('在线搜索')).toBeTruthy();
   expect(main().queryByText(/暂不可用/)).toBeNull();
@@ -648,7 +674,7 @@ it('shows a cached page first, replaces it quietly and dates it when the second 
   expect(calls(CMD.searchOnline).map(args => (args as { mode: string }).mode)).toEqual(['cached', 'revalidate']);
 
   backend.online = ({ mode }) => found([web('a/kept')], mode === 'revalidate'
-    ? { stale: true, error: 'rate_limited' } : { revalidate: true });
+    ? { stale: true, error: 'rate-limited' } : { revalidate: true });
   type('other');
   fireEvent.click(await main().findByRole('button', { name: '在线搜索' }));
   await main().findByText(/GitHub 搜索次数已达上限，请稍后再试。显示 .+ 的缓存结果/);
@@ -658,7 +684,7 @@ it('shows a cached page first, replaces it quietly and dates it when the second 
 
 it('keeps the time and reason of an older first page while further pages load or fail', async () => {
   backend.browse = filter => listing(filter.query ? [] : [row('org/local')]);
-  const old = { stale: true, cached_at: 1_780_000_000, error: 'rate_limited', has_more: true } as const;
+  const old = { stale: true, cached_at: 1_780_000_000, error: 'rate-limited', has_more: true } as const;
   let second: () => OnlinePage = () => { throw 'network'; };
   backend.online = ({ page }) => page === 1 ? found([web('a/one')], old) : second();
   await start();
@@ -706,21 +732,37 @@ it('keeps the category chosen in search apart from the list below', async () => 
 
 it('leaves numbers out until they are known and keeps them while only the platforms change', async () => {
   const slow = deferred<BrowsePage>();
-  const page = listing([row('org/local'), row('org/later', unknown)], {
-    total: 5, matched: 9, platform_counts: { android: 4, windows: 3 }, unconfirmed: 2,
-  });
-  backend.browse = filter => filter.platforms.length > 1 ? slow.promise : page;
+  const reread = deferred<void>();
+  backend.browse = async filter => {
+    if (filter.platforms.length > 1) return slow.promise;
+    if (!filter.found.length) return listing([row('org/local'), row('org/later', unknown)], {
+      total: 5, matched: 9, platform_counts: { android: 4, windows: 3 }, unconfirmed: 2,
+    });
+    expect(filter.found).toEqual([{ id: 'org/later', platforms: ['windows'] }]);
+    await reread.promise;
+    return listing([row('org/local')], { total: 4, matched: 9, platform_counts: { android: 4, windows: 4 }, unconfirmed: 1 });
+  };
   backend.platforms = () => [{ id: 'org/later', state: 'known', platforms: ['windows'] }];
   await start();
-  // Another platform was found for one row, so it leaves the list and counts where it belongs.
+  // Another platform was found for one row. The core moves it, and the list stays on screen meanwhile.
+  await waitFor(() => expect(calls(CMD.browse)).toHaveLength(2));
+  expect(names()).toEqual(['local', 'later']);
+  expect(main().queryByText('正在查询…')).toBeNull();
+  await act(async () => reread.finish());
   await waitFor(() => expect(names()).toEqual(['local']));
   expect(main().getByRole('heading', { name: '发现 4' })).toBeTruthy();
   tap(/平台，当前为 Android/);
   expect(badges()).toEqual(['Windows 4', 'macOS 0', 'Linux 0', 'iOS 0', 'Android 4', '其他 0']);
   expect(within(screen.getByRole('dialog')).getByText(/另有 1 项平台未确认/)).toBeTruthy();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Windows' }));
-  await waitFor(() => expect(calls(CMD.browse)).toHaveLength(2));
+  await waitFor(() => expect(calls(CMD.browse)).toHaveLength(3));
   expect(badges()[0]).toBe('Windows 4');
+  await back();
+  // The category panel counts with the same facts.
+  tap(/分类，当前为/);
+  await waitFor(() => expect(calls(CMD.categories)).toEqual([
+    { platforms: ['windows', 'android'], found: [{ id: 'org/later', platforms: ['windows'] }] },
+  ]));
   await back();
 
   const never = new Promise<TrendBoard>(() => {});
@@ -752,7 +794,7 @@ it('separates local and online numbers and reads out that a repository is not in
   await main().findByText('two');
   expect(main().getByRole('heading', { name: '发现 1' })).toBeTruthy();
   expect(main().getByRole('heading', { name: '在线结果 2' })).toBeTruthy();
-  expect(described('one')).toBe('GitHub · ★ 10 · Android 未收录');
+  expect(described('one')).toBe('a/one GitHub · ★ 10 · Android 未收录');
 });
 
 it('explains an online list emptied by duplicates and offers a new search', async () => {
@@ -851,4 +893,102 @@ it('names the reason on every repository without details and retries only what m
   tap('重试');
   await waitFor(() => expect(line('limit')).toContain('请求超时，仓库信息未加载'));
   expect(calls(CMD.trendCards).at(-1)).toMatchObject({ appIds: ['t/limit', 't/slow'], force: true });
+});
+
+it('forgets what the last account could read on every page when the user signs out', async () => {
+  account = signedIn(1);
+  const secret = web('me/secret', { name: 'Secret Plans', description: '机密计划' });
+  favorites = [web('me/hidden', { description: '机密收藏' }), row('org/local')];
+  backend.browse = filter => listing(filter.query ? [] : [row('org/local')]);
+  backend.online = ({ mode }) => found(mode === 'stored' ? [] : [secret]);
+  await start();
+  await search('plans');
+  fireEvent.click(await main().findByText('Secret Plans'));
+  await main().findByText('说明');
+  expect(main().getByRole('heading', { name: 'Secret Plans' })).toBeTruthy();
+  const blocked = deferred<CatalogRow[]>();
+  const answer = api.getMockImplementation()!;
+  api.mockImplementation((name, args) => name === CMD.favorites ? blocked.promise : answer(name, args));
+  tap('GitHub 账号');
+  tap('退出登录');
+  await waitFor(() => expect(calls(CMD.account).at(-1)).toEqual({ request: { action: 'logout', generation: 1 } }));
+  await back();
+  // The address is all that stays of the open page, in the page and in its history entry.
+  expect(main().getByRole('heading', { name: 'secret' })).toBeTruthy();
+  expect(JSON.stringify(window.history.state)).not.toContain('Secret Plans');
+  await back();
+  await waitFor(() => expect(screen.getByRole('searchbox')).toBeTruthy());
+  expect(names()).toEqual([]);
+  tap('我的');
+  await screen.findByRole('button', { name: '查看 hidden 详情' });
+  expect(line('hidden')).not.toContain('机密收藏');
+  expect(line('local')).toContain('简介');
+  expect(document.body.textContent).not.toContain('机密');
+  await act(async () => blocked.finish([row('org/local')]));
+  expect(main().queryByText('hidden')).toBeNull();
+});
+
+it('checks old cards while showing them and says when they could not be updated', async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => 't/app' + i);
+  const old = (id: string) => ranked(web(id, { description: '旧简介' }), { card_expired: true });
+  let rows = [...ids.map(old), ranked(row('org/known'))];
+  backend.board = ({ board: name }) => board(name ?? 'weekly', rows);
+  const late = deferred<CardReply[]>();
+  const fresh = (id: string) => web(id, { description: '新简介', platforms: ['android', 'linux'] });
+  backend.cards = ({ appIds }) => appIds.includes('t/app0') ? appIds.map((id): CardReply =>
+    id === 't/app1' ? { card: old(id), error: 'timeout' } : id === 't/app2' ? { error: 'not-found' } : { card: fresh(id) }) : late.promise;
+  await connect(false);
+  await start();
+  view('趋势');
+  await main().findByText('app0');
+  expect(line('app0')).toMatch(/旧简介.*Android · 仓库信息未更新/);
+  await connect(true);
+  // Cards arrive in batches, and a slow one does not hold back those already fetched.
+  await waitFor(() => expect(line('app0')).toMatch(/新简介.*Android、Linux/));
+  expect(line('app0')).not.toContain('未更新');
+  expect(line('app11')).toContain('旧简介');
+  expect(line('app1')).toMatch(/旧简介.*请求超时，仓库信息未更新/);
+  expect(line('app2')).toContain('仓库不存在或未公开');
+  expect(line('app2')).not.toMatch(/旧简介|Android/);
+  expect(calls(CMD.trendCards).map(args => (args as { appIds: string[] }).appIds.length)).toEqual([10, 2]);
+  await act(async () => late.fail('timeout'));
+  await main().findByText('4 个仓库的信息加载失败');
+  expect(line('app11')).toMatch(/旧简介.*仓库信息未更新/);
+  // Another board that already has the new card does not repeat an earlier failure.
+  const due = rows;
+  rows = [ranked(fresh('t/app11'))];
+  await pick(/榜单，当前为/, /月趋势/);
+  await waitFor(() => expect(line('app11')).toContain('新简介'));
+  expect(line('app11')).not.toContain('未更新');
+  expect(main().queryByText(/的信息加载失败/)).toBeNull();
+  rows = due;
+  await pick(/榜单，当前为/, /周趋势/);
+  await waitFor(() => expect(names()).toHaveLength(13));
+
+  // An explicit refresh reads every repository outside the catalog again, whatever its age.
+  rows = [ranked(web('t/app0')), ranked(row('org/known'))];
+  backend.cards = ({ appIds }) => appIds.map(id => ({ card: fresh(id) }));
+  tap('刷新榜单');
+  await waitFor(() => expect(names()).toEqual(['app0', 'known']));
+  await waitFor(() => expect(line('app0')).toContain('新简介'));
+  expect(calls(CMD.trendCards).at(-1)).toEqual({ board: 'weekly', appIds: ['t/app0'], force: true });
+});
+
+it('labels local rows without platforms, offers another lookup and tells same-named repositories apart', async () => {
+  backend.browse = filter => listing(filter.query ? [row('org/tool', unknown)] : [row('org/local')]);
+  backend.online = () => found([web('a/tool'), web('b/tool')]);
+  await start();
+  tap('搜索应用');
+  type('tool');
+  await main().findByText('1 个项目的平台未能确认');
+  expect(line('tool')).toContain('平台未确认');
+  tap('在线搜索');
+  await main().findByText('a/tool');
+  expect(main().getByText('b/tool')).toBeTruthy();
+  expect(main().queryByText('org/tool')).toBeNull();
+  expect(main().getAllByText('1 个项目的平台未能确认')).toHaveLength(1);
+  backend.platforms = ({ appIds }) => appIds.map(id => ({ id, state: 'known', platforms: ['android'] }));
+  tap('重试');
+  await waitFor(() => expect(main().queryByText(/平台未能确认|平台未确认/)).toBeNull());
+  expect(calls(CMD.platforms).at(-1)).toEqual({ appIds: ['org/tool'], force: true });
 });

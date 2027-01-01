@@ -37,7 +37,7 @@
 
 | 表 | `payload_json` | 上限 | 私有清理 |
 |---|---|---|---|
-| `trend_board_cache` | `{ v: 2, items: [{ id, stars, starsGained?, forks? }] }` | 30 行 | 公开榜单，不清理 |
+| `trend_board_cache` | `{ v: 2, languages, items: [{ id, stars, stars_gained?, forks?, language? }] }`，`languages` 表示写入时已记录上游给出的语言，旧快照缺此标记时重取一次 | 30 行 | 公开榜单，不清理 |
 | `starred_feed_cache` | `{ v: 2, pages: [{ page, ids }], hasMore }`（前 3 页 / 60 个 id） | 15 个目标 | `owner_scope` 以 `@me:` 开头的行 |
 | `search_list_cache`（新增） | `{ v: 2, ids, hasMore }`，键 `"{norm_query}\|{page}\|{per_page}"` | 100 页 | `has_private = 1` 的行 |
 

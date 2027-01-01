@@ -4,7 +4,6 @@
 
 export {
   TREND_BOARD_IDS,
-  boardGainKey,
   fetchTrendsResult,
   resolveTrendBoard,
   subscribeBoardHydrated,

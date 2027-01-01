@@ -14,9 +14,11 @@ use gpui_component::Icon;
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::icons::IconLane;
 use yezi_core::models::AppSummary;
+use yezi_core::services::{encode_trend_board_pref, parse_trend_board_pref};
+use yezi_core::trends::models::TrendBoardId;
 #[cfg(test)]
 use yezi_core::trends::models::TrendBoardResponse;
-use yezi_core::trends::models::{TrendBoardId, TrendErrorKind};
+use yezi_core::FetchErrorKind;
 
 use crate::app_runtime::{spawn_core, TaskSlot, YeziGlobal};
 use crate::assets::YeziIcon;
@@ -34,8 +36,8 @@ use crate::utils::time::now_epoch_ms;
 
 use trend_card::build_trend_card;
 use trend_session::{
-    classify_trend_error, normalize_id, parse_trend_opts, serialize_trend_opts, trend_row_visible,
-    DisplayTrendItem, TrendSessionState, ALL_TREND_BOARDS, TRENDS_PREFS_KEY,
+    classify_trend_error, normalize_id, trend_row_visible, DisplayTrendItem, TrendSessionState,
+    ALL_TREND_BOARDS, TRENDS_PREFS_KEY,
 };
 
 fn board_title_key(board: TrendBoardId) -> &'static str {
@@ -60,12 +62,12 @@ fn board_desc_key(board: TrendBoardId) -> &'static str {
     }
 }
 
-fn error_desc_key(kind: TrendErrorKind) -> &'static str {
+fn error_desc_key(kind: FetchErrorKind) -> &'static str {
     match kind {
-        TrendErrorKind::Network => "trends.error_network",
-        TrendErrorKind::Timeout => "trends.error_timeout",
-        TrendErrorKind::RateLimited => "trends.error_rate_limited",
-        TrendErrorKind::Unavailable => "trends.error_unavailable",
+        FetchErrorKind::Network => "trends.error_network",
+        FetchErrorKind::Timeout => "trends.error_timeout",
+        FetchErrorKind::RateLimited => "trends.error_rate_limited",
+        FetchErrorKind::Unavailable => "trends.error_unavailable",
     }
 }
 
@@ -107,7 +109,8 @@ impl TrendsView {
     pub fn new(app_store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
         let mut session = TrendSessionState::default();
         if let Some(global) = YeziGlobal::try_global(cx) {
-            session.opts = parse_trend_opts(global.ui_pref(TRENDS_PREFS_KEY).as_deref());
+            session.opts.board =
+                parse_trend_board_pref(global.ui_pref(TRENDS_PREFS_KEY).as_deref());
         }
         let store_for_release = app_store.clone();
         cx.on_release(move |_, cx| {
@@ -192,9 +195,8 @@ impl TrendsView {
         let Some(global) = YeziGlobal::try_global(cx) else {
             return;
         };
-        if let Some(json) = serialize_trend_opts(&self.session.opts) {
-            drop(global.set_ui_pref(cx, TRENDS_PREFS_KEY, json));
-        }
+        let json = encode_trend_board_pref(self.session.opts.board);
+        drop(global.set_ui_pref(cx, TRENDS_PREFS_KEY, json));
     }
 
     fn set_board(&mut self, board: TrendBoardId, cx: &mut Context<Self>) {
@@ -816,6 +818,7 @@ mod tests {
         view.update(cx, |v, cx| {
             v.set_test_response(
                 TrendBoardResponse {
+                    growth_period: yezi_core::trends::models::GrowthPeriod::Week,
                     repos: vec![TrendRepoItem {
                         id: "rust-lang/rust".to_string(),
                         name: "rust".to_string(),
@@ -829,7 +832,7 @@ mod tests {
                         language: None,
                     }],
                     status: TrendBoardStatus::Error,
-                    error_kind: Some(TrendErrorKind::RateLimited),
+                    error_kind: Some(FetchErrorKind::RateLimited),
                     stale: true,
                     cached_at: None,
                 },
@@ -840,7 +843,7 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |v, _| {
             assert!(v.session.stale);
-            assert_eq!(v.session.error_kind, Some(TrendErrorKind::RateLimited));
+            assert_eq!(v.session.error_kind, Some(FetchErrorKind::RateLimited));
             assert_eq!(v.session.repos.len(), 1);
         });
 
@@ -976,6 +979,7 @@ mod tests {
                         updated_at: (now / 1000) as i64,
                         confirmed_other: false,
                         assets_incomplete: true,
+                        failure: None,
                     })],
                     cx,
                 );
@@ -989,6 +993,7 @@ mod tests {
                         updated_at: (now / 1000) as i64 - 1,
                         confirmed_other: true,
                         assets_incomplete: false,
+                        failure: None,
                     })],
                     cx,
                 );
@@ -1037,6 +1042,7 @@ mod tests {
         let (gen, cards) = view.update(cx, |v, cx| {
             v.set_test_response(
                 TrendBoardResponse {
+                    growth_period: yezi_core::trends::models::GrowthPeriod::Week,
                     repos: vec![
                         sample_item("acme/private", None),
                         sample_item("acme/public", None),
@@ -1087,6 +1093,7 @@ mod tests {
                         gen,
                         [TrendEnrichedCard {
                             assets_incomplete: false,
+                            failure: None,
                             confirmed_other: false,
                             summary: cards[0].summary.clone(),
                             updated_at: (now / 1000) as i64,
@@ -1112,6 +1119,7 @@ mod tests {
             gen,
             &key,
             TrendBoardResponse {
+                growth_period: yezi_core::trends::models::GrowthPeriod::Week,
                 repos: vec![sample_item("a/b", Some(42)), sample_item("c/d", None)],
                 status: TrendBoardStatus::Ok,
                 error_kind: None,
@@ -1158,6 +1166,7 @@ mod tests {
         view.update(&mut vcx, |v, cx| {
             v.set_test_response(
                 TrendBoardResponse {
+                    growth_period: yezi_core::trends::models::GrowthPeriod::Week,
                     repos: vec![
                         sample_item("acme/one", Some(12)),
                         sample_item("acme/two", None),
@@ -1181,10 +1190,10 @@ mod tests {
         assert!(vcx.debug_bounds("trends-cache-notice").is_some());
 
         for kind in [
-            TrendErrorKind::Network,
-            TrendErrorKind::Timeout,
-            TrendErrorKind::RateLimited,
-            TrendErrorKind::Unavailable,
+            FetchErrorKind::Network,
+            FetchErrorKind::Timeout,
+            FetchErrorKind::RateLimited,
+            FetchErrorKind::Unavailable,
         ] {
             view.update(&mut vcx, |v, cx| {
                 v.session.error_kind = Some(kind);

@@ -55,6 +55,7 @@ export function trendBoardResponseFixture(overrides?: Partial<TrendBoardResponse
   ];
   return {
     repos,
+    growth_period: 'week',
     status: 'ok',
     stale: false,
     ...overrides,

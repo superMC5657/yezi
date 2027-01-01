@@ -7,7 +7,7 @@ use crate::components::{
     APP_ROW_GAP_PX,
 };
 use crate::i18n::{t_args, t_static, Locale};
-use crate::stores::{AppStore, OnlineSearchErrorKind, ViewFocus, ViewType};
+use crate::stores::{AppStore, ViewFocus, ViewType};
 use crate::theme::{NoticeTone, YeziTheme, FONT_WEIGHT_SEMIBOLD};
 use crate::views::ViewShell;
 use gpui::{
@@ -17,6 +17,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _};
 use yezi_core::models::AppSummary;
+use yezi_core::FetchErrorKind;
 
 pub struct OnlineSectionProps<'a> {
     pub app_store: &'a Entity<AppStore>,
@@ -28,7 +29,7 @@ pub struct OnlineSectionProps<'a> {
     pub online_search_performed: bool,
     pub online_has_more: bool,
     pub is_loading_online_more: bool,
-    pub online_error: Option<OnlineSearchErrorKind>,
+    pub online_error: Option<FetchErrorKind>,
 }
 
 /// 在线结果数已落定（已检索、未在加载/本地检索中且无错误）时才展示 `CountBadge`；
@@ -73,14 +74,14 @@ pub fn render_online_section(props: OnlineSectionProps<'_>, cx: &App) -> AnyElem
             )
         };
         let (tone, msg_key) = match kind {
-            OnlineSearchErrorKind::RateLimited => (NoticeTone::Warning, "search.rate_limited"),
-            OnlineSearchErrorKind::Network | OnlineSearchErrorKind::Unavailable => {
+            FetchErrorKind::RateLimited => (NoticeTone::Warning, "search.rate_limited"),
+            FetchErrorKind::Network | FetchErrorKind::Timeout | FetchErrorKind::Unavailable => {
                 (NoticeTone::Error, error_key)
             }
         };
         let mut banner =
             StatusBanner::new(tone, t_static(locale, msg_key)).icon(YeziIcon::AlertTriangle);
-        if kind == OnlineSearchErrorKind::RateLimited {
+        if kind == FetchErrorKind::RateLimited {
             banner = banner.action(
                 Button::new("search-rate-limit-login")
                     .primary()

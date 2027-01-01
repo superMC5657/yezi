@@ -1,0 +1,9 @@
+Sat Jan  2 06:08:05 GMT 2027 Active default network: 103
+board ['15 个仓库的信息加载失败，GitHub 请求次数已达上限。\n\n重试', '7 个项目的平台未能确认\n\n重试'] 15 not updated 7 ['trend_board false', 'trend_cards false rising 10', 'trend_cards false rising 5']
+nv-uefi-unlocker | physicsdolphin/nv-uefi-unlocker | 今日 +1.6k · ★ 9.0k · GitHub 限流，仓库信息未加载 | 未收录
+skills | mattpocock/skills | Skills for Real Engineers. Straight from my .agents directory. | 今日 +1.1k · ★ 364.4k · 平台未确认 · GitHub 限流，仓库信息未更新 | 未收录
+firecrawl | firecrawl/firecrawl | Firecrawl is the knowledge infrastructure to make your agents smarter. It connects your agents to the web, and to Alexandria, our library of everything else. | 今日 +912 · ★ 228.0k · 平台未确认 · GitHub 限流，仓库信息未更新 | 未收录
+maigret | soxoj/maigret | 🕵️‍♂️ Collect a dossier on a person by username from 30K websites | 今日 +683 · ★ 43.5k · 平台未确认 · GitHub 限流，仓库信息未更新 | 未收录
+shannon | keygraphhq/shannon | Shannon is an AI pentester for web applications and APIs. It analyzes your source code, identifies attack vectors, and executes real exploits to prove vulnerabilities before they reach production. | 今日 +450 · ★ 56.3k · 平台未确认 · GitHub 限流，仓库信息未更新 | 未收录
+RE | react-bits | davidhdev/react-bits | The largest open-source library of animated, interactive, and customizable React & Next.js components for building standout web products and experiences. Built for humans and AI agents. | 今日 +374 · ★ 56.4k · 平台未确认 · GitHub 限流，仓库信息未更新 | 未收录
+expired 14 missing 0

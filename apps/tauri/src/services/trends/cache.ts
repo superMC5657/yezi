@@ -1,5 +1,5 @@
 import { isResolvedLocalAssetUrl } from '../localAssetUrl';
-import type { FetchTrendsOptions, TrendBoardId, TrendRepo } from '../../types';
+import type { FetchTrendsOptions, TrendBoardId, TrendsResult } from '../../types';
 import { normalizeId } from '../normalizeId';
 import { clearTrendEnrichCache } from './enrich';
 
@@ -7,7 +7,9 @@ export const CACHE_TTL_MS = 5 * 60 * 1000;
 /** 榜缓存一级内存至多 200 条，写时 FIFO 删最旧。 */
 export const TRENDS_CACHE_MAX_ENTRIES = 200;
 
-const trendsCache = new Map<string, { timestamp: number; data: TrendRepo[] }>();
+type CachedTrends = Pick<TrendsResult, 'repos' | 'growthPeriod'>;
+
+const trendsCache = new Map<string, { timestamp: number; data: CachedTrends }>();
 
 /** 缓存键 = board + language + category（language 与 category 经 normalizeId 归一，读写同源）。 */
 export function buildTrendsCacheKey(board: TrendBoardId, opts: FetchTrendsOptions = {}): string {
@@ -23,7 +25,7 @@ export function trendsBoardTtlMs(board: string): number {
   return CACHE_TTL_MS;
 }
 
-export function readTrendsCache(key: string, board: string): TrendRepo[] | undefined {
+export function readTrendsCache(key: string, board: string): CachedTrends | undefined {
   const hit = trendsCache.get(key);
   if (!hit) return undefined;
   // 时钟钳制：elapsed<0（系统时钟回拨/未来戳）按过期处理，不返回 stale。
@@ -37,7 +39,7 @@ export function readTrendsCache(key: string, board: string): TrendRepo[] | undef
   return undefined;
 }
 
-export function writeTrendsCache(key: string, data: TrendRepo[]): void {
+export function writeTrendsCache(key: string, data: CachedTrends): void {
   // 刷新写序：已存在先删再插，使其成为最新；新插入触发 FIFO 裁剪时删最旧。
   if (trendsCache.has(key)) trendsCache.delete(key);
   trendsCache.set(key, { timestamp: Date.now(), data });

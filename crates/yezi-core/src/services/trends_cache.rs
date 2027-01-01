@@ -1,7 +1,7 @@
-use crate::models::AppSummary;
+use crate::models::{repo_card_is_fresh, AppSummary};
 use crate::repositories::card_hydrator::placeholder_summary;
-use crate::trends::models::{GrowthPeriod, TrendBoardId, TrendBoardStatus, TrendErrorKind};
-use crate::AppState;
+use crate::trends::models::{GrowthPeriod, TrendBoardId, TrendBoardStatus};
+use crate::{AppState, FetchErrorKind};
 
 /// 获取趋势榜单：统一完成抓源、429 重试、HTML/JSON 解析、排序与 L2 SQLite 缓存。
 pub async fn get_trend_board(
@@ -32,6 +32,8 @@ pub struct TrendCardRow {
     pub confirmed_other: bool,
     /// 没有本地富卡，需要另行补齐。
     pub needs_card: bool,
+    /// 本地富卡已超过新鲜窗口，先展示，同时需要重验。
+    pub card_expired: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -40,7 +42,7 @@ pub struct TrendCardBoard {
     /// 各行增量覆盖的周期。
     pub growth_period: GrowthPeriod,
     pub status: TrendBoardStatus,
-    pub error_kind: Option<TrendErrorKind>,
+    pub error_kind: Option<FetchErrorKind>,
     pub stale: bool,
     pub cached_at: Option<i64>,
     pub rows: Vec<TrendCardRow>,
@@ -56,12 +58,17 @@ pub async fn trend_card_board(
     let reply = Box::pin(get_trend_board(state, board, language, None, force_refresh)).await?;
     let ids = reply.repos.iter().map(|repo| repo.id.clone()).collect();
     let cards = super::catalog_detail::get_repo_cards_batch(state, ids).await?;
+    let now = crate::now_secs();
     let rows = reply
         .repos
         .into_iter()
         .zip(cards)
         .filter_map(|(repo, card)| {
             let needs_card = card.is_none();
+            // 私有仓库不向公开榜单的补全通道查询。
+            let card_expired = card
+                .as_ref()
+                .is_some_and(|card| !card.is_private && !repo_card_is_fresh(card.updated_at, now));
             let confirmed_other = card.as_ref().is_some_and(|card| card.confirmed_other);
             let mut summary = match card {
                 Some(card) => card.summary,
@@ -82,12 +89,13 @@ pub async fn trend_card_board(
                 stars_gained: repo.stars_gained.filter(|gained| *gained > 0),
                 confirmed_other,
                 needs_card,
+                card_expired,
             })
         })
         .collect();
     Ok(TrendCardBoard {
         board,
-        growth_period: board.growth_period(),
+        growth_period: reply.growth_period,
         status: reply.status,
         error_kind: reply.error_kind,
         stale: reply.stale,
@@ -96,22 +104,26 @@ pub async fn trend_card_board(
     })
 }
 
-/// 读取或改写记住的榜单，与桌面两壳共用同一偏好。无法识别时用周榜。
-pub fn trend_preference(
-    state: &AppState,
-    choose: Option<TrendBoardId>,
-) -> crate::AppResult<TrendBoardId> {
-    const KEY: &str = crate::db::UI_PREF_TRENDS_OPTS;
-    if let Some(board) = choose {
-        let value = serde_json::json!({ "board": board }).to_string();
-        super::settings::ui_prefs_set(state, KEY, &value)?;
-        return Ok(board);
-    }
-    let saved = super::settings::ui_prefs_get(state, KEY)?;
-    Ok(saved
-        .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
+const BOARD_PREF: &str = crate::db::UI_PREF_TRENDS_OPTS;
+
+/// 各端共用的榜单偏好格式。没有记录或无法识别时为周榜。
+pub fn parse_trend_board_pref(raw: Option<&str>) -> TrendBoardId {
+    raw.and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
         .and_then(|value| TrendBoardId::parse(value["board"].as_str()?).ok())
-        .unwrap_or(TrendBoardId::Weekly))
+        .unwrap_or(TrendBoardId::Weekly)
+}
+
+pub fn encode_trend_board_pref(board: TrendBoardId) -> String {
+    serde_json::json!({ "board": board }).to_string()
+}
+
+pub fn last_trend_board(state: &AppState) -> crate::AppResult<TrendBoardId> {
+    let saved = super::settings::ui_prefs_get(state, BOARD_PREF)?;
+    Ok(parse_trend_board_pref(saved.as_deref()))
+}
+
+pub fn remember_trend_board(state: &AppState, board: TrendBoardId) -> crate::AppResult<()> {
+    super::settings::ui_prefs_set(state, BOARD_PREF, &encode_trend_board_pref(board))
 }
 
 /// 读取在线搜索列表快照：`cache_key` 经 trim，空返回 `None`。附带取得时间，时效由读取方判断。
@@ -194,12 +206,20 @@ async fn board_rows_keep_rank_and_never_present_total_stars_as_growth() {
         crate::db::Database::open_in_memory().unwrap(),
         crate::github::CatalogService::with_items(vec![item]),
     );
-    assert_eq!(
-        trend_preference(&state, None).unwrap(),
-        TrendBoardId::Weekly
-    );
-    trend_preference(&state, Some(TrendBoardId::Daily)).unwrap();
-    assert_eq!(trend_preference(&state, None).unwrap(), TrendBoardId::Daily);
+    assert_eq!(last_trend_board(&state).unwrap(), TrendBoardId::Weekly);
+    remember_trend_board(&state, TrendBoardId::Daily).unwrap();
+    assert_eq!(last_trend_board(&state).unwrap(), TrendBoardId::Daily);
+    for damaged in [
+        None,
+        Some(""),
+        Some("{invalid"),
+        Some(r#"{"board":"yearly"}"#),
+    ] {
+        assert_eq!(parse_trend_board_pref(damaged), TrendBoardId::Weekly);
+    }
+    // 旧版一并保存的其他筛选项不影响榜单。
+    let legacy = parse_trend_board_pref(Some(r#"{"board":"rising","lang":"Rust"}"#));
+    assert_eq!(legacy, TrendBoardId::Rising);
     let payload = r#"{"v":2,"items":[{"id":"a/new","stars":900},
         {"id":"org/known","stars":40,"stars_gained":12},{"id":"a/flat","stars":3,"stars_gained":0}]}"#;
     state
@@ -236,4 +256,59 @@ async fn board_rows_keep_rank_and_never_present_total_stars_as_growth() {
     assert_eq!(board.rows[0].summary.core.name, "new");
     assert_eq!(board.rows[2].summary.core.name, "flat");
     assert!(!board.stale && board.cached_at.is_some());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cards_past_the_shared_window_stay_visible_and_ask_to_be_checked() {
+    use crate::models::REPO_CARD_FRESH_TTL_SECS;
+    let state = AppState::test_with(
+        crate::db::Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+    );
+    let ids = ["a/fresh", "a/old", "a/private"];
+    let items = ids.map(|id| serde_json::json!({ "id": id, "stars": 9 }));
+    let payload = serde_json::json!({ "v": 2, "items": items }).to_string();
+    {
+        let db = state.db().unwrap();
+        db.save_trend_board_cache("weekly||", "weekly", &payload)
+            .unwrap();
+        for id in ids {
+            let mut row = placeholder_summary(id).unwrap();
+            row.core.description = "known".into();
+            let private = Some(id == "a/private");
+            crate::repositories::card_hydrator::upsert_repo_card(
+                &state.catalog,
+                &db,
+                &row,
+                false,
+                private,
+            );
+        }
+        let old = crate::now_secs() - REPO_CARD_FRESH_TTL_SECS;
+        db.exec_write(
+            "UPDATE repo_card_cache SET updated_at=?1 WHERE id<>'a/fresh'",
+            [old],
+        )
+        .unwrap();
+    }
+    let board = trend_card_board(&state, TrendBoardId::Weekly, None, false)
+        .await
+        .unwrap();
+    let cards: Vec<_> = board
+        .rows
+        .iter()
+        .map(|row| {
+            let core = &row.summary.core;
+            (core.description.as_str(), row.needs_card, row.card_expired)
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            ("known", false, false),
+            ("known", false, true),
+            ("known", false, false)
+        ]
+    );
 }

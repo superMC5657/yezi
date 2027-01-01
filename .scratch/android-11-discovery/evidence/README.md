@@ -1,6 +1,6 @@
 # Android 11 · 发现、在线搜索与趋势开发验证
 
-2027-01-01，Windows x64，`dev-android`，开发前基线 `d76de07c`。产品代码和两个调试包来自 `715ced90`，之后只有文档。范围为 11-01 至 11-03，未做正式评审。
+2027-01-01，Windows x64，`dev-android`，开发前基线 `d76de07c`。本页和同目录的测试、设备、截图记录开发期构建 `715ced90`。评审修复改动了产品代码，最终提交、检查和安装包见[评审记录](review/README.md)。范围为 11-01 至 11-03。
 
 [平台与最新](../issues/01-platform.md) · [搜索](../issues/02-search.md) · [趋势](../issues/03-trends.md) · [测试](tests.md) · [设备](device.md) · [界面截图](visual.md)
 

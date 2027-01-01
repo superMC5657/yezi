@@ -1,5 +1,6 @@
-use super::models::{TrendErrorKind, TrendFetchError};
+use super::models::TrendFetchError;
 use crate::CatalogHost;
+use yezi_model::FetchErrorKind;
 use yezi_net::executor::{self, BodyMode, HttpError, HttpResponse};
 
 /// 趋势榜单抓取白名单：仅允许 GitHub 官方域及 `[trends].doforce_url` 主机，防 SSRF。
@@ -180,7 +181,7 @@ pub(crate) async fn fetch_trends_text(
 ) -> Result<String, TrendFetchError> {
     let start = std::time::Instant::now();
     let parsed = check_trends_text_url(raw_url)
-        .map_err(|reason| TrendFetchError::new(TrendErrorKind::Unavailable, reason))?;
+        .map_err(|reason| TrendFetchError::new(FetchErrorKind::Unavailable, reason))?;
 
     let host = parsed.host_str().unwrap_or("?").to_string();
     let path = parsed.path().to_string();
@@ -238,7 +239,7 @@ pub(crate) async fn fetch_trends_text(
         ));
     }
     let via_str = (via == TrendVia::Proxy).then_some("proxy");
-    let make_err = |kind: TrendErrorKind,
+    let make_err = |kind: FetchErrorKind,
                     status: Option<u16>,
                     retry_after_ms: Option<u64>,
                     message: String| TrendFetchError {
@@ -255,7 +256,7 @@ pub(crate) async fn fetch_trends_text(
     let resp = match outcome {
         TrendSend::Timeout => {
             return Err(make_err(
-                TrendErrorKind::Timeout,
+                FetchErrorKind::Timeout,
                 None,
                 None,
                 "trends: request timeout: timeout".to_string(),
@@ -269,9 +270,9 @@ pub(crate) async fn fetch_trends_text(
             let is_timeout = e.is_timeout();
             return Err(make_err(
                 if is_timeout {
-                    TrendErrorKind::Timeout
+                    FetchErrorKind::Timeout
                 } else {
-                    TrendErrorKind::Network
+                    FetchErrorKind::Network
                 },
                 None,
                 None,
@@ -302,16 +303,16 @@ pub(crate) async fn fetch_trends_text(
                 Some(&raw_retry_after)
             });
             return Err(make_err(
-                TrendErrorKind::RateLimited,
+                FetchErrorKind::RateLimited,
                 Some(429),
                 delay_ms,
                 "trends: upstream status 429".to_string(),
             ));
         }
         let kind = if code == 403 {
-            TrendErrorKind::RateLimited
+            FetchErrorKind::RateLimited
         } else {
-            TrendErrorKind::Unavailable
+            FetchErrorKind::Unavailable
         };
         return Err(make_err(
             kind,
@@ -338,7 +339,7 @@ pub(crate) async fn fetch_trends_text(
         String::from_utf8(buf).map_err(|e| {
             let reason = crate::log_support::short_reason(&e.to_string());
             make_err(
-                TrendErrorKind::Unavailable,
+                FetchErrorKind::Unavailable,
                 None,
                 None,
                 format!("trends: read body failed: {}", reason),

@@ -238,6 +238,8 @@ pub struct HttpDiag {
     pub bytes: usize,
     pub err_reason: Option<String>,
     pub rate_summary: Option<String>,
+    /// 服务端因配额拒绝了请求。
+    pub rate_limited: bool,
 }
 
 impl HttpDiag {

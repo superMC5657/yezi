@@ -124,10 +124,10 @@ describe('榜单数据源与门面契约', () => {
     expect(boardCalls[0]).toEqual({ board: 'daily', opts: { language: 'Python' } });
     expect(rawFetchMock).not.toHaveBeenCalled();
 
-    nextBoardResponse = { repos: [], status: 'empty', stale: false };
+    nextBoardResponse = { repos: [], growth_period: 'week', status: 'empty', stale: false };
     await expect(fetchTrendsResult('weekly')).resolves.toEqual({ repos: [], status: 'empty', stale: false });
 
-    nextBoardResponse = { repos: [], status: 'error', error_kind: 'rate-limited', stale: false };
+    nextBoardResponse = { repos: [], growth_period: 'today', status: 'error', error_kind: 'rate-limited', stale: false };
     await expect(fetchTrendsResult('rising')).resolves.toEqual({
       repos: [],
       status: 'error',
@@ -157,7 +157,7 @@ describe('榜单数据源与门面契约', () => {
     expect(boardCalls).toHaveLength(2);
 
     boardCalls.length = 0;
-    nextBoardResponse = { repos: [], status: 'error', error_kind: 'unavailable', stale: false };
+    nextBoardResponse = { repos: [], growth_period: 'month', status: 'error', error_kind: 'unavailable', stale: false };
     await fetchTrendsResult('monthly');
     await fetchTrendsResult('monthly');
     expect(boardCalls).toHaveLength(2);
@@ -656,7 +656,7 @@ describe('TrendsView 榜单刷新按钮（forceRefresh 直抓）', () => {
     renderBoard();
     await clickTrendsRefresh();
     await screen.findByText('acme/atlas');
-    nextBoardResponse = { repos: [], status: 'error', error_kind: 'unavailable', stale: false };
+    nextBoardResponse = { repos: [], growth_period: 'month', status: 'error', error_kind: 'unavailable', stale: false };
     fireEvent.click(screen.getByTestId('trends-refresh'));
     await screen.findByText('榜单加载失败');
     expect((screen.getByTestId('trends-refresh') as HTMLButtonElement).disabled).toBe(false);

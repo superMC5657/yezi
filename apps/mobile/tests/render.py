@@ -183,8 +183,10 @@ def mobile(browser):
                   : Date.parse((period === 'released' ? app.released_at : app.added_at) ?? app.released_at ?? 0);
                 if (sort !== 'default') found.sort((a, b) => (key(b) - key(a)) * (ascending ? -1 : 1));
                 const items = found.slice(0, page * 50).slice((page - 1) * 50);
+                const unconfirmed = Number(!!window.fault?.unconfirmed);
+                if (unconfirmed) items[1] = {...items[1], platforms: [], platform_state: 'unknown'};
                 return { items: items.map(app => ({...app, alternative: query === 'Photoshop' ? 'Adobe Photoshop' : undefined})),
-                  total: found.length, has_more: found.length > page * 50, matched: matched.length, unconfirmed: 0,
+                  total: found.length, has_more: found.length > page * 50, matched: matched.length, unconfirmed,
                   platform_counts: countPlatforms(matched) };
               }
               case 'browse_categories': {
@@ -487,14 +489,16 @@ def discovery_fixture(page):
         },
         rows: name => ({board: name, growth_period: {weekly: 'week', monthly: 'month', new: 'week'}[name] ?? 'today', status: 'ok', error_kind: null, stale: false, cached_at: time,
           items: [outside[0], local[0], outside[1], local[1], outside[2], outside[3], ...local.slice(2)].map((app, i) => ({...app,
-            needs_card: fault.cards && app.source === 'unknown', ...['daily', 'weekly', 'monthly'].includes(name) && i !== 2 && {stars_gained: 1480 - i * 140}}))}),
-        cards: ({appIds}) => appIds.map((id, i) => ({error: ['rate-limited', 'timeout', 'not-found', 'unavailable'][i]})),
+            needs_card: fault.cards === 'missing' && app.source === 'unknown',
+            card_expired: fault.cards === 'old' && app.source === 'unknown', ...['daily', 'weekly', 'monthly'].includes(name) && i !== 2 && {stars_gained: 1480 - i * 140}}))}),
+        cards: ({appIds}) => appIds.map((id, i) => ({error: ['rate-limited', 'timeout', 'not-found', 'unavailable'][i],
+          ...fault.cards === 'old' && i !== 2 && {card: outside.find(app => app.id === id)}})),
         platforms: ({appIds}) => appIds.map(id => ({id, state: !(id in facts) ? 'unknown' : facts[id].length ? 'known' : 'none',
           platforms: facts[id] ?? []})),
         online({page}) {
           const base = {page, duplicates: 1, revalidate: false, stale: false, cached_at: time, error: null};
           if (fault.online === 'page' && page > 1) throw 'network';
-          if (fault.online === 'limit') throw 'rate_limited';
+          if (fault.online === 'limit') throw 'rate-limited';
           if (fault.online === 'listed') return {...base, items: [], has_more: false};
           if (fault.online === 'stale') return {...base, items: outside.slice(0, 2), has_more: false, stale: true, error: 'network'};
           return {...base, items: page === 1 ? outside.slice(0, 2) : outside.slice(2), has_more: page === 1};
@@ -551,6 +555,14 @@ def discovery_scenarios(page, wait, tap, capture):
     expect(main.get_by_role("button", name="分类，当前为 网络应用")).to_be_visible()
     capture("category-rows")
     tap("清除条件")
+    page.evaluate("fault.unconfirmed = true")
+    pick("排序", "星标从多到少")
+    wait("1 个项目的平台未能确认")
+    top()
+    wait("平台未确认")
+    capture("catalog-unconfirmed")
+    page.evaluate("fault.unconfirmed = false")
+    tap("清除条件")
     view("最新")
     rows.first.wait_for()
     capture("latest-light")
@@ -590,11 +602,15 @@ def discovery_scenarios(page, wait, tap, capture):
     pick("榜单", "新秀")
     page.locator(".empty").first.wait_for()
     capture("trends-empty")
-    page.evaluate("Object.assign(fault, {board: null, cards: true})")
+    page.evaluate("Object.assign(fault, {board: null, cards: 'missing'})")
     pick("榜单", "健康度")
     wait("4 个仓库的信息加载失败，GitHub 请求次数已达上限")
     capture("trends-cards-failed")
-    page.evaluate("fault.cards = false")
+    page.evaluate("fault.cards = 'old'")
+    pick("榜单", "上升最快")
+    wait("GitHub 限流，仓库信息未更新")
+    capture("trends-cards-old")
+    page.evaluate("fault.cards = null")
     pick("榜单", "周趋势")
     rows.first.wait_for()
     chip("分类")

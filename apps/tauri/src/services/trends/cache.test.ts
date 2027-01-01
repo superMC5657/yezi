@@ -4,7 +4,7 @@ import {
   readTrendsCache,
   writeTrendsCache,
 } from './cache';
-import { boardGainKey, fetchTrendsResult, TREND_BOARD_IDS } from '../trends';
+import { fetchTrendsResult } from '../trends';
 import { tauriApi } from '../api';
 import { trendBoardResponseFixture } from '../../views/test-utils/trendFixture';
 
@@ -58,8 +58,12 @@ describe('trends L1 内存缓存与后端桥接', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
-  it('增量周期与各榜来源一致', () => {
-    expect(TREND_BOARD_IDS.map(boardGainKey)).toEqual(['today', 'week', 'month', 'week', 'today', 'today']);
+  it('增量周期以核心返回为准，L1 命中时沿用', async () => {
+    const fetch = vi.spyOn(tauriApi, 'getTrendBoard')
+      .mockResolvedValue(trendBoardResponseFixture({ growth_period: 'today' }));
+    expect((await fetchTrendsResult('healthy')).growthPeriod).toBe('today');
+    expect((await fetchTrendsResult('healthy')).growthPeriod).toBe('today');
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('旧榜附带失败原因时仍作为可展示的旧榜，不进入错误态', async () => {
@@ -90,7 +94,7 @@ describe('trends L1 内存缓存与后端桥接', () => {
   it('后端返回 error 或 IPC 异常时不写 L1 缓存', async () => {
     const spy = vi
       .spyOn(tauriApi, 'getTrendBoard')
-      .mockResolvedValueOnce({ repos: [], status: 'error', error_kind: 'rate-limited', stale: false })
+      .mockResolvedValueOnce({ repos: [], growth_period: 'today', status: 'error', error_kind: 'rate-limited', stale: false })
       .mockRejectedValueOnce(new Error('ipc down'));
 
     const err1 = await fetchTrendsResult('rising');
@@ -103,10 +107,10 @@ describe('trends L1 内存缓存与后端桥接', () => {
   });
 
   it('writeTrendsCache / readTrendsCache 独立读写一致', () => {
-    writeTrendsCache('daily||', [
-      { id: 'test/repo', name: 'test/repo', owner: 'test', repo: 'repo', stars: 10 },
-    ]);
-    expect(readTrendsCache('daily||', 'daily')).toHaveLength(1);
+    writeTrendsCache('daily||', {
+      repos: [{ id: 'test/repo', name: 'test/repo', owner: 'test', repo: 'repo', stars: 10 }],
+    });
+    expect(readTrendsCache('daily||', 'daily')?.repos).toHaveLength(1);
     clearTrendsCache();
     expect(readTrendsCache('daily||', 'daily')).toBeUndefined();
   });

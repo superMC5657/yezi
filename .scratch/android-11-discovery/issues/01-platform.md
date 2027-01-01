@@ -30,4 +30,15 @@ Status: needs-triage
 3. **通过。** 核心用例把四个时间档与桌面列表逐项对比，覆盖跨日边界、未来一天、未知日期、本地库条目和同日并列。空时间档按 [ADR-0021](../../../docs/adr/0021-latest-catalog-new-arrivals-view-and-reverse-sort.md) 引导到更宽时间档或分类。
 4. **部分通过，分享未执行，故不勾选。** 补查按仓库合并，每批至多 20 项，迟到结果只更新自己的行，未知项不计数。非 Android 项目可查看和收藏。分享属于 19，接通后在 19 复验。
 
-[提交与规格差别](../evidence/README.md) · [测试](../evidence/tests.md) · [设备](../evidence/device.md) · [截图](../evidence/visual.md)。正式评审未执行。
+[提交与规格差别](../evidence/README.md) · [测试](../evidence/tests.md) · [设备](../evidence/device.md) · [截图](../evidence/visual.md)。
+
+### 2027-01-02 · Android 11 两轮评审
+
+基线 `d76de07c`，最终产品 `a9b7d5af`。两轮发现全部修复，检查和设备流程在最终产品上重跑。各条最终结论：
+
+1. **通过。** 分类和平台数量由核心统一计算，平台数量计入所选分类，补查到的平台也计入。数据就绪前不显示数量。
+2. **通过（宿主模拟）。** 没有 iOS 设备证据。
+3. **通过。** 「最近更新」写明几天前更新，入库时间档不显示日期。
+4. **部分通过，不勾选。** 迟到的补查不改变其他页和平台数量。本地、在线和趋势列表都标注「平台未确认」，补查失败可重试。分享待 [19-03](../../android-19-share/issues/03-badge.md) 复验。
+
+[评审记录](../evidence/review/README.md) · [测试](../evidence/review/tests.txt) · [设备](../evidence/review/device.md) · [截图](../evidence/review/visual.md)。

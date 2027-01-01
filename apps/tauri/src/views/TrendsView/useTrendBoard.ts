@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { createUiPreference, readLegacyPreference } from '../../services/uiPreferences';
 import {
-  boardGainKey,
   fetchTrendsResult,
   resolveTrendBoard,
   subscribeBoardHydrated,
@@ -102,7 +101,7 @@ export function useTrendBoard(initialBoard: TrendBoardId = 'weekly') {
   const activeBoard: TrendBoardId = resolveTrendBoard(board) ?? 'weekly';
 
   const trendResult = resolved?.board === activeBoard ? resolved.result : null;
-  const gainKey = boardGainKey(activeBoard);
+  const gainKey = trendResult?.growthPeriod;
   const isLoading = trendResult === null;
   // 仅 status==='error' 才展示错误文案； genuine empty（status==='empty'）绝不走错误面板。
   const errorKind: TrendsErrorKind | undefined =

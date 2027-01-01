@@ -34,7 +34,7 @@ describe('内存有界 FIFO', () => {
   it('trendsCache 写时 FIFO 删最旧，上限 200', () => {
     expect(TRENDS_CACHE_MAX_ENTRIES).toBe(200);
     for (let i = 0; i < 201; i += 1) {
-      writeTrendsCache(`weekly|k${i}|`, [makeTrendRepo({ id: `acme/r${i}` })]);
+      writeTrendsCache(`weekly|k${i}|`, { repos: [makeTrendRepo({ id: `acme/r${i}` })] });
     }
     expect(readTrendsCache('weekly|k0|', 'weekly')).toBeUndefined();
     expect(readTrendsCache('weekly|k200|', 'weekly')).toBeDefined();
@@ -53,7 +53,7 @@ describe('内存有界 FIFO', () => {
   });
 
   it('切榜 sweep 顺手清过期，不用 timer', () => {
-    writeTrendsCache('weekly|sweep|', [makeTrendRepo({ id: 'acme/sweep' })]);
+    writeTrendsCache('weekly|sweep|', { repos: [makeTrendRepo({ id: 'acme/sweep' })] });
     const realNow = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(realNow + 13 * 3600 * 1000);
     sweepExpiredTrendsCache();
@@ -76,7 +76,7 @@ describe('时钟钳制', () => {
   it('elapsed<0 按过期（时钟回拨不返 stale）', () => {
     const future = Date.now() + 60_000;
     vi.spyOn(Date, 'now').mockReturnValueOnce(future);
-    writeTrendsCache('weekly|clock|', [makeTrendRepo({ id: 'acme/clock' })]);
+    writeTrendsCache('weekly|clock|', { repos: [makeTrendRepo({ id: 'acme/clock' })] });
     expect(readTrendsCache('weekly|clock|', 'weekly')).toBeUndefined();
   });
 });

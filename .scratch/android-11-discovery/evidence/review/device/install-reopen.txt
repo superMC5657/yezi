@@ -1,0 +1,11 @@
+2.1 pid 4523 net Active default network: none
+3.2 caps {'platform': 'android', 'install': 'source', 'query': True, 'uninstall': True, 'apk_download': True}
+7.4 offline board ['榜单，当前为 健康度', '语言，当前为 全部语言', '分类，当前为 全部分类', '平台，当前为 Android'] [] ['skills', 'firecrawl', 'unsloth', 'shannon']
+11.0 all platforms 15
+12.7 refresh failed keeps 15 ['当前离线。显示 1/1 17:03 的榜单。\n\n重试']
+14.7 history ['yt-dlp']
+18.2 offline search None 19
+20.6 detail ['收藏', '刷新详情', '关联已装应用', '登录 GitHub']
+27.6 history after clear and restart []
+32.3 viewport [320, 582]
+39.6 overflow 0

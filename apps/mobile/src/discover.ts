@@ -16,6 +16,9 @@ export interface LocalFilter {
   ascending: boolean;
 }
 
+/** Platforms looked up for a catalog entry after a list was shown. The core filters and counts with them. */
+export type FoundPlatforms = Pick<PlatformRow, 'id' | 'platforms'>;
+
 export interface BrowsePage {
   items: CatalogRow[];
   total: number;
@@ -39,7 +42,8 @@ export interface Categories {
  * `stored` only reads the cache, so restoring a page never starts a search.
  */
 export type OnlineMode = 'cached' | 'revalidate' | 'force' | 'stored';
-export type OnlineError = 'rate_limited' | 'network' | 'unavailable';
+/** Why a remote read failed, as the core reports it for searches, boards and repository cards. */
+export type FetchError = 'network' | 'timeout' | 'rate-limited' | 'unavailable';
 
 export interface OnlinePage {
   items: CatalogRow[];
@@ -51,18 +55,22 @@ export interface OnlinePage {
   /** Shown first from the cache. The caller should fetch it again. */
   revalidate: boolean;
   cached_at: number | null;
-  error: OnlineError | null;
+  error: FetchError | null;
 }
 
-export type BoardError = 'network' | 'timeout' | 'rate-limited' | 'unavailable';
-
-export type CardError = BoardError | 'not-found';
-export type CardReply = { card: CatalogRow } | { error: CardError };
+export type CardError = FetchError | 'not-found';
+/** A failed refresh may still return the card saved earlier. */
+export interface CardReply {
+  card?: CatalogRow;
+  error?: CardError;
+}
 
 export interface TrendRow extends CatalogRow {
   stars_gained?: number;
   needs_card: boolean;
-  /** Why the card could not be loaded. */
+  /** The saved card is due for a check. It stays on screen meanwhile. */
+  card_expired: boolean;
+  /** Why the card could not be loaded or refreshed. */
   card_error?: CardError;
 }
 
@@ -71,7 +79,7 @@ export interface TrendBoard {
   /** The period `stars_gained` covers. The core knows it from the source of each board. */
   growth_period: 'today' | 'week' | 'month';
   status: 'ok' | 'empty' | 'error';
-  error_kind: BoardError | null;
+  error_kind: FetchError | null;
   stale: boolean;
   cached_at: number | null;
   items: TrendRow[];
@@ -86,8 +94,10 @@ export interface PlatformRow {
 export type HistoryChange = { record: string } | { remove: string } | 'clear';
 
 export const discover = {
-  browse: (filter: LocalFilter & { page: number }) => tauriInvoke<BrowsePage>(CMD.browse, 10_000, { filter }),
-  categories: (platforms: PlatformId[]) => tauriInvoke<Categories>(CMD.categories, 10_000, { platforms }),
+  browse: (filter: LocalFilter & { page: number; found: FoundPlatforms[] }) =>
+    tauriInvoke<BrowsePage>(CMD.browse, 10_000, { filter }),
+  categories: (platforms: PlatformId[], found: FoundPlatforms[]) =>
+    tauriInvoke<Categories>(CMD.categories, 10_000, { platforms, found }),
   history: (change?: HistoryChange) => tauriInvoke<string[]>(CMD.searchHistory, null, { change: change ?? null }),
   online: (query: string, page: number, mode: OnlineMode) =>
     tauriInvoke<OnlinePage>(CMD.searchOnline, 42_000, { query, page, mode }),
@@ -99,14 +109,11 @@ export const discover = {
     tauriInvoke<PlatformRow[]>(CMD.platforms, 48_000, { appIds, force }),
 };
 
-export function onlineError(error: unknown): OnlineError {
-  return error === 'rate_limited' || error === 'network' ? error
-    : error instanceof Error ? 'network' : 'unavailable';
-}
+const FETCH_ERRORS: FetchError[] = ['network', 'timeout', 'rate-limited', 'unavailable'];
 
-/** Trend calls name their own timeout. An IPC timeout means the same to the user. */
-export function trendError(error: unknown): BoardError {
-  return error === 'timeout' || error instanceof Error ? 'timeout' : 'unavailable';
+/** A rejected call names its reason. An IPC timeout means the same to the user as a slow server. */
+export function fetchError(error: unknown): FetchError {
+  return error instanceof Error ? 'timeout' : FETCH_ERRORS.find(kind => kind === error) ?? 'unavailable';
 }
 
 /** Repositories outside the catalog form a group of their own. */
@@ -134,14 +141,13 @@ export interface PlatformTotals {
   unconfirmed: number;
 }
 
-/** Platform totals of a local page plus remote rows. Platforms found after the page was read count too. */
-export function platformTotals(local: BrowsePage | undefined, merge: (row: CatalogRow) => CatalogRow, remote: CatalogRow[]): PlatformTotals {
-  const found = (local?.items ?? []).filter(unconfirmed).map(merge).filter(row => !unconfirmed(row));
-  const more = countPlatforms([...found, ...remote]);
+/** Platform totals the core counted for the local results plus the remote rows. */
+export function platformTotals(local: BrowsePage | undefined, remote: CatalogRow[]): PlatformTotals {
+  const more = countPlatforms(remote);
   const counts: PlatformCounts = {};
   for (const id of PLATFORM_IDS) counts[id] = (local?.platform_counts[id] ?? 0) + (more[id] ?? 0);
   return {
     total: (local?.matched ?? 0) + remote.length, counts,
-    unconfirmed: (local?.unconfirmed ?? 0) - found.length + remote.filter(unconfirmed).length,
+    unconfirmed: (local?.unconfirmed ?? 0) + remote.filter(unconfirmed).length,
   };
 }

@@ -1,0 +1,9 @@
+Sat Jan  2 06:18:39 GMT 2027 Active default network: 104
+board ['请求超时，请稍后重试。显示 1/1 17:17 的榜单。\n\n重试'] 14 not updated 0 ['trend_board false', 'trend_cards false weekly 10', 'trend_cards false weekly 4']
+agent-sprite-forge | 0x0funky/agent-sprite-forge | Agent skills that make 2D game assets: pixel art characters, spritesheets, character animation, tilemaps, effects and whole games you can play in the browser. An AI sprite generator for Claude Code, Codex, Grok and Antigravity, with export to Godot and Tiled. | 本周 +8.5k · ★ 16.5k · 无安装包 | 未收录
+HO | Horizon | thysrael/horizon | 📡 Your personal AI news radar. Less noise, more signal. | 用 AI 构建你专属的新闻雷达 | 本周 +8.4k · ★ 25.2k · 无安装包 | 未收录
+MinerU | opendatalab/mineru | Transforms complex documents like PDFs and Office docs into LLM-ready markdown/JSON for your Agentic workflows. | 本周 +4.7k · ★ 90.9k · 无安装包 | 未收录
+reverse-api-engineer | kalil0321/reverse-api-engineer | Reverse engineer any website into a typed API client. Works with Claude Code, Codex, Cursor and OpenCode. | 本周 +7.4k · ★ 18.0k · 无安装包 | 未收录
+Decepticon | bittersecurity/decepticon | Autonomous Hacking Agent for Red Team | 本周 +9.5k · ★ 33.8k · Windows、macOS、Linux | 未收录
+AR | Agent-Reach | panniantong/agent-reach | Give your AI agent eyes to see the entire internet. Read & search Twitter, Reddit, YouTube, GitHub, Bilibili, XiaoHongShu — one CLI, zero API fees. | 本周 +8.5k · ★ 132.1k · Windows | 未收录
+expired 0 missing 0

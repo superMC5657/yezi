@@ -12,7 +12,7 @@ Android 使用 Tauri 2、React 和内置 Kotlin 桥接。目标是覆盖两个�
 
 [09A 移动平台边界](../android-09a-platform/evidence/review/README.md)和 [10 账号与会话](../android-10-account/evidence/review/README.md) 已完成各自两轮复验。09A 与 10 的集成结果见[原样包与回放区别](../android-10-account/evidence/review/apk.md)、[设备记录](../android-10-account/evidence/review/device.md)和[移动视觉证据](../android-10-account/evidence/review/visual.md)。账号使用模拟身份，后续消费者仍须接入并复验。ARM64 真机和正式发布条件仍未通过验收。
 
-[11 全平台发现、在线搜索与趋势](../android-11-discovery/evidence/README.md) 已实施并完成本地验证，正式评审未执行。未收录项目的「移入收录」由 15 接入，分享由 19 接入。
+[11 全平台发现、在线搜索与趋势](../android-11-discovery/evidence/review/README.md) 已完成两轮评审和复验，最终产品 `a9b7d5af`。整榜限流由固定响应验证，真实账号登录未执行。未收录项目的「移入收录」由 15 接入，分享由 19 接入。
 
 下一步是 [12 完整详情、README 与构建资产](../android-12-detail/spec.md)。按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，11–22 沿用 [09A 能力矩阵](../android-09a-platform/spec.md#能力矩阵)的三组场景，按动作验证可用和不可用路径。模拟场景仅验证契约。iOS 实机交付单独规划。
 

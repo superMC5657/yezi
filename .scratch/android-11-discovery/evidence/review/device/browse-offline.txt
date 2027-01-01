@@ -1,0 +1,10 @@
+2.2 pid 4086 net Active default network: none
+3.2 caps {'platform': 'android', 'install': 'unsupported', 'query': False, 'uninstall': False, 'apk_download': True}
+7.2 offline board ['榜单，当前为 健康度', '语言，当前为 全部语言', '分类，当前为 全部分类', '平台，当前为 Android'] [] ['skills', 'firecrawl', 'unsloth', 'shannon']
+10.9 all platforms 15
+12.6 refresh failed keeps 15 ['当前离线。显示 1/1 17:03 的榜单。\n\n重试']
+14.8 history ['yt-dlp']
+18.4 offline search None 19
+20.7 detail ['收藏', '刷新详情', '登录 GitHub']
+27.0 viewport [320, 582]
+34.3 overflow 0

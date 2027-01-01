@@ -12,11 +12,11 @@ use super::search::{repo_payload_is_public, RepoCacheWrite, RepoEtagFetchOutcome
 use super::CatalogService;
 use crate::models::AppSummary;
 use crate::release_assets::{platforms_from_raw_assets, RawAsset, SizeGate};
-use crate::trends::models::TrendErrorKind;
 use futures_util::StreamExt;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use std::time::Duration;
+use yezi_model::FetchErrorKind;
 
 /// 每个实例共用的列表请求并发上限。
 pub const REPO_CONCURRENCY: usize = 5;
@@ -52,7 +52,7 @@ pub struct RepoFetchRequest {
 pub enum RepoFetchError {
     /// GitHub 明确答复没有这个仓库，不再展示旧卡。
     NotFound,
-    Failed(TrendErrorKind),
+    Failed(FetchErrorKind),
 }
 type RepoFetchResult = Result<RepoEtagFetchOutcome, RepoFetchError>;
 
@@ -61,7 +61,7 @@ enum RepoReply<T> {
     Found(T),
     NotFound,
     /// 没有结论：整组失败，或该仓库报错、缺失。
-    Unavailable(TrendErrorKind),
+    Unavailable(FetchErrorKind),
 }
 
 #[derive(Deserialize)]
@@ -249,9 +249,9 @@ impl RepoMetadata {
 fn read_repo_replies<T: DeserializeOwned>(body: &Value, count: usize) -> Vec<RepoReply<T>> {
     let errors = body["errors"].as_array().map_or(&[][..], Vec::as_slice);
     let reason = if rate_limited(body) {
-        TrendErrorKind::RateLimited
+        FetchErrorKind::RateLimited
     } else {
-        TrendErrorKind::Unavailable
+        FetchErrorKind::Unavailable
     };
     (0..count)
         .map(|i| {
@@ -327,7 +327,7 @@ async fn query_repos<T: DeserializeOwned>(
             return unavailable(error.kind());
         }
         let Ok(_permit) = slots.acquire().await else {
-            return unavailable(TrendErrorKind::Unavailable);
+            return unavailable(FetchErrorKind::Unavailable);
         };
         // 等待共享并发槽期间，其他组可能已遇到限流，或用户已切换账号。
         if !auth.is_current() {
@@ -492,7 +492,7 @@ impl CatalogService {
             let Ok(_permit) = self.context.repo_slots.acquire().await else {
                 return (
                     idx,
-                    Err(RepoFetchError::Failed(TrendErrorKind::Unavailable)),
+                    Err(RepoFetchError::Failed(FetchErrorKind::Unavailable)),
                 );
             };
             if stop.stopped() {
@@ -505,7 +505,7 @@ impl CatalogService {
                     false,
                     None,
                     // 匿名请求只会因限流中止本批。
-                    TrendErrorKind::RateLimited,
+                    FetchErrorKind::RateLimited,
                 )
                 .await;
                 return (idx, stale.map_err(RepoFetchError::Failed));
@@ -525,7 +525,7 @@ impl CatalogService {
                 ),
             )
             .await
-            .unwrap_or(Err(TrendErrorKind::Timeout));
+            .unwrap_or(Err(FetchErrorKind::Timeout));
             (idx, result.map_err(RepoFetchError::Failed))
         };
         let mut done: Vec<_> =
@@ -615,11 +615,10 @@ impl CatalogService {
                                 confirmed_other,
                             }),
                             touched_url: None,
-                            is_stale: false,
-                            failure: None,
+                            stale: None,
                         }
                     })
-                    .map_err(|_| TrendErrorKind::Unavailable)
+                    .map_err(|_| FetchErrorKind::Unavailable)
                 }
             };
             results.push(outcome.map_err(RepoFetchError::Failed));

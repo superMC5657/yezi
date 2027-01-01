@@ -97,7 +97,7 @@ it.each([installAndroid, browseAndroid, ios])(
     await main().findByText(both.name);
     expect(main().getAllByRole('listitem')).toHaveLength(2);
     expect(calls(CMD.browse)[0][1]).toEqual({ filter: {
-      category: '', query: '', page: 1, platforms: [capabilities.platform], sort: 'default', ascending: false,
+      category: '', query: '', page: 1, platforms: [capabilities.platform], sort: 'default', ascending: false, found: [],
     } });
     tap('查看 Fixture Both 详情');
     await main().findByText('Notes fixture/both');

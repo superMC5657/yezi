@@ -114,7 +114,7 @@ async fn logged_in_cold_repos_share_one_graphql_request_and_match_rest_cards() {
             serde_json::to_value(&a.item).unwrap(),
             serde_json::to_value(&b.item).unwrap()
         );
-        assert!(a.is_explicitly_public && !a.is_stale);
+        assert!(a.is_explicitly_public && a.stale.is_none());
         let Some(RepoCacheWrite::Seed {
             url,
             payload: seeded,
@@ -153,7 +153,7 @@ async fn logged_in_repos_with_an_etag_join_the_same_request() {
     let out = fetch(&srv, Some(TOKEN), vec![cold("one"), warm, cold("three")]).await;
     assert_eq!(names(&out), [Some("one"), Some("warm"), Some("three")]);
     assert_eq!(traffic(&srv), (1, vec![]));
-    assert!(!out[1].as_ref().unwrap().is_stale);
+    assert!(out[1].as_ref().unwrap().stale.is_none());
 }
 
 /// 按请求变量回显仓库名；含 `down` 的一组返回 502。
@@ -296,7 +296,7 @@ async fn aliases_without_a_verdict_show_old_data_and_leave_the_rest_alone() {
     let out = fetch(&srv, Some(TOKEN), vec![cold("one"), cold("saml"), partial]).await;
     assert_eq!(names(&out), [Some("one"), None, Some("partial")]);
     assert!(matches!(out[1], Err(RepoFetchError::Failed(_))));
-    let stale = |i: usize| out[i].as_ref().unwrap().is_stale;
+    let stale = |i: usize| out[i].as_ref().unwrap().stale.is_some();
     assert!(!stale(0) && stale(2));
     assert_eq!(traffic(&srv), (1, vec![]));
 }
@@ -408,14 +408,14 @@ async fn failed_or_limited_batch_shows_old_data_without_another_request() {
         };
         let out = fetch(&srv, Some(TOKEN), vec![cold("one"), known]).await;
         assert_eq!(names(&out), [None, Some("known")]);
-        assert!(out[1].as_ref().unwrap().is_stale);
+        assert!(out[1].as_ref().unwrap().stale.is_some());
         let reason = if at < 4 {
-            TrendErrorKind::Unavailable
+            FetchErrorKind::Unavailable
         } else {
-            TrendErrorKind::RateLimited
+            FetchErrorKind::RateLimited
         };
         assert!(matches!(out[0], Err(RepoFetchError::Failed(kind)) if kind == reason));
-        assert_eq!(out[1].as_ref().unwrap().failure, Some(reason));
+        assert_eq!(out[1].as_ref().unwrap().stale, Some(reason));
         assert_eq!(traffic(&srv), (1, vec![]));
     }
 }
@@ -455,7 +455,7 @@ async fn rest_rate_limit_stops_queued_anonymous_requests() {
     .await;
     assert_eq!(out.len(), 30);
     // 没有发出的请求同样注明限流。
-    let limited = RepoFetchError::Failed(TrendErrorKind::RateLimited);
+    let limited = RepoFetchError::Failed(FetchErrorKind::RateLimited);
     assert!(out.iter().all(|row| row.as_ref().err() == Some(&limited)));
     assert!(srv.hits() <= REPO_CONCURRENCY);
 }
@@ -554,7 +554,7 @@ async fn signed_in_list_failure_only_uses_stale_payloads() {
         )
         .await
         .unwrap();
-    assert!(search.is_stale);
+    assert!(search.stale.is_some());
     let starred = svc
         .fetch_starred_page(None, Some(TOKEN), 1, 20, None, Some("[]"), Some(&srv.base))
         .await
@@ -632,7 +632,7 @@ async fn rest_cooldown_is_shared_after_dequeue_and_keeps_cached_rows_stale() {
     assert!(first
         .iter()
         .chain(&second)
-        .all(|row| row.as_ref().unwrap().is_stale));
+        .all(|row| row.as_ref().unwrap().stale.is_some()));
 }
 
 #[tokio::test]
@@ -713,7 +713,7 @@ async fn latest_signed_in_page_beats_older_rest_fallback() {
             )
             .await
             .unwrap();
-        assert_eq!(result.is_stale, stale);
+        assert_eq!(result.stale.is_some(), stale);
         assert_eq!(result.summaries.len(), 1);
         let stars = svc
             .fetch_starred_page(

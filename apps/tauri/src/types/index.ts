@@ -816,9 +816,13 @@ type TrendsStatus = 'ok' | 'empty' | 'error';
 
 export type TrendsErrorKind = 'network' | 'timeout' | 'rate-limited' | 'unavailable';
 
+export type TrendGrowthPeriod = 'today' | 'week' | 'month';
+
 export interface TrendsResult {
   repos: TrendRepo[];
   status: TrendsStatus;
+  /** `repos` 里新增星标覆盖的周期，有榜单时给出。 */
+  growthPeriod?: TrendGrowthPeriod;
   errorKind?: TrendsErrorKind;
   /** `true` 表示使用陈旧缓存降级兜底；`false`/`undefined` 为新鲜数据。 */
   stale?: boolean;
@@ -841,6 +845,8 @@ export interface TrendRepoResponseItem {
 export interface TrendBoardResponse {
   repos: TrendRepoResponseItem[];
   status: TrendsStatus;
+  /** 新增星标覆盖的周期，由核心按各榜来源给出。 */
+  growth_period: TrendGrowthPeriod;
   error_kind?: TrendsErrorKind;
   stale: boolean;
   /** 名次取得时间（Unix 秒）。 */

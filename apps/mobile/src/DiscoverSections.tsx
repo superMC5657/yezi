@@ -2,10 +2,10 @@ import type { ReactNode } from 'react';
 import { Globe, History, Trash2, X } from 'lucide-react';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
 import type { CatalogRow } from './commands';
-import type { BoardError, CardError, OnlineError } from './discover';
+import type { CardError, FetchError } from './discover';
 import { Loading, Notice } from './components';
 import { AccountEntry } from './Account';
-import type { useOnlineSearch, usePlatforms, useSearchHistory, useTrends } from './useDiscover';
+import type { useOnlineSearch, usePlatformLookup, useSearchHistory, useTrends } from './useDiscover';
 import { formatCheckedAt } from './format';
 import { fill, shared, t } from './i18n';
 
@@ -30,10 +30,13 @@ export function SearchHistory({ history, choose }: {
   </>;
 }
 
-function onlineReason(error: OnlineError) {
-  return error === 'rate_limited' ? t('GitHub 搜索次数已达上限，请稍后再试。', 'GitHub search limit reached. Try again later.')
-    : error === 'network' ? t('网络连接失败。', 'Network connection failed.')
-    : t('在线搜索暂不可用。', 'Online search is unavailable.');
+function onlineReason(error: FetchError) {
+  switch (error) {
+    case 'rate-limited': return t('GitHub 搜索次数已达上限，请稍后再试。', 'GitHub search limit reached. Try again later.');
+    case 'timeout': return t('请求超时。', 'The request timed out.');
+    case 'network': return t('网络连接失败。', 'Network connection failed.');
+    case 'unavailable': return t('在线搜索暂不可用。', 'Online search is unavailable.');
+  }
 }
 
 export function OnlineResults({ web, rows, offline, category, narrowed, ask, children }: {
@@ -75,25 +78,27 @@ export function OnlineResults({ web, rows, offline, category, narrowed, ask, chi
         : t('重新搜索失败，已保留当前列表。', 'Couldn\'t search again. The current list is kept. ')}
       {onlineReason(failed.error)}
     </Notice>}
-    {(failed?.error ?? error) === 'rate_limited' && <AccountEntry project />}
+    {(failed?.error ?? error) === 'rate-limited' && <AccountEntry project />}
     {busy ? <Loading>{shared('search', 'online_searching')}</Loading>
       : !failed && has_more && <button className="btn-fluent btn-fill more" onClick={web.more}>{t('加载更多在线结果', 'Load more online results')}</button>}
   </section>;
 }
 
-function boardReason(error: BoardError) {
+function boardReason(error: FetchError) {
   const key = error === 'rate-limited' ? 'error_rate_limited' : `error_${error}` as const;
   return shared('trends', key);
 }
 
-/** Says on the row itself why a repository has no details. */
-export function cardReason(error: CardError) {
+/** Says on the row itself why a repository has no details, or why those shown may be out of date. */
+export function cardReason(error: CardError | undefined, shown: boolean) {
+  const end = shown ? t('仓库信息未更新', 'details not updated') : t('仓库信息未加载', 'details not loaded');
   switch (error) {
-    case 'rate-limited': return t('GitHub 限流，仓库信息未加载', 'GitHub limit reached, details not loaded');
-    case 'timeout': return t('请求超时，仓库信息未加载', 'Timed out, details not loaded');
-    case 'network': return t('网络连接失败，仓库信息未加载', 'Network failed, details not loaded');
+    case 'rate-limited': return t('GitHub 限流，', 'GitHub limit reached, ') + end;
+    case 'timeout': return t('请求超时，', 'Timed out, ') + end;
+    case 'network': return t('网络连接失败，', 'Network failed, ') + end;
     case 'not-found': return t('仓库不存在或未公开', 'Repository missing or private');
-    case 'unavailable': return t('仓库信息加载失败', 'Repository details failed');
+    case 'unavailable': return t('读取失败，', 'Request failed, ') + end;
+    case undefined: return end.charAt(0).toUpperCase() + end.slice(1);
   }
 }
 
@@ -122,8 +127,8 @@ export function TrendStatus({ trends, offline }: { trends: ReturnType<typeof use
   </>;
 }
 
-export function UnknownPlatforms({ facts }: { facts: ReturnType<typeof usePlatforms> }) {
-  return facts.failed.length ? <Notice retry={facts.retry}>
-    {fill(t('{{count}} 个项目的平台未能确认', 'Couldn\'t confirm platforms for {{count}} projects'), { count: facts.failed.length })}
+export function UnknownPlatforms({ lookup }: { lookup: ReturnType<typeof usePlatformLookup> }) {
+  return lookup.failed.length ? <Notice retry={lookup.retry}>
+    {fill(t('{{count}} 个项目的平台未能确认', 'Couldn\'t confirm platforms for {{count}} projects'), { count: lookup.failed.length })}
   </Notice> : null;
 }

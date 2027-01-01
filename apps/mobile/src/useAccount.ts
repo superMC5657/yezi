@@ -229,6 +229,18 @@ export function useAccountSession(
   };
 }
 
+/**
+ * Counts account changes. What was read before the last one may belong to a signed-out user.
+ * A snapshot that is missing for a moment, such as while it is read again, is not a change.
+ */
+export function useAccountEpoch(generation?: number) {
+  const [seen, see] = useState({ generation, epoch: 0 });
+  if (generation === undefined || generation === seen.generation) return seen.epoch;
+  const epoch = seen.generation === undefined ? seen.epoch : seen.epoch + 1;
+  see({ generation, epoch });
+  return epoch;
+}
+
 export const Account = createContext<ReturnType<typeof useAccountSession> | null>(null);
 
 export function useAccount() {

@@ -1,9 +1,9 @@
 //! GitHub GraphQL 共用的认证、限额和传输层。
 use crate::request_scope::CredentialKey;
-use crate::trends::models::TrendErrorKind;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::Instant;
+use yezi_model::{FetchErrorKind, FetchFailure};
 
 /// 已登录 GitHub GraphQL 调用上下文。
 #[derive(Clone, Copy)]
@@ -42,12 +42,12 @@ pub(super) fn permission_error(error: &Value) -> Option<GqlError> {
 
 impl GqlError {
     /// 供界面区分提示的失败原因。
-    pub(crate) fn kind(&self) -> TrendErrorKind {
+    pub(crate) fn kind(&self) -> FetchErrorKind {
         match self {
-            Self::RateLimited => TrendErrorKind::RateLimited,
-            Self::Transport { timeout: true, .. } => TrendErrorKind::Timeout,
-            Self::Transport { .. } => TrendErrorKind::Network,
-            _ => TrendErrorKind::Unavailable,
+            Self::RateLimited => FetchErrorKind::RateLimited,
+            Self::Transport { timeout: true, .. } => FetchErrorKind::Timeout,
+            Self::Transport { .. } => FetchErrorKind::Network,
+            _ => FetchErrorKind::Unavailable,
         }
     }
 
@@ -65,6 +65,12 @@ impl GqlError {
             }
             GqlError::Transport { message, .. } | GqlError::Other(message) => message,
         }
+    }
+}
+
+impl From<GqlError> for FetchFailure {
+    fn from(error: GqlError) -> Self {
+        Self::new(error.kind(), error.into_message())
     }
 }
 
@@ -281,4 +287,44 @@ async fn send_payload(
     }
     super::metrics::graphql(bytes, payload["data"]["rateLimit"]["cost"].as_u64());
     Ok((payload, can_page))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{serve_concurrent, Reply};
+
+    #[tokio::test]
+    async fn slow_and_unreachable_servers_are_told_apart() {
+        let slow = serve_concurrent(|_| async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Reply::ok("{}")
+        })
+        .await;
+        let client = reqwest::Client::new();
+        let cases = [
+            (slow.base.as_str(), FetchErrorKind::Timeout),
+            ("http://127.0.0.1:1", FetchErrorKind::Network),
+        ];
+        for (api_base, kind) in cases {
+            let ctx = GraphqlClient {
+                client: &client,
+                api_base,
+                token: "synthetic",
+            };
+            let budget = if kind == FetchErrorKind::Timeout {
+                50
+            } else {
+                5_000
+            };
+            let reply = graphql_post_raw_with_timeout(
+                ctx,
+                "{}",
+                json!({}),
+                "test",
+                Duration::from_millis(budget),
+            );
+            assert_eq!(FetchFailure::from(reply.await.unwrap_err()).kind, kind);
+        }
+    }
 }

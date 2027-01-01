@@ -31,18 +31,17 @@ fn desktop_startup_restores_cancellable_download_and_searches_and_scans_offline(
         assert!(!*cancelled.borrow());
         s.cancel_download(ID, cx);
         assert!(*cancelled.borrow());
-        s.submit_catalog_search("LocalSend".into(), cx);
     });
     drop(guard);
-    wait_until(cx, |cx| !store.read(cx).search.is_searching_local);
-    cx.read(|cx| {
-        assert!(store
-            .read(cx)
-            .catalog
-            .search_local_apps
-            .iter()
-            .any(|row| row.core.id == ID));
-    });
+    // A repository link finds the same catalog entry as its name.
+    for query in ["LocalSend".into(), format!("https://github.com/{ID}")] {
+        store.update(cx, |s, cx| s.submit_catalog_search(query, cx));
+        wait_until(cx, |cx| !store.read(cx).search.is_searching_local);
+        cx.read(|cx| {
+            let rows = &store.read(cx).catalog.search_local_apps;
+            assert!(rows.iter().any(|row| row.core.id == ID));
+        });
+    }
     let modal = cx.update(|cx| cx.new(|cx| AppImportModal::new(store, cx)));
     wait_until(cx, |cx| !modal.read(cx).is_loading);
     cx.read(|cx| {

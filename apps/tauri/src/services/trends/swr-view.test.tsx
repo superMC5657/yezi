@@ -72,6 +72,7 @@ function elevenRowsResponse(): TrendBoardResponse {
       description: `R${i} desc`,
       url: `https://github.com/acme/r${i}`,
     })),
+    growth_period: 'week',
     status: 'ok',
     stale: false,
   };

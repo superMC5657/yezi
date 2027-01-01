@@ -30,7 +30,7 @@ use crate::scanner::scan_dirs::CustomScanDirEntry;
 #[cfg(yezi_desktop)]
 use crate::scanner::{AppMatchResult, ImportAppRequest};
 use crate::trends::models::{TrendBoardId, TrendBoardResponse};
-use crate::{AppResult, AppState};
+use crate::{AppResult, AppState, FetchFailure};
 use std::collections::HashMap;
 #[cfg(yezi_desktop)]
 use std::path::Path;
@@ -101,7 +101,7 @@ impl CatalogFacade {
         page: Option<u32>,
         per_page: Option<u32>,
         force_refresh: bool,
-    ) -> AppResult<OnlineSearchResult> {
+    ) -> Result<OnlineSearchResult, FetchFailure> {
         self.state
             .scope(Box::pin(super::catalog_search::search_apps_online(
                 &self.state,
@@ -1453,9 +1453,13 @@ impl TrendsFacade {
             .await
     }
 
-    /// 传入榜单时记住选择，否则返回上次的选择。
-    pub fn preferred_board(&self, choose: Option<TrendBoardId>) -> AppResult<TrendBoardId> {
-        super::trends_cache::trend_preference(&self.state, choose)
+    /// 上次选择的榜单。没有记录或无法识别时为周榜。
+    pub fn last_board(&self) -> AppResult<TrendBoardId> {
+        super::trends_cache::last_trend_board(&self.state)
+    }
+
+    pub fn remember_board(&self, board: TrendBoardId) -> AppResult<()> {
+        super::trends_cache::remember_trend_board(&self.state, board)
     }
 }
 
