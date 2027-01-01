@@ -6,7 +6,26 @@ use crate::github::{catalog_service::category_matches, CatalogItem};
 use crate::models::AppSummary;
 use crate::{AppResult, AppState};
 
-const PLATFORMS: [&str; 6] = ["windows", "macos", "linux", "ios", "android", "other"];
+pub(super) const PLATFORMS: [&str; 6] = ["windows", "macos", "linux", "ios", "android", "other"];
+
+/// 条目落入的平台筛选项。没有平台信息归入 other。
+pub(super) fn platform_keys(platforms: &[String]) -> impl Iterator<Item = &'static str> + '_ {
+    PLATFORMS.into_iter().filter(move |key| {
+        if platforms.is_empty() {
+            *key == "other"
+        } else {
+            platforms.iter().any(|p| p.trim().eq_ignore_ascii_case(key))
+        }
+    })
+}
+
+/// 界面选中的平台，忽略未知键。
+pub(super) fn selected_platforms(keys: &[String]) -> Vec<&'static str> {
+    PLATFORMS
+        .into_iter()
+        .filter(|p| keys.iter().any(|key| key.trim().eq_ignore_ascii_case(p)))
+        .collect()
+}
 
 #[derive(Debug, serde::Serialize)]
 pub struct BrowseHome {
@@ -25,25 +44,14 @@ pub(super) fn visible_apps(
 ) -> AppResult<Vec<AppSummary>> {
     let hidden = super::hidden_rule_ids(state)?;
     let category = category.map(|key| key.trim().to_lowercase());
-    let selected = platforms.map(|keys| {
-        PLATFORMS
-            .into_iter()
-            .filter(|p| keys.iter().any(|key| key.trim().eq_ignore_ascii_case(p)))
-            .collect::<Vec<_>>()
-    });
+    let selected = platforms.map(selected_platforms);
     let include = |item: &CatalogItem| {
         !hidden.contains(&item.id)
             && category
                 .as_ref()
                 .is_none_or(|key| category_matches(item, key))
             && selected.as_ref().is_none_or(|wanted| {
-                if item.platforms.is_empty() {
-                    wanted.contains(&"other")
-                } else {
-                    item.platforms
-                        .iter()
-                        .any(|p| wanted.iter().any(|key| p.trim().eq_ignore_ascii_case(key)))
-                }
+                platform_keys(&item.platforms).any(|key| wanted.contains(&key))
             })
     };
     Ok(if query.trim().is_empty() && category.is_some() {
@@ -84,30 +92,6 @@ impl CatalogFacade {
             items,
             total,
             has_more,
-            matched_ids: None,
-        })
-    }
-
-    /// 从同一次目录查询取前 page 页。详情回写可能改变排序，跨页拼接会重复或漏掉条目。
-    pub fn browse_prefix(
-        &self,
-        query: &str,
-        category: &str,
-        platforms: &[String],
-        page: u32,
-    ) -> AppResult<FeedPage> {
-        let mut items = self.browse_matches(query, category, platforms)?;
-        let (offset, limit) = category_page_window(
-            &crate::config::get_project_config().limits,
-            Some(page),
-            None,
-        );
-        let total = items.len();
-        items.truncate(offset.saturating_add(limit));
-        Ok(FeedPage {
-            has_more: items.len() < total,
-            items,
-            total,
             matched_ids: None,
         })
     }
@@ -231,56 +215,6 @@ mod tests {
             ids(&category.items),
             ["org/first", "org/second", "org/local"]
         );
-    }
-
-    #[test]
-    fn prefix_reorders_loaded_pages_after_detail_changes_stars() {
-        let (_, limit) =
-            category_page_window(&crate::config::get_project_config().limits, None, None);
-        let count = limit * 2 + 1;
-        let facade = fixture(
-            (0..count)
-                .map(|i| item(&format!("app{i}"), "android", (count + 1 - i) as u64))
-                .collect(),
-        );
-        let android = ["android".into()];
-        let prefix = |page| facade.browse_prefix("feed", "dev", &android, page).unwrap();
-        let first = prefix(1);
-        assert_eq!(first.items.len(), limit);
-        assert_eq!(first.items[0].core.id, "org/app0");
-        assert!(first.has_more);
-
-        let mut core = first.items[0].core.clone();
-        core.stars = 1;
-        let detail = crate::models::AppDetail {
-            core,
-            release_target: None,
-            release: None,
-            changelog: String::new(),
-            readme_markdown: String::new(),
-            readme_variants: None,
-            releases: Vec::new(),
-            cached_at: None,
-            is_stale: None,
-            is_private: false,
-        };
-        facade
-            .state
-            .catalog
-            .update_catalog_item_from_detail(&detail);
-        let second = prefix(2);
-        assert_eq!(second.total, count);
-        assert!(second.has_more);
-        assert_eq!(
-            ids(&second.items),
-            (1..count)
-                .map(|i| format!("org/app{i}"))
-                .collect::<Vec<_>>()
-        );
-        let last = prefix(3);
-        assert_eq!(last.items.len(), count);
-        assert_eq!(last.items.last().unwrap().core.id, "org/app0");
-        assert!(!last.has_more);
     }
 
     #[test]

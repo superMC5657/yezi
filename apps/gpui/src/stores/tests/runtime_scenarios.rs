@@ -1135,11 +1135,13 @@ fn view_shell_production_rows(cx: &mut TestAppContext) {
                                         forks: None,
                                         description: None,
                                         url: None,
+                                        language: None,
                                     })
                                     .collect(),
                                 status: TrendBoardStatus::Ok,
                                 error_kind: None,
                                 stale: false,
+                                cached_at: None,
                             },
                             cx,
                         );

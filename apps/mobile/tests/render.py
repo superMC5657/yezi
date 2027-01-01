@@ -1,4 +1,4 @@
-"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads, --installs, --updates or --settings. Use --settings-09 for the 09 baseline."""
+"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads, --installs, --updates, --discovery or --settings. Use --settings-09 for the 09 baseline."""
 import json
 import os
 import re
@@ -19,6 +19,7 @@ APK = "--apk" in sys.argv[3:]
 DOWNLOADS = "--downloads" in sys.argv[3:]
 INSTALLS = "--installs" in sys.argv[3:]
 UPDATES = "--updates" in sys.argv[3:]
+DISCOVERY = "--discovery" in sys.argv[3:]
 SETTINGS_09 = "--settings-09" in sys.argv[3:]
 SETTINGS = "--settings" in sys.argv[3:] or SETTINGS_09
 
@@ -75,10 +76,11 @@ def mobile(browser):
     apps = [
         {**{k: row[k] for k in ("id", "name", "description", "platforms", "category")},
          "latest_version": row.get("default_version"), "released_at": row.get("released_at"),
-         "source": "remote"}
+         "added_at": row.get("added_at"), "stars": row.get("stars"), "source": "remote", "cataloged": True,
+         "forge": "github", "platform_state": "known"}
         for row in sorted(seed, key=lambda row: row["id"] != "localsend/localsend")
-        if "android" in row.get("platforms", [])
-    ][:20]
+        if DISCOVERY or "android" in row.get("platforms", [])
+    ][:120 if DISCOVERY else 20]
     if INSTALLS or UPDATES:
         apps[0] = {**apps[0], "id": "yezi-test/sample", "name": "叶子安装样例", "description": "隔离测试包"}
     page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True,
@@ -100,6 +102,9 @@ def mobile(browser):
           window.dispatchEvent(new Event('yezi://downloads-changed'));
           return installs;
         };
+        const countPlatforms = rows => Object.fromEntries(['windows', 'macos', 'linux', 'ios', 'android', 'other']
+          .map(id => [id, rows.filter(app => app.platforms.includes(id)).length]));
+        window.catalog = apps;
         window.requests = [];
         window.authorized = false;
         window.opened = 0;
@@ -168,10 +173,40 @@ def mobile(browser):
               case 'browse_home':
                 return { featured: apps.slice(0, 5), recent: apps.slice(5, 10), fallback: false };
               case 'browse_apps': {
-                const items = args.query === 'LocalSend' ? apps.filter(a => a.name === 'LocalSend')
-                  : args.query ? [] : apps;
-                return { items, total: items.length, has_more: false };
+                const {query, category, platforms, sort, ascending, window: period, page} = args.filter;
+                const matched = apps.filter(app => (!category || app.category === category)
+                  && period !== 'days7'
+                  && (!query || (app.name + app.id).toLowerCase().includes(query.toLowerCase())
+                    || query === 'Photoshop' && app.category === 'graphics'));
+                const found = matched.filter(app => app.platforms.some(id => platforms.includes(id)));
+                const key = app => sort === 'stars' ? app.stars ?? 0
+                  : Date.parse((period === 'released' ? app.released_at : app.added_at) ?? app.released_at ?? 0);
+                if (sort !== 'default') found.sort((a, b) => (key(b) - key(a)) * (ascending ? -1 : 1));
+                const items = found.slice(0, page * 50).slice((page - 1) * 50);
+                return { items: items.map(app => ({...app, alternative: query === 'Photoshop' ? 'Adobe Photoshop' : undefined})),
+                  total: found.length, has_more: found.length > page * 50, matched: matched.length,
+                  platform_counts: countPlatforms(matched) };
               }
+              case 'browse_categories': {
+                const found = apps.filter(app => app.platforms.some(id => args.platforms.includes(id)));
+                const ids = [...new Set(found.map(app => app.category))];
+                return { total: found.length, matched: apps.length, platform_counts: countPlatforms(apps),
+                  groups: ids.map(id => { const rows = found.filter(app => app.category === id);
+                    return {id, count: rows.length, top: rows.slice(0, 3)}; }) };
+              }
+              case 'search_history': {
+                const {change} = args;
+                let rows = JSON.parse(sessionStorage.getItem('history')) || [];
+                if (change === 'clear') rows = [];
+                if (change?.record) rows = [change.record, ...rows.filter(row => row !== change.record)];
+                if (change?.remove) rows = rows.filter(row => row !== change.remove);
+                sessionStorage.setItem('history', JSON.stringify(rows));
+                return rows;
+              }
+              case 'search_online': return window.discovery.online(args);
+              case 'trend_board': return window.discovery.board(args);
+              case 'trend_cards': return window.discovery.cards(args);
+              case 'app_platforms': return window.discovery.platforms(args);
               case 'catalog_icon': return null;
               case 'apk_downloads': return downloads;
               case 'apk_installs': return installs;
@@ -270,6 +305,7 @@ def mobile(browser):
             if (r.right > innerWidth + 1 || r.x < -1) return true;
             if (!control) return r.bottom > innerHeight + 1 || r.y < -1 || el.scrollWidth > el.clientWidth + 1;
             if (r.width < 44 || r.height < 44) return true;
+            if (el.matches('.segmented-item') && el.scrollWidth > el.clientWidth + 1) return true;
             const scroller = el.closest('main, .modal-body');
             if (!scroller || scroller.scrollHeight <= scroller.clientHeight)
               return r.bottom > innerHeight + 1 || r.y < -1;
@@ -306,8 +342,10 @@ def mobile(browser):
         assert not errors, errors
         page.close()
         return
-    if APK or DOWNLOADS or INSTALLS or UPDATES:
-        if UPDATES:
+    if APK or DOWNLOADS or INSTALLS or UPDATES or DISCOVERY:
+        if DISCOVERY:
+            discovery_scenarios(page, wait, tap, capture)
+        elif UPDATES:
             update_scenarios(page, wait, tap, capture)
         elif INSTALLS:
             install_scenarios(page, wait, tap, capture)
@@ -334,7 +372,7 @@ def mobile(browser):
     tap("查看 " + apps[11]["name"] + " 详情")
     wait("有效发布仓")
     page.go_back()
-    wait("全部分类")
+    expect(page.get_by_role("button", name="分类，当前为 全部分类")).to_be_visible()
     page.wait_for_timeout(350)
     assert abs(main.evaluate("m => m.scrollTop") - scroll) < 1
     tap("查看 " + apps[11]["name"] + " 详情")
@@ -347,7 +385,8 @@ def mobile(browser):
     assert abs(main.evaluate("m => m.scrollTop") - scroll) < 1
     main.evaluate("m => m.scrollTop = 0")
     tap(re.compile("分类，当前"))
-    tap("网络应用")
+    tap(re.compile("^网络应用"))
+    page.get_by_role("dialog").wait_for(state="hidden")
     tap("搜索应用")
     search = page.get_by_role("searchbox", name="搜索应用")
     search.fill("LocalSend")
@@ -363,7 +402,7 @@ def mobile(browser):
     capture("detail")
     tap("返回")
     expect(search).to_have_value("LocalSend")
-    expect(page.get_by_role("button", name="分类，当前为网络应用")).to_be_visible()
+    expect(page.get_by_role("button", name="分类，当前为 网络应用")).to_be_visible()
     tap("我的")
     wait("本地收藏")
     capture("mine")
@@ -384,7 +423,7 @@ def mobile(browser):
     page.set_viewport_size({"width": 320, "height": 568})
     page.evaluate("document.documentElement.style.setProperty('--font-scale','1.4')")
     search.fill("zzz-no-match")
-    wait("没有匹配的应用")
+    wait("本地未找到匹配应用")
     capture("large")
     tap("设备")
     wait("arm64-v8a")
@@ -419,6 +458,263 @@ def mobile(browser):
     home_content()
     assert not errors, errors
     page.close()
+
+
+def discovery_fixture(page):
+    """Trend and online results use made-up repositories. Times and counts are fixed."""
+    page.evaluate("""() => {
+      const local = catalog.slice(0, 6);
+      const repo = (id, description, extra) => ({id, name: id.split('/')[1], description, source: 'unknown', cataloged: false,
+        category: 'external', platforms: [], platform_state: 'unknown', forge: 'github', stars: 18240, ...extra});
+      const outside = [
+        repo('fixture-labs/extraordinarily-long-repository-name-without-breaks', '名称很长的仓库，用来检查换行'),
+        repo('fixture/desk-notes', '跨桌面平台的便签', {stars: 964}),
+        repo('fixture/library-only', '只发布源码包的开发库', {stars: 52100}),
+        repo('fixture/pending', '平台查询失败的项目', {stars: 73}),
+      ];
+      const facts = {
+        [outside[0].id]: ['android', 'windows', 'macos', 'linux', 'ios'], [outside[1].id]: ['windows', 'linux'], [outside[2].id]: [],
+      };
+      const time = 1790000000;
+      window.fault = {};
+      window.discovery = {
+        board({board, language, force}) {
+          const name = board ?? 'weekly';
+          if (fault.board === 'hang') return new Promise(done => { window.releaseBoard = () => done(discovery.rows(name)); });
+          if (fault.board === 'empty') return {...discovery.rows(name), status: 'empty', items: []};
+          if (fault.board && !fault.cached) return {...discovery.rows(name), status: 'error', error_kind: fault.board, cached_at: null, items: []};
+          return {...discovery.rows(name), ...fault.board && {stale: true, error_kind: fault.board}};
+        },
+        rows: name => ({board: name, status: 'ok', error_kind: null, stale: false, cached_at: time,
+          items: [outside[0], local[0], outside[1], local[1], outside[2], outside[3], ...local.slice(2)].map((app, i) => ({...app,
+            needs_card: false, ...['daily', 'weekly', 'monthly'].includes(name) && i !== 2 && {stars_gained: 1480 - i * 140}}))}),
+        cards: ({appIds}) => appIds.map(id => outside.find(app => app.id === id) ?? null),
+        platforms: ({appIds}) => appIds.map(id => ({id, state: !(id in facts) ? 'unknown' : facts[id].length ? 'known' : 'none',
+          platforms: facts[id] ?? []})),
+        online({page}) {
+          const base = {page, duplicates: 1, stale: false, cached_at: time, error: null};
+          if (fault.online === 'page' && page > 1) throw 'network';
+          if (fault.online === 'limit') throw 'rate_limited';
+          if (fault.online === 'stale') return {...base, items: outside.slice(0, 2), has_more: false, stale: true, error: 'network'};
+          return {...base, items: page === 1 ? outside.slice(0, 2) : outside.slice(2), has_more: page === 1};
+        },
+      };
+    }""")
+
+
+def discovery_scenarios(page, wait, tap, capture):
+    page.set_default_timeout(5000)
+    discovery_fixture(page)
+    main = page.get_by_role("main")
+    dialog = page.get_by_role("dialog")
+
+    def chip(name):
+        main.get_by_role("button", name=re.compile(f"^({name})(，当前为|, currently)")).tap()
+        dialog.wait_for()
+
+    def pick(name, option):
+        chip(name)
+        dialog.get_by_role("button", name=re.compile("^" + re.escape(option))).first.tap()
+        dialog.wait_for(state="hidden")
+
+    def view(name):
+        page.get_by_role("tab", name=name, exact=True).tap()
+
+    def size(width, height, scale=None):
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("scale => scale ? document.documentElement.style.setProperty('--font-scale', scale)"
+                      " : document.documentElement.style.removeProperty('--font-scale')", scale)
+
+    def top():
+        main.evaluate("m => m.scrollTop = 0")
+
+    # 11-01: platforms, categories and the latest page.
+    tap("发现")
+    rows = page.get_by_role("listitem")
+    rows.first.wait_for()
+    capture("catalog-light")
+    chip("平台")
+    capture("platforms-light")
+    dialog.get_by_role("button", name="全部平台").tap()
+    capture("platforms-all")
+    tap("清空选择")
+    page.go_back()
+    wait("未选择平台，请")
+    capture("platforms-none")
+    tap("清除条件")
+    rows.first.wait_for()
+    chip("分类")
+    capture("categories-light")
+    dialog.get_by_role("button", name=re.compile("^网络应用")).tap()
+    dialog.wait_for(state="hidden")
+    expect(main.get_by_role("button", name="分类，当前为 网络应用")).to_be_visible()
+    capture("category-rows")
+    tap("清除条件")
+    view("最新")
+    rows.first.wait_for()
+    capture("latest-light")
+    chip("时间")
+    capture("periods-light")
+    page.go_back()
+    pick("时间", "7 天")
+    page.get_by_role("button", name="查看 90 天").wait_for()
+    capture("latest-empty")
+    page.get_by_role("button", name="查看 90 天").tap()
+    rows.first.wait_for()
+    page.emulate_media(color_scheme="dark")
+    capture("latest-dark")
+    chip("排序")
+    capture("sort-dark")
+    page.go_back()
+
+    # 11-03: boards, cached results and failures.
+    view("趋势")
+    wait("榜单取自")
+    wait("平台未确认")
+    capture("trends-dark")
+    chip("榜单")
+    capture("boards-dark")
+    page.go_back()
+    page.evaluate("Object.assign(fault, {board: 'rate-limited', cached: true})")
+    tap("刷新榜单")
+    wait("的榜单。")
+    expect(rows.first).to_be_visible()
+    page.emulate_media(color_scheme="light")
+    capture("trends-stale")
+    page.evaluate("Object.assign(fault, {board: 'timeout', cached: false})")
+    pick("榜单", "月趋势")
+    page.get_by_role("button", name="重试").first.wait_for()
+    capture("trends-timeout")
+    page.evaluate("Object.assign(fault, {board: 'empty'})")
+    pick("榜单", "新秀")
+    page.locator(".empty").first.wait_for()
+    capture("trends-empty")
+    page.evaluate("fault.board = null")
+    pick("榜单", "周趋势")
+    rows.first.wait_for()
+    chip("分类")
+    capture("trend-categories")
+    page.go_back()
+    size(320, 568, "1.4")
+    top()
+    capture("trends-large")
+    chip("榜单")
+    capture("boards-large")
+    page.go_back()
+    size(844, 390)
+    capture("trends-landscape")
+    size(390, 844)
+
+    # 11-02: history, alternatives, online pages and failures.
+    view("分类")
+    rows.first.wait_for()
+    chip("平台")
+    dialog.get_by_role("button", name="全部平台").tap()
+    page.go_back()
+    # The search button scrolls with the page, so stay where it is still in view.
+    main.evaluate("m => m.scrollTop = 24")
+    offset = main.evaluate("m => m.scrollTop")
+    assert offset > 0
+    button = page.get_by_role("button", name="搜索应用").bounding_box()
+    page.touchscreen.tap(button["x"] + button["width"] / 2, button["y"] + button["height"] - 4)
+    box = page.get_by_role("searchbox")
+    box.fill("Photoshop")
+    wait("Adobe Photoshop")
+    capture("alternatives-light")
+    for query in ("fixture", "https://github.com/fixture-labs/extraordinarily-long-repository-name-without-breaks"):
+        box.fill(query)
+        page.wait_for_timeout(450)
+        box.press("Enter")
+    tap("清空关键词")
+    wait("搜索历史")
+    capture("history-light")
+    box.fill("fixture")
+    wait("本地未找到匹配应用")
+    page.evaluate("fault.online = 'page'")
+    tap("在线搜索")
+    wait("在线结果")
+    rows.first.wait_for()
+    expect(main.locator(".page-header .count-badge")).to_have_text("2")
+    capture("online-light")
+    tap("加载更多在线结果")
+    wait("后续结果加载失败")
+    capture("online-page-failed")
+    page.evaluate("fault.online = null")
+    page.locator(".online-results").get_by_role("button", name="重试").tap()
+    expect(page.get_by_text("后续结果加载失败")).to_have_count(0)
+    page.emulate_media(color_scheme="dark")
+    capture("online-dark")
+    # The keyboard takes about 300 px of this window.
+    size(390, 430)
+    box.focus()
+    last = page.locator(".online-results li").last
+    last.scroll_into_view_if_needed()
+    expect(last).to_be_in_viewport()
+    capture("online-keyboard")
+    size(320, 568, "1.4")
+    top()
+    capture("search-large")
+    page.locator(".online-results").evaluate("el => el.scrollIntoView()")
+    capture("online-large")
+    size(390, 844)
+    page.evaluate("fault.online = 'limit'")
+    box.fill("fixture-limit")
+    wait("本地未找到匹配应用")
+    tap("在线搜索")
+    wait("GitHub 搜索次数已达上限")
+    capture("online-limited")
+    page.evaluate("fault.online = 'stale'")
+    box.fill("fixture-stale")
+    tap("在线搜索")
+    wait("的缓存结果")
+    capture("online-stale")
+    tap("退出搜索")
+    rows.first.wait_for()
+    page.wait_for_timeout(300)
+    assert abs(main.evaluate("m => m.scrollTop") - offset) < 1
+
+    # English names are the longest labels.
+    tap("我的")
+    tap("设置")
+    tap(re.compile("^语言 ·"))
+    dialog.get_by_role("button", name="English", exact=True).tap()
+    dialog.wait_for(state="hidden")
+    tap("Back")
+    tap("Discover")
+    page.evaluate("Object.assign(fault, {online: null, board: null})")
+    size(320, 568, "1.4")
+    rows.first.wait_for()
+    capture("catalog-en-large")
+    view("Trending")
+    wait("Board from")
+    capture("trends-en-large")
+    chip("Board")
+    capture("boards-en-large")
+    page.go_back()
+    size(390, 844)
+    page.emulate_media(color_scheme="light")
+    capture("trends-en")
+    chip("Platforms")
+    capture("platforms-en")
+    page.go_back()
+    dialog.wait_for(state="hidden")
+
+    # The largest font size and scale on the narrowest window.
+    tap("Me")
+    tap("Settings")
+    for title, value in (("Font Size", "Comfortable"), ("Scale", "150%")):
+        tap(re.compile("^" + title + " ·"))
+        dialog.get_by_role("button", name=value, exact=True).tap()
+        dialog.wait_for(state="hidden")
+    size(320, 582)
+    tap("Back")
+    tap("Discover")
+    for name in ("Trending", "Latest", "Categories"):
+        view(name)
+        rows.first.wait_for()
+        page.wait_for_timeout(200)
+        top()
+        capture(name.lower() + "-en-max")
 
 
 def update_scenarios(page, wait, tap, capture):

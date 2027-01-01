@@ -105,23 +105,48 @@ export function AppIcon({ app, online, size = 'md' }: {
   );
 }
 
-export function AppList({ apps, open, online, recent, featured }: {
+function summary(app: CatalogRow) {
+  // An uncataloged repository without a card has nothing but its name.
+  return app.cataloged === false && !app.description ? shared('trends', 'no_desc') : description(app);
+}
+
+const FORGES: Record<string, string> = {
+  github: 'GitHub', gitlab: 'GitLab', gitee: 'Gitee', codeberg: 'Codeberg', gitea: 'Gitea', forgejo: 'Forgejo',
+};
+
+export function forgeName(app: CatalogRow) {
+  return FORGES[app.forge ?? 'github'] ?? app.forge!;
+}
+
+function sourceTag(app: CatalogRow) {
+  if (app.source === 'remote') return null;
+  return app.source === 'local' ? shared('app', 'local_badge')
+    : app.cataloged === false ? t('未收录', 'Not in catalog') : t('来源未知', 'Unknown source');
+}
+
+export function AppList({ apps, open, online, recent, featured, note, label }: {
   apps: CatalogRow[]; open: OpenApp; online: boolean; recent?: boolean; featured?: boolean;
+  /** One more line under the summary, such as the star gain or why the app matched. */
+  note?: (app: CatalogRow) => ReactNode; label?: string;
 }) {
-  return <ul className={featured ? 'card-grid card-grid-compact featured-card-grid' : undefined}>{apps.map(app => (
-    <li key={app.id}>
-      <button className="app-card" onClick={() => open(app)} aria-label={t(`查看 ${app.name} 详情`, `View details for ${app.name}`)}>
-        <AppIcon app={app} online={online} />
-        <span className="app-meta">
-          <span className="app-name">{app.name}</span>
-          <span className="summary">{recent && app.released_at
-            ? [app.released_at, app.latest_version].filter(Boolean).join(' · ')
-            : description(app)}</span>
-        </span>
-        {app.source !== 'remote' && (
-          <span className="status-tag">{app.source === 'local' ? shared('app', 'local_badge') : t('来源未知', 'Unknown source')}</span>
-        )}
-      </button>
-    </li>
-  ))}</ul>;
+  return <ul aria-label={label} className={featured ? 'card-grid card-grid-compact featured-card-grid' : undefined}>{apps.map(app => {
+    const tag = sourceTag(app);
+    const extra = note?.(app);
+    return (
+      <li key={app.id}>
+        <button className="app-card" onClick={() => open(app)} aria-label={t(`查看 ${app.name} 详情`, `View details for ${app.name}`)}
+          aria-describedby={extra ? 'note-' + app.id : undefined}>
+          <AppIcon app={app} online={online} />
+          <span className="app-meta">
+            <span className="app-name">{app.name}</span>
+            <span className="summary">{recent && app.released_at
+              ? [app.released_at, app.latest_version].filter(Boolean).join(' · ')
+              : summary(app)}</span>
+            {extra && <span className="row-note" id={'note-' + app.id}>{extra}</span>}
+          </span>
+          {tag && <span className="status-tag">{tag}</span>}
+        </button>
+      </li>
+    );
+  })}</ul>;
 }

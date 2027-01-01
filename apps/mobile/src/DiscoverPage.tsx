@@ -1,208 +1,355 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
-import { Check, ChevronDown, ListFilter, MonitorSmartphone, Search, X } from 'lucide-react';
+import {
+  useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref,
+} from 'react';
+import {
+  ArrowDownUp, CalendarRange, ChevronDown, CodeXml, ListFilter, MonitorSmartphone, RefreshCw, Search, TrendingUp, X,
+} from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
-import { PlatformIcon } from '../../tauri/src/components/icons/PlatformIcons';
-import { PLATFORM_IDS, togglePlatformSet, type PlatformId } from '../../tauri/src/lib/platformFilter';
-import { OFFICIAL_CATEGORIES, type OfficialCategory } from '../../tauri/src/utils/appHelper';
-import type { Capabilities, StartupSnapshot } from './commands';
-import { catalog, type BrowsePage } from './catalog';
-import { AppList, Dialog, Loading, Notice, type OpenApp } from './components';
+import { SegmentedControl } from '../../tauri/src/components/SegmentedControl';
+import { PLATFORM_IDS, type PlatformId } from '../../tauri/src/lib/platformFilter';
+import { formatStars } from './format';
+import type { Capabilities, CatalogRow } from './commands';
+import {
+  addCounts, countPlatforms, inPlatforms, type Board, type LocalFilter, type TrendRow, type Window,
+} from './discover';
+import { AppList, forgeName, Loading, Notice, type OpenApp } from './components';
 import { CatalogStatus } from './HomePage';
+import {
+  CategoryDialog, LanguageDialog, BoardDialog, PlatformDialog, SortDialog, WindowDialog,
+  boardName, categoryName, sortName, windowName, type Sort,
+} from './DiscoverDialogs';
+import { OnlineResults, SearchHistory, TrendStatus, UnknownPlatforms } from './DiscoverSections';
+import { useCategories, useLocal, useOnlineSearch, usePlatforms, useSearchHistory, useTrends } from './useDiscover';
 import type { useStartup } from './useStartup';
-import { t, shared, platformLabel } from './i18n';
+import { fill, t, shared, platformLabel } from './i18n';
 
-export type Filter = 'platform' | 'category';
+export const FILTERS = ['platform', 'category', 'sort', 'window', 'board', 'language'] as const;
+export type Filter = typeof FILTERS[number];
+const VIEWS = ['catalog', 'latest', 'trends'] as const;
+type View = typeof VIEWS[number];
+/** Search covers the current view and gives it back unchanged. */
+type Mode = View | 'search';
 
-interface Conditions {
-  query: string;
-  category: OfficialCategory | '';
-  platforms: Set<PlatformId>;
-}
-
-export interface DiscoverState extends Omit<Conditions, 'platforms'> {
-  platforms: PlatformId[];
+interface Position {
+  key: string;
   page: number;
   scrollTop: number;
 }
 
-function defaults(platform?: Capabilities['platform']): Conditions {
-  return { query: '', category: '', platforms: new Set(platform ? [platform] : []) };
+interface Conditions {
+  view: View;
+  query: string;
+  category: string;
+  /** Unset follows the runtime platform. An explicit empty list matches nothing. */
+  platforms?: PlatformId[];
+  sorts: Partial<Record<Mode, Sort>>;
+  window: Window;
+  board?: Board;
+  language: string;
+  trendCategory: string;
 }
 
-function categoryName(id: Conditions['category']) {
-  return id ? shared('categories', `cat_${id}_name`) : t('全部分类', 'All categories');
+export interface DiscoverState extends Partial<Conditions> {
+  positions?: Partial<Record<Mode, Position>>;
+  onlinePages?: number;
 }
 
-interface Results extends BrowsePage {
-  scope: Conditions;
-  page: number;
-}
+const INITIAL: Conditions = {
+  view: 'catalog', query: '', category: '', sorts: {}, window: 'days30', language: '', trendCategory: '',
+};
 
-function useResults(scope: Conditions, revision: StartupSnapshot['apps'], initialPage = 1) {
-  const [result, setResult] = useState<Results>();
-  const [request, setRequest] = useState({ scope, page: initialPage });
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const visible = result?.scope === scope ? result : undefined;
-  const page = request.scope === scope ? request.page : 1;
+const defaultSort = (mode: Mode): Sort => mode === 'latest' ? 'date_desc' : 'default';
 
-  useEffect(() => {
-    setFailed(false);
-    if (!revision || !scope.platforms.size) { setLoading(false); return; }
-    let current = true;
-    setLoading(true);
-    const timer = window.setTimeout(async () => {
-      try {
-        const next = await catalog.browse(scope.query.trim(), scope.category, [...scope.platforms], page);
-        if (!current) return;
-        setResult({ ...next, scope, page });
-      } catch {
-        if (current) setFailed(true);
-      } finally {
-        if (current) setLoading(false);
-      }
-    }, scope.query && page === 1 ? 150 : 0);
-    return () => { current = false; window.clearTimeout(timer); };
-  }, [scope, revision, request]);
-
+function localFilter(scope: Conditions, mode: Mode, platforms: PlatformId[]): LocalFilter | undefined {
+  if (mode === 'trends') return;
+  const [sort, direction] = (scope.sorts[mode] ?? defaultSort(mode)).split('_') as [LocalFilter['sort'], string?];
   return {
-    visible, loading, failed, page,
-    restorePage: setRequest,
-    retry: () => setRequest({ scope, page }),
-    more: () => setRequest({ scope, page: (visible?.page ?? 0) + 1 }),
+    query: mode === 'search' ? scope.query.trim() : '',
+    category: mode === 'latest' ? '' : scope.category,
+    platforms, sort, ascending: direction === 'asc',
+    ...mode === 'latest' && { window: scope.window },
   };
+}
+
+function Chip({ label, value, icon, onClick }: { label: string; value: string; icon: ReactNode; onClick: () => void }) {
+  return <button className="btn-fluent btn-fill" aria-haspopup="dialog" onClick={onClick}
+    aria-label={label + t('，当前为 ', ', currently ') + value}>
+    {icon}<span>{value}</span><ChevronDown aria-hidden="true" />
+  </button>;
+}
+
+function Empty({ text, children }: { text: string; children?: ReactNode }) {
+  return <div className="empty">
+    <p role="status">{text}</p>
+    {children && <div className="empty-actions">{children}</div>}
+  </div>;
+}
+
+function gained(board: Board, count: number) {
+  const key = board === 'daily' || board === 'rising' || board === 'healthy' ? 'stars_gained_today'
+    : board === 'weekly' ? 'stars_gained_week' : 'stars_gained_month';
+  return fill(shared('trends', key), { count: formatStars(count) });
+}
+
+function platformNote(app: CatalogRow, looking: boolean) {
+  if (app.platform_state === 'unknown') return looking ? t('正在确认平台', 'Checking platforms') : t('平台未确认', 'Platforms unconfirmed');
+  return app.platforms?.length ? app.platforms.map(platformLabel).join(t('、', ', ')) : t('无安装包', 'No packages');
 }
 
 export function DiscoverPage({ ref, initial, platform, searching, showSearch, startup, open, hidden, overlay, showFilter }: {
   ref: Ref<() => DiscoverState>; initial?: DiscoverState;
   platform?: Capabilities['platform']; searching: boolean; showSearch: () => void;
   startup: ReturnType<typeof useStartup>; open: OpenApp; hidden: boolean;
-  overlay?: Filter | 'help' | 'install' | 'manage' | 'account'; showFilter: (filter: Filter) => void;
+  overlay?: string; showFilter: (filter: Filter) => void;
 }) {
   const list = useRef<HTMLElement>(null);
-  const runtime = useMemo(() => defaults(platform), [platform]);
-  const [selection, setScope] = useState<Conditions | undefined>(() => initial
-    ? { query: searching ? initial.query : '', category: initial.category, platforms: new Set(initial.platforms) }
-    : undefined);
-  const scope = selection ?? runtime;
-  const { query, category, platforms } = scope;
-  const { visible, failed, loading, retry, more, page, restorePage } = useResults(scope, startup.snapshot?.apps, initial?.page);
-  const restore = useRef({ scope, scrollTop: initial?.scrollTop ?? 0 });
-  const previousSearch = useRef(searching);
-  const search = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const [scope, setScope] = useState<Conditions>(() => ({
+    ...INITIAL, ...initial, query: searching ? initial?.query ?? '' : '',
+  }));
+  const positions = useRef(initial?.positions ?? {});
+  const mode: Mode = searching ? 'search' : scope.view;
+  const selected = useMemo(() => new Set(scope.platforms ?? (platform ? [platform] : [])), [scope.platforms, platform]);
+  const platforms = useMemo(() => PLATFORM_IDS.filter(id => selected.has(id)), [selected]);
+  const revision = startup.snapshot?.apps;
+  const online = !startup.offline;
+
+  const filter = platform && localFilter(scope, mode, platforms);
+  // Empty until the runtime platform is known, so no position is taken for a guess.
+  const here = !platform ? '' : mode === 'trends'
+    ? JSON.stringify([scope.board, scope.language, scope.trendCategory, platforms]) : JSON.stringify(filter);
+  const saved = positions.current[mode];
+  const local = useLocal(filter, revision, saved && saved.key === here ? saved.page : 1);
+  const query = searching ? scope.query.trim() : '';
+  const web = useOnlineSearch(query, searching && !!platform, initial?.onlinePages ?? 0);
+  const choose = useCallback((board: Board) => setScope(value => ({ ...value, board: value.board ?? board })), []);
+  const trends = useTrends({
+    board: scope.board, language: scope.language, active: mode === 'trends' && !hidden && !!platform,
+    offline: !online, choose,
+  });
+  const history = useSearchHistory(searching && !!platform);
+
+  // Look up platforms only for repositories whose card has arrived.
+  const remote = mode === 'trends' ? trends.rows : mode === 'search' ? web.visible?.items : undefined;
+  const source = useMemo(() => remote ?? [], [remote]);
+  const localRows = local.visible?.items;
+  const lookup = useMemo(() => [...localRows ?? [], ...source].filter(row => !(row as TrendRow).needs_card), [localRows, source]);
+  const facts = usePlatforms(lookup, online && !hidden && !!platform, !online, startup.catalogRevision);
+  const merged = source.map(facts.merge);
+  const inCategory = (row: CatalogRow) => mode !== 'trends' || !scope.trendCategory
+    || (row.cataloged === false ? 'uncataloged' : row.category) === scope.trendCategory;
+  const shown = merged.filter(row => inPlatforms(row, selected) && inCategory(row));
+  const unconfirmed = merged.filter(row => row.platform_state === 'unknown').length;
+  const counts = addCounts(local.visible?.platform_counts ?? {}, countPlatforms(merged));
+  const total = (local.visible?.matched ?? 0) + merged.length;
+  const totals = useCategories(platforms, overlay === 'category' && mode !== 'trends' && !query, revision);
+
+  // Positions are per view and only valid for the filters they were taken with.
+  const pending = useRef<{ key: string; scrollTop: number }>(undefined);
+  const ready = mode === 'trends' ? !!trends.rows : !!local.visible && web.visible?.busy !== 'first';
+  const entered = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    const entry = mode + here;
+    if (entered.current === entry) return;
+    const first = entered.current === undefined;
+    entered.current = entry;
+    const target = positions.current[mode];
+    pending.current = { key: here, scrollTop: target?.key === here ? target.scrollTop : 0 };
+    if (!first && list.current) list.current.scrollTop = 0;
+  }, [mode, here]);
+  useLayoutEffect(() => {
+    if (hidden || !ready || !list.current || pending.current?.key !== here) return;
+    if (pending.current.scrollTop) list.current.scrollTop = pending.current.scrollTop;
+    pending.current = undefined;
+  }, [hidden, ready, here]);
+  const page = local.page;
+  const remember = useCallback(() => {
+    if (!here) return positions.current;
+    positions.current = { ...positions.current, [mode]: {
+      key: here, page, scrollTop: pending.current?.scrollTop ?? list.current?.scrollTop ?? 0,
+    } };
+    return positions.current;
+  }, [mode, here, page]);
+  const change = (next: Partial<Conditions>) => {
+    remember();
+    setScope(value => ({ ...value, ...next }));
+  };
+
+  const previousSearch = useRef(searching);
   useLayoutEffect(() => {
     if (previousSearch.current === searching) return;
     previousSearch.current = searching;
-    if (searching) {
-      search.current?.focus();
-    } else {
-      // Exiting search clears only the keyword. Explicit platform changes, including [], remain.
-      const restored = { ...scope, query: '' };
-      const sameFilters = initial && initial.category === category && initial.platforms.length === platforms.size
-        && initial.platforms.every(id => platforms.has(id));
-      restore.current = { scope: restored, scrollTop: sameFilters ? initial.scrollTop : 0 };
-      restorePage({ scope: restored, page: sameFilters ? initial.page : 1 });
-      if (!sameFilters && list.current) list.current.scrollTop = 0;
-      setScope(restored);
+    if (searching) input.current?.focus();
+    else {
+      // Closing search drops only the keyword. Explicit platform changes, including none, remain.
+      setScope(value => ({ ...value, query: '' }));
       trigger.current?.focus({ preventScroll: true });
     }
-  }, [searching, scope, initial, category, platforms, restorePage]);
-  useLayoutEffect(() => {
-    if (hidden || !visible || !list.current || restore.current.scope !== scope || !restore.current.scrollTop) return;
-    list.current.scrollTop = restore.current.scrollTop;
-    restore.current.scrollTop = 0;
-  }, [hidden, visible, scope, searching]);
-  const currentPage = visible?.page ?? page;
-  const saved = useCallback(() => ({
-    query, category, platforms: [...platforms], page: currentPage,
-    scrollTop: restore.current.scope === scope && restore.current.scrollTop
-      ? restore.current.scrollTop : list.current?.scrollTop ?? 0,
-  }), [scope, query, category, platforms, currentPage]);
-  useImperativeHandle(ref, () => saved, [saved]);
+  }, [searching]);
+
+  const onlinePages = web.visible?.page ?? 0;
+  const state = useCallback((): DiscoverState => ({ ...scope, positions: remember(), onlinePages }), [scope, remember, onlinePages]);
+  useImperativeHandle(ref, () => state, [state]);
   useLayoutEffect(() => {
     if (!platform || hidden) return;
     // A restored filter dialog may contain newer selections than the underlying entry.
-    function remember() {
-      if (history.state?.tab === 'discover') history.replaceState({ ...history.state, discover: saved() }, '');
+    function store() {
+      const entry = window.history.state;
+      if (entry?.tab === 'discover') window.history.replaceState({ ...entry, discover: state() }, '');
     }
     // Do not issue a history write for every keypress.
-    const timer = window.setTimeout(remember, 250);
-    window.addEventListener('pagehide', remember);
+    const timer = window.setTimeout(store, 250);
+    window.addEventListener('pagehide', store);
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener('pagehide', remember);
+      window.removeEventListener('pagehide', store);
     };
-  }, [platform, hidden, overlay, saved]);
-  const all = platforms.size === PLATFORM_IDS.length;
-  const platformNames = [...platforms].map(platformLabel).join(t('、', ', '));
-  const platformName = all ? shared('nav', 'platforms_show_all') : platformNames || t('未选择平台', 'No platforms');
-  const empty = !platforms.size;
+  }, [platform, hidden, overlay, state]);
+
   if (!platform) return <main aria-label={t('发现', 'Discover')} hidden={hidden}>
     <CatalogStatus startup={startup} />
   </main>;
-  const cleared = !query && !category && platforms.size === 1 && platforms.has(platform);
-  const reset = () => setScope(undefined);
+
+  const sort = scope.sorts[mode] ?? defaultSort(mode);
+  const setSort = (next: Sort) => change({ sorts: { ...scope.sorts, [mode]: next } });
+  const category = mode === 'trends' ? scope.trendCategory : scope.category;
+  const followsRuntime = platforms.length === 1 && selected.has(platform);
+  const cleared = followsRuntime && !scope.query && (mode === 'latest' || !category)
+    && (mode === 'trends' ? !scope.language : sort === defaultSort(mode));
+  // Only the filters of this view are reset. The view itself and its board or period stay.
+  const reset = () => change({
+    platforms: undefined, query: '',
+    ...mode === 'trends' ? { language: '', trendCategory: '' }
+      : { sorts: { ...scope.sorts, [mode]: undefined }, ...mode !== 'latest' && { category: '' } },
+  });
+  const everywhere = platforms.length === PLATFORM_IDS.length;
+  const platformName = everywhere ? shared('nav', 'platforms_show_all')
+    : platforms.map(platformLabel).join(t('、', ', ')) || t('未选择平台', 'No platforms');
+  const empty = !platforms.length;
+  const visit = (app: CatalogRow) => {
+    if (searching) history.record(scope.query);
+    open(app);
+  };
+  const askOnline = (force = false) => {
+    history.record(scope.query);
+    web.start(force);
+  };
+  const nothing = <p className="empty" role="status">{t('未选择平台，请选择平台或清除条件。', 'No platforms selected. Choose a platform or reset the filters.')}</p>;
+  // Offered when only the platform filter left the list empty.
+  const allPlatforms = !everywhere && <button className="btn-fluent btn-fill" onClick={() => change({ platforms: [...PLATFORM_IDS] })}>
+    {t('显示全部平台', 'Show all platforms')}
+  </button>;
+  const count = mode === 'trends' ? trends.rows && shown.length
+    : empty ? 0 : local.visible && local.visible.total + shown.length;
+
   return <>
     <main ref={list} aria-label={t('发现', 'Discover')} inert={!!overlay} hidden={hidden}>
-      <PageHeader title={t('发现', 'Discover')} count={empty ? 0 : visible?.total} actions={<>
+      <PageHeader title={t('发现', 'Discover')} count={count} actions={<>
         {!cleared && <button className="btn-fluent btn-ghost" onClick={reset}>{t('清除条件', 'Reset filters')}</button>}
+        {mode === 'trends' && <button className="btn-fluent btn-ghost btn-icon-only" aria-label={t('刷新榜单', 'Refresh board')}
+          aria-busy={trends.loading} disabled={trends.loading} onClick={trends.refresh}>
+          <RefreshCw className={trends.loading ? 'icon-spin' : undefined} aria-hidden="true" />
+        </button>}
         <button ref={trigger} className="btn-fluent btn-ghost btn-icon-only"
           aria-label={searching ? t('退出搜索', 'Close search') : t('搜索应用', 'Search apps')}
-          aria-expanded={searching} onClick={searching ? () => history.back() : showSearch}>
+          aria-expanded={searching} onClick={searching ? () => window.history.back() : () => { remember(); showSearch(); }}>
           {searching ? <X aria-hidden="true" /> : <Search aria-hidden="true" />}
         </button>
       </>} />
-      {searching && <form className="search" role="search" onSubmit={event => {
+      {searching ? <form className="search" role="search" onSubmit={event => {
         event.preventDefault();
-        event.currentTarget.querySelector('input')?.blur();
+        history.record(scope.query);
+        input.current?.blur();
       }}>
         <Search size={18} strokeWidth={1.5} aria-hidden="true" />
-        <input ref={search} type="search" aria-label={t('搜索应用', 'Search apps')} placeholder={t('搜索应用', 'Search apps')} enterKeyHint="search" autoComplete="off"
-          value={query} onChange={event => setScope({ ...scope, query: event.target.value })} />
-        {query && <button type="button" className="btn-fluent btn-ghost btn-icon-only" aria-label={t('清空关键词', 'Clear search')}
-          onClick={() => setScope({ ...scope, query: '' })}><X aria-hidden="true" /></button>}
-      </form>}
+        <input ref={input} type="search" aria-label={t('搜索应用', 'Search apps')} enterKeyHint="search" autoComplete="off"
+          placeholder={t('应用、别名、仓库或链接', 'App, alias, repository or link')}
+          value={scope.query} onChange={event => change({ query: event.target.value })} />
+        {scope.query && <button type="button" className="btn-fluent btn-ghost btn-icon-only" aria-label={t('清空关键词', 'Clear search')}
+          onClick={() => { change({ query: '' }); input.current?.focus(); }}><X aria-hidden="true" /></button>}
+      </form> : <SegmentedControl className="discover-views" ariaLabel={t('浏览方式', 'Browse by')} value={scope.view}
+        onChange={view => change({ view })} options={[
+          { value: 'catalog', label: shared('items', 'categories') },
+          { value: 'latest', label: shared('latest', 'title') },
+          { value: 'trends', label: t('趋势', 'Trending') },
+        ]} />}
       <div className="filters">
-        <button className="btn-fluent btn-fill" aria-label={t('分类，当前为', 'Category, currently ') + categoryName(category)}
-          aria-haspopup="dialog" onClick={() => showFilter('category')}>
-          <ListFilter aria-hidden="true" />{categoryName(category)}<ChevronDown aria-hidden="true" />
-        </button>
-        <button className="btn-fluent btn-fill" aria-label={t('平台，当前为 ', 'Platforms, currently ') + platformName}
-          aria-haspopup="dialog" onClick={() => showFilter('platform')}>
-          <MonitorSmartphone aria-hidden="true" /><span>{platformName}</span><ChevronDown aria-hidden="true" />
-        </button>
+        {mode === 'latest' && <Chip label={t('时间', 'Period')} value={windowName(scope.window)}
+          icon={<CalendarRange aria-hidden="true" />} onClick={() => showFilter('window')} />}
+        {mode === 'trends' && <>
+          <Chip label={t('榜单', 'Board')} value={scope.board ? boardName(scope.board) : t('正在读取', 'Loading')}
+            icon={<TrendingUp aria-hidden="true" />} onClick={() => showFilter('board')} />
+          <Chip label={t('语言', 'Language')} value={scope.language || t('全部语言', 'All languages')}
+            icon={<CodeXml aria-hidden="true" />} onClick={() => showFilter('language')} />
+        </>}
+        {mode !== 'latest' && <Chip label={t('分类', 'Category')} value={categoryName(category)}
+          icon={<ListFilter aria-hidden="true" />} onClick={() => showFilter('category')} />}
+        <Chip label={t('平台', 'Platforms')} value={platformName}
+          icon={<MonitorSmartphone aria-hidden="true" />} onClick={() => showFilter('platform')} />
+        {mode !== 'trends' && <Chip label={t('排序', 'Sort')} value={sortName(sort, mode === 'search')}
+          icon={<ArrowDownUp aria-hidden="true" />} onClick={() => showFilter('sort')} />}
       </div>
-      <CatalogStatus startup={startup} />
-      {empty ? <p className="empty" role="status">{t('未选择平台，请选择平台或清除条件。', 'No platforms selected. Choose a platform or reset the filters.')}</p>
-        : visible && (visible.items.length
-          ? <AppList apps={visible.items} open={open} online={!startup.offline} />
-          : <p className="empty" role="status">{t('没有匹配的应用，请调整搜索词或筛选条件。', 'No matching apps. Try a different search or change the filters.')}</p>)}
-      {failed ? <Notice retry={retry}>{t('应用列表加载失败', 'Can\'t load apps')}</Notice>
-        : loading ? <Loading>{t('正在查询…', 'Searching…')}</Loading>
-        : visible?.has_more && <button className="btn-fluent btn-fill more" onClick={more}>{shared('categories', 'load_more')}</button>}
+      {(mode !== 'trends' || startup.readFailed) && <CatalogStatus startup={startup} />}
+      {searching && !query && <SearchHistory history={history} choose={value => {
+        change({ query: value });
+        history.record(value);
+      }} />}
+      {mode === 'trends' ? <>
+        <TrendStatus trends={trends} offline={!online} />
+        {trends.rows && !!trends.rows.length && (empty ? nothing : shown.length
+          ? <AppList apps={shown} open={visit} online={online} label={scope.board && boardName(scope.board)} note={app => {
+            const row = app as TrendRow;
+            const lost = trends.missing.some(item => item.id === row.id);
+            return [
+              row.stars_gained && scope.board && gained(scope.board, row.stars_gained),
+              !!row.stars && '★ ' + formatStars(row.stars),
+              lost ? t('仓库信息加载失败', 'Repository details failed')
+                : row.needs_card ? trends.enriching ? t('正在读取仓库信息', 'Loading repository details') : undefined
+                : platformNote(row, online && !facts.failed.includes(row.id)),
+            ].filter(Boolean).join(' · ');
+          }} />
+          : <Empty text={t('当前筛选下没有上榜项目。', 'No ranked projects match these filters.')}>
+            {merged.some(inCategory) && allPlatforms}
+          </Empty>)}
+        {!!trends.rows?.length && <UnknownPlatforms facts={facts} />}
+      </> : <>
+        {empty ? nothing : local.visible && (local.visible.items.length
+          ? <AppList apps={local.visible.items.map(facts.merge)} open={visit} online={online} note={app => mode === 'latest'
+            ? scope.window === 'released' ? app.released_at : app.added_at
+            : app.alternative && fill(shared('search', 'alternative_to'), { target: app.alternative })} />
+          : mode === 'latest' && local.visible.matched === 0
+            ? <Empty text={shared('latest', scope.window === 'released' ? 'empty_title_released' : 'empty_desc')}>
+              {scope.window === 'days7' && <button className="btn-fluent btn-fill" onClick={() => change({ window: 'days30' })}>{shared('latest', 'switch_to_30d')}</button>}
+              {(scope.window === 'days7' || scope.window === 'days30')
+                ? <button className="btn-fluent btn-fill" onClick={() => change({ window: 'days90' })}>{shared('latest', 'switch_to_90d')}</button>
+                : <button className="btn-fluent btn-fill" onClick={() => change({ view: 'catalog' })}>{shared('latest', 'explore_categories')}</button>}
+            </Empty>
+            : <Empty text={mode === 'search' && query
+              ? shared('search', 'no_local_results')
+              : t('没有匹配的应用，请调整搜索词或筛选条件。', 'No matching apps. Try a different search or change the filters.')}>
+              {!!local.visible.matched && allPlatforms}
+            </Empty>)}
+        {local.failed ? <Notice retry={local.retry}>{t('应用列表加载失败', 'Can\'t load apps')}</Notice>
+          : local.loading ? <Loading>{t('正在查询…', 'Searching…')}</Loading>
+          : !empty && local.visible?.has_more && <button className="btn-fluent btn-fill more" onClick={local.more}>{shared('categories', 'load_more')}</button>}
+        {!!query && !empty && (web.visible || !local.loading) && <OnlineResults web={web} rows={shown} offline={!online} ask={askOnline}
+          filtered={!!scope.category}>
+          <AppList apps={shown} open={visit} online={online} label={shared('search', 'online_results')} note={app => [
+            forgeName(app), !!app.stars && '★ ' + formatStars(app.stars),
+            platformNote(app, online && !facts.failed.includes(app.id)),
+          ].filter(Boolean).join(' · ')} />
+          <UnknownPlatforms facts={facts} />
+        </OnlineResults>}
+      </>}
     </main>
-    {overlay === 'platform' && <Dialog title={shared('groups', 'platforms')}>
-      <button className="btn-fluent btn-ghost option" aria-pressed={all}
-        onClick={() => setScope({ ...scope, platforms: new Set(PLATFORM_IDS) })}>
-        <MonitorSmartphone aria-hidden="true" />{shared('nav', 'platforms_show_all')}{all && <Check aria-hidden="true" />}
-      </button>
-      {PLATFORM_IDS.map(id => (
-        <button key={id} className="btn-fluent btn-ghost option" role="checkbox"
-          aria-checked={platforms.has(id)} aria-label={platformLabel(id)}
-          onClick={() => setScope({ ...scope, platforms: togglePlatformSet(platforms, id) })}>
-          <PlatformIcon platform={id} />{platformLabel(id)}
-          {platforms.has(id) && <Check aria-hidden="true" />}
-        </button>
-      ))}
-    </Dialog>}
-    {overlay === 'category' && <Dialog title={shared('items', 'categories')}>
-      {(['', ...OFFICIAL_CATEGORIES] as const).map(id => (
-        <button key={id} className="btn-fluent btn-ghost option" aria-pressed={category === id}
-          onClick={() => { setScope({ ...scope, category: id }); history.back(); }}>
-          {categoryName(id)}{category === id && <Check aria-hidden="true" />}
-        </button>
-      ))}
-    </Dialog>}
+    {overlay === 'platform' && <PlatformDialog selected={selected} counts={counts} total={total} unconfirmed={unconfirmed}
+      change={next => change({ platforms: PLATFORM_IDS.filter(id => next.has(id)) })} />}
+    {overlay === 'category' && <CategoryDialog value={category} totals={totals} rows={mode === 'trends' ? merged.filter(row => inPlatforms(row, selected)) : undefined}
+      change={id => change(mode === 'trends' ? { trendCategory: id } : { category: id })} />}
+    {overlay === 'sort' && <SortDialog value={sort} latest={mode === 'latest'} search={mode === 'search'} change={setSort} />}
+    {overlay === 'window' && <WindowDialog value={scope.window} change={value => change({ window: value })} />}
+    {overlay === 'board' && <BoardDialog value={scope.board} change={board => change({ board })} />}
+    {overlay === 'language' && <LanguageDialog value={scope.language} change={language => change({ language })} />}
   </>;
 }

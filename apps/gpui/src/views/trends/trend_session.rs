@@ -500,6 +500,7 @@ mod tests {
             forks: Some(12),
             description: Some("sample trend repo".to_string()),
             url: Some(format!("https://github.com/{id}")),
+            language: None,
         }
     }
 
@@ -547,6 +548,7 @@ mod tests {
                 status: TrendBoardStatus::Ok,
                 error_kind: None,
                 stale: false,
+                cached_at: None,
             },
         );
         assert_eq!(session.collect_uncached_ids(&cache, &[], now_ms), ids);
@@ -647,6 +649,7 @@ mod tests {
             status: TrendBoardStatus::Ok,
             error_kind: None,
             stale: false,
+            cached_at: None,
         };
         assert!(!session.apply_board_response(gen1, &key1, stale_resp));
         assert!(session.repos.is_empty());
@@ -656,6 +659,7 @@ mod tests {
             status: TrendBoardStatus::Ok,
             error_kind: None,
             stale: true,
+            cached_at: None,
         };
         assert!(session.apply_board_response(gen2, &key2, fresh_resp));
         assert_eq!(session.repos.len(), 1);
@@ -689,6 +693,7 @@ mod tests {
                 status: TrendBoardStatus::Ok,
                 error_kind: None,
                 stale: false,
+                cached_at: None,
             },
         );
         let items = session.build_display_items(&[]);

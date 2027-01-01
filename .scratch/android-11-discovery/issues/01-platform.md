@@ -14,9 +14,20 @@ Status: needs-triage
 
 ## 验收
 
-- [ ] 窄屏切换多平台和分类后能读出当前筛选并清除。空选择与无匹配项提示不同，分类数量使用 CountBadge。
-- [ ] 模拟 iOS 默认选 iOS，切 Android、全部和空选择后返回保持选择，不能因此启用安装。
-- [ ] 对照桌面验证跨日边界、未知发布日期、本地库、同日并列、数量和空选择。
+- [x] 窄屏切换多平台和分类后能读出当前筛选并清除。空选择与无匹配项提示不同，分类数量使用 CountBadge。
+- [x] 模拟 iOS 默认选 iOS，切 Android、全部和空选择后返回保持选择，不能因此启用安装。
+- [x] 对照桌面验证跨日边界、未知发布日期、本地库、同日并列、数量和空选择。
 - [ ] 延迟的平台补探不能串页或影响当前平台计数。非 Android 项目仍能查看、收藏和分享。
 
 ## Comments
+
+### 2027-01-01 · Android 11 本地开发验证
+
+按原票分诊并实现，基线 `d76de07c`，产品 `715ced90`。桌面 `get_category_apps`、`get_latest_catalog_apps`、`get_platforms_lite` 与 `get_platforms_lite_batch` 的规则由核心 `discover`、`category_overview` 和平台补查提供，移动端通过 `browse_apps`、`browse_categories`、`app_platforms` 调用。
+
+1. **通过。** 当前分类、平台、排序和时间档写在筛选按钮上，并有「清除条件」。空选择提示选择平台，无匹配提示调整条件，只因平台筛选为空时可一键显示全部平台。各处数量均为 CountBadge。[截图](../evidence/visual.md)含 320 像素宽的中英文大字号。
+2. **通过（宿主模拟）。** 三组场景都以运行平台为首次筛选，改选后经返回和重载保持。能力快照不随筛选变化。没有 iOS 设备证据。
+3. **通过。** 核心用例把四个时间档与桌面列表逐项对比，覆盖跨日边界、未来一天、未知日期、本地库条目和同日并列。空时间档按 [ADR-0021](../../../docs/adr/0021-latest-catalog-new-arrivals-view-and-reverse-sort.md) 引导到更宽时间档或分类。
+4. **部分通过，分享未执行，故不勾选。** 补查按仓库合并，每批至多 20 项，迟到结果只更新自己的行，未知项不计数。非 Android 项目可查看和收藏。分享属于 19，接通后在 19 复验。
+
+[提交与规格差别](../evidence/README.md) · [测试](../evidence/tests.md) · [设备](../evidence/device.md) · [截图](../evidence/visual.md)。正式评审未执行。

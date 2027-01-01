@@ -61,35 +61,6 @@ pub(crate) async fn browse_home(session: SessionState<'_>, visit_seed: u32) -> R
         .await
 }
 
-#[derive(Serialize)]
-pub(crate) struct Page {
-    items: Vec<AppRow>,
-    total: usize,
-    has_more: bool,
-}
-
-#[cfg_attr(target_os = "android", tauri::command(rename_all = "camelCase"))]
-pub(crate) async fn browse_apps(
-    session: SessionState<'_>,
-    query: String,
-    category: String,
-    platforms: Vec<String>,
-    page: u32,
-) -> Reply<Page> {
-    session
-        .local(move |core| {
-            let feed = core
-                .catalog()
-                .browse_prefix(&query, &category, &platforms, page)?;
-            Ok(Page {
-                items: feed.items.into_iter().map(AppRow::from).collect(),
-                total: feed.total,
-                has_more: feed.has_more,
-            })
-        })
-        .await
-}
-
 #[cfg_attr(target_os = "android", tauri::command)]
 pub(crate) async fn favorite_apps(session: SessionState<'_>) -> Reply<Vec<AppRow>> {
     let apps = session
@@ -224,8 +195,9 @@ pub(crate) async fn catalog_icon(
 #[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
+    use crate::session::discover::{browse_apps, browse_categories, search_history};
     use serde_json::{json, to_value};
-    use yezi_core::services::BrowseStatus;
+    use yezi_core::services::{BrowseStatus, DiscoverQuery};
 
     #[tokio::test]
     async fn local_commands_share_the_private_session_and_preserve_source_identity() {
@@ -242,10 +214,9 @@ mod tests {
             .iter()
             .chain(&home.recent)
             .all(|a| a.platforms.iter().any(|p| p == "android")));
-        let query =
-            |platforms| browse_apps(&session, "LocalSend".into(), "network".into(), platforms, 1);
-        assert_eq!(query(vec![]).await.unwrap().total, 0);
-        let page = query(vec!["android".into()]).await.unwrap();
+        let query = |platforms| browse_apps(&session, filter("LocalSend", "network", platforms));
+        assert_eq!(query(&[]).await.unwrap().total, 0);
+        let page = query(&["android"]).await.unwrap();
         let id = "localsend/localsend";
         let row = page.items.iter().find(|app| app.id == id).unwrap();
         assert!(to_value(row).unwrap().get("icon").is_none());
@@ -338,6 +309,44 @@ mod tests {
         assert!(image_data(&root, &path).is_none());
         std::fs::write(&path, b"not an image").unwrap();
         assert!(image_data(&root, &path).is_none());
+    }
+
+    fn filter(query: &str, category: &str, platforms: &[&str]) -> DiscoverQuery {
+        serde_json::from_value(json!({
+            "query": query, "category": category, "platforms": platforms, "page": 1
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn history_edits_return_the_settled_list_and_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Ok((dir.path().to_owned(), dir.path().join("cache")));
+        let session = Session::default();
+        let paths = open();
+        session.open(move || paths, || {}).await.unwrap();
+        let edit = |change| {
+            let change = serde_json::from_value(change).unwrap();
+            search_history(&session, change)
+        };
+        assert!(edit(json!(null)).await.unwrap().is_empty());
+        edit(json!({"record":"photoshop"})).await.unwrap();
+        let list = edit(json!({"record":" gimp "})).await.unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list.contains(&"gimp".to_string()));
+        assert_eq!(edit(json!({"remove":"gimp"})).await.unwrap(), ["photoshop"]);
+        assert!(session.shutdown().await);
+
+        let reopened = Session::default();
+        let paths = open();
+        reopened.open(move || paths, || {}).await.unwrap();
+        assert_eq!(
+            search_history(&reopened, None).await.unwrap(),
+            ["photoshop"]
+        );
+        let clear = serde_json::from_value(json!("clear")).unwrap();
+        assert!(search_history(&reopened, clear).await.unwrap().is_empty());
+        assert!(reopened.shutdown().await);
     }
 
     async fn seed(core: &CoreRuntime) {
@@ -438,20 +447,30 @@ mod tests {
                 assert!(row.platforms.iter().any(|p| p == platform.key()));
             }
             for (filters, ids) in [
-                (vec!["ios".into()], vec!["fixture/both", "fixture/fruit"]),
-                (
-                    vec!["android".into()],
-                    vec!["fixture/both", "fixture/droid"],
-                ),
-                (vec![], vec![]),
+                (&["ios"][..], vec!["fixture/both", "fixture/fruit"]),
+                (&["android"], vec!["fixture/both", "fixture/droid"]),
+                (&[], vec![]),
             ] {
-                let page = browse_apps(&session, "fixture".into(), "".into(), filters, 1)
+                let page = browse_apps(&session, filter("fixture", "", filters))
                     .await
                     .unwrap();
+                assert_eq!(page.matched, 3);
+                assert_eq!(page.platform_counts["ios"], 2);
                 let mut actual: Vec<_> = page.items.iter().map(|row| row.id.as_str()).collect();
                 actual.sort();
                 assert_eq!(actual, ids);
             }
+            let overview = browse_categories(&session, vec!["ios".into()])
+                .await
+                .unwrap();
+            let page = browse_apps(&session, filter("", "", &["ios"]))
+                .await
+                .unwrap();
+            assert_eq!(
+                (overview.total, overview.matched),
+                (page.total, page.matched)
+            );
+            crate::session::discover::tests::answers_without_a_device(&session, &core).await;
             assert_eq!(session.platform(), platform);
             let probed = Cell::new(false);
             let id = "fixture/both";

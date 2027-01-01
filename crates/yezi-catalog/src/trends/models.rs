@@ -106,6 +106,9 @@ pub struct TrendRepoItem {
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// 上游给出的主要语言，供不支持语言参数的榜单本地筛选。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -115,6 +118,9 @@ pub struct TrendBoardResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<TrendErrorKind>,
     pub stale: bool,
+    /// 榜单名次的取得时间（Unix 秒）。没有可信时间时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_at: Option<i64>,
 }
 
 impl TrendBoardResponse {
@@ -124,6 +130,16 @@ impl TrendBoardResponse {
             status: TrendBoardStatus::Ok,
             error_kind: None,
             stale,
+            cached_at: None,
+        }
+    }
+
+    /// 刷新失败时沿用旧榜，同时交代失败原因与名次时间。
+    pub(crate) fn from_rows(rows: BoardRows) -> Self {
+        Self {
+            error_kind: rows.error,
+            cached_at: rows.cached_at,
+            ..Self::ok(rows.repos, rows.stale)
         }
     }
 
@@ -133,6 +149,7 @@ impl TrendBoardResponse {
             status: TrendBoardStatus::Empty,
             error_kind: None,
             stale: false,
+            cached_at: None,
         }
     }
 
@@ -142,8 +159,18 @@ impl TrendBoardResponse {
             status: TrendBoardStatus::Error,
             error_kind: Some(kind),
             stale: false,
+            cached_at: None,
         }
     }
+}
+
+/// 一次榜单读取的名次与来历。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BoardRows {
+    pub repos: Vec<TrendRepoItem>,
+    pub stale: bool,
+    pub cached_at: Option<i64>,
+    pub error: Option<TrendErrorKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -160,6 +187,8 @@ pub(crate) struct TrendRankIndexItem {
     pub stars_gained: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forks: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

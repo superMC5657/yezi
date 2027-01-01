@@ -3,7 +3,7 @@ import { Bookmark, LoaderCircle, RefreshCw } from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { catalog, usableApk, type Detail } from './catalog';
 import type { CatalogRow } from './commands';
-import { AppIcon, Loading, Notice } from './components';
+import { AppIcon, forgeName, Loading, Notice } from './components';
 import { AccountEntry } from './Account';
 import { ApkPicker } from './ApkPicker';
 import { DetailDownload, TaskReadErrors } from './Downloads';
@@ -141,6 +141,8 @@ export function DetailPage({ app, favorites, downloads, automatic, offline, revi
     <h3>{t('项目信息', 'Project info')}</h3>
     <dl>
       <div><dt>{t('源码仓', 'Source repository')}</dt><dd>{app.id}</dd></div>
+      {app.cataloged === false && <div><dt>{t('收录状态', 'Catalog')}</dt>
+        <dd>{t('未收录', 'Not in catalog')} · {forgeName(app)}</dd></div>}
       <div><dt>{t('有效发布仓', 'Release repository')}</dt><dd>{detail?.release_repo || t('待确认', 'Unconfirmed')}</dd></div>
       {!!app.platforms?.length && <div><dt>{t('支持平台', 'Platforms')}</dt><dd>{app.platforms.map(platformLabel).join(', ')}</dd></div>}
       {version && <div><dt>{summaryOnly ? t('目录版本', 'Catalog version') : t('版本', 'Version')}</dt><dd>{version}</dd></div>}

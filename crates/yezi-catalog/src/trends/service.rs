@@ -1,7 +1,7 @@
 use super::http::fetch_trends_text;
 use super::models::{
-    TrendBoardId, TrendBoardIndexEnvelope, TrendBoardResponse, TrendErrorKind, TrendFetchError,
-    TrendRankIndexItem, TrendRepoItem,
+    BoardRows, TrendBoardId, TrendBoardIndexEnvelope, TrendBoardResponse, TrendErrorKind,
+    TrendFetchError, TrendRankIndexItem, TrendRepoItem,
 };
 use super::parse::{
     canonical_github_trend_coord, parse_doforce_json, parse_github_search_json,
@@ -42,6 +42,20 @@ impl TrendCacheTarget {
 
 pub(crate) type DoforceCache =
     std::sync::Mutex<HashMap<(String, String), (i64, Vec<TrendRepoItem>)>>;
+
+/// 榜单语言筛选。空值与 `all` 表示不筛选，其余仅接受语言名用到的字符，
+/// 避免把任意文本拼进 GitHub 搜索条件。
+pub(crate) fn board_language(raw: Option<&str>) -> crate::AppResult<Option<&str>> {
+    let name = raw.unwrap_or("").trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("all") {
+        return Ok(None);
+    }
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, ' ' | '+' | '#' | '-' | '.');
+    if name.len() > 40 || !name.chars().all(allowed) {
+        return Err("trends: invalid language".into());
+    }
+    Ok(Some(name))
+}
 
 pub(crate) fn normalize_filter_part(raw: Option<&str>) -> String {
     raw.unwrap_or("")
@@ -123,6 +137,7 @@ pub(crate) fn build_trend_rank_index(repos: &[TrendRepoItem]) -> Vec<TrendRankIn
             stars: r.stars,
             stars_gained: r.stars_gained,
             forks: r.forks,
+            language: r.language.clone(),
         });
     }
     out
@@ -152,6 +167,7 @@ pub(crate) fn decode_trend_l2_payload(payload_json: &str) -> Option<Vec<TrendRep
             forks: item.forks,
             description: None,
             url: Some(format!("https://github.com/{}", id)),
+            language: item.language,
         });
     }
     if repos.is_empty() {
@@ -199,7 +215,7 @@ fn read_db_trend_cache(
     key: &str,
     target: TrendCacheTarget,
     allow_stale: bool,
-) -> Option<Vec<TrendRepoItem>> {
+) -> Option<BoardRows> {
     let row = {
         let db = state.db().ok()?;
         db.get_trend_board_cache(key).ok().flatten()?
@@ -209,7 +225,11 @@ fn read_db_trend_cache(
     if !check_l2_freshness(cached_at, crate::now_secs(), ttl, key, allow_stale) {
         return None;
     }
-    decode_trend_l2_payload(&payload_json)
+    Some(BoardRows {
+        repos: decode_trend_l2_payload(&payload_json)?,
+        cached_at: Some(cached_at),
+        ..Default::default()
+    })
 }
 
 fn save_db_trend_cache(
@@ -255,10 +275,13 @@ pub(crate) fn build_trending_url(board: TrendBoardId, language: Option<&str>) ->
     }
 }
 
-fn new_repos_query() -> String {
+fn new_repos_query(language: Option<&str>) -> String {
     let since_days = crate::date_utils::today_days().saturating_sub(182);
     let since = crate::date_utils::format_epoch_secs_ymd(since_days * 86_400);
-    format!("created:>{since}")
+    match language {
+        Some(language) => format!("created:>{since} language:\"{language}\""),
+        None => format!("created:>{since}"),
+    }
 }
 
 async fn fetch_trending_repos(
@@ -274,8 +297,9 @@ async fn fetch_trending_repos(
 async fn fetch_github_new_repos(
     state: &dyn CatalogHost,
     auth: &RequestCredential,
+    language: Option<&str>,
 ) -> Result<(Vec<TrendRepoItem>, bool), TrendFetchError> {
-    let query = new_repos_query();
+    let query = new_repos_query(language);
     if let Some(token) = auth.token() {
         return new_repos_graphql(state.catalog(), token, &query, None).await;
     }
@@ -344,11 +368,7 @@ async fn fetch_doforce_with_retry(
     }
 }
 
-fn write_doforce_mem_cache(
-    state: &dyn CatalogHost,
-    key: &(String, String),
-    repos: &[TrendRepoItem],
-) {
+fn write_doforce_mem_cache(state: &dyn CatalogHost, key: &(String, String), rows: &BoardRows) {
     let mut mem = state
         .catalog()
         .context
@@ -364,7 +384,8 @@ fn write_doforce_mem_cache(
             mem.remove(&oldest);
         }
     }
-    mem.insert(key.clone(), (crate::now_secs(), repos.to_vec()));
+    let at = rows.cached_at.unwrap_or_else(crate::now_secs);
+    mem.insert(key.clone(), (at, rows.repos.clone()));
 }
 
 fn log_trend_fetch_failure(
@@ -395,15 +416,15 @@ fn log_trend_fetch_failure(
     ev.warn();
 }
 
+/// doforce 只有一份榜单，语言在取得后本地筛选，切换语言不再请求上游。
 async fn fetch_doforce_shared(
     state: &dyn CatalogHost,
-    language: Option<&str>,
     category: Option<&str>,
     force_refresh: bool,
     started: std::time::Instant,
-) -> Result<(Vec<TrendRepoItem>, bool), TrendFetchError> {
+) -> Result<BoardRows, TrendFetchError> {
     struct DoforceFlight;
-    let key = build_doforce_cache_key(language, category);
+    let key = build_doforce_cache_key(None, category);
     let url = crate::config::get_project_config()
         .trends
         .doforce_url
@@ -412,7 +433,7 @@ async fn fetch_doforce_shared(
     let table = state
         .signals()
         .request_flights()
-        .get::<DoforceFlight, _, Result<(Vec<TrendRepoItem>, bool), TrendFetchError>>();
+        .get::<DoforceFlight, _, Result<BoardRows, TrendFetchError>>();
     table
         .run((memory_key.clone(), force_refresh), || async {
             if !force_refresh {
@@ -428,36 +449,55 @@ async fn fetch_doforce_shared(
                         .filter(|(at, _)| {
                             (0..DOFORCE_CACHE_TTL_SECS).contains(&(crate::now_secs() - *at))
                         })
-                        .map(|(_, rows)| rows.clone());
+                        .map(|(at, rows)| BoardRows {
+                            repos: rows.clone(),
+                            cached_at: Some(*at),
+                            ..Default::default()
+                        });
                     if hit.is_none() {
                         mem.remove(&memory_key);
                     }
                     hit
                 };
                 if let Some(hit) = cached {
-                    return Ok((hit, false));
+                    return Ok(hit);
                 }
                 if let Some(hit) =
                     read_db_trend_cache(state, &key, TrendCacheTarget::Doforce, false)
                 {
                     write_doforce_mem_cache(state, &memory_key, &hit);
-                    return Ok((hit, false));
+                    return Ok(hit);
                 }
             }
             match fetch_doforce_with_retry(state).await {
-                Ok(rows) => {
-                    if !rows.is_empty() {
+                Ok(repos) => {
+                    let rows = BoardRows {
+                        repos,
+                        cached_at: Some(crate::now_secs()),
+                        ..Default::default()
+                    };
+                    if !rows.repos.is_empty() {
                         write_doforce_mem_cache(state, &memory_key, &rows);
-                        save_db_trend_cache(state, &key, TrendCacheTarget::Doforce, &rows, None);
+                        save_db_trend_cache(
+                            state,
+                            &key,
+                            TrendCacheTarget::Doforce,
+                            &rows.repos,
+                            None,
+                        );
                     }
-                    Ok((rows, false))
+                    Ok(rows)
                 }
                 Err(err) => {
-                    if let Some(stale) =
+                    if let Some(rows) =
                         read_db_trend_cache(state, &key, TrendCacheTarget::Doforce, true)
                     {
                         log_trend_fetch_failure("doforce", &err, true, started);
-                        Ok((stale, true))
+                        Ok(BoardRows {
+                            stale: true,
+                            error: Some(err.kind),
+                            ..rows
+                        })
                     } else {
                         Err(err)
                     }
@@ -498,7 +538,7 @@ where
     if !force_refresh {
         if let Some(hit) = read_db_trend_cache(state, &key, target, false) {
             scene.record(Sample::Local);
-            return TrendBoardResponse::ok(hit, false);
+            return TrendBoardResponse::from_rows(hit);
         }
     }
 
@@ -506,18 +546,30 @@ where
         // GraphQL 可返回同会话的旧页，展示时保留原榜单的检查时间。
         Ok((repos, true)) => {
             scene.record(Sample::Stale);
-            TrendBoardResponse::ok(repos, true)
+            TrendBoardResponse {
+                cached_at: read_db_trend_cache(state, &key, target, true)
+                    .and_then(|rows| rows.cached_at),
+                ..TrendBoardResponse::ok(repos, true)
+            }
         }
         Ok((repos, false)) if repos.is_empty() => TrendBoardResponse::empty(),
         Ok((repos, false)) => {
             save_db_trend_cache(state, &key, target, &repos, Some(auth));
-            TrendBoardResponse::ok(repos, false)
+            TrendBoardResponse::from_rows(BoardRows {
+                repos,
+                cached_at: Some(crate::now_secs()),
+                ..Default::default()
+            })
         }
         Err(err) => {
-            if let Some(stale_hit) = read_db_trend_cache(state, &key, target, true) {
+            if let Some(rows) = read_db_trend_cache(state, &key, target, true) {
                 log_trend_fetch_failure(board.as_str(), &err, true, started);
                 scene.record(Sample::Stale);
-                return TrendBoardResponse::ok(stale_hit, true);
+                return TrendBoardResponse::from_rows(BoardRows {
+                    stale: true,
+                    error: Some(err.kind),
+                    ..rows
+                });
             }
             log_trend_fetch_failure(board.as_str(), &err, false, started);
             TrendBoardResponse::error(err.kind)
@@ -534,13 +586,28 @@ async fn fetch_doforce_board(
     started: std::time::Instant,
     sort_fn: fn(&mut [TrendRepoItem]),
 ) -> TrendBoardResponse {
-    match fetch_doforce_shared(state, language, category, force_refresh, started).await {
-        Ok((mut repos, stale)) => {
-            if repos.is_empty() {
+    let mut loaded = fetch_doforce_shared(state, category, force_refresh, started).await;
+    // 早期缓存没有语言字段，按语言筛选前重取一次。
+    let unlabelled =
+        |rows: &BoardRows| !rows.stale && rows.repos.iter().all(|repo| repo.language.is_none());
+    if language.is_some() && !force_refresh && loaded.as_ref().is_ok_and(unlabelled) {
+        loaded = fetch_doforce_shared(state, category, true, started).await;
+    }
+    match loaded {
+        Ok(mut rows) => {
+            if let Some(language) = language {
+                rows.repos.retain(|repo| {
+                    repo.language
+                        .as_deref()
+                        .is_some_and(|lang| lang.eq_ignore_ascii_case(language))
+                });
+            }
+            // 旧榜在当前语言下可能为空，失败原因与时间仍要保留。
+            if rows.repos.is_empty() && !rows.stale {
                 TrendBoardResponse::empty()
             } else {
-                sort_fn(&mut repos);
-                TrendBoardResponse::ok(repos, stale)
+                sort_fn(&mut rows.repos);
+                TrendBoardResponse::from_rows(rows)
             }
         }
         Err(err) => {
@@ -560,6 +627,7 @@ pub async fn get_trend_board(
 ) -> crate::AppResult<TrendBoardResponse> {
     struct DirectTrend;
     let board = TrendBoardId::parse(board)?;
+    let language = board_language(language)?;
     let auth = RequestCredential::github(state)?;
     let key = (
         board,
@@ -629,7 +697,7 @@ async fn get_trend_board_once(
                 category,
                 force_refresh,
                 DirectBoardContext { started, auth },
-                || fetch_github_new_repos(state, auth),
+                || fetch_github_new_repos(state, auth, language),
             )
             .await
         }

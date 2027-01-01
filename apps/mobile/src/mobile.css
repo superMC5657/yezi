@@ -7,6 +7,7 @@
 @import "../../tauri/src/styles/components-hero.css";
 @import "../../tauri/src/styles/components-page-header.css";
 @import "../../tauri/src/styles/components-count-badge.css";
+@import "../../tauri/src/styles/components-segmented.css";
 @import "../../tauri/src/styles/components-status-tag.css";
 @import "../../tauri/src/styles/components-app-card.css";
 @import "../../tauri/src/styles/components-buttons.css";
@@ -236,8 +237,47 @@ button:focus-visible { outline-offset: -1px; }
 }
 .option[aria-checked=true], .option[aria-pressed=true] { background: var(--bg-nav-active); }
 .option .lucide-check { margin-inline-start: auto; }
+.option-text { display: grid; gap: 2px; min-width: 0; text-align: start; }
+.option-detail { color: var(--text-secondary); font-size: var(--font-base); font-weight: var(--font-weight-regular); }
+.option-hint { margin: 8px 8px 0; font-size: var(--font-base); }
 .more { width: 100%; margin-block: 12px; }
+
+/* Equal columns while the labels fit, otherwise a second row. */
+.discover-views { display: flex; flex-wrap: wrap; }
+.discover-views .segmented-item {
+  flex: 1 1 30%;
+  height: auto;
+  min-height: 44px;
+  max-height: none;
+  min-width: max-content;
+  padding: 4px;
+  font-size: var(--font-md);
+  line-height: 1.3;
+}
+.search + .filters, .discover-views + .filters { margin-top: 8px; }
+.app-card .app-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.row-note {
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: var(--font-sm);
+  line-height: 1.5;
+}
+.board-time { margin-bottom: 4px; font-size: var(--font-base); }
+.search-history { margin-bottom: 8px; }
+.search-history li { display: flex; align-items: center; }
+.search-history li > :first-child { flex: 1; min-width: 0; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.search-history li > :first-child > span { min-width: 0; }
+.search-history li svg, .option > svg { flex: none; }
+.online-results { margin-top: 16px; }
+.online-results > .caption { margin-bottom: 4px; }
 .empty { color: var(--text-secondary); padding-block: 24px; text-align: center; }
+.empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
 .intro, .changelog, dd { user-select: text; overflow-wrap: anywhere; }
 .intro, .changelog, .release-note { font-size: var(--font-md); color: var(--text-secondary); }
 .changelog { white-space: pre-wrap; line-height: 1.65; }
@@ -332,6 +372,12 @@ button:focus-visible { outline-offset: -1px; }
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* The source tag moves under the text instead of squeezing it. */
+@container content (max-width: 19em) {
+  .app-card { --beside-icon: calc(36px + var(--list-row-gap)); flex-wrap: wrap; row-gap: 4px; }
+  .app-card > .app-meta { flex-basis: calc(100% - var(--beside-icon) - 1px); }
+  .app-card > .status-tag { margin-inline-start: var(--beside-icon); }
+}
 @container app-window (max-width: 24em) {
   .modal-header, .modal-footer, .modal-body { padding-inline: 12px; }
   .modal-footer { padding-block: 6px; }
@@ -341,7 +387,7 @@ button:focus-visible { outline-offset: -1px; }
   .task-heading { flex-wrap: wrap; }
   .page-header { flex-wrap: wrap; gap: 4px; }
   .page-header-main { flex-basis: max-content; }
-  .page-header-actions { margin-inline-start: auto; }
+  .page-header-actions { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; margin-inline-start: auto; }
 }
 @container app-window (max-height: 18em) {
   .modal-header { padding-block: 0; }

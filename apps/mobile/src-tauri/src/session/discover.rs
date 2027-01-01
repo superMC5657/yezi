@@ -1,0 +1,364 @@
+//! Discovery commands. Filtering, caching and fallback rules live in the shared core.
+
+use super::{AppRow, PlatformState, Reply, SessionState};
+use serde::{Deserialize, Serialize};
+use std::{future::Future, time::Duration};
+use tokio::time::timeout;
+use yezi_core::{
+    services::{
+        match_alternative_hint, CategoryOverview, DiscoverQuery, OnlineSearchErrorKind,
+        PlatformCounts, TrendEnrichRequest,
+    },
+    trends::models::{TrendBoardId, TrendBoardStatus, TrendErrorKind},
+};
+
+#[derive(Serialize)]
+pub(crate) struct Page {
+    pub(super) items: Vec<AppRow>,
+    pub(super) total: usize,
+    has_more: bool,
+    pub(super) matched: usize,
+    pub(super) platform_counts: PlatformCounts,
+}
+
+#[cfg_attr(target_os = "android", tauri::command)]
+pub(crate) async fn browse_apps(session: SessionState<'_>, filter: DiscoverQuery) -> Reply<Page> {
+    session
+        .local(move |core| {
+            let feed = core.catalog().discover(&filter)?;
+            let row = |app| {
+                let alternative = match_alternative_hint(&app, &filter.query);
+                AppRow {
+                    alternative,
+                    ..AppRow::from(app)
+                }
+            };
+            Ok(Page {
+                items: feed.items.into_iter().map(row).collect(),
+                total: feed.total,
+                has_more: feed.has_more,
+                matched: feed.matched,
+                platform_counts: feed.platform_counts,
+            })
+        })
+        .await
+}
+
+#[derive(Serialize)]
+pub(crate) struct Categories {
+    groups: Vec<Category>,
+    pub(super) total: usize,
+    pub(super) matched: usize,
+    platform_counts: PlatformCounts,
+}
+
+#[derive(Serialize)]
+struct Category {
+    id: String,
+    count: usize,
+    top: Vec<AppRow>,
+}
+
+#[cfg_attr(target_os = "android", tauri::command)]
+pub(crate) async fn browse_categories(
+    session: SessionState<'_>,
+    platforms: Vec<String>,
+) -> Reply<Categories> {
+    session
+        .local(move |core| {
+            let CategoryOverview {
+                groups,
+                total,
+                matched,
+                platform_counts,
+            } = core.catalog().category_overview(&platforms)?;
+            let groups = groups.into_iter().map(|group| Category {
+                id: group.category,
+                count: group.count,
+                top: group.top.into_iter().map(AppRow::from).collect(),
+            });
+            Ok(Categories {
+                groups: groups.collect(),
+                total,
+                matched,
+                platform_counts,
+            })
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HistoryChange {
+    Record(String),
+    Remove(String),
+    Clear,
+}
+
+/// Applies one edit and returns the list after it, so the page never merges two replies.
+#[cfg_attr(target_os = "android", tauri::command)]
+pub(crate) async fn search_history(
+    session: SessionState<'_>,
+    change: Option<HistoryChange>,
+) -> Reply<Vec<String>> {
+    session
+        .local(move |core| {
+            let social = core.social();
+            match change {
+                Some(HistoryChange::Record(query)) => social.record_search_query(&query)?,
+                Some(HistoryChange::Remove(query)) => social.remove_search_query(&query)?,
+                Some(HistoryChange::Clear) => social.clear_search_history()?,
+                None => {}
+            }
+            social.get_search_history()
+        })
+        .await
+}
+
+async fn bounded<T>(
+    seconds: u64,
+    request: impl Future<Output = Reply<T>>,
+    late: &'static str,
+) -> Reply<T> {
+    timeout(Duration::from_secs(seconds), Box::pin(request))
+        .await
+        .map_err(|_| late)?
+}
+
+#[derive(Serialize)]
+pub(crate) struct OnlinePage {
+    items: Vec<AppRow>,
+    page: u32,
+    has_more: bool,
+    duplicates: usize,
+    stale: bool,
+    cached_at: Option<i64>,
+    error: Option<OnlineSearchErrorKind>,
+}
+
+#[cfg_attr(target_os = "android", tauri::command)]
+pub(crate) async fn search_online(
+    session: SessionState<'_>,
+    query: String,
+    page: u32,
+    force: bool,
+) -> Reply<OnlinePage> {
+    let catalog = session.running().await?.catalog();
+    let request = async {
+        let found = catalog.online_search_page(&query, page, force).await;
+        let found = found.map_err(|kind| match kind {
+            OnlineSearchErrorKind::RateLimited => "rate_limited",
+            OnlineSearchErrorKind::Network => "network",
+            OnlineSearchErrorKind::Unavailable => "unavailable",
+        })?;
+        let row = |row: yezi_core::services::OnlineSearchRow| {
+            AppRow::confirmed(row.summary, row.confirmed_other)
+        };
+        Ok(OnlinePage {
+            items: found.rows.into_iter().map(row).collect(),
+            page: found.page,
+            has_more: found.has_more,
+            duplicates: found.duplicates,
+            stale: found.stale,
+            cached_at: found.cached_at,
+            error: found.error,
+        })
+    };
+    bounded(40, request, "network").await
+}
+
+#[derive(Serialize)]
+pub(crate) struct TrendRow {
+    #[serde(flatten)]
+    app: AppRow,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stars_gained: Option<u64>,
+    /// The repository card still has to be fetched with `trend_cards`.
+    needs_card: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TrendBoard {
+    board: TrendBoardId,
+    status: TrendBoardStatus,
+    error_kind: Option<TrendErrorKind>,
+    stale: bool,
+    cached_at: Option<i64>,
+    items: Vec<TrendRow>,
+}
+
+/// Without a board this opens the one chosen last time.
+#[cfg_attr(target_os = "android", tauri::command)]
+pub(crate) async fn trend_board(
+    session: SessionState<'_>,
+    board: Option<TrendBoardId>,
+    language: Option<String>,
+    force: bool,
+) -> Reply<TrendBoard> {
+    let board = session
+        .local(move |core| core.trends().preferred_board(board))
+        .await?;
+    let trends = session.running().await?.trends();
+    let request = async {
+        let reply = trends
+            .card_board(board, language.as_deref(), force)
+            .await
+            .map_err(|_| "unavailable")?;
+        let row = |row: yezi_core::services::TrendCardRow| TrendRow {
+            app: AppRow::confirmed(row.summary, row.confirmed_other),
+            stars_gained: row.stars_gained,
+            needs_card: row.needs_card,
+        };
+        Ok(TrendBoard {
+            board: reply.board,
+            status: reply.status,
+            error_kind: reply.error_kind,
+            stale: reply.stale,
+            cached_at: reply.cached_at,
+            items: reply.rows.into_iter().map(row).collect(),
+        })
+    };
+    // One upstream asks for a wait of up to a minute before its only retry.
+    bounded(75, request, "timeout").await
+}
+
+/// Fills in cards for repositories outside the catalog. A missing slot failed on its own.
+#[cfg_attr(target_os = "android", tauri::command(rename_all = "camelCase"))]
+pub(crate) async fn trend_cards(
+    session: SessionState<'_>,
+    board: TrendBoardId,
+    app_ids: Vec<String>,
+    force: bool,
+) -> Reply<Vec<Option<AppRow>>> {
+    let catalog = session.running().await?.catalog();
+    let repos = app_ids
+        .iter()
+        .map(|id| {
+            let (owner, repo) = id.split_once('/').unwrap_or_default();
+            TrendEnrichRequest {
+                owner: owner.into(),
+                repo: repo.into(),
+            }
+        })
+        .collect();
+    let request = async {
+        let cards = catalog
+            .enrich_trend_repos(repos, Some(board.as_str().into()), force)
+            .await
+            .map_err(|_| "unavailable")?;
+        let row = |card: yezi_core::services::TrendEnrichedCard| {
+            AppRow::confirmed(card.summary, card.confirmed_other)
+        };
+        Ok(cards.into_iter().map(|card| card.map(row)).collect())
+    };
+    bounded(45, request, "timeout").await
+}
+
+#[derive(Serialize)]
+pub(crate) struct PlatformRow {
+    id: String,
+    state: PlatformState,
+    platforms: Vec<String>,
+}
+
+/// Looks up platforms for a whole list at once. `unknown` in the reply means the lookup failed.
+#[cfg_attr(target_os = "android", tauri::command(rename_all = "camelCase"))]
+pub(crate) async fn app_platforms(
+    session: SessionState<'_>,
+    app_ids: Vec<String>,
+    force: bool,
+) -> Reply<Vec<PlatformRow>> {
+    let detail = session.running().await?.detail();
+    let request = async {
+        let found = detail.get_platforms_lite_batch(app_ids, force).await;
+        Ok(found
+            .into_iter()
+            .flat_map(|item| {
+                use yezi_core::models::PlatformOutcome;
+                let state = match item.outcome() {
+                    PlatformOutcome::Known => PlatformState::Known,
+                    PlatformOutcome::ConfirmedOther => PlatformState::None,
+                    PlatformOutcome::TemporaryOther => PlatformState::Unknown,
+                };
+                let platforms = match (state, item.result) {
+                    (PlatformState::Known, Some(result)) => result.platforms,
+                    _ => Vec::new(),
+                };
+                item.input_ids.into_iter().map(move |id| PlatformRow {
+                    id,
+                    state,
+                    platforms: platforms.clone(),
+                })
+            })
+            .collect())
+    };
+    bounded(45, request, "timeout").await
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+pub(super) mod tests {
+    use super::*;
+    use crate::session::Session;
+    use serde_json::{json, to_value};
+    use yezi_core::runtime::CoreRuntime;
+
+    /// The same commands answer from local data on every mobile platform.
+    /// Expects the `fixture/*` catalog and never leaves the device.
+    pub(in crate::session) async fn answers_without_a_device(
+        session: &Session,
+        core: &CoreRuntime,
+    ) {
+        let index = r#"{"v":2,"ids":["fixture/droid","fixture/fruit"],"hasMore":true}"#;
+        core.catalog()
+            .save_search_list_cache("elsewhere|1|20", "elsewhere", index, false, None)
+            .unwrap();
+        let online = search_online(session, " Elsewhere ".into(), 1, false)
+            .await
+            .unwrap();
+        let wire = to_value(&online).unwrap();
+        assert_eq!(wire["items"][1]["id"], "fixture/fruit");
+        assert_eq!(wire["items"][1]["platform_state"], "known");
+        assert_eq!(
+            (&wire["stale"], &wire["has_more"]),
+            (&json!(false), &json!(true))
+        );
+
+        assert_eq!(
+            trend_board(
+                session,
+                Some(TrendBoardId::Monthly),
+                Some("go\"".into()),
+                false
+            )
+            .await
+            .err(),
+            Some("unavailable")
+        );
+        let board = session.local(|core| core.trends().preferred_board(None));
+        assert_eq!(board.await.unwrap(), TrendBoardId::Monthly);
+
+        let ids = vec!["fixture/fruit".into(), "not a repository".into()];
+        let cards = trend_cards(session, TrendBoardId::Weekly, ids.clone(), false)
+            .await
+            .unwrap();
+        assert_eq!(cards[0].as_ref().unwrap().platforms, ["ios"]);
+        assert!(cards[1].is_none());
+        let platforms = app_platforms(session, ids, false).await.unwrap();
+        assert_eq!(platforms[0].state, PlatformState::Known);
+        assert_eq!(platforms[1].state, PlatformState::Unknown);
+    }
+
+    #[test]
+    fn unknown_and_confirmed_empty_platforms_stay_distinct() {
+        let windows = ["windows".to_string()];
+        assert_eq!(PlatformState::of(&windows, true), PlatformState::Known);
+        assert_eq!(PlatformState::of(&[], true), PlatformState::None);
+        assert_eq!(PlatformState::of(&[], false), PlatformState::Unknown);
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_reports_its_own_reason() {
+        let never = std::future::pending::<Reply<()>>();
+        assert_eq!(bounded(0, never, "timeout").await, Err("timeout"));
+    }
+}

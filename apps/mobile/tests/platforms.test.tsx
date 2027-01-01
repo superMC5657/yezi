@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { App } from '../src/App';
 import { CMD, type Capabilities, type CatalogRow } from '../src/commands';
+import type { LocalFilter } from '../src/discover';
 import { installAndroid, browseAndroid, ios } from './platforms';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -41,9 +42,11 @@ function shell(capabilities: Capabilities) {
       case CMD.startup: return snapshot;
       case CMD.home: return { featured: snapshot.apps, recent: [], fallback: false };
       case CMD.browse: {
-        const rows = items((args as { platforms: string[] }).platforms);
-        return { items: rows, total: rows.length, has_more: false };
+        const rows = items((args as { filter: LocalFilter }).filter.platforms);
+        return { items: rows, total: rows.length, has_more: false, matched: 3, platform_counts: { android: 2, ios: 2 } };
       }
+      case CMD.categories: return { groups: [], total: 0, matched: 3, platform_counts: {} };
+      case CMD.searchHistory: return [];
       case CMD.detail: {
         const { appId } = args as { appId: string };
         return { app_id: appId, status: 'available', cached_at: 1, version: 'v1', changelog: 'Notes ' + appId,
@@ -61,7 +64,8 @@ function shell(capabilities: Capabilities) {
 }
 
 function assertNoBridge() {
-  const common: string[] = [CMD.startup, CMD.home, CMD.browse, CMD.detail, CMD.favorites, CMD.toggle, CMD.icon, CMD.account];
+  const common: string[] = [CMD.startup, CMD.home, CMD.browse, CMD.detail, CMD.favorites, CMD.toggle, CMD.icon, CMD.account,
+    CMD.categories, CMD.searchHistory, CMD.searchOnline, CMD.trendBoard, CMD.trendCards, CMD.platforms];
   for (const [, args] of calls(CMD.account)) expect(args).toEqual({ request: { action: 'read' } });
   expect(api.mock.calls.filter(([name]) => !common.includes(name))).toEqual([]);
 }
@@ -92,7 +96,9 @@ it.each([installAndroid, browseAndroid, ios])(
     tap('发现');
     await main().findByText(both.name);
     expect(main().getAllByRole('listitem')).toHaveLength(2);
-    expect(calls(CMD.browse)[0][1]).toEqual({ category: '', query: '', page: 1, platforms: [capabilities.platform] });
+    expect(calls(CMD.browse)[0][1]).toEqual({ filter: {
+      category: '', query: '', page: 1, platforms: [capabilities.platform], sort: 'default', ascending: false,
+    } });
     tap('查看 Fixture Both 详情');
     await main().findByText('Notes fixture/both');
     expect(!!main().queryByText('此版本未找到 APK')).toBe(capabilities.apk_download);
@@ -146,7 +152,7 @@ it('keeps an explicit Android or empty selection on iOS and restores the runtime
   tap('清除条件');
   await main().findByText(fruit.name);
   expect(main().queryByText(droid.name)).toBeNull();
-  expect(calls(CMD.browse).at(-1)?.[1]).toMatchObject({ platforms: ['ios'] });
+  expect(calls(CMD.browse).at(-1)?.[1]).toMatchObject({ filter: { platforms: ['ios'] } });
   assertNoBridge();
 });
 

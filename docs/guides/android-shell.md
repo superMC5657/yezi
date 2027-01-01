@@ -83,9 +83,26 @@ python -B apps/mobile/tests/check_apk.py "$dir/test-4005.apk" arm64-v8a x86_64 -
 
 ## 浏览与收藏
 
-首页通过 `catalog().browse_home` 在 Android 范围内读取精选和最近更新。进入发现，在 Android 和网络应用条件下搜索 LocalSend。清空平台选择时应提示选择平台，选择全部平台后可重新搜索。分类和平台通过 `browse_apps` 在核心内交叉筛选后分页。滚动加载下一页，打开详情再按系统返回，检查条件、滚动位置和后续页。弹层打开时切换系统字号，系统返回应先关闭弹层。
+首页通过 `catalog().browse_home` 在 Android 范围内读取精选和最近更新。进入发现，在 Android 和网络应用条件下搜索 LocalSend。清空平台选择时应提示选择平台，选择全部平台后可重新搜索。分类、平台、关键词、时间档和排序通过 `browse_apps` 在核心内交叉处理后分页。加载下一页，打开详情再按系统返回，检查条件、滚动位置和后续页。弹层打开时切换系统字号，系统返回应先关闭弹层。
 
 详情先读本地，源码仓与有效发布仓由核心分别提供。首页和发现进入时可自动重验过期详情，从我的进入时仅手动刷新联网。收藏绑定源码项目。用隔离目录和固定 Release 响应验证收藏后离线重启、从我的打开缓存详情、取消收藏再重启。没有缓存时仍可阅读目录概要。设备截图和首屏测量方法见 [Android 03 验收记录](../../.scratch/android-03-catalog/evidence/README.md)。
+
+## 发现、在线搜索与趋势
+
+发现页有分类、最新、趋势三个视图，搜索覆盖在当前视图上，关闭后视图、筛选、已加载页数和滚动位置不变。首次按运行平台筛选，清空平台是一种有效选择，返回和重载后保持。
+
+| 命令 | 内容 |
+| --- | --- |
+| `browse_apps` | 本地列表的一页、总数，以及平台筛选前的总数和各平台数量。最新使用 `window`，取值 `days7`、`days30`、`days90`、`released`，各档互斥，沿用 [ADR-0021](../adr/0021-latest-catalog-new-arrivals-view-and-reverse-sort.md) |
+| `browse_categories` | 分类总数与代表应用 |
+| `search_history` | 读取，或记录、删除、清空后返回整份历史 |
+| `search_online` | 在线结果的一页。去掉本地已命中的项目和重复坐标。失败时有旧页则返回旧页、缓存时间和原因 |
+| `trend_board` / `trend_cards` | 六榜的名次、取得时间和失败原因。未收录仓库的信息随后分批读取 |
+| `app_platforms` | 补查平台，区分已确认、无安装包和未知 |
+
+这些命令不读取安装状态，没有 Android 桥时照常工作。平台未知的项目不计入任何平台的数量，只要选了平台就会显示，并标明正在确认或未确认。列表各行沿用请求时的名次，晚到的富卡和平台结果只填写自己的仓库。榜单没有给出周期增量时只显示总星标。上游榜单不含分类，分类筛选按收录目录进行，另有「未收录」一项。
+
+在下面的浏览器命令后加 `--discovery` 可重放平台、最新、历史、在线翻页、限流、六榜、过期榜单和双语窄屏。
 
 ## 前台下载与核验
 
@@ -148,7 +165,7 @@ python tests/check_apk.py $apk x86_64
 
 ## 自动化与边界
 
-根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、外观与分组偏好、镜像及配额、GitHub 账号会话（`mobile_account`）与当前尝试的用户码复制和浏览器验证（`account_action`）、清单源与文档授权、目录浏览、图标、本地收藏、私有 APK 下载、安装决策、结果读取与受管应用操作。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
+根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、外观与分组偏好、镜像及配额、GitHub 账号会话（`mobile_account`）与当前尝试的用户码复制和浏览器验证（`account_action`）、清单源与文档授权、目录浏览与发现、图标、本地收藏、私有 APK 下载、安装决策、结果读取与受管应用操作。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
 
 以下浏览器对照在仓库根执行，需要 Python Playwright 和 Chromium。脚本拦截请求，只提供本地构建文件与种子固定响应。截图不证明原生安装、系统返回或 Android 联网。
 

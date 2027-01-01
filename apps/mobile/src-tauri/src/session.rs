@@ -6,6 +6,7 @@ use platform::{Capabilities, Directories, Installation, Platform};
 pub(crate) mod account;
 pub(crate) mod appearance;
 pub(crate) mod browse;
+pub(crate) mod discover;
 pub(crate) mod downloads;
 pub(crate) mod installs;
 pub(crate) mod network;
@@ -42,7 +43,45 @@ pub(crate) struct AppRow {
     source: String,
     latest_version: String,
     released_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added_at: Option<String>,
+    category: String,
+    stars: u64,
+    cataloged: bool,
+    /// Hosting service of the repository, shown while a project is not in the catalog.
+    forge: String,
     platforms: Vec<String>,
+    platform_state: PlatformState,
+    /// Commercial product this app replaces, when that is why it matched the query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alternative: Option<String>,
+}
+
+/// An empty platform list means either "confirmed without packages" or "not looked up yet".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlatformState {
+    Known,
+    None,
+    Unknown,
+}
+
+impl PlatformState {
+    fn of(platforms: &[String], confirmed_other: bool) -> Self {
+        match (platforms.is_empty(), confirmed_other) {
+            (false, _) => Self::Known,
+            (true, true) => Self::None,
+            (true, false) => Self::Unknown,
+        }
+    }
+}
+
+impl AppRow {
+    fn confirmed(row: AppSummary, confirmed_other: bool) -> Self {
+        let mut app = Self::from(row);
+        app.platform_state = PlatformState::of(&app.platforms, confirmed_other);
+        app
+    }
 }
 
 impl From<AppSummary> for AppRow {
@@ -56,7 +95,14 @@ impl From<AppSummary> for AppRow {
             source: app.source.unwrap_or_else(|| "unknown".into()),
             latest_version: app.latest_version,
             released_at: app.released_at,
+            added_at: app.added_at,
+            category: app.category,
+            stars: app.stars,
+            cataloged: app.is_cataloged == Some(true),
+            forge: app.forge.unwrap_or_else(|| "github".into()),
+            platform_state: PlatformState::of(&app.platforms, false),
             platforms: app.platforms,
+            alternative: None,
         }
     }
 }

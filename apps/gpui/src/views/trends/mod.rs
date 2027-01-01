@@ -810,10 +810,12 @@ mod tests {
                         forks: Some(12_000),
                         description: Some("Systems programming language".to_string()),
                         url: Some("https://github.com/rust-lang/rust".to_string()),
+                        language: None,
                     }],
                     status: TrendBoardStatus::Error,
                     error_kind: Some(TrendErrorKind::RateLimited),
                     stale: true,
+                    cached_at: None,
                 },
                 cx,
             );
@@ -849,6 +851,7 @@ mod tests {
             forks: Some(10),
             description: Some("trend repo".to_string()),
             url: Some(format!("https://github.com/{id}")),
+            language: None,
         }
     }
 
@@ -1025,6 +1028,7 @@ mod tests {
                     status: TrendBoardStatus::Ok,
                     error_kind: None,
                     stale: false,
+                    cached_at: None,
                 },
                 cx,
             );
@@ -1096,6 +1100,7 @@ mod tests {
                 status: TrendBoardStatus::Ok,
                 error_kind: None,
                 stale: false,
+                cached_at: None,
             },
         );
         let rows = session.build_display_items(&[]);
@@ -1144,6 +1149,7 @@ mod tests {
                     status: TrendBoardStatus::Ok,
                     error_kind: None,
                     stale: true,
+                    cached_at: None,
                 },
                 cx,
             );

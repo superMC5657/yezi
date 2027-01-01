@@ -6,12 +6,6 @@ export interface Home {
   fallback: boolean;
 }
 
-export interface BrowsePage {
-  items: CatalogRow[];
-  total: number;
-  has_more: boolean;
-}
-
 export type ApkExclusion = 'not_apk' | 'bundle' | 'split' | 'checksum' | 'debug' | 'companion'
   | 'ambiguous_abi' | 'unsupported_abi' | 'device_unknown' | 'invalid_asset';
 
@@ -51,8 +45,6 @@ export function usableApk(detail?: Detail) {
 
 export const catalog = {
   home: (visitSeed: number) => tauriInvoke<Home>(CMD.home, 10_000, { visitSeed }),
-  browse: (query: string, category: string, platforms: string[], page: number) =>
-    tauriInvoke<BrowsePage>(CMD.browse, 10_000, { query, category, platforms, page }),
   favorites: () => tauriInvoke<CatalogRow[]>(CMD.favorites, 10_000),
   toggle: (appId: string) => tauriInvoke<boolean>(CMD.toggle, null, { appId }),
   detail: (appId: string, mode: 'cached' | 'normal' | 'refresh') =>

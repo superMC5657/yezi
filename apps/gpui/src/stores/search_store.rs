@@ -1,77 +1,17 @@
 //! 搜索结果会话与双层列表缓存（`SearchListCache` + 世代防竞态门控 + 私有仓登出清理）。
 
 use crate::stores::repo_enrich_cache::RepoEnrichCache;
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::AppSummary;
+pub use yezi_core::services::{
+    build_search_list_db_key, classify_online_error, normalize_search_query, OnlineSearchErrorKind,
+    SearchListIndexEnvelope, DEFAULT_ONLINE_PER_PAGE, SEARCH_LIST_DB_MAX_BYTES,
+    SEARCH_LIST_FRESH_MS, SEARCH_LIST_TTL_MS,
+};
 
-/// L1 新鲜窗口：5 分钟内命中可零网络直出。
-pub const SEARCH_LIST_FRESH_MS: u64 = 5 * 60 * 1000;
-/// L1/L2 列表缓存总生存期：30 分钟。
-pub const SEARCH_LIST_TTL_MS: u64 = 30 * 60 * 1000;
 /// 每个命名空间至多保留 50 条分页列表索引。
 pub const SEARCH_LIST_MAX_ENTRIES: usize = 50;
-/// L2 快照前端写入上限（32 KiB）。
-pub const SEARCH_LIST_DB_MAX_BYTES: usize = 32 * 1024;
-/// 在线搜索默认每页条数。
-pub const DEFAULT_ONLINE_PER_PAGE: u32 = 20;
-
-/// 归一化搜索词：去首尾空白、小写、连续空白压为单个空格。
-pub fn normalize_search_query(query: &str) -> String {
-    query
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-}
-
-/// 构造 L2 SQLite 缓存键 `"{norm}|{page}|{per_page}"` 与归一化查询词。
-pub fn build_search_list_db_key(query: &str, page: u32, per_page: u32) -> (String, String) {
-    let norm = normalize_search_query(query);
-    let p = page.max(1);
-    let pp = per_page.max(1);
-    (format!("{norm}|{p}|{pp}"), norm)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchListIndexEnvelope {
-    pub v: u8,
-    pub ids: Vec<String>,
-    pub has_more: bool,
-}
-
-impl SearchListIndexEnvelope {
-    pub fn parse(json: &str) -> Option<Self> {
-        let parsed: Self = serde_json::from_str(json).ok()?;
-        if parsed.v != 2 || parsed.ids.is_empty() {
-            return None;
-        }
-        let mut clean = Vec::with_capacity(parsed.ids.len());
-        let mut seen = HashSet::new();
-        for raw in parsed.ids {
-            let id = canonical_lookup_id(&raw);
-            if !id.is_empty() && seen.insert(id.clone()) {
-                clean.push(id);
-            }
-        }
-        if clean.is_empty() {
-            return None;
-        }
-        Some(Self {
-            v: 2,
-            ids: clean,
-            has_more: parsed.has_more,
-        })
-    }
-
-    pub fn to_json(&self) -> Option<String> {
-        let json = serde_json::to_string(self).ok()?;
-        (json.len() <= SEARCH_LIST_DB_MAX_BYTES).then_some(json)
-    }
-}
-
 #[derive(Debug, Clone)]
 struct SearchListEntry {
     at_ms: u64,
@@ -272,36 +212,6 @@ impl SearchListCache {
         if let Some(card) = self.cards.get_mut(&norm) {
             card.core.icon = icon_path.to_string();
         }
-    }
-}
-
-/// 在线搜索异常类型（用于映射 `StatusBanner` 与登录配额引导）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnlineSearchErrorKind {
-    RateLimited,
-    Network,
-    Unavailable,
-}
-
-pub fn classify_online_error(err: &str) -> OnlineSearchErrorKind {
-    let lower = err.to_ascii_lowercase();
-    if lower.contains("403")
-        || lower.contains("429")
-        || lower.contains("rate limit")
-        || lower.contains("rate_limit")
-        || lower.contains("ratelimit")
-        || lower.contains("限流")
-    {
-        OnlineSearchErrorKind::RateLimited
-    } else if lower.contains("timeout")
-        || lower.contains("dns")
-        || lower.contains("connect")
-        || lower.contains("network")
-        || lower.contains("网络")
-    {
-        OnlineSearchErrorKind::Network
-    } else {
-        OnlineSearchErrorKind::Unavailable
     }
 }
 

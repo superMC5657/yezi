@@ -9,8 +9,8 @@ use super::parse::{
     parse_trending_html, sort_healthy, sort_rising,
 };
 use super::service::{
-    build_doforce_cache_key, build_trending_url, build_trends_cache_key, check_l2_freshness,
-    decode_trend_l2_payload, encode_trend_l2_payload, trend_db_ttl_secs,
+    board_language, build_doforce_cache_key, build_trending_url, build_trends_cache_key,
+    check_l2_freshness, decode_trend_l2_payload, encode_trend_l2_payload, trend_db_ttl_secs,
     trend_l2_effective_ttl_secs, trend_l2_jitter_secs, TrendCacheTarget,
     TREND_DB_PAYLOAD_MAX_BYTES,
 };
@@ -171,7 +171,7 @@ fn parses_compact_numbers_and_trending_html() {
   <article class="Box-row">
     <a href="/sponsors/acme">Sponsor</a>
     <h2 class="h3 lh-condensed"><a href="/acme/atlas">atlas</a></h2>
-    <p class="col-9 color-fg-muted my-1 pr-4">Atlas desc</p>
+    <p class="col-9 color-fg-muted my-1 pr-4">Atlas &amp; <b>maps</b> -&gt; desc</p>
     <div class="f6 color-fg-muted mt-2">
       <a href="/acme/atlas/stargazers">12,000</a>
       <a href="/acme/atlas/forks">400</a>
@@ -201,7 +201,10 @@ fn parses_compact_numbers_and_trending_html() {
     assert_eq!(parsed[0].stars_gained, Some(1234));
     assert_eq!(parsed[0].stars, 12000);
     assert_eq!(parsed[0].forks, Some(400));
-    assert_eq!(parsed[0].description.as_deref(), Some("Atlas desc"));
+    assert_eq!(
+        parsed[0].description.as_deref(),
+        Some("Atlas & maps -> desc")
+    );
     assert_eq!(parsed[1].stars_gained, Some(1));
     assert_eq!(parsed[1].forks, None);
     assert_eq!(parsed[2].id, "acme/comet");
@@ -338,6 +341,7 @@ fn url_and_cache_key_helpers_and_l2_codec() {
             forks: None,
             description: None,
             url: None,
+            language: None,
         })
         .collect();
     assert!(encode_trend_l2_payload(&huge).is_none());
@@ -357,6 +361,59 @@ fn trend_board_response_serializes_kebab_case_enums() {
         serde_json::to_value(TrendBoardResponse::error(TrendErrorKind::RateLimited)).unwrap();
     assert_eq!(err_json["status"], "error");
     assert_eq!(err_json["error_kind"], "rate-limited");
+}
+
+#[test]
+fn board_languages_reach_the_query_or_the_row_and_reject_query_syntax() {
+    assert_eq!(board_language(Some(" C++ ")).unwrap(), Some("C++"));
+    assert_eq!(board_language(Some("ALL")).unwrap(), None);
+    assert_eq!(board_language(None).unwrap(), None);
+    for bad in ["go\" is:private", "a:b", "x%7Cy", &"a".repeat(41)] {
+        assert!(board_language(Some(bad)).is_err(), "{bad}");
+    }
+    let html = r#"<article class="Box-row"><a href="/Acme/Atlas">a</a>
+        <span itemprop="programmingLanguage">C#</span></article>"#;
+    assert_eq!(parse_trending_html(html)[0].language.as_deref(), Some("C#"));
+    let rows = parse_doforce_json(r#"[{"repo":"a/b","lang":"Rust"},{"repo":"a/c","lang":""}]"#);
+    let rows = rows.unwrap();
+    assert_eq!(rows[0].language.as_deref(), Some("Rust"));
+    assert_eq!(rows[1].language, None);
+    let stored = decode_trend_l2_payload(&encode_trend_l2_payload(&rows).unwrap()).unwrap();
+    assert_eq!(stored[0].language.as_deref(), Some("Rust"));
+}
+
+#[tokio::test]
+async fn cached_boards_report_their_time_and_filter_one_document_by_language() {
+    let host = crate::TestCatalogHost::test_with(
+        crate::db::Database::open_in_memory().unwrap(),
+        crate::github::CatalogService::new_empty(),
+    );
+    let rows = parse_doforce_json(
+        r#"[{"repo":"a/old","lang":"Rust","change":"3"},{"repo":"a/go","lang":"Go","change":"9"},
+            {"repo":"a/new","lang":"rust","change":"7"}]"#,
+    )
+    .unwrap();
+    let before = crate::now_secs();
+    crate::CatalogHost::db(&host)
+        .unwrap()
+        .save_trend_board_cache(
+            "doforce||",
+            "doforce",
+            &encode_trend_l2_payload(&rows).unwrap(),
+        )
+        .unwrap();
+    let board = |language| super::get_trend_board(&host, "rising", language, None, false);
+    let ids = |reply: &TrendBoardResponse| {
+        let ids = reply.repos.iter().map(|repo| repo.id.clone());
+        ids.collect::<Vec<_>>()
+    };
+    let all = board(None).await.unwrap();
+    assert_eq!(ids(&all), ["a/go", "a/new", "a/old"]);
+    assert!(all.cached_at.unwrap() >= before && !all.stale);
+    assert_eq!(ids(&board(Some("RUST")).await.unwrap()), ["a/new", "a/old"]);
+    let none = board(Some("Zig")).await.unwrap();
+    assert_eq!(none.status, super::models::TrendBoardStatus::Empty);
+    assert!(board(Some("go\"")).await.is_err());
 }
 
 #[test]

@@ -843,6 +843,8 @@ export interface TrendBoardResponse {
   status: TrendsStatus;
   error_kind?: TrendsErrorKind;
   stale: boolean;
+  /** 名次取得时间（Unix 秒）。 */
+  cached_at?: number;
 }
 
 // ── 广场（Launchpad）IPC 契约（响应字段 snake_case，与 Rust `launchpad::models` 一致）──

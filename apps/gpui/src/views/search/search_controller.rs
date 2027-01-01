@@ -14,25 +14,12 @@ use yezi_core::forge::canonical_lookup_id;
 use yezi_core::models::{AppSummary, HydratedRepoCard};
 use yezi_core::runtime::CoreRuntime;
 
+pub use yezi_core::services::match_alternative_hint;
+
 /// 本地结果每次展开的条数。
 pub const SEARCH_LOCAL_PAGE: usize = 20;
 /// 在线触底续拉冷却毫秒数。
 pub const ONLINE_PULL_COOLDOWN_MS: u64 = 1000;
-/// 仅当查询词命中商业平替列表且未命中应用自身名称时，返回对应平替目标名（ADR-0030）。
-pub fn match_alternative_hint(app: &AppSummary, query: &str) -> Option<String> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() || app.core.alternatives.is_empty() {
-        return None;
-    }
-    if app.core.name.to_ascii_lowercase().contains(&q) {
-        return None;
-    }
-    app.core
-        .alternatives
-        .iter()
-        .find(|alt| alt.to_lowercase().contains(&q))
-        .cloned()
-}
 
 /// 将搜索通道门控切到服务端落定的 `search_id`（翻页与首屏共用）。
 fn sync_icon_search_gate(store: &AppStore, sid: &str, cx: &mut Context<AppStore>) {

@@ -1,0 +1,57 @@
+4.6 start ['分类，当前为 全部分类', '平台，当前为 Android', '排序，当前为 目录顺序'] 54
+7.8 empty []
+8.5 reset ['分类，当前为 全部分类', '平台，当前为 Android', '排序，当前为 目录顺序']
+13.1 catalog two pages 40 scroll 2000
+14.7 ime 523 mInputShown=true
+16.7 query yt-dlp ['yt-dlp', 'Parabolic']
+17.3 history ['yt-dlp']
+21.2 online 在线结果
+19
+SE
+Seal
+🦭 Video/Audio Downloader for Android, based on yt-dlp
+GitHub · ★ 32.2k · 平台未确认
+未收录
+ME
+metube
+Self-hosted video downloader for YouTube and other sites (web UI for yt-dlp)
+GitHub · ★ 15.6k · 平台未确认
+未收录
+OM
+omniget
+Free, open-source video downloader, download manager and yt-dlp GUI for Windows, macOS and Linux: YouTube, Instagram, TikTok, music, torrents and the courses you bought on Udemy or Hotmart. Also a local MCP server, so Claude Code, Codex and Cursor can use your logged-in accounts, built-in browser and files. The original OmniGet.
+GitHub · ★ 15.2k · 平台未确认
+未收录
+YT
+ytdlnis
+Full-featured audio/video downloader for Android using yt-dlp
+GitHub · ★ 12.0k · 平台未确认
+未收录
+XI
+xiaomusi
+21.9 19
+21.9 more ['加载更多在线结果']
+23.7 after page 2 39 unique 39
+24.5 detail 查看 yt-dlp-gui 详情 YT
+yt-dlp-gui
+
+Windows GUI for yt-dlp
+
+收藏
+刷新详情
+关联已装应用
+登录 GitHub
+
+正在读取发布信息…
+
+项目信息
+源码仓
+kannagi0303/yt-dlp-gui
+收录状态
+未收录 · GitHub
+有效发布仓
+kannagi0303/yt-dlp-gui
+28.0 back to results 39 899.8095092773438 899.8095092773438
+29.2 closed (40, 19.809524536132812, ['分类，当前为 全部分类', '平台，当前为 全部平台', '排序，当前为 星标从多到少']) (40, 0, ['分类，当前为 全部分类', '平台，当前为 全部平台', '排序，当前为 星标从多到少'])
+30.6 latest ['时间，当前为 最近更新', '平台，当前为 全部平台', '排序，当前为 日期从新到旧'] 20
+31.7 same again (40, 0, ['分类，当前为 全部分类', '平台，当前为 全部平台', '排序，当前为 星标从多到少'])

@@ -15,6 +15,7 @@ SHELL = Path(__file__).resolve().parents[1] / "src-tauri"
 PACKAGE = "com.yezi.mobile"
 MACHINES = {"arm64-v8a": 183, "x86_64": 62}
 COMMANDS = {"get_startup_snapshot", "refresh_catalog", "device_info", "browse_home", "browse_apps",
+            "browse_categories", "search_history", "search_online", "trend_board", "trend_cards", "app_platforms",
             "favorite_apps", "toggle_favorite", "browse_detail", "catalog_icon",
             "apk_downloads", "start_apk_download", "cancel_apk_download",
             "apk_installs", "install_apk", "install_permission", "install_settings",

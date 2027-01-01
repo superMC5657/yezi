@@ -9,6 +9,15 @@ export interface CatalogRow {
   latest_version?: string;
   released_at?: string | null;
   platforms?: string[];
+  /** `none` is confirmed to ship no packages, `unknown` has not been looked up. */
+  platform_state?: 'known' | 'none' | 'unknown';
+  added_at?: string;
+  category?: string;
+  stars?: number;
+  cataloged?: boolean;
+  forge?: string;
+  /** Commercial product this app replaces, when that is why it matched. */
+  alternative?: string;
 }
 
 export type Capabilities = Readonly<{
@@ -45,6 +54,12 @@ export const CMD = {
   device: 'device_info',
   home: 'browse_home',
   browse: 'browse_apps',
+  categories: 'browse_categories',
+  searchHistory: 'search_history',
+  searchOnline: 'search_online',
+  trendBoard: 'trend_board',
+  trendCards: 'trend_cards',
+  platforms: 'app_platforms',
   favorites: 'favorite_apps',
   toggle: 'toggle_favorite',
   detail: 'browse_detail',

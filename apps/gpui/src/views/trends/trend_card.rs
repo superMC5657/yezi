@@ -164,6 +164,7 @@ mod tests {
                 forks: None,
                 description: None,
                 url: None,
+                language: None,
             },
             lower_id: id.to_ascii_lowercase(),
             catalog_app,

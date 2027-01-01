@@ -1,4 +1,5 @@
 use super::models::TrendRepoItem;
+use crate::github::readme_document::unescape_basic_html_entities;
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -23,6 +24,10 @@ static FORKS_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static DESC_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<p\b[^>]*>(.*?)</p>").expect("valid desc regex"));
+static LANGUAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)itemprop="programmingLanguage"[^>]*>(.*?)</span>"#)
+        .expect("valid language regex")
+});
 static COMPACT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^([\d.]+)\s*([km]?)$").expect("valid compact regex"));
 
@@ -138,7 +143,7 @@ fn map_trending_article(article_html: &str) -> Option<TrendRepoItem> {
     let description = DESC_RE
         .captures(article_html)
         .and_then(|c| c.get(1))
-        .map(|m| strip_html_tags(m.as_str()))
+        .map(|m| unescape_basic_html_entities(&strip_html_tags(m.as_str())))
         .filter(|s| !s.is_empty());
 
     Some(TrendRepoItem {
@@ -151,6 +156,11 @@ fn map_trending_article(article_html: &str) -> Option<TrendRepoItem> {
         forks,
         description,
         url: Some(format!("https://github.com/{}", full_name)),
+        language: LANGUAGE_RE
+            .captures(article_html)
+            .and_then(|c| c.get(1))
+            .map(|m| strip_html_tags(m.as_str()))
+            .filter(|s| !s.is_empty()),
     })
 }
 
@@ -272,6 +282,7 @@ pub fn parse_doforce_json(text: &str) -> Result<Vec<TrendRepoItem>, String> {
             forks,
             description,
             url: Some(format!("https://github.com/{}", display_name)),
+            language: value_as_nonempty_string(item.get("lang").or_else(|| item.get("language"))),
         });
     }
     Ok(out)
@@ -325,6 +336,7 @@ pub(super) fn github_search_rows<'a>(
             forks,
             description,
             url: Some(url),
+            language: value_as_nonempty_string(item.get("language")),
         });
     }
     out

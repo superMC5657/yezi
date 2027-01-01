@@ -5,13 +5,19 @@ import { invoke } from '@tauri-apps/api/core';
 import { App } from '../src/App';
 import { browseAndroid } from './platforms';
 import type { CatalogRow } from '../src/commands';
-import type { BrowsePage, Detail } from '../src/catalog';
+import type { Detail } from '../src/catalog';
+import type { BrowsePage } from '../src/discover';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 const local = { id: 'localsend/localsend', name: 'LocalSend', description: '文件传输', source: 'remote' };
 const other = { ...local, id: 'org/other', name: 'Other' };
-const page = { items: [local], total: 1, has_more: false };
+const listing = (items: CatalogRow[], total = items.length): BrowsePage => ({
+  items, total, has_more: items.length < total, matched: total, platform_counts: { android: total },
+});
+const page = listing([local]);
+const asked = (query: string, category: string, platforms: string[], page: number) => ['browse_apps',
+  { filter: { query, category, platforms, sort: 'default', ascending: false, page } }] as const;
 const release: Detail = {
   app_id: local.id, release_repo: 'org/releases', status: 'available', description: '应用简介',
   version: 'v1.1', released_at: '2026-12-01', changelog: '改进文件传输',
@@ -67,6 +73,9 @@ beforeEach(() => {
       case 'device_info': return null;
       case 'browse_home': return { featured: [local, other], fallback: false, recent: [] };
       case 'browse_apps': return browse();
+      case 'browse_categories': return { groups: [], total: 0, matched: 0, platform_counts: {} };
+      case 'search_history': return [];
+      case 'app_platforms': return [];
       case 'favorite_apps': return favorites();
       case 'apk_installs': return { enabled: false, revision: 0, installs: [], installed: [] };
       case 'apk_downloads': return { revision: 0, tasks: [] };
@@ -106,8 +115,8 @@ it('shares one secondary history entry when opening Me and Settings from search'
 });
 
 it('restores the loaded list prefix before scrolling back from a keyword search', async () => {
-  const full = { items: [local, other], total: 2, has_more: false };
-  browse.mockResolvedValueOnce({ ...page, total: 2, has_more: true })
+  const full = listing([local, other]);
+  browse.mockResolvedValueOnce(listing([local], 2))
     .mockResolvedValueOnce(full).mockResolvedValueOnce(page).mockResolvedValueOnce(full);
   render(<App />);
   await screen.findByText('精选');
@@ -122,7 +131,7 @@ it('restores the loaded list prefix before scrolling back from a keyword search'
   list.scrollTop = 0;
   await back();
   await main().findByText('Other');
-  expect(call.mock.calls.filter(([cmd]) => cmd === 'browse_apps').at(-1)?.[1]).toMatchObject({ page: 2, query: '' });
+  expect(call.mock.calls.filter(([cmd]) => cmd === 'browse_apps').at(-1)?.[1]).toMatchObject({ filter: { page: 2, query: '' } });
   expect(list.scrollTop).toBe(1450);
 });
 
@@ -135,12 +144,11 @@ it('discards an old search and preserves filters, scroll, loaded pages and keybo
   tap(/分类，/);
   tap('网络应用');
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  await waitFor(() => expect(call).toHaveBeenCalledWith('browse_apps',
-    { query: '', category: 'network', platforms: ['android'], page: 1 }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith(...asked('', 'network', ['android'], 1)));
   const stale = deferred<BrowsePage>();
   browse.mockReturnValueOnce(stale.promise)
-    .mockResolvedValueOnce({ ...page, total: 2, has_more: true })
-    .mockResolvedValueOnce({ items: [other, local], total: 2, has_more: false });
+    .mockResolvedValueOnce(listing([local], 2))
+    .mockResolvedValueOnce(listing([other, local]));
   tap('搜索应用');
   change('slow');
   await waitFor(() => expect(browse).toHaveBeenCalledTimes(3));
@@ -151,9 +159,8 @@ it('discards an old search and preserves filters, scroll, loaded pages and keybo
   await main().findByText('Other');
   expect(main().getAllByRole('button', { name: /详情$/ }).map(row => row.getAttribute('aria-label')))
     .toEqual(['查看 Other 详情', '查看 LocalSend 详情']);
-  expect(call).toHaveBeenCalledWith('browse_apps',
-    { query: 'send', category: 'network', platforms: ['android'], page: 2 });
-  await act(async () => stale.finish({ items: [], total: 0, has_more: false }));
+  expect(call).toHaveBeenCalledWith(...asked('send', 'network', ['android'], 2));
+  await act(async () => stale.finish(listing([])));
   screen.getByRole('main').scrollTop = 215;
   button('查看 LocalSend 详情').focus();
   tap('查看 LocalSend 详情');
@@ -162,13 +169,13 @@ it('discards an old search and preserves filters, scroll, loaded pages and keybo
   expect(document.activeElement).toBe(button('查看 LocalSend 详情'));
   expect(screen.getByRole('main').scrollTop).toBe(215);
   expect(screen.getByDisplayValue('send')).toBeTruthy();
-  expect(button(/分类，当前为网络应用/)).toBeTruthy();
+  expect(button(/分类，当前为 网络应用/)).toBeTruthy();
   expect(main().getByText('Other')).toBeTruthy();
   expect(browse).toHaveBeenCalledTimes(5);
 
   // Rebuild the document on the detail route, then return before the saved prefix arrives.
-  browse.mockResolvedValueOnce({ ...page, total: 2, has_more: true })
-    .mockResolvedValueOnce({ items: [local, other], total: 2, has_more: false });
+  browse.mockResolvedValueOnce(listing([local], 2))
+    .mockResolvedValueOnce(listing([local, other]));
   tap(/平台，当前为 Android/);
   tap('全部平台');
   await back();
@@ -186,18 +193,16 @@ it('discards an old search and preserves filters, scroll, loaded pages and keybo
   await main().findByText('改进文件传输');
   await back();
   expect(screen.getByDisplayValue('send')).toBeTruthy();
-  expect(button(/分类，当前为网络应用/)).toBeTruthy();
+  expect(button(/分类，当前为 网络应用/)).toBeTruthy();
   expect(button(/平台，当前为 全部平台/)).toBeTruthy();
-  await waitFor(() => expect(call).toHaveBeenCalledWith('browse_apps', {
-    query: 'send', category: 'network', platforms: ['windows', 'macos', 'linux', 'ios', 'android', 'other'], page: 2,
-  }));
-  await act(async () => pending.finish({ items: [local, other], total: 2, has_more: false }));
+  await waitFor(() => expect(call).toHaveBeenCalledWith(...asked('send', 'network', ['windows', 'macos', 'linux', 'ios', 'android', 'other'], 2)));
+  await act(async () => pending.finish(listing([local, other])));
   await main().findByText('Other');
   expect(screen.getByRole('main').scrollTop).toBe(378);
   expect(browse).toHaveBeenCalledTimes(8);
 
   restored.unmount();
-  browse.mockResolvedValueOnce({ items: [other, local], total: 2, has_more: false });
+  browse.mockResolvedValueOnce(listing([other, local]));
   render(<App />);
   await main().findByText('Other');
   expect(screen.getByDisplayValue('send')).toBeTruthy();
@@ -206,7 +211,7 @@ it('discards an old search and preserves filters, scroll, loaded pages and keybo
 });
 
 it('keeps failure, no matches, empty selection and all platforms distinct', async () => {
-  browse.mockRejectedValueOnce(Error('storage')).mockResolvedValueOnce({ items: [], total: 0, has_more: false });
+  browse.mockRejectedValueOnce(Error('storage')).mockResolvedValueOnce(listing([]));
   render(<App />);
   tap('发现');
   await main().findByText('应用列表加载失败');
@@ -220,9 +225,7 @@ it('keeps failure, no matches, empty selection and all platforms distinct', asyn
   tap('全部平台');
   await back();
   await main().findByText('LocalSend');
-  expect(call).toHaveBeenCalledWith('browse_apps', {
-    query: '', category: '', platforms: ['windows', 'macos', 'linux', 'ios', 'android', 'other'], page: 1,
-  });
+  expect(call).toHaveBeenCalledWith(...asked('', '', ['windows', 'macos', 'linux', 'ios', 'android', 'other'], 1));
   tap('清除条件');
   expect(button(/平台，当前为 Android/)).toBeTruthy();
   await back();

@@ -508,8 +508,8 @@ fn hydrate_repo_cards_deferred(
     (out, crate::icons::plan_pending_icons(db, &pendings))
 }
 
-/// 合成合法仓库坐标的最小占位 `AppSummary`（全本地零网络，用于冷门未收录合集条目）。
-fn placeholder_collection_summary(clean_id: &str) -> Option<AppSummary> {
+/// 合成合法仓库坐标的最小占位 `AppSummary`（全本地零网络），供没有富卡的未收录条目先行展示。
+pub fn placeholder_summary(clean_id: &str) -> Option<AppSummary> {
     let coord = crate::forge::RepositoryUrlParser::parse(clean_id)?;
     Some(AppSummary {
         core: AppCore {
@@ -563,7 +563,7 @@ fn local_apps_deferred(
             summaries.push(Some(card.summary));
             continue;
         }
-        if let Some(mut placeholder) = placeholder_collection_summary(clean_id) {
+        if let Some(mut placeholder) = placeholder_summary(clean_id) {
             catalog.stamp_summary(&mut placeholder);
             missing_indices.push(idx);
             missing_pendings.push(crate::icons::PendingIcon::confirmed(

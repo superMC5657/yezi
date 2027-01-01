@@ -149,7 +149,11 @@ impl CatalogService {
         query: &str,
         include: impl Fn(&CatalogItem) -> bool,
     ) -> Vec<AppSummary> {
-        let q = query.trim().to_lowercase();
+        let mut q = query.trim().to_lowercase();
+        // 仓库链接按规范坐标匹配，离线时也能定位已收录项目。
+        if q.contains('/') {
+            q = crate::forge::canonical_app_id(&q).unwrap_or(q);
+        }
         let store = self.read_store();
         let by_stars_desc = |mut rows: Vec<AppSummary>| {
             rows.sort_by_key(|b| std::cmp::Reverse(b.core.stars));

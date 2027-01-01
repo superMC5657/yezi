@@ -56,7 +56,7 @@ impl LatestWindow {
         }
     }
 
-    fn summary_date(self, app: &AppSummary) -> Option<&str> {
+    pub(super) fn summary_date(self, app: &AppSummary) -> Option<&str> {
         self.date_of(&app.core.added_at, &app.core.released_at)
     }
 }
@@ -177,7 +177,11 @@ fn filter_by_allowed_ids(
 
 /// 时间窗判定：`max_days=None` 不限窗口；否则须有日期且落在
 /// `[min_days(缺省 0), max_days]` 天前区间内。
-fn in_latest_window(date: Option<&str>, min_days: Option<u32>, max_days: Option<u32>) -> bool {
+pub(super) fn in_latest_window(
+    date: Option<&str>,
+    min_days: Option<u32>,
+    max_days: Option<u32>,
+) -> bool {
     let Some(max_d) = max_days else {
         return true;
     };

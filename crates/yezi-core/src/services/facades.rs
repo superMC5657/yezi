@@ -1425,6 +1425,29 @@ impl TrendsFacade {
     }
 }
 
+impl TrendsFacade {
+    pub async fn card_board(
+        &self,
+        board: TrendBoardId,
+        language: Option<&str>,
+        force_refresh: bool,
+    ) -> AppResult<super::TrendCardBoard> {
+        self.state
+            .scope(Box::pin(super::trends_cache::trend_card_board(
+                &self.state,
+                board,
+                language.map(str::to_string),
+                force_refresh,
+            )))
+            .await
+    }
+
+    /// 传入榜单时记住选择，否则返回上次的选择。
+    pub fn preferred_board(&self, choose: Option<TrendBoardId>) -> AppResult<TrendBoardId> {
+        super::trends_cache::trend_preference(&self.state, choose)
+    }
+}
+
 #[derive(Clone)]
 pub struct SettingsFacade {
     #[cfg(yezi_desktop)]
