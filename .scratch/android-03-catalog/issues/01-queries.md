@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [02-04](../../android-02-shell/issues/04-device.md)
 
+**后续回归**　[09A-02](../../android-09a-platform/issues/02-browse.md) 复核按平台查询与离线缓存。
+
 ## 交付
 
 核对平台过滤与分页顺序，复用首页、搜索、详情和收藏门面。新增公共能力先在核心覆盖契约，再接入需要该能力的壳。

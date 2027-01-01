@@ -2,6 +2,10 @@
 
 [总规格](../android-client/spec.md) · 前置 [04 APK 选择](../android-04-assets/spec.md) · [下一步 06](../android-06-install/spec.md)
 
+## 后续回归
+
+按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，由 [09A-02](../android-09a-platform/issues/02-browse.md) 承接。任务行优先显示进度和当前动作。传输完成、核验通过和安装成功分开表达。
+
 ## 实施工单
 
 - [01 · 提取共享传输与摘要校验](issues/01-transfer.md)

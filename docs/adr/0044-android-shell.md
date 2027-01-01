@@ -2,6 +2,8 @@
 
 状态为已采纳。关联 [工作区](0038-client-workspaces.md)、[新芽图标](0032-single-scheme-sprout-brand-icon.md)、[界面](0040-neutral-flat-interface.md) 和 [核心事件](0041-core-event-ownership.md)。
 
+共享移动会话、平台能力与跨目标验证遵循 [ADR-0045](0045-mobile-platform-boundaries.md)。
+
 ## 身份与品牌
 
 Android 正式应用 ID 采用 `com.yezi.mobile`。开发和调试安装使用 `com.yezi.mobile.debug`，显示名为「叶子测试」。后缀在 Tauri 的 `bundle.android.debugApplicationIdSuffix` 声明，使 CLI 启动目标和 Gradle 安装身份一致。Kotlin 命名空间及 JNI 类名始终为 `com.yezi.mobile`。签名和发布渠道独立决定。

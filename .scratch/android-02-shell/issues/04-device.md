@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [02-02](02-bootstrap.md)、[02-03](03-native.md)
 
+**后续回归**　[09A-01](../../android-09a-platform/issues/01-capabilities.md) 复核安全区、前后台和分层返回。
+
 ## 交付
 
 连接启动页和设备能力，处理系统栏、键盘、返回与进程重建。分别记录设备型号、系统、ABI、构建与安装命令。

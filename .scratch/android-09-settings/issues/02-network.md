@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [功能对照](../../android-client/coverage.md) · 前置 [09-01](./01-appearance.md)
 
+**后续回归**　[09A-03](../../android-09a-platform/issues/03-regression.md) 复核系统代理探测与手动镜像配置。
+
 ## 交付
 
 支持直连、切换和保存自定义下载镜像前缀、测速。该输入只设置 `active_mirror`，不修改系统代理。保存和测速复用 [镜像校验](../../../crates/yezi-net/src/mirror.rs)，自定义镜像只接受 HTTPS 域名，拒绝明文 HTTP、裸 IP 和内嵌凭据。

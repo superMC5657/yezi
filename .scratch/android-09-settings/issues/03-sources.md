@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [功能对照](../../android-client/coverage.md) · 前置 [09-02](./02-network.md)
 
+**后续回归**　[09A-03](../../android-09a-platform/issues/03-regression.md) 复核文档授权、坏源和离线恢复。
+
 ## 交付
 
 保留官方源和内置种子。提供附加源增删、校验、风险确认、损坏恢复、手动同步和启动同步结果确认。支持远程清单和用户经系统文档选择器授权的本地清单。由壳传入受控读取结果，核心统一校验，不把 Android 文档 URI 当成本地文件路径。详情 TTL 取自核心配置。

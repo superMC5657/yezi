@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [03-02](02-navigation.md)
 
+**后续回归**　[09A-02](../../android-09a-platform/issues/02-browse.md) 复核详情主操作与离线收藏。
+
 ## 交付
 
 展示源码、发布仓、版本和说明。按规范项目身份写入本地收藏，在我的页面恢复，处理失败回滚和重复点击。

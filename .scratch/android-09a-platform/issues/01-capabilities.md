@@ -1,0 +1,26 @@
+# Android 09A-01 · 目标装配与能力快照
+
+Status: needs-triage
+
+[本步规格](../spec.md) · [功能对照](../../android-client/coverage.md) · 前置 [09-03](../../android-09-settings/issues/03-sources.md)
+
+## 交付
+
+让同一套移动会话代码能在宿主机用[三组固定场景](../spec.md#能力矩阵)启动，向 React 提供类型化的只读能力快照。页面接入和 APK 操作见 [09A-02](02-browse.md)，设置适配见 [09A-03](03-regression.md)。
+
+- 从 [移动入口](../../../apps/mobile/src-tauri/src/lib.rs) 沿 [Session](../../../apps/mobile/src-tauri/src/session.rs) 和 [设备桥](../../../apps/mobile/src-tauri/src/device.rs) 核对目标依赖与命令装配。由壳提供数据、缓存和日志目录，保留 Android 已有路径。通用会话不依赖 Activity 或 JNI，仍只经 `yezi-core` 获取业务结果。
+- 运行平台和构建配置由壳确定。Android 沿用 `BuildConfig.YEZI_INSTALL`，不接受 WebView 指定平台、渠道或授权。按动作区分构建支持、授权状态和探测错误。快照只供展示，执行前由命令入口复核。仅在测试中注入替身。
+- 沿用 [06 的确认顺序](../../android-06-install/spec.md#安装顺序)。启动只读构建支持与授权方式，用户确认后才查询安装授权。API 24–25 的全局设置与 API 26 起的本来源设置是两种授权方式，均不代表已经获准。返回时只刷新相关状态，不自动提交。
+- 优先复用现有 Rust 与 Tauri 能力。若调整 IPC，同步核对 `build.rs`、`capabilities/main.json`、命令注册、[前端命令](../../../apps/mobile/src/commands.ts) 与 [APK 检查器](../../../apps/mobile/tests/check_apk.py)。请求键用 camelCase，响应与事件字段用 snake_case。仅向本地 main 窗口开放必要命令。
+
+## 验收
+
+- [ ] **宿主测试** 宿主验证不依赖移动 SDK。运行 `cargo test --locked -p yezi-mobile --lib`。三组场景都在隔离目录完成离线启动、读取快照和关闭。并发重试只启动一个核心，路径不可写时不回退到桌面目录，关闭后迟到结果不重启会话。
+- [ ] **独立能力** 用替身模拟「可查询已装应用、安装待授权、卸载不支持」。查询仍可用，用户可主动进入授权流程，卸载不可用。覆盖尚未探测、拒绝、读取失败和成功但无记录，旧请求晚到不能覆盖新结果。
+- [ ] **命令边界** 浏览版直接请求安装、关联预览、管理或打开安装设置，命令未注册或明确拒绝。安装版在首次授权检查通过后撤权或令复核失败，再请求安装也应被拒绝。允许只读能力复核，断言不创建安装会话、不启动系统交互、不修改已确认记录。恢复授权后仍须用户再次确认，再验证允许路径。
+- [ ] **事件恢复** 按 [ADR-0041](../../../docs/adr/0041-core-event-ownership.md#恢复顺序)模拟事件滞后和文档重建。只唤醒当前文档重读快照，再对齐增量。旧文档解绑，退出后不再分发。
+- [ ] **构建** 按[核心指南](../../../docs/guides/android-core.md)检查目标依赖与 ARM64 链接，按能力矩阵核对两版 APK。每版实际注册的命令与同次生成的权限清单、预期白名单一致。若拆分注册表，检查器须覆盖目标实际使用的表，不能只读第一个 `generate_handler!`。记录复用的系统接口和新增手写桥接的必要性。
+- [ ] **桌面回归** 保持工作区默认成员不变，运行 `cargo test --locked -p yezi-core --test architecture_guards`，对照 [01-05](../../android-01-core/issues/05-regression.md) 复验 Tauri 和 GPUI 的调用边界。分别记录基线差异与未跑项。
+- [ ] **设备** 分别运行两版 Android 测试包，对照能力矩阵。旋转、WebView 重载和前后台切换不重复创建应用会话或监听器。系统返回依次退出浮层和子页，安全区与键盘边距只应用一次。
+
+## Comments

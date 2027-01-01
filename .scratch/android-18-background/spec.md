@@ -12,6 +12,14 @@
 
 应用内提醒不依赖系统通知。按需请求[通知权限](https://developer.android.com/develop/ui/compose/notifications/notification-permission)，拒绝后保留应用内入口，遵守系统对后台任务的通知要求。任务完成只进入待确认，不从后台发起安装。
 
+## 移动平台边界
+
+按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，核心拥有传输身份与恢复规则，原生调度、目录授权和通知独立适配。前台任务不依赖后台许可。
+
+## 移动界面
+
+按 [ADR-0040 移动端](../../docs/adr/0040-neutral-flat-interface.md#移动端)，下载任务按状态展示进度和当前动作。目录授权、后台调度与通知设置分开，失败原因靠近对应任务。
+
 ## 实施工单
 
 - [01 · 下载列表、导出目标与文件访问](issues/01-storage.md)

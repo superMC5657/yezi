@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [01-03](03-runtime.md)
 
+**后续回归**　[09A-01](../../android-09a-platform/issues/01-capabilities.md) 复核Android ARM64 编译与链接。
+
 ## 交付
 
 解决目标专属 TLS 与 SQLite 构建问题，在 `crates/yezi-core/examples/android_core_smoke.rs` 增加只调用公共门面的最小链接样例。保持桌面工作区测试可构建。把工具链和可重复命令写入 `docs/guides/` 并在 `docs/README.md` 登记。

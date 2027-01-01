@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [02-01](01-workspace.md)
 
+**后续回归**　[09A-01](../../android-09a-platform/issues/01-capabilities.md) 复核原生桥权限与失败回退。
+
 ## 交付
 
 仅暴露系统版本与 ABI 的只读调用。定义设备信息不可用的结果，检查移动命令白名单、WebView 权限和构建资源。

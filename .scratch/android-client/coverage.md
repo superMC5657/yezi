@@ -1,6 +1,23 @@
 # Android 与桌面功能对照
 
-[总规格](spec.md) · [最终核对工单](../android-22-parity/issues/01-audit.md) · 基线 `4ac2b541` · **规划覆盖，尚未验证实现**
+[总规格](spec.md) · [最终核对工单](../android-22-parity/issues/01-audit.md) · 基线 `4ac2b541` · **01–09 已实施，完整对照待 22 验收**
+
+[09A](../android-09a-platform/spec.md) 依据 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md) 横向复验 01–09，不新增桌面命令。10–22 每项分别记录共享业务结果、Android 专属操作和无该能力时的行为。模拟 iOS、Apple 目标构建、模拟器和真机各列证据，不能互相替代。
+
+## 移动界面证据
+
+按 [ADR-0040 移动端](../../docs/adr/0040-neutral-flat-interface.md#移动端) 复核。01–09 保留原验收记录，新增验证写入对应的 09A 工单。10–21 在各自工单 Comments 关联证据，22 从工单汇总，不重复复制截图。
+
+| 范围 | 复核重点 | 记录位置 |
+| --- | --- | --- |
+| 01–02 | 通用会话、系统返回、安全区和权限拒绝 | [09A-01](../android-09a-platform/issues/01-capabilities.md) |
+| 03–07 | 首页到详情、下载、安装确认与更新 | [09A-02](../android-09a-platform/issues/02-browse.md) |
+| 08–09 | 构建身份、设置分组、外观和文档授权 | [09A-03](../android-09a-platform/issues/03-regression.md) |
+| 10–16 | 账号、发现、阅读、收藏、推荐、编辑和广场 | 各工单的移动界面验收 |
+| 17–21 | 受限系统操作、任务恢复、分享、数据和自更新 | 各工单的移动界面验收 |
+| 22 | 按设备与构建复查遗漏和关键失败 | [核对](../android-22-parity/issues/01-audit.md) · [旅程](../android-22-parity/issues/02-journeys.md) · [候选](../android-22-parity/issues/03-candidate.md) |
+
+有界面变化时记录提交、设备或替身、渠道、语言、主题、字号、操作步骤和实际结果。覆盖浅色、深色及窄屏大字号，选取正常与本工单最易受影响的失败或受限状态，涉及输入时检查软键盘。使用固定数据和脱敏截图，避免暴露凭据、设备码和私人内容。时序与权限用测试或调用记录证明。纯核心检查使用测试结果。缺失环境标明受阻或未执行。
 
 ## 如何使用
 

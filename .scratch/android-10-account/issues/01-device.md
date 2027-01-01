@@ -2,7 +2,7 @@
 
 Status: needs-triage
 
-[本步规格](../spec.md) · [功能对照](../../android-client/coverage.md) · 前置 [09-03](../../android-09-settings/issues/03-sources.md)
+[本步规格](../spec.md) · [功能对照](../../android-client/coverage.md) · 前置 [09A-03](../../android-09a-platform/issues/03-regression.md)
 
 ## 交付
 
@@ -10,8 +10,12 @@ Status: needs-triage
 
 桌面行为参照 `oauth_device_start`、`oauth_device_poll`。
 
+界面验收遵循[本步移动界面](../spec.md#移动界面)，证据按[功能对照表](../../android-client/coverage.md#移动界面证据)记录。
+
 ## 验收
 
+- [ ] 窄屏和大字号下用户码完整可读，复制与打开浏览器可分别操作。过期时以重新获取替换等待状态。
+- [ ] 模拟浏览器不可用、拒绝打开和重复返回，保留可用的手动验证信息，不能重复启动轮询。
 - [ ] 等待、拒绝、过期、取消和断网分别可恢复。旋转或重复点击不增加轮询。
 - [ ] 旧登录完成不能覆盖第二次尝试，进程重建无法恢复时清晰提示重新登录。
 

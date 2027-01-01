@@ -1,10 +1,16 @@
 # Android 客户端 · 总规格
 
-**规格已复核 · 22 步、74 张工单，均未实施**　[功能对照表](coverage.md) · [规格索引](../README.md) · [领域契约](../../CONTEXT.md)
+**01–09 已实施 · 22 个主步骤 + 09A · 77 张工单**　[功能对照表](coverage.md) · [规格索引](../README.md) · [领域契约](../../CONTEXT.md)
 
 Android 使用 Tauri 2、React 和内置 Kotlin 桥接。目标是覆盖两个桌面端用户能使用的全部非插件、非桌面专属功能。相同输入沿用共享核心的业务结果。界面按手机交互设计，受系统限制的动作保留用户目标、确认步骤和失败反馈。桌面稳定版 Tauri 和预览版 GPUI 保持各自的启动、安装、插件和发布行为。
 
 01–08 打通搜索、下载、安装和升级，交付首版候选。09–21 完成其余桌面功能。22 对照两个桌面端逐项验收。08 和 22 都不执行公开发布，正式渠道或签名未确定时可用隔离测试包继续后续开发，发布结论保持受阻。
+
+## 当前进度
+
+[09 已完成两轮隔离复验](../android-09-settings/evidence/review/README.md)。[08 正式发布仍受阻](../android-08-release/evidence/decision.md)。工单的 Status 表示分诊，实施与验收结论见各工单 Comments 和证据。
+
+下一步按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md) 完成 [09A 移动平台边界](../android-09a-platform/spec.md)，再进入 10。10–22 沿用 [09A 能力矩阵](../android-09a-platform/spec.md#能力矩阵)的三组场景，按动作验证可用和不可用路径。模拟场景仅验证契约。iOS 实机交付单独规划。
 
 ## 从哪里开始
 
@@ -25,11 +31,12 @@ Android 使用 Tauri 2、React 和内置 Kotlin 桥接。目标是覆盖两个�
 
 ## 09–22 · 桌面功能对齐与完整候选
 
-完整导航保留首页、发现、广场、我的。发现包含分类、最新、趋势及全局搜索。我的包含账号、收藏与关注、我的应用、收录、下载管理及设置。详情、作者、合集与讨论可以从多个入口打开，返回恢复到发起页面。分享、收藏等入口随对应工单接入。
+09A 沿用首页、发现、我的，16 接入广场后形成首页、发现、广场、我的四个入口。发现包含分类、最新、趋势及全局搜索。我的包含账号、收藏与关注、我的应用、收录、下载管理及设置。详情、作者、合集与讨论可以从多个入口打开，返回恢复到发起页面。分享、收藏等入口随对应工单接入。
 
 | 步骤与规格 | 可验收结果 | 独立工单 |
 | --- | --- | --- |
 | [09 · 设置中心、网络与清单](../android-09-settings/spec.md) | 用户能切换外观和语言、调整网络并管理额外收录源。 | [01](../android-09-settings/issues/01-appearance.md) · [02](../android-09-settings/issues/02-network.md) · [03](../android-09-settings/issues/03-sources.md) |
+| [09A · 移动平台边界与界面回归](../android-09a-platform/spec.md) | 复核已有页面，无 Android 桥也能验证浏览和设置，Android 安装链路保持可用。 | [01 · 能力快照](../android-09a-platform/issues/01-capabilities.md) · [02 · 浏览隔离](../android-09a-platform/issues/02-browse.md) · [03 · 设置回归](../android-09a-platform/issues/03-regression.md) |
 | [10 · GitHub 登录、账号与会话](../android-10-account/spec.md) | 用户能通过设备码登录、查看账号与授权状态、退出账号和重新授权。 | [01](../android-10-account/issues/01-device.md) · [02](../android-10-account/issues/02-session.md) · [03](../android-10-account/issues/03-actions.md) |
 | [11 · 全平台发现、在线搜索与趋势](../android-11-discovery/spec.md) | 手机默认展示 Android，也能浏览其他平台、查找开源平替和未收录仓库，查看最新与趋势。 | [01](../android-11-discovery/issues/01-platform.md) · [02](../android-11-discovery/issues/02-search.md) · [03](../android-11-discovery/issues/03-trends.md) |
 | [12 · 完整详情、README 与构建资产](../android-12-detail/spec.md) | 用户能阅读项目文档、切换同版构建资产、对比相似项目，并区分可安装和仅下载的文件。 | [01](../android-12-detail/issues/01-metadata.md) · [02](../android-12-detail/issues/02-readme.md) · [03](../android-12-detail/issues/03-files.md) |
@@ -48,7 +55,7 @@ Android 使用 Tauri 2、React 和内置 Kotlin 桥接。目标是覆盖两个�
 
 ## 01–08 · 首版工单
 
-首版 28 张，后续 46 张。各步独立编号，跨步引用用「步骤号-工单号」。每张工单列出直接前置，完成时在工单的 Comments 下附验收证据。前置对应功能和测试依赖，未通过的发布条件持续记录到 22。
+01–08 共 28 张，09 与 09A 各 3 张，10–22 共 43 张。各步独立编号，跨步引用用「步骤号-工单号」。每张工单列出直接前置，完成时在工单的 Comments 下附验收证据。前置对应功能和测试依赖，未通过的发布条件持续记录到 22。
 
 | 步骤 | 工单 |
 | --- | --- |
@@ -74,6 +81,7 @@ Android 使用 Tauri 2、React 和内置 Kotlin 桥接。目标是覆盖两个�
 
 ## 贯穿各步的约束
 
+- 移动界面遵循 [ADR-0040 移动端](../../docs/adr/0040-neutral-flat-interface.md#移动端)。按[移动界面证据](coverage.md#移动界面证据)记录。09A 复核已有页面，10–21 新增页面随工单验证浅色、深色及窄屏大字号，22 汇总截图。按交付进度显示入口，保留所有确认、失败及恢复路径。
 - 共享配置、目录种子、品牌源分别取自 `config/yezi.toml`、`assets/data/catalog.json`、`assets/brand/`。不复制手机专版目录，不把广场数据写入目录表。
 - 同一个 `app_id` 指向源码项目。有效发布仓、Release、构建资产、Android 包名和设备上的安装记录要分别校验。平台标记只说明项目声明支持 Android。
 - 能力不可用、查询失败、确认为空分开表达。迟到的搜索、下载、安装和检查结果不能覆盖新一次操作。界面恢复按 [ADR-0041](../../docs/adr/0041-core-event-ownership.md) 先读快照再对齐增量。
@@ -84,4 +92,4 @@ Android 使用 Tauri 2、React 和内置 Kotlin 桥接。目标是覆盖两个�
 
 移动端项目独立放在 `apps/mobile`，主线使用 ARM64 真机，x86_64 模拟器辅助。01–08 聚焦单 APK、前台下载和手动更新检查。首个候选包面向直接分发。最低系统版本、正式包名和签名归属在 02 和 08 分别确定。正式发布渠道单独决定。
 
-账号与 GitHub 数据同步见 10、13、14，广场互动和投稿见 16，后台传输与提醒见 18，叶子自身更新见 21。桌面没有的跨设备云同步、独立实时聊天服务、iOS、静默安装及商店实际上架不在范围。分包和 AAB 可按下载策略查看和导出，本规格不承诺在手机上直接安装这些格式。平台限制、排除理由与逐项验收见[功能对照表](coverage.md)。
+账号与 GitHub 数据同步见 10、13、14，广场互动和投稿见 16，后台传输与提醒见 18，叶子自身更新见 21。桌面没有的跨设备云同步、独立实时聊天服务、iOS 客户端交付、静默安装及商店实际上架不在范围。分包和 AAB 可按下载策略查看和导出，本规格不承诺在手机上直接安装这些格式。平台限制、排除理由与逐项验收见[功能对照表](coverage.md)。

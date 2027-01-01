@@ -2,7 +2,7 @@
 
 | 规划规格 | 状态与依赖 |
 | --- | --- |
-| [Android · 叶子移动客户端](./android-client/spec.md) | 规格已复核，未实施 · 22 步、74 张工单 · [功能对照](./android-client/coverage.md) · [08 首版候选](./android-08-release/spec.md) · [22 全功能验收](./android-22-parity/spec.md) |
+| [Android · 叶子移动客户端](./android-client/spec.md) | 01–09 已实施，正式发布受阻 · 22 个主步骤 + 09A、77 张工单 · [下一步 09A](./android-09a-platform/spec.md) · [功能对照](./android-client/coverage.md) · [08 首版候选](./android-08-release/spec.md) · [22 全功能验收](./android-22-parity/spec.md) |
 | [052 · GitHub 源码仓与安装包发布仓分离](./052-github-release-repo/spec.md) | 已实施 · [自动化验收与未执行项](./052-github-release-repo/acceptance.md) |
 | [053 · 广场第一阶段 · 作品发现与讨论体验优化](./053-launchpad-creation/spec.md) | 已实施 · [本地验收与未执行项](./053-launchpad-creation/acceptance.md) |
 | [054 · 广场第二阶段 · 实时交流](./054-launchpad-chat/spec.md) | 服务方案、预算和试点规模待评审，须先通过[第一阶段验收](./053-launchpad-creation/issues/05-discovery.md) |
@@ -223,7 +223,7 @@
 - **定位**：独立单仓富卡表与列表瘦索引水合（6 / 6 Resolved），将有序 id 列表索引与 `repo_card_cache` 实体物理分离（[ADR-0027](../docs/adr/0027-isolated-repo-card-cache-and-slim-id-list-indexes.md)）。
 
 #### #27 · `027-view-counts-and-filter-consistency`
-- **定位**：多视图数量显示与筛选口径全局对齐（6 / 6 Resolved），落地 `<CountBadge>` 规范（[`docs/count-display.md`](../docs/count-display.md)）与全局平台筛选一致计数。
+- **定位**：多视图数量显示与筛选口径全局对齐（6 / 6 Resolved），落地 `<CountBadge>` 规范（[`docs/guides/count-display.md`](../docs/guides/count-display.md)）与全局平台筛选一致计数。
 
 ---
 

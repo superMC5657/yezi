@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [01-01](01-baseline.md)
 
+**后续回归**　[09A-01](../../android-09a-platform/issues/01-capabilities.md) 复核目标依赖与宿主识别。
+
 ## 交付
 
 调整 yezi-core 的目标依赖与测试特性，梳理 lib.rs、模型和服务导出。把桌面 InstallerHost 实现限制在桌面目标，移动目录通过 yezi-assets 取得宿主事实。

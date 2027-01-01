@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [04-03](../../android-04-assets/issues/03-selection.md)
 
+**后续回归**　[09A-02](../../android-09a-platform/issues/02-browse.md) 复核传输与摘要核验。
+
 ## 交付
 
 补充 ADR-0035 的下载职责划分。从桌面下载路径提取传输、镜像、流式摘要、进度和取消语义，桌面落盘与安装执行保留原路径。

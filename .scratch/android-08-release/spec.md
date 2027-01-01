@@ -4,6 +4,10 @@
 
 本步验证 01–07 的基础安装链。使用隔离测试包也可以进入后续功能开发，正式签名与发布阻断项必须保留。完整候选须通过 [22 全功能验收](../android-22-parity/spec.md)。
 
+## 后续回归
+
+按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，由 [09A-03](../android-09a-platform/issues/03-regression.md) 承接。从同一提交分别构建浏览版和安装版，按各自 APK 摘要记录设备证据。视觉验收不替代签名、渠道和真机结论。
+
 ## 实施工单
 
 - [01 · 生成可复验候选包](issues/01-candidate.md)

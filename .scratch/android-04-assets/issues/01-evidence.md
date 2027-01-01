@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [03-03](../../android-03-catalog/issues/03-favorites.md)
 
+**后续回归**　[09A-02](../../android-09a-platform/issues/02-browse.md) 复核架构及资产证据保留。
+
 ## 交付
 
 把 Kotlin 提供的有序 ABI 与进程架构分开。对原始文件名和同版信息建回放样本，区分显式架构、显式通用和未知。

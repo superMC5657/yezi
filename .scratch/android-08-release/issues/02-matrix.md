@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [08-01](01-candidate.md)
 
+**后续回归**　[09A-03](../../android-09a-platform/issues/03-regression.md) 复核两种渠道的设备和隐私矩阵。
+
 ## 交付
 
 按 08 矩阵测试同一候选文件，记录设备、API、文件摘要、性能结果及回归。核对实际包内资源、合并权限、日志和网络。

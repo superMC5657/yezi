@@ -10,6 +10,14 @@
 
 首发直接分发渠道按 08 的包身份和签名归属设计。检查可信发布元数据、目标包名、签名兼容、递增版本码和摘要，再由用户确认进入系统安装。商店渠道按渠道提供的更新路径处理，遵守 [Google Play 安装权限政策](https://support.google.com/googleplay/android-developer/answer/12085295)，不以直接下载替代商店更新。
 
+## 移动平台边界
+
+按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，客户端更新由分发渠道单独决定。第三方安装权限不授予自更新资格，版本展示不依赖 APK。
+
+## 移动界面
+
+按 [ADR-0040 移动端](../../docs/adr/0040-neutral-flat-interface.md#移动端)，叶子自身更新与第三方应用更新分开显示。版本、渠道和当前动作优先，更新说明可展开。
+
 ## 实施工单
 
 - [01 · 客户端版本与更新来源](issues/01-offer.md)

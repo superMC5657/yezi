@@ -10,8 +10,12 @@ Status: needs-triage
 
 桌面行为参照 `get_developer_profile`、`check_github_following`、`follow_github_user`、`unfollow_github_user`。
 
+界面验收遵循[本步移动界面](../spec.md#移动界面)，证据按[功能对照表](../../android-client/coverage.md#移动界面证据)记录。
+
 ## 验收
 
+- [ ] 长简介与外链不挤压关注操作。仓库筛选可收起，资料截断或离线回退时保留范围说明。
+- [ ] 系统外链不可用时仍可浏览作者和仓库，关注结果与本机应用可见性无关。
 - [ ] 从详情进入作者再打开项目，返回能恢复列表位置、过滤条件及已确认的关系。
 - [ ] 作者切换时旧响应不串页。未授权、不可关注、写入失败有明确反馈。
 

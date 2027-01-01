@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [01-02](02-targets.md)
 
+**后续回归**　[09A-01](../../android-09a-platform/issues/01-capabilities.md) 复核启动、事件恢复与关闭。
+
 ## 交付
 
 在 AppState、CoreRuntime、启动快照与事件流集中装配平台状态。保留公共目录、详情、收藏、缓存及信号，分离安装核对、扫描、插件和窗口写入。

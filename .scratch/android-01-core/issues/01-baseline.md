@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 无
 
+**后续回归**　[09A-01](../../android-09a-platform/issues/01-capabilities.md) 复核桌面基线和独立工具链。
+
 ## 交付
 
 在同一提交上运行本步列出的桌面检查，保存两壳默认特性、独立构建结果及已有失败。列出 Rust 目标、NDK 版本、目标 API、SQLite 和 TLS 传递依赖。

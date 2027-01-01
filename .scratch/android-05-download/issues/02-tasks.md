@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [05-01](01-transfer.md)
 
+**后续回归**　[09A-02](../../android-09a-platform/issues/02-browse.md) 复核取消、重试与任务隔离。
+
 ## 交付
 
 核心按已确认目标创建任务，隔离临时文件与完成文件。实现快照、取消、重试、清理和进程恢复，限制前端参数范围。

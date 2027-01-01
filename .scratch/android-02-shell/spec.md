@@ -2,6 +2,10 @@
 
 [总规格](../android-client/spec.md) · 前置 [01 核心解耦](../android-01-core/spec.md) · [下一步 03](../android-03-catalog/spec.md)
 
+## 后续回归
+
+按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，由 [09A-01](../android-09a-platform/issues/01-capabilities.md) 承接。共用会话与 Android 原生入口分离，启动与返回行为用真实系统和宿主替身分别验证。
+
 ## 实施工单
 
 - [01 · 建立独立移动工程](issues/01-workspace.md)

@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [07-02](02-check.md)
 
+**后续回归**　[09A-02](../../android-09a-platform/issues/02-browse.md) 复核升级、打开及卸载确认。
+
 ## 交付
 
 更新复用下载与安装会话，校验更高版本码和签名兼容性。打开、卸载交给系统，取消关联仅改本地记录。

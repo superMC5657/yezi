@@ -1,0 +1,21 @@
+# Android 09A-02 · 浏览与 Android 操作隔离
+
+Status: needs-triage
+
+[本步规格](../spec.md) · [功能对照](../../android-client/coverage.md) · 前置 [09A-01](01-capabilities.md)
+
+## 交付
+
+按[能力矩阵](../spec.md#能力矩阵)接入 09A-01 的只读快照。统一 [启动预览](../../../apps/mobile/src-tauri/src/session.rs)、[首页](../../../apps/mobile/src-tauri/src/session/browse.rs)和[发现页](../../../apps/mobile/src/DiscoverPage.tsx)的默认平台，清除条件时恢复运行平台，返回时保留用户显式选择。
+
+沿用[核心门面](../../../crates/yezi-core/src/services/facades.rs)的 `browse_detail` 与 `browse_android_detail`。后者传入空设备仍会计算 Android 候选，通用详情须走前者。分别按能力启用设备信息、下载与安装监听，保留现有 Android 命令及回执。
+
+## 验收
+
+- [ ] 用长名称、多候选、核验失败和待确认样本复核 04–07。任务行区分下载、核验和安装，确认视图能读全目标、版本、来源及风险。卸载与解除关联入口可辨。
+- [ ] 首页窄屏主推不挤占列表，详情保留来源、版本及风险。用同一目录对比浅色和深色截图，检查行对齐、重复标题与多余边框。
+- [ ] 固定 Android 独占、iOS 独占、双平台项目。模拟 iOS 时启动预览和首页不混入 Android 独占项目，发现页首次只见后两项。切换 Android 或选空后返回保持选择，重置后恢复 iOS。离线详情和收藏重启可用。
+- [ ] 模拟 iOS 时冷启动和详情不调用 Android 设备、下载、安装或已装应用查询，不显示 Android 设备文案。旧入口、迟到详情和直接调用不触发安装或清空记录。
+- [ ] 两版 Android 读取设备失败仍可浏览。浏览版能选包、下载与核验，无安装和管理入口。沿用 [06 的同签名切换场景](../../android-06-install/evidence/review/emulator/README.md)，浏览版保留未消费回执，换回安装版后只对账一次，不重复提交。安装版复验取消、拒绝、升级和卸载。
+
+## Comments

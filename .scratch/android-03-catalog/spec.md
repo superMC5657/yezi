@@ -2,6 +2,10 @@
 
 [总规格](../android-client/spec.md) · 前置 [02 移动壳](../android-02-shell/spec.md) · [下一步 04](../android-04-assets/spec.md)
 
+## 后续回归
+
+按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，由 [09A-02](../android-09a-platform/issues/02-browse.md) 承接。首页突出项目，发现保留搜索入口。列表与详情在没有原生包信息时仍可使用。
+
 ## 实施工单
 
 - [01 · 复用目录查询和缓存](issues/01-queries.md)

@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [06-03](../../android-06-install/issues/03-reconcile.md)
 
+**后续回归**　[09A-02](../../android-09a-platform/issues/02-browse.md) 复核可见范围和未知状态。
+
 ## 交付
 
 只保存由叶子安装或用户明确关联的包。查询可见包，记录版本、签名与来源，区分已确认、不可见和已移除。

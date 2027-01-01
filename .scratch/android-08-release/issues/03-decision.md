@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [08-02](02-matrix.md)
 
+**后续回归**　[09A-03](../../android-09a-platform/issues/03-regression.md) 复核原有发布限制及未跑项。
+
 ## 交付
 
 按 01–08 的证据汇总可用功能、目标平台、限制与阻断项。复核候选渠道要求和撤回方案。

@@ -2,6 +2,10 @@
 
 [总规格](../android-client/spec.md) · 前置 [06 系统安装](../android-06-install/spec.md) · [下一步 08](../android-08-release/spec.md)
 
+## 后续回归
+
+按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，由 [09A-02](../android-09a-platform/issues/02-browse.md) 承接。应用行突出名称、版本和可用动作。卸载与解除关联分开，无法查询时保留已有记录。
+
 ## 实施工单
 
 - [01 · 建立我的应用与有限查询](issues/01-inventory.md)

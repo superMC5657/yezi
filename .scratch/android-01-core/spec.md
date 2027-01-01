@@ -2,6 +2,10 @@
 
 [总规格](../android-client/spec.md) · 无前置 · [下一步 02](../android-02-shell/spec.md)
 
+## 后续回归
+
+按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，由 [09A-01](../android-09a-platform/issues/01-capabilities.md) 承接。共享核心与宿主测试保持无界面依赖。平台差异在目标装配处验证。
+
 ## 实施工单
 
 - [01 · 记录桌面基线与 Android 工具链](issues/01-baseline.md)

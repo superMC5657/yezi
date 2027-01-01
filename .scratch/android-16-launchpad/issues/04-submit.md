@@ -10,8 +10,12 @@ Status: needs-triage
 
 桌面行为参照 `build_launchpad_issue_url`、`validate_launchpad_invites`、`preflight_launchpad_submission`。
 
+界面验收遵循[本步移动界面](../spec.md#移动界面)，证据按[功能对照表](../../android-client/coverage.md#移动界面证据)记录。
+
 ## 验收
 
+- [ ] 预览中可核对仓库、分类、档位和讨论绑定，邀请错误定位到对应字段，取消外跳不清空已填内容。
+- [ ] 外部提交不可用时保留预检与草稿，不凭浏览器返回判定投稿成功。
 - [ ] 无效邀请、许可不符、无可用发布、预检失败时保留表单并定位原因。
 - [ ] 修改内容后旧预检失效，只有用户明确选择才打开投稿页。返回不宣称上架成功。
 

@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [02-01](01-workspace.md)
 
+**后续回归**　[09A-01](../../android-09a-platform/issues/01-capabilities.md) 复核沙盒注入与冷启动快照。
+
 ## 交付
 
 由移动壳解析应用私有目录，调用共享运行时。将首批本地目录、重试、重订阅和启动错误呈现给 React。

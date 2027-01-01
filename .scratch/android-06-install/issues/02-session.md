@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [06-01](01-consent.md)
 
+**后续回归**　[09A-02](../../android-09a-platform/issues/02-browse.md) 复核系统确认与重复提交保护。
+
 ## 交付
 
 由核心复核任务和提交内容，Kotlin 执行系统会话写入与提交。持久化任务、尝试和会话关联，校验回调来源及目标。

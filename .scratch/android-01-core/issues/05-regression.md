@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [01-04](04-link.md)
 
+**后续回归**　[09A-01](../../android-09a-platform/issues/01-capabilities.md) 复核分层检查及两桌面回归。
+
 ## 交付
 
 把目标依赖检查和链接验证接入独立自动化。复跑本步命令，分别验证 Tauri 桥接和 GPUI 调用路径，对比 01 基线。

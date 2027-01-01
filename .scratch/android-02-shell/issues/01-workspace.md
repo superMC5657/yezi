@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [总规格](../../android-client/spec.md) · 前置 [01-05](../../android-01-core/issues/05-regression.md)
 
+**后续回归**　[09A-01](../../android-09a-platform/issues/01-capabilities.md) 复核移动工程与目标装配。
+
 ## 交付
 
 补充工作区与品牌 ADR，记录应用身份、系统版本和构建环境。创建 apps/mobile 的 React、Tauri 2 与 Android 工程，复用仓库品牌资源。

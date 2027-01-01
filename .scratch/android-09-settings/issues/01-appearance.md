@@ -4,6 +4,8 @@ Status: needs-triage
 
 [本步规格](../spec.md) · [功能对照](../../android-client/coverage.md) · 前置 [08-03](../../android-08-release/issues/03-decision.md)
 
+**后续回归**　[09A-03](../../android-09a-platform/issues/03-regression.md) 复核外观、语言和设置锚点。
+
 ## 交付
 
 接入深色、浅色、跟随系统、中英文、字号和界面缩放。复用可共享的文案键，处理系统字体缩放、返回焦点与读屏标签。
