@@ -33,14 +33,19 @@ function status(row?: AccountSnapshot, failed = false) {
     : t('已授权', 'Authorized');
 }
 
+function Avatar({ url, login }: { url: string; login: string }) {
+  const [failed, setFailed] = useState(false);
+  return !failed && url.startsWith('data:image/')
+    ? <img src={url} alt="" onError={() => setFailed(true)} />
+    : login.slice(0, 1).toUpperCase();
+}
+
 function Identity() {
   const { snapshot, failed, busy } = useAccount();
   const user = snapshot?.user;
   return <>
     <span className="account-avatar" aria-hidden="true">
-      {user?.avatar_url.startsWith('data:image/')
-        ? <img src={user.avatar_url} alt="" />
-        : user?.login.slice(0, 1).toUpperCase() || <UserRound />}
+      {user ? <Avatar key={user.avatar_url} url={user.avatar_url} login={user.login} /> : <UserRound />}
     </span>
     <span className="account-name">
       <bdi>{user?.login || 'GitHub'}</bdi>

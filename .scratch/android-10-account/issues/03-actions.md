@@ -26,3 +26,9 @@ Status: needs-triage
 [API 36 实测](../evidence/device.md)两渠道均从项目发起、取消及登录后回到同一项目，浏览版没有安装能力。A→B 的模拟余量从 1001 切到 2002，旧请求不能注销 B。[API 24](../evidence/api24.md)断网返回保留项目与滚动位置。[双语目的截图](../evidence/visual.md)及[消费者替身](../../../apps/mobile/tests/account.test.tsx)覆盖 Star、关注、画像和广场评论，取消保留页面，登录不写入，换号需显示新账号并再次确认。换目标、页面销毁或权限失效时原回调不提交。
 
 [三场景、桌面测试及边界](../evidence/README.md)。Android 安装与浏览、模拟 iOS 共用离线目录；iOS 未进行目标构建或设备验证。后续页面尚未上线，未执行真实写入，接入时仍需由核心复核写入并回归端到端。
+
+### 2027-01-01 · 10 两轮复验与集成
+
+固定基线 `1cf77df7`，两轮修复 `83b04f9f`、`23c6bc98`。确认时同代权限变化会刷新账号提示，缺权时再次操作进入重新授权。换号后旧镜像保存回执不能恢复旧配额。三种宿主能力组合均验证项目目的、取消和返回。模拟 Star、关注、画像与评论仍须在真实页面接入后端到端复验。未发出真实写操作。
+
+[规范与规格发现、双桌面及未跑项](../evidence/review/README.md) · [宿主与替身测试](../evidence/review/tests.txt) · [原样及回放包](../evidence/review/apk.md) · [设备实测、模拟和限制](../evidence/review/device.md) · [中英文视觉回放](../evidence/review/visual.md) · [截图摘要](../evidence/review/sha256.txt)。原样包均为本地调试身份，沿用 08 发布限制。

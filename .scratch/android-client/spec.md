@@ -1,6 +1,6 @@
 # Android 客户端 · 总规格
 
-**01–09 已实施 · 22 个主步骤 + 09A · 77 张工单**　[功能对照表](coverage.md) · [规格索引](../README.md) · [领域契约](../../CONTEXT.md)
+**01–10（含 09A）已实施 · 22 个主步骤 + 09A · 77 张工单**　[功能对照表](coverage.md) · [规格索引](../README.md) · [领域契约](../../CONTEXT.md)
 
 Android 使用 Tauri 2、React 和内置 Kotlin 桥接。目标是覆盖两个桌面端用户能使用的全部非插件、非桌面专属功能。相同输入沿用共享核心的业务结果。界面按手机交互设计，受系统限制的动作保留用户目标、确认步骤和失败反馈。桌面稳定版 Tauri 和预览版 GPUI 保持各自的启动、安装、插件和发布行为。
 
@@ -10,7 +10,9 @@ Android 使用 Tauri 2、React 和内置 Kotlin 桥接。目标是覆盖两个�
 
 [09 已完成两轮隔离复验](../android-09-settings/evidence/review/README.md)。[08 正式发布仍受阻](../android-08-release/evidence/decision.md)。工单的 Status 表示分诊，实施与验收结论见各工单 Comments 和证据。
 
-下一步按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md) 完成 [09A 移动平台边界](../android-09a-platform/spec.md)，再进入 10。10–22 沿用 [09A 能力矩阵](../android-09a-platform/spec.md#能力矩阵)的三组场景，按动作验证可用和不可用路径。模拟场景仅验证契约。iOS 实机交付单独规划。
+[09A 移动平台边界](../android-09a-platform/evidence/review/README.md)和 [10 账号与会话](../android-10-account/evidence/review/README.md) 已完成各自两轮复验。09A 与 10 的集成结果见[原样包与回放区别](../android-10-account/evidence/review/apk.md)、[设备记录](../android-10-account/evidence/review/device.md)和[移动视觉证据](../android-10-account/evidence/review/visual.md)。账号使用模拟身份，后续消费者仍须接入并复验。ARM64 真机和正式发布条件仍未通过验收。
+
+下一步是 [11 全平台发现、在线搜索与趋势](../android-11-discovery/spec.md)。按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，11–22 沿用 [09A 能力矩阵](../android-09a-platform/spec.md#能力矩阵)的三组场景，按动作验证可用和不可用路径。模拟场景仅验证契约。iOS 实机交付单独规划。
 
 ## 从哪里开始
 

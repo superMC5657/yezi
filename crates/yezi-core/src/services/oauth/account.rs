@@ -1,6 +1,6 @@
 //! A resumable projection of the shared device flow. The caller may wake the
 //! runtime at any time, but only the runtime can issue and settle a poll.
-use super::{poll_device_with, revoke_locked, DeviceLogin};
+use super::{poll_device_with, revoke_locked, DeviceLogin, PollContract};
 use crate::db::Database;
 use crate::oauth::{self, DevicePollOutcome, DeviceStartResult, OAuthUser};
 use crate::{AppResult, AppState};
@@ -46,6 +46,10 @@ pub enum AccountRequest {
         attempt: u64,
     },
     Poll {
+        attempt: u64,
+    },
+    Abort {
+        generation: u64,
         attempt: u64,
     },
     Cancel {
@@ -351,6 +355,24 @@ async fn dispatch(state: &AppState, request: AccountRequest) -> AppResult<Accoun
             )
             .await?
         }
+        // Abort identifies the Start input, even if the two IPC calls arrive out of order.
+        AccountRequest::Abort {
+            generation,
+            attempt,
+        } => locked(state, |flow, db| {
+            if flow.generation != generation {
+                return Ok(());
+            }
+            if flow.revision == attempt
+                && !matches!(flow.account.phase, Phase::Starting | Phase::Waiting(_))
+            {
+                flow.revision += 1;
+            }
+            if attempt.checked_add(1) == Some(flow.revision) {
+                flow.end(db, AccountFlow::Idle);
+            }
+            Ok(())
+        })?,
         AccountRequest::Cancel { attempt } => locked(state, |flow, db| {
             if flow.revision == attempt {
                 flow.end(db, AccountFlow::Idle);
@@ -507,7 +529,7 @@ async fn tick(
             poll_device_with(
                 state,
                 &code,
-                Some(revision),
+                PollContract::Session { revision },
                 async { poll(&client, &code).await.inspect_err(|_| network = true) },
                 profile,
                 async |_, _| {},

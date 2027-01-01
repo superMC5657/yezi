@@ -1,0 +1,38 @@
+--- recheck-install ---
+product-install 190291777 88958a89afdf5dc6dd61b0175b0c5d2ac81f7488bf78bb57448dc3da8f7f3440
+Local main: ['account_action', 'acknowledge_catalog', 'apk_downloads', 'apk_installs', 'apply_theme', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'catalog_sources', 'check_apk_updates', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'manage_apk', 'mobile_account', 'network_settings', 'pick_catalog_document', 'preview_apk_install', 'preview_apk_link', 'refresh_catalog', 'save_appearance', 'save_catalog_sources', 'settings_anchor', 'start_apk_download', 'switch_mirror', 'test_proxy', 'toggle_favorite']
+product-install.apk v2 verified, certificate SHA-256 b969347ce3d83d130f49b2e1e8296e1eef0d70df16e63bb57c3c3a5647c4fc8c
+Installer: True named packages: 43 private callbacks: 1
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'android.permission.REQUEST_DELETE_PACKAGES', 'android.permission.REQUEST_INSTALL_PACKAGES', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/arm64-v8a/libyezi_mobile.so 93233184 bytes
+lib/x86_64/libyezi_mobile.so 92305536 bytes
+6447 classes, adaptive and five legacy icons
+--- recheck-browse ---
+product-browse 190290533 a6300cf7b6ca62b031676cffa387ce5193ee8a242853a0cb44ad6f252ea0ba58
+Local main: ['account_action', 'acknowledge_catalog', 'apk_downloads', 'apk_installs', 'apply_theme', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'catalog_sources', 'check_apk_updates', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'manage_apk', 'mobile_account', 'network_settings', 'pick_catalog_document', 'preview_apk_install', 'preview_apk_link', 'refresh_catalog', 'save_appearance', 'save_catalog_sources', 'settings_anchor', 'start_apk_download', 'switch_mirror', 'test_proxy', 'toggle_favorite']
+product-browse.apk v2 verified, certificate SHA-256 b969347ce3d83d130f49b2e1e8296e1eef0d70df16e63bb57c3c3a5647c4fc8c
+Installer: False named packages: 0 private callbacks: 0
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+lib/arm64-v8a/libyezi_mobile.so 93233184 bytes
+lib/x86_64/libyezi_mobile.so 92305536 bytes
+6446 classes, adaptive and five legacy icons
+--- recheck-replay-install ---
+replay-install 97054960 9a1ee6c70cc83055aad63de5ce618c3a0e63f910c1e7aab4e56587d10c2a1151
+Local main: ['account_action', 'acknowledge_catalog', 'apk_downloads', 'apk_installs', 'apply_theme', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'catalog_sources', 'check_apk_updates', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'manage_apk', 'mobile_account', 'network_settings', 'pick_catalog_document', 'preview_apk_install', 'preview_apk_link', 'refresh_catalog', 'save_appearance', 'save_catalog_sources', 'settings_anchor', 'start_apk_download', 'switch_mirror', 'test_proxy', 'toggle_favorite']
+replay-install.apk v2 verified, certificate SHA-256 b969347ce3d83d130f49b2e1e8296e1eef0d70df16e63bb57c3c3a5647c4fc8c
+Installer: True named packages: 44 private callbacks: 1
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'android.permission.REQUEST_DELETE_PACKAGES', 'android.permission.REQUEST_INSTALL_PACKAGES', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+Product-only negative control: Unexpected isolated replay fixture in packaged library
+--- recheck-replay-browse ---
+replay-browse 97053688 2bc99313a0dc85fa874969325a3e89aba4864bd45cdf57942c8a85a4fd1d4ea0
+Local main: ['account_action', 'acknowledge_catalog', 'apk_downloads', 'apk_installs', 'apply_theme', 'browse_apps', 'browse_detail', 'browse_home', 'cancel_apk_download', 'catalog_icon', 'catalog_sources', 'check_apk_updates', 'device_info', 'favorite_apps', 'get_startup_snapshot', 'install_apk', 'install_permission', 'install_settings', 'manage_apk', 'mobile_account', 'network_settings', 'pick_catalog_document', 'preview_apk_install', 'preview_apk_link', 'refresh_catalog', 'save_appearance', 'save_catalog_sources', 'settings_anchor', 'start_apk_download', 'switch_mirror', 'test_proxy', 'toggle_favorite']
+replay-browse.apk v2 verified, certificate SHA-256 b969347ce3d83d130f49b2e1e8296e1eef0d70df16e63bb57c3c3a5647c4fc8c
+Installer: False named packages: 0 private callbacks: 0
+package: name='com.yezi.mobile.debug' versionCode='4003' versionName='0.4.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16' ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.INTERNET', 'com.yezi.mobile.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION']
+Product-only negative control: Unexpected isolated replay fixture in packaged library
+product-install lib/arm64-v8a/libyezi_mobile.so 1ef318ad5e39c95a12b7f9e0d0d42f53b0219b03b5859bbada8e03677f7d4aea fixture CA present False
+product-install lib/x86_64/libyezi_mobile.so 047445fe447d094703bd2b068b234893d698ed44a4cbf53e539848a846bc0f1f fixture CA present False
+product-browse lib/arm64-v8a/libyezi_mobile.so 1ef318ad5e39c95a12b7f9e0d0d42f53b0219b03b5859bbada8e03677f7d4aea fixture CA present False
+product-browse lib/x86_64/libyezi_mobile.so 047445fe447d094703bd2b068b234893d698ed44a4cbf53e539848a846bc0f1f fixture CA present False
+replay-install lib/x86_64/libyezi_mobile.so b5bfa49fd54989657ffdf8aca39f9e37420ee520f348c1806ad732115c14d4b2 fixture CA present True
+replay-browse lib/x86_64/libyezi_mobile.so b5bfa49fd54989657ffdf8aca39f9e37420ee520f348c1806ad732115c14d4b2 fixture CA present True

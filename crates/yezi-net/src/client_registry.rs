@@ -12,6 +12,7 @@ pub enum PoolKind {
     Api,
     ForgeApiNoRedirect,
     IconCdn,
+    IconCdnNoRedirect,
     Manifest,
     CatalogManifest,
     PluginEndpoint,
@@ -128,7 +129,7 @@ fn builder(kind: PoolKind, snap: &ProxySnapshot, extra: &[String]) -> ClientBuil
     use crate::forge::http::{BROWSER_UA_VALUE, USER_AGENT_VALUE};
     let base = Client::builder().connect_timeout(crate::config::connect_timeout());
     let b = match kind {
-        PoolKind::Api | PoolKind::ForgeApiNoRedirect | PoolKind::IconCdn => {
+        PoolKind::Api | PoolKind::ForgeApiNoRedirect | PoolKind::IconCdn | PoolKind::IconCdnNoRedirect => {
             // Raw-client consumers inherit the configured API deadline. An explicit
             // request deadline overrides it without changing the connection pool.
             let base = base
@@ -136,7 +137,7 @@ fn builder(kind: PoolKind, snap: &ProxySnapshot, extra: &[String]) -> ClientBuil
                 .tcp_keepalive(Duration::from_secs(60))
                 .pool_max_idle_per_host(20)
                 .pool_idle_timeout(Duration::from_secs(90));
-            if kind == PoolKind::ForgeApiNoRedirect {
+            if matches!(kind, PoolKind::ForgeApiNoRedirect | PoolKind::IconCdnNoRedirect) {
                 base.user_agent(USER_AGENT_VALUE).redirect(reqwest::redirect::Policy::none()).referer(false)
             } else if kind == PoolKind::Api {
                 base.user_agent(USER_AGENT_VALUE)
@@ -229,6 +230,22 @@ mod tests {
         ));
         assert_eq!(reg.entries.lock().unwrap().len(), CAP);
     }
+    #[test]
+    fn avatar_transport_is_separate_from_api_and_redirecting_cdn_clients() {
+        let reg = HttpClientRegistry::default();
+        let snap = ProxySnapshot::direct();
+        let slot = |kind| reg.slot(&(kind, snap.signature(&[])));
+        let avatar = slot(PoolKind::IconCdnNoRedirect);
+        for other in [
+            PoolKind::Api,
+            PoolKind::ForgeApiNoRedirect,
+            PoolKind::IconCdn,
+        ] {
+            assert!(!Arc::ptr_eq(&avatar, &slot(other)));
+        }
+        assert!(Arc::ptr_eq(&avatar, &slot(PoolKind::IconCdnNoRedirect)));
+    }
+
     #[tokio::test]
     async fn runtime_scopes_share_only_their_own_registry() {
         let make = || crate::RuntimeSignals::with_hub(Arc::new(crate::events::EventHub::new(2)));

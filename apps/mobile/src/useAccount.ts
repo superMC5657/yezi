@@ -28,6 +28,7 @@ export interface AccountSnapshot {
 
 type Request = { action: 'read' }
   | { action: 'refresh' | 'logout'; generation: number }
+  | { action: 'abort'; generation: number; attempt: number }
   | { action: 'start'; generation: number; attempt: number; clientId: string }
   | { action: 'poll' | 'cancel'; attempt: number };
 
@@ -59,9 +60,9 @@ function connect(publish: (view: Projection) => void, invalidate: () => void, cl
     if (disposed) return;
     const id = ++serial;
     window.clearTimeout(timer);
-    busy = request.action;
+    busy = request.action === 'abort' ? 'cancel' : request.action;
     if (request.action === 'start' && snapshot) {
-      snapshot = { ...snapshot, attempt: request.attempt + 1, flow: 'starting', user_code: null };
+      snapshot = { ...snapshot, flow: 'starting', user_code: null };
     }
     if (busy !== 'read' && busy !== 'poll') publish({ snapshot, busy });
     try {
@@ -148,7 +149,8 @@ function connect(publish: (view: Projection) => void, invalidate: () => void, cl
       if (!snapshot) return;
       closing.current = false;
       if (snapshot.flow === 'idle' || busy === 'cancel' || busy === 'logout') return;
-      void send({ action: 'cancel', attempt: snapshot.attempt });
+      const { generation, attempt } = snapshot;
+      void send(busy === 'start' ? { action: 'abort', generation, attempt } : { action: 'cancel', attempt });
     },
     logout() {
       if (!snapshot || busy === 'logout' || busy === 'cancel') return;
@@ -190,7 +192,7 @@ export function useAccountSession(
   const [view, publish] = useState<Projection>({});
   const controller = useRef<ReturnType<typeof connect>>(undefined);
   const previous = useRef(visible);
-  const warned = useRef<number>(undefined);
+  const lastStatus = useRef<AccountSnapshot['status']>(undefined);
   useDocumentEffect(() => {
     publish({});
     if (!ready) return () => {};
@@ -209,8 +211,11 @@ export function useAccountSession(
   }, [visible]);
   useLayoutEffect(() => {
     const row = view.snapshot;
-    if (row?.status === 'expired' && warned.current !== row.generation) {
-      warned.current = row.generation;
+    if (!row || row.status === 'unavailable') return;
+    // A restored expired card describes persistent state, not a new 401.
+    const previous = lastStatus.current;
+    lastStatus.current = row.status;
+    if (row.status === 'expired' && previous && previous !== 'expired') {
       notifyToast(t('GitHub 授权已过期，请重新登录', 'GitHub authorization expired. Sign in again.'), 'warning');
     }
   }, [view.snapshot]);

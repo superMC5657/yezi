@@ -85,7 +85,7 @@ async fn oauth_device_poll_inner(
     poll_device_with(
         state,
         &code,
-        None,
+        PollContract::DeviceCode,
         crate::oauth::poll_device_once(&client_id, &code),
         async |token: &str| crate::oauth::fetch_oauth_user(token).await.ok(),
         async |token: String, generation| {
@@ -111,21 +111,31 @@ fn expired_login() -> DevicePollResult {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PollContract {
+    DeviceCode,
+    // A resumable attempt also requires an unexpired challenge and a known viewer.
+    Session { revision: u64 },
+}
+
 async fn poll_device_with(
     state: &AppState,
     code: &str,
-    expected: Option<u64>,
+    contract: PollContract,
     poll: impl std::future::Future<Output = Result<crate::oauth::DevicePollOutcome, String>>,
     profile: impl AsyncFnOnce(&str) -> Option<crate::oauth::OAuthUser>,
     after_login: impl AsyncFnOnce(String, u64),
 ) -> crate::AppResult<DevicePollResult> {
     let revision = {
         let flow = state.device_login.lock().unwrap_or_else(|e| e.into_inner());
-        if !flow.active(state, code) || expected.is_some_and(|id| id != flow.revision) {
+        if !flow.active(state, code)
+            || matches!(contract, PollContract::Session { revision } if revision != flow.revision)
+        {
             return Ok(expired_login());
         }
         flow.revision
     };
+    let resumable = matches!(contract, PollContract::Session { .. });
     let attempt = state.social_request(false);
     let outcome = poll.await.inspect_err(|_| {
         crate::z_log::WideEvent::new("oauth", "poll failed").warn();
@@ -147,12 +157,12 @@ async fn poll_device_with(
                 if flow.revision != revision
                     || !flow.active(state, code)
                     || attempt.check(&db).is_err()
-                    || (expected.is_some() && !flow.account.can_commit())
+                    || (resumable && !flow.account.can_commit())
                 {
                     return Ok(expired_login());
                 }
                 // A switch cannot be confirmed with an unknown identity.
-                if expected.is_some() && user.is_none() {
+                if resumable && user.is_none() {
                     return Ok(DevicePollResult {
                         retry_after_increment_secs: None,
                         status: "error".into(),
@@ -161,7 +171,7 @@ async fn poll_device_with(
                 }
                 flow.code.clear();
                 commit_login(state, &db, &clean_token, user.as_ref())?;
-                if expected.is_some() {
+                if resumable {
                     flow.authorized(state, &db);
                 }
                 state.signals.auth_generation()
@@ -233,11 +243,6 @@ fn commit_login(
     clean_token: &str,
     user: Option<&crate::oauth::OAuthUser>,
 ) -> crate::AppResult<()> {
-    state
-        .social_clock
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .reset();
     let previous = crate::oauth::load_oauth_user_snapshot(db).0;
     let previous_token = crate::oauth::resolve_github_token(db, &state.github_token);
     let switching = match previous.as_ref().zip(user) {
@@ -247,33 +252,20 @@ fn commit_login(
                 && previous_token.as_deref() != Some(clean_token)
         }
     };
-    let fallback = if switching {
-        // A replacement login must not expose the outgoing account's private state.
-        Some(crate::oauth::revoke_oauth_session(
-            &state.catalog.context,
-            db,
-            &state.github_token,
-            crate::oauth::RevokeReason::ManualLogout,
-        )?)
+    if switching {
+        crate::oauth::replace_oauth_session(&state.catalog.context, db, clean_token, user)?;
     } else {
-        None
-    };
-    if let Err(error) = crate::oauth::save_oauth_session(db, clean_token, user) {
-        if let Some(fallback) = fallback {
-            state
-                .signals
-                .replace_oauth_session_with_fallback(None, fallback.as_deref());
-            #[cfg(yezi_desktop)]
-            state.plugin_session_changed();
-        }
-        return Err(error);
+        crate::oauth::save_oauth_session(db, clean_token, user)?;
     }
+    state
+        .social_clock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .reset();
     state.signals.replace_oauth_session(Some(clean_token));
     #[cfg(yezi_desktop)]
     state.plugin_session_changed();
-    if let Ok(mut token) = state.github_token.lock() {
-        *token = Some(clean_token.to_owned());
-    }
+    *state.github_token.lock().unwrap_or_else(|e| e.into_inner()) = Some(clean_token.to_owned());
     state.login_notice.notify_one();
     Ok(())
 }
@@ -589,7 +581,7 @@ mod device_tests {
         poll_device_with(
             state,
             code,
-            None,
+            PollContract::DeviceCode,
             async {
                 Ok(DevicePollOutcome::Authorized {
                     access_token: "fixture-a".into(),
@@ -619,7 +611,7 @@ mod device_tests {
         let pending = poll_device_with(
             &state,
             "first",
-            None,
+            PollContract::DeviceCode,
             async {
                 Ok(DevicePollOutcome::Pending {
                     message: "pending".into(),
@@ -666,7 +658,7 @@ mod device_tests {
             let receipt = poll_device_with(
                 &state,
                 "old",
-                None,
+                PollContract::DeviceCode,
                 async {
                     if logout_during_poll {
                         revoke_manual_oauth_session(&state).unwrap();

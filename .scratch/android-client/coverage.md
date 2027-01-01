@@ -1,6 +1,10 @@
 # Android 与桌面功能对照
 
-[总规格](spec.md) · [最终核对工单](../android-22-parity/issues/01-audit.md) · 基线 `4ac2b541` · **01–09 已实施，完整对照待 22 验收**
+[总规格](spec.md) · [最终核对工单](../android-22-parity/issues/01-audit.md) · 基线 `4ac2b541` · **01–10（含 09A）已实施，完整对照待 22 验收**
+
+[09A 复验](../android-09a-platform/evidence/review/README.md) · [10 复验和集成结果](../android-10-account/evidence/review/README.md) · [下一步 11](../android-11-discovery/spec.md) · [08 正式发布仍受阻](../android-08-release/evidence/decision.md)
+
+产品 `23c6bc98` 的 152 个桌面 Tauri 命令在下列命令表各出现一次。10 的账号入口、设备码、身份读取和退出已接通。授权服务和两组账号使用本地回放。详情可登录并返回，Star、关注、画像和广场评论仅验证消费者替身，真实页面与写入留给对应工单。两个 Android 渠道和宿主模拟 iOS 的结果分列于[测试与设备记录](../android-10-account/evidence/review/README.md)。
 
 [09A](../android-09a-platform/spec.md) 依据 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md) 横向复验 01–09，不新增桌面命令。10–22 每项分别记录共享业务结果、Android 专属操作和无该能力时的行为。模拟 iOS、Apple 目标构建、模拟器和真机各列证据，不能互相替代。
 

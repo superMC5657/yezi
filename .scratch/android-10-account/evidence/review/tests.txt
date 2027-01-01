@@ -1,0 +1,244 @@
+23c6bc98 Windows MSVC, cargo test --locked --workspace --no-fail-fast
+program | passed | failed | ignored | filtered
+xtask unittests src\main.rs | 19 | 0 | 0 | 0
+bump tests\bump.rs | 1 | 0 | 0 | 0
+yezi_assets unittests src\lib.rs | 49 | 0 | 1 | 0
+yezi_catalog unittests src\lib.rs | 604 | 0 | 0 | 0
+catalog_working_directory tests\catalog_working_directory.rs | 1 | 0 | 0 | 0
+yezi_core unittests src\lib.rs | 448 | 0 | 5 | 0
+architecture_guards tests\architecture_guards.rs | 29 | 0 | 0 | 0
+domain27_detail_order tests\domain27_detail_order.rs | 1 | 0 | 0 | 0
+plugin_distribution tests\plugin_distribution.rs | 0 | 0 | 3 | 0
+tauri_upgrade_bridge tests\tauri_upgrade_bridge.rs | 5 | 0 | 0 | 0
+yezi_db unittests src\lib.rs | 166 | 0 | 0 | 0
+yezi_desktop unittests src\lib.rs | 361 | 0 | 3 | 0
+yezi_gpui unittests src\main.rs | 712 | 0 | 11 | 0
+wheel_glide tests\wheel_glide.rs | 4 | 0 | 0 | 0
+yezi_mobile unittests src\lib.rs | 42 | 0 | 0 | 0
+yezi_model unittests src\lib.rs | 62 | 0 | 0 | 0
+launchpad_discussions tests\launchpad_discussions.rs | 1 | 0 | 0 | 0
+launchpad_projects tests\launchpad_projects.rs | 1 | 0 | 0 | 0
+shared_fixtures tests\shared_fixtures.rs | 2 | 0 | 0 | 0
+yezi_net unittests src\lib.rs | 201 | 0 | 0 | 0
+yezi_plugins unittests src\lib.rs | 94 | 0 | 26 | 0
+execution_modes tests\execution_modes.rs | 0 | 0 | 3 | 0
+yezi_recommend unittests src\lib.rs | 32 | 0 | 0 | 0
+yezi_scanner unittests src\lib.rs | 92 | 0 | 3 | 0
+yezi_lib unittests src\lib.rs | 35 | 0 | 3 | 0
+blocking_facade_commands tests\blocking_facade_commands.rs | 4 | 0 | 0 | 0
+client_update_ipc tests\client_update_ipc.rs | 1 | 0 | 0 | 0
+detail_asset_order_ipc tests\detail_asset_order_ipc.rs | 1 | 0 | 0 | 0
+latest_catalog_page_ipc tests\latest_catalog_page_ipc.rs | 2 | 0 | 0 | 0
+native_readme tests\native_readme.rs | 0 | 0 | 1 | 0
+readme_ipc tests\readme_ipc.rs | 1 | 0 | 0 | 0
+startup_ipc tests\startup_ipc.rs | 1 | 0 | 0 | 0
+TOTAL | 2972 | 0 | 59 | 0
+
+test oauth::revoke_tests::auth_expired_401_purges_private_details_repo_etags_and_search_etags ... ok
+test oauth::revoke_tests::failed_private_cleanup_rolls_back_session_and_allows_retry ... ok
+test oauth::revoke_tests::legacy_app_details_schema_upgrades_with_is_private_column ... ok
+test oauth::revoke_tests::manual_logout_purges_all_private_caches_even_when_host_pat_exists ... ok
+test oauth::revoke_tests::persist_detail_bundle_persists_is_private_and_roundtrips_json ... ok
+test oauth::revoke_tests::revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401 ... ok
+test services::oauth::account::tests::abort_fences_its_start_in_either_ipc_order_without_cancelling_a_newer_attempt ... ok
+test services::oauth::account::tests::account_ipc_uses_snake_case_for_status_and_flow ... ok
+test services::oauth::account::tests::cancelled_start_profile_and_late_commit_cannot_replace_next_login_even_with_same_code ... ok
+test services::oauth::account::tests::delayed_scope_read_does_not_restore_permissions_after_a_newer_refresh ... ok
+test services::oauth::account::tests::failed_storage_missing_profile_and_interrupted_process_are_distinct_without_any_native_bridge ... ok
+test services::oauth::account::tests::host_access_is_not_a_viewer_and_local_drafts_and_package_evidence_survive_logout ... ok
+test services::oauth::account::tests::offline_and_missing_scopes_keep_identity_but_logout_and_switch_retire_every_old_read ... ok
+test services::oauth::account::tests::only_one_attempt_and_poll_even_during_reentry_and_slow_down ... ok
+test services::oauth::account::tests::only_public_client_ids_and_a_fixed_verification_origin_are_accepted ... ok
+test services::oauth::account::tests::rejected_replacement_keeps_the_previous_account_and_reports_storage_failure ... ok
+test services::oauth::account::tests::stopped_code_expires_or_can_be_cancelled_while_start_failure_has_no_code ... ok
+test services::oauth::account::tests::transport_breaker_resets_then_stops_and_terminal_outcomes_retire_codes ... ok
+test services::oauth::account::tests::current_401_expires_once_and_late_401_cannot_revoke_even_a_reused_token ... ok
+test views::settings::oauth_account_card::tests::github_quota_updates_and_removals_are_per_resource ... ok
+test views::settings::oauth_account_card::tests::oauth_auto_open_and_manual_retry_share_the_device_session ... ok
+test views::settings::oauth_account_card::tests::oauth_cancel_and_drop_advance_generation_and_prevent_poll_leaks ... ok
+test views::settings::oauth_account_card::tests::oauth_poll_receipt_preserves_committed_sign_in_only_for_current_generation ... ok
+test views::settings::oauth_account_card::tests::quota_lines_cover_every_host_sorted ... ok
+test views::settings::oauth_account_card::tests::scope_alert_reports_missing_user_and_org_scopes ... ok
+test views::settings::oauth_account_card::tests::slow_down_persists_interval_and_expiry_respects_deadline ... ok
+test session::account::tests::verification_requires_a_current_attempt_a_supported_bridge_and_an_ack ... ok
+test session::account::tests::account_requests_accept_client_id_but_never_a_device_or_access_token ... ok
+test session::installs::tests::missing_risk_decisions_consume_the_ticket_before_any_authorization_read ... ok
+test session::installs::tests::revocation_or_failed_recheck_consumes_consent_without_handoff ... ok
+test session::installs::tests::settings_return_is_bound_to_a_successful_trip_and_the_current_prompt ... ok
+test session::sources::tests::a_failed_retain_rolls_back_only_attempted_grants_including_the_uncertain_one ... ok
+test session::browse::tests::offline_mobile_matrix_owns_platform_even_when_the_user_changes_filters ... ok
+test client_registry::tests::avatar_transport_is_separate_from_api_and_redirecting_cdn_clients ... ok
+
+rust.code (exit status)
+23c6bc98a5183b3420099bb78311909f7886095c
+workspace 0
+smoke 0
+https 0
+desktop 0
+clippy 0
+
+extended.code (exit status)
+core services::plugins::tests::managed:: 0
+gpui fixed_plugin_packages 0
+gpui stores::tests::runtime_scenarios:: 0
+gpui split_confirm_displayed_release 0
+lib fixed_plugin_packages 0
+web-split 0
+
+arm.code (exit status)
+fmt 0
+check_apk 0
+ci 0
+arm 0
+
+mobile.code (exit status)
+mobile-check 0
+mobile-build 0
+account 0
+base 0
+settings 0
+apk 0
+downloads 0
+installs 0
+updates 0
+
+web.code (exit status)
+build 0
+demo 0
+check 0
+
+more.code (exit status)
+extra-plugins 0
+extra-https 0
+
+desktop-info.log
+Name        : yezi.exe
+Product     : YeZi
+Version     : 0.4.3
+FileVersion : 0.4.3
+Name        : yezi-gpui.exe
+Product     : YeZi Preview
+Version     : 0.4.3
+FileVersion : 0.4.3
+YEZI_GPUI_BUILD_CHANNEL=preview 1
+YEZI_GPUI_BUILD_CHANNEL=stable 0
+
+extra-plugins.log
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 98 filtered out; finished in 25.67s
+
+extra-https.log
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 363 filtered out; finished in 0.08s
+
+release-tests.log
+ℹ tests 16
+ℹ suites 0
+ℹ pass 16
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5199.8451
+
+corpus.log
+Ran 4 tests in 0.002s
+OK
+
+split-check.log
+cumora v0.21.1 same selected target Tauri, GPUI, core
+rustdesk 1.5.5 same selected target Tauri, GPUI, core
+tauri copied mock matches submission
+gpui copied mock matches submission
+
+mobile-ts.log
+✓ tests/account.test.tsx (32 tests) 4568ms
+Test Files  12 passed (12)
+Tests  235 passed (235)
+
+visual.log
+Chromium 141.0.7390.37
+zh-light {'width': 390, 'height': 844} install 14 PNG
+en-dark {'width': 390, 'height': 844} browse 14 PNG
+zh-dark {'width': 320, 'height': 568} browse 14 PNG
+en-light {'width': 320, 'height': 568} install 14 PNG
+
+web.log
+✓ src/components/OAuthAccountCard.test.tsx (5 tests) 152ms
+Test Files  198 passed (198)
+Tests  2591 passed | 1 skipped (2592)
+
+web-split.log
+✓ src/components/OAuthAccountCard.test.tsx (5 tests) 215ms
+Test Files  198 passed (198)
+Tests  2592 passed (2592)
+
+arm.log
++ cargo tree --locked -p yezi-core --target aarch64-linux-android -e normal,build --prefix none -f {p} {f}
++ cargo check --locked --tests -p yezi-model -p yezi-assets --target aarch64-linux-android
++ cargo check --locked -p yezi-core --target aarch64-linux-android --lib
++ cargo check --locked -p yezi-core --target aarch64-linux-android --lib --features test-isolated-config
++ cargo check --locked -p yezi-core --target aarch64-linux-android --tests --features test-isolated-config
++ cargo build --locked -p yezi-core --target aarch64-linux-android --lib
++ cargo build --locked -p yezi-core --target aarch64-linux-android --example android_core_smoke
++ cargo metadata --locked --format-version 1 --no-deps
+C:/Y10R\arm\aarch64-linux-android\debug\examples\android_core_smoke: AArch64 Android, NEEDED ['libc.so', 'libdl.so', 'libm.so']
+
+smoke.log
+startup 1: localsend/localsend
+
+https.log
+test services::apk_download::tests::private_https_transfer_and_inspection ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 452 filtered out; finished in 0.90s
+
+extended.log
+test services::plugins::tests::managed::catalog_requests_references_and_results_stay_out_of_durable_surfaces ... ok
+test services::plugins::tests::managed::core_delivery_and_401_while_worker_running ... ok
+test services::plugins::tests::managed::snapshots::active_view_coalesces_changes_and_only_users_send_a_new_snapshot ... FIXTURE group.zip 18e6715bda2f56f5adebe38de13654d5e94c0e91d70aa6163df536a28c7c5cf4
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 450 filtered out; finished in 8.00s
+test views::plugins::tests::fixed_plugin_packages ... GPUI fixture.a · PID 25468
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 722 filtered out; finished in 0.87s
+test stores::tests::runtime_scenarios::s1_catalog_and_cards ... ok
+test stores::tests::runtime_scenarios::s2_background_progress ... ok
+test stores::tests::runtime_scenarios::s3_toasts_and_modals ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 720 filtered out; finished in 0.78s
+test stores::app_store::install::queue::tests::split_confirm_displayed_release_in_both_catalog_modes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 722 filtered out; finished in 0.01s
+test commands::shared_data_tests::fixed_plugin_packages ... Tauri fixture.a · PID 19136
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.79s
+
+test-check-apk.log
+Ran 9 tests in 0.040s
+OK
+
+ci.log
+Ran 7 tests in 1.591s
+OK
+
+coverage.log
+Tauri desktop 152 Counter({'commands': 150, 'z_log': 2})
+not unique in coverage []
+oauth_device_start [('apps/gpui/src/views/settings/oauth_account_card.rs', 174)]
+oauth_device_poll [('apps/gpui/src/views/settings/oauth_account_card.rs', 309)]
+get_oauth_user [('apps/gpui/src/stores/app_store/library.rs', 394)]
+oauth_logout [('apps/gpui/src/views/settings/oauth_account_card.rs', 422)]
+
+clippy.log
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 58s
+
+desktop-build.log
+Finished `dev` profile [unoptimized + debuginfo] target(s) in 4m 47s
+
+native :app:testUniversalDebugUnitTest
+name | tests | failures | errors | skipped
+com.yezi.mobile.CatalogDocumentsTest | 3 | 0 | 0 | 0
+com.yezi.mobile.InstallTransferTest | 11 | 0 | 0 | 0
+com.yezi.mobile.NetworkStatusTest | 1 | 0 | 0 | 0
+com.yezi.mobile.PackageAccessTest | 4 | 0 | 0 | 0
+com.yezi.mobile.VerificationTest | 2 | 0 | 0 | 0
+
+native-browse :app:testUniversalDebugUnitTest
+name | tests | failures | errors | skipped
+com.yezi.mobile.CatalogDocumentsTest | 3 | 0 | 0 | 0
+com.yezi.mobile.InstallTransferTest | 11 | 0 | 0 | 0
+com.yezi.mobile.NetworkStatusTest | 1 | 0 | 0 | 0
+com.yezi.mobile.PackageAccessTest | 4 | 0 | 0 | 0
+com.yezi.mobile.VerificationTest | 2 | 0 | 0 | 0

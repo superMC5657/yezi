@@ -79,7 +79,7 @@ beforeEach(() => {
   row = anonymous;
   account.mockImplementation(async request => {
     if (request.action === 'start') row = { ...waiting, attempt: row.attempt + 1, client_id: request.clientId ?? '' };
-    if (request.action === 'cancel') row = { ...row, flow: 'idle', user_code: null, verification_uri: null, retry_ms: null };
+    if (request.action === 'cancel' || request.action === 'abort') row = { ...row, flow: 'idle', user_code: null, verification_uri: null, retry_ms: null };
     if (request.action === 'logout') row = { ...anonymous, generation: row.generation + 1 };
     return row;
   });
@@ -168,7 +168,7 @@ it('orders a pending start, system Back and the following attempt even when the 
   expect(dialog().getByText('正在获取用户码…')).toBeTruthy();
   row = { ...anonymous, attempt: 1 };
   history.back();
-  await waitFor(() => expect(requests('cancel')).toEqual([{ action: 'cancel', attempt: 1 }]));
+  await waitFor(() => expect(requests('abort')).toEqual([{ action: 'abort', generation: 1, attempt: 0 }]));
   entry();
   click('获取用户码');
   await dialog().findByText('XXXX-XXXX');
@@ -522,4 +522,40 @@ it('remembers the network group and removes the sign-in notice on immediate re-e
   entry();
   expect(screen.queryByText('已登录 GitHub')).toBeNull();
   expect(dialog().getByText('退出登录')).toBeTruthy();
+});
+
+it('keeps expired cards after a reload without announcing a past 401 again', async () => {
+  const toast = vi.fn();
+  window.addEventListener('yezi:toast', toast);
+  try {
+    row = alice;
+    const first = render(<App />);
+    await settle();
+    const expired = { ...alice, generation: 3, status: 'expired' as const, user: { ...alice.user!, is_expired: true } };
+    await project(expired);
+    expect(toast).toHaveBeenCalledTimes(1);
+    first.unmount();
+    render(<App />);
+    await main().findByText('授权已过期');
+    await signal();
+    await signal('pagehide');
+    await signal('pageshow');
+    expect(toast).toHaveBeenCalledTimes(1);
+    await project({ ...bob, generation: 4 });
+    await project({ ...expired, generation: 5 });
+    expect(toast).toHaveBeenCalledTimes(2);
+  } finally {
+    window.removeEventListener('yezi:toast', toast);
+  }
+});
+
+it('falls back to an initial on decode failure and retries a replacement avatar', async () => {
+  row = alice;
+  render(<App />);
+  await settle();
+  const avatar = () => screen.getByRole('main').querySelector('.account-avatar')!;
+  fireEvent.error(avatar().querySelector('img')!);
+  expect(avatar().textContent).toBe('F');
+  await project({ ...alice, user: { ...alice.user!, avatar_url: 'data:image/png;base64,AQ==' } });
+  expect(avatar().querySelector('img')).toBeTruthy();
 });

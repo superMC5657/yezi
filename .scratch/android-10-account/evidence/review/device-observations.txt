@@ -1,0 +1,740 @@
+[pi.log]
+verified product-install 88958a89afdf5dc6dd61b0175b0c5d2ac81f7488bf78bb57448dc3da8f7f3440
+current APK android source True True
+{'generation': 1, 'attempt': 0, 'status': 'anonymous', 'user': None, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+appearance {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot product-install-mine {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot product-install-settings {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot product-install-anonymous {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+ime mInputShown=true
+ime frame InsetsSource id=3 type=ime frame=[0,1499][1080,2400] visibleFrame=[0,1499][1080,2400] visible=true flags= sideHint=BOTTOM boundingRects=null
+input rect [309.4761962890625, 353.4761962890625, 548]
+screenshot product-install-ime {'size': [412, 548], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+{'generation': 1, 'attempt': 1, 'status': 'anonymous', 'user': None, 'flow': 'network', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': True, 'has_code': False}
+screenshot product-install-offline {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+saved settings anchor None
+screenshot product-install-project {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+same project after cancel brave/brave-browser
+{'generation': 1, 'attempt': 2, 'status': 'anonymous', 'user': None, 'flow': 'network', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 2656 bytes 37500 marker hits 0
+private 2656 bytes 4924 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+complete product-install
+
+[pb.log]
+verified product-browse a6300cf7b6ca62b031676cffa387ce5193ee8a242853a0cb44ad6f252ea0ba58
+current APK android unsupported False False
+{'generation': 1, 'attempt': 0, 'status': 'anonymous', 'user': None, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+appearance {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot product-browse-mine {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot product-browse-settings {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot product-browse-anonymous {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+ime mInputShown=true
+ime frame InsetsSource id=3 type=ime frame=[0,1499][1080,2400] visibleFrame=[0,1499][1080,2400] visible=true flags= sideHint=BOTTOM boundingRects=null
+input rect [443.452392578125, 509.452392578125, 548]
+screenshot product-browse-ime {'size': [412, 548], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+{'generation': 1, 'attempt': 1, 'status': 'anonymous', 'user': None, 'flow': 'network', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': True, 'has_code': False}
+screenshot product-browse-offline {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+saved settings anchor None
+screenshot product-browse-project {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+same project after cancel libretro/retroarch
+{'generation': 1, 'attempt': 2, 'status': 'anonymous', 'user': None, 'flow': 'network', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 3737 bytes 39730 marker hits 0
+private 3737 bytes 21944 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+complete product-browse
+
+[start24-install.log]
+install C:\Y10R\product-install.apk 88958a89afdf5dc6dd61b0175b0c5d2ac81f7488bf78bb57448dc3da8f7f3440
+pid 3239 {'platform': 'android', 'device': True, 'apk_download': True, 'query': True, 'install': 'global', 'uninstall': True, 'system_theme': True, 'system_proxy': True, 'documents': True, 'copy_verification': True, 'open_verification': True} WebView Mozilla/5.0 (Linux; Android 7.0; Android SDK built for x86_64 Build/NYC; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/113.0.5672.136 Mobile Safari/537.36
+appearance {'font_size': '14', 'language': 'zh-CN', 'theme': 'system', 'ui_scale': '100'}
+first ('idle', 0, 1)
+after reload ('idle', 0, 1)
+
+[journey24-install.log]
+install-mine ('idle', 0, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'accountOverflow': [0]}
+install-login ('idle', 0, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'accountOverflow': [0, 0, 0, 0, 0]}
+install-ime ('idle', 0, 1)
+{'viewport': [320, 250], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'accountOverflow': [0, 0, 0, 0, 0, 0]}
+install-custom ('idle', 0, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'accountOverflow': [0, 0, 0, 0, 0, 0]}
+install-offline ('network', 1, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'accountOverflow': [0, 0, 0, 0, 0, 0]}
+retry ('network', 2, 1)
+install-settings ('idle', 2, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'accountOverflow': [0]}
+install-project ('idle', 2, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'accountOverflow': [0]}
+install-purpose ('idle', 2, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'accountOverflow': [0, 0, 0, 0, 0]}
+return ['Mindustry', 30.85714340209961] ['Mindustry', 30.85714340209961]
+install-return ('idle', 2, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'accountOverflow': [0]}
+post ('idle', 2, 1) PID 3239
+
+[start24-browse.log]
+browse C:\Y10R\product-browse.apk a6300cf7b6ca62b031676cffa387ce5193ee8a242853a0cb44ad6f252ea0ba58
+pid 3958 {'platform': 'android', 'device': True, 'apk_download': True, 'query': False, 'install': 'unsupported', 'uninstall': False, 'system_theme': True, 'system_proxy': True, 'documents': True, 'copy_verification': True, 'open_verification': True} WebView Mozilla/5.0 (Linux; Android 7.0; Android SDK built for x86_64 Build/NYC; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/113.0.5672.136 Mobile Safari/537.36
+appearance {'font_size': '14', 'language': 'zh-CN', 'theme': 'light', 'ui_scale': '100'}
+first ('idle', 0, 1)
+after reload ('idle', 0, 1)
+
+[journey24-browse.log]
+browse-mine ('idle', 0, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'accountOverflow': [0]}
+browse-login ('idle', 0, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'accountOverflow': [0, 0, 0, 0, 0]}
+browse-ime ('idle', 0, 1)
+{'viewport': [320, 250], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'accountOverflow': [0, 0, 0, 0, 0, 0]}
+browse-custom ('idle', 0, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'accountOverflow': [0, 0, 0, 0, 0, 0]}
+alert Network unavailable. Checks stopped. Reconnect and try again.
+browse-offline ('network', 1, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'accountOverflow': [0, 0, 0, 0, 0, 0]}
+retry ('network', 2, 1)
+browse-settings ('idle', 2, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'accountOverflow': [0]}
+browse-project ('idle', 2, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'accountOverflow': [0]}
+browse-purpose ('idle', 2, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'accountOverflow': [0, 0, 0, 0, 0, 0]}
+return ['DevilutionX', 30.85714340209961] ['DevilutionX', 30.85714340209961]
+browse-return ('idle', 2, 1)
+{'viewport': [320, 496], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'accountOverflow': [0]}
+post ('idle', 2, 1) PID 3958
+
+[platform-install.log]
+platform APK 88958a89afdf5dc6dd61b0175b0c5d2ac81f7488bf78bb57448dc3da8f7f3440
+appearance {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+2 {'platform': 'android', 'device': True, 'apk_download': True, 'query': True, 'install': 'source', 'uninstall': True, 'system_theme': True, 'system_proxy': True, 'documents': True, 'copy_verification': True, 'open_verification': True} 12 {'font_size': '14', 'language': 'en-US', 'theme': 'dark', 'ui_scale': '100'}
+direct direct None
+sources 0
+forced parameters ignored {'platform': 'android', 'device': True, 'apk_download': True, 'query': True, 'install': 'source', 'uninstall': True, 'system_theme': True, 'system_proxy': True, 'documents': True, 'copy_verification': True, 'open_verification': True}
+{'system_version': '16', 'abis': ['x86_64']}
+permission outside preview: unavailable
+screenshot platform-install-settings {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+proxy system
+screenshot platform-install-unavailable {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+proxy unavailable
+proxy direct
+fresh listeners {'yezi://catalog-changed': 3, 'yezi://downloads-changed': 2, 'yezi://network-changed': 0, 'yezi://account-changed': 1, 'orientationchange': 4, 'popstate': 1}
+screenshot platform-install-overlay {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+after back listeners {'yezi://catalog-changed': 3, 'yezi://downloads-changed': 2, 'yezi://network-changed': 0, 'yezi://account-changed': 1, 'orientationchange': 4, 'popstate': 1}
+screenshot platform-install-landscape {'size': [867, 388], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+Starting: Intent { cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 130
+WaitTime: 136
+Complete
+after rotation/home {'yezi://catalog-changed': 3, 'yezi://downloads-changed': 2, 'yezi://network-changed': 0, 'yezi://account-changed': 1, 'orientationchange': 4, 'popstate': 1}
+after reload {'yezi://catalog-changed': 3, 'yezi://downloads-changed': 2, 'yezi://network-changed': 0, 'yezi://account-changed': 1, 'orientationchange': 4, 'popstate': 1}
+pid 3125 3125 generation 2 7
+page2 [1941.3333740234375, 2668, 40]
+screenshot platform-install-prefix {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+search [0, 727, 0]
+restored [1941.3333740234375, 2668, 40]
+screenshot platform-install-restore {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+returned to mine
+preserved Review09A
+system back YeZi
+Featured
+Offline.
+screenshot platform-install-return-home {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+platform complete install
+
+[platform-browse.log]
+platform APK a6300cf7b6ca62b031676cffa387ce5193ee8a242853a0cb44ad6f252ea0ba58
+appearance {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+2 {'platform': 'android', 'device': True, 'apk_download': True, 'query': False, 'install': 'unsupported', 'uninstall': False, 'system_theme': True, 'system_proxy': True, 'documents': True, 'copy_verification': True, 'open_verification': True} 12 {'font_size': '14', 'language': 'en-US', 'theme': 'dark', 'ui_scale': '100'}
+direct direct None
+sources 0
+forced parameters ignored {'platform': 'android', 'device': True, 'apk_download': True, 'query': False, 'install': 'unsupported', 'uninstall': False, 'system_theme': True, 'system_proxy': True, 'documents': True, 'copy_verification': True, 'open_verification': True}
+{'system_version': '16', 'abis': ['x86_64']}
+preview_apk_install unavailable
+preview_apk_link unavailable
+manage_apk unavailable
+install_settings unavailable
+install_permission unavailable
+check_apk_updates unavailable
+install_apk stale
+before and after 0
+permission outside preview: unavailable
+focus probe btn-fluent btn-ghost account-entry option network
+screenshot platform-browse-settings {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+proxy system
+screenshot platform-browse-unavailable {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+proxy unavailable
+proxy direct
+fresh listeners {'yezi://catalog-changed': 2, 'yezi://downloads-changed': 1, 'yezi://network-changed': 0, 'yezi://account-changed': 1, 'orientationchange': 3, 'popstate': 1}
+screenshot platform-browse-overlay {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+after back listeners {'yezi://catalog-changed': 2, 'yezi://downloads-changed': 1, 'yezi://network-changed': 0, 'yezi://account-changed': 1, 'orientationchange': 3, 'popstate': 1}
+screenshot platform-browse-landscape {'size': [867, 388], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+Starting: Intent { cmp=com.yezi.mobile.debug/com.yezi.mobile.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: com.yezi.mobile.debug/com.yezi.mobile.MainActivity
+TotalTime: 130
+WaitTime: 134
+Complete
+after rotation/home {'yezi://catalog-changed': 2, 'yezi://downloads-changed': 1, 'yezi://network-changed': 0, 'yezi://account-changed': 1, 'orientationchange': 3, 'popstate': 1}
+after reload {'yezi://catalog-changed': 2, 'yezi://downloads-changed': 1, 'yezi://network-changed': 0, 'yezi://account-changed': 1, 'orientationchange': 3, 'popstate': 1}
+pid 4189 4189 generation 2 7
+page2 [1941.3333740234375, 2668, 40]
+screenshot platform-browse-prefix {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+search [0, 432, 0]
+restored [1941.3333740234375, 2668, 40]
+screenshot platform-browse-restore {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+returned to mine
+preserved Review09A
+system back YeZi
+Featured
+Offline.
+screenshot platform-browse-return-home {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1', 'font': '14'}
+platform complete browse
+
+[focus-install.log]
+verified product-install 88958a89afdf5dc6dd61b0175b0c5d2ac81f7488bf78bb57448dc3da8f7f3440
+current APK android source True True
+candidate [['BUTTON', 0, 65.52381134033203]]
+initial focused class subpage settings-view mobile-settings anchor network panel False
+system tap focused class detail-modal modal-size-sm anchor network panel True
+system back focused class  anchor network panel False
+reopen focused class subpage settings-view mobile-settings anchor network panel False
+JS focus focused class btn-fluent btn-ghost account-entry option anchor network panel False
+hardware TAB focused class btn-fluent btn-ghost btn-compact btn-icon-only anchor network panel False
+focus after TAB focused class btn-fluent btn-ghost account-entry option anchor network panel False
+
+[focus-browse.log]
+candidate [['BUTTON', 0, 65.52381134033203]]
+initial focused class subpage settings-view mobile-settings anchor network panel False
+system tap focused class detail-modal modal-size-sm anchor network panel True
+system back focused class  anchor network panel False
+reopen focused class subpage settings-view mobile-settings anchor network panel False
+JS focus focused class btn-fluent btn-ghost account-entry option anchor network panel False
+hardware TAB focused class btn-fluent btn-ghost btn-compact btn-icon-only anchor network panel False
+focus after TAB focused class btn-fluent btn-ghost account-entry option anchor network panel False
+
+[reset-install.log]
+verified product-install 88958a89afdf5dc6dd61b0175b0c5d2ac81f7488bf78bb57448dc3da8f7f3440
+current APK android source True True
+reset to appearance appearance
+candidate [['BUTTON', 0, 65.52381134033203]]
+initial focused class subpage settings-view mobile-settings anchor appearance panel False
+system tap focused class detail-modal modal-size-sm anchor network panel True
+system back focused class  anchor network panel False
+reopen focused class subpage settings-view mobile-settings anchor network panel False
+reset for focus probe appearance
+focus initial focused class subpage settings-view mobile-settings anchor appearance panel False
+JS focus focused class btn-fluent btn-ghost account-entry option anchor appearance panel False
+hardware TAB focused class btn-fluent btn-ghost btn-icon-only anchor appearance panel False
+focus after TAB focused class btn-fluent btn-ghost account-entry option anchor network panel False
+
+[reset-browse.log]
+verified product-browse a6300cf7b6ca62b031676cffa387ce5193ee8a242853a0cb44ad6f252ea0ba58
+current APK android unsupported False False
+reset to appearance appearance
+candidate [['BUTTON', 0, 65.52381134033203]]
+initial focused class subpage settings-view mobile-settings anchor appearance panel False
+system tap focused class detail-modal modal-size-sm anchor network panel True
+system back focused class  anchor network panel False
+reopen focused class subpage settings-view mobile-settings anchor network panel False
+reset for focus probe appearance
+focus initial focused class subpage settings-view mobile-settings anchor appearance panel False
+JS focus focused class btn-fluent btn-ghost account-entry option anchor appearance panel False
+hardware TAB focused class btn-fluent btn-ghost btn-icon-only anchor appearance panel False
+focus after TAB focused class btn-fluent btn-ghost account-entry option anchor network panel False
+
+[keyboard-install.log]
+verified product-install 88958a89afdf5dc6dd61b0175b0c5d2ac81f7488bf78bb57448dc3da8f7f3440
+current APK android source True True
+initial appearance
+TAB count 5 focused btn-fluent btn-ghost account-entry option anchor network
+
+[keyboard-browse.log]
+verified browse a6300cf7b6ca62b031676cffa387ce5193ee8a242853a0cb44ad6f252ea0ba58
+initial appearance
+TAB count 6 focused btn-fluent btn-ghost account-entry option anchor network
+
+[ri.log]
+verified replay-install 9a1ee6c70cc83055aad63de5ce618c3a0e63f910c1e7aab4e56587d10c2a1151
+current APK android source True True
+{'generation': 1, 'attempt': 0, 'status': 'anonymous', 'user': None, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+appearance {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+delayed start dismissed before response, no polls, no code
+screenshot replay-install-code {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+rotation 1 {'size': [867, 388], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+rotation 0 {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+slow_down gap 6.066999999980908
+manual fallback 未打开浏览器，请手动访问以下地址。
+screenshot replay-install-manual {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+clipboard acknowledged by system, accessible label, same visible text, icon reset
+external browser started 0
+external browser started 1
+screenshot replay-install-denied {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot replay-install-expired {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+{'generation': 1, 'attempt': 4, 'status': 'anonymous', 'user': None, 'flow': 'waiting', 'verification_uri': 'https://github.com/login/device', 'retry_ms': 983, 'failures': 1, 'custom': False, 'has_code': True}
+screenshot replay-install-network {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+network code retained, stopped after 10
+logcat 5030 bytes 33552 marker hits 0
+private 5030 bytes 41892 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+document reload same attempt 5 5030
+process changed 5349
+screenshot replay-install-interrupted {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot replay-install-project {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+current quota 1001
+{'generation': 2, 'attempt': 2, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+same project after login localsend/localsend
+screenshot replay-install-returned {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot replay-install-mine-a {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot replay-install-settings-a {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot replay-install-no-user {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot replay-install-no-org {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot replay-install-offline {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+current quota 1001
+{'generation': 2, 'attempt': 3, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 1001
+{'generation': 2, 'attempt': 4, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'storage', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+screenshot replay-install-reject-b {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+failed switch preserved A, generation and quota
+current quota 2002
+{'generation': 3, 'attempt': 5, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 2002
+{'generation': 3, 'attempt': 5, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+saved settings anchor network
+screenshot replay-install-settings-b {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot replay-install-long-b {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot replay-install-exit-b {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+logout local favorites retained 3 quota None
+screenshot replay-install-signed-out {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+current quota 1001
+{'generation': 5, 'attempt': 6, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 1001
+{'generation': 1, 'attempt': 0, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+screenshot replay-install-restored {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+{'generation': 2, 'attempt': 0, 'status': 'expired', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': True, 'avatar': False}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+screenshot replay-install-401 {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+expiry events 1
+current quota 2002
+{'generation': 3, 'attempt': 1, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 5548 bytes 32345 marker hits 0
+private 5548 bytes 50644 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+complete replay-install
+
+[fi.log]
+screenshot replay-install-invalid {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot replay-install-storage {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+current quota 1001
+{'generation': 5, 'attempt': 4, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+screenshot replay-install-unavailable {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+logcat 5745 bytes 30242 marker hits 0
+private 5745 bytes 52593 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+storage simulation complete
+
+[rb.log]
+verified replay-browse 2bc99313a0dc85fa874969325a3e89aba4864bd45cdf57942c8a85a4fd1d4ea0
+current APK android unsupported False False
+{'generation': 1, 'attempt': 0, 'status': 'anonymous', 'user': None, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+appearance {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+delayed start dismissed before response, no polls, no code
+screenshot replay-browse-code {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+rotation 1 {'size': [867, 388], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+rotation 0 {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+slow_down gap 6.039000000018859
+manual fallback Could not open the browser. Visit this address manually.
+screenshot replay-browse-manual {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+clipboard acknowledged by system, accessible label, same visible text, icon reset
+external browser started 0
+external browser started 1
+screenshot replay-browse-denied {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot replay-browse-expired {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+{'generation': 1, 'attempt': 4, 'status': 'anonymous', 'user': None, 'flow': 'waiting', 'verification_uri': 'https://github.com/login/device', 'retry_ms': 929, 'failures': 1, 'custom': False, 'has_code': True}
+screenshot replay-browse-network {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+network code retained, stopped after 10
+logcat 6054 bytes 35015 marker hits 0
+private 6054 bytes 55675 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+document reload same attempt 5 6054
+process changed 6368
+screenshot replay-browse-interrupted {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot replay-browse-project {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+current quota 1001
+{'generation': 2, 'attempt': 2, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+same project after login anuken/mindustry
+screenshot replay-browse-returned {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot replay-browse-mine-a {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot replay-browse-settings-a {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot replay-browse-no-user {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot replay-browse-no-org {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot replay-browse-offline {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+current quota 1001
+{'generation': 2, 'attempt': 3, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 1001
+{'generation': 2, 'attempt': 4, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'storage', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+screenshot replay-browse-reject-b {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+failed switch preserved A, generation and quota
+current quota 2002
+{'generation': 3, 'attempt': 5, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 2002
+{'generation': 3, 'attempt': 5, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+saved settings anchor network
+screenshot replay-browse-settings-b {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot replay-browse-long-b {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot replay-browse-exit-b {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+logout local favorites retained 4 quota None
+screenshot replay-browse-signed-out {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+current quota 1001
+{'generation': 5, 'attempt': 6, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+current quota 1001
+{'generation': 1, 'attempt': 0, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+screenshot replay-browse-restored {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+{'generation': 2, 'attempt': 0, 'status': 'expired', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': True, 'avatar': False}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+screenshot replay-browse-401 {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+expiry events 1
+current quota 2002
+{'generation': 3, 'attempt': 1, 'status': 'signed_in', 'user': {'login': 'Account-Bravo-With-A-Very-Long-Name-29', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+logcat 6557 bytes 31840 marker hits 0
+private 6557 bytes 64427 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+complete replay-browse
+
+[fb.log]
+screenshot replay-browse-invalid {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+screenshot replay-browse-storage {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+current quota 1001
+{'generation': 5, 'attempt': 4, 'status': 'signed_in', 'user': {'login': 'Account-Alpha', 'has_list_scope': True, 'has_org_scope': True, 'is_expired': False, 'avatar': True}, 'flow': 'idle', 'verification_uri': None, 'retry_ms': None, 'failures': 0, 'custom': False, 'has_code': False}
+screenshot replay-browse-unavailable {'size': [412, 843], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+logcat 6750 bytes 30435 marker hits 0
+private 6750 bytes 66664 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+storage simulation complete
+
+[narrow.log]
+wm height 1716 metrics {'size': [320, 582], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+appearance {'size': [320, 582], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+code frame [145, 145, 30, 44.38095474243164]
+screenshot narrow-en-US-code {'size': [320, 582], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+success notice Signed in to GitHub
+screenshot narrow-en-US-mine {'size': [320, 582], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+opened after seconds 1.3693829999829177 hit top / center / bottom {'ok': True, 'rect': [343.98809814453125, 409.98809814453125, 582], 'notice': False}
+screenshot narrow-en-US-exit {'size': [320, 582], 'overflow': 0, 'theme': 'dark', 'lang': 'en-US', 'scale': '1.5', 'font': '16'}
+exit capture done seconds 2.0113338000082877
+logcat 6916 bytes 33410 marker hits 0
+private 6916 bytes 69214 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+appearance {'size': [320, 582], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1.5', 'font': '16'}
+code frame [145, 145, 30, 44.38095474243164]
+screenshot narrow-zh-CN-code {'size': [320, 582], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1.5', 'font': '16'}
+success notice 已登录 GitHub
+screenshot narrow-zh-CN-mine {'size': [320, 582], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1.5', 'font': '16'}
+opened after seconds 1.4890660000091884 hit top / center / bottom {'ok': True, 'rect': [344.03570556640625, 410.03570556640625, 582], 'notice': False}
+screenshot narrow-zh-CN-exit {'size': [320, 582], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1.5', 'font': '16'}
+exit capture done seconds 2.2951145000115503
+logcat 7053 bytes 32230 marker hits 0
+private 7053 bytes 71188 marker hits 0
+no replay secrets in Web Storage/history/current process logcat
+narrow complete
+
+[managed24.log]
+release v2.5.0 available
+asset org.yezi.fixture ['YeziFixture-universal.apk']
+download verified None ebbda63474a587dafd19a8890db06d2b978c0f986d3df9af5a56180a562eafb4 25
+no install rows
+no install rows
+no install rows
+
+[managed24missing.log]
+after delete: null
+no install rows
+restored 0
+
+[managed.log]
+installed 2bc99313a0dc85fa874969325a3e89aba4864bd45cdf57942c8a85a4fd1d4ea0
+preview_apk_install unavailable
+preview_apk_link unavailable
+manage_apk unavailable
+install_settings unavailable
+install_permission unavailable
+check_apk_updates unavailable
+install_apk stale
+before and after 0
+release v2.5.0 available
+asset org.yezi.fixture ['YeziFixture-universal.apk']
+download verified None ebbda63474a587dafd19a8890db06d2b978c0f986d3df9af5a56180a562eafb4 25
+screenshot managed-browse {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+installed 9a1ee6c70cc83055aad63de5ce618c3a0e63f910c1e7aab4e56587d10c2a1151
+outside current return: unavailable
+screenshot managed-confirm {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot managed-explain {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot managed-settings {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot managed-denied {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+outside current return: unavailable
+system Allow from this source
+screenshot managed-granted {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+outside current return: unavailable
+screenshot managed-system {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+system CANCEL
+records True [('cancelled', 25)] []
+db 1|0|0
+inbox 1
+sample
+screenshot managed-cancelled {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+stopped 2615
+pidof empty, installer present mCurrentFocus=Window{e793561 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+
+[managed2.log]
+pidof empty, installer present mCurrentFocus=Window{e793561 u0 com.android.packageinstaller/com.android.packageinstaller.PackageInstallerActivity}
+system INSTALL
+receiver 2983
+db 1|0|0
+2|1|0
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+installed a6300cf7b6ca62b031676cffa387ce5193ee8a242853a0cb44ad6f252ea0ba58
+records False [] []
+records False [] []
+preview_apk_install unavailable
+preview_apk_link unavailable
+manage_apk unavailable
+install_settings unavailable
+install_permission unavailable
+check_apk_updates unavailable
+install_apk stale
+before and after 2
+db 1|0|0
+2|1|0
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+screenshot managed-receipt-browse {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+inbox 7d545369f6421b204d22a5314fcd6963d5e8416a2b73837c3ad5d517e1402d86 7d545369f6421b204d22a5314fcd6963d5e8416a2b73837c3ad5d517e1402d86
+installed 88958a89afdf5dc6dd61b0175b0c5d2ac81f7488bf78bb57448dc3da8f7f3440
+records True [('unknown', 25)] []
+records True [('unknown', 25)] []
+db 1|0|0
+2|1|0
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+screenshot managed-receipt-unknown {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+installed 9a1ee6c70cc83055aad63de5ce618c3a0e63f910c1e7aab4e56587d10c2a1151
+records True [('installed', 25)] [('confirmed', 25)]
+db 1|0|0
+2|0|1
+inbox 2
+sample versionCode=25 minSdk=24 targetSdk=36
+records True [('installed', 25)] [('confirmed', 25)]
+records True [('installed', 25)] [('confirmed', 25)]
+screenshot managed-receipt-done {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot managed-update-found {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+release v2.6.0 available
+asset org.yezi.fixture ['YeziFixture-universal.apk']
+download verified None 37f5d841a11b08f13b0869aadc15415e1039a8e7f4e2e1c31560b214e7d0a7c5 26
+screenshot managed-upgrade-confirm {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot managed-update-system {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+system UPDATE
+records True [('installed', 26)] [('confirmed', 26)]
+db 1|0|0
+2|0|1
+3|0|1
+inbox 3
+sample versionCode=26 minSdk=24 targetSdk=36
+screenshot managed-upgraded {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot managed-launch {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot managed-unlink {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+screenshot managed-remove-CANCEL {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+system CANCEL
+records True [('installed', 26)] [('confirmed', 26)]
+db 1|0|0
+2|0|1
+3|0|1
+inbox 3
+sample versionCode=26 minSdk=24 targetSdk=36
+screenshot managed-remove-OK {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+system OK
+records True [('installed', 26)] [('removed', 26)]
+db 1|0|0
+2|0|1
+3|0|1
+inbox 3
+sample
+screenshot managed-removed {'size': [412, 843], 'overflow': 0, 'theme': 'light', 'lang': 'zh-CN', 'scale': '1', 'font': '14'}
+
+[server.log]
+138426.449 start 1 default delay-start
+138433.914 start 2 default slow
+138434.956 poll 2 slow
+138441.023 poll 2 pending
+138451.872 poll 2 pending
+138457.921 poll 2 denied
+138458.878 start 3 default deadline
+138459.919 poll 3 deadline
+138460.955 poll 3 deadline
+138461.991 poll 3 deadline
+138463.881 start 4 default drop
+138464.929 poll 4 drop
+138465.968 poll 4 drop
+138467.000 poll 4 drop
+138468.032 poll 4 drop
+138469.067 poll 4 drop
+138470.100 poll 4 drop
+138471.128 poll 4 drop
+138472.157 poll 4 drop
+138473.187 poll 4 drop
+138474.219 poll 4 drop
+138477.189 start 5 default pending
+138478.884 poll 5 pending
+138492.389 start 6 default delay-B
+138493.437 poll 6 delay-B
+138494.778 start 7 default A
+138495.811 poll 7 A
+138495.826 profile A A
+138495.877 profile A A
+138495.926 avatar A
+138495.935 quota A 1001
+138505.258 profile A no-user
+138505.280 avatar A
+138505.289 quota A 1001
+138506.513 profile A no-org
+138506.536 avatar A
+138506.549 quota A 1001
+138507.847 start 8 default pending
+138509.308 profile A offline
+138510.573 profile A A
+138510.596 avatar A
+138510.608 quota A 1001
+138511.171 start 9 default B
+138512.201 poll 9 B
+138512.214 profile B B
+138513.450 profile A delayed401
+138513.920 start 10 default B
+138514.938 poll 10 B
+138514.951 profile B B
+138514.995 profile B B
+138515.024 avatar B
+138515.047 quota B 2002
+138523.491 start 11 default A
+138524.510 poll 11 A
+138524.524 profile A A
+138524.563 profile A A
+138524.596 avatar A
+138524.608 quota A 1001
+138530.706 profile A A
+138530.758 avatar A
+138530.769 quota A 1001
+138533.397 profile A unauthorized
+138536.672 start 12 default B
+138537.703 poll 12 B
+138537.726 profile B B
+138537.795 profile B B
+138537.855 avatar B
+138537.875 quota B 2002
+138545.338 start 13 custom A
+138546.370 poll 13 A
+138546.384 profile A A
+138547.814 start 14 default A
+138548.833 poll 14 A
+138548.848 profile A A
+138548.894 profile A A
+138548.917 avatar A
+138548.925 quota A 1001
+138554.132 profile A offline
+138575.908 start 15 default delay-start
+138583.318 start 16 default slow
+138584.349 poll 16 slow
+138590.388 poll 16 pending
+138601.889 poll 16 pending
+138607.946 poll 16 denied
+138608.964 start 17 default deadline
+138609.984 poll 17 deadline
+138611.000 poll 17 deadline
+138612.016 poll 17 deadline
+138614.011 start 18 default drop
+138615.030 poll 18 drop
+138616.048 poll 18 drop
+138617.065 poll 18 drop
+138618.079 poll 18 drop
+138619.095 poll 18 drop
+138620.112 poll 18 drop
+138621.132 poll 18 drop
+138622.148 poll 18 drop
+138623.166 poll 18 drop
+138624.183 poll 18 drop
+138627.105 start 19 default pending
+138628.137 poll 19 pending
+138629.166 poll 19 pending
+138642.794 start 20 default delay-B
+138643.815 poll 20 delay-B
+138645.105 start 21 default A
+138646.122 poll 21 A
+138646.135 profile A A
+138646.170 profile A A
+138646.192 avatar A
+138646.202 quota A 1001
+138655.540 profile A no-user
+138655.560 avatar A
+138655.569 quota A 1001
+138656.907 profile A no-org
+138656.958 avatar A
+138656.968 quota A 1001
+138658.313 start 22 default pending
+138659.780 profile A offline
+138660.970 profile A A
+138660.988 avatar A
+138660.996 quota A 1001
+138661.570 start 23 default B
+138662.592 poll 23 B
+138662.615 profile B B
+138663.773 profile A delayed401
+138664.274 start 24 default B
+138665.470 poll 24 B
+138665.483 profile B B
+138665.529 profile B B
+138665.557 avatar B
+138665.567 quota B 2002
+138673.828 start 25 default A
+138674.850 poll 25 A
+138674.869 profile A A
+138674.912 profile A A
+138674.991 avatar A
+138675.011 quota A 1001
+138680.372 profile A A
+138680.416 avatar A
+138680.423 quota A 1001
+138683.436 profile A unauthorized
+138686.573 start 26 default B
+138687.599 poll 26 B
+138687.618 profile B B
+138687.677 profile B B
+138687.737 avatar B
+138687.764 quota B 2002
+138695.225 start 27 custom A
+138696.248 poll 27 A
+138696.261 profile A A
+138697.607 start 28 default A
+138698.622 poll 28 A
+138698.631 profile A A
+138698.657 profile A A
+138698.671 avatar A
+138698.684 quota A 1001
+138703.291 profile A offline
+138719.572 start 29 default pending
+138720.603 poll 29 pending
+138721.625 poll 29 B
+138721.636 profile B B
+138721.664 profile B B
+138721.687 avatar B
+138721.697 quota B 2002
+138734.021 start 30 default pending
+138735.274 poll 30 pending
+138736.297 poll 30 B
+138736.311 profile B B
+138736.349 profile B B
+138736.417 avatar B
+138736.423 quota B 2002

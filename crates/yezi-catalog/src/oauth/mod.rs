@@ -46,7 +46,7 @@ pub async fn account_avatar(url: &str) -> Option<String> {
         return None;
     }
     url.set_query(Some("s=96"));
-    let client = configured(PoolKind::ForgeApiNoRedirect, &[]).ok()?;
+    let client = configured(PoolKind::IconCdnNoRedirect, &[]).ok()?;
     let response = yezi_net::executor::send(
         client.get(url),
         std::time::Duration::from_secs(4),
@@ -397,15 +397,38 @@ pub fn save_oauth_session(
 ) -> crate::AppResult<()> {
     db.with_immediate_app_transaction(|| {
         db.clear_launchpad_viewer_upvotes()?;
-        db.set_setting(SETTING_OAUTH_TOKEN, token)?;
-        if let Some(user) = user {
-            db.set_setting(SETTING_OAUTH_USER, &serde_json::to_string(user)?)?;
-        } else {
-            db.remove_setting(SETTING_OAUTH_USER)?;
-        }
-        db.advance_oauth_quota_owner()?;
-        Ok(())
+        write_oauth_session(db, token, user)
     })
+}
+
+/// 换号时，只有新账号写入成功才能丢弃旧账号的凭据和私有缓存。
+pub fn replace_oauth_session(
+    context: &crate::CatalogContext,
+    db: &crate::db::Database,
+    token: &str,
+    user: Option<&OAuthUser>,
+) -> crate::AppResult<()> {
+    db.with_immediate_app_transaction(|| {
+        clear_oauth_session_rows(db, RevokeReason::ManualLogout)?;
+        write_oauth_session(db, token, user)
+    })?;
+    clear_oauth_memos(context);
+    Ok(())
+}
+
+fn write_oauth_session(
+    db: &crate::db::Database,
+    token: &str,
+    user: Option<&OAuthUser>,
+) -> crate::AppResult<()> {
+    db.set_setting(SETTING_OAUTH_TOKEN, token)?;
+    if let Some(user) = user {
+        db.set_setting(SETTING_OAUTH_USER, &serde_json::to_string(user)?)?;
+    } else {
+        db.remove_setting(SETTING_OAUTH_USER)?;
+    }
+    db.advance_oauth_quota_owner()?;
+    Ok(())
 }
 
 /// 持久化 OAuth 用户快照。
@@ -502,37 +525,46 @@ pub fn revoke_oauth_session(
     reason: RevokeReason,
 ) -> Result<Option<String>, String> {
     let fallback = db
-        .with_immediate_app_transaction(|| {
-            // 先收集所有私有仓库 id，避免清除私有标记后丢失待清理的详情与 ETag。
-            let private_ids = collect_private_repo_ids(db)?;
-            let fallback = stored_host_token(db, "github.com")?;
-            db.remove_setting(SETTING_OAUTH_TOKEN)?;
-            match reason {
-                RevokeReason::ManualLogout => {
-                    db.remove_setting(SETTING_OAUTH_USER)?;
-                    db.clear_github_account_signals()?;
-                }
-                RevokeReason::AuthExpired401 => mark_oauth_user_expired(db)?,
-            }
-            db.delete_etags_by_prefix("https://api.github.com/user/")?;
-            db.delete_etags_by_prefix("https://api.github.com/search/repositories")?;
-            db.clear_launchpad_viewer_upvotes()?;
-            db.delete_private_app_details_and_ids(&private_ids)?;
-            db.delete_repo_etags_for_ids(&private_ids)?;
-            db.delete_release_evidence(&private_ids)?;
-            if reason == RevokeReason::ManualLogout || fallback.is_none() {
-                db.delete_starred_feed_cache_by_scope_prefix("@me:")?;
-                db.delete_private_repo_cards()?;
-                db.delete_private_search_list_cache()?;
-            }
-            Ok(fallback)
-        })
+        .with_immediate_app_transaction(|| clear_oauth_session_rows(db, reason))
         .map_err(|e| e.to_string())?;
+    clear_oauth_memos(context);
+    *token_cache.lock().unwrap_or_else(|e| e.into_inner()) = fallback.clone();
+    Ok(fallback)
+}
+
+fn clear_oauth_session_rows(
+    db: &crate::db::Database,
+    reason: RevokeReason,
+) -> crate::AppResult<Option<String>> {
+    // 先收集所有私有仓库 id，避免清除私有标记后丢失待清理的详情与 ETag。
+    let private_ids = collect_private_repo_ids(db)?;
+    let fallback = stored_host_token(db, "github.com")?;
+    db.remove_setting(SETTING_OAUTH_TOKEN)?;
+    match reason {
+        RevokeReason::ManualLogout => {
+            db.remove_setting(SETTING_OAUTH_USER)?;
+            db.clear_github_account_signals()?;
+        }
+        RevokeReason::AuthExpired401 => mark_oauth_user_expired(db)?,
+    }
+    db.delete_etags_by_prefix("https://api.github.com/user/")?;
+    db.delete_etags_by_prefix("https://api.github.com/search/repositories")?;
+    db.clear_launchpad_viewer_upvotes()?;
+    db.delete_private_app_details_and_ids(&private_ids)?;
+    db.delete_repo_etags_for_ids(&private_ids)?;
+    db.delete_release_evidence(&private_ids)?;
+    if reason == RevokeReason::ManualLogout || fallback.is_none() {
+        db.delete_starred_feed_cache_by_scope_prefix("@me:")?;
+        db.delete_private_repo_cards()?;
+        db.delete_private_search_list_cache()?;
+    }
+    Ok(fallback)
+}
+
+fn clear_oauth_memos(context: &crate::CatalogContext) {
     context.readme.clear_readme_memo_caches();
     context.list_cursors.clear();
     context.platform_failures.clear();
-    *token_cache.lock().unwrap_or_else(|e| e.into_inner()) = fallback.clone();
-    Ok(fallback)
 }
 
 /// 401 失效：用户快照置 `is_expired = true`；无法解析的损坏快照直接清除。

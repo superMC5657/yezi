@@ -2,6 +2,8 @@
 
 [总规格](../android-client/spec.md) · 前置 [09A](../android-09a-platform/spec.md) · [下一步 11](../android-11-discovery/spec.md)
 
+[两轮复验与集成结果](evidence/review/README.md) · [原样 APK 与回放](evidence/review/apk.md) · [设备](evidence/review/device.md) · [视觉](evidence/review/visual.md)
+
 **交付目标**　用户能通过设备码登录、查看账号与授权状态、退出账号和重新授权。
 
 ## 用户路径与行为约定

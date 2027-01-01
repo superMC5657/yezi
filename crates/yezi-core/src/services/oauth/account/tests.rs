@@ -81,6 +81,48 @@ async fn login(api: &OAuthFacade, name: &str) -> AccountSnapshot {
     result
 }
 
+#[tokio::test(start_paused = true)]
+async fn abort_fences_its_start_in_either_ipc_order_without_cancelling_a_newer_attempt() {
+    let api = fixture();
+    let initial = read(&api).await;
+    let abort = |attempt| {
+        api.mobile_account(AccountRequest::Abort {
+            generation: initial.generation,
+            attempt,
+        })
+    };
+    let cancelled = abort(initial.attempt).await.unwrap();
+    assert_eq!(cancelled.flow, AccountFlow::Idle);
+    start(
+        &api.state,
+        initial.generation,
+        initial.attempt,
+        "",
+        async |_| panic!("cancelled start reached transport"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(&api).await.flow, AccountFlow::Idle);
+    let waiting = begin(&api).await;
+    assert_eq!(
+        abort(initial.attempt).await.unwrap().flow,
+        AccountFlow::Waiting
+    );
+    assert!(api.verification(waiting).is_some());
+    assert_eq!(
+        abort(cancelled.attempt).await.unwrap().flow,
+        AccountFlow::Idle
+    );
+    assert!(api.verification(waiting).is_none());
+    let fresh = login(&api, "bravo").await;
+    let next = begin(&api).await;
+    assert_eq!(
+        abort(fresh.attempt).await.unwrap().flow,
+        AccountFlow::Waiting
+    );
+    assert!(api.verification(next).is_some());
+}
+
 async fn no_poll(api: &OAuthFacade, revision: u64) {
     tick(
         &api.state,
@@ -615,4 +657,65 @@ async fn delayed_scope_read_does_not_restore_permissions_after_a_newer_refresh()
     .await
     .unwrap();
     assert!(!read(&api).await.user.unwrap().has_org_scope);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_replacement_keeps_the_previous_account_and_reports_storage_failure() {
+    let api = fixture();
+    let state = &api.state;
+    store_oauth_login(state, "fixture-original", Some(&user("alpha"))).unwrap();
+    let original = read(&api).await;
+    let request = state.social_request(false);
+    {
+        let db = state.db().unwrap();
+        db.save_starred_feed_cache("@me:alpha", "@me:alpha", "{}")
+            .unwrap();
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER reject_replacement BEFORE INSERT ON user_settings
+                 WHEN NEW.key='github_oauth_user' AND NEW.value LIKE '%bravo%'
+                 BEGIN SELECT RAISE(ABORT, 'blocked replacement'); END;",
+            )
+            .unwrap();
+    }
+    let revision = begin(&api).await;
+    advance(5).await;
+    tick(
+        state,
+        revision,
+        async |_, _| Ok(accepted()),
+        async |_| Some(user("bravo")),
+    )
+    .await
+    .unwrap();
+
+    let failed = read(&api).await;
+    assert_eq!(failed.flow, AccountFlow::Storage);
+    assert_eq!(failed.generation, original.generation);
+    assert_eq!(failed.status, AccountStatus::SignedIn);
+    assert_eq!(failed.user.unwrap().login, "alpha");
+    assert_eq!(
+        state.active_github_token().as_deref(),
+        Some("fixture-original")
+    );
+    {
+        let db = state.db().unwrap();
+        request.check(&db).unwrap();
+        assert_eq!(
+            db.get_setting(oauth::SETTING_OAUTH_TOKEN)
+                .unwrap()
+                .as_deref(),
+            Some("fixture-original")
+        );
+        assert!(db.get_starred_feed_cache("@me:alpha").unwrap().is_some());
+        db.conn()
+            .execute_batch("DROP TRIGGER reject_replacement")
+            .unwrap();
+    }
+    let next = login(&api, "bravo").await;
+    assert_ne!(next.generation, original.generation);
+    assert_eq!(next.user.unwrap().login, "bravo");
+    let db = state.db().unwrap();
+    assert!(request.check(&db).is_err());
+    assert!(db.get_starred_feed_cache("@me:alpha").unwrap().is_none());
 }
